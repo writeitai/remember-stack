@@ -1,4 +1,4 @@
-# Bounded converging profile refresh (D164) — analysis
+# Batched converging profile refresh (D164) — analysis
 
 ## 1. Production evidence (hosted remember.dev, 2026-11-28)
 
@@ -16,52 +16,149 @@ Read-only measurements on the live database host (local socket):
 - Touched entities resolved to **3,862 distinct alias lemmas** (`_SELECT_ENTITY_LEMMAS`). `recluster_neighborhood` ran once per lemma, serially (acquiring `{deployment}:cluster` when `auto_merge_enabled=True` or `{deployment}:cluster:{lemma}` when `False`).
 - `_GATHER_NEIGHBORHOOD` averaged **83.6 ms per lemma** locally. Neighborhoods had mean **7.9** members, median **4**, max **76** — **30,603 member evaluations** across 1,133 profiled entities (**~27.0× reload per entity**).
 - `current_profile_entity_ids` and `_prepare` loaded evidence one entity at a time via `_locked_profile_state`: **~60 ms/entity** locally (advisory lock wait ~33 ms, `_SELECT_SALIENT_FACTS` ~14.5 ms including ~8 ms planning, `SET LOCAL` ×2, entity selects, recursive member lookup). Calling the already-written [`_load_salient_facts_many`](../../src/rememberstack/spine/profile_refresher.py#L666-L712) over 64 IDs cost **0.3 ms/entity** (~19.2 ms total, a **48×** speedup).
-- From Cloud Run through PgBouncer the same path sustained ~100 queries/s (round-trip-bound), exceeding 1,800 s, with cost growing with corpus size.
+- From Cloud Run through PgBouncer the same path sustained ~100 queries/s (round-trip-bound), exceeding 1,800 s.
 - `refresh_many` runs `_prepare` (which clears stale profiles via `_clear_profile`) for **all** targets before embedding or committing any batch; a killed attempt loses all progress and leaves cleared profiles empty.
 
 ## 2. SQL plans and index audit
 
 ### 2.1 `_GATHER_NEIGHBORHOOD` bypasses both existing GIN indexes on `aliases`
 
-[`_GATHER_NEIGHBORHOOD`](../../src/rememberstack/spine/clustering.py#L836-L878) filters `aliases` with:
+Today's [`_GATHER_NEIGHBORHOOD`](../../src/rememberstack/spine/clustering.py#L836-L878) `reached` CTE filters `aliases` with this exact predicate (`clustering.py:844-848`):
 
 ```sql
-WHERE aliases.deployment_id = :deployment_id
-  AND entities.status IN ('active', 'merged')
-  AND (similarity(aliases.normalized_lemma, :lemma) >= 0.3
-       OR daitch_mokotoff(aliases.normalized_lemma)
-          && daitch_mokotoff(:lemma))
+        WHERE aliases.deployment_id = :deployment_id
+          AND entities.status IN ('active', 'merged')
+          AND (similarity(aliases.normalized_lemma, :lemma) >= 0.3
+               OR daitch_mokotoff(aliases.normalized_lemma)
+                  && daitch_mokotoff(:lemma))
 ```
 
-[`p0_02_0003_entities_evaluation_e0_e1.py`](../../src/rememberstack/spine/migrations/versions/p0_02_0003_entities_evaluation_e0_e1.py#L69-L72) already defines both blocking GIN indexes (single-column under D68's one-deployment-per-database contract):
+[`p0_02_0003_entities_evaluation_e0_e1.py:69-70`](../../src/rememberstack/spine/migrations/versions/p0_02_0003_entities_evaluation_e0_e1.py#L69-L70) already defines both blocking GIN indexes (single-column under D68's one-deployment-per-database contract):
 
-- `ix_aliases_lemma_trgm ON aliases USING gin (normalized_lemma gin_trgm_ops)`
-- `ix_aliases_lemma_dm ON aliases USING gin (daitch_mokotoff(normalized_lemma))`
+```sql
+CREATE INDEX ix_aliases_lemma_trgm  ON aliases USING gin (normalized_lemma gin_trgm_ops);
+CREATE INDEX ix_aliases_lemma_dm    ON aliases USING gin (daitch_mokotoff(normalized_lemma));
+```
 
 **Why the planner cannot use either index:**
 
-1. PostgreSQL's `gin_trgm_ops` operator class indexes the `%` operator (`normalized_lemma % :lemma`, which compares `similarity(...) >= pg_trgm.similarity_threshold`), **not** the function predicate `similarity(normalized_lemma, :lemma) >= 0.3`.
+1. PostgreSQL's `gin_trgm_ops` operator class indexes the `%` operator (`normalized_lemma % :lemma`, which tests `similarity(...) >= pg_trgm.similarity_threshold`), **not** the function predicate `similarity(normalized_lemma, :lemma) >= 0.3`.
 2. Because the first branch of the `OR` is unindexable, PostgreSQL cannot construct a `BitmapOr` combining `ix_aliases_lemma_trgm` and `ix_aliases_lemma_dm`.
 3. Under D68 `aliases.deployment_id = :deployment_id` matches 100% of rows in `aliases`. The planner therefore falls back to a **`Seq Scan on aliases`**, computing `similarity()` and `daitch_mokotoff()` on every alias row in the deployment for every lemma ($O(L \cdot |\text{aliases}|)$). That explains the 83.6 ms/lemma local cost.
 
-**Fix (SQL-only, no new `aliases` index justified):** Pin `SET LOCAL pg_trgm.similarity_threshold = 0.3` once per transaction (PgBouncer transaction-pool safe) and rewrite the alias lookup as a `UNION` of the two GIN-indexable branches (`normalized_lemma % :lemma AND similarity(normalized_lemma, :lemma) >= 0.3` on `ix_aliases_lemma_trgm`, and `daitch_mokotoff(normalized_lemma) && daitch_mokotoff(:lemma)` on `ix_aliases_lemma_dm`), batched across up to 64 lemmas via `unnest` + `CROSS JOIN LATERAL`.
+**Rewritten predicate (`_GATHER_NEIGHBORHOOD_MANY`, zero new `aliases` indexes):**
 
-**Exactness proof for `%` vs `similarity >= 0.3`:** In `pg_trgm`, `similarity()` returns IEEE-754 `float4` (`real`) and `a % b` executes the same `cnt_sml` calculation followed by `res >= pg_trgm.similarity_threshold` (also `float4`). For `threshold = 0.3`, `0.3::real` is `0.300000011920928955...` and the next smaller representable `float4` is `0.299999982118606567...`, which is strictly below `0.3` in `real`, `double precision`, and `numeric`. Thus for every `float4` value $s$, $s \ge 0.3\text{::real} \iff s \ge 0.3\text{::double precision} \iff s \ge 0.3\text{::numeric}$. Empty/punctuation strings yield 0 trigrams (`similarity = 0 < 0.3`, GIN returns 0 rows), and empty `daitch_mokotoff()` arrays yield `false` under `&&` in both sequential and GIN scans. Adding the redundant `AND similarity(...) >= 0.3` check on the small heap-recheck set guarantees identical semantics.
+Execute `SELECT set_config('pg_trgm.similarity_threshold', '0.3', true)` once per clustering transaction (matching [`query_engine.py:6017-6019`](../../src/rememberstack/surfaces/query_engine.py#L6017-L6019)), then for `input_lemmas(lemma)` from `unnest(CAST(:lemmas AS text[]))`:
 
-*(Note: `_T1_T2_BLOCK` in [`resolver.py`](../../src/rememberstack/spine/resolver.py#L1440) and [`query_engine.py`](../../src/rememberstack/surfaces/query_engine.py#L6029) also use `similarity(...) >= :floor`; they are outside D164's scope and remain unchanged.)*
+```sql
+-- Inside reached (CROSS JOIN LATERAL per input_lemmas.lemma):
+SELECT aliases.entity_id
+FROM aliases
+WHERE aliases.deployment_id = :deployment_id
+  AND aliases.normalized_lemma % input_lemmas.lemma
+  AND similarity(aliases.normalized_lemma, input_lemmas.lemma) >= 0.3
+UNION
+SELECT aliases.entity_id
+FROM aliases
+WHERE aliases.deployment_id = :deployment_id
+  AND daitch_mokotoff(aliases.normalized_lemma)
+      && daitch_mokotoff(input_lemmas.lemma)
+```
+
+followed by `JOIN entities ON entities.deployment_id = :deployment_id AND entities.entity_id = matched.entity_id WHERE entities.status IN ('active', 'merged')` and the same recursive `up` redirect walk keyed by `(lemma, origin_id)`.
+
+**Exact row-set equivalence proof (every lemma):**
+
+1. **`OR` + `SELECT DISTINCT` vs `UNION`:** Because `entities` has `UNIQUE (deployment_id, entity_id)` ([`p0_02_0003:32`](../../src/rememberstack/spine/migrations/versions/p0_02_0003_entities_evaluation_e0_e1.py#L32)), an entity enters `reached` for a given `lemma` iff `entities.status IN ('active', 'merged')` and there exists an alias in `:deployment_id` satisfying either the trigram predicate or the phonetic predicate. `UNION` over `aliases.entity_id` deduplicates matched IDs before joining once to `entities`, selecting the identical `reached` set provided each branch selects the exact same alias rows.
+2. **`%` + `similarity() >= 0.3` vs `similarity() >= 0.3`:** In PostgreSQL's `pg_trgm`, `similarity(a, b)` returns IEEE-754 `float4` (`real`), and `a % b` invokes the same `cnt_sml` routine followed by `res >= pg_trgm.similarity_threshold`. Under `gin_trgm_ops`, GIN uses the monotone upper bound `matching_trigrams / query_trigrams >= threshold` and always sets `recheck = true`, so it produces zero false negatives. For threshold `0.3`:
+   - `0.3::float4 = 0.30000001192092895508...`
+   - Immediate `float4` predecessor = `0.29999998211860656738...`
+   - `0.3::float8 = 0.29999999999999998890...`
+   - Exact decimal `numeric` `0.3 = 0.30000000000000000000`
+   No `float4` value exists strictly between `0.29999998211860656738` and `0.30000001192092895508`. Therefore for every `float4` value $s$ that `similarity()` can ever return, $s \ge 0.3\text{::float4} \iff s \ge 0.3\text{::float8} \iff s \ge 0.3\text{::numeric}$. Keeping `AND similarity(aliases.normalized_lemma, input_lemmas.lemma) >= 0.3` alongside `%` is therefore exact: `%` never drops a row where `similarity >= 0.3`, and the explicit `>= 0.3` check preserves the exact comparison on every candidate row.
+3. **`pg_trgm.similarity_threshold` session state:** Today's `similarity(...) >= 0.3` ignores `pg_trgm.similarity_threshold`, whereas `%` reads it. If a pooled connection or earlier statement (for example [`query_engine.py:5944`](../../src/rememberstack/surfaces/query_engine.py#L5944) or a test) left `pg_trgm.similarity_threshold` above `0.3` (such as `0.8`), `%` would drop matches in `[0.3, 0.8)`. Calling `SELECT set_config('pg_trgm.similarity_threshold', '0.3', true)` at the start of every clustering transaction pins the GUC to `0.3` for that transaction regardless of prior session state and reverts it automatically at commit/rollback (PgBouncer transaction-pool safe).
+4. **`NULL`, empty, punctuation-only, and short lemmas:**
+   - `aliases.normalized_lemma` is `text NOT NULL` ([`p0_02_0003:56`](../../src/rememberstack/spine/migrations/versions/p0_02_0003_entities_evaluation_e0_e1.py#L56)), and [`normalized_lemma()`](../../src/rememberstack/spine/entity_registry.py#L28-L32) always returns a `str`. Even if `:lemmas` contains `NULL`, `x % NULL`, `similarity(x, NULL)`, `daitch_mokotoff(NULL)`, and `arr && NULL` all evaluate to `NULL` (falsy in `WHERE`), so both queries return 0 rows for `NULL` and `reached` never carries a `NULL` lemma into `up.lemma = reached.lemma`.
+   - Empty strings (`''`) and punctuation/whitespace-only strings (`'---'`, `'   '`) yield 0 trigrams (`similarity = 0.0 < 0.3`, and `gin_trgm_ops` returns 0 matches at threshold `0.3 > 0`) and `daitch_mokotoff()` returns `NULL` (0 matches under `&&`), so both queries return 0 rows.
+   - Short 1–2 character alphanumeric lemmas (e.g. `'a'`, `'al'`) are space-padded by `pg_trgm` into 2–3 trigrams and match identically in both queries.
+5. **Phonetic branch:** Branch 2 keeps the exact predicate `daitch_mokotoff(aliases.normalized_lemma) && daitch_mokotoff(lemma)` verbatim, using `ix_aliases_lemma_dm`. `daitch_mokotoff(text)` is immutable, `STRICT`, supports UTF-8 without raising on valid text, and returns `NULL` (never matching under `&&`) for strings with no encodable letters (empty, digits-only, punctuation-only). Evaluating it as a `UNION` branch cannot raise errors that `OR` short-circuiting would have avoided, and GIN `array_ops` matches the exact same rows as sequential evaluation of `&&`.
+
+*(Note: [`query_engine.py:6017-6048`](../../src/rememberstack/surfaces/query_engine.py#L6017-L6048) already uses this exact `set_config` + `%` + `similarity >= :floor` + `UNION ALL` pattern. `_T1_T2_BLOCK` in [`resolver.py:1432-1449`](../../src/rememberstack/spine/resolver.py#L1432-L1449) still uses `similarity(...) >= :floor` without `%`; it is outside D164's scope and remains unchanged.)*
 
 ### 2.2 Stale partial salience indexes on `observations` and `relations`
 
-[`p9_16_0037_entity_profile_projection.py`](../../src/rememberstack/spine/migrations/versions/p9_16_0037_entity_profile_projection.py#L43-L68) created three partial ranking indexes (`ix_observations_profile_salience`, `ix_relations_profile_subject_salience`, `ix_relations_profile_object_salience`) with predicate `WHERE invalidated_at IS NULL AND valid_until IS NULL AND evidence_count > 0` so `_SELECT_SALIENT_FACTS` could perform top-16 index prefix scans (`entity_identity_and_retrieval_design.md` §3.3). D118/D140 subsequently removed `AND valid_until IS NULL` from [`_SELECT_SALIENT_FACTS`](../../src/rememberstack/spine/profile_refresher.py#L853-L894) so completed world periods remain visible in profiles, making all three partial indexes unusable by any query in the engine. `_SELECT_SALIENT_FACTS` currently falls back to `ix_observations_block`, `ix_relations_live`, and `ix_relations_block_obj` (unfiltered by `invalidated_at`) and sorts every fact per entity in memory.
+[`p9_16_0037_entity_profile_projection.py:43-68`](../../src/rememberstack/spine/migrations/versions/p9_16_0037_entity_profile_projection.py#L43-L68) defines three partial ranking indexes with `AND valid_until IS NULL`:
+
+```sql
+CREATE INDEX ix_observations_profile_salience
+  ON observations (
+    deployment_id, subject_entity_id, evidence_count DESC,
+    updated_at DESC, observation_id
+  )
+  WHERE invalidated_at IS NULL
+    AND valid_until IS NULL
+    AND evidence_count > 0;
+
+CREATE INDEX ix_relations_profile_subject_salience
+  ON relations (
+    deployment_id, subject_entity_id, evidence_count DESC,
+    updated_at DESC, relation_id
+  )
+  WHERE invalidated_at IS NULL
+    AND valid_until IS NULL
+    AND evidence_count > 0;
+
+CREATE INDEX ix_relations_profile_object_salience
+  ON relations (
+    deployment_id, object_entity_id, evidence_count DESC,
+    updated_at DESC, relation_id
+  )
+  WHERE invalidated_at IS NULL
+    AND valid_until IS NULL
+    AND evidence_count > 0;
+```
+
+Today's [`_SELECT_SALIENT_FACTS`](../../src/rememberstack/spine/profile_refresher.py#L852-L894) omits `valid_until IS NULL` in all three branches so completed world-time facts remain visible in entity profiles (D118/D140):
+
+```sql
+-- observations branch (profile_refresher.py:852-858):
+FROM observations o
+WHERE o.deployment_id = :deployment_id
+  AND o.subject_entity_id = members.member_entity_id
+  AND o.invalidated_at IS NULL
+  AND o.evidence_count > 0
+ORDER BY o.evidence_count DESC, o.updated_at DESC, o.observation_id
+LIMIT :limit
+
+-- relations subject branch (profile_refresher.py:877-883):
+FROM relations r
+WHERE r.deployment_id = :deployment_id
+  AND r.subject_entity_id = members.member_entity_id
+  AND r.invalidated_at IS NULL
+  AND r.evidence_count > 0
+ORDER BY r.evidence_count DESC, r.updated_at DESC, r.relation_id
+LIMIT :limit
+
+-- relations object branch (profile_refresher.py:888-894):
+FROM relations r
+WHERE r.deployment_id = :deployment_id
+  AND r.object_entity_id = members.member_entity_id
+  AND r.invalidated_at IS NULL
+  AND r.evidence_count > 0
+ORDER BY r.evidence_count DESC, r.updated_at DESC, r.relation_id
+LIMIT :limit
+```
+
+Because PostgreSQL can use a partial index only when the query's `WHERE` clause implies the index's `WHERE` predicate — and `invalidated_at IS NULL AND evidence_count > 0` does **not** imply `valid_until IS NULL` — none of the three `p9_16_0037` indexes can be used by `_SELECT_SALIENT_FACTS` (nor by any other query in the repository). `_SELECT_SALIENT_FACTS` therefore falls back to unfiltered indexes and sorts every fact per entity in memory.
 
 **Justified index change:** Add three matching partial indexes (`*_v2`) online via `CREATE INDEX CONCURRENTLY` (D160/D161) with `WHERE invalidated_at IS NULL AND evidence_count > 0`, restoring $O(\text{limit})$ prefix scans for hub entities without breaking previous-release compatibility.
 
 ### 2.3 Redundant per-entity queries in `current_profile_entity_ids` and `refresh_many`
 
 - [`EntityProfileRefresher._prepare`](../../src/rememberstack/spine/profile_refresher.py#L131-L168) opens 1 transaction per entity and runs ~8 SQL statements (`SET LOCAL` ×2, `_LOCK_IDENTITY_SHARED`, `_SELECT_ENTITY`, `_SELECT_PROFILE_MEMBER_IDS`, `_LOCK_ENTITY` × $|members|$, `_SELECT_ENTITY_FOR_UPDATE`, `_SELECT_SALIENT_FACTS`, plus optional `_CLEAR_PROFILE`) = **10 round trips per unchanged entity** (22 per changed entity including `_commit_if_current`).
-- [`current_profile_entity_ids`](../../src/rememberstack/spine/profile_refresher.py#L440-L495) runs per neighborhood: `_LOCK_IDENTITY_SHARED` (1), `_SELECT_PROFILE_MEMBER_IDS` ($M$), `_LOCK_ENTITY`/`_TRY_LOCK_ENTITY` ($\ge M$), and then calls `_locked_profile_state` in a loop — which re-acquires `_LOCK_IDENTITY_SHARED` ($M$), `_SELECT_ENTITY` ($M$), `_SELECT_PROFILE_MEMBER_IDS` again ($M$), `_LOCK_ENTITY` again ($\ge M$), `_SELECT_ENTITY_FOR_UPDATE` ($M$), and `_SELECT_SALIENT_FACTS` ($M$). That is **$1 + 8M$ queries inside `current_profile_entity_ids` alone**, plus `BEGIN`/`COMMIT`, neighborhood lock, identity-epoch lock, `_GATHER_NEIGHBORHOOD`, `entity_vectors` (on a second connection), and `_SELECT_RESOLUTION_EXCLUSIONS` = **$8 + 8M$ round trips per lemma**!
+- [`current_profile_entity_ids`](../../src/rememberstack/spine/profile_refresher.py#L440-L495) runs per neighborhood: `_LOCK_IDENTITY_SHARED` (1), `_SELECT_PROFILE_MEMBER_IDS` ($M$), `_LOCK_ENTITY`/`_TRY_LOCK_ENTITY` ($\ge M$), and then calls `_locked_profile_state` in a loop — which re-acquires `_LOCK_IDENTITY_SHARED` ($M$), `_SELECT_ENTITY` ($M$), `_SELECT_PROFILE_MEMBER_IDS` again ($M$), `_LOCK_ENTITY` again ($\ge M$), `_SELECT_ENTITY_FOR_UPDATE` ($M$), and `_SELECT_SALIENT_FACTS` ($M$). That is **$1 + 8M$ queries inside `current_profile_entity_ids` alone**, plus `BEGIN`/`COMMIT`, neighborhood lock, identity-epoch lock, `_GATHER_NEIGHBORHOOD`, `entity_vectors` (on a second connection), and `_SELECT_RESOLUTION_EXCLUSIONS` = **$8 + 8M$ round trips per lemma**.
 
-## 3. Cost model (measured shape: $E = 1{,}133$, $L = 3{,}862$, $\sum M_\ell = 30{,}603$)
+## 3. Cost model (measured shape: 1,133 entities, 3,862 lemmas)
 
 Assumptions: WAN RTT = 10 ms/round-trip (~100 queries/s through PgBouncer); local query overhead ~0.25 ms; embedding HTTP call ~2 s per 64-text batch.
 
@@ -77,29 +174,28 @@ Assumptions: WAN RTT = 10 ms/round-trip (~100 queries/s through PgBouncer); loca
 
 The model reproduces the measured **893 s** local runtime within 0.2% and explains why Cloud Run cannot finish within 1,800 s.
 
-### D164 engine (batched queries + GIN gather + bounded ledger slices)
+### D164 engine (batched chunked refresh + GIN gather + batched attestation)
 
-With `PROFILE_EMBED_BATCH_SIZE = 64`, `PROFILE_REFRESH_SLICE_LIMIT = 256` (4 chunks/task), `RECLUSTER_TXN_LEMMAS = 64` (capped at `RECLUSTER_TXN_ENTITIES = 256`), and `RECLUSTER_SLICE_LEMMAS = 256` (4 batches/task):
+With `PROFILE_EMBED_BATCH_SIZE = 64` (18 chunks for $E = 1{,}133$) and `RECLUSTER_TXN_LEMMAS = 64` capped at `RECLUSTER_TXN_ENTITIES = 256` (~65 transactions nominal for $L = 3{,}862$ because ascending `normalized_lemma` order clusters shared prefixes; at most 120 transactions even under zero inter-lemma overlap):
 
-- **One `refresh` chunk (64 entities):** `BEGIN`, `set_config` ×1, `_LOCK_IDENTITY_SHARED`, `_SELECT_PROFILE_MEMBER_IDS_MANY`, `_LOCK_ENTITIES_BATCH`, `SELECT ... FOR UPDATE`, `_load_salient_facts_many`, optional `_CLEAR_PROFILE_MANY`, `COMMIT` = **8 RTTs** (0 changed) or **16 RTTs + 1 embed HTTP call** (changed).
-- **One `recluster` transaction (64 adjacent sorted lemmas, ~60–180 distinct entities instead of ~505 duplicate evaluations because alphabetical lemma order clusters shared prefixes):** `BEGIN`, `set_config` + lock lemmas/cluster, `_LOCK_IDENTITY_*`, `_GATHER_NEIGHBORHOOD_MANY`, `_SELECT_PROFILE_MEMBER_IDS_MANY`, `_LOCK_ENTITIES_BATCH`, `SELECT ... FOR UPDATE / FOR SHARE SKIP LOCKED`, `_load_salient_facts_many` (1–2 queries), `entity_vectors`, `_SELECT_RESOLUTION_EXCLUSIONS`, `COMMIT` = **~11 RTTs** (~100–250 ms WAN, ~50–100 ms local).
+- **One `refresh` chunk (64 entities):** `BEGIN`, `set_config` ×1, `_LOCK_IDENTITY_SHARED`, `_SELECT_PROFILE_MEMBER_IDS_MANY`, `_LOCK_ENTITIES_BATCH`, `SELECT ... FOR UPDATE`, `_load_salient_facts_many`, optional `_CLEAR_PROFILE_MANY`, `COMMIT` = **8 RTTs** (0 changed, ~35 ms local) or **18 RTTs + 1 embed HTTP call** (changed, ~70 ms DB + ~2 s embed).
+- **One `recluster` transaction (up to 64 sorted lemmas, ≤ 256 distinct entities):** `BEGIN`, `set_config('pg_trgm.similarity_threshold', '0.3', true)`, lock lemmas/cluster, `_identity_epoch_lock`, `_GATHER_NEIGHBORHOOD_MANY`, `_SELECT_PROFILE_MEMBER_IDS_MANY`, `_LOCK_ENTITIES_BATCH` / `_TRY_LOCK_ENTITIES_BATCH`, `SELECT ... FOR UPDATE / FOR SHARE SKIP LOCKED`, `_load_salient_facts_many` (1–4 chunks of 64, ~2–3 avg), `entity_vectors`, `_SELECT_RESOLUTION_EXCLUSIONS`, `COMMIT` = **~13 RTTs** (~100–150 ms local DB+Python, ~230–280 ms WAN).
 
-| Workload (measured shape: $E=1{,}133$, $L=3{,}862$) | Tasks | Queries / task | Total queries | Max task time (WAN) | Total time (Local / WAN) |
-|---|---:|---:|---:|---:|---:|
-| **0% profiles changed** | 5 refresh + 16 recluster (21) | 32–44 | **~815** *(352× fewer)* | **~1–2 s** | **~5–8 s / ~19 s** |
-| **100% profiles changed** (18 embed calls) | 5 refresh + 16 recluster (21) | 44–64 | **~960** | **~10 s** | **~42 s / ~66 s** |
-| **10× corpus** ($E=11{,}330$, $L=38{,}620$, 100% changed) | 45 refresh + 151 recluster | 44–64 | ~9,500 | **~10 s** *(O(1) per task!)* | scales linearly in task count, never per-task time |
-| **Worst-case single task** (256 changed + 3× optimistic retries + slow 10 s embedder, or auto-merge storm capped at 64 refreshes) | 1 | ≤ 192 | — | **~45–125 s** | **≥ 14× headroom below 1,800 s** |
+| Workload (measured shape: $E=1{,}133$, $L=3{,}862$) | Queries / RTTs | Local time | WAN time (10 ms RTT) | Per-lemma WAN |
+|---|---:|---:|---:|---:|
+| **0% profiles changed** (nominal ~65 recluster txns) | **~1,000** *(~285× fewer)* | **~8–11 s** | **~17–21 s** | **~4.5–5.0 ms/lemma** |
+| **0% profiles changed** (zero-overlap worst case, 120 txns) | **~1,950** | **~10–13 s** | **~30–33 s** | **~8.0 ms/lemma** |
+| **100% profiles changed** (18 embed batches × 2 s) | **~1,180** | **~45–48 s** | **~56–60 s** | **~15 ms/lemma** |
+
+**Linear residual bound (single worker task):**
+
+- Proposal-only / 0%-changed convergence (~4.5–5.0 ms/lemma WAN) reaches the 1,800 s hosted cap at **~360,000–400,000 touched lemmas** (~95–105× the measured 3,862-lemma document).
+- 100%-changed convergence (~15 ms/lemma WAN at 3.4 lemmas/entity) reaches 1,800 s in one attempt at **~120,000 touched lemmas** (~35,000 changed entities in a single document task), and §1's chunk-committed refresh preserves completed 64-entity chunks across retries.
 
 ## 4. Options considered and rejected
 
 1. **Skip `recluster_entities` when `result.updated == False`.** Rejected: breaks behavioural equivalence. If a worker crashes after committing updated profiles and before clustering, a retry sees `updated == False` and would skip clustering permanently. Likewise, a proposal-only pass that earlier deferred on a busy or unprofiled peer relies on a later nomination (`has_evidence == True`) once peers are profiled.
-2. **Raise timeouts or add a hosted-only async bypass.** Rejected: 1,800 s is Cloud Tasks' hard platform limit, unbounded loops still fail on larger corpora, and hosted-only divergence violates D60/D61.
-3. **Self-chain `adjudicate_supersession`, `label_relation`, and `reconcile` in place using `component_version` suffixes.** Rejected: duplicates continuation state across four handlers and breaks [`PipelineReadinessCatalog.inspect`](../../src/rememberstack/spine/readiness.py#L113-L395) on terminal `label_relation`, whose fixed `(version_id, label_relation, component_version)` row would mark `succeeded` (and report `ready=True`) while later slices are still pending or dead-lettered.
-4. **Always enqueue a separate `REFRESH_PROFILE` task from every caller.** Rejected: single-entity `adjudicate_observations` and `fact_application` `label_relation` tasks run hundreds of times per document and complete inline in ~20 ms; always offloading would add ~1,000 extra tasks per document for zero benefit. Running slice 0 inline and overflowing to `REFRESH_PROFILE` only when work exceeds one slice gives zero overhead on small units and strict bounds on large ones.
-5. **Wall-clock deadline inside handlers to decide when to yield.** Rejected: violates the no-timing-dependent-correctness constraint and causes slice boundaries to vary with network jitter or host speed, complicating replay verification. Pure deterministic count caps guarantee identical slice boundaries everywhere.
-6. **New coordination table, lock, gate, or scheduler for convergence cursors.** Rejected: unnecessary machinery. `processing_state` already provides atomic completion + follow-up enqueue (`WorkLedger.complete`), retries, DLQ, and `FORGOTTEN_WORK` scrubbing (D159).
-7. **Re-query a SQL scope (`version_relations` / `document_facts`) with recursive `merged_into` expansion on every `recluster` slice.** Rejected: under `auto_merge_enabled=True`, an auto-merge in slice $k$ redirects an endpoint to a survivor whose aliases were not in the initial `_SELECT_ENTITY_LEMMAS` set; re-walking `merged_into` in slice $k+1$ would nominate extra lemmas not nominated by the current single-pass code (breaking strict replay equivalence and violating `registries_design.md` §6's rule against recursive merge nomination). Freezing sorted `entity_ids` once in step 1's `payload` and pointing steps $2 \dots K$ at step 1's `processing_id` achieves both exact set equivalence and $O(1)$ (~300-byte) payloads on steps $2 \dots K$.
-8. **Drop `FOR UPDATE` / `FOR SHARE` row locks on `entities` during profile attestation.** Rejected: [`enqueue_fact_projection_repair`](../../src/rememberstack/spine/apply_fact_decision.py#L498-L517) clears a relation's `object` entity profile while holding only `:obs:{subject_root}`, not `:obs:{object_root}`. Row locks on `entities` in `ORDER BY entity_id` remain required to prevent a concurrent relation write from clearing an entity's profile mid-attestation or mid-commit.
-9. **Fan out `recluster` slices in parallel for one document.** Rejected: under `auto_merge_enabled=True`, parallel slices serialize on `{deployment}:cluster` and break deterministic ascending `normalized_lemma` order. Sequential chaining preserves exact order and needs no fan-in barrier.
-10. **Remove `refresh_for_facts` from `adjudicate_supersession` or `label_relation`.** Rejected: `adjudicate_supersession` refreshes relation `object` endpoints not covered by per-subject `adjudicate_observations`, and version-level `label_relation` converges the full document after reconciliation and fact labeling complete. Changing which stages trigger convergence could alter timing of merge proposals or profiles.
+2. **Raise timeouts or add a hosted-only async bypass.** Rejected: 1,800 s is Cloud Tasks' hard platform limit, and hosted-only divergence violates D60/D61.
+3. **Ledger continuation of converging refresh.** Not part of D164 (recorded as a documented follow-up with explicit trigger in [design §4](../designs/bounded_profile_convergence_design.md#4-residual-bound)): fixing the per-unit SQL and batching root causes cuts the measured job from ~3,766 s WAN to ~17–21 s WAN (~85–105× headroom below 1,800 s, linear ceiling ~360,000–400,000 touched lemmas). Adding cross-task continuation machinery before workloads approach that ceiling is unnecessary complexity.
+4. **Drop `FOR UPDATE` / `FOR SHARE` row locks on `entities` during profile attestation.** Rejected: [`enqueue_fact_projection_repair`](../../src/rememberstack/spine/apply_fact_decision.py#L498-L517) clears a relation's `object` entity profile while holding only `:obs:{subject_root}`, not `:obs:{object_root}`. Row locks on `entities` in `ORDER BY entity_id` remain required to prevent a concurrent relation write from clearing an entity's profile mid-attestation or mid-commit.
+5. **Remove `refresh_for_facts` from `adjudicate_supersession` or `label_relation`.** Rejected: `adjudicate_supersession` refreshes relation `object` endpoints not covered by per-subject `adjudicate_observations`, and version-level `label_relation` converges the full document after reconciliation and fact labeling complete. Changing which stages trigger convergence could alter timing of merge proposals or profiles.

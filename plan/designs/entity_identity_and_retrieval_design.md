@@ -335,11 +335,9 @@ bounded set of supported, open-ended observation statements and canonical
 relation prose (`valid_until IS NULL`, a deliberate stable projection so a timed
 fact cannot expire without an evidence event to trigger refresh), joins the leading statements
 into `profile_summary`, and
-embeds `name + summary + salient facts` under `entity-profile-v2`. It runs
-after evidence add/recount/supersession, merge/un-merge, terminal human
-review, archive, and the forget sweep; worker callers execute slice 0 inline
-and overflow larger batches into bounded `PipelineStage.REFRESH_PROFILE` ledger
-continuations ([D164](bounded_profile_convergence_design.md)). Survivor profiles aggregate the complete
+embeds `name + summary + salient facts` under `entity-profile-v2`. It is
+composed synchronously after evidence add/recount/supersession, merge/un-merge, terminal human
+review, archive, and the forget sweep. Survivor profiles aggregate the complete
 redirect closure. Merged members retain separately attested member-local profiles solely for
 joint neighborhood re-decision; retired rows clear, and public resolution/search still exposes
 only active survivors. Deployment setup keyset-
@@ -457,10 +455,9 @@ allow one coherent pass to proceed and make the other defer without a cycle.
 This is local convergence, not a deployment sweep: gather starts from the
 touched alias lemma, applies existing blocking reach (using the existing
 `ix_aliases_lemma_trgm` and `ix_aliases_lemma_dm` GIN indexes) and black-hole
-bounds, batches attestation across up to 64 lemmas / 256 entities per
-transaction (committing and refreshing immediately on any auto-merge mutation),
-and continues across bounded `PipelineStage.REFRESH_PROFILE` ledger slices when
-a worker task exceeds one deterministic slice ([D164](bounded_profile_convergence_design.md)). Failure to converge does not roll back already-durable facts
+bounds, and batches attestation across up to 64 lemmas / 256 entities per
+transaction (committing and refreshing immediately on any auto-merge mutation,
+[D164](bounded_profile_convergence_design.md)). Failure to converge does not roll back already-durable facts
 or profiles. The ordinary worker retry replays the idempotent nomination; an
 operator can inspect or replay queued proposals. Merge and unmerge continue to
 refresh affected profiles through the non-recursive base refresher so a merge

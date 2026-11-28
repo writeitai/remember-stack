@@ -4708,12 +4708,12 @@ query principle remains; only its public Cypher surface is removed.
 
 ## D99. Identity uncertainty is provisional and converges after profile publication
 
-> **Refined by [D164](#d164-bound-converging-profile-refresh-in-ledger-slices-and-batch-evidence-and-neighborhood-loads) (2026-11-28).**
+> **Refined by [D164](#d164-batch-converging-profile-refresh-and-index-neighborhood-gather) (2026-11-28).**
 > Multi-entity profile refresh commits per 64-entity chunk with batched lock and
-> evidence loads, neighborhood convergence uses GIN-indexed batched gather and
-> attestation, and worker tasks exceeding one deterministic slice continue via
-> `PipelineStage.REFRESH_PROFILE` work-ledger rows. All D99 fail-closed,
-> lock-order, coalescing, and convergence invariants remain binding.
+> evidence loads, and neighborhood convergence uses GIN-indexed batched gather
+> and attestation (with matching partial salience indexes on `observations` and
+> `relations`). All D99 fail-closed, lock-order, coalescing, and convergence
+> invariants remain binding.
 
 > **D151 partial supersession (2026-11-10).** Resolver matches now commit
 > against their recorded evidence after source/canonical-target checks;
@@ -8804,7 +8804,7 @@ inputs.
 [Qualification](plan/designs/shared_retrieval_eligibility_design.md#91-d163-fact-path-qualification) ·
 [Hosted evidence](plan/analysis/evidence_driven_fact_eligibility_20261127.md)
 
-## D164. Bound converging profile refresh in ledger slices and batch evidence and neighborhood loads
+## D164. Batch converging profile refresh and index neighborhood gather
 
 **Status:** accepted (design). **Date:** 2026-11-28.
 **Refines:** D99's profile-refresh and neighborhood-convergence execution.
@@ -8813,22 +8813,21 @@ Run `EntityProfileRefresher.refresh_many` in 64-entity prepare → embed → com
 batched closure, sorted `:obs:` lock, `entities FOR UPDATE`, `_load_salient_facts_many`, and
 fail-closed clear/update queries so completed chunks commit durably and retries skip already
 current profiles. Rewrite `_GATHER_NEIGHBORHOOD` to `UNION` two GIN-indexable branches
-(`normalized_lemma % lemma` with `SET LOCAL pg_trgm.similarity_threshold = 0.3` and
+(`normalized_lemma % lemma AND similarity(...) >= 0.3` with transaction-local
+`set_config('pg_trgm.similarity_threshold', '0.3', true)`, plus
 `daitch_mokotoff(...) && daitch_mokotoff(...)`) over existing `aliases` indexes, add three
 online `CREATE INDEX CONCURRENTLY` partial salience indexes on `observations` and `relations`
-(`WHERE invalidated_at IS NULL AND evidence_count > 0`, restoring D118/D140 prefix scans), and
-batch neighborhood attestation over up to 64 lemmas / 256 entities per transaction (immediately
-committing and refreshing on any `auto_merge_enabled=True` mutation).
+(`WHERE invalidated_at IS NULL AND evidence_count > 0`, replacing the stale `valid_until IS NULL`
+filter from `p9_16_0037`), and batch neighborhood attestation over up to 64 lemmas / 256 entities
+per transaction (immediately committing and refreshing on any `auto_merge_enabled=True` mutation).
 
-Bound every worker task to deterministic unit slices (`256` refresh entities, `256` recluster
-lemmas, `64` merge-refreshed entities — ≤ 125 s worst-case WAN, ≥ 14× below the 1,800 s hosted
-cap, no timing-dependent branching, no new config knobs). Worker callers run slice 0 inline and
-overflow remaining work into the existing unlaned `PipelineStage.REFRESH_PROFILE` stage (wired
-identically on self-host and hosted) with deterministic `component_version` keys, a frozen
-target list stored once on step 1, O(1) continuation payloads on steps ≥ 2, atomic downstream
-follow-ups on the final slice, readiness tracking on existing `document_version` rows, and
-automatic D159 `FORGOTTEN_WORK` scrubbing. D56 reuse keys and published LoCoMo/BEAM identity
-and retrieval semantics are unchanged.
+Callers, worker stages, payloads, readiness checks, component versions, D56 reuse keys, and
+published LoCoMo/BEAM identity and retrieval semantics stay unchanged. On the measured production
+shape (1,364 active / 1,133 profiled entities, 3,862 lemmas), this cuts converging refresh from
+~287,052 queries / 893 s locally (~3,766 s WAN) to ~1,000 queries / ~8–11 s locally (~17–21 s
+over a 10 ms-RTT WAN), leaving a linear single-task ceiling of ~360,000–400,000 touched lemmas
+(0% changed) or ~120,000 touched lemmas (100% changed). Ledger continuation of converging refresh
+is recorded as a follow-up outside D164 if real workloads approach the 1,800 s hosted cap.
 
 [Design](plan/designs/bounded_profile_convergence_design.md) ·
 [Analysis](plan/analysis/bounded_profile_convergence_analysis.md)

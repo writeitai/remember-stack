@@ -173,8 +173,8 @@ For bounded legible identity labels in image observations, with independent OCR
 and explicit cache/downstream costs, see [media §2](designs/media_design.md#2-converter-routes-extends-the-d38-router-table)
 and the [visual-label analysis](analysis/visual_identity_text_20261113.md).
 
-For bounding converging profile refresh and neighborhood clustering below the
-1,800 s hosted task cap via batched evidence/neighborhood loads, GIN-indexed
-gather, and `REFRESH_PROFILE` ledger continuations, see
+For batched chunk-committed profile refresh, GIN-indexed neighborhood gather,
+matching salience partial indexes, and batched neighborhood attestation (plus
+the residual single-task bound), see
 [D164's design](designs/bounded_profile_convergence_design.md) and its
 [analysis](analysis/bounded_profile_convergence_analysis.md).
