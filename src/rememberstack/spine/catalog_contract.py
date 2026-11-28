@@ -278,6 +278,7 @@ EXPECTED_INDEXES: Final = (
     "ix_observations_contradiction",
     "ix_observations_entity",
     "ix_observations_embedding_hnsw",
+    "ix_observations_profile_salience_v2",
     "ix_obsevidence_claim",
     "ix_predicates_other",
     "ix_procstate_dlq",
@@ -290,6 +291,8 @@ EXPECTED_INDEXES: Final = (
     "ix_relations_live",
     "ix_relations_embedding_hnsw",
     "ix_relations_predicate",
+    "ix_relations_profile_object_salience_v2",
+    "ix_relations_profile_subject_salience_v2",
     "ix_relevidence_claim",
     "ix_resdec_entity",
     "ix_resdec_entity_live",
@@ -417,6 +420,11 @@ DECISION_OBJECTS: Final = {
     "D159": ("forgets", "ix_forgets_content"),
     "D162": ("chunks", "ix_chunks_split_version"),
     "D163": ("v_memory_claim_history_by_id", "v_memory_entity_survivor"),
+    "D164": (
+        "ix_observations_profile_salience_v2",
+        "ix_relations_profile_subject_salience_v2",
+        "ix_relations_profile_object_salience_v2",
+    ),
     "D79": ("document_structure_generations", "document_skeleton_checks"),
     "D91": (
         "surface_cost_ledger",
