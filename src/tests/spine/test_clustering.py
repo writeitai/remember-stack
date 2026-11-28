@@ -735,6 +735,7 @@ def test_clustering_redirect_walks_are_anchored() -> None:
 
     for statement in (
         clustering._GATHER_NEIGHBORHOOD,
+        clustering._GATHER_NEIGHBORHOOD_MANY,
         clustering._SELECT_PIECE_ROOTS,
         clustering._SELECT_SURVIVOR_ROOT,
         clustering._SELECT_ENTITY_ROOT_AND_STATUS,
