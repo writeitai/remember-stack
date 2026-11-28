@@ -4708,6 +4708,13 @@ query principle remains; only its public Cypher surface is removed.
 
 ## D99. Identity uncertainty is provisional and converges after profile publication
 
+> **Refined by [D164](#d164-bound-converging-profile-refresh-in-ledger-slices-and-batch-evidence-and-neighborhood-loads) (2026-11-28).**
+> Multi-entity profile refresh commits per 64-entity chunk with batched lock and
+> evidence loads, neighborhood convergence uses GIN-indexed batched gather and
+> attestation, and worker tasks exceeding one deterministic slice continue via
+> `PipelineStage.REFRESH_PROFILE` work-ledger rows. All D99 fail-closed,
+> lock-order, coalescing, and convergence invariants remain binding.
+
 > **D151 partial supersession (2026-11-10).** Resolver matches now commit
 > against their recorded evidence after source/canonical-target checks;
 > new-entity decisions recheck bounded identity memberships separately.
@@ -8796,3 +8803,32 @@ inputs.
 [Fact path](plan/designs/shared_retrieval_eligibility_design.md#43-facts-one-source-qualified-projection-one-endpoint-rule) ·
 [Qualification](plan/designs/shared_retrieval_eligibility_design.md#91-d163-fact-path-qualification) ·
 [Hosted evidence](plan/analysis/evidence_driven_fact_eligibility_20261127.md)
+
+## D164. Bound converging profile refresh in ledger slices and batch evidence and neighborhood loads
+
+**Status:** accepted (design). **Date:** 2026-11-28.
+**Refines:** D99's profile-refresh and neighborhood-convergence execution.
+
+Run `EntityProfileRefresher.refresh_many` in 64-entity prepare → embed → commit chunks with
+batched closure, sorted `:obs:` lock, `entities FOR UPDATE`, `_load_salient_facts_many`, and
+fail-closed clear/update queries so completed chunks commit durably and retries skip already
+current profiles. Rewrite `_GATHER_NEIGHBORHOOD` to `UNION` two GIN-indexable branches
+(`normalized_lemma % lemma` with `SET LOCAL pg_trgm.similarity_threshold = 0.3` and
+`daitch_mokotoff(...) && daitch_mokotoff(...)`) over existing `aliases` indexes, add three
+online `CREATE INDEX CONCURRENTLY` partial salience indexes on `observations` and `relations`
+(`WHERE invalidated_at IS NULL AND evidence_count > 0`, restoring D118/D140 prefix scans), and
+batch neighborhood attestation over up to 64 lemmas / 256 entities per transaction (immediately
+committing and refreshing on any `auto_merge_enabled=True` mutation).
+
+Bound every worker task to deterministic unit slices (`256` refresh entities, `256` recluster
+lemmas, `64` merge-refreshed entities — ≤ 125 s worst-case WAN, ≥ 14× below the 1,800 s hosted
+cap, no timing-dependent branching, no new config knobs). Worker callers run slice 0 inline and
+overflow remaining work into the existing unlaned `PipelineStage.REFRESH_PROFILE` stage (wired
+identically on self-host and hosted) with deterministic `component_version` keys, a frozen
+target list stored once on step 1, O(1) continuation payloads on steps ≥ 2, atomic downstream
+follow-ups on the final slice, readiness tracking on existing `document_version` rows, and
+automatic D159 `FORGOTTEN_WORK` scrubbing. D56 reuse keys and published LoCoMo/BEAM identity
+and retrieval semantics are unchanged.
+
+[Design](plan/designs/bounded_profile_convergence_design.md) ·
+[Analysis](plan/analysis/bounded_profile_convergence_analysis.md)
