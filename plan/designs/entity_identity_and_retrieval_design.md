@@ -355,9 +355,13 @@ Hot-path redirect traversal uses recursive CTEs anchored at the requested ids ra
 deployment-wide survivor view. No queued stale snapshot can overwrite newer evidence: the
 refresher snapshots under the identity/evidence locks, releases the transaction for the provider
 call, then reacquires the locks and rebuilds the exact input. A changed hash discards and meters
-the stale vector and triggers a bounded retry rather than writing it. Multi-entity refreshes use
-bounded provider batches, but each entity still revalidates and commits independently. Salient
-facts use index-backed per-member/per-endpoint prefix scans before the final bounded entity rank,
+the stale vector and triggers a bounded retry rather than writing it. Multi-entity refreshes
+prepare all pending targets in 64-entity batched transactions (committing all fail-closed
+clears before any provider call), then embed, revalidate, and commit per 64-text batch so
+completed batches commit durably and retries skip current profiles, while each entity still
+revalidates its exact `input_hash` before commit ([D164](bounded_profile_convergence_design.md#1-batched-profile-refresh-entityprofilerefresher)). Salient
+facts use index-backed per-member/per-endpoint prefix scans (`WHERE invalidated_at IS NULL AND
+evidence_count > 0`) before the final bounded entity rank,
 so a hub cannot turn profile refresh into a deployment-wide fact sort under lock. Worker-side
 contention exhaustion leaves the stale cache empty and completes already-durable evidence work;
 the later evidence mutation owns another refresh, preventing paid normalization replay and DLQ.
@@ -450,8 +454,11 @@ their blocking neighborhoods overlap, the sorted nonblocking evidence locks
 allow one coherent pass to proceed and make the other defer without a cycle.
 
 This is local convergence, not a deployment sweep: gather starts from the
-touched alias lemma, applies existing blocking reach and black-hole bounds, and
-records a report. Failure to converge does not roll back already-durable facts
+touched alias lemma, applies existing blocking reach (using the existing
+`ix_aliases_lemma_trgm` and `ix_aliases_lemma_dm` GIN indexes) and black-hole
+bounds, and batches attestation across up to 64 lemmas / 256 entities per
+transaction (committing and refreshing immediately on any auto-merge mutation,
+[D164](bounded_profile_convergence_design.md)). Failure to converge does not roll back already-durable facts
 or profiles. The ordinary worker retry replays the idempotent nomination; an
 operator can inspect or replay queued proposals. Merge and unmerge continue to
 refresh affected profiles through the non-recursive base refresher so a merge

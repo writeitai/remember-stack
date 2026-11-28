@@ -4708,6 +4708,15 @@ query principle remains; only its public Cypher surface is removed.
 
 ## D99. Identity uncertainty is provisional and converges after profile publication
 
+> **Refined by [D164](#d164-batch-converging-profile-refresh-and-index-neighborhood-gather) (2026-11-28).**
+> Multi-entity profile refresh prepares all pending targets in 64-entity batched
+> transactions (preserving fail-closed clearing before any provider call) and then
+> embeds, revalidates, and commits per 64-text batch; neighborhood convergence uses
+> GIN-indexed batched gather and attestation (with matching partial salience indexes
+> on plain tables `observations` and `relations` built and swapped concurrently to
+> replace the stale `p9_16_0037` indexes). All D99 fail-closed, lock-order,
+> coalescing, and convergence invariants remain binding.
+
 > **D151 partial supersession (2026-11-10).** Resolver matches now commit
 > against their recorded evidence after source/canonical-target checks;
 > new-entity decisions recheck bounded identity memberships separately.
@@ -8796,3 +8805,49 @@ inputs.
 [Fact path](plan/designs/shared_retrieval_eligibility_design.md#43-facts-one-source-qualified-projection-one-endpoint-rule) ·
 [Qualification](plan/designs/shared_retrieval_eligibility_design.md#91-d163-fact-path-qualification) ·
 [Hosted evidence](plan/analysis/evidence_driven_fact_eligibility_20261127.md)
+
+## D164. Batch converging profile refresh and index neighborhood gather
+
+**Status:** accepted (design). **Date:** 2026-11-28.
+**Refines:** D99's profile-refresh and neighborhood-convergence execution.
+
+Run `EntityProfileRefresher.refresh_many` per optimistic attempt by first executing batched
+64-entity prepare transactions across all pending targets (using batched closures, pre-sorted
+`text[]` `{dep}:obs:{member}` advisory locks under the chunk-wide 15 s `statement_timeout`,
+waiting `entities ORDER BY entity_id FOR UPDATE`, `_load_salient_facts_many`, and batched
+fail-closed clears; continuing remaining chunks on a lock timeout before raising) so every
+stale target is fail-closed cleared before the first provider call. Then embed, revalidate,
+and commit per dense 64-text batch with byte-identical `EmbeddingRequest.texts` batches and
+`call_key`s (skipping rows already current at commit with `updated=False` and verifying the
+batched `UPDATE ... RETURNING entity_id` ID set matches expected writes, raising on mismatch)
+so completed batches commit durably and retries skip already-current profiles.
+
+Rewrite `_GATHER_NEIGHBORHOOD` to `UNION` two GIN-indexable branches (`normalized_lemma % lemma
+AND similarity(...) >= 0.3` with transaction-local `set_config('pg_trgm.similarity_threshold',
+'0.3', true)`, plus `daitch_mokotoff(...) && daitch_mokotoff(...)`) over existing `aliases`
+indexes. On plain tables `observations` and `relations` (`pg_class.relkind = 'r'`), build three
+matching partial salience indexes (`*_v2`, `WHERE invalidated_at IS NULL AND evidence_count > 0`)
+online via plain `CREATE INDEX CONCURRENTLY` inside `autocommit_block()` (refusing `--sql` mode,
+resumable with definition verification, invalid own-named rebuild, and collision refusal under
+D161's `lock_timeout` and bounded `55P03` retry), then drop the three reader-less `p9_16_0037`
+legacy indexes in the same migration with `DROP INDEX CONCURRENTLY IF EXISTS` after `*_v2`
+validation (D160; zero `ACCESS EXCLUSIVE` locks). Batch neighborhood attestation over up to 64
+slots / 256 entities per transaction in exact `_SELECT_ENTITY_LEMMAS` SQL collation order
+(re-normalising each row and returning one `NeighborhoodReport` per input slot), using pre-sorted
+`text[]` `:obs:` locks, waiting `ORDER BY entity_id FOR UPDATE` on surviving entities in both
+modes (deferring only on failed `:obs:` try-locks in proposal-only mode), one
+`_load_salient_facts_many` call over deduplicated surviving entities, and immediate commit + base
+refresh on any `auto_merge_enabled=True` mutation.
+
+Callers, worker stages, payloads, readiness checks, component versions, D56 reuse keys, and
+published LoCoMo/BEAM identity and retrieval semantics stay unchanged. On the measured
+production shape (1,364 active / 1,133 profiled entities, 3,862 lemmas), this cuts converging
+refresh from ~287,052 queries / 893 s locally (~3,766 s WAN) to ~930 queries / ~8–11 s locally
+(~17–20 s over a 10 ms-RTT WAN). Sub-linear / cross-task ledger continuation is an explicit
+non-goal of D164 — single-task convergence remains linear (modelled ceiling ~375,000–420,000
+touched lemmas at 0% changed or ~120,000 at 100% changed against the 1,800 s hosted cap) and
+is recorded separately as an unchosen proposal with its adoption trigger.
+
+[Design](plan/designs/bounded_profile_convergence_design.md) ·
+[Analysis](plan/analysis/bounded_profile_convergence_analysis.md) ·
+[Unchosen proposal](plan/proposals/ledger_continued_profile_convergence.md)
