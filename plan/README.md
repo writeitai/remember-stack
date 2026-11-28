@@ -174,8 +174,9 @@ and explicit cache/downstream costs, see [media §2](designs/media_design.md#2-c
 and the [visual-label analysis](analysis/visual_identity_text_20261113.md).
 
 For batched profile refresh (all-targets batched prepare with per-64-text-batch
-durable commits), GIN-indexed neighborhood gather, matching partitioned salience
-partial indexes, and batched neighborhood attestation, see
+durable commits), GIN-indexed neighborhood gather, matching partial salience
+indexes on `observations` and `relations` (built and swapped concurrently), and
+batched neighborhood attestation, see
 [D164's design](designs/bounded_profile_convergence_design.md) and its
 [analysis](analysis/bounded_profile_convergence_analysis.md). Cross-task ledger
 continuation of converging refresh remains an

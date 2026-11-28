@@ -4712,10 +4712,10 @@ query principle remains; only its public Cypher surface is removed.
 > Multi-entity profile refresh prepares all pending targets in 64-entity batched
 > transactions (preserving fail-closed clearing before any provider call) and then
 > embeds, revalidates, and commits per 64-text batch; neighborhood convergence uses
-> GIN-indexed batched gather and attestation (with matching partitioned partial
-> salience indexes on `observations` and `relations` replacing the stale `p9_16_0037`
-> indexes). All D99 fail-closed, lock-order, coalescing, and convergence invariants
-> remain binding.
+> GIN-indexed batched gather and attestation (with matching partial salience indexes
+> on plain tables `observations` and `relations` built and swapped concurrently to
+> replace the stale `p9_16_0037` indexes). All D99 fail-closed, lock-order,
+> coalescing, and convergence invariants remain binding.
 
 > **D151 partial supersession (2026-11-10).** Resolver matches now commit
 > against their recorded evidence after source/canonical-target checks;
@@ -8818,22 +8818,26 @@ waiting `entities ORDER BY entity_id FOR UPDATE`, `_load_salient_facts_many`, an
 fail-closed clears; continuing remaining chunks on a lock timeout before raising) so every
 stale target is fail-closed cleared before the first provider call. Then embed, revalidate,
 and commit per dense 64-text batch with byte-identical `EmbeddingRequest.texts` batches and
-`call_key`s so completed batches commit durably and retries skip already-current profiles.
+`call_key`s (skipping rows already current at commit with `updated=False` and verifying the
+batched `UPDATE ... RETURNING entity_id` ID set matches expected writes, raising on mismatch)
+so completed batches commit durably and retries skip already-current profiles.
 
 Rewrite `_GATHER_NEIGHBORHOOD` to `UNION` two GIN-indexable branches (`normalized_lemma % lemma
 AND similarity(...) >= 0.3` with transaction-local `set_config('pg_trgm.similarity_threshold',
 '0.3', true)`, plus `daitch_mokotoff(...) && daitch_mokotoff(...)`) over existing `aliases`
-indexes. Build three matching partitioned partial salience indexes (`*_v2`, `WHERE
-invalidated_at IS NULL AND evidence_count > 0`) on `observations` and `relations` using D153's
-resumable concurrent-index procedure under D161's short lock timeout and `55P03` retry, then
-drop the three reader-less `p9_16_0037` legacy indexes in the same migration after `*_v2`
-validation (D160). Batch neighborhood attestation over up to 64 slots / 256 entities per
-transaction in exact `_SELECT_ENTITY_LEMMAS` SQL collation order (re-normalising each row and
-returning one `NeighborhoodReport` per input slot), using pre-sorted `text[]` `:obs:` locks,
-waiting `ORDER BY entity_id FOR UPDATE` on surviving entities in both modes (deferring only on
-failed `:obs:` try-locks in proposal-only mode), one `_load_salient_facts_many` call over
-deduplicated surviving entities, and immediate commit + base refresh on any
-`auto_merge_enabled=True` mutation.
+indexes. On plain tables `observations` and `relations` (`pg_class.relkind = 'r'`), build three
+matching partial salience indexes (`*_v2`, `WHERE invalidated_at IS NULL AND evidence_count > 0`)
+online via plain `CREATE INDEX CONCURRENTLY` inside `autocommit_block()` (refusing `--sql` mode,
+resumable with definition verification, invalid own-named rebuild, and collision refusal under
+D161's `lock_timeout` and bounded `55P03` retry), then drop the three reader-less `p9_16_0037`
+legacy indexes in the same migration with `DROP INDEX CONCURRENTLY IF EXISTS` after `*_v2`
+validation (D160; zero `ACCESS EXCLUSIVE` locks). Batch neighborhood attestation over up to 64
+slots / 256 entities per transaction in exact `_SELECT_ENTITY_LEMMAS` SQL collation order
+(re-normalising each row and returning one `NeighborhoodReport` per input slot), using pre-sorted
+`text[]` `:obs:` locks, waiting `ORDER BY entity_id FOR UPDATE` on surviving entities in both
+modes (deferring only on failed `:obs:` try-locks in proposal-only mode), one
+`_load_salient_facts_many` call over deduplicated surviving entities, and immediate commit + base
+refresh on any `auto_merge_enabled=True` mutation.
 
 Callers, worker stages, payloads, readiness checks, component versions, D56 reuse keys, and
 published LoCoMo/BEAM identity and retrieval semantics stay unchanged. On the measured

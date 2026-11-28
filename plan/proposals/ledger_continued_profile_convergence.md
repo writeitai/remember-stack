@@ -5,7 +5,7 @@
 
 ## Problem and proposed alternative
 
-Under D164, `ConvergingProfileRefresher` executes inside the calling worker task (`adjudicate_supersession`, `label_relation`, `reconcile`, `adjudicate_observations`, `forget`), keeping single-task wall time linear in touched lemmas $L$ and changed entities $E$. On the measured production shape (1,364 active / 1,133 profiled entities, 3,862 touched lemmas), D164 reduces a ~3,766 s WAN run to ~17–21 s (~85–105× below the 1,800 s hosted Cloud Tasks / Cloud Run ceiling), giving a modelled single-task ceiling of ~360,000–400,000 touched lemmas (0% changed) or ~120,000 touched lemmas (100% changed).
+Under D164, `ConvergingProfileRefresher` executes inside the calling worker task (`adjudicate_supersession`, `label_relation`, `reconcile`, `adjudicate_observations`, `forget`), keeping single-task wall time linear in touched lemmas $L$ and changed entities $E$. On the measured production shape (1,364 active / 1,133 profiled entities, 3,862 touched lemmas), D164 reduces a ~3,766 s WAN run to ~17–20 s (~90–105× below the 1,800 s hosted Cloud Tasks / Cloud Run ceiling), giving a modelled single-task ceiling of ~375,000–420,000 touched lemmas (0% changed) or ~120,000 touched lemmas (100% changed).
 
 If future workloads routinely exceed that single-task bound, the unchosen alternative is to split large refresh and recluster passes across chained work-ledger tasks using the existing `PipelineStage.REFRESH_PROFILE` stage:
 
