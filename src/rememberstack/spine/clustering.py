@@ -12,7 +12,6 @@ the black-hole guard tightens the bar on runaway blobs.
 """
 
 import hashlib
-import math
 from typing import Final
 from uuid import NAMESPACE_URL
 from uuid import UUID
@@ -1065,8 +1064,12 @@ def _membership_snapshot(
 
 
 def _vector_norm(vector: tuple[float, ...]) -> float:
-    """Euclidean L2 norm of one vector."""
-    return math.sumprod(vector, vector) ** 0.5
+    """Euclidean L2 norm of one vector, with the exact pre-D164 arithmetic.
+
+    Clustering decisions compare these distances against a cut and break
+    ties on them, so the summation order and precision must not change.
+    """
+    return sum(x * x for x in vector) ** 0.5
 
 
 def _cosine(
@@ -1083,7 +1086,7 @@ def _cosine(
     right_norm = _vector_norm(b) if norm_b is None else norm_b
     if left_norm == 0.0 or right_norm == 0.0:
         return 0.0
-    return math.sumprod(a, b) / (left_norm * right_norm)
+    return sum(x * y for x, y in zip(a, b, strict=True)) / (left_norm * right_norm)
 
 
 def _centroid(vectors: list[tuple[float, ...]]) -> tuple[float, ...]:
