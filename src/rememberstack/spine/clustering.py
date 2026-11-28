@@ -37,7 +37,6 @@ from rememberstack.spine.document_bindings import DOCUMENT_BINDING_GENERATION
 from rememberstack.spine.entity_registry import normalized_lemma
 from rememberstack.spine.profile_refresher import attest_profile_entities_batch
 from rememberstack.spine.profile_refresher import BatchProfileAttestation
-from rememberstack.spine.profile_refresher import current_profile_entity_ids
 from rememberstack.spine.profile_refresher import profile_refresh_targets
 
 RECLUSTER_TXN_LEMMAS: Final = 64
@@ -104,7 +103,7 @@ class EntityClusterer:
                         _LOCK_NEIGHBORHOOD, {"key": f"{deployment_id}:cluster"}
                     )
                     connection.execute(
-                        _LOCK_IDENTITY_EXCLUSIVE,
+                        _identity_epoch_lock(auto_merge_enabled=True),
                         {"key": f"{deployment_id}:identity-epoch"},
                     )
                     acquired_slots = window
@@ -126,7 +125,7 @@ class EntityClusterer:
                             acquired_slots.append((slot_idx, lemma))
                     if acquired_slots:
                         connection.execute(
-                            _LOCK_IDENTITY_SHARED,
+                            _identity_epoch_lock(auto_merge_enabled=False),
                             {"key": f"{deployment_id}:identity-epoch"},
                         )
                 if acquired_slots:
@@ -245,6 +244,8 @@ class EntityClusterer:
                         )
                         all_vectors = {}
                         all_exclusions = frozenset()
+                    batch_vector_norms: dict[str, float] = {}
+                    batch_pair_cosines: dict[tuple[str, str], float] = {}
                     for pos, (slot_idx, lemma) in enumerate(kept_slots):
                         members = members_by_lemma.get(lemma, [])
                         if len(members) < 2:
@@ -274,6 +275,8 @@ class EntityClusterer:
                             members=members,
                             vectors=slot_vectors,
                             exclusions=slot_exclusions,
+                            vector_norms=batch_vector_norms,
+                            pair_cosine_cache=batch_pair_cosines,
                         )
                         reports[slot_idx] = report
                         if self._config.auto_merge_enabled and changed_entity_ids:
@@ -301,94 +304,6 @@ class EntityClusterer:
             )
         return completed_reports
 
-    def recluster_neighborhood(
-        self, *, deployment_id: UUID, surface: str, meter: CostMeterPort | None = None
-    ) -> NeighborhoodReport:
-        """Jointly re-decide the surface's 1-hop neighborhood (nDR).
-
-        Gather: active entities whose aliases block-reach the surface's lemma
-        (trigram + phonetic — the same reach as resolution blocking). Decide:
-        HAC over profile vectors with the distance cut; each multi-entity
-        piece becomes a reversible merge (or a review item above the
-        blast-radius cap). Joint re-decision makes the outcome independent of
-        the order documents arrived in (registries §6).
-        """
-        lemma = normalized_lemma(surface=surface)
-        refresh_entity_ids: tuple[UUID, ...] = ()
-        with self._engine.begin() as connection:
-            if self._config.auto_merge_enabled:
-                connection.execute(
-                    _LOCK_NEIGHBORHOOD, {"key": f"{deployment_id}:cluster"}
-                )
-            elif not bool(
-                connection.execute(
-                    _TRY_LOCK_NEIGHBORHOOD, {"key": f"{deployment_id}:cluster:{lemma}"}
-                ).scalar_one()
-            ):
-                return NeighborhoodReport(members=0)
-            connection.execute(
-                _identity_epoch_lock(
-                    auto_merge_enabled=self._config.auto_merge_enabled
-                ),
-                {"key": f"{deployment_id}:identity-epoch"},
-            )
-            members = self._gather(
-                connection=connection, deployment_id=deployment_id, lemma=lemma
-            )
-            if len(members) < 2:
-                report = NeighborhoodReport(members=len(members))
-            else:
-                current_profile_ids = current_profile_entity_ids(
-                    connection=connection,
-                    deployment_id=deployment_id,
-                    entity_ids=tuple(
-                        UUID(str(member["entity_id"])) for member in members
-                    ),
-                    wait_for_locks=self._config.auto_merge_enabled,
-                )
-                if current_profile_ids is None:
-                    return NeighborhoodReport(members=len(members))
-                vectors = self._entity_index.entity_vectors(
-                    deployment_id=str(deployment_id),
-                    entity_ids=tuple(
-                        str(member["entity_id"])
-                        for member in members
-                        if UUID(str(member["entity_id"])) in current_profile_ids
-                    ),
-                )
-                exclusions = frozenset(
-                    _exclusion_key(left=low, right=high)
-                    for low, high in connection.execute(
-                        _SELECT_RESOLUTION_EXCLUSIONS,
-                        {
-                            "deployment_id": deployment_id,
-                            "entity_ids": [member["entity_id"] for member in members],
-                        },
-                    )
-                )
-                report, changed_entity_ids = self._decide_neighborhood(
-                    connection=connection,
-                    deployment_id=deployment_id,
-                    lemma=lemma,
-                    members=members,
-                    vectors=vectors,
-                    exclusions=exclusions,
-                )
-                if changed_entity_ids:
-                    refresh_entity_ids = profile_refresh_targets(
-                        connection=connection,
-                        deployment_id=deployment_id,
-                        entity_ids=tuple(changed_entity_ids),
-                    )
-        if refresh_entity_ids:
-            self._profile_refresher.refresh_many(
-                deployment_id=deployment_id,
-                entity_ids=refresh_entity_ids,
-                meter=meter,
-                call_key=f"profile:recluster:{lemma}",
-            )
-        return report
-
     def _decide_neighborhood(
         self,
         *,
@@ -398,6 +313,8 @@ class EntityClusterer:
         members: list[dict[str, object]],
         vectors: dict[str, tuple[float, ...]],
         exclusions: frozenset[tuple[str, str]],
+        vector_norms: dict[str, float] | None = None,
+        pair_cosine_cache: dict[tuple[str, str], float] | None = None,
     ) -> tuple[NeighborhoodReport, frozenset[UUID]]:
         """Run HAC, optional split/merge, or review queueing for one neighborhood."""
         # re-deciding the pocket JOINTLY may move a previously-merged
@@ -412,7 +329,12 @@ class EntityClusterer:
             cut = cut / 2.0
             tightened = True
         pieces = _hac_pieces(
-            members=members, vectors=vectors, distance_cut=cut, exclusions=exclusions
+            members=members,
+            vectors=vectors,
+            distance_cut=cut,
+            exclusions=exclusions,
+            vector_norms=vector_norms,
+            pair_cosine_cache=pair_cosine_cache,
         )
         changed_entity_ids: set[UUID] = set()
         if self._config.auto_merge_enabled:
@@ -648,24 +570,6 @@ class EntityClusterer:
             _SUPERSEDE_DECISION,
             {"decision_id": live["decision_id"], "superseded_by": restored_id},
         )
-
-    def _gather(
-        self, *, connection: Connection, deployment_id: UUID, lemma: str
-    ) -> list[dict[str, object]]:
-        """The 1-hop neighborhood, REDIRECTS INCLUDED (Codex review).
-
-        Absorbed entities stay reachable through their aliases and appear as
-        members plus their current survivor root. A current profile vector can
-        support joint re-decision; its absence is ambiguity and cannot split.
-        Hub-triggered 2-hop extension is a documented follow-up.
-        """
-        connection.execute(_SET_SIMILARITY_THRESHOLD, {})
-        return [
-            dict(row)
-            for row in connection.execute(
-                _GATHER_NEIGHBORHOOD, {"deployment_id": deployment_id, "lemma": lemma}
-            ).mappings()
-        ]
 
     def _gather_many(
         self, *, connection: Connection, deployment_id: UUID, lemmas: tuple[str, ...]
@@ -982,6 +886,8 @@ def _hac_pieces(
     vectors: dict[str, tuple[float, ...]],
     distance_cut: float,
     exclusions: frozenset[tuple[str, str]],
+    vector_norms: dict[str, float] | None = None,
+    pair_cosine_cache: dict[tuple[str, str], float] | None = None,
 ) -> tuple[tuple[dict[str, object], ...], ...]:
     """Agglomerative clustering, centroid linkage, cut at `distance_cut`.
 
@@ -989,31 +895,61 @@ def _hac_pieces(
     never merge evidence (the paranoid direction). A durable T4/human
     exclusion is a cannot-link constraint across every proposed cluster pair.
     Deterministic: ties break on entity id, so the same member set always
-    yields the same pieces.
+    yields the same pieces. Optional ``vector_norms`` and ``pair_cosine_cache``
+    may be shared across slots of one read-snapshot transaction to avoid
+    recomputing singleton pair cosines while keeping bit-identical floats.
     """
-    clusters: list[tuple[list[dict[str, object]], tuple[float, ...] | None, float]] = []
+    clusters: list[
+        tuple[list[dict[str, object]], tuple[float, ...] | None, float, str | None]
+    ] = []
     for member in sorted(members, key=lambda m: str(m["entity_id"])):
-        vector = vectors.get(str(member["entity_id"]))
-        norm = _vector_norm(vector) if vector is not None else 0.0
-        clusters.append(([member], vector, norm))
+        entity_id = str(member["entity_id"])
+        vector = vectors.get(entity_id)
+        if vector is None:
+            norm = 0.0
+        elif vector_norms is not None:
+            cached_norm = vector_norms.get(entity_id)
+            if cached_norm is None:
+                cached_norm = _vector_norm(vector)
+                vector_norms[entity_id] = cached_norm
+            norm = cached_norm
+        else:
+            norm = _vector_norm(vector)
+        clusters.append(([member], vector, norm, entity_id))
     has_exclusions = bool(exclusions)
     while True:
         best: tuple[int, int, float] | None = None
         for i in range(len(clusters)):
-            left_members, left, left_norm = clusters[i]
+            left_members, left, left_norm, left_id = clusters[i]
             if left is None:
                 continue
             for j in range(i + 1, len(clusters)):
-                right_members, right, right_norm = clusters[j]
+                right_members, right, right_norm, right_id = clusters[j]
                 if right is None:
                     continue
                 if has_exclusions and _clusters_are_excluded(
                     left=left_members, right=right_members, exclusions=exclusions
                 ):
                     continue
-                distance = 1.0 - _cosine(
-                    left, right, norm_a=left_norm, norm_b=right_norm
-                )
+                if (
+                    pair_cosine_cache is not None
+                    and left_id is not None
+                    and right_id is not None
+                ):
+                    pair_key = (
+                        (left_id, right_id)
+                        if left_id <= right_id
+                        else (right_id, left_id)
+                    )
+                    cosine = pair_cosine_cache.get(pair_key)
+                    if cosine is None:
+                        cosine = _cosine(
+                            left, right, norm_a=left_norm, norm_b=right_norm
+                        )
+                        pair_cosine_cache[pair_key] = cosine
+                else:
+                    cosine = _cosine(left, right, norm_a=left_norm, norm_b=right_norm)
+                distance = 1.0 - cosine
                 if distance <= distance_cut and (best is None or distance < best[2]):
                     best = (i, j, distance)
         if best is None:
@@ -1025,7 +961,7 @@ def _hac_pieces(
         )
         merged_norm = _vector_norm(merged_centroid)
         clusters = [cluster for k, cluster in enumerate(clusters) if k not in (i, j)]
-        clusters.append((merged_members, merged_centroid, merged_norm))
+        clusters.append((merged_members, merged_centroid, merged_norm, None))
     return tuple(tuple(cluster[0]) for cluster in clusters)
 
 
@@ -1099,9 +1035,6 @@ _SET_SIMILARITY_THRESHOLD = text(
 )
 
 _LOCK_NEIGHBORHOOD = text("SELECT pg_advisory_xact_lock(hashtextextended(:key, 0))")
-_TRY_LOCK_NEIGHBORHOOD = text(
-    "SELECT pg_try_advisory_xact_lock(hashtextextended(:key, 0))"
-)
 _TRY_LOCK_KEYS_BATCH = text(
     """
     SELECT k.lock_key,
@@ -1125,59 +1058,6 @@ _SELECT_ENTITY_LEMMAS = text(
     WHERE deployment_id = :deployment_id
       AND entity_id = ANY(CAST(:entity_ids AS uuid[]))
     ORDER BY normalized_lemma
-    """
-)
-
-_GATHER_NEIGHBORHOOD = text(
-    """
-    WITH RECURSIVE reached AS MATERIALIZED (
-        SELECT entities.entity_id, entities.canonical_name,
-               entities.created_at, entities.status, entities.merged_into
-        FROM (
-            SELECT aliases.entity_id
-            FROM aliases
-            WHERE aliases.deployment_id = :deployment_id
-              AND aliases.normalized_lemma % :lemma
-              AND similarity(aliases.normalized_lemma, :lemma) >= 0.3
-            UNION
-            SELECT aliases.entity_id
-            FROM aliases
-            WHERE aliases.deployment_id = :deployment_id
-              AND daitch_mokotoff(aliases.normalized_lemma)
-                  && daitch_mokotoff(:lemma)
-        ) matched
-        JOIN entities
-          ON entities.deployment_id = :deployment_id
-         AND entities.entity_id = matched.entity_id
-        WHERE entities.status IN ('active', 'merged')
-    ), up(origin_id, entity_id, status, merged_into, path) AS (
-        SELECT reached.entity_id, reached.entity_id, reached.status,
-               reached.merged_into, ARRAY[reached.entity_id]
-        FROM reached
-        UNION ALL
-        SELECT up.origin_id, parent.entity_id, parent.status,
-               parent.merged_into, up.path || parent.entity_id
-        FROM up
-        JOIN entities parent
-          ON parent.deployment_id = :deployment_id
-         AND parent.entity_id = up.merged_into
-        WHERE up.status = 'merged'
-          AND NOT parent.entity_id = ANY(up.path)
-    )
-    SELECT DISTINCT reached.entity_id, reached.canonical_name,
-           reached.created_at AS first_seen,
-           up.entity_id AS current_root
-    FROM reached
-    JOIN up ON up.origin_id = reached.entity_id AND up.status = 'active'
-    UNION
-    SELECT DISTINCT root.entity_id, root.canonical_name,
-           root.created_at AS first_seen, root.entity_id AS current_root
-    FROM reached
-    JOIN up ON up.origin_id = reached.entity_id AND up.status = 'active'
-    JOIN entities root
-      ON root.deployment_id = :deployment_id
-     AND root.entity_id = up.entity_id
-    WHERE root.entity_id <> reached.entity_id
     """
 )
 

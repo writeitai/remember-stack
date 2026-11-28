@@ -11,10 +11,12 @@ from decimal import Decimal
 import hashlib
 import json
 from pathlib import Path
+import re
 from threading import Event
 from time import monotonic
 from time import sleep
 from typing import Any
+from typing import cast
 from uuid import NAMESPACE_URL
 from uuid import UUID
 from uuid import uuid4
@@ -255,6 +257,62 @@ def _deterministic_uuid(label: str) -> UUID:
     return uuid5(NAMESPACE_URL, f"d164-fixture:{label}")
 
 
+_ISO_TIMESTAMP_RE = re.compile(
+    r"^\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:?\d{2})?$"
+)
+
+
+def _normalize_json_value(value: Any, *, merge_id_map: dict[str, str]) -> Any:
+    """Normalize freshly minted merge UUIDs and ISO timestamps inside JSON blobs."""
+    if isinstance(value, str):
+        if value in merge_id_map:
+            return merge_id_map[value]
+        if _ISO_TIMESTAMP_RE.match(value):
+            return "<timestamp>"
+        return value
+    if isinstance(value, dict):
+        return {
+            _normalize_json_value(k, merge_id_map=merge_id_map): _normalize_json_value(
+                v, merge_id_map=merge_id_map
+            )
+            for k, v in value.items()
+        }
+    if isinstance(value, list):
+        return [
+            _normalize_json_value(item, merge_id_map=merge_id_map) for item in value
+        ]
+    return value
+
+
+def _normalize_reports(
+    engine: Engine, *, reports: tuple[NeighborhoodReport, ...]
+) -> tuple[tuple[int, tuple[tuple[str, str], ...], int, bool], ...]:
+    """Compare full NeighborhoodReports including merge pairs and black_hole_tightened."""
+    with engine.connect() as connection:
+        merge_pairs = {
+            UUID(str(row["merge_id"])): (
+                str(row["survivor_id"]),
+                str(row["absorbed_id"]),
+            )
+            for row in connection.execute(
+                text(
+                    "SELECT merge_id, survivor_id, absorbed_id"
+                    " FROM merge_events WHERE deployment_id = :dep"
+                ),
+                {"dep": _DEPLOYMENT_ID},
+            ).mappings()
+        }
+    return tuple(
+        (
+            report.members,
+            tuple(merge_pairs[merge_id] for merge_id in report.merged),
+            report.queued_for_review,
+            report.black_hole_tightened,
+        )
+        for report in reports
+    )
+
+
 def _snapshot_state(engine: Engine) -> dict[str, object]:
     """Capture complete observable state across entities, aliases, merge_events, review_queue."""
     with engine.connect() as connection:
@@ -284,39 +342,75 @@ def _snapshot_state(engine: Engine) -> dict[str, object]:
                 {"dep": _DEPLOYMENT_ID},
             ).mappings()
         ]
-        merge_events = [
-            (
-                row["survivor_id"],
-                row["absorbed_id"],
-                tuple(row["trigger_lemmas"]),
-                row["blast_radius"],
-                row["decided_by"],
-                row["reversed_by"] is not None,
-                isinstance(row["evidence"], dict) and "unmerge_of" in row["evidence"],
-            )
-            for row in connection.execute(
+        raw_merge_rows = list(
+            connection.execute(
                 text(
-                    "SELECT survivor_id, absorbed_id, trigger_lemmas,"
+                    "SELECT merge_id, survivor_id, absorbed_id, trigger_lemmas,"
                     " blast_radius, decided_by::text AS decided_by,"
-                    " reversed_by, evidence"
+                    " reversed_by, evidence, pre_merge_membership_snapshot"
                     " FROM merge_events WHERE deployment_id = :dep"
                     " ORDER BY decided_at, survivor_id, absorbed_id"
                 ),
                 {"dep": _DEPLOYMENT_ID},
             ).mappings()
-        ]
-        reviews = [
-            dict(row)
-            for row in connection.execute(
-                text(
-                    "SELECT review_id, status::text AS status, candidate,"
-                    " blast_radius, verdict_note"
-                    " FROM review_queue WHERE deployment_id = :dep"
-                    " ORDER BY review_id"
+        )
+        merge_id_map = {
+            str(row["merge_id"]): f"<merge_event:{idx}>"
+            for idx, row in enumerate(raw_merge_rows)
+        }
+        merge_events = [
+            {
+                "survivor_id": str(row["survivor_id"]),
+                "absorbed_id": str(row["absorbed_id"]),
+                "trigger_lemmas": tuple(row["trigger_lemmas"]),
+                "blast_radius": int(row["blast_radius"]),
+                "decided_by": str(row["decided_by"]),
+                "reversed_by": (
+                    merge_id_map.get(str(row["reversed_by"]), "<unknown_merge_event>")
+                    if row["reversed_by"] is not None
+                    else None
                 ),
-                {"dep": _DEPLOYMENT_ID},
-            ).mappings()
+                "evidence": _normalize_json_value(
+                    row["evidence"], merge_id_map=merge_id_map
+                ),
+                "pre_merge_membership_snapshot": _normalize_json_value(
+                    row["pre_merge_membership_snapshot"], merge_id_map=merge_id_map
+                ),
+            }
+            for row in raw_merge_rows
         ]
+        reviews = sorted(
+            (
+                {
+                    "review_id": (
+                        str(row["review_id"])
+                        if str(row["item_kind"]) == "merge_cluster"
+                        else "<ephemeral_review_id>"
+                    ),
+                    "item_kind": str(row["item_kind"]),
+                    "status": str(row["status"]),
+                    "candidate": _normalize_json_value(
+                        row["candidate"], merge_id_map=merge_id_map
+                    ),
+                    "blast_radius": int(row["blast_radius"]),
+                    "verdict_note": row["verdict_note"],
+                }
+                for row in connection.execute(
+                    text(
+                        "SELECT review_id, item_kind::text AS item_kind,"
+                        " status::text AS status, candidate, blast_radius, verdict_note"
+                        " FROM review_queue WHERE deployment_id = :dep"
+                        " ORDER BY item_kind, review_id"
+                    ),
+                    {"dep": _DEPLOYMENT_ID},
+                ).mappings()
+            ),
+            key=lambda item: (
+                str(item["item_kind"]),
+                str(item["review_id"]),
+                json.dumps(item["candidate"], sort_keys=True),
+            ),
+        )
     return {
         "entities": entities,
         "aliases": aliases,
@@ -363,6 +457,8 @@ def test_gather_neighborhood_many_row_set_equivalence(database_engine: Engine) -
         ("boundary_high", "abcdefxxxx"),  # similarity > 0.3
         ("boundary_near1", "abcdefgxx"),
         ("boundary_near2", "abxxxxxxx"),
+        ("boundary_exact_03_a", "abcdefghijkl"),  # exact float4 0.3 with _b
+        ("boundary_exact_03_b", "abcdefmnopqr"),  # similarity == 0.3::real, no DM match
         ("short_1", "a"),
         ("short_2", "al"),
         ("short_other", "bo"),
@@ -459,6 +555,14 @@ def test_gather_neighborhood_many_row_set_equivalence(database_engine: Engine) -
         sim_values = [float(s) for _, s in sims]
         assert any(0.0 < s < 0.3 for s in sim_values), sims
         assert any(s >= 0.3 for s in sim_values), sims
+        exact_03_check = connection.execute(
+            text(
+                "SELECT similarity('abcdefghijkl', 'abcdefmnopqr') = 0.3::real,"
+                " daitch_mokotoff('abcdefghijkl') && daitch_mokotoff('abcdefmnopqr')"
+            )
+        ).one()
+        assert bool(exact_03_check[0]) is True
+        assert bool(exact_03_check[1]) is False
         phonetic_check = connection.execute(
             text(
                 "SELECT similarity('schmidt', 'shmit'),"
@@ -470,6 +574,8 @@ def test_gather_neighborhood_many_row_set_equivalence(database_engine: Engine) -
     query_lemmas: list[str | None] = [
         "abcdefghij",
         "abcdexxxxx",
+        "abcdefghijkl",
+        "abcdefmnopqr",
         "a",
         "al",
         "bo",
@@ -539,6 +645,10 @@ def test_gather_neighborhood_many_row_set_equivalence(database_engine: Engine) -
         connection.commit()
 
     assert d164_rows == oracle_rows
+    # Exact float4 0.3 pair must match in both branches with zero phonetic overlap.
+    exact_03_matches = {row[1] for row in d164_rows if row[0] == "abcdefghijkl"}
+    assert ids["boundary_exact_03_a"] in exact_03_matches
+    assert ids["boundary_exact_03_b"] in exact_03_matches
     # Multi-hop leaf reached its active root and excluded the retired entity.
     leaf_matches = {row[1]: row[4] for row in d164_rows if row[0] == "leaf token"}
     assert leaf_matches == {
@@ -1319,7 +1429,10 @@ def test_clusterer_auto_merge_mid_batch_split_merge_and_entity_cap(
 
     def _run_case(
         use_d164: bool,
-    ) -> tuple[tuple[NeighborhoodReport, ...], dict[str, object]]:
+    ) -> tuple[
+        tuple[tuple[int, tuple[tuple[str, str], ...], int, bool], ...],
+        dict[str, object],
+    ]:
         ids = _seed_automerge_case()
         provider = _RecordingHashProvider(overrides_by_substring=overrides)
         refresher = (
@@ -1337,7 +1450,10 @@ def test_clusterer_auto_merge_mid_batch_split_merge_and_entity_cap(
         reports = clusterer.recluster_entities(
             deployment_id=_DEPLOYMENT_ID, entity_ids=ids
         )
-        return reports, _snapshot_state(database_engine)
+        return (
+            _normalize_reports(database_engine, reports=reports),
+            _snapshot_state(database_engine),
+        )
 
     oracle_reports, oracle_state = _run_case(use_d164=False)
     # Test RECLUSTER_TXN_ENTITIES trimming AND single slot > cap staying atomic (cap = 2 < 3 members).
@@ -1345,13 +1461,12 @@ def test_clusterer_auto_merge_mid_batch_split_merge_and_entity_cap(
     d164_reports, d164_state = _run_case(use_d164=True)
 
     assert len(d164_reports) == len(oracle_reports)
-    assert [(r.members, len(r.merged), r.queued_for_review) for r in d164_reports] == [
-        (r.members, len(r.merged), r.queued_for_review) for r in oracle_reports
-    ]
+    assert d164_reports == oracle_reports
     assert d164_state == oracle_state
     # Verify real split AND real merge happened.
-    assert any(is_rev for _, _, _, _, _, is_rev, _ in d164_state["merge_events"])  # type: ignore[index]
-    assert sum(len(r.merged) for r in d164_reports) >= 2
+    merge_events = cast(list[dict[str, Any]], d164_state["merge_events"])
+    assert any(event["reversed_by"] is not None for event in merge_events)
+    assert sum(len(merge_pairs) for _, merge_pairs, _, _ in d164_reports) >= 2
 
 
 def test_clusterer_non_ascii_sql_order_and_one_to_one_report_parity(
@@ -1612,6 +1727,9 @@ def test_deterministic_convergence_replay_zero_diffs(database_engine: Engine) ->
     class _ReplayOutcome:
         embed_batches: int
         reports: tuple[NeighborhoodReport, ...]
+        normalized_reports: tuple[
+            tuple[int, tuple[tuple[str, str], ...], int, bool], ...
+        ]
         state: dict[str, object]
 
     def _run_replay(*, use_d164: bool, auto_merge: bool) -> _ReplayOutcome:
@@ -1658,9 +1776,13 @@ def test_deterministic_convergence_replay_zero_diffs(database_engine: Engine) ->
                 )
         else:
             converging.refresh_many(deployment_id=_DEPLOYMENT_ID, entity_ids=ids)
+        reports_tuple = tuple(captured_reports)
         return _ReplayOutcome(
             embed_batches=len(provider.requests),
-            reports=tuple(captured_reports),
+            reports=reports_tuple,
+            normalized_reports=_normalize_reports(
+                database_engine, reports=reports_tuple
+            ),
             state=_snapshot_state(database_engine),
         )
 
@@ -1672,9 +1794,7 @@ def test_deterministic_convergence_replay_zero_diffs(database_engine: Engine) ->
         assert d164.embed_batches >= 1
         assert d164.embed_batches == oracle.embed_batches
         assert d164.state == oracle.state
-        assert [
-            (r.members, len(r.merged), r.queued_for_review) for r in d164.reports
-        ] == [(r.members, len(r.merged), r.queued_for_review) for r in oracle.reports]
+        assert d164.normalized_reports == oracle.normalized_reports
         if not auto_merge:
             assert sum(r.queued_for_review for r in d164.reports) >= 1
             # Busy team deferred (members=2, queued_for_review=0)
@@ -1683,10 +1803,8 @@ def test_deterministic_convergence_replay_zero_diffs(database_engine: Engine) ->
             )
         else:
             assert sum(len(r.merged) for r in d164.reports) >= 2
-            assert any(
-                is_rev
-                for _, _, _, _, _, is_rev, _ in d164.state["merge_events"]  # type: ignore[index]
-            )
+            merge_events = cast(list[dict[str, Any]], d164.state["merge_events"])
+            assert any(event["reversed_by"] is not None for event in merge_events)
 
 
 # ---------------------------------------------------------------------------
@@ -1991,9 +2109,11 @@ def test_measured_shape_plans_query_budget_and_timing(database_engine: Engine) -
 
         assert embed_batches_100 == 18  # ceil(1133 / 64) == 18
         assert queries_100 <= 2500
-        wan_100_db_rtt_s = local_100_s + queries_100 * 0.010
-        assert wan_100_db_rtt_s <= 60.0
-        assert wan_100_db_rtt_s + embed_batches_100 * 2.0 <= 120.0
+        # Computed 100%-changed WAN figure (local wall time + 10 ms/query RTT model;
+        # live 10 ms-injected WAN is directly measured in the 0%-changed pass below).
+        computed_wan_100_db_rtt_s = local_100_s + queries_100 * 0.010
+        assert computed_wan_100_db_rtt_s <= 60.0
+        assert computed_wan_100_db_rtt_s + embed_batches_100 * 2.0 <= 120.0
 
         # 0%-changed mode (local wall time <= 20s, queries <= 2,500).
         provider.requests.clear()

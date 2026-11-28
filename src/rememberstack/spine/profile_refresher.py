@@ -706,64 +706,6 @@ def profile_summary(*, salient_facts: tuple[str, ...]) -> str:
     return "; ".join(salient_facts[:PROFILE_SUMMARY_FACT_LIMIT])
 
 
-def current_profile_entity_ids(
-    *,
-    connection: Connection,
-    deployment_id: UUID,
-    entity_ids: tuple[UUID, ...],
-    wait_for_locks: bool = True,
-) -> frozenset[UUID] | None:
-    """Lock and attest exact current profile inputs for clustering.
-
-    The caller retains the transaction, and therefore the evidence locks,
-    while it reads vectors and decides. Missing, stale, retired, or empty
-    profiles are omitted so none can authorize either merge direction. A
-    proposal-only caller may request nonblocking locks; ``None`` then means a
-    busy member made this nomination defer to a later profile publication.
-    """
-    ordered_entity_ids = tuple(sorted(set(entity_ids), key=str))
-    connection.execute(
-        _LOCK_IDENTITY_SHARED, {"key": f"{deployment_id}:identity-epoch"}
-    )
-    member_ids: set[UUID] = set()
-    for entity_id in ordered_entity_ids:
-        member_ids.update(
-            UUID(str(member_id))
-            for member_id in connection.execute(
-                _SELECT_PROFILE_MEMBER_IDS,
-                {"deployment_id": deployment_id, "entity_id": entity_id},
-            ).scalars()
-        )
-    for member_id in sorted(member_ids, key=str):
-        result = connection.execute(
-            _LOCK_ENTITY if wait_for_locks else _TRY_LOCK_ENTITY,
-            {"key": f"{deployment_id}:obs:{member_id}"},
-        )
-        if not wait_for_locks and not bool(result.scalar_one()):
-            return None
-
-    current: set[UUID] = set()
-    for entity_id in ordered_entity_ids:
-        entity, facts = _locked_profile_state(
-            connection=connection,
-            deployment_id=deployment_id,
-            entity_id=entity_id,
-            configure_timeouts=False,
-        )
-        if entity is None or str(entity["status"]) not in {"active", "merged"}:
-            continue
-        if not facts:
-            continue
-        prepared = _prepared_profile(entity=entity, facts=facts)
-        if _profile_input_is_current(
-            entity=entity,
-            profile_summary=prepared.profile_summary,
-            input_hash=prepared.input_hash,
-        ):
-            current.add(entity_id)
-    return frozenset(current)
-
-
 def attest_profile_entities_batch(
     *,
     connection: Connection,
@@ -1166,7 +1108,6 @@ _SET_PROFILE_TIMEOUTS = text(
 )
 
 _LOCK_ENTITY = text("SELECT pg_advisory_xact_lock(hashtextextended(:key, 0))")
-_TRY_LOCK_ENTITY = text("SELECT pg_try_advisory_xact_lock(hashtextextended(:key, 0))")
 
 _LOCK_KEYS_BATCH = text(
     """

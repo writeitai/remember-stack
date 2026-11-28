@@ -1,4 +1,9 @@
-"""Build the D164 profile salience v2 indexes online and drop the stale v1 indexes."""
+"""Build the D164 profile salience v2 indexes online and drop the stale v1 indexes.
+
+Downgrade drops the three v2 salience indexes concurrently and intentionally does
+not recreate the dropped legacy p9_16_0037 indexes, which carried a stale
+``valid_until IS NULL`` predicate unused by any query.
+"""
 
 from collections.abc import Sequence
 from dataclasses import dataclass
@@ -193,7 +198,10 @@ def upgrade() -> None:
 
 
 def downgrade() -> None:
-    """Drop the three v2 salience indexes concurrently without ACCESS EXCLUSIVE locks."""
+    """Drop the three v2 salience indexes concurrently without ACCESS EXCLUSIVE locks.
+
+    Does not recreate the legacy p9_16_0037 indexes dropped by ``upgrade()``.
+    """
     context = op.get_context()
     if context.as_sql:
         raise RuntimeError("D164 salience indexes require an online migration")

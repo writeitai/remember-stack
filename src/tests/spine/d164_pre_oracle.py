@@ -1,4 +1,4 @@
-"""Pre-D164 reference implementations copied from origin/main for test-only equivalence.
+"""Pre-D164 reference implementations copied verbatim from origin/main (32a47c6d2).
 
 Never imported by production code. Used solely inside tests and the offline
 LoCoMo retained-store replay script to assert zero behavioural diffs between
@@ -22,23 +22,33 @@ from rememberstack.ports.p1_index import EntityIndexPort
 from rememberstack.ports.p1_index import P1_VECTOR_DIMENSIONS
 from rememberstack.ports.profile_refresher import ProfileRefreshContendedError
 from rememberstack.ports.profile_refresher import ProfileRefresherPort
-from rememberstack.spine.clustering import _exclusion_key
-from rememberstack.spine.clustering import _hac_pieces
 from rememberstack.spine.clustering import _identity_epoch_lock
 from rememberstack.spine.clustering import _LOCK_NEIGHBORHOOD
 from rememberstack.spine.clustering import _SELECT_ENTITY_LEMMAS
 from rememberstack.spine.clustering import _SELECT_RESOLUTION_EXCLUSIONS
-from rememberstack.spine.clustering import _TRY_LOCK_NEIGHBORHOOD
 from rememberstack.spine.clustering import EntityClusterer
 from rememberstack.spine.entity_registry import normalized_lemma
+from rememberstack.spine.profile_refresher import _LOCK_ENTITY
+from rememberstack.spine.profile_refresher import _LOCK_IDENTITY_SHARED
+from rememberstack.spine.profile_refresher import _locked_profile_state
+from rememberstack.spine.profile_refresher import _prepared_profile
 from rememberstack.spine.profile_refresher import _PreparedProfile
+from rememberstack.spine.profile_refresher import _profile_input_is_current
+from rememberstack.spine.profile_refresher import _SELECT_PROFILE_MEMBER_IDS
 from rememberstack.spine.profile_refresher import _vector_literal
-from rememberstack.spine.profile_refresher import current_profile_entity_ids
 from rememberstack.spine.profile_refresher import EntityProfileRefresher
 from rememberstack.spine.profile_refresher import PROFILE_EMBED_BATCH_SIZE
 from rememberstack.spine.profile_refresher import PROFILE_REFRESH_MAX_ATTEMPTS
 from rememberstack.spine.profile_refresher import profile_refresh_targets
 from rememberstack.spine.profile_refresher import ProfileRefreshResult
+
+PRE_D164_TRY_LOCK_NEIGHBORHOOD = text(
+    "SELECT pg_try_advisory_xact_lock(hashtextextended(:key, 0))"
+)
+
+PRE_D164_TRY_LOCK_ENTITY = text(
+    "SELECT pg_try_advisory_xact_lock(hashtextextended(:key, 0))"
+)
 
 PRE_D164_GATHER_NEIGHBORHOOD = text(
     """
@@ -83,6 +93,132 @@ PRE_D164_GATHER_NEIGHBORHOOD = text(
     WHERE root.entity_id <> reached.entity_id
     """
 )
+
+
+def pre_d164_exclusion_key(*, left: object, right: object) -> tuple[str, str]:
+    """Verbatim origin/main (32a47c6d2) _exclusion_key."""
+    first, second = sorted((str(left), str(right)))
+    return first, second
+
+
+def pre_d164_clusters_are_excluded(
+    *,
+    left: list[dict[str, object]],
+    right: list[dict[str, object]],
+    exclusions: frozenset[tuple[str, str]],
+) -> bool:
+    """Verbatim origin/main (32a47c6d2) _clusters_are_excluded."""
+    return any(
+        pre_d164_exclusion_key(left=a["entity_id"], right=b["entity_id"]) in exclusions
+        for a in left
+        for b in right
+    )
+
+
+def pre_d164_cosine(a: tuple[float, ...], b: tuple[float, ...]) -> float:
+    """Verbatim origin/main (32a47c6d2) _cosine."""
+    if len(a) != len(b):
+        return 0.0
+    dot = sum(x * y for x, y in zip(a, b, strict=True))
+    norm_a = sum(x * x for x in a) ** 0.5
+    norm_b = sum(y * y for y in b) ** 0.5
+    if norm_a == 0.0 or norm_b == 0.0:
+        return 0.0
+    return dot / (norm_a * norm_b)
+
+
+def pre_d164_centroid(vectors: list[tuple[float, ...]]) -> tuple[float, ...]:
+    """Verbatim origin/main (32a47c6d2) _centroid."""
+    return tuple(sum(axis) / len(vectors) for axis in zip(*vectors, strict=True))
+
+
+def pre_d164_hac_pieces(
+    *,
+    members: list[dict[str, object]],
+    vectors: dict[str, tuple[float, ...]],
+    distance_cut: float,
+    exclusions: frozenset[tuple[str, str]],
+) -> tuple[tuple[dict[str, object], ...], ...]:
+    """Verbatim origin/main (32a47c6d2) _hac_pieces."""
+    clusters: list[tuple[list[dict[str, object]], tuple[float, ...] | None]] = []
+    for member in sorted(members, key=lambda m: str(m["entity_id"])):
+        vector = vectors.get(str(member["entity_id"]))
+        clusters.append(([member], vector))
+    while True:
+        best: tuple[int, int, float] | None = None
+        for i in range(len(clusters)):
+            for j in range(i + 1, len(clusters)):
+                if pre_d164_clusters_are_excluded(
+                    left=clusters[i][0], right=clusters[j][0], exclusions=exclusions
+                ):
+                    continue
+                left, right = clusters[i][1], clusters[j][1]
+                if left is None or right is None:
+                    continue
+                distance = 1.0 - pre_d164_cosine(left, right)
+                if distance <= distance_cut and (best is None or distance < best[2]):
+                    best = (i, j, distance)
+        if best is None:
+            break
+        i, j, _ = best
+        merged_members = clusters[i][0] + clusters[j][0]
+        merged_centroid = pre_d164_centroid(
+            [c for c in (clusters[i][1], clusters[j][1]) if c is not None]
+        )
+        clusters = [cluster for k, cluster in enumerate(clusters) if k not in (i, j)]
+        clusters.append((merged_members, merged_centroid))
+    return tuple(tuple(cluster[0]) for cluster in clusters)
+
+
+def pre_d164_current_profile_entity_ids(
+    *,
+    connection: Connection,
+    deployment_id: UUID,
+    entity_ids: tuple[UUID, ...],
+    wait_for_locks: bool = True,
+) -> frozenset[UUID] | None:
+    """Verbatim origin/main (32a47c6d2) current_profile_entity_ids."""
+    ordered_entity_ids = tuple(sorted(set(entity_ids), key=str))
+    connection.execute(
+        _LOCK_IDENTITY_SHARED, {"key": f"{deployment_id}:identity-epoch"}
+    )
+    member_ids: set[UUID] = set()
+    for entity_id in ordered_entity_ids:
+        member_ids.update(
+            UUID(str(member_id))
+            for member_id in connection.execute(
+                _SELECT_PROFILE_MEMBER_IDS,
+                {"deployment_id": deployment_id, "entity_id": entity_id},
+            ).scalars()
+        )
+    for member_id in sorted(member_ids, key=str):
+        result = connection.execute(
+            _LOCK_ENTITY if wait_for_locks else PRE_D164_TRY_LOCK_ENTITY,
+            {"key": f"{deployment_id}:obs:{member_id}"},
+        )
+        if not wait_for_locks and not bool(result.scalar_one()):
+            return None
+
+    current: set[UUID] = set()
+    for entity_id in ordered_entity_ids:
+        entity, facts = _locked_profile_state(
+            connection=connection,
+            deployment_id=deployment_id,
+            entity_id=entity_id,
+            configure_timeouts=False,
+        )
+        if entity is None or str(entity["status"]) not in {"active", "merged"}:
+            continue
+        if not facts:
+            continue
+        prepared = _prepared_profile(entity=entity, facts=facts)
+        if _profile_input_is_current(
+            entity=entity,
+            profile_summary=prepared.profile_summary,
+            input_hash=prepared.input_hash,
+        ):
+            current.add(entity_id)
+    return frozenset(current)
 
 
 class PreD164EntityProfileRefresher(EntityProfileRefresher):
@@ -174,7 +310,7 @@ class PreD164EntityProfileRefresher(EntityProfileRefresher):
 
 
 class PreD164EntityClusterer(EntityClusterer):
-    """Exact pre-D164 per-lemma clustering loop with unindexed gather SQL."""
+    """Exact pre-D164 per-lemma clustering loop with unindexed gather SQL and HAC."""
 
     def __init__(
         self,
@@ -201,6 +337,76 @@ class PreD164EntityClusterer(EntityClusterer):
                 {"deployment_id": deployment_id, "lemma": lemma},
             ).mappings()
         ]
+
+    def _decide_neighborhood(
+        self,
+        *,
+        connection: Connection,
+        deployment_id: UUID,
+        lemma: str,
+        members: list[dict[str, object]],
+        vectors: dict[str, tuple[float, ...]],
+        exclusions: frozenset[tuple[str, str]],
+        vector_norms: dict[str, float] | None = None,
+        pair_cosine_cache: dict[tuple[str, str], float] | None = None,
+    ) -> tuple[NeighborhoodReport, frozenset[UUID]]:
+        """Run verbatim pre-D164 HAC and decision logic for one neighborhood."""
+        del vector_norms, pair_cosine_cache
+        cut = self._config.distance_cut
+        tightened = False
+        if len(members) > self._config.blob_cap:
+            cut = cut / 2.0
+            tightened = True
+        pieces = pre_d164_hac_pieces(
+            members=members, vectors=vectors, distance_cut=cut, exclusions=exclusions
+        )
+        changed_entity_ids: set[UUID] = set()
+        if self._config.auto_merge_enabled:
+            for piece in pieces:
+                changed_entity_ids.update(
+                    self._split_disagreeing_members(
+                        connection=connection,
+                        deployment_id=deployment_id,
+                        piece=piece,
+                        vector_entity_ids=frozenset(vectors),
+                    )
+                )
+        merged: list[UUID] = []
+        queued = 0
+        for proposal in self._proposals(
+            connection=connection, deployment_id=deployment_id, pieces=pieces
+        ):
+            if (
+                not self._config.auto_merge_enabled
+                or proposal.blast_radius > self._config.blast_radius_cap
+            ):
+                inserted = self._queue_for_review(
+                    connection=connection,
+                    deployment_id=deployment_id,
+                    proposal=proposal,
+                    trigger_lemma=lemma,
+                )
+                queued += int(inserted)
+                continue
+            applied = self._merge(
+                connection=connection,
+                deployment_id=deployment_id,
+                proposal=proposal,
+                trigger_lemma=lemma,
+            )
+            merged.extend(applied)
+            if applied:
+                changed_entity_ids.add(proposal.survivor_id)
+                changed_entity_ids.update(proposal.absorbed_ids)
+        return (
+            NeighborhoodReport(
+                members=len(members),
+                merged=tuple(merged),
+                queued_for_review=queued,
+                black_hole_tightened=tightened,
+            ),
+            frozenset(changed_entity_ids),
+        )
 
     def recluster_entities(
         self,
@@ -242,7 +448,8 @@ class PreD164EntityClusterer(EntityClusterer):
                 )
             elif not bool(
                 connection.execute(
-                    _TRY_LOCK_NEIGHBORHOOD, {"key": f"{deployment_id}:cluster:{lemma}"}
+                    PRE_D164_TRY_LOCK_NEIGHBORHOOD,
+                    {"key": f"{deployment_id}:cluster:{lemma}"},
                 ).scalar_one()
             ):
                 return NeighborhoodReport(members=0)
@@ -258,12 +465,7 @@ class PreD164EntityClusterer(EntityClusterer):
             if len(members) < 2:
                 report = NeighborhoodReport(members=len(members))
             else:
-                cut = self._config.distance_cut
-                tightened = False
-                if len(members) > self._config.blob_cap:
-                    cut = cut / 2.0
-                    tightened = True
-                current_profile_ids = current_profile_entity_ids(
+                current_profile_ids = pre_d164_current_profile_entity_ids(
                     connection=connection,
                     deployment_id=deployment_id,
                     entity_ids=tuple(
@@ -282,7 +484,7 @@ class PreD164EntityClusterer(EntityClusterer):
                     ),
                 )
                 exclusions = frozenset(
-                    _exclusion_key(left=low, right=high)
+                    pre_d164_exclusion_key(left=low, right=high)
                     for low, high in connection.execute(
                         _SELECT_RESOLUTION_EXCLUSIONS,
                         {
@@ -291,62 +493,20 @@ class PreD164EntityClusterer(EntityClusterer):
                         },
                     )
                 )
-                pieces = _hac_pieces(
+                report, changed_entity_ids = self._decide_neighborhood(
+                    connection=connection,
+                    deployment_id=deployment_id,
+                    lemma=lemma,
                     members=members,
                     vectors=vectors,
-                    distance_cut=cut,
                     exclusions=exclusions,
                 )
-                changed_entity_ids: set[UUID] = set()
-                if self._config.auto_merge_enabled:
-                    for piece in pieces:
-                        changed_entity_ids.update(
-                            self._split_disagreeing_members(
-                                connection=connection,
-                                deployment_id=deployment_id,
-                                piece=piece,
-                                vector_entity_ids=frozenset(vectors),
-                            )
-                        )
-                merged: list[UUID] = []
-                queued = 0
-                for proposal in self._proposals(
-                    connection=connection, deployment_id=deployment_id, pieces=pieces
-                ):
-                    if (
-                        not self._config.auto_merge_enabled
-                        or proposal.blast_radius > self._config.blast_radius_cap
-                    ):
-                        inserted = self._queue_for_review(
-                            connection=connection,
-                            deployment_id=deployment_id,
-                            proposal=proposal,
-                            trigger_lemma=lemma,
-                        )
-                        queued += int(inserted)
-                        continue
-                    applied = self._merge(
-                        connection=connection,
-                        deployment_id=deployment_id,
-                        proposal=proposal,
-                        trigger_lemma=lemma,
-                    )
-                    merged.extend(applied)
-                    if applied:
-                        changed_entity_ids.add(proposal.survivor_id)
-                        changed_entity_ids.update(proposal.absorbed_ids)
                 if changed_entity_ids:
                     refresh_entity_ids = profile_refresh_targets(
                         connection=connection,
                         deployment_id=deployment_id,
                         entity_ids=tuple(changed_entity_ids),
                     )
-                report = NeighborhoodReport(
-                    members=len(members),
-                    merged=tuple(merged),
-                    queued_for_review=queued,
-                    black_hole_tightened=tightened,
-                )
         if refresh_entity_ids:
             self._profile_refresher.refresh_many(
                 deployment_id=deployment_id,

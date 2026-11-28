@@ -4,10 +4,13 @@ from __future__ import annotations
 
 from contextlib import AbstractContextManager
 from contextlib import nullcontext
+import random
+import struct
 from typing import cast
 from uuid import UUID
 
 import pytest
+from sqlalchemy.engine import Connection
 from sqlalchemy.engine import Engine
 from sqlalchemy.exc import OperationalError
 
@@ -16,15 +19,21 @@ from rememberstack.adapters.testing import RecordingProfileRefresher
 from rememberstack.core.embedding_input_policy import embedding_text_hash
 from rememberstack.core.entity_profile_input import entity_profile_embedding_input
 from rememberstack.model import ClusterConfig
+from rememberstack.model import MergeProposal
 from rememberstack.model import NeighborhoodReport
 from rememberstack.ports.p1_index import ENTITY_INPUT_POLICY
 from rememberstack.ports.p1_index import EntityIndexPort
 from rememberstack.ports.profile_refresher import ProfileRefreshContendedError
+from rememberstack.spine.clustering import _cosine
+from rememberstack.spine.clustering import _hac_pieces
+from rememberstack.spine.clustering import _vector_norm
 from rememberstack.spine.clustering import EntityClusterer
 from rememberstack.spine.clustering import RECLUSTER_TXN_ENTITIES
 from rememberstack.spine.clustering import RECLUSTER_TXN_LEMMAS
 from rememberstack.spine.profile_refresher import _PreparedProfile
 from rememberstack.spine.profile_refresher import EntityProfileRefresher
+from tests.spine.d164_pre_oracle import pre_d164_cosine
+from tests.spine.d164_pre_oracle import pre_d164_hac_pieces
 
 _DEPLOYMENT_ID = UUID("d1640000-0000-0000-0000-000000000001")
 _E1 = UUID("d1640000-0000-0000-0000-000000000011")
@@ -364,3 +373,280 @@ def test_recluster_entities_preserves_sql_slot_order_and_pre_sorts_cluster_keys(
     )
     assert RECLUSTER_TXN_LEMMAS == 64
     assert RECLUSTER_TXN_ENTITIES == 256
+
+
+def test_recluster_entities_auto_merge_lock_order() -> None:
+    """Auto-merge acquires cluster -> identity-epoch -> sorted :obs: -> entities FOR UPDATE."""
+    e_root = UUID("d1640000-0000-0000-0000-000000000050")
+    e_member = UUID("d1640000-0000-0000-0000-000000000010")
+    e_other = UUID("d1640000-0000-0000-0000-000000000030")
+    lock_events: list[tuple[str, object]] = []
+
+    class _AutoMergeLockOrderConn:
+        def execute(self, statement: object, parameters: object = None) -> _Result:
+            sql = str(statement)
+            params = cast(dict[str, object], parameters or {})
+            if "SELECT DISTINCT normalized_lemma" in sql:
+                return _Result(scalars=["alice"])
+            if "pg_advisory_xact_lock_shared" in sql:
+                lock_events.append(("identity_shared", params["key"]))
+                return _Result()
+            if "pg_advisory_xact_lock(hashtextextended(lock_key" in sql:
+                lock_events.append(("obs_batch", list(cast(list[str], params["keys"]))))
+                return _Result()
+            if "pg_advisory_xact_lock(hashtextextended(:key" in sql:
+                key = str(params["key"])
+                kind = (
+                    "identity_exclusive"
+                    if key.endswith(":identity-epoch")
+                    else "cluster"
+                )
+                lock_events.append((kind, key))
+                return _Result()
+            if "input_lemmas" in sql:
+                return _Result(
+                    mappings=[
+                        {
+                            "lemma": "alice",
+                            "entity_id": e_root,
+                            "canonical_name": "Alice Root",
+                            "first_seen": None,
+                            "current_root": e_root,
+                        },
+                        {
+                            "lemma": "alice",
+                            "entity_id": e_other,
+                            "canonical_name": "Alice Other",
+                            "first_seen": None,
+                            "current_root": e_other,
+                        },
+                    ]
+                )
+            if "members(profile_entity_id" in sql:
+                return _Result(
+                    rows=[(e_root, e_root), (e_root, e_member), (e_other, e_other)]
+                )
+            if "FOR UPDATE" in sql:
+                lock_events.append(
+                    (
+                        "entities_for_update",
+                        list(cast(list[UUID], params["entity_ids"])),
+                    )
+                )
+                return _Result(mappings=[])
+            return _Result()
+
+    class _EmptyIndex:
+        def entity_vectors(
+            self, *, deployment_id: str, entity_ids: tuple[str, ...]
+        ) -> dict[str, tuple[float, ...]]:
+            del deployment_id, entity_ids
+            return {}
+
+    clusterer = EntityClusterer(
+        engine=cast(Engine, _SingleConnEngine(_AutoMergeLockOrderConn())),
+        entity_index=cast(EntityIndexPort, _EmptyIndex()),
+        profile_refresher=RecordingProfileRefresher(),
+        config=ClusterConfig(auto_merge_enabled=True),
+    )
+
+    reports = clusterer.recluster_entities(
+        deployment_id=_DEPLOYMENT_ID, entity_ids=(e_root,)
+    )
+
+    assert reports == (NeighborhoodReport(members=2),)
+    assert lock_events == [
+        ("cluster", f"{_DEPLOYMENT_ID}:cluster"),
+        ("identity_exclusive", f"{_DEPLOYMENT_ID}:identity-epoch"),
+        (
+            "obs_batch",
+            sorted(
+                [
+                    f"{_DEPLOYMENT_ID}:obs:{e_member}",
+                    f"{_DEPLOYMENT_ID}:obs:{e_other}",
+                    f"{_DEPLOYMENT_ID}:obs:{e_root}",
+                ]
+            ),
+        ),
+        ("entities_for_update", sorted([e_root, e_other], key=str)),
+    ]
+
+
+def test_hac_pieces_and_cached_cosines_match_pre_d164_oracle_bit_identically() -> None:
+    """Randomised old-vs-new HAC proof: None vectors, ties, exclusions, blob_cap, cache."""
+    rng = random.Random(20261129)
+
+    for trial in range(40):
+        dim = rng.choice((3, 8, 32))
+        n_entities = rng.randint(4, 18)
+        entity_ids = [f"ent-{trial:02d}-{idx:03d}" for idx in range(n_entities)]
+        # Build vectors covering random floats, exact ties (shared prototypes),
+        # zero vectors, and None (omitted) vectors.
+        prototypes = [
+            tuple(rng.uniform(-1.0, 1.0) for _ in range(dim)) for _ in range(3)
+        ]
+        vectors: dict[str, tuple[float, ...]] = {}
+        for idx, eid in enumerate(entity_ids):
+            roll = rng.random()
+            if roll < 0.15:
+                continue  # None vector (missing profile)
+            if roll < 0.22:
+                vectors[eid] = (0.0,) * dim  # zero vector
+            elif roll < 0.45:
+                # Exact tie with a prototype (possibly perturbed slightly or identical).
+                base = prototypes[idx % len(prototypes)]
+                vectors[eid] = (
+                    base
+                    if rng.random() < 0.6
+                    else tuple(v + rng.uniform(-0.08, 0.08) for v in base)
+                )
+            else:
+                vectors[eid] = tuple(rng.uniform(-1.0, 1.0) for _ in range(dim))
+
+        # Check bit-identical cosine values vs pre_d164_cosine for every pair.
+        present_ids = list(vectors)
+        for i in range(len(present_ids)):
+            va = vectors[present_ids[i]]
+            na = _vector_norm(va)
+            for j in range(i + 1, len(present_ids)):
+                vb = vectors[present_ids[j]]
+                nb = _vector_norm(vb)
+                old_cos = pre_d164_cosine(va, vb)
+                new_cos = _cosine(va, vb, norm_a=na, norm_b=nb)
+                assert struct.pack("!d", new_cos) == struct.pack("!d", old_cos)
+
+        # Build durable cannot-link exclusions.
+        exclusions_set: set[tuple[str, str]] = set()
+        for i in range(n_entities):
+            for j in range(i + 1, n_entities):
+                if rng.random() < 0.12:
+                    a, b = sorted((entity_ids[i], entity_ids[j]))
+                    exclusions_set.add((a, b))
+        exclusions = frozenset(exclusions_set)
+
+        # Simulate a multi-slot batch sharing vector_norms and pair_cosine_cache
+        # across overlapping subsets of members and varying cuts.
+        batch_norms: dict[str, float] = {}
+        batch_cosines: dict[tuple[str, str], float] = {}
+        for slot in range(4):
+            if slot == 0:
+                chosen = list(entity_ids)
+            else:
+                k = rng.randint(2, n_entities)
+                chosen = rng.sample(entity_ids, k)
+            rng.shuffle(chosen)
+            members: list[dict[str, object]] = [{"entity_id": eid} for eid in chosen]
+            slot_vectors = {eid: vectors[eid] for eid in chosen if eid in vectors}
+            cut = rng.choice((0.0, 0.15, 0.35, 0.75, 1.5))
+
+            expected = pre_d164_hac_pieces(
+                members=members,
+                vectors=slot_vectors,
+                distance_cut=cut,
+                exclusions=exclusions,
+            )
+            actual_uncached = _hac_pieces(
+                members=members,
+                vectors=slot_vectors,
+                distance_cut=cut,
+                exclusions=exclusions,
+            )
+            actual_cached = _hac_pieces(
+                members=members,
+                vectors=slot_vectors,
+                distance_cut=cut,
+                exclusions=exclusions,
+                vector_norms=batch_norms,
+                pair_cosine_cache=batch_cosines,
+            )
+            assert actual_uncached == expected
+            assert actual_cached == expected
+
+        # Verify every cached pair cosine is bit-identical to pre_d164_cosine.
+        for (left_id, right_id), cached_cos in batch_cosines.items():
+            old_cos = pre_d164_cosine(vectors[left_id], vectors[right_id])
+            assert struct.pack("!d", cached_cos) == struct.pack("!d", old_cos)
+
+    # Blob above blob_cap: verify black-hole guard tightens distance_cut by 2x
+    # and _decide_neighborhood matches pre_d164_hac_pieces(distance_cut=cut / 2.0).
+    blob_cap = 6
+    blob_members: list[dict[str, object]] = [
+        {"entity_id": f"blob-{idx:03d}"} for idx in range(blob_cap + 5)
+    ]
+    # Construct pairs with distances ~0.30 (below cut=0.35, above tightened 0.175)
+    # and one tight pair with distance ~0.05 (below tightened 0.175).
+    blob_vectors: dict[str, tuple[float, ...]] = {
+        "blob-000": (1.0, 0.0, 0.0),
+        "blob-001": (
+            0.95,
+            0.3122498999,
+            0.0,
+        ),  # distance ~0.05 -> merges even tightened
+        "blob-002": (
+            0.68,
+            0.7332121112,
+            0.0,
+        ),  # distance ~0.32 -> splits when tightened
+        "blob-003": (0.68, 0.7332121112, 0.0),  # exact tie with blob-002 -> excluded
+        "blob-004": (0.0, 1.0, 0.0),
+        # blob-005 intentionally missing (None vector)
+        "blob-006": (0.0, 0.0, 1.0),
+        "blob-007": (0.0, 0.0, 0.0),  # zero vector
+        "blob-008": (0.68, -0.7332121112, 0.0),
+        "blob-009": (-1.0, 0.0, 0.0),
+        "blob-010": (0.0, -1.0, 0.0),
+    }
+    blob_exclusions = frozenset({("blob-002", "blob-003")})  # block the exact-tie pair
+    captured_pieces: list[tuple[tuple[dict[str, object], ...], ...]] = []
+
+    class _ProbeClusterer(EntityClusterer):
+        def _proposals(
+            self,
+            *,
+            connection: Connection,
+            deployment_id: UUID,
+            pieces: tuple[tuple[dict[str, object], ...], ...],
+        ) -> tuple[MergeProposal, ...]:
+            del connection, deployment_id
+            captured_pieces.append(pieces)
+            return ()
+
+    clusterer = _ProbeClusterer(
+        engine=cast(Engine, _SingleConnEngine(_Result())),
+        entity_index=cast(EntityIndexPort, object()),
+        profile_refresher=RecordingProfileRefresher(),
+        config=ClusterConfig(
+            auto_merge_enabled=False, distance_cut=0.35, blob_cap=blob_cap
+        ),
+    )
+    blob_norms: dict[str, float] = {}
+    blob_cosines: dict[tuple[str, str], float] = {}
+    report, changed = clusterer._decide_neighborhood(
+        connection=cast(Connection, _Result()),
+        deployment_id=_DEPLOYMENT_ID,
+        lemma="blob",
+        members=blob_members,
+        vectors=blob_vectors,
+        exclusions=blob_exclusions,
+        vector_norms=blob_norms,
+        pair_cosine_cache=blob_cosines,
+    )
+    assert report.black_hole_tightened is True
+    assert report.members == len(blob_members)
+    assert changed == frozenset()
+    assert len(captured_pieces) == 1
+    expected_blob_pieces = pre_d164_hac_pieces(
+        members=blob_members,
+        vectors=blob_vectors,
+        distance_cut=0.35 / 2.0,
+        exclusions=blob_exclusions,
+    )
+    assert captured_pieces[0] == expected_blob_pieces
+    # Confirm blob-000 & blob-001 merged while excluded tie (blob-002, blob-003) stayed split.
+    piece_id_sets = [
+        {str(m["entity_id"]) for m in piece} for piece in captured_pieces[0]
+    ]
+    assert {"blob-000", "blob-001"} in piece_id_sets
+    assert {"blob-002"} in piece_id_sets
+    assert {"blob-003"} in piece_id_sets
+    assert {"blob-005"} in piece_id_sets

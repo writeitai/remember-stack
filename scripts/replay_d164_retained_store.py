@@ -30,6 +30,7 @@ from decimal import Decimal
 import hashlib
 import json
 from pathlib import Path
+import re
 from time import monotonic
 from typing import Any
 from uuid import UUID
@@ -230,10 +231,39 @@ def _select_clear_subset(
     return tuple(chosen)
 
 
+_ISO_TIMESTAMP_RE = re.compile(
+    r"^\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:?\d{2})?$"
+)
+
+
+def _normalize_json_value(value: Any, *, merge_id_map: dict[str, str]) -> Any:
+    """Normalize freshly minted merge UUIDs and ISO timestamps inside JSON blobs."""
+    if isinstance(value, str):
+        if value in merge_id_map:
+            return merge_id_map[value]
+        if _ISO_TIMESTAMP_RE.match(value):
+            return "<timestamp>"
+        return value
+    if isinstance(value, dict):
+        return {
+            _normalize_json_value(k, merge_id_map=merge_id_map): _normalize_json_value(
+                v, merge_id_map=merge_id_map
+            )
+            for k, v in value.items()
+        }
+    if isinstance(value, list):
+        return [
+            _normalize_json_value(item, merge_id_map=merge_id_map) for item in value
+        ]
+    return value
+
+
 def _pick_deferral_target(
     *, engine: Engine, deployment_id: UUID, entity_ids: tuple[UUID, ...]
 ) -> UUID | None:
-    """Pick one deterministic entity participating in a >=2-member neighborhood."""
+    """Pick one deterministic member from a >=2-member neighborhood of nominated entities."""
+    if not entity_ids:
+        return None
     with engine.begin() as conn:
         raw_lemmas = [
             str(lemma)
@@ -261,6 +291,35 @@ def _pick_deferral_target(
             if len(members) >= 2:
                 return members[0]
     return None
+
+
+def _normalize_reports(
+    *, engine: Engine, deployment_id: UUID, reports: tuple[NeighborhoodReport, ...]
+) -> tuple[tuple[int, tuple[tuple[str, str], ...], int, bool], ...]:
+    """Compare full NeighborhoodReports including merge pairs and black_hole_tightened."""
+    with engine.connect() as conn:
+        merge_pairs = {
+            UUID(str(row["merge_id"])): (
+                str(row["survivor_id"]),
+                str(row["absorbed_id"]),
+            )
+            for row in conn.execute(
+                text(
+                    "SELECT merge_id, survivor_id, absorbed_id"
+                    " FROM merge_events WHERE deployment_id = :d"
+                ),
+                {"d": deployment_id},
+            ).mappings()
+        }
+    return tuple(
+        (
+            r.members,
+            tuple(merge_pairs[mid] for mid in r.merged),
+            r.queued_for_review,
+            r.black_hole_tightened,
+        )
+        for r in reports
+    )
 
 
 def _snapshot_store(*, engine: Engine, deployment_id: UUID) -> dict[str, Any]:
@@ -305,6 +364,22 @@ def _snapshot_store(*, engine: Engine, deployment_id: UUID) -> dict[str, Any]:
                 {"d": deployment_id},
             ).mappings()
         ]
+        raw_merge_rows = list(
+            conn.execute(
+                text(
+                    "SELECT merge_id, survivor_id, absorbed_id, trigger_lemmas,"
+                    " blast_radius, decided_by::text AS decided_by, reversed_by,"
+                    " evidence, pre_merge_membership_snapshot"
+                    " FROM merge_events WHERE deployment_id = :d"
+                    " ORDER BY decided_at, survivor_id, absorbed_id"
+                ),
+                {"d": deployment_id},
+            ).mappings()
+        )
+        merge_id_map = {
+            str(row["merge_id"]): f"<merge_event:{idx}>"
+            for idx, row in enumerate(raw_merge_rows)
+        }
         merge_events = [
             {
                 "survivor_id": str(row["survivor_id"]),
@@ -312,37 +387,52 @@ def _snapshot_store(*, engine: Engine, deployment_id: UUID) -> dict[str, Any]:
                 "trigger_lemmas": list(row["trigger_lemmas"]),
                 "blast_radius": int(row["blast_radius"]),
                 "decided_by": str(row["decided_by"]),
-                "is_reversed": row["reversed_by"] is not None,
-                "is_unmerge": isinstance(row["evidence"], dict)
-                and "unmerge_of" in row["evidence"],
-            }
-            for row in conn.execute(
-                text(
-                    "SELECT survivor_id, absorbed_id, trigger_lemmas, blast_radius,"
-                    " decided_by::text AS decided_by, reversed_by, evidence"
-                    " FROM merge_events WHERE deployment_id = :d"
-                    " ORDER BY decided_at, survivor_id, absorbed_id"
+                "reversed_by": (
+                    merge_id_map.get(str(row["reversed_by"]), "<unknown_merge_event>")
+                    if row["reversed_by"] is not None
+                    else None
                 ),
-                {"d": deployment_id},
-            ).mappings()
-        ]
-        review_queue = [
-            {
-                "review_id": str(row["review_id"]),
-                "status": str(row["status"]),
-                "candidate": row["candidate"],
-                "blast_radius": int(row["blast_radius"]),
-                "verdict_note": row["verdict_note"],
-            }
-            for row in conn.execute(
-                text(
-                    "SELECT review_id, status::text AS status, candidate,"
-                    " blast_radius, verdict_note"
-                    " FROM review_queue WHERE deployment_id = :d ORDER BY review_id"
+                "evidence": _normalize_json_value(
+                    row["evidence"], merge_id_map=merge_id_map
                 ),
-                {"d": deployment_id},
-            ).mappings()
+                "pre_merge_membership_snapshot": _normalize_json_value(
+                    row["pre_merge_membership_snapshot"], merge_id_map=merge_id_map
+                ),
+            }
+            for row in raw_merge_rows
         ]
+        review_queue = sorted(
+            (
+                {
+                    "review_id": (
+                        str(row["review_id"])
+                        if str(row["item_kind"]) == "merge_cluster"
+                        else "<ephemeral_review_id>"
+                    ),
+                    "item_kind": str(row["item_kind"]),
+                    "status": str(row["status"]),
+                    "candidate": _normalize_json_value(
+                        row["candidate"], merge_id_map=merge_id_map
+                    ),
+                    "blast_radius": int(row["blast_radius"]),
+                    "verdict_note": row["verdict_note"],
+                }
+                for row in conn.execute(
+                    text(
+                        "SELECT review_id, item_kind::text AS item_kind,"
+                        " status::text AS status, candidate, blast_radius, verdict_note"
+                        " FROM review_queue WHERE deployment_id = :d"
+                        " ORDER BY item_kind, review_id"
+                    ),
+                    {"d": deployment_id},
+                ).mappings()
+            ),
+            key=lambda item: (
+                str(item["item_kind"]),
+                str(item["review_id"]),
+                json.dumps(item["candidate"], sort_keys=True),
+            ),
+        )
     return {
         "entities": entities,
         "aliases": aliases,
@@ -358,7 +448,7 @@ class _RunSummary:
     elapsed_s: float
     sql_queries: int
     embed_batches: int
-    reports: tuple[tuple[int, int, int, bool], ...]
+    reports: tuple[tuple[int, tuple[tuple[str, str], ...], int, bool], ...]
     merges_or_splits: int
     queued_reviews: int
     obs_deferrals: int
@@ -397,13 +487,6 @@ def _run_one(
                     ),
                     {"d": deployment_id, "ids": list(clear_ids)},
                 )
-            deferral_target = (
-                _pick_deferral_target(
-                    engine=engine, deployment_id=deployment_id, entity_ids=entity_ids
-                )
-                if not auto_merge_enabled
-                else None
-            )
 
             provider = _HashKeyedReplayProvider(recorded_by_hash=recorded_by_hash)
             refresher = (
@@ -411,8 +494,14 @@ def _run_one(
             )(engine=engine, model_provider=provider, embedding_model=embedding_model)
             clusterer_cls = EntityClusterer if use_d164 else PreD164EntityClusterer
             captured_reports: list[NeighborhoodReport] = []
+            decided_slots = 0
 
             class _CapturingClusterer(clusterer_cls):  # type: ignore[valid-type, misc]
+                def _decide_neighborhood(self, **kwargs: Any) -> Any:
+                    nonlocal decided_slots
+                    decided_slots += 1
+                    return super()._decide_neighborhood(**kwargs)
+
                 def recluster_entities(
                     self, **kwargs: Any
                 ) -> tuple[NeighborhoodReport, ...]:
@@ -444,49 +533,74 @@ def _run_one(
                     ).scalar_one()
                 )
             query_count = 0
+            counting_enabled = True
 
             def _count_query(*_args: Any) -> None:
                 nonlocal query_count
-                query_count += 1
+                if counting_enabled:
+                    query_count += 1
 
             event.listen(engine, "before_cursor_execute", _count_query)
-            started = monotonic()
+            elapsed = 0.0
             try:
-                if not auto_merge_enabled and deferral_target is not None:
+                if not auto_merge_enabled:
+                    t_ref_start = monotonic()
                     results = refresher.refresh_many(
                         deployment_id=deployment_id, entity_ids=entity_ids
                     )
-                    with engine.begin() as holder:
-                        holder.execute(
-                            text(
-                                "SELECT pg_advisory_xact_lock(hashtextextended(:key, 0))"
-                            ),
-                            {"key": f"{deployment_id}:obs:{deferral_target}"},
-                        )
+                    elapsed += monotonic() - t_ref_start
+
+                    nominated_ids = tuple(
+                        r.entity_id for r in results if r.has_evidence
+                    )
+                    counting_enabled = False
+                    deferral_target = _pick_deferral_target(
+                        engine=engine,
+                        deployment_id=deployment_id,
+                        entity_ids=nominated_ids,
+                    )
+                    if deferral_target is not None:
+                        with engine.begin() as holder:
+                            holder.execute(
+                                text(
+                                    "SELECT pg_advisory_xact_lock("
+                                    "hashtextextended(:key, 0))"
+                                ),
+                                {"key": f"{deployment_id}:obs:{deferral_target}"},
+                            )
+                            counting_enabled = True
+                            t_rec_start = monotonic()
+                            clusterer.recluster_entities(
+                                deployment_id=deployment_id, entity_ids=nominated_ids
+                            )
+                            elapsed += monotonic() - t_rec_start
+                            counting_enabled = False
+                    else:
+                        counting_enabled = True
+                        t_rec_start = monotonic()
                         clusterer.recluster_entities(
-                            deployment_id=deployment_id,
-                            entity_ids=tuple(
-                                r.entity_id for r in results if r.has_evidence
-                            ),
+                            deployment_id=deployment_id, entity_ids=nominated_ids
                         )
+                        elapsed += monotonic() - t_rec_start
                 else:
+                    started = monotonic()
                     converging.refresh_many(
                         deployment_id=deployment_id, entity_ids=entity_ids
                     )
+                    elapsed = monotonic() - started
             finally:
-                elapsed = monotonic() - started
                 event.remove(engine, "before_cursor_execute", _count_query)
 
             snapshot = _snapshot_store(engine=engine, deployment_id=deployment_id)
-            normalized_reports = tuple(
-                (r.members, len(r.merged), r.queued_for_review, r.black_hole_tightened)
-                for r in captured_reports
+            normalized_reports = _normalize_reports(
+                engine=engine,
+                deployment_id=deployment_id,
+                reports=tuple(captured_reports),
             )
             merges_or_splits = len(snapshot["merge_events"]) - initial_merge_count
             queued_reviews = sum(r.queued_for_review for r in captured_reports)
-            obs_deferrals = (
-                1 if (not auto_merge_enabled and deferral_target is not None) else 0
-            )
+            multi_member_reports = sum(1 for r in captured_reports if r.members >= 2)
+            obs_deferrals = multi_member_reports - decided_slots
             return _RunSummary(
                 label=tag,
                 auto_merge_enabled=auto_merge_enabled,
@@ -601,6 +715,11 @@ def main() -> int:
                 diffs.append("vacuous replay: queued_reviews == 0")
             if d164.obs_deferrals < 1:
                 diffs.append("vacuous replay: obs_deferrals == 0")
+            if d164.obs_deferrals != pre.obs_deferrals:
+                diffs.append(
+                    f"obs_deferrals mismatch: pre={pre.obs_deferrals}"
+                    f" d164={d164.obs_deferrals}"
+                )
         elif d164.merges_or_splits < 1:
             diffs.append("vacuous replay: merges_or_splits == 0")
 
