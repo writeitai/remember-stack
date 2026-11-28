@@ -68,9 +68,9 @@
 | src/rememberstack/adapters/managed/perimeter\_trust.py                                        |      205 |       16 |       72 |       12 |     89.9% |122, 145, 169, 241, 246, 303-\>305, 348-349, 402, 434-435, 437, 444-445, 458, 482, 493, 501-\>exit |
 | src/rememberstack/adapters/managed/signed\_token\_auth.py                                     |      136 |        1 |       62 |        1 |     99.0% |       170 |
 | src/rememberstack/adapters/openai\_decisions.py                                               |      208 |       30 |       86 |       24 |     81.0% |73, 78, 105, 109, 143-144, 149-155, 159-167, 198, 207, 209, 226-\>242, 232, 258, 270, 275, 282-\>288, 315, 318, 328, 332, 337, 342, 357, 361, 391, 396 |
-| src/rememberstack/adapters/openrouter.py                                                      |      748 |       50 |      270 |       23 |     92.4% |87-88, 265, 682-683, 693, 712-717, 814-826, 887, 901, 922-925, 926-\>935, 931-\>935, 934, 1062, 1124, 1219-1220, 1227-\>1229, 1233-1234, 1236, 1249-\>1251, 1258-1259, 1331-1335, 1428-1429, 1450-1451, 1453, 1457-\>1459, 1460-\>1469, 1473, 1498-1499, 1501, 1520, 1678-1679, 1683, 1725 |
+| src/rememberstack/adapters/openrouter.py                                                      |      811 |       53 |      310 |       26 |     92.8% |91-92, 269, 686-687, 697, 716-721, 818-830, 891, 905, 926-929, 930-\>939, 935-\>939, 938, 1190, 1192, 1231, 1234-1235, 1237, 1245-1246, 1247-\>1251, 1249-\>1251, 1344-1345, 1352-\>1354, 1358-1359, 1361, 1383-1384, 1466-1467, 1562-1563, 1584-1585, 1587, 1591-\>1593, 1594-\>1603, 1607, 1632-1633, 1635, 1654, 1812-1813, 1817, 1859 |
 | src/rememberstack/adapters/p1\_ranked.py                                                      |      195 |        8 |       56 |        5 |     94.8% |288, 347-349, 359-\>419, 381-382, 384, 473 |
-| src/rememberstack/adapters/postgres\_p1.py                                                    |      760 |       72 |      228 |       39 |     87.1% |258, 298, 312, 344, 373, 406, 444, 484, 587, 661, 811-\>813, 975-978, 1053, 1091, 1132, 1134, 1222, 1236, 1260, 1269, 1380, 1408, 1749, 1774, 1847-1867, 2012, 2017, 2024-2028, 2148, 2263-2279, 2299, 2321, 2357-2372, 2401, 2420, 2469, 2616, 2632, 2679, 2727, 2733-2734, 2753 |
+| src/rememberstack/adapters/postgres\_p1.py                                                    |      760 |       70 |      228 |       38 |     87.4% |258, 298, 311-330, 344, 373, 406, 444, 484, 587, 661, 811-\>813, 975-978, 1053, 1091, 1132, 1134, 1222, 1236, 1260, 1269, 1380, 1408, 1749, 1774, 1864-1867, 2012, 2017, 2024-2028, 2148, 2263-2279, 2299, 2321, 2357-2372, 2401, 2420, 2469, 2616, 2632, 2679, 2727, 2733-2734, 2753 |
 | src/rememberstack/adapters/routed.py                                                          |       19 |        0 |        0 |        0 |    100.0% |           |
 | src/rememberstack/adapters/selfhost/\_\_init\_\_.py                                           |       21 |        0 |        0 |        0 |    100.0% |           |
 | src/rememberstack/adapters/selfhost/control\_plane\_spend\_lease.py                           |       65 |       17 |       22 |        8 |     71.3% |43, 45, 49-50, 87, 94-97, 106, 108, 111-112, 114, 122-123, 128 |
@@ -120,6 +120,7 @@
 | src/rememberstack/core/file\_card.py                                                          |      150 |        3 |       36 |        2 |     97.3% |118, 254, 269 |
 | src/rememberstack/core/forget.py                                                              |        9 |        0 |        0 |        0 |    100.0% |           |
 | src/rememberstack/core/format\_registry.py                                                    |       94 |        0 |       28 |        0 |    100.0% |           |
+| src/rememberstack/core/hosted\_embedding\_ceiling.py                                          |       40 |        1 |        8 |        1 |     95.8% |        42 |
 | src/rememberstack/core/knowledge\_authored.py                                                 |      170 |       23 |       72 |       12 |     85.5% |116-117, 141, 160, 167, 172-173, 185, 193-196, 216-217, 223, 233-234, 239, 245-246, 250, 252, 255, 261-\>263 |
 | src/rememberstack/core/knowledge\_compile.py                                                  |      106 |       11 |       52 |        7 |     86.1% |39, 44, 129, 131, 170-172, 184-186, 202 |
 | src/rememberstack/core/knowledge\_fact\_sheet.py                                              |       77 |        5 |       30 |        5 |     90.7% |40, 82, 101, 149, 218 |
@@ -130,17 +131,18 @@
 | src/rememberstack/core/object\_keys.py                                                        |       10 |        0 |        4 |        0 |    100.0% |           |
 | src/rememberstack/core/object\_transfer.py                                                    |       23 |        0 |        2 |        0 |    100.0% |           |
 | src/rememberstack/core/open\_query\_prose.py                                                  |       20 |        0 |        0 |        0 |    100.0% |           |
+| src/rememberstack/core/oversized\_chunks.py                                                   |      130 |        4 |       50 |        5 |     95.0% |194, 209-\>exit, 221, 223, 262 |
 | src/rememberstack/core/ranking.py                                                             |       66 |        8 |       20 |        6 |     83.7% |60, 125, 127, 166, 178-179, 186, 197 |
 | src/rememberstack/core/section\_snap.py                                                       |       63 |        3 |       26 |        3 |     93.3% |122, 177, 203 |
 | src/rememberstack/core/selection\_references.py                                               |      149 |       11 |       50 |       11 |     88.9% |117, 126, 138, 233, 235, 246, 267, 358, 361, 365, 368 |
 | src/rememberstack/core/source\_origins.py                                                     |       45 |        0 |       10 |        0 |    100.0% |           |
-| src/rememberstack/core/source\_passages.py                                                    |      170 |       20 |       66 |       13 |     83.5% |56, 142-144, 157, 182, 209, 266, 291, 296, 306, 308, 311, 345, 348-349, 356-358, 401 |
+| src/rememberstack/core/source\_passages.py                                                    |      175 |       18 |       68 |       13 |     86.4% |56, 151, 166, 191, 218, 275, 300, 305, 315, 317, 320, 354, 357-358, 365-367, 410 |
 | src/rememberstack/core/storage\_capture.py                                                    |      114 |       15 |       54 |       15 |     82.1% |94, 143, 145, 148, 153, 155, 157, 165, 167, 170, 172, 174, 176, 188, 227 |
 | src/rememberstack/core/storage\_routing.py                                                    |       11 |        0 |        0 |        0 |    100.0% |           |
 | src/rememberstack/core/structure\_skeleton.py                                                 |      368 |        9 |      144 |       12 |     95.9% |170, 216-\>218, 242, 245, 518, 520, 565-\>567, 644, 797-\>796, 865, 867, 930 |
 | src/rememberstack/core/temporal.py                                                            |       78 |        5 |       38 |        5 |     91.4% |55, 88, 120, 143, 156 |
 | src/rememberstack/core/text\_origin.py                                                        |       20 |        0 |        4 |        0 |    100.0% |           |
-| src/rememberstack/core/text\_scope.py                                                         |       72 |        1 |       12 |        1 |     97.6% |       120 |
+| src/rememberstack/core/text\_scope.py                                                         |       67 |        1 |       12 |        1 |     97.5% |       119 |
 | src/rememberstack/eval/\_\_init\_\_.py                                                        |       17 |        2 |        2 |        1 |     84.2% |  147, 156 |
 | src/rememberstack/eval/consumption.py                                                         |       43 |        2 |        8 |        2 |     92.2% |    82, 85 |
 | src/rememberstack/eval/contradiction.py                                                       |       45 |        1 |       10 |        1 |     96.4% |       111 |
@@ -156,7 +158,7 @@
 | src/rememberstack/model/assured\_operations.py                                                |       67 |        1 |        2 |        1 |     97.1% |       130 |
 | src/rememberstack/model/auth.py                                                               |       42 |        0 |        8 |        0 |    100.0% |           |
 | src/rememberstack/model/blocks.py                                                             |       28 |        2 |        4 |        2 |     87.5% |    41, 47 |
-| src/rememberstack/model/chunks.py                                                             |      109 |        0 |        2 |        0 |    100.0% |           |
+| src/rememberstack/model/chunks.py                                                             |      113 |        0 |        2 |        0 |    100.0% |           |
 | src/rememberstack/model/claims.py                                                             |      142 |        1 |       12 |        1 |     98.7% |       179 |
 | src/rememberstack/model/client.py                                                             |       57 |        0 |        0 |        0 |    100.0% |           |
 | src/rememberstack/model/clustering.py                                                         |       22 |        0 |        0 |        0 |    100.0% |           |
@@ -164,7 +166,7 @@
 | src/rememberstack/model/concise\_adjudication.py                                              |       61 |        6 |       16 |        6 |     84.4% |52, 114, 126, 131, 139, 141 |
 | src/rememberstack/model/consumption.py                                                        |       29 |        0 |        0 |        0 |    100.0% |           |
 | src/rememberstack/model/content\_detection.py                                                 |        4 |        0 |        0 |        0 |    100.0% |           |
-| src/rememberstack/model/conversion.py                                                         |      171 |       11 |       22 |        2 |     90.2% |111, 206, 299-301, 328-330, 348-350 |
+| src/rememberstack/model/conversion.py                                                         |      177 |       10 |       26 |        4 |     91.1% |111, 206, 244, 315, 343-345, 363-365 |
 | src/rememberstack/model/deployment.py                                                         |       16 |        0 |        0 |        0 |    100.0% |           |
 | src/rememberstack/model/document\_metadata.py                                                 |       26 |        0 |        2 |        0 |    100.0% |           |
 | src/rememberstack/model/documents.py                                                          |      164 |        3 |        6 |        2 |     97.1% |151, 153, 307 |
@@ -179,10 +181,10 @@
 | src/rememberstack/model/knowledge\_planner.py                                                 |      212 |       15 |       32 |       11 |     88.5% |47, 106, 139, 145, 160, 189, 194, 196, 238, 275-277, 291, 312, 379 |
 | src/rememberstack/model/lifecycle.py                                                          |       15 |        0 |        0 |        0 |    100.0% |           |
 | src/rememberstack/model/metering.py                                                           |       94 |        2 |       10 |        2 |     96.2% |  102, 154 |
-| src/rememberstack/model/model\_provider.py                                                    |       46 |        0 |        2 |        0 |    100.0% |           |
+| src/rememberstack/model/model\_provider.py                                                    |       53 |        0 |        2 |        0 |    100.0% |           |
 | src/rememberstack/model/mounts.py                                                             |       10 |        0 |        0 |        0 |    100.0% |           |
 | src/rememberstack/model/object\_store.py                                                      |       12 |        0 |        0 |        0 |    100.0% |           |
-| src/rememberstack/model/occurrence\_provenance.py                                             |      179 |       11 |       48 |        8 |     91.6% |150-151, 165, 168-\>174, 195, 270, 289-290, 340, 385, 403, 421 |
+| src/rememberstack/model/occurrence\_provenance.py                                             |      181 |       11 |       50 |        8 |     91.8% |150-151, 165, 168-\>174, 197, 280, 299-300, 370, 415, 433, 451 |
 | src/rememberstack/model/operational\_scale.py                                                 |       25 |        0 |        2 |        0 |    100.0% |           |
 | src/rememberstack/model/operations.py                                                         |       50 |        0 |        0 |        0 |    100.0% |           |
 | src/rememberstack/model/processing.py                                                         |       97 |        0 |        0 |        0 |    100.0% |           |
@@ -204,7 +206,7 @@
 | src/rememberstack/ports/model\_provider.py                                                    |       13 |        0 |        0 |        0 |    100.0% |           |
 | src/rememberstack/ports/mounts.py                                                             |        7 |        0 |        0 |        0 |    100.0% |           |
 | src/rememberstack/ports/object\_store.py                                                      |       24 |        0 |        0 |        0 |    100.0% |           |
-| src/rememberstack/ports/p1\_index.py                                                          |      118 |        2 |       18 |        2 |     97.1% |  321, 328 |
+| src/rememberstack/ports/p1\_index.py                                                          |      118 |        1 |       18 |        1 |     98.5% |       321 |
 | src/rememberstack/ports/postgres\_read.py                                                     |       11 |        0 |        0 |        0 |    100.0% |           |
 | src/rememberstack/ports/profile\_refresher.py                                                 |        8 |        0 |        0 |        0 |    100.0% |           |
 | src/rememberstack/ports/purge.py                                                              |       24 |        0 |        0 |        0 |    100.0% |           |
@@ -214,7 +216,7 @@
 | src/rememberstack/ports/telemetry.py                                                          |        7 |        0 |        0 |        0 |    100.0% |           |
 | src/rememberstack/profiles/\_\_init\_\_.py                                                    |        7 |        1 |        2 |        1 |     77.8% |        20 |
 | src/rememberstack/profiles/managed\_storage\_capture.py                                       |      430 |      253 |      160 |        4 |     32.4% |142-159, 190, 240-248, 257-328, 332-344, 352-366, 377-419, 427-438, 453-456, 465-529, 549-598, 619-643, 649-672, 690-801, 805-820, 824-832, 847-857, 872-936, 947-964, 974-985, 1003, 1009, 1022, 1025, 1050, 1057-1061, 1066 |
-| src/rememberstack/profiles/selfhost.py                                                        |      910 |      153 |      190 |       24 |     82.1% |306, 341, 346, 350, 354, 409, 434, 563-564, 661, 678, 707, 717, 725, 733-749, 827-857, 870-880, 924, 1062, 1146-1164, 1171-1301, 1345, 1532-1537, 1545-1552, 1569-1582, 1628, 1633, 1687-1689, 1748, 1979, 1997-2001, 2029-2066, 2074, 2078, 2093, 2101, 2196-2206, 2229, 2425 |
+| src/rememberstack/profiles/selfhost.py                                                        |      911 |      139 |      190 |       24 |     83.4% |306, 341, 346, 350, 354, 409, 434, 563-564, 661, 678, 707, 717, 827-857, 924, 1062, 1146-1164, 1171-1301, 1345, 1532-1537, 1545-1552, 1569-1582, 1628, 1633, 1687-1689, 1748, 1988, 2006-2010, 2038-2075, 2083, 2087, 2102, 2110, 2205-2215, 2238, 2434 |
 | src/rememberstack/profiles/selfhost\_forget.py                                                |       68 |       10 |        4 |        1 |     81.9% |122-125, 129, 138, 145, 167-177, 181 |
 | src/rememberstack/profiles/selfhost\_operations.py                                            |       38 |        6 |        0 |        0 |     84.2% |42, 59-62, 76-77 |
 | src/rememberstack/profiles/storage\_capture\_batch.py                                         |      140 |       28 |       32 |        2 |     79.1% |72-101, 120-121, 199, 228, 238 |
@@ -223,9 +225,10 @@
 | src/rememberstack/spine/apply\_fact\_decision.py                                              |      137 |       12 |       36 |        3 |     89.0% |50, 78, 231-256 |
 | src/rememberstack/spine/assured\_operations.py                                                |       88 |        3 |        8 |        1 |     95.8% | 40-41, 93 |
 | src/rememberstack/spine/backfill.py                                                           |       28 |        0 |        2 |        0 |    100.0% |           |
-| src/rememberstack/spine/catalog\_contract.py                                                  |      161 |       24 |       74 |       24 |     79.6% |524, 549, 562, 617, 636, 664, 677, 718, 731, 746, 768, 792, 809, 820, 840, 896, 936, 938, 940, 942, 944, 946, 948, 1000 |
-| src/rememberstack/spine/chunk\_catalog.py                                                     |       84 |        3 |       14 |        3 |     93.9% |41, 98, 255 |
-| src/rememberstack/spine/claim\_catalog.py                                                     |      147 |       12 |       50 |        8 |     87.8% |161-163, 179, 199, 250, 258, 320, 337-339, 631 |
+| src/rememberstack/spine/catalog\_contract.py                                                  |      161 |       24 |       74 |       24 |     79.6% |529, 554, 567, 622, 641, 669, 682, 723, 736, 751, 773, 797, 814, 825, 845, 901, 941, 943, 945, 947, 949, 951, 953, 1005 |
+| src/rememberstack/spine/chunk\_catalog.py                                                     |      129 |        5 |       28 |        6 |     93.0% |56, 168, 284, 308, 360-\>340, 400 |
+| src/rememberstack/spine/chunk\_reuse.py                                                       |       23 |        1 |        4 |        1 |     92.6% |        46 |
+| src/rememberstack/spine/claim\_catalog.py                                                     |      150 |       12 |       48 |       10 |     87.9% |68, 162, 180, 202, 222, 256, 264, 326, 343-345, 639 |
 | src/rememberstack/spine/clustering.py                                                         |      290 |       14 |      108 |       17 |     92.2% |67, 142, 202-\>180, 248, 318, 387, 468-\>447, 534-\>523, 615, 617, 628, 633, 676, 679, 698, 799, 804 |
 | src/rememberstack/spine/component\_versions.py                                                |       56 |        3 |       12 |        3 |     91.2% |102, 119, 187 |
 | src/rememberstack/spine/consumption.py                                                        |       20 |        1 |        2 |        1 |     90.9% |        32 |
@@ -237,7 +240,7 @@
 | src/rememberstack/spine/document\_catalog.py                                                  |      248 |        6 |       44 |        6 |     95.9% |485, 570, 599, 816, 827-\>867, 937-945 |
 | src/rememberstack/spine/document\_inventory.py                                                |       51 |        1 |        6 |        1 |     96.5% |       248 |
 | src/rememberstack/spine/document\_metadata.py                                                 |       72 |        3 |       18 |        3 |     93.3% |112, 152, 274 |
-| src/rememberstack/spine/document\_references.py                                               |      489 |       24 |      166 |       25 |     92.2% |112, 200, 212, 222, 399, 403-\>397, 454, 456, 458, 474-\>476, 492, 506, 582, 613, 692, 708, 771-\>779, 886, 914-919, 959, 1083, 1135, 1136-\>1140, 1139, 1144 |
+| src/rememberstack/spine/document\_references.py                                               |      489 |       24 |      166 |       25 |     92.2% |112, 200, 212, 222, 399, 403-\>397, 454, 456, 458, 474-\>476, 492, 506, 582, 613, 692, 708, 771-\>779, 892, 920-925, 965, 1089, 1141, 1142-\>1146, 1145, 1150 |
 | src/rememberstack/spine/document\_search.py                                                   |      328 |        3 |       92 |        4 |     98.3% |588, 592-\>583, 821, 1302 |
 | src/rememberstack/spine/effective\_time.py                                                    |      128 |        1 |       38 |        1 |     98.8% |        95 |
 | src/rememberstack/spine/entity\_eligibility.py                                                |       29 |        3 |       12 |        3 |     85.4% |48, 60, 89 |
@@ -248,7 +251,7 @@
 | src/rememberstack/spine/fact\_applications.py                                                 |      111 |        6 |       28 |        6 |     91.4% |53, 80, 175, 183, 239, 506 |
 | src/rememberstack/spine/fact\_catalog.py                                                      |      155 |       27 |       22 |        4 |     80.2% |49, 64, 90-91, 104-\>exit, 124, 310-\>312, 335, 346-355, 361-362, 380-381, 405-424, 430-442, 473-484 |
 | src/rememberstack/spine/fact\_graph\_contract.py                                              |       50 |        0 |       18 |        0 |    100.0% |           |
-| src/rememberstack/spine/fact\_window\_review.py                                               |      174 |        8 |       40 |        7 |     93.0% |193, 209, 269, 304, 394-403, 500, 575 |
+| src/rememberstack/spine/fact\_window\_review.py                                               |      174 |        9 |       40 |        8 |     92.1% |193, 209, 269, 271, 304, 394-403, 500, 575 |
 | src/rememberstack/spine/forget.py                                                             |      356 |       10 |       52 |        5 |     95.8% |135, 214-219, 404-405, 546-547, 634-\>exit, 1083 |
 | src/rememberstack/spine/graph\_catalog.py                                                     |       92 |       13 |       34 |       11 |     81.0% |95-98, 110, 148, 152-\>154, 156, 197, 280-281, 284, 301-302, 314, 393 |
 | src/rememberstack/spine/knowledge.py                                                          |     1292 |      116 |      474 |      101 |     87.1% |153, 168, 239, 249, 277, 283-\>exit, 296, 307, 319, 323, 377, 419, 453, 514-519, 557, 625-634, 649, 668, 696-\>692, 763, 777, 888, 939, 969, 1071, 1096, 1130, 1232, 1283, 1319, 1328, 1383, 1403, 1434, 1488, 1517, 1522, 1524, 1526, 1582, 1584, 1586, 1588, 1590, 1607, 1614, 1618, 1649, 1660, 1662-\>1680, 1719, 1835, 1864, 1882, 1907-1913, 2019-2022, 2131, 2155, 2178, 2219, 2226, 2228-2229, 2236, 2249, 2274-2287, 2348, 2382, 2400, 2410, 2437, 2439, 2443, 2452, 2477, 2505, 2634, 2645, 2649, 2666, 2669, 2741, 2772, 2789, 2817, 2841, 2847-\>2858, 2858-\>2869, 2894, 2910, 2987-\>2992, 3016-3020, 3135, 3139-\>3152, 3152-\>3164, 3164-\>3171, 3207, 3230-3236, 3277-\>3287, 3287-\>3300, 3415-3419, 3480-3489, 3525, 3635, 3654 |
@@ -256,7 +259,7 @@
 | src/rememberstack/spine/managed\_metering.py                                                  |      214 |        8 |       40 |        6 |     94.5% |129, 212, 214, 299-307, 382-\>295, 492-\>437 |
 | src/rememberstack/spine/migrations/\_\_init\_\_.py                                            |        0 |        0 |        0 |        0 |    100.0% |           |
 | src/rememberstack/spine/migrations/\_helpers.py                                               |      151 |        8 |       88 |        4 |     94.1% |163-168, 189-191, 198-\>202, 204-\>206 |
-| src/rememberstack/spine/migrations/env.py                                                     |       68 |        6 |       14 |        4 |     87.8% |41, 46-54, 61, 68-\>exit, 128 |
+| src/rememberstack/spine/migrations/env.py                                                     |       69 |        6 |       14 |        4 |     88.0% |41, 46-54, 61, 68-\>exit, 131 |
 | src/rememberstack/spine/migrations/versions/\_\_init\_\_.py                                   |        0 |        0 |        0 |        0 |    100.0% |           |
 | src/rememberstack/spine/migrations/versions/p0\_02\_0001\_extensions\_enums.py                |       16 |        0 |        0 |        0 |    100.0% |           |
 | src/rememberstack/spine/migrations/versions/p0\_02\_0002\_infrastructure\_registries.py       |       18 |        0 |        0 |        0 |    100.0% |           |
@@ -334,6 +337,11 @@
 | src/rememberstack/spine/migrations/versions/p9\_53\_0074\_document\_tags.py                   |       33 |        1 |       10 |        1 |     95.3% |       136 |
 | src/rememberstack/spine/migrations/versions/p9\_54\_0075\_forget\_records.py                  |       64 |        4 |       14 |        2 |     89.7% |107, 157-159 |
 | src/rememberstack/spine/migrations/versions/p9\_55\_0076\_archive.py                          |      123 |        8 |       26 |        8 |     89.3% |175, 205, 232, 322, 344, 600, 609, 628 |
+| src/rememberstack/spine/migrations/versions/p9\_56\_0077\_keyed\_memory\_survivor.py          |       16 |        0 |        4 |        0 |    100.0% |           |
+| src/rememberstack/spine/migrations/versions/p9\_57\_0078\_graph\_survivor\_projection.py      |       12 |        0 |        0 |        0 |    100.0% |           |
+| src/rememberstack/spine/migrations/versions/p9\_58\_0079\_claim\_history\_by\_id.py           |       18 |        0 |        0 |        0 |    100.0% |           |
+| src/rememberstack/spine/migrations/versions/p9\_59\_0080\_chunk\_span\_kind.py                |       16 |        0 |        2 |        0 |    100.0% |           |
+| src/rememberstack/spine/migrations/versions/p9\_60\_0081\_split\_version\_index.py            |       61 |        7 |       26 |        9 |     81.6% |62, 84, 88-\>93, 95, 104, 106, 127, 128-\>118, 134 |
 | src/rememberstack/spine/new\_work.py                                                          |       36 |        0 |        6 |        0 |    100.0% |           |
 | src/rememberstack/spine/observation\_adjudication.py                                          |       98 |       27 |       18 |        5 |     65.5% |132, 148, 161, 201, 209-221, 251, 256, 261, 271, 281-296, 301-304, 319 |
 | src/rememberstack/spine/operations.py                                                         |       81 |        1 |        4 |        1 |     97.6% |       161 |
@@ -347,19 +355,19 @@
 | src/rememberstack/spine/query\_space/ast\_serializer.py                                       |       27 |        4 |       10 |        2 |     83.8% |77-78, 82, 102 |
 | src/rememberstack/spine/query\_space/canonical.py                                             |       71 |        2 |       32 |        1 |     97.1% |   89, 137 |
 | src/rememberstack/spine/query\_space/catalog.py                                               |       31 |        0 |        0 |        0 |    100.0% |           |
-| src/rememberstack/spine/query\_space/deletion\_matrix.py                                      |       80 |        2 |       18 |        1 |     96.9% |  574, 580 |
+| src/rememberstack/spine/query\_space/deletion\_matrix.py                                      |       80 |        2 |       18 |        1 |     96.9% |  579, 585 |
 | src/rememberstack/spine/query\_space/manifest.py                                              |      192 |       18 |       48 |       13 |     87.1% |159, 657, 673, 719, 808, 814, 822, 892, 972, 989, 996-999, 1004, 1009, 1020, 1031, 1171, 1173 |
 | src/rememberstack/spine/query\_space/quarantine.py                                            |       20 |        0 |        0 |        0 |    100.0% |           |
-| src/rememberstack/spine/query\_space/source\_definitions.py                                   |      124 |        4 |       32 |        4 |     94.9% |203, 270, 273, 295 |
+| src/rememberstack/spine/query\_space/source\_definitions.py                                   |      127 |        4 |       32 |        4 |     95.0% |213, 283, 286, 308 |
 | src/rememberstack/spine/rank\_embed\_cache.py                                                 |      105 |       11 |       30 |        9 |     85.2% |44, 46, 48, 50, 89, 101, 125-127, 148-\>152, 175, 181 |
 | src/rememberstack/spine/readiness.py                                                          |      246 |       25 |       90 |       11 |     86.9% |139, 347-\>353, 646-654, 670, 713, 715-\>729, 722-\>715, 730, 754, 756, 764, 766, 770-775, 778-783 |
 | src/rememberstack/spine/references.py                                                         |      233 |        6 |       44 |        4 |     96.4% |358-359, 368, 506, 535, 743 |
 | src/rememberstack/spine/resolver.py                                                           |      356 |       15 |       96 |       11 |     94.2% |519, 548, 865-868, 876-883, 893-898, 938, 1014, 1055, 1224, 1236, 1241, 1299 |
-| src/rememberstack/spine/retrieval\_eligibility.py                                             |       22 |        1 |        4 |        1 |     92.3% |       198 |
+| src/rememberstack/spine/retrieval\_eligibility.py                                             |       39 |        0 |        6 |        0 |    100.0% |           |
 | src/rememberstack/spine/review.py                                                             |      196 |       14 |       58 |       14 |     89.0% |142, 250, 305, 346, 387-\>398, 495-503, 551, 553, 620, 624, 642, 655, 684, 943 |
-| src/rememberstack/spine/section\_history.py                                                   |      207 |        4 |       54 |        4 |     96.9% |299, 428, 489, 642 |
+| src/rememberstack/spine/section\_history.py                                                   |      208 |        4 |       54 |        4 |     96.9% |300, 429, 490, 646 |
 | src/rememberstack/spine/section\_index\_backfill.py                                           |       73 |        7 |       10 |        3 |     88.0% |91, 110-116, 133-138, 157 |
-| src/rememberstack/spine/selection\_catalog.py                                                 |       54 |        3 |        8 |        3 |     90.3% |200, 209, 212 |
+| src/rememberstack/spine/selection\_catalog.py                                                 |       60 |        3 |       10 |        3 |     91.4% |216, 225, 228 |
 | src/rememberstack/spine/settings.py                                                           |        9 |        0 |        0 |        0 |    100.0% |           |
 | src/rememberstack/spine/storage\_capture\_catalog.py                                          |       79 |        3 |        6 |        3 |     92.9% |291, 303, 338 |
 | src/rememberstack/spine/storage\_capture\_guard.py                                            |       75 |        7 |       14 |        7 |     84.3% |294, 296, 305, 307, 324, 331, 380 |
@@ -368,19 +376,19 @@
 | src/rememberstack/spine/surface\_cost.py                                                      |      137 |       23 |       12 |        4 |     80.5% |101-102, 139, 163-168, 171-176, 203-208, 212-225, 269-270 |
 | src/rememberstack/spine/sync.py                                                               |       32 |        0 |        2 |        1 |     97.1% |   94-\>98 |
 | src/rememberstack/spine/tags.py                                                               |      134 |        1 |       24 |        1 |     98.7% |       344 |
-| src/rememberstack/spine/work\_ledger.py                                                       |      544 |       42 |      176 |       37 |     88.5% |98, 169, 289, 291, 315, 345, 347, 367, 432, 434, 452, 515, 517, 566, 588, 644, 646, 656, 681, 683, 748-755, 790, 842, 960, 986, 1047, 1058, 1076, 1124, 1308, 1320-\>1335, 1391, 1536, 1547, 1557, 1726, 1797, 1921-\>1936 |
+| src/rememberstack/spine/work\_ledger.py                                                       |      544 |       39 |      176 |       34 |     89.3% |98, 169, 289, 291, 345, 347, 432, 434, 515, 517, 566, 588, 644, 646, 656, 681, 683, 748-755, 790, 842, 960, 986, 1047, 1058, 1076, 1124, 1308, 1320-\>1335, 1391, 1536, 1547, 1557, 1726, 1797, 1921-\>1936 |
 | src/rememberstack/surfaces/\_\_init\_\_.py                                                    |       14 |        2 |        0 |        0 |     85.7% |   101-102 |
 | src/rememberstack/surfaces/consumption\_skill.py                                              |       42 |        3 |        8 |        2 |     90.0% |35, 67, 86 |
 | src/rememberstack/surfaces/cost\_export\_api.py                                               |      112 |       37 |       24 |        1 |     63.2% |121-125, 146-162, 167-192, 201 |
 | src/rememberstack/surfaces/direct\_admission.py                                               |      134 |        1 |       46 |        2 |     98.3% |167, 174-\>exit |
-| src/rememberstack/surfaces/graph\_queries.py                                                  |      403 |       36 |      132 |       33 |     86.7% |88, 106, 108, 110, 139, 161, 301, 360, 371, 425, 427, 474-475, 488, 491, 500, 534-\>537, 733, 739, 773-778, 831, 835, 844, 894, 921, 959, 992, 1009, 1111, 1113, 1179, 1193, 1204, 1218, 1220 |
-| src/rememberstack/surfaces/http\_api.py                                                       |     1112 |       44 |      254 |       12 |     95.3% |503, 839, 890, 1588-1594, 1650-1656, 1663-1691, 1760, 1874, 1965-1966, 2161, 2254, 2339-2340, 2395, 2446-\>2450, 2496, 2502-2503, 2720, 2722, 2825-2826, 2860-2861, 2950, 3195, 3287-\>3290, 3305-3306, 3351, 3391-3395 |
+| src/rememberstack/surfaces/graph\_queries.py                                                  |      403 |       33 |      132 |       32 |     87.9% |88, 106, 108, 110, 139, 161, 301, 360, 371, 425, 427, 474-475, 488, 491, 500, 534-\>537, 733, 739, 831, 835, 844, 894, 921, 959, 992, 1009, 1111, 1113, 1179, 1193, 1204, 1218, 1220 |
+| src/rememberstack/surfaces/http\_api.py                                                       |     1112 |       39 |      254 |       14 |     95.8% |503, 839, 890, 1588-1594, 1655-1656, 1664, 1674-1691, 1760, 1874, 1965-1966, 2161, 2254, 2339-2340, 2395, 2446-\>2450, 2496, 2502-2503, 2720, 2722, 2825-2826, 2860-2861, 2950, 3195, 3287-\>3290, 3305-3306, 3351, 3391-3395 |
 | src/rememberstack/surfaces/mcp.py                                                             |      314 |       21 |       58 |        6 |     92.7% |210-211, 227-228, 264-265, 289-290, 545, 560-561, 576-577, 673, 683-686, 697-700, 716-721, 752 |
 | src/rememberstack/surfaces/operation\_executor.py                                             |       57 |        1 |        8 |        1 |     96.9% |       194 |
 | src/rememberstack/surfaces/operation\_surface.py                                              |      145 |       15 |       68 |        9 |     86.9% |208, 220, 230, 243-247, 256, 265-266, 283, 289, 292, 294 |
 | src/rememberstack/surfaces/query\_engine.py                                                   |     1742 |      153 |      524 |       77 |     88.6% |289, 294-301, 303, 359-360, 590, 602-611, 682-687, 816, 860, 907, 924, 930-\>926, 1002, 1018-1022, 1072, 1076, 1271, 1374-1377, 1424, 1427, 1429, 1443, 1498, 1844, 1858-1860, 1881-1890, 1899, 1926-1927, 1963, 1974, 1993-1995, 2019, 2185, 2203, 2205-2208, 2323, 2426, 2435, 2483, 2510, 2653-2656, 2703-2707, 2804, 2961-2965, 3061, 3125, 3177, 3199-3201, 3239, 3260-\>3262, 3263, 3303, 3325, 3364, 3411, 3497, 3573-\>3575, 3576, 3932-3961, 4022-4052, 4087, 4130, 4214, 4313-4330, 4335-\>4349, 4493, 4495, 4519-4523, 4575, 4677, 4709, 4754, 4773-4780, 4818, 4827, 4850-4858, 4893-\>4895, 4901, 4903, 4911, 4925, 4955, 4997, 5010, 5049, 5051, 5069, 5114, 5249, 5553, 5557, 5890, 5983, 6880 |
 | src/rememberstack/surfaces/query\_sandbox/\_\_init\_\_.py                                     |       21 |       14 |        6 |        0 |     25.9% |     50-66 |
-| src/rememberstack/surfaces/query\_sandbox/audit.py                                            |       92 |        7 |       14 |        4 |     89.6% |109-\>116, 153-154, 157-158, 178, 203, 207 |
+| src/rememberstack/surfaces/query\_sandbox/audit.py                                            |       92 |        6 |       14 |        3 |     91.5% |109-\>116, 153-154, 157-158, 203, 207 |
 | src/rememberstack/surfaces/query\_sandbox/bridge.py                                           |      302 |       25 |       98 |       15 |     89.0% |223, 231-232, 239, 285, 301, 315, 366, 442, 475, 578, 675, 691, 716, 728-729, 822, 848, 931, 942-947 |
 | src/rememberstack/surfaces/query\_sandbox/discovery.py                                        |      106 |        3 |       24 |        3 |     95.4% |117, 179, 227 |
 | src/rememberstack/surfaces/query\_sandbox/errors.py                                           |        5 |        0 |        0 |        0 |    100.0% |           |
@@ -392,7 +400,7 @@
 | src/rememberstack/surfaces/query\_sandbox/nomination.py                                       |      286 |       24 |       98 |       15 |     89.3% |205-206, 211, 292, 496-497, 561, 563, 565, 679-685, 691, 708-709, 746, 768-769, 777, 809-810, 833-\>835, 856, 883 |
 | src/rememberstack/surfaces/query\_sandbox/open\_query.py                                      |       63 |        3 |       10 |        2 |     93.2% |75, 150, 210 |
 | src/rememberstack/surfaces/query\_sandbox/result.py                                           |       70 |        0 |        0 |        0 |    100.0% |           |
-| src/rememberstack/surfaces/query\_sandbox/saved\_queries.py                                   |      585 |       64 |      240 |       56 |     84.7% |205, 223, 286, 447, 497, 503, 508, 545, 590, 601, 609, 649, 737, 803, 809, 825, 875-\>885, 943, 964, 1048, 1078, 1101, 1274, 1360, 1547-\>1549, 1662, 1667, 1751, 1919, 1925, 1945, 1958, 1963, 1972-1983, 1990, 2000, 2006, 2016, 2023, 2040, 2046-2051, 2057, 2078, 2080, 2083, 2103, 2153, 2158, 2175-2180, 2183, 2187, 2191, 2201, 2236, 2253-\>2257, 2268, 2296-2298 |
+| src/rememberstack/surfaces/query\_sandbox/saved\_queries.py                                   |      585 |       63 |      240 |       55 |     85.0% |205, 223, 286, 447, 497, 503, 508, 545, 590, 601, 609, 649, 737, 803, 825, 875-\>885, 943, 964, 1048, 1078, 1101, 1274, 1360, 1547-\>1549, 1662, 1667, 1751, 1919, 1925, 1945, 1958, 1963, 1972-1983, 1990, 2000, 2006, 2016, 2023, 2040, 2046-2051, 2057, 2078, 2080, 2083, 2103, 2153, 2158, 2175-2180, 2183, 2187, 2191, 2201, 2236, 2253-\>2257, 2268, 2296-2298 |
 | src/rememberstack/surfaces/route\_scope.py                                                    |       25 |        0 |       14 |        0 |    100.0% |           |
 | src/rememberstack/workers/\_\_init\_\_.py                                                     |       76 |        0 |        0 |        0 |    100.0% |           |
 | src/rememberstack/workers/base.py                                                             |      270 |       17 |       66 |        8 |     92.6% |78, 80, 84, 91, 94-\>96, 306-316, 318-327, 349, 466-467, 490-491, 666, 796-799 |
@@ -401,8 +409,8 @@
 | src/rememberstack/workers/e0.py                                                               |      778 |       60 |      192 |       25 |     90.4% |287, 413, 440, 490-496, 529, 636-644, 849, 876-881, 936-\>945, 947-956, 1131, 1164-1173, 1248-1249, 1608, 1808-1839, 1899, 2004-\>2003, 2010, 2020, 2137, 2181-2182, 2223, 2288, 2370, 2405, 2466, 2484, 2499, 2520-2522, 2531, 2565-\>2570, 2571, 2578, 2586 |
 | src/rememberstack/workers/e0\_crossref.py                                                     |       21 |        1 |        2 |        1 |     91.3% |        37 |
 | src/rememberstack/workers/e0\_summary.py                                                      |      399 |       47 |      118 |       22 |     84.7% |354-355, 357-361, 428, 485, 506, 524, 533, 555, 557-559, 573-574, 579, 590, 612-616, 635-639, 654, 675, 686-690, 694-723, 735-740, 750, 760, 951, 962, 973, 990, 1002-1012 |
-| src/rememberstack/workers/e1.py                                                               |      263 |       31 |       80 |       14 |     83.4% |303, 329, 335-\>330, 355-\>339, 399, 413, 433, 459, 470-501, 532, 534, 569-\>571, 571-\>exit, 585-607, 634-637, 885 |
-| src/rememberstack/workers/e2.py                                                               |      611 |       37 |      218 |       34 |     91.2% |489, 501, 642, 682, 711, 729, 848, 1079, 1122-\>1129, 1125, 1133-1134, 1153, 1166, 1175, 1184, 1287, 1423-\>1425, 1503-\>1502, 1516-\>1520, 1538, 1580, 1700-1701, 1702-\>1734, 1704-\>1734, 1708, 1713, 1727, 1729-\>1734, 1862, 1881, 1957, 2010, 2024, 2037, 2070-2073, 2112-2114, 2205, 2250 |
+| src/rememberstack/workers/e1.py                                                               |      323 |       34 |      102 |       18 |     84.9% |266, 362, 388, 394-\>389, 396-399, 421-430, 500, 522, 548, 572-576, 590, 595, 629, 631, 658-\>660, 660-\>exit, 700-722, 769-772, 1040 |
+| src/rememberstack/workers/e2.py                                                               |      619 |       43 |      226 |       33 |     90.3% |489, 501, 640, 660, 691, 705-708, 725, 743, 867, 880-887, 1114, 1190, 1203, 1212, 1221, 1324, 1460-\>1462, 1540-\>1539, 1553-\>1557, 1575, 1617, 1737-1738, 1739-\>1771, 1741-\>1771, 1745, 1750, 1764, 1766-\>1771, 1899, 1918, 1994, 2047, 2061, 2074, 2107-2110, 2149-2151, 2242, 2279 |
 | src/rememberstack/workers/e3.py                                                               |      272 |       19 |       78 |       13 |     90.3% |229, 244, 258, 286, 347, 404, 442, 484-500, 575, 610, 621, 625, 712, 727-\>746 |
 | src/rememberstack/workers/extraction\_references.py                                           |       96 |        7 |       30 |        6 |     89.7% |72-73, 97, 207, 242, 258, 260 |
 | src/rememberstack/workers/fact\_window\_review.py                                             |       55 |        3 |       10 |        3 |     90.8% |65, 72, 178 |
@@ -415,10 +423,11 @@
 | src/rememberstack/workers/lane\_checkpoints.py                                                |       25 |        2 |        0 |        0 |     92.0% |     48-49 |
 | src/rememberstack/workers/operations.py                                                       |       14 |        0 |        0 |        0 |    100.0% |           |
 | src/rememberstack/workers/p1.py                                                               |      125 |        4 |       30 |        5 |     94.2% |177, 184, 192, 253-\>265, 384 |
+| src/rememberstack/workers/provenance.py                                                       |       24 |        3 |        4 |        2 |     82.1% |34-\>41, 37, 43-44 |
 | src/rememberstack/workers/reconcile.py                                                        |      354 |       23 |       96 |       20 |     90.4% |121-\>126, 181, 273-274, 281, 339, 347, 356-359, 394-395, 404, 436, 473, 480, 506-507, 513, 550, 555, 589-\>581, 591, 635-\>639, 652, 846-\>850, 1326, 1349 |
 | src/rememberstack/workers/section\_orientation.py                                             |       48 |        4 |       18 |        4 |     87.9% |46, 83, 95, 97 |
 | src/rememberstack/workers/sync.py                                                             |       84 |        0 |       18 |        0 |    100.0% |           |
-| **TOTAL**                                                                                     | **49079** | **3919** | **12692** | **1892** | **89.5%** |           |
+| **TOTAL**                                                                                     | **49646** | **3916** | **12884** | **1917** | **89.6%** |           |
 
 
 ## Setup coverage badge
