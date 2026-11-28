@@ -356,9 +356,10 @@ deployment-wide survivor view. No queued stale snapshot can overwrite newer evid
 refresher snapshots under the identity/evidence locks, releases the transaction for the provider
 call, then reacquires the locks and rebuilds the exact input. A changed hash discards and meters
 the stale vector and triggers a bounded retry rather than writing it. Multi-entity refreshes
-process 64-entity prepare → embed → commit chunks with batched locks and evidence loads so
-completed chunks commit durably and retries skip current profiles, while each entity still
-revalidates its exact `input_hash` before commit ([D164](bounded_profile_convergence_design.md#1-batched-incremental-profile-refresh-entityprofilerefresher)). Salient
+prepare all pending targets in 64-entity batched transactions (committing all fail-closed
+clears before any provider call), then embed, revalidate, and commit per 64-text batch so
+completed batches commit durably and retries skip current profiles, while each entity still
+revalidates its exact `input_hash` before commit ([D164](bounded_profile_convergence_design.md#1-batched-profile-refresh-entityprofilerefresher)). Salient
 facts use index-backed per-member/per-endpoint prefix scans (`WHERE invalidated_at IS NULL AND
 evidence_count > 0`) before the final bounded entity rank,
 so a hub cannot turn profile refresh into a deployment-wide fact sort under lock. Worker-side

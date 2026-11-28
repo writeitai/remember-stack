@@ -827,10 +827,10 @@ ids + cluster-configuration fingerprint. Exact replay deduplicates; a changed
 member set creates a replacement and marks overlapping pending proposals
 `auto_resolved`, while resolved history is immutable. Merge-triggered profile
 refresh uses the base refresher without recursively nominating the same merge.
-Multi-entity refresh and neighborhood convergence execute with chunk-committed
-64-entity refreshes, GIN-indexed gather, and batched neighborhood attestation
-([D164](bounded_profile_convergence_design.md)) without changing clustering
-decisions or nDR arrival-order independence.
+Multi-entity refresh and neighborhood convergence execute with all-targets
+batched prepare, per-64-text-batch durable commits, GIN-indexed gather, and
+batched neighborhood attestation ([D164](bounded_profile_convergence_design.md))
+without changing clustering decisions or nDR arrival-order independence.
 
 **Keep every merge reversible.** Because over-merges are catastrophic *and* inevitable at scale,
 every merge must be undoable. Three mechanisms, all in Postgres (the single authority, D6):

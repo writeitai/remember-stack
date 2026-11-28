@@ -173,8 +173,10 @@ For bounded legible identity labels in image observations, with independent OCR
 and explicit cache/downstream costs, see [media §2](designs/media_design.md#2-converter-routes-extends-the-d38-router-table)
 and the [visual-label analysis](analysis/visual_identity_text_20261113.md).
 
-For batched chunk-committed profile refresh, GIN-indexed neighborhood gather,
-matching salience partial indexes, and batched neighborhood attestation (plus
-the residual single-task bound), see
+For batched profile refresh (all-targets batched prepare with per-64-text-batch
+durable commits), GIN-indexed neighborhood gather, matching partitioned salience
+partial indexes, and batched neighborhood attestation, see
 [D164's design](designs/bounded_profile_convergence_design.md) and its
-[analysis](analysis/bounded_profile_convergence_analysis.md).
+[analysis](analysis/bounded_profile_convergence_analysis.md). Cross-task ledger
+continuation of converging refresh remains an
+[unchosen proposal](proposals/ledger_continued_profile_convergence.md).
