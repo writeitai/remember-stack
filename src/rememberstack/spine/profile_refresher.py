@@ -71,6 +71,14 @@ class _PreparedProfile:
     salient_facts: tuple[str, ...]
 
 
+@dataclass(frozen=True)
+class BatchProfileAttestation:
+    """Locked current-profile attestation across a multi-slot clustering batch."""
+
+    surviving_slot_indices: frozenset[int]
+    current_profile_ids: frozenset[UUID]
+
+
 class EntityProfileRefresher:
     """Rewrite one entity's disposable profile from current supported facts."""
 
@@ -230,6 +238,264 @@ class EntityProfileRefresher:
                 salient_facts=facts,
             )
 
+    def _prepare_batch(
+        self, *, deployment_id: UUID, entity_ids: tuple[UUID, ...]
+    ) -> tuple[dict[UUID, ProfileRefreshResult], list[tuple[UUID, _PreparedProfile]]]:
+        """Prepare one bounded chunk, fail-closed clearing stale/empty profiles."""
+        ordered_ids = tuple(dict.fromkeys(entity_ids))
+        if not ordered_ids:
+            return {}, []
+        with self._engine.begin() as connection:
+            connection.execute(_SET_PROFILE_TIMEOUTS)
+            _acquire_profile_lock(
+                connection=connection,
+                statement=_LOCK_IDENTITY_SHARED,
+                key=f"{deployment_id}:identity-epoch",
+            )
+            closures = _load_profile_member_closures(
+                connection=connection,
+                deployment_id=deployment_id,
+                entity_ids=ordered_ids,
+            )
+            obs_keys = sorted(
+                {
+                    f"{deployment_id}:obs:{member_id}"
+                    for members in closures.values()
+                    for member_id in members
+                }
+            )
+            _acquire_profile_locks_batch(connection=connection, keys=obs_keys)
+            entity_rows = (
+                connection.execute(
+                    _SELECT_ENTITIES_FOR_UPDATE,
+                    {"deployment_id": deployment_id, "entity_ids": list(ordered_ids)},
+                )
+                .mappings()
+                .all()
+            )
+            entities_by_id = {UUID(str(row["entity_id"])): row for row in entity_rows}
+            clusterable_ids = tuple(
+                entity_id
+                for entity_id in ordered_ids
+                if (row := entities_by_id.get(entity_id)) is not None
+                and str(row["status"]) in {"active", "merged"}
+            )
+            facts_by_id = _load_salient_facts_many(
+                connection=connection,
+                deployment_id=deployment_id,
+                entity_ids=clusterable_ids,
+            )
+            completed: dict[UUID, ProfileRefreshResult] = {}
+            prepared_items: list[tuple[UUID, _PreparedProfile]] = []
+            empty_or_inactive_ids: list[UUID] = []
+            to_clear_ids: list[UUID] = []
+            for entity_id in ordered_ids:
+                entity = entities_by_id.get(entity_id)
+                if entity is None:
+                    completed[entity_id] = ProfileRefreshResult(
+                        entity_id=entity_id,
+                        updated=False,
+                        has_evidence=False,
+                        input_hash=None,
+                        salient_facts=(),
+                    )
+                    continue
+                facts = (
+                    facts_by_id.get(entity_id, ())
+                    if str(entity["status"]) in {"active", "merged"}
+                    else ()
+                )
+                if str(entity["status"]) not in {"active", "merged"} or not facts:
+                    empty_or_inactive_ids.append(entity_id)
+                    to_clear_ids.append(entity_id)
+                    continue
+                prepared = _prepared_profile(entity=entity, facts=facts)
+                if _profile_is_current(
+                    entity=entity,
+                    profile_summary=prepared.profile_summary,
+                    embedding_model=self._embedding_model,
+                    input_hash=prepared.input_hash,
+                ):
+                    completed[entity_id] = ProfileRefreshResult(
+                        entity_id=entity_id,
+                        updated=False,
+                        has_evidence=True,
+                        input_hash=prepared.input_hash,
+                        salient_facts=facts,
+                    )
+                    continue
+                # Provider failure must leave ambiguity, not a stale vector that
+                # another identity path can consume before this work retries.
+                to_clear_ids.append(entity_id)
+                prepared_items.append((entity_id, prepared))
+            cleared_ids: frozenset[UUID] = (
+                _clear_profiles_many(
+                    connection=connection,
+                    deployment_id=deployment_id,
+                    entity_ids=tuple(to_clear_ids),
+                )
+                if to_clear_ids
+                else frozenset()
+            )
+            for entity_id in empty_or_inactive_ids:
+                completed[entity_id] = ProfileRefreshResult(
+                    entity_id=entity_id,
+                    updated=entity_id in cleared_ids,
+                    has_evidence=False,
+                    input_hash=None,
+                    salient_facts=(),
+                )
+            return completed, prepared_items
+
+    def _commit_batch_if_current(
+        self,
+        *,
+        deployment_id: UUID,
+        batch: tuple[tuple[UUID, _PreparedProfile], ...],
+        vector_literals: tuple[str, ...],
+    ) -> tuple[dict[UUID, ProfileRefreshResult], list[UUID]]:
+        """Revalidate and commit one embedded batch in a single transaction."""
+        entity_ids = tuple(entity_id for entity_id, _ in batch)
+        if not entity_ids:
+            return {}, []
+        with self._engine.begin() as connection:
+            connection.execute(_SET_PROFILE_TIMEOUTS)
+            _acquire_profile_lock(
+                connection=connection,
+                statement=_LOCK_IDENTITY_SHARED,
+                key=f"{deployment_id}:identity-epoch",
+            )
+            closures = _load_profile_member_closures(
+                connection=connection,
+                deployment_id=deployment_id,
+                entity_ids=entity_ids,
+            )
+            obs_keys = sorted(
+                {
+                    f"{deployment_id}:obs:{member_id}"
+                    for members in closures.values()
+                    for member_id in members
+                }
+            )
+            _acquire_profile_locks_batch(connection=connection, keys=obs_keys)
+            entity_rows = (
+                connection.execute(
+                    _SELECT_ENTITIES_FOR_UPDATE,
+                    {"deployment_id": deployment_id, "entity_ids": list(entity_ids)},
+                )
+                .mappings()
+                .all()
+            )
+            entities_by_id = {UUID(str(row["entity_id"])): row for row in entity_rows}
+            clusterable_ids = tuple(
+                entity_id
+                for entity_id in entity_ids
+                if (row := entities_by_id.get(entity_id)) is not None
+                and str(row["status"]) in {"active", "merged"}
+            )
+            facts_by_id = _load_salient_facts_many(
+                connection=connection,
+                deployment_id=deployment_id,
+                entity_ids=clusterable_ids,
+            )
+            completed: dict[UUID, ProfileRefreshResult] = {}
+            retry: list[UUID] = []
+            empty_or_inactive_ids: list[UUID] = []
+            to_update: list[tuple[UUID, _PreparedProfile, str]] = []
+            for (entity_id, prepared), vector_literal in zip(
+                batch, vector_literals, strict=True
+            ):
+                entity = entities_by_id.get(entity_id)
+                if entity is None:
+                    completed[entity_id] = ProfileRefreshResult(
+                        entity_id=entity_id,
+                        updated=False,
+                        has_evidence=False,
+                        input_hash=None,
+                        salient_facts=(),
+                    )
+                    continue
+                facts = (
+                    facts_by_id.get(entity_id, ())
+                    if str(entity["status"]) in {"active", "merged"}
+                    else ()
+                )
+                if str(entity["status"]) not in {"active", "merged"} or not facts:
+                    empty_or_inactive_ids.append(entity_id)
+                    continue
+                current = _prepared_profile(entity=entity, facts=facts)
+                if current.input_hash != prepared.input_hash:
+                    retry.append(entity_id)
+                    continue
+                if _profile_is_current(
+                    entity=entity,
+                    profile_summary=current.profile_summary,
+                    embedding_model=self._embedding_model,
+                    input_hash=current.input_hash,
+                ):
+                    completed[entity_id] = ProfileRefreshResult(
+                        entity_id=entity_id,
+                        updated=False,
+                        has_evidence=True,
+                        input_hash=current.input_hash,
+                        salient_facts=facts,
+                    )
+                    continue
+                to_update.append((entity_id, current, vector_literal))
+            if empty_or_inactive_ids:
+                cleared_ids = _clear_profiles_many(
+                    connection=connection,
+                    deployment_id=deployment_id,
+                    entity_ids=tuple(empty_or_inactive_ids),
+                )
+                for entity_id in empty_or_inactive_ids:
+                    completed[entity_id] = ProfileRefreshResult(
+                        entity_id=entity_id,
+                        updated=entity_id in cleared_ids,
+                        has_evidence=False,
+                        input_hash=None,
+                        salient_facts=(),
+                    )
+            if to_update:
+                updated_ids = frozenset(
+                    UUID(str(row_id))
+                    for row_id in connection.execute(
+                        _UPDATE_PROFILE_MANY,
+                        {
+                            "deployment_id": deployment_id,
+                            "entity_ids": [entity_id for entity_id, _, _ in to_update],
+                            "profile_summaries": [
+                                current.profile_summary for _, current, _ in to_update
+                            ],
+                            "embeddings": [
+                                vector_literal for _, _, vector_literal in to_update
+                            ],
+                            "text_hashes": [
+                                current.input_hash for _, current, _ in to_update
+                            ],
+                            "embedding_model": self._embedding_model,
+                            "input_policy": ENTITY_INPUT_POLICY,
+                        },
+                    ).scalars()
+                )
+                expected_ids = frozenset(entity_id for entity_id, _, _ in to_update)
+                if updated_ids != expected_ids:
+                    missing = sorted(expected_ids - updated_ids, key=str)
+                    unexpected = sorted(updated_ids - expected_ids, key=str)
+                    raise RuntimeError(
+                        "clusterable entity batch update mismatch during refresh: "
+                        f"missing={missing} unexpected={unexpected}"
+                    )
+                for entity_id, current, _ in to_update:
+                    completed[entity_id] = ProfileRefreshResult(
+                        entity_id=entity_id,
+                        updated=True,
+                        has_evidence=True,
+                        input_hash=current.input_hash,
+                        salient_facts=current.salient_facts,
+                    )
+            return completed, retry
+
     def refresh_many(
         self,
         *,
@@ -245,21 +511,30 @@ class EntityProfileRefresher:
                 deployment_id=deployment_id,
                 entity_ids=entity_ids,
             )
+        if not targets:
+            return ()
         completed: dict[UUID, ProfileRefreshResult] = {}
         pending = targets
         for attempt in range(1, PROFILE_REFRESH_MAX_ATTEMPTS + 1):
             prepared: list[tuple[UUID, _PreparedProfile]] = []
-            for entity_id in pending:
-                candidate = self._prepare(
-                    deployment_id=deployment_id, entity_id=entity_id
-                )
-                if isinstance(candidate, ProfileRefreshResult):
-                    completed[entity_id] = candidate
-                else:
-                    prepared.append((entity_id, candidate))
+            first_contention: ProfileRefreshContendedError | None = None
+            for start in range(0, len(pending), PROFILE_EMBED_BATCH_SIZE):
+                chunk = pending[start : start + PROFILE_EMBED_BATCH_SIZE]
+                try:
+                    chunk_completed, chunk_prepared = self._prepare_batch(
+                        deployment_id=deployment_id, entity_ids=chunk
+                    )
+                except ProfileRefreshContendedError as exc:
+                    if first_contention is None:
+                        first_contention = exc
+                    continue
+                completed.update(chunk_completed)
+                prepared.extend(chunk_prepared)
+            if first_contention is not None:
+                raise first_contention
             retry: list[UUID] = []
             for start in range(0, len(prepared), PROFILE_EMBED_BATCH_SIZE):
-                batch = prepared[start : start + PROFILE_EMBED_BATCH_SIZE]
+                batch = tuple(prepared[start : start + PROFILE_EMBED_BATCH_SIZE])
                 response = self._model_provider.embed(
                     request=EmbeddingRequest(
                         model=self._embedding_model,
@@ -283,19 +558,13 @@ class EntityProfileRefresher:
                 vector_literals = tuple(
                     _vector_literal(vector) for vector in response.vectors
                 )
-                for (entity_id, candidate), vector_literal in zip(
-                    batch, vector_literals, strict=True
-                ):
-                    result = self._commit_if_current(
-                        deployment_id=deployment_id,
-                        entity_id=entity_id,
-                        prepared=candidate,
-                        vector_literal=vector_literal,
-                    )
-                    if result is None:
-                        retry.append(entity_id)
-                    else:
-                        completed[entity_id] = result
+                batch_completed, batch_retry = self._commit_batch_if_current(
+                    deployment_id=deployment_id,
+                    batch=batch,
+                    vector_literals=vector_literals,
+                )
+                completed.update(batch_completed)
+                retry.extend(batch_retry)
             if not retry:
                 return tuple(completed[entity_id] for entity_id in targets)
             pending = tuple(retry)
@@ -495,6 +764,165 @@ def current_profile_entity_ids(
     return frozenset(current)
 
 
+def attest_profile_entities_batch(
+    *,
+    connection: Connection,
+    deployment_id: UUID,
+    slot_entity_ids: dict[int, tuple[UUID, ...]],
+    wait_for_locks: bool,
+) -> BatchProfileAttestation:
+    """Lock and attest current profile inputs across a batched clustering window.
+
+    Caller already holds the clustering lock and ``identity-epoch`` lock in
+    this transaction. In blocking mode (``wait_for_locks=True``), every closure
+    member's ``:obs:`` lock is acquired in strict ascending string order. In
+    nonblocking mode (``wait_for_locks=False``), any slot touching an
+    unacquired ``:obs:`` lock defers independently while uncontended slots
+    proceed. Surviving entities always take waiting ``ORDER BY entity_id FOR
+    UPDATE`` row locks so transient mention-count bumps never trigger spurious
+    deferrals.
+    """
+    all_entity_ids = tuple(
+        sorted({eid for ids in slot_entity_ids.values() for eid in ids}, key=str)
+    )
+    if not all_entity_ids:
+        return BatchProfileAttestation(
+            surviving_slot_indices=frozenset(slot_entity_ids),
+            current_profile_ids=frozenset(),
+        )
+    closures = _load_profile_member_closures(
+        connection=connection, deployment_id=deployment_id, entity_ids=all_entity_ids
+    )
+    all_member_ids = {
+        member_id for members in closures.values() for member_id in members
+    }
+    obs_keys = sorted(
+        f"{deployment_id}:obs:{member_id}" for member_id in all_member_ids
+    )
+    if wait_for_locks:
+        if obs_keys:
+            connection.execute(_LOCK_KEYS_BATCH, {"keys": obs_keys})
+        surviving_indices = frozenset(slot_entity_ids)
+    else:
+        unacquired_keys: set[str] = set()
+        if obs_keys:
+            lock_rows = connection.execute(
+                _TRY_LOCK_KEYS_BATCH, {"keys": obs_keys}
+            ).all()
+            unacquired_keys = {
+                str(lock_key) for lock_key, acquired in lock_rows if not bool(acquired)
+            }
+        surviving_indices = frozenset(
+            slot_idx
+            for slot_idx, entity_ids in slot_entity_ids.items()
+            if not any(
+                f"{deployment_id}:obs:{member_id}" in unacquired_keys
+                for entity_id in entity_ids
+                for member_id in closures.get(entity_id, ())
+            )
+        )
+    u_ok = tuple(
+        sorted(
+            {
+                eid
+                for slot_idx in surviving_indices
+                for eid in slot_entity_ids[slot_idx]
+            },
+            key=str,
+        )
+    )
+    if not u_ok:
+        return BatchProfileAttestation(
+            surviving_slot_indices=surviving_indices, current_profile_ids=frozenset()
+        )
+    entity_rows = (
+        connection.execute(
+            _SELECT_ENTITIES_FOR_UPDATE,
+            {"deployment_id": deployment_id, "entity_ids": list(u_ok)},
+        )
+        .mappings()
+        .all()
+    )
+    entities_by_id = {UUID(str(row["entity_id"])): row for row in entity_rows}
+    clusterable_ids = tuple(
+        entity_id
+        for entity_id in u_ok
+        if (row := entities_by_id.get(entity_id)) is not None
+        and str(row["status"]) in {"active", "merged"}
+    )
+    facts_by_id = _load_salient_facts_many(
+        connection=connection, deployment_id=deployment_id, entity_ids=clusterable_ids
+    )
+    current: set[UUID] = set()
+    for entity_id in clusterable_ids:
+        facts = facts_by_id.get(entity_id, ())
+        if not facts:
+            continue
+        entity = entities_by_id[entity_id]
+        prepared = _prepared_profile(entity=entity, facts=facts)
+        if _profile_input_is_current(
+            entity=entity,
+            profile_summary=prepared.profile_summary,
+            input_hash=prepared.input_hash,
+        ):
+            current.add(entity_id)
+    return BatchProfileAttestation(
+        surviving_slot_indices=surviving_indices, current_profile_ids=frozenset(current)
+    )
+
+
+def _load_profile_member_closures(
+    *, connection: Connection, deployment_id: UUID, entity_ids: tuple[UUID, ...]
+) -> dict[UUID, frozenset[UUID]]:
+    """Load redirect-closure member IDs for a batch of entities in one query."""
+    unique_ids = tuple(dict.fromkeys(entity_ids))
+    if not unique_ids:
+        return {}
+    rows = connection.execute(
+        _SELECT_PROFILE_MEMBER_IDS_MANY,
+        {"deployment_id": deployment_id, "entity_ids": list(unique_ids)},
+    ).all()
+    grouped: dict[UUID, set[UUID]] = {}
+    for profile_entity_id, member_entity_id in rows:
+        grouped.setdefault(UUID(str(profile_entity_id)), set()).add(
+            UUID(str(member_entity_id))
+        )
+    return {
+        profile_id: frozenset(member_ids) for profile_id, member_ids in grouped.items()
+    }
+
+
+def _acquire_profile_locks_batch(*, connection: Connection, keys: list[str]) -> None:
+    """Acquire pre-sorted advisory locks in one statement with 57014 translation."""
+    if not keys:
+        return
+    try:
+        connection.execute(_LOCK_KEYS_BATCH, {"keys": keys})
+    except OperationalError as exc:
+        cause = exc.orig
+        if getattr(cause, "sqlstate", None) == "57014":
+            raise ProfileRefreshContendedError(
+                f"entity profile lock remained busy: {keys[0]}"
+            ) from exc
+        raise
+
+
+def _clear_profiles_many(
+    *, connection: Connection, deployment_id: UUID, entity_ids: tuple[UUID, ...]
+) -> frozenset[UUID]:
+    """Clear cached profile fields for a batch; return IDs whose rows changed."""
+    unique_ids = tuple(dict.fromkeys(entity_ids))
+    if not unique_ids:
+        return frozenset()
+    return frozenset(
+        UUID(str(row_id))
+        for row_id in connection.execute(
+            _CLEAR_PROFILE_MANY,
+            {"deployment_id": deployment_id, "entity_ids": list(unique_ids)},
+        ).scalars()
+    )
+
+
 def _locked_profile_state(
     *,
     connection: Connection,
@@ -667,13 +1095,14 @@ def _load_salient_facts_many(
     *, connection: Connection, deployment_id: UUID, entity_ids: tuple[UUID, ...]
 ) -> dict[UUID, tuple[str, ...]]:
     """Return evidence-ranked statements for active survivor ids in one query."""
-    if not entity_ids:
+    unique_ids = tuple(dict.fromkeys(entity_ids))
+    if not unique_ids:
         return {}
     rows = connection.execute(
         _SELECT_SALIENT_FACTS,
         {
             "deployment_id": deployment_id,
-            "entity_ids": list(entity_ids),
+            "entity_ids": list(unique_ids),
             "limit": PROFILE_SALIENT_FACT_LIMIT * 2,
         },
     ).all()
@@ -731,8 +1160,28 @@ def _vector_literal(vector: tuple[float, ...]) -> str:
     return "[" + ",".join(repr(value) for value in vector) + "]"
 
 
+_SET_PROFILE_TIMEOUTS = text(
+    "SELECT set_config('statement_timeout', '15s', true),"
+    " set_config('idle_in_transaction_session_timeout', '15s', true)"
+)
+
 _LOCK_ENTITY = text("SELECT pg_advisory_xact_lock(hashtextextended(:key, 0))")
 _TRY_LOCK_ENTITY = text("SELECT pg_try_advisory_xact_lock(hashtextextended(:key, 0))")
+
+_LOCK_KEYS_BATCH = text(
+    """
+    SELECT pg_advisory_xact_lock(hashtextextended(lock_key, 0))
+    FROM unnest(CAST(:keys AS text[])) AS k(lock_key)
+    """
+)
+
+_TRY_LOCK_KEYS_BATCH = text(
+    """
+    SELECT k.lock_key,
+           pg_try_advisory_xact_lock(hashtextextended(k.lock_key, 0)) AS acquired
+    FROM unnest(CAST(:keys AS text[])) AS k(lock_key)
+    """
+)
 
 _LOCK_IDENTITY_SHARED = text(
     "SELECT pg_advisory_xact_lock_shared(hashtextextended(:key, 0))"
@@ -749,6 +1198,47 @@ _SELECT_ENTITY = text(
 )
 
 _SELECT_ENTITY_FOR_UPDATE = text(str(_SELECT_ENTITY) + " FOR UPDATE")
+
+_SELECT_ENTITIES_FOR_UPDATE = text(
+    """
+    SELECT entity_id, canonical_name, status::text AS status, profile_summary,
+           embedding IS NOT NULL AS has_embedding, embedding_model,
+           embedding_input_policy_version, embedding_text_hash
+    FROM entities
+    WHERE deployment_id = :deployment_id
+      AND entity_id = ANY(CAST(:entity_ids AS uuid[]))
+    ORDER BY entity_id
+    FOR UPDATE
+    """
+)
+
+_SELECT_PROFILE_MEMBER_IDS_MANY = text(
+    """
+    WITH RECURSIVE requested AS MATERIALIZED (
+      SELECT entity_id
+      FROM unnest(CAST(:entity_ids AS uuid[])) AS nominated(entity_id)
+    ), members(profile_entity_id, entity_id, path) AS (
+      SELECT requested.entity_id, entity.entity_id, ARRAY[entity.entity_id]
+      FROM requested
+      JOIN entities entity
+        ON entity.deployment_id = :deployment_id
+       AND entity.entity_id = requested.entity_id
+       AND entity.status IN ('active', 'merged')
+      UNION ALL
+      SELECT members.profile_entity_id, child.entity_id,
+             members.path || child.entity_id
+      FROM members
+      JOIN entities child
+        ON child.deployment_id = :deployment_id
+       AND child.merged_into = members.entity_id
+       AND child.status = 'merged'
+      WHERE NOT child.entity_id = ANY(members.path)
+    )
+    SELECT DISTINCT profile_entity_id, entity_id
+    FROM members
+    ORDER BY profile_entity_id, entity_id
+    """
+)
 
 _SELECT_ACTIVE_ENTITIES = text(
     """
@@ -1054,6 +1544,28 @@ _UPDATE_PROFILE = text(
     """
 )
 
+_UPDATE_PROFILE_MANY = text(
+    """
+    UPDATE entities SET
+      profile_summary = payload.profile_summary,
+      embedding = CAST(payload.embedding AS vector),
+      embedding_model = :embedding_model,
+      embedding_input_policy_version = :input_policy,
+      embedding_text_hash = payload.text_hash,
+      updated_at = now()
+    FROM unnest(
+      CAST(:entity_ids AS uuid[]),
+      CAST(:profile_summaries AS text[]),
+      CAST(:embeddings AS text[]),
+      CAST(:text_hashes AS text[])
+    ) AS payload(entity_id, profile_summary, embedding, text_hash)
+    WHERE entities.deployment_id = :deployment_id
+      AND entities.entity_id = payload.entity_id
+      AND entities.status IN ('active', 'merged')
+    RETURNING entities.entity_id
+    """
+)
+
 _CLEAR_PROFILE = text(
     """
     UPDATE entities SET
@@ -1068,5 +1580,24 @@ _CLEAR_PROFILE = text(
         profile_summary, embedding, embedding_model,
         embedding_input_policy_version, embedding_text_hash
       ) > 0
+    """
+)
+
+_CLEAR_PROFILE_MANY = text(
+    """
+    UPDATE entities SET
+      profile_summary = NULL,
+      embedding = NULL,
+      embedding_model = NULL,
+      embedding_input_policy_version = NULL,
+      embedding_text_hash = NULL,
+      updated_at = now()
+    WHERE deployment_id = :deployment_id
+      AND entity_id = ANY(CAST(:entity_ids AS uuid[]))
+      AND num_nonnulls(
+        profile_summary, embedding, embedding_model,
+        embedding_input_policy_version, embedding_text_hash
+      ) > 0
+    RETURNING entity_id
     """
 )
