@@ -23,7 +23,7 @@ from rememberstack.spine import DeploymentBootstrapper
 from rememberstack.spine import EntityClusterer
 from rememberstack.spine import EntityProfileRefresher
 from rememberstack.spine.entity_registry import normalized_lemma
-from rememberstack.spine.profile_refresher import current_profile_entity_ids
+from rememberstack.spine.profile_refresher import attest_profile_entities_batch
 from rememberstack.spine.settings import load_database_settings
 from tests.database_reset import reset_database
 
@@ -226,8 +226,10 @@ def test_grouping_is_independent_of_arrival_order(
         index = _ScriptedEntityIndex()
         clusterer = _clusterer(engine=database_engine, index=index, distance_cut=_CUT)
         for step, name in enumerate(order):
-            _arrive(engine=database_engine, index=index, name=name)
-            clusterer.recluster_neighborhood(deployment_id=_DEPLOYMENT_ID, surface=name)
+            entity_id = _arrive(engine=database_engine, index=index, name=name)
+            clusterer.recluster_entities(
+                deployment_id=_DEPLOYMENT_ID, entity_ids=(entity_id,)
+            )
             if order[0] == "Rachel Klein" and step == 1:
                 # the greedy hazard is REAL in this order: with Robert absent,
                 # R. Klein attaches to Rachel — the joint re-decision must
@@ -270,8 +272,8 @@ def test_resolution_exclusion_is_a_clustering_cannot_link(
             },
         )
 
-    report = clusterer.recluster_neighborhood(
-        deployment_id=_DEPLOYMENT_ID, surface="R. Klein"
+    (report,) = clusterer.recluster_entities(
+        deployment_id=_DEPLOYMENT_ID, entity_ids=(variant,)
     )
 
     assert report.members == 2
@@ -325,8 +327,8 @@ def test_legacy_binary_exclusion_does_not_block_convergence(
             {"deployment": _DEPLOYMENT_ID, "low": low, "high": high},
         )
 
-    report = clusterer.recluster_neighborhood(
-        deployment_id=_DEPLOYMENT_ID, surface="R. Klein"
+    (report,) = clusterer.recluster_entities(
+        deployment_id=_DEPLOYMENT_ID, entity_ids=(variant,)
     )
 
     assert len(report.merged) == 1
@@ -393,8 +395,8 @@ def test_merge_is_reversible_by_snapshot_replay(
                     "entity": entity_id,
                 },
             )
-    report = clusterer.recluster_neighborhood(
-        deployment_id=_DEPLOYMENT_ID, surface="R. Klein"
+    (report,) = clusterer.recluster_entities(
+        deployment_id=_DEPLOYMENT_ID, entity_ids=(variant,)
     )
     (merge_id,) = report.merged
     with database_engine.connect() as connection:
@@ -494,7 +496,7 @@ def test_high_blast_radius_routes_to_review_never_auto(
         engine=database_engine, index=index, blast_radius_cap=1, distance_cut=_CUT
     )
     robert = _arrive(engine=database_engine, index=index, name="Robert Klein")
-    _arrive(engine=database_engine, index=index, name="R. Klein")
+    variant = _arrive(engine=database_engine, index=index, name="R. Klein")
     with database_engine.begin() as connection:  # a hub by the CACHES
         connection.execute(
             text(
@@ -503,8 +505,8 @@ def test_high_blast_radius_routes_to_review_never_auto(
             ),
             {"e": robert},
         )
-    report = clusterer.recluster_neighborhood(
-        deployment_id=_DEPLOYMENT_ID, surface="R. Klein"
+    (report,) = clusterer.recluster_entities(
+        deployment_id=_DEPLOYMENT_ID, entity_ids=(variant,)
     )
     assert report.merged == ()
     assert report.queued_for_review == 1
@@ -541,10 +543,10 @@ def test_uncalibrated_profile_space_routes_every_merge_to_review(
         config=ClusterConfig(distance_cut=_CUT),
     )
     _arrive(engine=database_engine, index=index, name="Robert Klein")
-    _arrive(engine=database_engine, index=index, name="R. Klein")
+    variant = _arrive(engine=database_engine, index=index, name="R. Klein")
 
-    report = clusterer.recluster_neighborhood(
-        deployment_id=_DEPLOYMENT_ID, surface="R. Klein"
+    (report,) = clusterer.recluster_entities(
+        deployment_id=_DEPLOYMENT_ID, entity_ids=(variant,)
     )
 
     assert report.merged == ()
@@ -564,13 +566,13 @@ def test_merge_review_replay_is_deterministically_deduplicated(
         config=ClusterConfig(distance_cut=_CUT),
     )
     _arrive(engine=database_engine, index=index, name="Robert Klein")
-    _arrive(engine=database_engine, index=index, name="R. Klein")
+    variant = _arrive(engine=database_engine, index=index, name="R. Klein")
 
-    first = clusterer.recluster_neighborhood(
-        deployment_id=_DEPLOYMENT_ID, surface="R. Klein"
+    (first,) = clusterer.recluster_entities(
+        deployment_id=_DEPLOYMENT_ID, entity_ids=(variant,)
     )
-    second = clusterer.recluster_neighborhood(
-        deployment_id=_DEPLOYMENT_ID, surface="R. Klein"
+    (second,) = clusterer.recluster_entities(
+        deployment_id=_DEPLOYMENT_ID, entity_ids=(variant,)
     )
 
     assert first.queued_for_review == 1
@@ -648,14 +650,14 @@ def test_missing_absorbed_profile_never_authorizes_an_automatic_unmerge(
     clusterer = _clusterer(engine=database_engine, index=index, distance_cut=_CUT)
     survivor = _arrive(engine=database_engine, index=index, name="Robert Klein")
     absorbed = _arrive(engine=database_engine, index=index, name="R. Klein")
-    first = clusterer.recluster_neighborhood(
-        deployment_id=_DEPLOYMENT_ID, surface="R. Klein"
+    (first,) = clusterer.recluster_entities(
+        deployment_id=_DEPLOYMENT_ID, entity_ids=(absorbed,)
     )
     assert first.merged
     index.discard(entity_id=absorbed)
 
-    second = clusterer.recluster_neighborhood(
-        deployment_id=_DEPLOYMENT_ID, surface="R. Klein"
+    (second,) = clusterer.recluster_entities(
+        deployment_id=_DEPLOYMENT_ID, entity_ids=(absorbed,)
     )
 
     assert second.merged == ()
@@ -682,14 +684,14 @@ def test_missing_survivor_profile_never_authorizes_an_automatic_unmerge(
     clusterer = _clusterer(engine=database_engine, index=index, distance_cut=_CUT)
     survivor = _arrive(engine=database_engine, index=index, name="Robert Klein")
     absorbed = _arrive(engine=database_engine, index=index, name="R. Klein")
-    first = clusterer.recluster_neighborhood(
-        deployment_id=_DEPLOYMENT_ID, surface="R. Klein"
+    (first,) = clusterer.recluster_entities(
+        deployment_id=_DEPLOYMENT_ID, entity_ids=(absorbed,)
     )
     assert first.merged
     index.discard(entity_id=survivor)
 
-    second = clusterer.recluster_neighborhood(
-        deployment_id=_DEPLOYMENT_ID, surface="R. Klein"
+    (second,) = clusterer.recluster_entities(
+        deployment_id=_DEPLOYMENT_ID, entity_ids=(absorbed,)
     )
 
     assert second.merged == ()
@@ -721,8 +723,8 @@ def test_stale_profile_never_authorizes_clustering(
             {"entity": stale},
         )
 
-    report = clusterer.recluster_neighborhood(
-        deployment_id=_DEPLOYMENT_ID, surface="R. Klein"
+    (report,) = clusterer.recluster_entities(
+        deployment_id=_DEPLOYMENT_ID, entity_ids=(stale,)
     )
 
     assert report.merged == ()
@@ -734,7 +736,7 @@ def test_clustering_redirect_walks_are_anchored() -> None:
     from rememberstack.spine import clustering
 
     for statement in (
-        clustering._GATHER_NEIGHBORHOOD,
+        clustering._GATHER_NEIGHBORHOOD_MANY,
         clustering._SELECT_PIECE_ROOTS,
         clustering._SELECT_SURVIVOR_ROOT,
         clustering._SELECT_ENTITY_ROOT_AND_STATUS,
@@ -755,9 +757,14 @@ def test_clustering_attestation_preserves_caller_timeouts(
         connection.execute(
             text("SET LOCAL idle_in_transaction_session_timeout = '3min'")
         )
-        assert current_profile_entity_ids(
-            connection=connection, deployment_id=_DEPLOYMENT_ID, entity_ids=(entity_id,)
-        ) == frozenset({entity_id})
+        attestation = attest_profile_entities_batch(
+            connection=connection,
+            deployment_id=_DEPLOYMENT_ID,
+            slot_entity_ids={0: (entity_id,)},
+            wait_for_locks=True,
+        )
+        assert attestation.surviving_slot_indices == frozenset({0})
+        assert attestation.current_profile_ids == frozenset({entity_id})
         statement_timeout = connection.execute(
             text("SHOW statement_timeout")
         ).scalar_one()
@@ -783,15 +790,14 @@ def test_proposal_attestation_does_not_wait_for_busy_evidence_lock(
         )
         with database_engine.begin() as contender:
             contender.execute(text("SET LOCAL lock_timeout = '2s'"))
-            assert (
-                current_profile_entity_ids(
-                    connection=contender,
-                    deployment_id=_DEPLOYMENT_ID,
-                    entity_ids=(entity_id,),
-                    wait_for_locks=False,
-                )
-                is None
+            attestation = attest_profile_entities_batch(
+                connection=contender,
+                deployment_id=_DEPLOYMENT_ID,
+                slot_entity_ids={0: (entity_id,)},
+                wait_for_locks=False,
             )
+            assert attestation.surviving_slot_indices == frozenset()
+            assert attestation.current_profile_ids == frozenset()
 
 
 def test_black_hole_guard_tightens_the_cut(
@@ -802,10 +808,12 @@ def test_black_hole_guard_tightens_the_cut(
     clusterer = _clusterer(
         engine=database_engine, index=index, blob_cap=2, distance_cut=_CUT
     )
-    for name in ("Robert Klein", "R. Klein", "Rachel Klein"):
-        _arrive(engine=database_engine, index=index, name=name)
-    report = clusterer.recluster_neighborhood(
-        deployment_id=_DEPLOYMENT_ID, surface="R. Klein"
+    arrived = {
+        name: _arrive(engine=database_engine, index=index, name=name)
+        for name in ("Robert Klein", "R. Klein", "Rachel Klein")
+    }
+    (report,) = clusterer.recluster_entities(
+        deployment_id=_DEPLOYMENT_ID, entity_ids=(arrived["R. Klein"],)
     )
     assert report.black_hole_tightened
     # the tightened cut (0.175) is now ABOVE none of the pair distances
