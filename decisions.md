@@ -8851,3 +8851,44 @@ is recorded separately as an unchosen proposal with its adoption trigger.
 [Design](plan/designs/bounded_profile_convergence_design.md) ·
 [Analysis](plan/analysis/bounded_profile_convergence_analysis.md) ·
 [Unchosen proposal](plan/proposals/ledger_continued_profile_convergence.md)
+
+## D165. Classify transient object-store failures as `ObjectStoreUnavailableError`
+
+**Status:** proposed (design). **Date:** 2026-11-29.
+**Extends:** D158 (adds the HTTP and in-process MCP `object_store_unavailable` boundaries).
+**Refines:** D155 / E0 object-store adapter contract.
+
+Introduce a port-level `ObjectStoreUnavailableError` in `rememberstack.model.object_store`
+(re-exported from `rememberstack.model` and `rememberstack.ports.object_store`) with a fixed
+Rule-4-safe message (`"object store temporarily unavailable"`), chained provider `__cause__`, and
+closed-allowlist diagnostic attributes (`operation`, `cause_type`, `provider_code`, `status_code`).
+`MinIOObjectStore` maps transient S3 `ClientError`s (HTTP `408`/`429`/`500`/`502`/`503`/`504`,
+explicitly excluding `501`/`NotImplemented`, or closed-allowlist transient/throttle provider codes
+including HTTP-200 `CompleteMultipartUpload` XML errors) and transient botocore transport/stream
+exceptions (`EndpointConnectionError`, `ConnectTimeoutError`, `ProxyConnectionError`,
+`ReadTimeoutError`, `ConnectionClosedError`, `ResponseStreamingError`, `IncompleteReadError`,
+explicitly excluding `SSLError`) across all network S3 calls and `StreamingBody.read()` to
+`ObjectStoreUnavailableError`. Existing semantic paths (`409`/`412` → `ObjectAlreadyExistsError`,
+`404`/absence → `FileNotFoundError`/`None`/`False`/no-op, `501`/`NotImplemented` →
+`provider_managed`/`False` on upload/version listing and raw `ClientError` elsewhere) and permanent
+failures (`AccessDenied`, `NoSuchBucket`, `BadDigest`, `SSLError`, credentials, `before_write`
+guards) stay unchanged.
+
+Keep `retries={"total_max_attempts": 1}` uniformly on the single S3 client for both writes and
+reads with zero new config knobs: automatic write retries stay disabled so no retry can fire after
+P3 advisory-lock/claim loss (`a8e0417ce`), and read retries are deliberately omitted to keep one
+connection pool and bounded latency inside the 60 s worker lease while relying on `WorkLedger` and
+HTTP callers for retries. HTTP (`surfaces/http_api.py`) handles `ObjectStoreUnavailableError` with
+HTTP `503` and `{"detail": {"code": "object_store_unavailable", "message": "object store temporarily unavailable", "retryable": true}}`,
+logged once at `ERROR` (`error_code="object_store_unavailable"`, `exc_info=None`, metadata-only
+`extra` per D158 Rules 1 and 4); Python and TypeScript SDKs decode `code` and `retryable` without
+enabling automatic write retries, and in-process MCP (`surfaces/mcp.py`) logs once and maps it to
+the same retryable `ToolError`. Workers (`workers/base.py`) keep it retryable and add
+`ObjectStoreUnavailableError` to `_dependency_unavailable` so storage outages use `WorkLedger`'s
+staggered dependency backoff. Retrying a failed `POST /ingest` is safe because keyless and
+lineage-addressed ingest are idempotent by content (D55) and conditional `write_bytes` tolerates an
+existing key (`ObjectAlreadyExistsError`). D56 reuse keys and component versions are unchanged.
+
+[Design](plan/designs/object_store_unavailable_design.md) ·
+[Error reporting contract (D158)](plan/designs/error_reporting_contract_design.md) ·
+[E0 files & corpus filesystem](plan/designs/e0_files_design.md)
