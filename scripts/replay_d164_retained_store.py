@@ -122,6 +122,8 @@ def _cloned_database(*, source_dsn: str, tag: str) -> Iterator[str]:
     if not source_db:
         raise ValueError("source_dsn must specify a database name")
     clone_db = f"d164_replay_{tag}_{uuid4().hex[:8]}"
+    clone_roles = (f"rememberstack_query_{clone_db}", f"rememberstack_graph_{clone_db}")
+    created_roles: list[str] = []
     admin_url = url.set(database="postgres")
     clone_url = url.set(database=clone_db)
     admin_engine = create_engine(admin_url, poolclass=NullPool)
@@ -130,6 +132,13 @@ def _cloned_database(*, source_dsn: str, tag: str) -> Iterator[str]:
             isolation_level="AUTOCOMMIT"
         ) as conn:
             quote = conn.dialect.identifier_preparer.quote
+            for role in clone_roles:
+                exists = conn.execute(
+                    text("SELECT 1 FROM pg_roles WHERE rolname = :role"), {"role": role}
+                ).scalar_one_or_none()
+                if exists is None:
+                    conn.exec_driver_sql(f"CREATE ROLE {quote(role)} NOLOGIN")
+                    created_roles.append(role)
             conn.exec_driver_sql(
                 f"CREATE DATABASE {quote(clone_db)} WITH TEMPLATE {quote(source_db)}"
             )
@@ -148,6 +157,8 @@ def _cloned_database(*, source_dsn: str, tag: str) -> Iterator[str]:
                     {"db": clone_db},
                 )
                 conn.exec_driver_sql(f"DROP DATABASE IF EXISTS {quote(clone_db)}")
+                for role in created_roles:
+                    conn.exec_driver_sql(f"DROP ROLE IF EXISTS {quote(role)}")
     finally:
         admin_engine.dispose()
 
@@ -371,7 +382,9 @@ def _snapshot_store(*, engine: Engine, deployment_id: UUID) -> dict[str, Any]:
                     " blast_radius, decided_by::text AS decided_by, reversed_by,"
                     " evidence, pre_merge_membership_snapshot"
                     " FROM merge_events WHERE deployment_id = :d"
-                    " ORDER BY decided_at, survivor_id, absorbed_id"
+                    " ORDER BY survivor_id, absorbed_id, decided_by,"
+                    " trigger_lemmas, blast_radius,"
+                    " (reversed_by IS NOT NULL), (evidence->'unmerge_of' IS NOT NULL)"
                 ),
                 {"d": deployment_id},
             ).mappings()
