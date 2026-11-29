@@ -1290,6 +1290,68 @@ def failure_fixtures() -> list[dict[str, Any]]:
                 "variant": "forget-refusal",
             }
         )
+    # D165: 503 object_store_unavailable decodes first across routes with wire retryable.
+    for method, options, status, detail in [
+        (
+            "ingest",
+            {"content": {"base64": "bm90ZQ=="}, "filename": "fixture.md"},
+            503,
+            {
+                "code": "object_store_unavailable",
+                "message": "object store temporarily unavailable",
+                "retryable": True,
+            },
+        ),
+        (
+            "ingest",
+            {"content": {"base64": "bm90ZQ=="}, "filename": "fixture.md"},
+            503,
+            {
+                "code": "object_store_unavailable",
+                "message": "object store temporarily unavailable",
+                "retryable": False,
+            },
+        ),
+        (
+            "query_sql",
+            {"sql": "SELECT 1"},
+            503,
+            {
+                "code": "object_store_unavailable",
+                "message": "object store temporarily unavailable",
+                "retryable": True,
+            },
+        ),
+        (
+            "ingest",
+            {"content": {"base64": "bm90ZQ=="}, "filename": "fixture.md"},
+            500,
+            {
+                "code": "object_store_unavailable",
+                "message": "object store temporarily unavailable",
+                "retryable": True,
+            },
+        ),
+        (
+            "query_sql",
+            {"sql": "SELECT 1"},
+            400,
+            {
+                "code": "object_store_unavailable",
+                "message": "object store temporarily unavailable",
+                "retryable": True,
+            },
+        ),
+    ]:
+        cases.append(
+            {
+                "method": method,
+                "options": options,
+                "status": status,
+                "body": {"detail": detail},
+                "variant": "object-store-unavailable",
+            }
+        )
     cases.append(
         {
             "method": "list_operations",

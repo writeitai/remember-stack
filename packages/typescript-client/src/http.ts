@@ -211,7 +211,18 @@ export async function checkedResponse({ response, path }: { response: Response; 
   if (envelope && 'detail' in envelope) {
     if (Object.keys(envelope).length !== 1) detail = 'deployment API returned a malformed error envelope';
     else if (detailObject) {
-      if (path.startsWith('/query/')) {
+      if (
+        response.status === 503
+        && detailObject.code === 'object_store_unavailable'
+        && typeof detailObject.message === 'string'
+        && detailObject.message.length > 0
+        && typeof detailObject.retryable === 'boolean'
+      ) {
+        // D165: decode 503 object_store_unavailable before /query/* and /readiness, keeping wire retryable.
+        code = 'object_store_unavailable';
+        detail = detailObject.message;
+        retryable = detailObject.retryable;
+      } else if (path.startsWith('/query/')) {
         const keys = Object.keys(detailObject);
         const valid = keys.includes('code') && keys.includes('message') && keys.every(key => ['code','message','retryable','request_id'].includes(key))
           && typeof detailObject.code === 'string' && typeof detailObject.message === 'string' && detailObject.message.length > 0

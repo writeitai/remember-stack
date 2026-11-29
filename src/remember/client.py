@@ -1739,17 +1739,29 @@ class MemoryClient:
             if isinstance(body, dict) and set(body) == {"detail"}:
                 public_detail = body["detail"]
                 if isinstance(public_detail, dict):
-                    structured = (
-                        _structured_query_error(
+                    if (
+                        response.status_code == 503
+                        and public_detail.get("code") == "object_store_unavailable"
+                        and isinstance(public_detail.get("message"), str)
+                        and bool(public_detail["message"])
+                        and isinstance(public_detail.get("retryable"), bool)
+                    ):
+                        # D165: decode transient object-store 503 before /query/*
+                        # and /readiness so any route gets the typed code and wire
+                        # retryable flag without rejecting /query/* envelopes.
+                        code = "object_store_unavailable"
+                        detail = public_detail["message"]
+                        retryable = public_detail["retryable"]
+                    elif path.startswith("/query/"):
+                        structured = _structured_query_error(
                             detail=public_detail, status_code=response.status_code
                         )
-                        if path.startswith("/query/")
-                        else None
-                    )
-                    if structured is not None:
-                        code, detail, retryable, request_id = structured
-                    elif path.startswith("/query/"):
-                        detail = "deployment API returned a malformed structured error"
+                        if structured is not None:
+                            code, detail, retryable, request_id = structured
+                        else:
+                            detail = (
+                                "deployment API returned a malformed structured error"
+                            )
                     elif readiness_failure:
                         detail = str(public_detail.get("message") or public_detail)
                         if isinstance(public_detail.get("code"), str):

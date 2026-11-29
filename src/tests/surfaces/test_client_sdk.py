@@ -910,3 +910,89 @@ def test_query_error_diagnostics_are_typed_and_never_retried(
     assert caught.value.code == ("pg_unavailable" if accepted else None)
     assert caught.value.retryable is (True if accepted else None)
     assert caught.value.request_id == ("fixture-request" if accepted else None)
+
+
+@pytest.mark.parametrize("wire_retryable", [True, False])
+@pytest.mark.parametrize("route_kind", ["ingest", "query", "readiness"])
+def test_object_store_unavailable_503_decodes_first_with_wire_retryable(
+    route_kind: str, wire_retryable: bool
+) -> None:
+    """D165 §4.2 & §8.3: 503 object_store_unavailable decodes before /query/* and /readiness."""
+    requests: list[httpx.Request] = []
+
+    def answer(request: httpx.Request) -> httpx.Response:
+        requests.append(request)
+        return httpx.Response(
+            503,
+            json={
+                "detail": {
+                    "code": "object_store_unavailable",
+                    "message": "object store temporarily unavailable",
+                    "retryable": wire_retryable,
+                }
+            },
+        )
+
+    with MemoryClient(
+        client=httpx.Client(
+            transport=httpx.MockTransport(answer), base_url="http://fixture.test"
+        )
+    ) as client:
+        with pytest.raises(MemoryApiError) as caught:
+            if route_kind == "ingest":
+                client.ingest(content=b"hello", filename="note.md")
+            elif route_kind == "query":
+                client.query_sql(sql="SELECT 1")
+            else:
+                client.pipeline_readiness(
+                    version_ids=(UUID("10000000-0000-0000-0000-000000000001"),),
+                    require=ReadinessRequirements(
+                        pipeline=True, p1=False, live_graph=False, p3=False
+                    ),
+                )
+
+    assert len(requests) == 1
+    assert caught.value.status_code == 503
+    assert caught.value.code == "object_store_unavailable"
+    assert caught.value.detail == "object store temporarily unavailable"
+    assert caught.value.retryable is wire_retryable
+
+
+@pytest.mark.parametrize("status_code", [500, 400])
+@pytest.mark.parametrize("route_kind", ["ingest", "query"])
+def test_object_store_unavailable_rejected_on_non_503_status(
+    route_kind: str, status_code: int
+) -> None:
+    """D165 §4.2 & §8.3: object_store_unavailable only decodes at HTTP 503."""
+    requests: list[httpx.Request] = []
+
+    def answer(request: httpx.Request) -> httpx.Response:
+        requests.append(request)
+        return httpx.Response(
+            status_code,
+            json={
+                "detail": {
+                    "code": "object_store_unavailable",
+                    "message": "object store temporarily unavailable",
+                    "retryable": True,
+                }
+            },
+        )
+
+    with MemoryClient(
+        client=httpx.Client(
+            transport=httpx.MockTransport(answer), base_url="http://fixture.test"
+        )
+    ) as client:
+        with pytest.raises(MemoryApiError) as caught:
+            if route_kind == "ingest":
+                client.ingest(content=b"hello", filename="note.md")
+            else:
+                client.query_sql(sql="SELECT 1")
+
+    assert len(requests) == 1
+    assert caught.value.status_code == status_code
+    assert caught.value.code is None
+    assert caught.value.retryable is None
+    if route_kind == "query":
+        assert "malformed structured error" in caught.value.detail
