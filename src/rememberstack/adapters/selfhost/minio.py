@@ -8,6 +8,7 @@ from base64 import b64encode
 from collections.abc import Callable
 from collections.abc import Iterable
 from collections.abc import Iterator
+from contextlib import contextmanager
 from hashlib import md5
 import logging
 from typing import cast
@@ -18,6 +19,13 @@ from typing import TypedDict
 import boto3
 from botocore.client import Config
 from botocore.exceptions import ClientError
+from botocore.exceptions import ConnectionClosedError
+from botocore.exceptions import ConnectTimeoutError
+from botocore.exceptions import EndpointConnectionError
+from botocore.exceptions import IncompleteReadError
+from botocore.exceptions import ProxyConnectionError
+from botocore.exceptions import ReadTimeoutError
+from botocore.exceptions import ResponseStreamingError
 from pydantic import Field
 from pydantic import SecretStr
 from pydantic_settings import BaseSettings
@@ -31,6 +39,7 @@ from rememberstack.core.storage_routing import HOT
 from rememberstack.model import ObjectAlreadyExistsError
 from rememberstack.model import ObjectKey
 from rememberstack.model import ObjectPurgeEvidence
+from rememberstack.model import ObjectStoreUnavailableError
 
 _logger = logging.getLogger(__name__)
 
@@ -242,36 +251,39 @@ class MinIOObjectStore:
 
     def ensure_bucket(self) -> None:
         """Provision the configured bucket if it does not exist."""
-        try:
-            self._client.head_bucket(Bucket=self._bucket)
-            return
-        except ClientError as error:
-            if _error_code(error=error) not in {"404", "NoSuchBucket", "NotFound"}:
-                raise
-        try:
-            self._client.create_bucket(Bucket=self._bucket)
-        except ClientError as error:
-            if _error_code(error=error) not in {
-                "BucketAlreadyExists",
-                "BucketAlreadyOwnedByYou",
-            }:
-                raise
+        with _translate_transient_errors(operation="HeadBucket"):
+            try:
+                self._client.head_bucket(Bucket=self._bucket)
+                return
+            except ClientError as error:
+                if _error_code(error=error) not in {"404", "NoSuchBucket", "NotFound"}:
+                    raise
+        with _translate_transient_errors(operation="CreateBucket"):
+            try:
+                self._client.create_bucket(Bucket=self._bucket)
+            except ClientError as error:
+                if _error_code(error=error) not in {
+                    "BucketAlreadyExists",
+                    "BucketAlreadyOwnedByYou",
+                }:
+                    raise
 
     def read_bytes(self, *, key: ObjectKey) -> bytes:
         """Read all bytes stored at one validated object key."""
-        try:
-            response = self._client.get_object(
-                Bucket=self._bucket, Key=_validated_key(key=key)
-            )
-        except ClientError as error:
-            if _error_code(error=error) in {"404", "NoSuchKey", "NotFound"}:
-                raise FileNotFoundError(
-                    f"object key {key.root!r} does not exist"
-                ) from error
-            raise
+        validated = _validated_key(key=key)
+        with _translate_transient_errors(operation="GetObject"):
+            try:
+                response = self._client.get_object(Bucket=self._bucket, Key=validated)
+            except ClientError as error:
+                if _error_code(error=error) in {"404", "NoSuchKey", "NotFound"}:
+                    raise FileNotFoundError(
+                        f"object key {key.root!r} does not exist"
+                    ) from error
+                raise
         body = response["Body"]
         try:
-            content = body.read()
+            with _translate_transient_errors(operation="GetObject"):
+                content = body.read()
         finally:
             body.close()
         record_object_transfer(bytes_read=len(content))
@@ -287,31 +299,32 @@ class MinIOObjectStore:
         validated = _validated_key(key=key)
         # Counted as sent: a put refused because the key exists still uploaded.
         record_object_transfer(bytes_written=len(content))
-        try:
-            self._client.put_object(
-                Bucket=self._bucket,
-                Key=validated,
-                Body=content,
-                IfNoneMatch="*",
-                Metadata=metadata,
-            )
-        except ClientError as error:
-            if _error_code(error=error) not in {
-                "409",
-                "412",
-                "ConditionalRequestConflict",
-                "PreconditionFailed",
-            }:
-                raise
-            raise ObjectAlreadyExistsError(
-                f"object key {key.root!r} is already occupied; objects are immutable"
-            ) from error
+        with _translate_transient_errors(operation="PutObject"):
+            try:
+                self._client.put_object(
+                    Bucket=self._bucket,
+                    Key=validated,
+                    Body=content,
+                    IfNoneMatch="*",
+                    Metadata=metadata,
+                )
+            except ClientError as error:
+                if _error_code(error=error) not in {
+                    "409",
+                    "412",
+                    "ConditionalRequestConflict",
+                    "PreconditionFailed",
+                }:
+                    raise
+                raise ObjectAlreadyExistsError(
+                    f"object key {key.root!r} is already occupied; objects are immutable"
+                ) from error
 
     def storage_class_of(self, *, key: ObjectKey) -> str | None:
         """Return the routing class recorded in object metadata, when present."""
-        response = self._client.head_object(
-            Bucket=self._bucket, Key=_validated_key(key=key)
-        )
+        validated = _validated_key(key=key)
+        with _translate_transient_errors(operation="HeadObject"):
+            response = self._client.head_object(Bucket=self._bucket, Key=validated)
         return response.get("Metadata", {}).get("storage-class")
 
     def replace_stream(
@@ -350,9 +363,12 @@ class MinIOObjectStore:
                     if len(buffer) == _PART_SIZE:
                         if upload_id is None:
                             guard()
-                            upload_id = self._client.create_multipart_upload(
-                                Bucket=self._bucket, Key=name, Metadata=metadata
-                            )["UploadId"]
+                            with _translate_transient_errors(
+                                operation="CreateMultipartUpload"
+                            ):
+                                upload_id = self._client.create_multipart_upload(
+                                    Bucket=self._bucket, Key=name, Metadata=metadata
+                                )["UploadId"]
                         self._upload_part(
                             name=name,
                             upload_id=upload_id,
@@ -365,13 +381,14 @@ class MinIOObjectStore:
                 content = bytes(buffer)
                 guard()
                 record_object_transfer(bytes_written=len(buffer))
-                self._client.put_object(
-                    Bucket=self._bucket,
-                    Key=name,
-                    Body=content,
-                    Metadata=metadata,
-                    ContentMD5=_content_md5(content),
-                )
+                with _translate_transient_errors(operation="PutObject"):
+                    self._client.put_object(
+                        Bucket=self._bucket,
+                        Key=name,
+                        Body=content,
+                        Metadata=metadata,
+                        ContentMD5=_content_md5(content),
+                    )
                 return
             if buffer:
                 self._upload_part(
@@ -382,12 +399,13 @@ class MinIOObjectStore:
                     before_write=guard,
                 )
             guard()
-            self._client.complete_multipart_upload(
-                Bucket=self._bucket,
-                Key=name,
-                UploadId=upload_id,
-                MultipartUpload={"Parts": parts},
-            )
+            with _translate_transient_errors(operation="CompleteMultipartUpload"):
+                self._client.complete_multipart_upload(
+                    Bucket=self._bucket,
+                    Key=name,
+                    UploadId=upload_id,
+                    MultipartUpload={"Parts": parts},
+                )
         except BaseException:
             if upload_id is not None:
                 self._abort_upload(name=name, upload_id=upload_id)
@@ -411,14 +429,15 @@ class MinIOObjectStore:
             raise ValueError("object exceeds the multipart part limit")
         before_write()
         record_object_transfer(bytes_written=len(content))
-        result = self._client.upload_part(
-            Bucket=self._bucket,
-            Key=name,
-            UploadId=upload_id,
-            PartNumber=len(parts) + 1,
-            Body=content,
-            ContentMD5=_content_md5(content),
-        )
+        with _translate_transient_errors(operation="UploadPart"):
+            result = self._client.upload_part(
+                Bucket=self._bucket,
+                Key=name,
+                UploadId=upload_id,
+                PartNumber=len(parts) + 1,
+                Body=content,
+                ContentMD5=_content_md5(content),
+            )
         parts.append({"PartNumber": len(parts) + 1, "ETag": result["ETag"]})
 
     def abort_uploads(
@@ -437,23 +456,25 @@ class MinIOObjectStore:
 
     def sha256_of(self, *, key: ObjectKey) -> str | None:
         """Read the publisher's expected digest; multipart ETags are not hashes."""
-        try:
-            response = self._client.head_object(
-                Bucket=self._bucket, Key=_validated_key(key=key)
-            )
-        except ClientError as error:
-            if _error_code(error=error) in {"404", "NoSuchKey", "NotFound"}:
-                return None
-            raise
+        validated = _validated_key(key=key)
+        with _translate_transient_errors(operation="HeadObject"):
+            try:
+                response = self._client.head_object(Bucket=self._bucket, Key=validated)
+            except ClientError as error:
+                if _error_code(error=error) in {"404", "NoSuchKey", "NotFound"}:
+                    return None
+                raise
         return response.get("Metadata", {}).get("sha256")
 
     def delete(self, *, key: ObjectKey) -> None:
         """Idempotently remove one exact key, never its descendants."""
-        try:
-            self._client.delete_object(Bucket=self._bucket, Key=_validated_key(key=key))
-        except ClientError as error:
-            if _error_code(error=error) not in {"404", "NoSuchKey", "NotFound"}:
-                raise
+        validated = _validated_key(key=key)
+        with _translate_transient_errors(operation="DeleteObject"):
+            try:
+                self._client.delete_object(Bucket=self._bucket, Key=validated)
+            except ClientError as error:
+                if _error_code(error=error) not in {"404", "NoSuchKey", "NotFound"}:
+                    raise
 
     def iter_keys(self, *, prefix: str) -> Iterator[ObjectKey]:
         """Enumerate all pages of boundary-matching object names.
@@ -486,11 +507,16 @@ class MinIOObjectStore:
                 validate_object_path(name, prefix=True)
                 if before_write:
                     before_write()
-                try:
-                    self._client.delete_object(Bucket=self._bucket, Key=name)
-                except ClientError as error:
-                    if _error_code(error=error) not in {"404", "NoSuchKey", "NotFound"}:
-                        raise
+                with _translate_transient_errors(operation="DeleteObject"):
+                    try:
+                        self._client.delete_object(Bucket=self._bucket, Key=name)
+                    except ClientError as error:
+                        if _error_code(error=error) not in {
+                            "404",
+                            "NoSuchKey",
+                            "NotFound",
+                        }:
+                            raise
             deleted.update(markers)
 
     def _iter_listed(self, *, prefix: str) -> Iterator[str]:
@@ -499,13 +525,16 @@ class MinIOObjectStore:
         token = ""
         seen: set[str] = set()
         while True:
-            page = (
-                self._client.list_objects_v2(
-                    Bucket=self._bucket, Prefix=boundary, ContinuationToken=token
+            with _translate_transient_errors(operation="ListObjectsV2"):
+                page = (
+                    self._client.list_objects_v2(
+                        Bucket=self._bucket, Prefix=boundary, ContinuationToken=token
+                    )
+                    if token
+                    else self._client.list_objects_v2(
+                        Bucket=self._bucket, Prefix=boundary
+                    )
                 )
-                if token
-                else self._client.list_objects_v2(Bucket=self._bucket, Prefix=boundary)
-            )
             for item in page.get("Contents", ()):
                 if matches_object_prefix(item["Key"], prefix=boundary):
                     yield item["Key"]
@@ -567,9 +596,10 @@ class MinIOObjectStore:
                 ):
                     if before_write:
                         before_write()
-                    self._client.delete_object(
-                        Bucket=self._bucket, Key=name, VersionId=version
-                    )
+                    with _translate_transient_errors(operation="DeleteObject"):
+                        self._client.delete_object(
+                            Bucket=self._bucket, Key=name, VersionId=version
+                        )
                     # A delete marker or folder-marker version holds no bytes;
                     # counting it would keep a clean sweep looking dirty.
                     if holds_bytes and not name.endswith("/"):
@@ -638,17 +668,20 @@ class MinIOObjectStore:
             for item in self._iter_version_items(prefix=name):
                 if item["Key"] != name or item.get("IsLatest", False):
                     continue
-                body = self._client.get_object(
-                    Bucket=self._bucket, Key=name, VersionId=item["VersionId"]
-                )["Body"]
+                with _translate_transient_errors(operation="GetObject"):
+                    body = self._client.get_object(
+                        Bucket=self._bucket, Key=name, VersionId=item["VersionId"]
+                    )["Body"]
                 try:
-                    found = needle in body.read()
+                    with _translate_transient_errors(operation="GetObject"):
+                        found = needle in body.read()
                 finally:
                     body.close()
                 if found:
-                    self._client.delete_object(
-                        Bucket=self._bucket, Key=name, VersionId=item["VersionId"]
-                    )
+                    with _translate_transient_errors(operation="DeleteObject"):
+                        self._client.delete_object(
+                            Bucket=self._bucket, Key=name, VersionId=item["VersionId"]
+                        )
                     removed += 1
         return removed
 
@@ -674,14 +707,15 @@ class MinIOObjectStore:
         A provider that does not implement the versioning subresource at all
         (mountable answers 501) serves no object versions to erase.
         """
-        try:
-            status = self._client.get_bucket_versioning(Bucket=self._bucket).get(
-                "Status"
-            )
-        except ClientError as error:
-            if not _not_implemented(error=error):
-                raise
-            return False
+        with _translate_transient_errors(operation="GetBucketVersioning"):
+            try:
+                status = self._client.get_bucket_versioning(Bucket=self._bucket).get(
+                    "Status"
+                )
+            except ClientError as error:
+                if not _not_implemented(error=error):
+                    raise
+                return False
         return status in {"Enabled", "Suspended"}
 
     def _iter_versions(self, *, prefix: str) -> Iterator[tuple[str, str, bool]]:
@@ -702,12 +736,13 @@ class MinIOObjectStore:
         key_marker = version_marker = ""
         seen: set[tuple[str, str]] = set()
         while True:
-            page = self._client.list_object_versions(
-                Bucket=self._bucket,
-                Prefix=prefix,
-                KeyMarker=key_marker,
-                VersionIdMarker=version_marker,
-            )
+            with _translate_transient_errors(operation="ListObjectVersions"):
+                page = self._client.list_object_versions(
+                    Bucket=self._bucket,
+                    Prefix=prefix,
+                    KeyMarker=key_marker,
+                    VersionIdMarker=version_marker,
+                )
             yield page
             if not page.get("IsTruncated", False):
                 return
@@ -724,19 +759,23 @@ class MinIOObjectStore:
         """Stream one object's body, at most ``chunk_size`` bytes at a time."""
         if chunk_size <= 0:
             raise ValueError("chunk_size must be positive")
-        try:
-            response = self._client.get_object(
-                Bucket=self._bucket, Key=_validated_key(key=key)
-            )
-        except ClientError as error:
-            if _error_code(error=error) in {"404", "NoSuchKey", "NotFound"}:
-                raise FileNotFoundError(
-                    f"object key {key.root!r} does not exist"
-                ) from error
-            raise
+        validated = _validated_key(key=key)
+        with _translate_transient_errors(operation="GetObject"):
+            try:
+                response = self._client.get_object(Bucket=self._bucket, Key=validated)
+            except ClientError as error:
+                if _error_code(error=error) in {"404", "NoSuchKey", "NotFound"}:
+                    raise FileNotFoundError(
+                        f"object key {key.root!r} does not exist"
+                    ) from error
+                raise
         body = response["Body"]
         try:
-            while chunk := body.read(chunk_size):
+            while True:
+                with _translate_transient_errors(operation="GetObject"):
+                    chunk = body.read(chunk_size)
+                if not chunk:
+                    break
                 record_object_transfer(bytes_read=len(chunk))
                 yield chunk
         finally:
@@ -772,47 +811,50 @@ class MinIOObjectStore:
 
     def _exists(self, *, normalized: str) -> bool:
         """Return whether one exact object exists, propagating non-absence errors."""
-        try:
-            self._client.head_object(Bucket=self._bucket, Key=normalized)
-            return True
-        except ClientError as error:
-            if _error_code(error=error) in {"404", "NoSuchKey", "NotFound"}:
-                return False
-            raise
+        with _translate_transient_errors(operation="HeadObject"):
+            try:
+                self._client.head_object(Bucket=self._bucket, Key=normalized)
+                return True
+            except ClientError as error:
+                if _error_code(error=error) in {"404", "NoSuchKey", "NotFound"}:
+                    return False
+                raise
 
     def _abort_upload(self, *, name: str, upload_id: str) -> None:
         """Absence is success; every other cleanup failure stays visible."""
-        try:
-            self._client.abort_multipart_upload(
-                Bucket=self._bucket, Key=name, UploadId=upload_id
-            )
-        except ClientError as error:
-            if _error_code(error=error) != "NoSuchUpload":
-                raise
+        with _translate_transient_errors(operation="AbortMultipartUpload"):
+            try:
+                self._client.abort_multipart_upload(
+                    Bucket=self._bucket, Key=name, UploadId=upload_id
+                )
+            except ClientError as error:
+                if _error_code(error=error) != "NoSuchUpload":
+                    raise
 
     def _iter_uploads(self, *, prefix: str) -> Iterator[tuple[str, str]]:
         """Page through abandoned uploads, including several uploads for one key."""
         key_marker = upload_marker = ""
         seen: set[tuple[str, str]] = set()
         while True:
-            try:
-                page = self._client.list_multipart_uploads(
-                    Bucket=self._bucket,
-                    Prefix=prefix,
-                    KeyMarker=key_marker,
-                    UploadIdMarker=upload_marker,
-                )
-            except ClientError as error:
-                if not _not_implemented(error=error):
-                    raise
-                # Mountable sweeps its own abandoned uploads. Existing callers
-                # may ignore returned evidence, so keep this limitation in logs too.
-                _logger.warning(
-                    "ListMultipartUploads is not implemented for bucket %s; "
-                    "unfinished uploads were not checked; cleanup is provider-managed",
-                    self._bucket,
-                )
-                raise _UploadListingNotImplemented from error
+            with _translate_transient_errors(operation="ListMultipartUploads"):
+                try:
+                    page = self._client.list_multipart_uploads(
+                        Bucket=self._bucket,
+                        Prefix=prefix,
+                        KeyMarker=key_marker,
+                        UploadIdMarker=upload_marker,
+                    )
+                except ClientError as error:
+                    if not _not_implemented(error=error):
+                        raise
+                    # Mountable sweeps its own abandoned uploads. Existing callers
+                    # may ignore returned evidence, so keep this limitation in logs too.
+                    _logger.warning(
+                        "ListMultipartUploads is not implemented for bucket %s; "
+                        "unfinished uploads were not checked; cleanup is provider-managed",
+                        self._bucket,
+                    )
+                    raise _UploadListingNotImplemented from error
             for upload in page.get("Uploads", ()):
                 yield upload["Key"], upload["UploadId"]
             if not page.get("IsTruncated", False):
@@ -872,9 +914,87 @@ def _error_code(*, error: ClientError) -> str:
     return str(error.response.get("Error", {}).get("Code", ""))
 
 
+def _http_status_code(*, error: ClientError) -> int | None:
+    """Return the upstream integer HTTP status code from botocore metadata."""
+    raw = error.response.get("ResponseMetadata", {}).get("HTTPStatusCode")
+    return raw if isinstance(raw, int) and not isinstance(raw, bool) else None
+
+
 def _not_implemented(*, error: ClientError) -> bool:
     """Whether the provider does not serve this operation at all (HTTP 501)."""
     return (
         _error_code(error=error) in {"NotImplemented", "501"}
-        or error.response.get("ResponseMetadata", {}).get("HTTPStatusCode") == 501
+        or _http_status_code(error=error) == 501
     )
+
+
+_TRANSIENT_HTTP_STATUS_CODES: frozenset[int] = frozenset({408, 429, 500, 502, 503, 504})
+_TRANSIENT_PROVIDER_CODES: frozenset[str] = frozenset(
+    {
+        "InternalError",
+        "ServiceUnavailable",
+        "SlowDown",
+        "RequestTimeout",
+        "RequestTimeoutException",
+        "PriorRequestNotComplete",
+        "RequestThrottled",
+        "Throttling",
+        "ThrottlingException",
+        "TooManyRequestsException",
+        "BandwidthLimitExceeded",
+        "408",
+        "429",
+        "500",
+        "502",
+        "503",
+        "504",
+    }
+)
+# Concrete transient subclasses only (never botocore.exceptions.ConnectionError)
+# so permanent TLS failures (SSLError) stay excluded from translation.
+_TRANSIENT_BOTOCORE_ERRORS: tuple[type[Exception], ...] = (
+    EndpointConnectionError,
+    ConnectTimeoutError,
+    ProxyConnectionError,
+    ReadTimeoutError,
+    ConnectionClosedError,
+    ResponseStreamingError,
+    IncompleteReadError,
+)
+
+
+def _transient_client_error(
+    *, error: ClientError, operation: str
+) -> ObjectStoreUnavailableError | None:
+    """Return ``ObjectStoreUnavailableError`` for transient S3 errors, else ``None``."""
+    if _not_implemented(error=error):
+        return None
+    code = _error_code(error=error)
+    status = _http_status_code(error=error)
+    allowlisted = code if code in _TRANSIENT_PROVIDER_CODES else None
+    if (
+        status is not None and status in _TRANSIENT_HTTP_STATUS_CODES
+    ) or allowlisted is not None:
+        return ObjectStoreUnavailableError(
+            operation=operation,
+            cause_type=type(error).__name__,
+            provider_code=allowlisted,
+            provider_status_code=status,
+        )
+    return None
+
+
+@contextmanager
+def _translate_transient_errors(*, operation: str) -> Iterator[None]:
+    """Map transient S3/botocore failures to ``ObjectStoreUnavailableError`` (D165)."""
+    try:
+        yield
+    except ClientError as error:
+        translated = _transient_client_error(error=error, operation=operation)
+        if translated is not None:
+            raise translated from error
+        raise
+    except _TRANSIENT_BOTOCORE_ERRORS as error:
+        raise ObjectStoreUnavailableError(
+            operation=operation, cause_type=type(error).__name__
+        ) from error

@@ -8808,7 +8808,7 @@ inputs.
 
 ## D164. Batch converging profile refresh and index neighborhood gather
 
-**Status:** accepted (design). **Date:** 2026-11-28.
+**Status:** accepted; implemented. **Date:** 2026-11-28.
 **Refines:** D99's profile-refresh and neighborhood-convergence execution.
 
 Run `EntityProfileRefresher.refresh_many` per optimistic attempt by first executing batched
@@ -8854,7 +8854,7 @@ is recorded separately as an unchosen proposal with its adoption trigger.
 
 ## D165. Classify transient object-store failures as `ObjectStoreUnavailableError`
 
-**Status:** proposed (design). **Date:** 2026-11-29.
+**Status:** accepted; implemented. **Date:** 2026-11-29.
 **Extends:** D158 (adds the HTTP and in-process MCP `object_store_unavailable` boundaries).
 **Refines:** D155 / E0 object-store adapter contract.
 

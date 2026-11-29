@@ -1,6 +1,6 @@
 # Transient object-store unavailability (D165)
 
-**Status:** proposed for review (design PR); binding once D165 is accepted.
+**Status:** accepted; implemented.
 **Date:** 2026-11-29
 **Decision log:** [**D165**](../../decisions.md#d165-classify-transient-object-store-failures-as-objectstoreunavailableerror)
 **Amends:** [Error reporting contract (D158)](error_reporting_contract_design.md), [E0 files & corpus filesystem (§5, §6.5)](e0_files_design.md), [TypeScript client (§4)](typescript_client_design.md)

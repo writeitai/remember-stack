@@ -35,8 +35,10 @@ Branch on the status and the code or string, not on `message`.
 
 The `remember` Python client raises `remember.MemoryApiError` for all of
 them, with `status_code` (`0` for a network failure), `detail` (the string, or
-the message) and `code` (set on `/query/*` routes when the body carries a
-known code at its expected status). A `429` raises its subclass
+the message), `code` (set on `/query/*` routes when the body carries a
+known code at its expected status, and for HTTP `503` `object_store_unavailable`
+on any route), and `retryable` (from the wire boolean on `503`
+`object_store_unavailable`, `/query/*` and `/readiness` errors). A `429` raises its subclass
 `remember.RateLimited`, whose `code` is `rate_limited` or
 `concurrency_limited` and whose `retry_after` holds the `Retry-After`
 seconds. An `unknown_tag` raises its subclass `remember.UnknownTag`, whose
@@ -93,6 +95,7 @@ their code in `code`. `wait_for_readiness` raises
 | `429` | `{"code": "concurrency_limited", …}` | Too many requests of the credential or the deployment are running at once. | Wait for your other requests to finish (`Retry-After` is `1`), then retry. |
 | `500` | `Internal Server Error` | An unhandled failure: a defect. | Report it. |
 | `503` | `model provider unavailable` | A search, lookup, resolve or assured-operation call could not embed its query. | Retry with back-off. |
+| `503` | `{"code": "object_store_unavailable", "message": "object store temporarily unavailable", "retryable": true}` | The S3-compatible object store returned a transient error or timed out. | Retry with back-off. |
 | `503` | `live graph is busy` | No graph traversal slot was free in time. | Retry with back-off. |
 | `503` | `live graph result unavailable` | A traversal and the rows it pointed at disagreed. | Retry. |
 | `503` | `live graph timed out` | A traversal ran past its time limit, or its database connection failed. | Retry with back-off; narrow `hops`, `max_hops` or `predicates` if it persists. |
@@ -229,6 +232,7 @@ deployment sent its own code — a SQL query code from the tables above, or
 | `insufficient_permission` | 403 | no | The key may not do this here: use a key with the needed permission for this deployment. |
 | `rate_limited`, `concurrency_limited` | 429 | yes | Wait retry_after seconds (if given), then retry; do not retry sooner. Lower the request rate or run fewer calls at once. |
 | SQL query codes | as sent, or `null` when refused before sending | for `quota_exceeded`, `concurrency_exceeded`, timeouts and store codes | Retry later with back-off. / Read the detail and fix the query or its arguments. |
+| `object_store_unavailable` | 503 | yes | Retry with back-off (3–5 attempts, 2s→30s). If still failing, report an operator outage. |
 | `engine_client_error` | the HTTP status (4xx) | no | Read the detail; fix the call. Do not retry it unchanged. |
 | `engine_unavailable` | the HTTP status (5xx) | yes | Retry with back-off (3–5 attempts, 2s→30s). If still failing, report an operator outage. |
 | `transport_error` | 0 | yes | Retry with back-off; check the deployment URL and network. |

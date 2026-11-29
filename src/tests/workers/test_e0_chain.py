@@ -5,6 +5,7 @@ Upload → ingest (raw bytes + rows + convert work, atomically) → convert
 currency flip). Proven against real PostgreSQL and a local-FS object store.
 """
 
+from collections.abc import Callable
 from collections.abc import Iterator
 from decimal import Decimal
 import hashlib
@@ -40,6 +41,7 @@ from rememberstack.model import DerivedAsset
 from rememberstack.model import DocumentUpload
 from rememberstack.model import ManifestComponent
 from rememberstack.model import ObjectKey
+from rememberstack.model import ObjectStoreUnavailableError
 from rememberstack.model import PageDimensions
 from rememberstack.model import PageLocator
 from rememberstack.model import PipelineStage
@@ -2144,3 +2146,207 @@ def test_resume_does_not_release_deleted_or_purged_sources(
         == ()
     )
     assert rig.run(stage=PipelineStage.CONVERT) is RunResultOutcome.NO_WORK
+
+
+class _FlakyObjectStore(LocalFSObjectStore):
+    """LocalFSObjectStore that injects one transient ObjectStoreUnavailableError."""
+
+    def __init__(
+        self,
+        *,
+        root: Path,
+        fail_after_write_once: bool = False,
+        fail_purge_once: bool = False,
+    ) -> None:
+        super().__init__(root=root)
+        self._fail_after_write_once = fail_after_write_once
+        self._fail_purge_once = fail_purge_once
+        self.write_attempts = 0
+        self.purge_attempts = 0
+
+    def write_bytes(
+        self, *, key: ObjectKey, content: bytes, storage_class: str
+    ) -> None:
+        self.write_attempts += 1
+        super().write_bytes(key=key, content=content, storage_class=storage_class)
+        if self._fail_after_write_once:
+            self._fail_after_write_once = False
+            raise ObjectStoreUnavailableError(
+                operation="PutObject",
+                cause_type="ClientError",
+                provider_code="SlowDown",
+                provider_status_code=503,
+            )
+
+    def purge_objects(
+        self,
+        *,
+        keys: tuple[ObjectKey, ...],
+        prefixes: tuple[ObjectKey, ...],
+        before_write: Callable[[], None] | None = None,
+        keep: tuple[ObjectKey, ...] = (),
+    ) -> int:
+        self.purge_attempts += 1
+        if self._fail_purge_once:
+            self._fail_purge_once = False
+            raise ObjectStoreUnavailableError(
+                operation="DeleteObject",
+                cause_type="ClientError",
+                provider_code="ServiceUnavailable",
+                provider_status_code=503,
+            )
+        return super().purge_objects(
+            keys=keys, prefixes=prefixes, before_write=before_write, keep=keep
+        )
+
+
+def _e0_row_counts(engine: Engine) -> dict[str, int]:
+    """Count rows across all E0 ingest tables to verify zero duplicate rows."""
+    tables = ("documents", "document_versions", "content_objects", "processing_state")
+    with engine.connect() as connection:
+        return {
+            table: int(
+                connection.execute(text(f"SELECT count(*) FROM {table}")).scalar_one()
+            )
+            for table in tables
+        }
+
+
+def test_upload_ingestor_retry_after_write_bytes_unavailable(
+    database_engine: Engine, tmp_path: Path
+) -> None:
+    """D165 §6: write_bytes lands bytes then raises once; retry gives created=True with no duplicates."""
+    raw = _FlakyObjectStore(
+        root=tmp_path / "raw-write-retry", fail_after_write_once=True
+    )
+    ingestor = UploadIngestor(
+        catalog=DocumentCatalog(engine=database_engine),
+        raw_store=raw,
+        admission=ForgetCatalog(engine=database_engine),
+        routable_mimes=frozenset({"text/markdown"}),
+    )
+    body = _MARKDOWN_SOURCE.encode()
+    upload = DocumentUpload(filename="report.md", mime="text/markdown", content=body)
+
+    with pytest.raises(ObjectStoreUnavailableError) as raised:
+        ingestor.ingest_observed(
+            deployment_id=_DEPLOYMENT_ID,
+            source_kind="drive",
+            source_ref="doc-write-retry",
+            upload=upload,
+            versioning_mode="snapshot",
+            source_modified_at=None,
+            source_version_ref=None,
+            sync_cycle_id=None,
+        )
+    assert raised.value.operation == "PutObject"
+    # Bytes landed in the object store, but no spine rows were committed yet.
+    landed_keys = list(raw.iter_keys(prefix=""))
+    assert len(landed_keys) == 1
+    assert raw.read_bytes(key=landed_keys[0]) == body
+    assert _e0_row_counts(database_engine) == {
+        "documents": 0,
+        "document_versions": 0,
+        "content_objects": 0,
+        "processing_state": 0,
+    }
+
+    # Retrying tolerates ObjectAlreadyExistsError and commits cleanly.
+    retried = ingestor.ingest_observed(
+        deployment_id=_DEPLOYMENT_ID,
+        source_kind="drive",
+        source_ref="doc-write-retry",
+        upload=upload,
+        versioning_mode="snapshot",
+        source_modified_at=None,
+        source_version_ref=None,
+        sync_cycle_id=None,
+    )
+    assert retried.created is True
+    assert raw.write_attempts == 2
+    assert _e0_row_counts(database_engine) == {
+        "documents": 1,
+        "document_versions": 1,
+        "content_objects": 1,
+        "processing_state": 1,
+    }
+    assert list(raw.iter_keys(prefix="")) == landed_keys
+    assert raw.read_bytes(key=landed_keys[0]) == body
+
+
+def test_upload_ingestor_retry_after_post_commit_purge_unavailable(
+    database_engine: Engine, tmp_path: Path
+) -> None:
+    """D165 §6: purge_objects fails after commit; retry gives created=False with no duplicates."""
+    raw = _FlakyObjectStore(root=tmp_path / "raw-purge-retry", fail_purge_once=True)
+    ingestor = UploadIngestor(
+        catalog=DocumentCatalog(engine=database_engine),
+        raw_store=raw,
+        admission=ForgetCatalog(engine=database_engine),
+        routable_mimes=frozenset({"text/markdown"}),
+    )
+    body = _MARKDOWN_SOURCE.encode()
+    upload = DocumentUpload(filename="report.md", mime="text/markdown", content=body)
+
+    # First lineage establishes the kept raw key for this content_hash.
+    first = ingestor.ingest_observed(
+        deployment_id=_DEPLOYMENT_ID,
+        source_kind="drive",
+        source_ref="doc-kept",
+        upload=upload,
+        versioning_mode="snapshot",
+        source_modified_at=None,
+        source_version_ref=None,
+        sync_cycle_id=None,
+    )
+    assert first.created is True
+    assert raw.purge_attempts == 0
+    kept_keys = list(raw.iter_keys(prefix=""))
+    assert len(kept_keys) == 1
+
+    # Second lineage with identical bytes writes an unretained duplicate key,
+    # commits its rows, then fails in post-commit _release_unretained -> purge_objects.
+    with pytest.raises(ObjectStoreUnavailableError) as raised:
+        ingestor.ingest_observed(
+            deployment_id=_DEPLOYMENT_ID,
+            source_kind="drive",
+            source_ref="doc-second",
+            upload=upload,
+            versioning_mode="snapshot",
+            source_modified_at=None,
+            source_version_ref=None,
+            sync_cycle_id=None,
+        )
+    assert raised.value.operation == "DeleteObject"
+    assert raw.purge_attempts == 1
+    counts_after_commit = _e0_row_counts(database_engine)
+    assert counts_after_commit["documents"] == 2
+    assert counts_after_commit["document_versions"] == 2
+    assert counts_after_commit["content_objects"] == 1
+    assert len(list(raw.iter_keys(prefix=""))) == 2
+    with database_engine.connect() as connection:
+        committed_row = connection.execute(
+            text(
+                "SELECT d.doc_id, v.version_id FROM documents d "
+                "JOIN document_versions v ON v.doc_id = d.doc_id "
+                "WHERE d.source_ref = 'doc-second'"
+            )
+        ).one()
+
+    # Retrying converges with created=False, no duplicate rows, and purges the unretained key.
+    retried = ingestor.ingest_observed(
+        deployment_id=_DEPLOYMENT_ID,
+        source_kind="drive",
+        source_ref="doc-second",
+        upload=upload,
+        versioning_mode="snapshot",
+        source_modified_at=None,
+        source_version_ref=None,
+        sync_cycle_id=None,
+    )
+    assert retried.created is False
+    assert (retried.doc_id, retried.version_id) == (committed_row[0], committed_row[1])
+    assert raw.purge_attempts == 2
+    assert _e0_row_counts(database_engine) == counts_after_commit
+    assert list(raw.iter_keys(prefix="")) == kept_keys
+    assert raw.read_bytes(key=kept_keys[0]) == body

@@ -1,6 +1,7 @@
 """Provider-neutral identities for stored raw, artifact and corpus objects."""
 
 from typing import Annotated
+from typing import ClassVar
 from typing import Literal
 
 from pydantic import BaseModel
@@ -33,3 +34,29 @@ class ObjectAlreadyExistsError(Exception):
 
 class ObjectKeyEscapesRootError(Exception):
     """An object key that would resolve outside the store root — refused."""
+
+
+class ObjectStoreUnavailableError(Exception):
+    """A transient S3-compatible object-store failure (D165).
+
+    Direct subclass of ``Exception`` with a fixed, content-free message
+    (D158 Rule 4) and closed-allowlist diagnostic attributes. Always raised
+    with ``from error`` so ``__cause__`` preserves the underlying provider
+    or transport exception for local/operator inspection.
+    """
+
+    code: ClassVar[str] = "object_store_unavailable"
+
+    def __init__(
+        self,
+        *,
+        operation: str,
+        cause_type: str,
+        provider_code: str | None = None,
+        provider_status_code: int | None = None,
+    ) -> None:
+        super().__init__("object store temporarily unavailable")
+        self.operation = operation
+        self.cause_type = cause_type
+        self.provider_code = provider_code
+        self.provider_status_code = provider_status_code

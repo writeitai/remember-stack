@@ -279,6 +279,7 @@ for it; it will not become ready on its own.
 | `422` | `content_type_mismatch` | The declared MIME contradicts a content class identified from the bytes. No original or catalog row is written. |
 | `422` | `ambiguous_office_format` | Legacy Office container bytes name no single Word, Excel or PowerPoint document. |
 | `422` | validation list | `filename` or `mime` missing or empty, or another parameter malformed. |
+| `503` | `{"code": "object_store_unavailable", "message": "object store temporarily unavailable", "retryable": true}` | Transient failure talking to the object store. Retrying an identical ingest with back-off is safe because ingest is idempotent by content; a `503` can arrive after commit, in which case the retry still converges and may answer `created: false`. |
 
 <Cloud>
 

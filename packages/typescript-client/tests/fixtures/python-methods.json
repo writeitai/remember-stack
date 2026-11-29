@@ -13844,6 +13844,159 @@
     {
       "body": {
         "detail": {
+          "code": "object_store_unavailable",
+          "message": "object store temporarily unavailable",
+          "retryable": true
+        }
+      },
+      "error": {
+        "class": "MemoryApiError",
+        "code": "object_store_unavailable",
+        "detail": "object store temporarily unavailable",
+        "requestId": null,
+        "retryable": true,
+        "statusCode": 503
+      },
+      "method": "ingest",
+      "options": {
+        "content": {
+          "base64": "bm90ZQ=="
+        },
+        "filename": "fixture.md"
+      },
+      "status": 503,
+      "typescriptMethod": "ingest",
+      "typescriptOptions": {
+        "content": {
+          "base64": "bm90ZQ=="
+        },
+        "filename": "fixture.md"
+      },
+      "variant": "object-store-unavailable"
+    },
+    {
+      "body": {
+        "detail": {
+          "code": "object_store_unavailable",
+          "message": "object store temporarily unavailable",
+          "retryable": false
+        }
+      },
+      "error": {
+        "class": "MemoryApiError",
+        "code": "object_store_unavailable",
+        "detail": "object store temporarily unavailable",
+        "requestId": null,
+        "retryable": false,
+        "statusCode": 503
+      },
+      "method": "ingest",
+      "options": {
+        "content": {
+          "base64": "bm90ZQ=="
+        },
+        "filename": "fixture.md"
+      },
+      "status": 503,
+      "typescriptMethod": "ingest",
+      "typescriptOptions": {
+        "content": {
+          "base64": "bm90ZQ=="
+        },
+        "filename": "fixture.md"
+      },
+      "variant": "object-store-unavailable"
+    },
+    {
+      "body": {
+        "detail": {
+          "code": "object_store_unavailable",
+          "message": "object store temporarily unavailable",
+          "retryable": true
+        }
+      },
+      "error": {
+        "class": "MemoryApiError",
+        "code": "object_store_unavailable",
+        "detail": "object store temporarily unavailable",
+        "requestId": null,
+        "retryable": true,
+        "statusCode": 503
+      },
+      "method": "query_sql",
+      "options": {
+        "sql": "SELECT 1"
+      },
+      "status": 503,
+      "typescriptMethod": "querySql",
+      "typescriptOptions": {
+        "sql": "SELECT 1"
+      },
+      "variant": "object-store-unavailable"
+    },
+    {
+      "body": {
+        "detail": {
+          "code": "object_store_unavailable",
+          "message": "object store temporarily unavailable",
+          "retryable": true
+        }
+      },
+      "error": {
+        "class": "MemoryApiError",
+        "code": null,
+        "detail": "{'code': 'object_store_unavailable', 'message': 'object store temporarily unavailable', 'retryable': True}",
+        "requestId": null,
+        "retryable": null,
+        "statusCode": 500
+      },
+      "method": "ingest",
+      "options": {
+        "content": {
+          "base64": "bm90ZQ=="
+        },
+        "filename": "fixture.md"
+      },
+      "status": 500,
+      "typescriptMethod": "ingest",
+      "typescriptOptions": {
+        "content": {
+          "base64": "bm90ZQ=="
+        },
+        "filename": "fixture.md"
+      },
+      "variant": "object-store-unavailable"
+    },
+    {
+      "body": {
+        "detail": {
+          "code": "object_store_unavailable",
+          "message": "object store temporarily unavailable",
+          "retryable": true
+        }
+      },
+      "error": {
+        "class": "MemoryApiError",
+        "code": null,
+        "detail": "deployment API returned a malformed structured error",
+        "requestId": null,
+        "retryable": null,
+        "statusCode": 400
+      },
+      "method": "query_sql",
+      "options": {
+        "sql": "SELECT 1"
+      },
+      "status": 400,
+      "typescriptMethod": "querySql",
+      "typescriptOptions": {
+        "sql": "SELECT 1"
+      },
+      "variant": "object-store-unavailable"
+    },
+    {
+      "body": {
+        "detail": {
           "code": "concurrency_limited",
           "message": "limited"
         }

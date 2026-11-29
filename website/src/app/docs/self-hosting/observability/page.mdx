@@ -70,14 +70,17 @@ fixed message, with identifiers such as `processing_id`, `stage`,
 `attempt` or `sqlstate` as separate fields on the record. Query sandbox
 errors use the exception type and SQLSTATE without including SQL or values.
 
-A worker item's failure, a model provider failure on a request and a live
-graph query failure can carry your content in their text: a provider's error
-can quote the request, and a database error can quote a query's values.
-Those records (the worker item records, `provider_call_failed` and
-`graph_query_failed`) hold only the exception's type, in `exception_type`,
-and no traceback; so do the worker's `worker_finalizer_failed` and
-`provider_usage_unrecorded` records. An MCP tool failure keeps the exception
-and its traceback.
+A worker item's failure, a model provider failure on a request, a transient
+object-store failure and a live graph query failure can carry your content in
+their text: a provider's error can quote the request, an S3 gateway error can
+echo keys or buckets, and a database error can quote a query's values.
+Those records (the worker item records, `provider_call_failed`,
+`object_store_unavailable` and `graph_query_failed`) hold only metadata-safe
+fields — `exception_type` (and for `object_store_unavailable`: `cause_type`,
+`operation`, allowlisted `provider_code` and `provider_status_code`) — and no
+traceback (`exc_info` is omitted); so do the worker's `worker_finalizer_failed`
+and `provider_usage_unrecorded` records. An unexpected MCP tool failure
+(`internal_error`) keeps the exception and its traceback.
 
 The main places the engine logs:
 
@@ -88,6 +91,7 @@ The main places the engine logs:
 | An expired lease is requeued / dead-lettered | `worker_lease_expired_retry` / `worker_lease_expired` | WARNING / ERROR |
 | A run finishes after losing its lease | `worker_lease_lost` | WARNING |
 | A model provider call fails on a request (503) | `provider_call_failed` | ERROR |
+| A transient object-store call fails on an HTTP request or in-process MCP write/archive (503; metadata-only fields including `provider_status_code`, no traceback) | `object_store_unavailable` | ERROR |
 | A live graph query times out or loses its connection (503) | `graph_query_failed` | ERROR |
 | A live graph result no longer matches its rows (503) | `graph_hydration_mismatch` | ERROR |
 | The live graph has no free slot (503) | `graph_capacity_exhausted` | WARNING |
