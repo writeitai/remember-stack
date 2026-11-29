@@ -1123,3 +1123,151 @@ def test_in_process_server_hides_unexpected_failures(
     assert error["code"] == "internal_error"
     assert "secret" not in json.dumps(error)
     assert any(record.exc_info is not None for record in caplog.records)
+
+
+def test_http_mcp_maps_object_store_unavailable_503_to_retryable_tool_error() -> None:
+    """D165 §4.3 & §8.3: HTTP/engine MCP preserves 503 object_store_unavailable."""
+    seen: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/ingest":
+            return httpx.Response(
+                503,
+                json={
+                    "detail": {
+                        "code": "object_store_unavailable",
+                        "message": "object store temporarily unavailable",
+                        "retryable": True,
+                    }
+                },
+            )
+        return httpx.Response(200, json=_ENVELOPE)
+
+    server = EngineMcpServer(client=_engine(handler, seen=seen), path_ingest=False)
+    answers = _stdio(
+        server,
+        _INITIALIZE,
+        {
+            "jsonrpc": "2.0",
+            "id": 2,
+            "method": "tools/call",
+            "params": {
+                "name": "ingest",
+                "arguments": {"filename": "note.md", "text": "hello"},
+            },
+        },
+    )
+    by_id = {answer.get("id"): answer for answer in answers}
+    error = _error(by_id[2]["result"])
+    assert error == {
+        "code": "object_store_unavailable",
+        "status_code": 503,
+        "detail": "object store temporarily unavailable",
+        "retryable": True,
+        "agent_action": (
+            "Retry with back-off (3–5 attempts, 2s→30s). If still failing,"
+            " report an operator outage."
+        ),
+    }
+    assert sum(1 for req in seen if req.url.path == "/ingest") == 1
+
+
+@pytest.mark.parametrize(
+    ("tool_name", "arguments", "operation"),
+    [
+        ("ingest", {"filename": "note.md", "text": "hello"}, "PutObject"),
+        ("archive_document", {"doc_id": str(uuid4())}, "DeleteObject"),
+        ("unarchive_document", {"doc_id": str(uuid4())}, "PutObject"),
+    ],
+)
+def test_in_process_mcp_maps_object_store_unavailable_and_logs_once(
+    tool_name: str,
+    arguments: dict[str, object],
+    operation: str,
+    caplog: pytest.LogCaptureFixture,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """D165 §4.3 & §8.3: in-process MCP logs one D158 ERROR and returns retryable ToolError."""
+    import logging
+
+    from botocore.exceptions import ClientError
+
+    from rememberstack.model import ObjectStoreUnavailableError
+    from rememberstack.surfaces import mcp as in_process
+
+    monkeypatch.setattr(in_process.logger, "disabled", False)
+    canary = "SECRET-OBJECT-STORE-CANARY"
+    cause = ClientError(
+        error_response={
+            "Error": {"Code": "ServiceUnavailable", "Message": f"leaked {canary}"},
+            "ResponseMetadata": {"HTTPStatusCode": 503},
+        },
+        operation_name=operation,
+    )
+    outage = ObjectStoreUnavailableError(
+        operation=operation,
+        cause_type="ClientError",
+        provider_code="ServiceUnavailable",
+        provider_status_code=503,
+    )
+    outage.__cause__ = cause
+
+    class _Surface:
+        deployment_id = uuid4()
+
+        def list_tools(self) -> tuple[()]:
+            return ()
+
+    class _Ingest:
+        def ingest(self, **_: object) -> object:
+            raise outage
+
+        def ingest_observed(self, **_: object) -> object:
+            raise outage
+
+    class _Readiness:
+        def inspect(self, **_: object) -> object:
+            raise AssertionError("not called")
+
+    class _Archive:
+        def archive_document(self, **_: object) -> object:
+            raise outage
+
+        def unarchive_document(self, **_: object) -> object:
+            raise outage
+
+    server = OperationMcpServer(
+        surface=_Surface(),  # type: ignore[arg-type]
+        ingest=_Ingest(),  # type: ignore[arg-type]
+        pipeline_readiness=_Readiness(),  # type: ignore[arg-type]
+        archive=_Archive(),  # type: ignore[arg-type]
+    )
+    with caplog.at_level(logging.WARNING, logger="rememberstack"):
+        result = server.call_tool(name=tool_name, arguments=arguments)
+
+    error = _error(result)
+    assert error == {
+        "code": "object_store_unavailable",
+        "status_code": 503,
+        "detail": "object store temporarily unavailable",
+        "retryable": True,
+        "agent_action": (
+            "Retry with back-off (3–5 attempts, 2s→30s). If still failing,"
+            " report an operator outage."
+        ),
+    }
+    assert canary not in json.dumps(error)
+    coded = [
+        (r.levelname, r.__dict__.get("error_code", "-"))
+        for r in caplog.records
+        if r.name.startswith("rememberstack") and r.levelno >= logging.WARNING
+    ]
+    assert coded == [("ERROR", "object_store_unavailable")]
+    record = next(r for r in caplog.records if r.levelname == "ERROR")
+    assert record.exc_info is None
+    assert record.__dict__["exception_type"] == "ObjectStoreUnavailableError"
+    assert record.__dict__["cause_type"] == "ClientError"
+    assert record.__dict__["operation"] == operation
+    assert record.__dict__["provider_code"] == "ServiceUnavailable"
+    assert record.__dict__["provider_status_code"] == 503
+    assert canary not in caplog.text

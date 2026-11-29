@@ -33,6 +33,7 @@ from rememberstack.model import EnqueueWork
 from rememberstack.model import ExpiredLease
 from rememberstack.model import HandlerAlreadyRegisteredError
 from rememberstack.model import NonRetryableHandlerError
+from rememberstack.model import ObjectStoreUnavailableError
 from rememberstack.model import PipelineStage
 from rememberstack.model import ProcessingLane
 from rememberstack.model import ProviderAccountingError
@@ -66,6 +67,7 @@ def _dependency_unavailable(*, exception: BaseException) -> bool:
                 ConnectionError,
                 TimeoutError,
                 DatabasePoolTimeout,
+                ObjectStoreUnavailableError,
                 httpx.TimeoutException,
                 httpx.NetworkError,
                 httpx.RemoteProtocolError,

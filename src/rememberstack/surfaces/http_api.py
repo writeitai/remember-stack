@@ -135,6 +135,7 @@ from rememberstack.model import ForgetNotFoundError
 from rememberstack.model import IngestedVersion
 from rememberstack.model import IngestPrincipal
 from rememberstack.model import IngestPrincipalKind
+from rememberstack.model import ObjectStoreUnavailableError
 from rememberstack.model import PerimeterCredential
 from rememberstack.model import PipelineReadinessReport
 from rememberstack.model import ProviderCallError
@@ -815,6 +816,32 @@ def build_api(
         )
         return JSONResponse(
             status_code=503, content={"detail": "model provider unavailable"}
+        )
+
+    @app.exception_handler(ObjectStoreUnavailableError)
+    def object_store_unavailable(_request: Request, error: Exception) -> JSONResponse:
+        """D165: any route whose object-store call hits a transient failure answers 503."""
+        assert isinstance(error, ObjectStoreUnavailableError)
+        logger.error(
+            "object store call failed; answering 503",
+            extra={
+                "error_code": "object_store_unavailable",
+                "exception_type": type(error).__name__,
+                "cause_type": error.cause_type,
+                "operation": error.operation,
+                "provider_code": error.provider_code,
+                "provider_status_code": error.provider_status_code,
+            },
+        )
+        return JSONResponse(
+            status_code=503,
+            content={
+                "detail": {
+                    "code": "object_store_unavailable",
+                    "message": "object store temporarily unavailable",
+                    "retryable": True,
+                }
+            },
         )
 
     @app.exception_handler(LayerUnavailableError)

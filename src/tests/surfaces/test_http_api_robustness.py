@@ -13,6 +13,7 @@ from datetime import UTC
 from typing import NoReturn
 from uuid import UUID
 
+from botocore.exceptions import ClientError
 from fastapi.testclient import TestClient
 import pytest
 from sqlalchemy.exc import InternalError
@@ -25,6 +26,7 @@ from rememberstack.model import Envelope
 from rememberstack.model import Freshness
 from rememberstack.model import Grain
 from rememberstack.model import IngestedVersion
+from rememberstack.model import ObjectStoreUnavailableError
 from rememberstack.model import PerimeterCredential
 from rememberstack.model import ProviderCallError
 from rememberstack.ports.auth import AuthPerimeterPort
@@ -156,6 +158,8 @@ def _client(
     graph: object | None = None,
     open_query: object | None = None,
     ingest: object | None = None,
+    references: object | None = None,
+    archive: object | None = None,
     auth: AuthPerimeterPort | None = None,
 ) -> TestClient:
     """Build an API over the given fakes."""
@@ -166,6 +170,8 @@ def _client(
             graph=graph,  # type: ignore[arg-type]
             open_query=open_query,  # type: ignore[arg-type]
             ingest=ingest,  # type: ignore[arg-type]
+            references=references,  # type: ignore[arg-type]
+            archive=archive,  # type: ignore[arg-type]
             auth=auth,
         ),
         raise_server_exceptions=False,
@@ -453,3 +459,205 @@ def test_other_internal_graph_errors_stay_500(caplog: pytest.LogCaptureFixture) 
     assert response.status_code == 500
     # Handed to the host as an exception (D158 Rule 1): the engine logs nothing.
     assert _coded(caplog) == []
+
+
+def _object_store_outage(*, operation: str, canary: str) -> ObjectStoreUnavailableError:
+    """Build an ObjectStoreUnavailableError with a chained provider canary."""
+    cause = ClientError(
+        error_response={
+            "Error": {"Code": "SlowDown", "Message": f"secret {canary}"},
+            "ResponseMetadata": {"HTTPStatusCode": 503},
+        },
+        operation_name=operation,
+    )
+    err = ObjectStoreUnavailableError(
+        operation=operation,
+        cause_type="ClientError",
+        provider_code="SlowDown",
+        provider_status_code=503,
+    )
+    err.__cause__ = cause
+    return err
+
+
+@pytest.mark.parametrize(
+    ("route_kind", "operation"),
+    [
+        ("ingest_keyless", "PutObject"),
+        ("ingest_lineage", "PutObject"),
+        ("references", "PutObject"),
+        ("archive", "DeleteObject"),
+        ("unarchive", "PutObject"),
+    ],
+)
+def test_object_store_unavailable_answers_503_and_logs_once_without_leaking(
+    route_kind: str, operation: str, caplog: pytest.LogCaptureFixture
+) -> None:
+    """D165 §4.1 & §8.2: transient object-store errors answer 503 and log once."""
+    canary = "RAW-BUCKET-KEY-SECRET-CANARY"
+    outage = _object_store_outage(operation=operation, canary=canary)
+
+    class FailingIngest:
+        def ingest(self, **kwargs: object) -> IngestedVersion:
+            del kwargs
+            raise outage
+
+        def ingest_observed(self, **kwargs: object) -> IngestedVersion:
+            del kwargs
+            raise outage
+
+    class FailingReferences:
+        def set_references(self, **kwargs: object) -> object:
+            del kwargs
+            raise outage
+
+    class FailingArchive:
+        def archive_document(self, **kwargs: object) -> object:
+            del kwargs
+            raise outage
+
+        def unarchive_document(self, **kwargs: object) -> object:
+            del kwargs
+            raise outage
+
+    client = _client(
+        ingest=FailingIngest(), references=FailingReferences(), archive=FailingArchive()
+    )
+    with caplog.at_level("WARNING", logger="rememberstack"):
+        if route_kind == "ingest_keyless":
+            response = client.post(
+                "/ingest",
+                params={"filename": "note.md", "mime": "text/markdown"},
+                content=b"hello",
+                headers={"Content-Type": "application/octet-stream"},
+            )
+        elif route_kind == "ingest_lineage":
+            response = client.post(
+                "/ingest",
+                params={
+                    "filename": "note.md",
+                    "mime": "text/markdown",
+                    "source_kind": "drive",
+                    "source_ref": "doc-1",
+                },
+                content=b"hello",
+                headers={"Content-Type": "application/octet-stream"},
+            )
+        elif route_kind == "references":
+            response = client.put(
+                f"/documents/{_ENTITY}/versions/{_OTHER}/references",
+                content=b"",
+                headers={"Content-Type": "application/x-ndjson"},
+            )
+        elif route_kind == "archive":
+            response = client.post(f"/documents/{_ENTITY}/archive")
+        else:
+            response = client.post(f"/documents/{_ENTITY}/unarchive")
+
+    assert response.status_code == 503
+    assert response.json() == {
+        "detail": {
+            "code": "object_store_unavailable",
+            "message": "object store temporarily unavailable",
+            "retryable": True,
+        }
+    }
+    assert canary not in response.text
+    assert _coded(caplog) == [("ERROR", "object_store_unavailable")]
+    record = next(r for r in caplog.records if r.levelname == "ERROR")
+    assert record.exc_info is None
+    assert record.__dict__["exception_type"] == "ObjectStoreUnavailableError"
+    assert record.__dict__["cause_type"] == "ClientError"
+    assert record.__dict__["operation"] == operation
+    assert record.__dict__["provider_code"] == "SlowDown"
+    assert record.__dict__["provider_status_code"] == 503
+    assert canary not in caplog.text
+
+
+def test_permanent_s3_client_error_is_not_caught_by_503_handler(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """D165 §8.2: permanent AccessDenied stays unhandled (500), never masked as 503."""
+    permanent = ClientError(
+        error_response={
+            "Error": {"Code": "AccessDenied", "Message": "Access Denied"},
+            "ResponseMetadata": {"HTTPStatusCode": 403},
+        },
+        operation_name="PutObject",
+    )
+
+    class PermanentFailureIngest:
+        def ingest(self, **kwargs: object) -> IngestedVersion:
+            del kwargs
+            raise permanent
+
+    with caplog.at_level("WARNING", logger="rememberstack"):
+        response = _client(ingest=PermanentFailureIngest()).post(
+            "/ingest",
+            params={"filename": "note.md", "mime": "text/markdown"},
+            content=b"hello",
+            headers={"Content-Type": "application/octet-stream"},
+        )
+    assert response.status_code == 500
+    assert _coded(caplog) == []
+
+
+@pytest.mark.parametrize(
+    ("committed_before_failure", "expected_created"),
+    [(False, True), (True, False)],
+    ids=["pre-commit-outage", "post-commit-outage"],
+)
+def test_retrying_ingest_after_object_store_503_succeeds(
+    committed_before_failure: bool, expected_created: bool
+) -> None:
+    """D165 §6 & §8.2: retrying POST /ingest after 503 succeeds idempotently."""
+    version = IngestedVersion(
+        deployment_id=_DEPLOYMENT_ID,
+        doc_id=_ENTITY,
+        version_id=_OTHER,
+        content_hash="a" * 64,
+        created=expected_created,
+        mime="text/markdown",
+        title="note",
+        versioning_mode="snapshot",
+    )
+
+    class FlakyIngest:
+        def __init__(self) -> None:
+            self.attempts = 0
+            self.committed = False
+
+        def ingest_observed(self, **kwargs: object) -> IngestedVersion:
+            del kwargs
+            self.attempts += 1
+            if self.attempts == 1:
+                self.committed = committed_before_failure
+                raise _object_store_outage(operation="PutObject", canary="CANARY")
+            return version.model_copy(update={"created": not self.committed})
+
+    ingestor = FlakyIngest()
+    client = _client(ingest=ingestor)
+    params = {
+        "filename": "note.md",
+        "mime": "text/markdown",
+        "source_kind": "drive",
+        "source_ref": "doc-1",
+    }
+    first = client.post(
+        "/ingest",
+        params=params,
+        content=b"hello",
+        headers={"Content-Type": "application/octet-stream"},
+    )
+    assert first.status_code == 503
+    assert first.json()["detail"]["code"] == "object_store_unavailable"
+
+    retry = client.post(
+        "/ingest",
+        params=params,
+        content=b"hello",
+        headers={"Content-Type": "application/octet-stream"},
+    )
+    assert retry.status_code == 200
+    assert retry.json()["created"] is expected_created
+    assert ingestor.attempts == 2

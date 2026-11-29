@@ -61,6 +61,7 @@ from remember.models import TagList
 from remember.models import TagUpdate
 from rememberstack.model import DocumentForgottenError
 from rememberstack.model import ForgetNotCompleteError
+from rememberstack.model import ObjectStoreUnavailableError
 from rememberstack.model import UnknownTagError
 from rememberstack.model.client import DocumentArchive
 from rememberstack.model.client import DocumentReferencesPage
@@ -99,6 +100,27 @@ from rememberstack.surfaces.query_sandbox.errors import SandboxRejection
 from rememberstack.surfaces.query_sandbox.open_query import OpenQueryFacade
 
 logger = logging.getLogger(__name__)
+
+
+def _object_store_unavailable(error: ObjectStoreUnavailableError) -> MemoryApiError:
+    """D165: log one Rule-4-safe ERROR record and map to the 503 API error shape."""
+    logger.error(
+        "object store call failed; answering 503",
+        extra={
+            "error_code": "object_store_unavailable",
+            "exception_type": type(error).__name__,
+            "cause_type": error.cause_type,
+            "operation": error.operation,
+            "provider_code": error.provider_code,
+            "provider_status_code": error.provider_status_code,
+        },
+    )
+    return MemoryApiError(
+        status_code=503,
+        detail="object store temporarily unavailable",
+        code="object_store_unavailable",
+        retryable=True,
+    )
 
 
 class _LocalMemoryWriteBackend:
@@ -171,6 +193,8 @@ class _LocalMemoryWriteBackend:
                 code="forget_not_complete",
                 detail=f"forget_not_complete: forget_id {error.forget_id}",
             ) from error
+        except ObjectStoreUnavailableError as error:
+            raise _object_store_unavailable(error) from error
 
     def pipeline_readiness(
         self, *, version_ids: tuple[UUID, ...], require: ReadinessRequirements
@@ -200,6 +224,8 @@ class _LocalDocumentArchiveBackend:
             )
         except DocumentNotFoundError as error:
             raise _DocumentNotFound() from error
+        except ObjectStoreUnavailableError as error:
+            raise _object_store_unavailable(error) from error
 
     def unarchive_document(self, *, doc_id: UUID) -> DocumentUnarchive:
         """Unarchive through the composed port; absence surfaces as a 404 shape."""
@@ -209,6 +235,8 @@ class _LocalDocumentArchiveBackend:
             )
         except DocumentNotFoundError as error:
             raise _DocumentNotFound() from error
+        except ObjectStoreUnavailableError as error:
+            raise _object_store_unavailable(error) from error
 
 
 class _LocalDocumentForgetBackend:

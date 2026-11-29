@@ -29,6 +29,7 @@ from rememberstack.model import DeploymentBootstrapInput
 from rememberstack.model import DocumentForgottenError
 from rememberstack.model import EnqueueWork
 from rememberstack.model import LaneRouteError
+from rememberstack.model import ObjectStoreUnavailableError
 from rememberstack.model import PipelineStage
 from rememberstack.model import ProcessingLane
 from rememberstack.model import ProcessingTarget
@@ -691,8 +692,14 @@ def test_scheduled_retry_is_announced_through_the_queue_port(
         ProviderCallError("upstream unavailable", status_code=503),
         ProviderCallError("upstream timed out", status_code=524),
         httpx.ReadTimeout("upstream timed out"),
+        ObjectStoreUnavailableError(
+            operation="PutObject",
+            cause_type="ClientError",
+            provider_code="SlowDown",
+            provider_status_code=503,
+        ),
     ],
-    ids=["pgbouncer", "http-503", "http-524", "read-timeout"],
+    ids=["pgbouncer", "http-503", "http-524", "read-timeout", "object-store-503"],
 )
 @pytest.mark.parametrize("recovers", [True, False], ids=["recovers", "exhausted"])
 def test_dependency_outage_uses_durable_backoff_and_the_attempt_limit(
