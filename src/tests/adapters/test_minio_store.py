@@ -4,6 +4,15 @@ from io import BytesIO
 from typing import Any
 
 from botocore.exceptions import ClientError
+from botocore.exceptions import ConnectionClosedError
+from botocore.exceptions import ConnectTimeoutError
+from botocore.exceptions import EndpointConnectionError
+from botocore.exceptions import IncompleteReadError
+from botocore.exceptions import NoCredentialsError
+from botocore.exceptions import ProxyConnectionError
+from botocore.exceptions import ReadTimeoutError
+from botocore.exceptions import ResponseStreamingError
+from botocore.exceptions import SSLError
 import pytest
 
 from rememberstack.adapters.selfhost import MinIOObjectStore
@@ -14,12 +23,14 @@ from rememberstack.adapters.selfhost.minio import _ListObjectsOutput
 from rememberstack.adapters.selfhost.minio import _ListUploadsOutput
 from rememberstack.adapters.selfhost.minio import _ListVersionsOutput
 from rememberstack.adapters.selfhost.minio import _MultipartUpload
+from rememberstack.adapters.selfhost.minio import _PART_SIZE
 from rememberstack.adapters.selfhost.minio import _UploadedPart
 from rememberstack.core.object_transfer import current_object_transfer
 from rememberstack.core.object_transfer import object_transfer_scope
 from rememberstack.model import ObjectAlreadyExistsError
 from rememberstack.model import ObjectKey
 from rememberstack.model import ObjectKeyEscapesRootError
+from rememberstack.model import ObjectStoreUnavailableError
 
 
 class _Body:
@@ -477,25 +488,34 @@ def test_unsupported_upload_listing_still_verifies_published_objects(name: str) 
 
 @pytest.mark.parametrize("operation", ["purge_objects", "verify_objects_purged"])
 @pytest.mark.parametrize(
-    ("code", "status"),
+    ("code", "status", "transient"),
     [
-        ("AccessDenied", 403),
-        ("NoSuchBucket", 404),
-        ("InternalError", 500),
-        ("SlowDown", 503),
+        ("AccessDenied", 403, False),
+        ("NoSuchBucket", 404, False),
+        ("InternalError", 500, True),
+        ("SlowDown", 503, True),
     ],
 )
 def test_upload_listing_errors_other_than_not_implemented_propagate(
-    operation: str, code: str, status: int
+    operation: str, code: str, status: int, transient: bool
 ) -> None:
     client = _MemoryS3()
     error = _client_error(code=code, status=status, operation="ListMultipartUploads")
     client.upload_listing_error = error
     store = MinIOObjectStore(bucket="raw", client=client)
 
-    with pytest.raises(ClientError) as raised:
-        getattr(store, operation)(keys=(ObjectKey("missing"),), prefixes=())
-    assert raised.value is error
+    if transient:
+        with pytest.raises(ObjectStoreUnavailableError) as raised:
+            getattr(store, operation)(keys=(ObjectKey("missing"),), prefixes=())
+        assert raised.value.__cause__ is error
+        assert raised.value.operation == "ListMultipartUploads"
+        assert raised.value.cause_type == "ClientError"
+        assert raised.value.provider_code == code
+        assert raised.value.provider_status_code == status
+    else:
+        with pytest.raises(ClientError) as permanent:
+            getattr(store, operation)(keys=(ObjectKey("missing"),), prefixes=())
+        assert permanent.value is error
 
 
 def test_purge_keeps_unsupported_abort_failure_visible() -> None:
@@ -756,4 +776,606 @@ def test_s3_timeout_bounds_must_be_positive_and_finite(
                 "secret_key": "secret",
                 field: value,
             }
+        )
+
+
+def _client_error_with_message(
+    *, code: str, message: str, operation: str, status: int | None = None
+) -> ClientError:
+    """Build a botocore ClientError carrying a diagnostic canary in Message."""
+    response: dict[str, object] = {"Error": {"Code": code, "Message": message}}
+    if status is not None:
+        response["ResponseMetadata"] = {"HTTPStatusCode": status}
+    return ClientError(error_response=response, operation_name=operation)
+
+
+def test_object_store_unavailable_error_contract() -> None:
+    """D165 §2: direct Exception subclass exported from rememberstack.model only."""
+    import rememberstack.model as model_pkg
+    import rememberstack.ports.object_store as object_store_port
+
+    assert ObjectStoreUnavailableError.__bases__ == (Exception,)
+    for forbidden in (OSError, ConnectionError, TimeoutError, ValueError, RuntimeError):
+        assert not issubclass(ObjectStoreUnavailableError, forbidden)
+    assert hasattr(model_pkg, "ObjectStoreUnavailableError")
+    assert not hasattr(object_store_port, "ObjectStoreUnavailableError")
+    err = ObjectStoreUnavailableError(
+        operation="PutObject",
+        cause_type="ClientError",
+        provider_code="SlowDown",
+        provider_status_code=503,
+    )
+    assert err.code == "object_store_unavailable"
+    assert str(err) == "object store temporarily unavailable"
+    assert not hasattr(err, "status_code")
+
+
+@pytest.mark.parametrize(
+    ("code", "status", "expected_provider_code"),
+    [
+        ("SlowDown", 503, "SlowDown"),
+        ("ServiceUnavailable", 503, "ServiceUnavailable"),
+        ("InternalError", 500, "InternalError"),
+        ("RequestTimeout", 408, "RequestTimeout"),
+        ("RequestTimeoutException", 408, "RequestTimeoutException"),
+        ("PriorRequestNotComplete", 409, "PriorRequestNotComplete"),
+        ("RequestThrottled", 429, "RequestThrottled"),
+        ("Throttling", 429, "Throttling"),
+        ("ThrottlingException", 429, "ThrottlingException"),
+        ("TooManyRequestsException", 429, "TooManyRequestsException"),
+        ("BandwidthLimitExceeded", 503, "BandwidthLimitExceeded"),
+        ("503", 503, "503"),
+        ("CustomGatewayOverload", 408, None),
+        ("CustomGatewayOverload", 429, None),
+        ("CustomGatewayOverload", 500, None),
+        ("CustomGatewayOverload", 502, None),
+        ("CustomGatewayOverload", 503, None),
+        ("CustomGatewayOverload", 504, None),
+    ],
+)
+def test_transient_client_error_matrix_on_write_bytes(
+    code: str, status: int, expected_provider_code: str | None
+) -> None:
+    """D165 §1 & §8.1: transient HTTP statuses and allowlisted codes map cleanly."""
+    canary = "SECRET-BUCKET-KEY-CANARY-98765"
+    error = _client_error_with_message(
+        code=code,
+        message=f"gateway rejected {canary}",
+        operation="PutObject",
+        status=status,
+    )
+
+    class FailingPut(_MemoryS3):
+        def put_object(self, **kwargs: Any) -> object:
+            raise error
+
+    store = MinIOObjectStore(bucket="raw", client=FailingPut())
+    with pytest.raises(ObjectStoreUnavailableError) as raised:
+        store.write_bytes(
+            key=ObjectKey("doc/hash/original.md"),
+            content=b"hello",
+            storage_class="cold",
+        )
+    exc = raised.value
+    assert exc.__cause__ is error
+    assert exc.code == "object_store_unavailable"
+    assert str(exc) == "object store temporarily unavailable"
+    assert canary not in str(exc)
+    assert exc.operation == "PutObject"
+    assert exc.cause_type == "ClientError"
+    assert exc.provider_code == expected_provider_code
+    assert exc.provider_status_code == status
+
+
+@pytest.mark.parametrize(
+    ("method", "expected_op"),
+    [
+        ("write_bytes", "PutObject"),
+        ("read_bytes", "GetObject"),
+        ("iter_bytes", "GetObject"),
+        ("storage_class_of", "HeadObject"),
+        ("sha256_of", "HeadObject"),
+        ("delete", "DeleteObject"),
+        ("iter_keys", "ListObjectsV2"),
+        ("remove_empty_folder_markers_list", "ListObjectsV2"),
+        ("remove_empty_folder_markers_delete", "DeleteObject"),
+        ("replace_stream_single", "PutObject"),
+        ("replace_stream_create", "CreateMultipartUpload"),
+        ("replace_stream_part", "UploadPart"),
+        ("replace_stream_complete", "CompleteMultipartUpload"),
+        ("abort_uploads_list", "ListMultipartUploads"),
+        ("abort_uploads_abort", "AbortMultipartUpload"),
+        ("ensure_bucket_head", "HeadBucket"),
+        ("ensure_bucket_create", "CreateBucket"),
+        ("purge_objects_head", "HeadObject"),
+        ("purge_objects_versioning", "GetBucketVersioning"),
+        ("purge_objects_versions", "ListObjectVersions"),
+        ("purge_objects_delete_version", "DeleteObject"),
+        ("purge_retained_get", "GetObject"),
+        ("purge_retained_delete", "DeleteObject"),
+    ],
+)
+def test_transient_client_errors_map_across_all_adapter_operations(
+    method: str, expected_op: str
+) -> None:
+    """D165 §8.1: every S3 network operation translates transient ClientError."""
+    canary = "CANARY-OP-SECRET"
+    status = 200 if method == "replace_stream_complete" else 503
+    code = (
+        "InternalError" if method == "replace_stream_complete" else "ServiceUnavailable"
+    )
+    error = _client_error_with_message(
+        code=code, message=f"failed on {canary}", operation=expected_op, status=status
+    )
+
+    class FailingClient(_MemoryS3):
+        def head_bucket(self, *, Bucket: str) -> object:
+            if method == "ensure_bucket_head":
+                raise error
+            raise _client_error(code="NoSuchBucket", operation="HeadBucket", status=404)
+
+        def create_bucket(self, *, Bucket: str) -> object:
+            if method == "ensure_bucket_create":
+                raise error
+            return super().create_bucket(Bucket=Bucket)
+
+        def get_object(
+            self, *, Bucket: str, Key: str, VersionId: str = ""
+        ) -> _GetObjectOutput:
+            if method in {"read_bytes", "iter_bytes", "purge_retained_get"}:
+                raise error
+            return {"Body": _Body(content=b"needle inside retained version")}
+
+        def put_object(self, **kwargs: Any) -> object:
+            if method in {"write_bytes", "replace_stream_single"}:
+                raise error
+            return super().put_object(**kwargs)
+
+        def head_object(self, *, Bucket: str, Key: str) -> _HeadObjectOutput:
+            if method in {"storage_class_of", "sha256_of", "purge_objects_head"}:
+                raise error
+            return {"Metadata": {}}
+
+        def delete_object(
+            self, *, Bucket: str, Key: str, VersionId: str = ""
+        ) -> object:
+            if method in {
+                "delete",
+                "remove_empty_folder_markers_delete",
+                "purge_objects_delete_version",
+                "purge_retained_delete",
+            }:
+                raise error
+            return {}
+
+        def list_objects_v2(
+            self, *, Bucket: str, Prefix: str, ContinuationToken: str = ""
+        ) -> _ListObjectsOutput:
+            if method in {"iter_keys", "remove_empty_folder_markers_list"}:
+                raise error
+            if method == "remove_empty_folder_markers_delete":
+                return {"Contents": [{"Key": "doc/dir/"}], "IsTruncated": False}
+            return {"IsTruncated": False}
+
+        def create_multipart_upload(
+            self, *, Bucket: str, Key: str, Metadata: dict[str, str]
+        ) -> _CreatedUpload:
+            if method == "replace_stream_create":
+                raise error
+            return {"UploadId": "u-1"}
+
+        def upload_part(
+            self,
+            *,
+            Bucket: str,
+            Key: str,
+            UploadId: str,
+            PartNumber: int,
+            Body: bytes,
+            ContentMD5: str,
+        ) -> _UploadedPart:
+            if method == "replace_stream_part":
+                raise error
+            return {"ETag": f"etag-{PartNumber}"}
+
+        def complete_multipart_upload(
+            self,
+            *,
+            Bucket: str,
+            Key: str,
+            UploadId: str,
+            MultipartUpload: _MultipartUpload,
+        ) -> object:
+            if method == "replace_stream_complete":
+                raise error
+            return {}
+
+        def abort_multipart_upload(
+            self, *, Bucket: str, Key: str, UploadId: str
+        ) -> object:
+            if method == "abort_uploads_abort":
+                raise error
+            return {}
+
+        def list_multipart_uploads(
+            self,
+            *,
+            Bucket: str,
+            Prefix: str,
+            KeyMarker: str = "",
+            UploadIdMarker: str = "",
+        ) -> _ListUploadsOutput:
+            if method == "abort_uploads_list":
+                raise error
+            if method == "abort_uploads_abort":
+                return {
+                    "Uploads": [{"Key": "doc/a", "UploadId": "u-1"}],
+                    "IsTruncated": False,
+                }
+            return {"IsTruncated": False}
+
+        def get_bucket_versioning(self, *, Bucket: str) -> dict[str, str]:
+            if method == "purge_objects_versioning":
+                raise error
+            if method in {
+                "purge_objects_versions",
+                "purge_objects_delete_version",
+                "purge_retained_get",
+                "purge_retained_delete",
+            }:
+                return {"Status": "Enabled"}
+            return {}
+
+        def list_object_versions(
+            self,
+            *,
+            Bucket: str,
+            Prefix: str,
+            KeyMarker: str = "",
+            VersionIdMarker: str = "",
+        ) -> _ListVersionsOutput:
+            if method == "purge_objects_versions":
+                raise error
+            return {
+                "Versions": [{"Key": "doc/a", "VersionId": "v-old", "IsLatest": False}],
+                "IsTruncated": False,
+            }
+
+    store = MinIOObjectStore(bucket="raw", client=FailingClient())
+    big_chunks = [b"x" * _PART_SIZE, b"tail"]
+
+    with pytest.raises(ObjectStoreUnavailableError) as raised:
+        if method == "write_bytes":
+            store.write_bytes(
+                key=ObjectKey("doc/a"), content=b"x", storage_class="cold"
+            )
+        elif method == "read_bytes":
+            store.read_bytes(key=ObjectKey("doc/a"))
+        elif method == "iter_bytes":
+            list(store.iter_bytes(key=ObjectKey("doc/a"), chunk_size=4))
+        elif method == "storage_class_of":
+            store.storage_class_of(key=ObjectKey("doc/a"))
+        elif method == "sha256_of":
+            store.sha256_of(key=ObjectKey("doc/a"))
+        elif method == "delete":
+            store.delete(key=ObjectKey("doc/a"))
+        elif method == "iter_keys":
+            list(store.iter_keys(prefix="doc"))
+        elif method in {
+            "remove_empty_folder_markers_list",
+            "remove_empty_folder_markers_delete",
+        }:
+            store.remove_empty_folder_markers(prefix="doc")
+        elif method == "replace_stream_single":
+            store.replace_stream(
+                key=ObjectKey("doc/a"), chunks=[b"small"], storage_class="hot"
+            )
+        elif method in {
+            "replace_stream_create",
+            "replace_stream_part",
+            "replace_stream_complete",
+        }:
+            store.replace_stream(
+                key=ObjectKey("doc/a"), chunks=big_chunks, storage_class="hot"
+            )
+        elif method in {"abort_uploads_list", "abort_uploads_abort"}:
+            store.abort_uploads(prefix="doc", before_write=lambda: None)
+        elif method in {"ensure_bucket_head", "ensure_bucket_create"}:
+            store.ensure_bucket()
+        elif method in {
+            "purge_objects_head",
+            "purge_objects_versioning",
+            "purge_objects_versions",
+            "purge_objects_delete_version",
+        }:
+            keys = (ObjectKey("doc/a"),) if method != "purge_objects_versioning" else ()
+            store.purge_objects(keys=keys, prefixes=())
+        elif method in {"purge_retained_get", "purge_retained_delete"}:
+            store.purge_retained_versions_containing(
+                keys=(ObjectKey("doc/a"),), needle=b"needle"
+            )
+        else:
+            raise AssertionError(f"unhandled case {method}")
+
+    exc = raised.value
+    assert exc.__cause__ is error
+    assert str(exc) == "object store temporarily unavailable"
+    assert canary not in str(exc)
+    assert exc.operation == expected_op
+    assert exc.cause_type == "ClientError"
+    assert exc.provider_code == code
+    assert exc.provider_status_code == status
+
+
+def _transient_botocore_instances() -> list[Exception]:
+    """Every transient botocore transport and stream exception from D165 §1."""
+    return [
+        EndpointConnectionError(endpoint_url="https://s3.secret.internal/bucket"),
+        ConnectTimeoutError(endpoint_url="https://s3.secret.internal/bucket"),
+        ProxyConnectionError(proxy_url="http://proxy.secret.internal"),
+        ReadTimeoutError(endpoint_url="https://s3.secret.internal/bucket"),
+        ConnectionClosedError(endpoint_url="https://s3.secret.internal/bucket"),
+        ResponseStreamingError(error=RuntimeError("SECRET stream reset")),
+        IncompleteReadError(actual_bytes=5, expected_bytes=100),
+    ]
+
+
+@pytest.mark.parametrize(
+    "transport_error",
+    _transient_botocore_instances(),
+    ids=lambda exc: type(exc).__name__,
+)
+def test_transient_botocore_transport_errors_map_on_put_and_streams(
+    transport_error: Exception,
+) -> None:
+    """D165 §8.1: transport and mid-stream botocore failures map and close bodies."""
+
+    class FailingPut(_MemoryS3):
+        def put_object(self, **kwargs: Any) -> object:
+            raise transport_error
+
+    store = MinIOObjectStore(bucket="raw", client=FailingPut())
+    with pytest.raises(ObjectStoreUnavailableError) as put_raised:
+        store.write_bytes(key=ObjectKey("doc/a"), content=b"x", storage_class="cold")
+    assert put_raised.value.__cause__ is transport_error
+    assert put_raised.value.operation == "PutObject"
+    assert put_raised.value.cause_type == type(transport_error).__name__
+    assert put_raised.value.provider_code is None
+    assert put_raised.value.provider_status_code is None
+    assert str(put_raised.value) == "object store temporarily unavailable"
+    assert "secret" not in str(put_raised.value).lower()
+
+    # Mid-stream failure during StreamingBody.read() on read_bytes and iter_bytes.
+    class MidStreamBody:
+        def __init__(self, *, fail_after_first: bool) -> None:
+            self.closed = False
+            self._calls = 0
+            self._fail_after_first = fail_after_first
+
+        def read(self, amt: int | None = None) -> bytes:
+            self._calls += 1
+            if self._fail_after_first and self._calls == 1:
+                return b"first"
+            raise transport_error
+
+        def close(self) -> None:
+            self.closed = True
+
+    bodies: list[MidStreamBody] = []
+
+    class StreamingFailureS3(_MemoryS3):
+        def __init__(self, *, fail_after_first: bool) -> None:
+            super().__init__()
+            self._fail_after_first = fail_after_first
+
+        def get_object(
+            self, *, Bucket: str, Key: str, VersionId: str = ""
+        ) -> _GetObjectOutput:
+            body = MidStreamBody(fail_after_first=self._fail_after_first)
+            bodies.append(body)
+            return {"Body": body}
+
+    read_store = MinIOObjectStore(
+        bucket="raw", client=StreamingFailureS3(fail_after_first=False)
+    )
+    with pytest.raises(ObjectStoreUnavailableError) as read_raised:
+        read_store.read_bytes(key=ObjectKey("doc/a"))
+    assert read_raised.value.__cause__ is transport_error
+    assert read_raised.value.operation == "GetObject"
+    assert bodies[-1].closed is True
+
+    iter_store = MinIOObjectStore(
+        bucket="raw", client=StreamingFailureS3(fail_after_first=True)
+    )
+    chunks_seen: list[bytes] = []
+    with pytest.raises(ObjectStoreUnavailableError) as iter_raised:
+        for chunk in iter_store.iter_bytes(key=ObjectKey("doc/a"), chunk_size=5):
+            chunks_seen.append(chunk)
+    assert chunks_seen == [b"first"]
+    assert iter_raised.value.__cause__ is transport_error
+    assert iter_raised.value.operation == "GetObject"
+    assert bodies[-1].closed is True
+
+
+def test_transient_writes_issue_one_call_and_abort_failed_multipart() -> None:
+    """D165 §3 & §8.1: zero adapter retries; multipart failures still abort."""
+    transient = _client_error(code="SlowDown", status=503, operation="Write")
+
+    class CountingS3(_MemoryS3):
+        def __init__(self, *, fail_on: str) -> None:
+            super().__init__()
+            self.fail_on = fail_on
+            self.calls: list[str] = []
+
+        def put_object(self, **kwargs: Any) -> object:
+            self.calls.append("put_object")
+            if self.fail_on == "put_object":
+                raise transient
+            return {}
+
+        def create_multipart_upload(
+            self, *, Bucket: str, Key: str, Metadata: dict[str, str]
+        ) -> _CreatedUpload:
+            self.calls.append("create_multipart_upload")
+            return {"UploadId": "u-99"}
+
+        def upload_part(self, **kwargs: Any) -> _UploadedPart:
+            self.calls.append("upload_part")
+            if self.fail_on == "upload_part":
+                raise transient
+            return {"ETag": "e1"}
+
+        def complete_multipart_upload(self, **kwargs: Any) -> object:
+            self.calls.append("complete_multipart_upload")
+            if self.fail_on == "complete_multipart_upload":
+                raise transient
+            return {}
+
+        def abort_multipart_upload(
+            self, *, Bucket: str, Key: str, UploadId: str
+        ) -> object:
+            self.calls.append("abort_multipart_upload")
+            assert UploadId == "u-99"
+            return {}
+
+    put_client = CountingS3(fail_on="put_object")
+    with pytest.raises(ObjectStoreUnavailableError):
+        MinIOObjectStore(bucket="raw", client=put_client).write_bytes(
+            key=ObjectKey("a"), content=b"x", storage_class="cold"
+        )
+    assert put_client.calls == ["put_object"]
+
+    single_replace_client = CountingS3(fail_on="put_object")
+    with pytest.raises(ObjectStoreUnavailableError):
+        MinIOObjectStore(bucket="corpus", client=single_replace_client).replace_stream(
+            key=ObjectKey("a"), chunks=[b"small"], storage_class="hot"
+        )
+    assert single_replace_client.calls == ["put_object"]
+
+    part_client = CountingS3(fail_on="upload_part")
+    with pytest.raises(ObjectStoreUnavailableError) as part_err:
+        MinIOObjectStore(bucket="corpus", client=part_client).replace_stream(
+            key=ObjectKey("a"), chunks=[b"x" * _PART_SIZE], storage_class="hot"
+        )
+    assert part_err.value.operation == "UploadPart"
+    assert part_client.calls == [
+        "create_multipart_upload",
+        "upload_part",
+        "abort_multipart_upload",
+    ]
+
+    complete_client = CountingS3(fail_on="complete_multipart_upload")
+    with pytest.raises(ObjectStoreUnavailableError) as complete_err:
+        MinIOObjectStore(bucket="corpus", client=complete_client).replace_stream(
+            key=ObjectKey("a"), chunks=[b"x" * _PART_SIZE], storage_class="hot"
+        )
+    assert complete_err.value.operation == "CompleteMultipartUpload"
+    assert complete_client.calls == [
+        "create_multipart_upload",
+        "upload_part",
+        "complete_multipart_upload",
+        "abort_multipart_upload",
+    ]
+
+
+@pytest.mark.parametrize(
+    "conflict_code", ["409", "412", "ConditionalRequestConflict", "PreconditionFailed"]
+)
+def test_write_bytes_semantic_conflicts_remain_object_already_exists(
+    conflict_code: str,
+) -> None:
+    """D165 §1: conditional create conflicts stay ObjectAlreadyExistsError."""
+
+    class ConflictS3(_MemoryS3):
+        def put_object(self, **kwargs: Any) -> object:
+            raise _client_error(code=conflict_code, operation="PutObject", status=412)
+
+    with pytest.raises(ObjectAlreadyExistsError):
+        MinIOObjectStore(bucket="raw", client=ConflictS3()).write_bytes(
+            key=ObjectKey("a"), content=b"x", storage_class="cold"
+        )
+
+
+@pytest.mark.parametrize("absence_code", ["404", "NoSuchKey", "NotFound"])
+def test_semantic_absence_paths_stay_unchanged(absence_code: str) -> None:
+    """D165 §1: 404/NoSuchKey/NotFound keep their exact semantic outcomes."""
+
+    class AbsentS3(_MemoryS3):
+        def get_object(
+            self, *, Bucket: str, Key: str, VersionId: str = ""
+        ) -> _GetObjectOutput:
+            raise _client_error(code=absence_code, operation="GetObject", status=404)
+
+        def head_object(self, *, Bucket: str, Key: str) -> _HeadObjectOutput:
+            raise _client_error(code=absence_code, operation="HeadObject", status=404)
+
+        def delete_object(
+            self, *, Bucket: str, Key: str, VersionId: str = ""
+        ) -> object:
+            raise _client_error(code=absence_code, operation="DeleteObject", status=404)
+
+    store = MinIOObjectStore(bucket="raw", client=AbsentS3())
+    with pytest.raises(FileNotFoundError):
+        store.read_bytes(key=ObjectKey("missing"))
+    with pytest.raises(FileNotFoundError):
+        list(store.iter_bytes(key=ObjectKey("missing"), chunk_size=8))
+    assert store.sha256_of(key=ObjectKey("missing")) is None
+    store.delete(key=ObjectKey("missing"))
+
+
+@pytest.mark.parametrize(
+    "permanent_error",
+    [
+        _client_error(code="AccessDenied", status=403, operation="PutObject"),
+        _client_error(code="InvalidAccessKeyId", status=403, operation="PutObject"),
+        _client_error(code="SignatureDoesNotMatch", status=403, operation="PutObject"),
+        _client_error(code="NoSuchBucket", status=404, operation="PutObject"),
+        _client_error(code="BadDigest", status=400, operation="PutObject"),
+        _client_error(code="InvalidRequest", status=400, operation="PutObject"),
+        _client_error(code="NotImplemented", status=501, operation="PutObject"),
+        SSLError(endpoint_url="https://s3.example.invalid", error="bad cert"),
+        NoCredentialsError(),
+    ],
+    ids=[
+        "AccessDenied",
+        "InvalidAccessKeyId",
+        "SignatureDoesNotMatch",
+        "NoSuchBucket",
+        "BadDigest",
+        "InvalidRequest",
+        "NotImplemented501",
+        "SSLError",
+        "NoCredentialsError",
+    ],
+)
+def test_permanent_failures_propagate_unchanged(permanent_error: Exception) -> None:
+    """D165 §1 & §8.1: permanent and 501 errors are never wrapped as unavailable."""
+
+    class PermanentFailureS3(_MemoryS3):
+        def put_object(self, **kwargs: Any) -> object:
+            raise permanent_error
+
+    store = MinIOObjectStore(bucket="raw", client=PermanentFailureS3())
+    with pytest.raises(type(permanent_error)) as raised:
+        store.write_bytes(key=ObjectKey("a"), content=b"x", storage_class="cold")
+    assert raised.value is permanent_error
+    assert not isinstance(raised.value, ObjectStoreUnavailableError)
+
+
+def test_before_write_guard_failure_propagates_unchanged() -> None:
+    """D165 §1 & §8.1: caller lock/claim guard errors are never wrapped."""
+
+    class ClaimLostError(Exception):
+        pass
+
+    def lost_lock() -> None:
+        raise ClaimLostError("lost advisory lock")
+
+    store = MinIOObjectStore(bucket="corpus", client=_MemoryS3())
+    with pytest.raises(ClaimLostError):
+        store.replace_stream(
+            key=ObjectKey("a"),
+            chunks=[b"small"],
+            storage_class="hot",
+            before_write=lost_lock,
         )

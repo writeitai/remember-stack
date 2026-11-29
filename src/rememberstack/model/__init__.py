@@ -313,6 +313,7 @@ from rememberstack.model.object_store import ObjectAlreadyExistsError
 from rememberstack.model.object_store import ObjectKey
 from rememberstack.model.object_store import ObjectKeyEscapesRootError
 from rememberstack.model.object_store import ObjectPurgeEvidence
+from rememberstack.model.object_store import ObjectStoreUnavailableError
 from rememberstack.model.operational_scale import OperationalScaleMeasurement
 from rememberstack.model.operational_scale import OperationalScaleReport
 from rememberstack.model.operations import CurrencyLedgerAudit
@@ -559,6 +560,7 @@ __all__ = (
     "ObjectKey",
     "ObjectKeyEscapesRootError",
     "ObjectPurgeEvidence",
+    "ObjectStoreUnavailableError",
     "ObservationAssertion",
     "ObservationCandidate",
     "ObservationForEmbedding",
