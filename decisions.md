@@ -8854,7 +8854,7 @@ is recorded separately as an unchosen proposal with its adoption trigger.
 
 ## D165. Classify transient object-store failures as `ObjectStoreUnavailableError`
 
-**Status:** proposed (design). **Date:** 2026-11-29.
+**Status:** accepted; implemented. **Date:** 2026-11-29.
 **Extends:** D158 (adds the HTTP and in-process MCP `object_store_unavailable` boundaries).
 **Refines:** D155 / E0 object-store adapter contract.
 

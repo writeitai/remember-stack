@@ -79,8 +79,8 @@ Those records (the worker item records, `provider_call_failed`,
 fields — `exception_type` (and for `object_store_unavailable`: `cause_type`,
 `operation`, allowlisted `provider_code` and `provider_status_code`) — and no
 traceback (`exc_info` is omitted); so do the worker's `worker_finalizer_failed`
-and `provider_usage_unrecorded` records. An MCP tool failure keeps the exception
-and its traceback.
+and `provider_usage_unrecorded` records. An unexpected MCP tool failure
+(`internal_error`) keeps the exception and its traceback.
 
 The main places the engine logs:
 

@@ -26,7 +26,6 @@ from botocore.exceptions import IncompleteReadError
 from botocore.exceptions import ProxyConnectionError
 from botocore.exceptions import ReadTimeoutError
 from botocore.exceptions import ResponseStreamingError
-from botocore.exceptions import SSLError
 from pydantic import Field
 from pydantic import SecretStr
 from pydantic_settings import BaseSettings
@@ -951,6 +950,8 @@ _TRANSIENT_PROVIDER_CODES: frozenset[str] = frozenset(
         "504",
     }
 )
+# Concrete transient subclasses only (never botocore.exceptions.ConnectionError)
+# so permanent TLS failures (SSLError) stay excluded from translation.
 _TRANSIENT_BOTOCORE_ERRORS: tuple[type[Exception], ...] = (
     EndpointConnectionError,
     ConnectTimeoutError,
@@ -994,8 +995,6 @@ def _translate_transient_errors(*, operation: str) -> Iterator[None]:
             raise translated from error
         raise
     except _TRANSIENT_BOTOCORE_ERRORS as error:
-        if isinstance(error, SSLError):
-            raise
         raise ObjectStoreUnavailableError(
             operation=operation, cause_type=type(error).__name__
         ) from error

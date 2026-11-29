@@ -102,7 +102,7 @@ from rememberstack.surfaces.query_sandbox.open_query import OpenQueryFacade
 logger = logging.getLogger(__name__)
 
 
-def _object_store_unavailable(error: ObjectStoreUnavailableError) -> MemoryApiError:
+def _object_store_unavailable(*, error: ObjectStoreUnavailableError) -> MemoryApiError:
     """D165: log one Rule-4-safe ERROR record and map to the 503 API error shape."""
     logger.error(
         "object store call failed; answering 503",
@@ -194,7 +194,7 @@ class _LocalMemoryWriteBackend:
                 detail=f"forget_not_complete: forget_id {error.forget_id}",
             ) from error
         except ObjectStoreUnavailableError as error:
-            raise _object_store_unavailable(error) from error
+            raise _object_store_unavailable(error=error) from error
 
     def pipeline_readiness(
         self, *, version_ids: tuple[UUID, ...], require: ReadinessRequirements
@@ -225,7 +225,7 @@ class _LocalDocumentArchiveBackend:
         except DocumentNotFoundError as error:
             raise _DocumentNotFound() from error
         except ObjectStoreUnavailableError as error:
-            raise _object_store_unavailable(error) from error
+            raise _object_store_unavailable(error=error) from error
 
     def unarchive_document(self, *, doc_id: UUID) -> DocumentUnarchive:
         """Unarchive through the composed port; absence surfaces as a 404 shape."""
@@ -236,7 +236,7 @@ class _LocalDocumentArchiveBackend:
         except DocumentNotFoundError as error:
             raise _DocumentNotFound() from error
         except ObjectStoreUnavailableError as error:
-            raise _object_store_unavailable(error) from error
+            raise _object_store_unavailable(error=error) from error
 
 
 class _LocalDocumentForgetBackend:

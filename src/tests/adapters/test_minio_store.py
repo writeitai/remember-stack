@@ -1,5 +1,6 @@
 """WP-0.4c contract tests for immutable S3 object storage."""
 
+from collections.abc import Callable
 from io import BytesIO
 from typing import Any
 
@@ -24,6 +25,7 @@ from rememberstack.adapters.selfhost.minio import _ListUploadsOutput
 from rememberstack.adapters.selfhost.minio import _ListVersionsOutput
 from rememberstack.adapters.selfhost.minio import _MultipartUpload
 from rememberstack.adapters.selfhost.minio import _PART_SIZE
+from rememberstack.adapters.selfhost.minio import _Upload
 from rememberstack.adapters.selfhost.minio import _UploadedPart
 from rememberstack.core.object_transfer import current_object_transfer
 from rememberstack.core.object_transfer import object_transfer_scope
@@ -1362,20 +1364,170 @@ def test_permanent_failures_propagate_unchanged(permanent_error: Exception) -> N
     assert not isinstance(raised.value, ObjectStoreUnavailableError)
 
 
-def test_before_write_guard_failure_propagates_unchanged() -> None:
-    """D165 §1 & §8.1: caller lock/claim guard errors are never wrapped."""
+@pytest.mark.parametrize(
+    "guard_error",
+    [
+        _client_error(code="SlowDown", status=503, operation="Guard"),
+        EndpointConnectionError(endpoint_url="https://s3.example.invalid"),
+    ],
+    ids=["SlowDown-503", "EndpointConnectionError"],
+)
+def test_before_write_guard_failure_propagates_unchanged(
+    guard_error: Exception,
+) -> None:
+    """D165 §1 & §8.1: caller guard errors are never wrapped, even if translator-wrappable."""
 
-    class ClaimLostError(Exception):
-        pass
+    def fail_on_call(*, target: int) -> Callable[[], None]:
+        calls = 0
 
-    def lost_lock() -> None:
-        raise ClaimLostError("lost advisory lock")
+        def guard() -> None:
+            nonlocal calls
+            calls += 1
+            if calls == target:
+                raise guard_error
 
-    store = MinIOObjectStore(bucket="corpus", client=_MemoryS3())
-    with pytest.raises(ClaimLostError):
-        store.replace_stream(
+        return guard
+
+    class MultipartGuardS3(_MemoryS3):
+        def __init__(self) -> None:
+            super().__init__()
+            self.calls: list[str] = []
+            self.listed_uploads: list[_Upload] = []
+
+        def create_multipart_upload(
+            self, *, Bucket: str, Key: str, Metadata: dict[str, str]
+        ) -> _CreatedUpload:
+            self.calls.append("create_multipart_upload")
+            return {"UploadId": "u-guard"}
+
+        def upload_part(self, **kwargs: Any) -> _UploadedPart:
+            self.calls.append("upload_part")
+            return {"ETag": "e1"}
+
+        def complete_multipart_upload(self, **kwargs: Any) -> object:
+            self.calls.append("complete_multipart_upload")
+            return {}
+
+        def abort_multipart_upload(
+            self, *, Bucket: str, Key: str, UploadId: str
+        ) -> object:
+            self.calls.append("abort_multipart_upload")
+            return {}
+
+        def list_multipart_uploads(
+            self,
+            *,
+            Bucket: str,
+            Prefix: str,
+            KeyMarker: str = "",
+            UploadIdMarker: str = "",
+        ) -> _ListUploadsOutput:
+            return {"IsTruncated": False, "Uploads": list(self.listed_uploads)}
+
+    # 1. replace_stream single-part (before PutObject).
+    single_client = _MemoryS3()
+    single_store = MinIOObjectStore(bucket="corpus", client=single_client)
+    with pytest.raises(type(guard_error)) as raised:
+        single_store.replace_stream(
             key=ObjectKey("a"),
             chunks=[b"small"],
             storage_class="hot",
-            before_write=lost_lock,
+            before_write=fail_on_call(target=1),
         )
+    assert raised.value is guard_error
+    assert not isinstance(raised.value, ObjectStoreUnavailableError)
+    assert single_client.objects == {}
+
+    # 2. replace_stream multipart: before create, before upload_part, before complete.
+    for target, expected_calls in (
+        (1, []),
+        (2, ["create_multipart_upload", "abort_multipart_upload"]),
+        (3, ["create_multipart_upload", "upload_part", "abort_multipart_upload"]),
+    ):
+        mp_client = MultipartGuardS3()
+        mp_store = MinIOObjectStore(bucket="corpus", client=mp_client)
+        with pytest.raises(type(guard_error)) as mp_raised:
+            mp_store.replace_stream(
+                key=ObjectKey("big"),
+                chunks=[b"x" * _PART_SIZE],
+                storage_class="hot",
+                before_write=fail_on_call(target=target),
+            )
+        assert mp_raised.value is guard_error
+        assert not isinstance(mp_raised.value, ObjectStoreUnavailableError)
+        assert mp_client.calls == expected_calls
+
+    # 3. abort_uploads.
+    abort_client = MultipartGuardS3()
+    abort_client.listed_uploads = [{"Key": "doc/a", "UploadId": "u-1"}]
+    abort_store = MinIOObjectStore(bucket="corpus", client=abort_client)
+    with pytest.raises(type(guard_error)) as abort_raised:
+        abort_store.abort_uploads(prefix="doc", before_write=fail_on_call(target=1))
+    assert abort_raised.value is guard_error
+    assert not isinstance(abort_raised.value, ObjectStoreUnavailableError)
+    assert abort_client.calls == []
+
+    # 4. remove_empty_folder_markers.
+    folder_client = _FolderS3()
+    folder_store = MinIOObjectStore(bucket="corpus", client=folder_client)
+    folder_store.write_bytes(key=ObjectKey("doc/a"), content=b"x", storage_class="hot")
+    folder_store.delete(key=ObjectKey("doc/a"))
+    with pytest.raises(type(guard_error)) as folder_raised:
+        folder_store.remove_empty_folder_markers(
+            prefix="doc", before_write=fail_on_call(target=1)
+        )
+    assert folder_raised.value is guard_error
+    assert not isinstance(folder_raised.value, ObjectStoreUnavailableError)
+    assert ("corpus", "doc/") in folder_client.folders
+
+    # 5a. purge_objects: exact key delete.
+    exact_client = _MemoryS3()
+    exact_store = MinIOObjectStore(bucket="corpus", client=exact_client)
+    exact_store.write_bytes(key=ObjectKey("exact"), content=b"x", storage_class="hot")
+    with pytest.raises(type(guard_error)) as exact_raised:
+        exact_store.purge_objects(
+            keys=(ObjectKey("exact"),), prefixes=(), before_write=fail_on_call(target=1)
+        )
+    assert exact_raised.value is guard_error
+    assert not isinstance(exact_raised.value, ObjectStoreUnavailableError)
+    assert ("corpus", "exact") in exact_client.objects
+
+    # 5b. purge_objects: prefix key delete.
+    prefix_client = _MemoryS3()
+    prefix_store = MinIOObjectStore(bucket="corpus", client=prefix_client)
+    prefix_store.write_bytes(key=ObjectKey("doc/a"), content=b"x", storage_class="hot")
+    with pytest.raises(type(guard_error)) as prefix_raised:
+        prefix_store.purge_objects(
+            keys=(), prefixes=(ObjectKey("doc"),), before_write=fail_on_call(target=1)
+        )
+    assert prefix_raised.value is guard_error
+    assert not isinstance(prefix_raised.value, ObjectStoreUnavailableError)
+    assert ("corpus", "doc/a") in prefix_client.objects
+
+    # 5c. purge_objects: retained version delete.
+    versioned_client = _VersionedS3()
+    versioned_store = MinIOObjectStore(bucket="corpus", client=versioned_client)
+    versioned_store.write_bytes(
+        key=ObjectKey("doc/v"), content=b"x", storage_class="hot"
+    )
+    versioned_store.delete(key=ObjectKey("doc/v"))
+    retained_before = list(versioned_client.versions)
+    with pytest.raises(type(guard_error)) as versioned_raised:
+        versioned_store.purge_objects(
+            keys=(ObjectKey("doc/v"),), prefixes=(), before_write=fail_on_call(target=1)
+        )
+    assert versioned_raised.value is guard_error
+    assert not isinstance(versioned_raised.value, ObjectStoreUnavailableError)
+    assert versioned_client.versions == retained_before
+
+    # 5d. purge_objects: unfinished multipart upload abort.
+    purge_mp_client = MultipartGuardS3()
+    purge_mp_client.listed_uploads = [{"Key": "doc/u", "UploadId": "u-2"}]
+    purge_mp_store = MinIOObjectStore(bucket="corpus", client=purge_mp_client)
+    with pytest.raises(type(guard_error)) as purge_mp_raised:
+        purge_mp_store.purge_objects(
+            keys=(ObjectKey("doc/u"),), prefixes=(), before_write=fail_on_call(target=1)
+        )
+    assert purge_mp_raised.value is guard_error
+    assert not isinstance(purge_mp_raised.value, ObjectStoreUnavailableError)
+    assert purge_mp_client.calls == []
