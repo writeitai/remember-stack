@@ -8858,10 +8858,12 @@ is recorded separately as an unchosen proposal with its adoption trigger.
 **Extends:** D158 (adds the HTTP and in-process MCP `object_store_unavailable` boundaries).
 **Refines:** D155 / E0 object-store adapter contract.
 
-Introduce a port-level `ObjectStoreUnavailableError` in `rememberstack.model.object_store`
-(re-exported from `rememberstack.model` and `rememberstack.ports.object_store`) with a fixed
-Rule-4-safe message (`"object store temporarily unavailable"`), chained provider `__cause__`, and
-closed-allowlist diagnostic attributes (`operation`, `cause_type`, `provider_code`, `status_code`).
+Introduce a port-level `ObjectStoreUnavailableError` (a direct subclass of `Exception` like
+`ObjectAlreadyExistsError` — never `OSError`/`ConnectionError`/`TimeoutError`/`ValueError`/`RuntimeError`)
+in `rememberstack.model.object_store` (re-exported from `rememberstack.model` only, not from ports)
+with a fixed Rule-4-safe message (`"object store temporarily unavailable"`), chained provider
+`__cause__`, and closed-allowlist diagnostic attributes (`operation`, `cause_type`, `provider_code`,
+`provider_status_code`).
 `MinIOObjectStore` maps transient S3 `ClientError`s (HTTP `408`/`429`/`500`/`502`/`503`/`504`,
 explicitly excluding `501`/`NotImplemented`, or closed-allowlist transient/throttle provider codes
 including HTTP-200 `CompleteMultipartUpload` XML errors) and transient botocore transport/stream
@@ -8877,17 +8879,23 @@ guards) stay unchanged.
 Keep `retries={"total_max_attempts": 1}` uniformly on the single S3 client for both writes and
 reads with zero new config knobs: automatic write retries stay disabled so no retry can fire after
 P3 advisory-lock/claim loss (`a8e0417ce`), and read retries are deliberately omitted to keep one
-connection pool and bounded latency inside the 60 s worker lease while relying on `WorkLedger` and
+connection pool and avoid duplicate or mid-stream retry layers while relying on `WorkLedger` and
 HTTP callers for retries. HTTP (`surfaces/http_api.py`) handles `ObjectStoreUnavailableError` with
 HTTP `503` and `{"detail": {"code": "object_store_unavailable", "message": "object store temporarily unavailable", "retryable": true}}`,
 logged once at `ERROR` (`error_code="object_store_unavailable"`, `exc_info=None`, metadata-only
-`extra` per D158 Rules 1 and 4); Python and TypeScript SDKs decode `code` and `retryable` without
-enabling automatic write retries, and in-process MCP (`surfaces/mcp.py`) logs once and maps it to
-the same retryable `ToolError`. Workers (`workers/base.py`) keep it retryable and add
+`extra` per D158 Rules 1 and 4); Python and TypeScript SDKs decode `object_store_unavailable` first
+(before `/query/*` and `/readiness`), at HTTP `503` only and taking `retryable` from the wire
+value, without enabling automatic write retries; in-process MCP (`surfaces/mcp.py`) logs once and
+maps it to the same retryable `ToolError`. Workers (`workers/base.py`) keep it retryable and add
 `ObjectStoreUnavailableError` to `_dependency_unavailable` so storage outages use `WorkLedger`'s
-staggered dependency backoff. Retrying a failed `POST /ingest` is safe because keyless and
-lineage-addressed ingest are idempotent by content (D55) and conditional `write_bytes` tolerates an
-existing key (`ObjectAlreadyExistsError`). D56 reuse keys and component versions are unchanged.
+staggered dependency backoff (forget sweeps in `workers/forget.py` catch it to record
+`"ObjectStoreUnavailableError"` in public `last_error` and schedule their own retries). Retrying a
+failed `POST /ingest` is safe because keyless and lineage-addressed ingest are idempotent by content
+(D55) and conditional `write_bytes` tolerates an existing key (`ObjectAlreadyExistsError`); a `503`
+can still arrive after commit (during post-commit `_release_unretained`), in which case the retry
+converges with `created=False` (and in-process `ingest_stored`, not served over HTTP, is not
+blindly retryable if `_release_unretained` fails after deleting an unretained key). D56 reuse keys
+and component versions are unchanged.
 
 [Design](plan/designs/object_store_unavailable_design.md) ·
 [Error reporting contract (D158)](plan/designs/error_reporting_contract_design.md) ·

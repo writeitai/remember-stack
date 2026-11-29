@@ -256,8 +256,9 @@ signal's reason as its cause. SDK request deadlines produce `RequestTimeoutError
 readiness deadlines produce the SDK's `TimeoutError`. These are distinct classes,
 even when a caller's signal reason is a DOMException named TimeoutError. None
 permits moved-host retry. Optional retryable/requestId diagnostics carry valid
-structured query, readiness, and `object_store_unavailable` (D165) server error
-fields; writes remain never automatically replayed. Transport errors expose
+structured query, readiness, and HTTP `503` `object_store_unavailable` (D165,
+decoded before `/query/*` and `/readiness`, with `retryable` taken from the wire
+value) server error fields; writes remain never automatically replayed. Transport errors expose
 their retryability for readiness polling.
 
 ## 5. Uploads, queries and input contracts
