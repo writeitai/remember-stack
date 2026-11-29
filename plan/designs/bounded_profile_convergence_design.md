@@ -1,6 +1,6 @@
 # Batched converging profile refresh (D164)
 
-**Status** Accepted (design). [Analysis, SQL plans, exactness proofs, and cost model](../analysis/bounded_profile_convergence_analysis.md).
+**Status** Accepted; implemented. [Analysis, SQL plans, exactness proofs, and cost model](../analysis/bounded_profile_convergence_analysis.md).
 
 **Problem in plain language.** When a document adds or updates facts, the engine updates each affected entity's text profile and embedding (*profile refresh*, D95) and then checks each of those entities' name spellings against similar entities in the registry to merge duplicates or queue review proposals (*neighborhood convergence*, D21/D99). Today both paths query PostgreSQL one entity and one spelling at a time, bypass both existing blocking indexes on `aliases` (causing a full table scan per spelling), and cannot use the stale partial salience indexes on `observations` and `relations`. On a large document over a WAN database connection, one worker task issues hundreds of thousands of round trips, hits the 1,800-second hosted task ceiling, discards all work on kill, and dead-letters.
 

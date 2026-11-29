@@ -8808,7 +8808,7 @@ inputs.
 
 ## D164. Batch converging profile refresh and index neighborhood gather
 
-**Status:** accepted (design). **Date:** 2026-11-28.
+**Status:** accepted; implemented. **Date:** 2026-11-28.
 **Refines:** D99's profile-refresh and neighborhood-convergence execution.
 
 Run `EntityProfileRefresher.refresh_many` per optimistic attempt by first executing batched
