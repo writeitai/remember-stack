@@ -181,3 +181,8 @@ batched neighborhood attestation, see
 [analysis](analysis/bounded_profile_convergence_analysis.md). Cross-task ledger
 continuation of converging refresh remains an
 [unchosen proposal](proposals/ledger_continued_profile_convergence.md).
+
+For classifying transient S3/object-store failures without re-enabling automatic
+boto retries (`ObjectStoreUnavailableError`, HTTP 503 with retryable structured
+envelope, D158 single-record logging, and worker dependency-outage backoff), see
+[D165's design](designs/object_store_unavailable_design.md).
