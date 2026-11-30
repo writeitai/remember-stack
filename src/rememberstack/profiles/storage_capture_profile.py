@@ -118,6 +118,9 @@ _PG_EXCLUDED: dict[StoragePurpose, tuple[str, ...]] = {
     ),
     "paid_checkpoint": (
         "fact_window_review_attempts",
+        "identity_check_requests",
+        "identity_convergence_generations",
+        "identity_pair_verdicts",
         "knowledge_dispatches",
         "knowledge_refresh_queue",
         "obs_flush_entity_units",

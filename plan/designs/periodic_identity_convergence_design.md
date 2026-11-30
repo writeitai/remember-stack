@@ -981,7 +981,10 @@ once (§13).
 
 The settings, the configured model and the question version are reported as
 non-secret readiness bindings, like the other model bindings, so a benchmark run pins
-them.
+them. A frozen LoCoMo protocol compares the complete ingest binding set, so these
+bindings join the readiness report together with the new LoCoMo protocol identity
+that pins them; adding them earlier would break the frozen `full-v47` ingest pin
+(delivery order, [slice 7](../plans/periodic_identity_convergence.md#7-locomo-protocol-and-conv-42)).
 
 Operations (`remember ops`, D159 pattern):
 

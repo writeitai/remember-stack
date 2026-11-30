@@ -839,9 +839,9 @@ class IdentityConvergence:
                 meter=state.meter,
                 call_key="profile:identity_heal",
             )
-        except ProfileRefreshContendedError:
+        except ProfileRefreshContendedError:  # error-contract: expected retry next run
             return
-        except ProviderCallError:
+        except ProviderCallError:  # error-contract: expected per-request backoff
             for entity_id in entity_ids:
                 state.failed.setdefault(entity_id, "identity_profile_heal_failed")
             return
@@ -1145,7 +1145,7 @@ class IdentityConvergence:
                 return self._systemone.evaluate(
                     model=self._model, state=call_state, questions=questions
                 )
-            except Exception as error:  # noqa: BLE001 — classified on the run thread
+            except Exception as error:  # error-contract: raised later on this thread
                 return error
 
         with ThreadPoolExecutor(max_workers=self._settings.jev_concurrency) as pool:
@@ -1185,7 +1185,7 @@ class IdentityConvergence:
             state.report.cost_usd += float(usage.cost_usd)
             try:
                 parsed = validate_answer(answers=raw_answers)
-            except ProviderInvalidResponseError:
+            except ProviderInvalidResponseError:  # error-contract: expected backoff
                 failures[key] = "identity_jev_invalid_response"
                 continue
             answers.setdefault(key, []).append((parsed, usage.model_name))
@@ -1658,21 +1658,31 @@ class IdentityConvergence:
     def final_check(self, *, deployment_id: UUID) -> datetime | None:
         """The lock-free final check of §4.1; returns the slot start enqueued.
 
-        One read-only statement sees the unparked requests and the snapshot's
-        in-progress transactions. A due row or any writing transaction in
-        flight enqueues the immediate next slot; otherwise a backing-off row
-        enqueues the first slot not before its ``retry_after``; otherwise
-        nothing is enqueued.
+        First one read-only statement asks whether any writing transaction is
+        in flight anywhere on the instance (every transaction that has written
+        holds the lock on its own transaction id until it is visible as
+        committed). Then a second statement, with a newer snapshot, reads the
+        unparked requests. A writer that enqueued before this run was claimed
+        is therefore either seen in flight by the first statement or seen
+        committed by the second. A due row or a writer in flight enqueues the
+        immediate next slot; otherwise a backing-off row enqueues the first
+        slot not before its ``retry_after``; otherwise nothing is enqueued.
+
+        The design names ``pg_snapshot_xip(pg_current_snapshot())`` for the
+        in-flight test, but a snapshot only lists in-progress transaction ids
+        below its ``xmax``; a lone writer whose id is the newest assigned is
+        missing from it, so the transaction-id locks are read instead.
         """
         interval = self._settings.interval_s
         with self._engine.begin() as connection:
+            in_flight = bool(connection.execute(_WRITERS_IN_FLIGHT).scalar_one())
             row = (
                 connection.execute(_FINAL_CHECK, {"deployment_id": deployment_id})
                 .mappings()
                 .one()
             )
             now = row["now"].timestamp()
-            if row["due"] or row["in_flight"]:
+            if row["due"] or in_flight:
                 slot = next_slot(now_epoch_s=now, interval_s=interval)
             elif row["backoff_until"] is not None:
                 slot = backoff_slot(
@@ -2073,11 +2083,7 @@ _VECTOR_NEIGHBOURS = text(
     """
     SELECT source.entity_id AS source_id, neighbour.entity_id AS candidate_id,
            neighbour.similarity
-    FROM unnest(CAST(:source_ids AS uuid[])) AS requested(entity_id)
-    JOIN entities source
-      ON source.deployment_id = :deployment_id
-     AND source.entity_id = requested.entity_id
-     AND source.embedding IS NOT NULL
+    FROM entities source
     CROSS JOIN LATERAL (
       SELECT candidate.entity_id,
              1.0 - (candidate.embedding <=> source.embedding) AS similarity
@@ -2089,7 +2095,10 @@ _VECTOR_NEIGHBOURS = text(
       ORDER BY candidate.embedding <=> source.embedding
       LIMIT :limit
     ) AS neighbour
-    WHERE neighbour.entity_id <> source.entity_id
+    WHERE source.deployment_id = :deployment_id
+      AND source.entity_id = ANY(CAST(:source_ids AS uuid[]))
+      AND source.embedding IS NOT NULL
+      AND neighbour.entity_id <> source.entity_id
       AND neighbour.similarity >= :floor
     """
 )
@@ -2445,6 +2454,23 @@ _RELEASE_PARKED = text(
     """
 )
 
+_WRITERS_IN_FLIGHT = text(
+    """
+    SELECT EXISTS (
+      SELECT 1 FROM pg_locks
+      WHERE locktype = 'transactionid'
+        AND mode = 'ExclusiveLock'
+        AND granted
+        AND pid IS DISTINCT FROM pg_backend_pid()
+    )
+    """
+)
+"""Whether any transaction that has written is still in progress (§4.1).
+
+Each such transaction holds the exclusive lock on its own transaction id
+until its commit is visible; prepared transactions keep it with no backend.
+"""
+
 _FINAL_CHECK = text(
     """
     SELECT
@@ -2460,13 +2486,10 @@ _FINAL_CHECK = text(
           AND parked_at IS NULL
           AND retry_after > now()
       ) AS backoff_until,
-      EXISTS (
-        SELECT 1 FROM pg_snapshot_xip(pg_current_snapshot())
-      ) AS in_flight,
       clock_timestamp() AS now
     """
 )
-"""One snapshot: due and backing-off unparked rows, and in-flight writers (§4.1)."""
+"""Due and backing-off unparked requests, read after the in-flight check (§4.1)."""
 
 _BACKLOG = text(
     """

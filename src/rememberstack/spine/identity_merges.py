@@ -321,7 +321,7 @@ GATHER_NEIGHBORHOOD_MANY = text(
         SELECT DISTINCT lemma
         FROM unnest(CAST(:lemmas AS text[])) AS nominated(lemma)
         WHERE lemma IS NOT NULL
-    ), matched AS (
+    ), matched AS MATERIALIZED (
         SELECT input_lemmas.lemma, aliases.entity_id,
                similarity(aliases.normalized_lemma, input_lemmas.lemma) AS similarity
         FROM input_lemmas
@@ -345,6 +345,8 @@ GATHER_NEIGHBORHOOD_MANY = text(
           ON entities.deployment_id = :deployment_id
          AND entities.entity_id = matched.entity_id
         WHERE entities.status IN ('active', 'merged')
+          -- Probe the primary key with the matched ids, never scan entities.
+          AND entities.entity_id = ANY(ARRAY(SELECT entity_id FROM matched))
         GROUP BY matched.lemma, entities.entity_id, entities.status,
                  entities.merged_into
     ), up(lemma, origin_id, entity_id, status, merged_into, path) AS (

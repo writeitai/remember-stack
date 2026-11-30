@@ -1007,18 +1007,22 @@ class SelfHostProfile:
             # through the same checked route. A deployment whose OpenRouter
             # policy is unknown here still serves every other stage; its
             # identity slots fail with this reason until it is configured.
+            # An unsafe route (for example the direct TypeSafe route under
+            # ZDR) is refused for identity alone; the availability backup is
+            # never composed for identity, so only the primary route is checked.
             try:
                 openrouter = _jev_openrouter_settings(
                     model_provider=model_provider,
                     model_provider_settings=model_provider_settings,
                 )
+                systemone_settings = TypeSafeSettings.model_validate({})
+                validate_systemone_routing(
+                    settings=systemone_settings.model_copy(update={"backup": "none"}),
+                    openrouter=openrouter,
+                )
             except ConfigurationError as error:
                 self._identity_systemone_error = str(error)
             else:
-                systemone_settings = TypeSafeSettings.model_validate({})
-                validate_systemone_routing(
-                    settings=systemone_settings, openrouter=openrouter
-                )
                 self._systemone_settings = systemone_settings
                 self._systemone_openrouter = openrouter
         if fact_settings.engine == "jev":
@@ -2381,7 +2385,6 @@ def _model_bindings(
     settings; without them each is read from the environment.
     """
     from rememberstack.spine import ObservationSettings
-    from rememberstack.spine.identity_convergence import IdentityConvergenceSettings
     from rememberstack.workers import E2Settings
     from rememberstack.workers import E3Settings
     from rememberstack.workers import P1Settings
@@ -2407,7 +2410,6 @@ def _model_bindings(
         fact_adjudication_model = systemone.model
     else:
         fact_adjudication_model = facts.model
-    identity_model = (systemone or TypeSafeSettings.model_validate({})).model
     bindings = {
         "structure_fallback": structurer.model,
         "skeleton_check": skeleton_check.model,
@@ -2453,9 +2455,6 @@ def _model_bindings(
         if openrouter.reasoning_effort_map
         else "unset",
     }
-    bindings.update(
-        IdentityConvergenceSettings.model_validate({}).bindings(model=identity_model)
-    )
     if openrouter.embedding_provider_only:
         # Present only when set, so deployments without the allowlist keep
         # byte-identical bindings (and benchmark fingerprints).

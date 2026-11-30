@@ -135,6 +135,7 @@ def test_settings_read_the_identity_prefix(monkeypatch: pytest.MonkeyPatch) -> N
     assert settings.interval_s == 30.0
     bindings = settings.bindings(model="jev-latest")
     assert bindings["identity_convergence_model"] == "jev-latest"
+    assert bindings["identity_pair_question_version"] == "identity-pair-2026.11a"
     assert '"auto_merge_enabled":true' in bindings["identity_convergence_settings"]
 
 
@@ -380,3 +381,17 @@ def test_slot_targets_coalesce_within_an_interval() -> None:
     assert first != identity_slot_target(
         deployment_id=_DEPLOYMENT, interval_s=60, slot=6
     )
+
+
+def test_identity_readiness_bindings_are_a_fixed_target() -> None:
+    """These keys join _model_bindings with the next LoCoMo protocol identity.
+
+    Slice 1 keeps them out of the readiness bindings because adding them
+    would break the frozen full-v47 ingest pin; this pins the exact keys so
+    that later addition cannot silently drop one.
+    """
+    assert set(IdentityConvergenceSettings().bindings(model="jev-latest")) == {
+        "identity_convergence_model",
+        "identity_pair_question_version",
+        "identity_convergence_settings",
+    }

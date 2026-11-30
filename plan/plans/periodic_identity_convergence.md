@@ -40,8 +40,11 @@ supersession would fight the job's pair proposals).
 - `ConvergeIdentitiesHandler` in the `llm` worker class, held while the facts layer is
   off (D143); self-host wiring of the primary System One client only (no availability
   backup) for identity regardless of the fact engine (D126 routing checks).
-- `remember ops converge-identities [--until-settled] [--retry-parked]`, the `remember ops inspect`
-  fields, and readiness bindings for the identity settings (§10).
+- `remember ops converge-identities [--until-settled] [--retry-parked]` and the
+  `remember ops inspect` fields (§10). The identity readiness bindings are not added
+  here: the frozen `full-v47` LoCoMo protocol pins the complete ingest binding set,
+  so they arrive with slice 7. `IdentityConvergenceSettings.bindings()` already
+  returns them, and a unit test pins its exact keys.
 - Compose every stage, review queue, archive, forget and backfill with the base
   `EntityProfileRefresher`; delete `ConvergingProfileRefresher`, `recluster_entities`,
   HAC, split, `ClusterConfig`, `NeighborhoodReport`, `RECLUSTER_TXN_*` and the cluster
@@ -121,6 +124,10 @@ supersession would fight the job's pair proposals).
 - New protocol identity after `full-v46` with the §5.1 settlement step of the
   [LoCoMo design](../designs/locomo_benchmark_design.md#51-identity-settlement-d166),
   identity bindings pinned, auto-merge on.
+- Add the identity settings, configured model and question version to the readiness
+  bindings (`_model_bindings`) in this same change, from
+  `IdentityConvergenceSettings.bindings()`. Slice 1 left them out because adding them
+  before a new protocol identity exists would break the frozen `full-v47` ingest pin.
 - Run conv-42 end to end (paid; explicit authorization), report judge accuracy against
   the `full-v46` conv-42 result and the settlement report.
 
