@@ -797,8 +797,12 @@ allowed to *nominate* and never to *decide*.
 
 **Merge only on a direct verdict.** A merge needs a `same` verdict between the two
 current roots themselves, on their current profiles. A~B and B~C never merge A with C.
-Each root takes part in at most one merge per job run, so the next comparison is made
-against the survivor as it now is, including the evidence it just absorbed.
+Merges are star-shaped: in each run, the merge-worthy pairs are grouped into connected
+components, and each component makes at most one merge, always into its oldest root (its
+anchor). Fragments therefore join one survivor one at a time, and every later comparison
+is made against that survivor as it now is. Merging disjoint pairs in parallel would build
+a balanced tree of mid-sized entities whose final merge looks like two large entities
+meeting, which the guards below refuse.
 
 **Cap runaway groups.** Auto-merge is refused when **both** the survivor's closure and the
 absorbed root's closure already hold more than a size limit (starting 50 entities): fusing

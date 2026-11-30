@@ -438,7 +438,8 @@ this section states how it meets recognition and profiles.
   model, the question version and the state configuration; an unchanged pair is never
   asked again.
 - **Act conservatively.** `same` above a calibrated threshold merges the two current
-  roots directly (never by chaining), at most once per root per run, unless both sides
+  roots directly (never by chaining), star-shaped into the oldest root of each group of
+  qualifying pairs (one merge per group per run), unless both sides
   are hubs or both closures are already large; auto-merge is on by default and can be
   switched off, in which case it writes a review proposal. `different` above its threshold writes a permanent `pair_different`
   cannot-link. Anything else waits for either profile to change.

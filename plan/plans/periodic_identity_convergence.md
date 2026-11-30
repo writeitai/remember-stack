@@ -29,9 +29,10 @@ supersession would fight the job's pair proposals).
   active entities in key order (design §3.2) and enqueue the next cadence slot (§4.1) in
   the same transaction; the run's exclusive final check (§4.1); backoff, parking and
   release (§4.3).
-- `spine/identity_convergence.py`: run loop (§4.2), nomination (§5), verdict lookup and
-  upsert (§6), state rendering and question (§7), outcome application including merges,
-  guards, proposals and cannot-links (§8), `IdentityConvergenceSettings` (§10).
+- `spine/identity_convergence.py`: run loop with the run-wide merge phase (§4.2),
+  nomination (§5), verdict lookup and upsert (§6), state rendering and question (§7),
+  outcome application including star-shaped merges, guards, proposals and cannot-links
+  (§8), `IdentityConvergenceSettings` (§10).
 - `ConvergeIdentitiesHandler` in the `llm` worker class, held while the facts layer is
   off (D143); self-host wiring of the primary System One client only (no availability
   backup) for identity regardless of the fact engine (D126 routing checks).

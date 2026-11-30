@@ -8996,7 +8996,9 @@ state fingerprint — is unchanged; a cached verdict's full state is rebuilt and
 before it changes anything. Jev is called through its primary client only, never the
 D126 availability backup. `same` at `p_same ≥ 0.95` merges the two current
 roots directly when `auto_merge_enabled` is on — the default, with a setting to turn it
-off — (at most one mutation per root per run, refused only when both roots are hubs —
+off — (star-shaped: per run at most one merge per connected component of qualifying
+pairs, always into its oldest root, so fragments never form a balanced tree that the
+guards would strand; refused only when both roots are hubs —
 each mentioned in more than `hub_document_cap` = 3 documents — or both closures already
 exceed 50 members, re-checking both profile hashes inside the
 merge transaction), else writes a pair review proposal;

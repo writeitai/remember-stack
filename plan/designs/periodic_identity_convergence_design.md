@@ -219,10 +219,14 @@ provider-availability failure occurs:
    and **ask Jev** concurrently (`jev_concurrency`, starting 8).
 6. **Write verdicts** (one upsert statement) and **cannot-links** (one insert
    statement) for this batch.
-7. **Apply merges and proposals** for pairs whose verdict qualifies (§8), each merge in
-   its own short transaction.
-8. **Complete requests** whose checks finished, in one statement guarded by the
-   sequence number read in step 1:
+7. **Collect** this batch's merge-worthy `same` pairs (§8.1) into the run's candidate
+   set; with auto-merge off, write their review proposals (§8.3) now.
+
+After the batch loop, the **merge phase** applies the run's candidate set under §8.2:
+merges are chosen over the whole run, not per batch, so the star rule holds even when
+fragments of one referent were checked in different batches. Each merge is its own
+short transaction. Then the run **completes requests** whose checks finished, in one
+statement guarded by the sequence number read in step 1:
 
 ```sql
 DELETE FROM identity_check_requests r
@@ -233,10 +237,10 @@ WHERE r.deployment_id = :deployment_id
 ```
 
 A request is completed only when every one of its pairs reached an outcome in this run.
-A pair left for a later run by the one-mutation-per-root rule (§8.2) keeps the request.
-In the next run, pairs whose two profile hashes are unchanged reuse their cached verdict
-without a provider call; a pair whose survivor changed (the merge changed its profile)
-is asked again, which is the point of the rule. A request whose check had any failed
+A pair left for a later run by the star rule (§8.2) keeps the request. In the next run,
+pairs whose two profile hashes are unchanged reuse their cached verdict without a
+provider call; a pair involving the anchor that just absorbed a fragment is asked again
+against its richer profile, which is the point of the rule. A request whose check had any failed
 Jev call is not completed either; it is retried under §4.3.
 
 After its verdict batches, and under the same budget, the run drains due fact
@@ -482,16 +486,45 @@ again.
 
 ### 8.2 Merges: direct, one step at a time, guarded
 
-Pairs that qualify in a batch are processed in descending `p_same`, then by pair ids,
-with these rules:
+The merge phase works on the run's merge-worthy pairs with these rules:
 
 1. **Direct verdict only.** A merge needs a qualifying `same` verdict between the two
    *current roots*, on their *current* profile hashes. No merge is ever inferred from
    other verdicts (A~B and B~C never merge A with C).
-2. **One mutation per root per run.** Once a root has taken part in a merge in this
-   run, every other pair involving it is left for a later run. The merge changes the
-   survivor's profile, so the next comparison is judged against the survivor as it now
-   is — the merged evidence — not against a stale fragment.
+2. **Star-shaped absorption: one merge per component per run.** Group the run's
+   merge-worthy pairs into connected components, with current roots as nodes and each
+   qualifying pair as an edge. Each component has one **anchor**: its oldest root (by
+   `created_at`, then entity id), which is also the survivor `apply_merge` already
+   chooses. A run applies **at most one merge per component, and only one that involves
+   the anchor**: the anchor's qualifying pair with the highest `p_same` (ties by entity
+   id). If the hub or closure guard refuses it, that pair becomes a review proposal and
+   the anchor's next-best pair is tried. Pairs between two non-anchor roots wait for a
+   later run. Every root in a component has at least one qualifying edge, the anchor
+   included, so each component makes progress every run unless guards refuse all of the
+   anchor's pairs. After a merge, the anchor's profile has changed, so its remaining
+   pairs are asked again against the merged evidence — never against a stale fragment.
+
+   Why a star and not parallel pairwise merges: with eight single-document fragments of
+   one speaker, merging disjoint pairs in parallel builds a balanced tree — four
+   two-document roots, then two four-document roots — and the last merge is between two
+   roots above `hub_document_cap`, which the guard sends to review. Under the star rule
+   the anchor absorbs one fragment per run. Within a component only the anchor ever
+   grows, so the absorbed side is a root that convergence has not grown in this
+   component — its document count is what recognition gave it, one for a D167
+   split-early fragment — and the hub guard (both sides above the cap) cannot refuse.
+   The closure guard cannot either: the absorbed closure has one member. (A non-anchor
+   root can only have grown earlier, as the anchor of a then-separate component; that
+   is the second residual below.) A component of *n* roots therefore converges in *n − 1* runs into one
+   survivor; `--until-settled` runs them back to back.
+
+   **Residual, by design.** The guards can still refuse a genuine same-group in two
+   cases, and both are the "two established things" the guards exist for, accepted at a
+   false-positive cost (the pair goes to review):
+   - recognition itself already joined a fragment's mentions from more than
+     `hub_document_cap` documents (for example through cross-document T4 matches), so a
+     non-anchor root is already a hub; or
+   - two parts of one referent grew as separate components in earlier runs, each past
+     the cap, before any document gave them a qualifying edge to each other.
 3. **Hub guard.** A *hub* is a root whose closure is mentioned in many independent
    documents. The guard counts the distinct documents (lineages) with current mentions
    resolved into each root's closure, read from the per-document membership rows every
@@ -898,9 +931,10 @@ the distribution of merged-closure sizes and of refused merges per guard. Both g
 refuse only when both sides are large, so a referent that recognition split into many
 small fragments (D167's split-early policy) converges fragment by fragment; qualification
 must show no labelled `same` group stranded in review by the guards, and zero
-`hub_guard` and `closure_guard` refusals for the LoCoMo conv-42 speakers. The
-one-mutation-per-root rule means a protagonist absorbing *n* fragments needs at least *n*
-runs; `--until-settled` runs them back to back.
+`hub_guard` and `closure_guard` refusals for the LoCoMo conv-42 speakers. Under the
+star rule a component of *n* roots needs *n − 1* runs; `--until-settled` runs them back
+to back. Qualification reports every guard refusal with which residual case of §8.2 it
+falls under.
 
 Continuous health metrics extend registries §10: closure-size distribution,
 merges per run, cannot-links per run, share of `insufficient`, and review proposals by
@@ -1005,8 +1039,8 @@ decision already causes.
 **Unit.** Canonical pair ordering; state rendering is byte-deterministic for fixed
 inputs and truncates as specified; verdict-key and generation hashing; Choice answer
 validation (unknown option, missing or non-finite probability, sum ≠ 1, choice not the
-argmax are all invalid); outcome table at threshold boundaries; one-mutation-per-root
-ordering; hub and closure guard arithmetic.
+argmax are all invalid); outcome table at threshold boundaries; component and anchor
+selection, and the star rule's choice and fallback order; hub and closure guard arithmetic.
 
 **PostgreSQL integration.**
 
@@ -1032,8 +1066,13 @@ ordering; hub and closure guard arithmetic.
 5. `different` above threshold writes an effective `pair_different` row and the pair is
    never nominated again; an automatic write never overwrites a `human` row, and a human
    write upgrades an automatic row to `human`.
-6. Anti-chaining: with A~B `same`, B~C `same` and A~C `insufficient`, one run merges at
-   most one of the pairs and C merges only after a direct `same` against the survivor.
+6. Anti-chaining and star absorption: with A~B `same`, B~C `same` and A~C
+   `insufficient` (A oldest), one run merges only A with B, and C merges only after a
+   direct `same` against the survivor. Eight single-document fragments that are all
+   pairwise `same`, split across two batches, converge into the oldest one in seven runs
+   with zero hub or closure refusals; under parallel pairwise merging the same input would
+   have stranded at the fourth-to-last step. A guard-refused anchor pair produces a
+   proposal and the anchor's next-best pair is applied.
 7. Guards: a pair of roots each spanning more than `hub_document_cap` documents, and a
    large-closure/large-closure pair, produce one deterministic review
    proposal and no merge; two single-document fragments with over 100 mentions each,

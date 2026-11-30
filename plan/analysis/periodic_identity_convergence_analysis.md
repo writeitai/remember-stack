@@ -280,8 +280,11 @@ If A~B and B~C were enough to merge A, B and C, one confident but wrong link wou
 fuse two real groups (the "J. Smith" chaining failure described in
 [registries §6](../designs/registries_design.md#6-clustering--reversibility-d21)). The
 design requires a direct `same` verdict between the two *current roots* being merged,
-on their current profiles, and allows at most one identity mutation per root per
-run so that every later merge is judged against the survivor's updated profile.
+on their current profiles, and absorbs star-shaped: per run, at most one merge per
+connected component of qualifying pairs, always into the component's oldest root, so
+every later merge is judged against the survivor's updated profile and fragments never
+form a balanced tree of mid-sized roots that the guards would refuse to join (finding 1
+of the D167 round-1 review).
 
 ### 5.8 Automatically split earlier merges on a later `different` (rejected)
 
