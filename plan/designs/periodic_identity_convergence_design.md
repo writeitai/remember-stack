@@ -416,6 +416,10 @@ with these rules:
    resolved into each root's closure, read from the per-document membership rows every
    resolution decision upserts (D102's `document_entity_bindings`, through an index on
    `(deployment_id, entity_id, doc_id)`, counting no further than the cap plus one).
+   The count reads every membership row whatever contract recorded it (D167's
+   `recorded_contract` only limits replay). Archive and forget delete rows by document;
+   a membership whose decision was later superseded can remain and over-count, which
+   errs toward refusing auto-merge, the safe direction.
    Auto-merge is refused when **both** roots span more than `hub_document_cap`
    (starting 3) documents: wrongly fusing two entities that each carry evidence from
    several independent sources contaminates the most contexts and is the least likely
