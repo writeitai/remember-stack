@@ -438,15 +438,23 @@ this section states how it meets recognition and profiles.
   model, the question version and the state configuration; an unchanged pair is never
   asked again.
 - **Act conservatively.** `same` above a calibrated threshold merges the two current
-  roots directly (never by chaining), at most once per root per run, under hub and
-  closure-size guards, when auto-merge is enabled; otherwise it writes a review
-  proposal. `different` above its threshold writes a permanent `pair_different`
+  roots directly (never by chaining), at most once per root per run, unless both sides
+  are hubs or both closures are already large; auto-merge is on by default and can be
+  switched off, in which case it writes a review proposal. `different` above its threshold writes a permanent `pair_different`
   cannot-link. Anything else waits for either profile to change.
 - **Reversibility.** Merges use the existing `apply_merge` redirect, snapshot and
   append-only `merge_events`; unmerge replays the snapshot and now also records a
   `human` cannot-link so the job does not re-merge what an operator undid. Merge and
   unmerge refresh affected profiles through the same base refresher, whose publication
-  re-queues the survivor.
+  re-queues the survivor. The minimal identity surface (HTTP, CLI, MCP) lists merges,
+  unmerges, and lists and decides pair proposals.
+- **Fact consolidation.** Facts of the two sides were adjudicated separately, so each
+  merge re-places the smaller side's current facts against the other side through the
+  ordinary D118 writer and D126 Jev questions (plus a consolidation-only succession
+  question): duplicates fold by support moves, superseded states are capped at the
+  successor's known start. Unmerge reverses it from the transcript.
+- **Split early, merge late.** Recognition may leave fragments when unsure (D167); this
+  is the process that merges them once their evidence supports a confident verdict.
 
 Because the job only reads published profiles and runs outside ingestion, a failure to
 converge never blocks or rolls back facts, profiles or recognition.

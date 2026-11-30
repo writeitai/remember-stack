@@ -200,9 +200,19 @@ What Jev offers, verified against TypeSafe's public documentation on 2026-11-30
    is never paid for twice.
 5. No chaining: every absorbed entity is judged `same` directly against the survivor.
    Size and blast-radius guards stay. Merges stay reversible.
-6. Merges are applied automatically when auto-merge is enabled. The LoCoMo protocol
-   settles the job before answering and conv-42 is measured with auto-merge on.
+6. Merges are applied automatically; auto-merge is **on by default** with a setting to
+   turn it off (supervisor decision, 2026-11-30, following the owner's "split early,
+   merge late" model: D167 makes recognition conservative, which only works if
+   convergence actually merges). Calibration is release qualification, not a reason to
+   ship it off. The LoCoMo protocol settles the job before answering and conv-42 is
+   measured with auto-merge on.
 7. Per-change cost is proportional to what changed, using set-based SQL.
+8. A minimal agent surface (API, CLI, MCP): list recent merges, unmerge, list and
+   decide pending pair proposals. Reversibility must be reachable without spine code.
+9. Entity order is a calibration measurement with an explicit rule: above a stated
+   order-flip tolerance, ask both orders and require agreement.
+10. After a merge, the survivor's facts are consolidated through the existing fact
+    adjudication, bounded and idempotent (§11).
 
 ## 5. Alternatives considered
 
@@ -293,8 +303,9 @@ are mostly wrong (§3.2). Routing every decision to it would make convergence a 
 in practice. Human review keeps value in two places only: deployments that choose to
 keep a human gate (auto-merge disabled), where the queue now receives Jev-filtered
 proposals instead of cosine groups; and merges between two large entities ("hubs"),
-where a wrong merge is most damaging and least likely to be noticed. Whether an agent
-surface should expose the queue is a separate question recorded in §10.
+where a wrong merge is most damaging and least likely to be noticed. D166 also adds
+the minimal agent surface that lets people list and decide those proposals and undo
+merges (design §10.1), so the queue finally has a consumer.
 
 ## 6. Cost model on the measured shape
 
@@ -321,6 +332,21 @@ so **$0.00004–$0.00008 per call**.
 For comparison, one D164 document-wide pass on the measured shape costs no provider
 money but ~930–1,590 SQL statements and 17–20 s of WAN time, three times per version,
 and produces proposals that are 80 % wrong.
+
+**Fact consolidation (§11).** Each merge re-places the smaller side's current facts
+against the other side, one Jev call per incoming fact that has at least one nominated
+candidate (none otherwise). A D121 presentation with up to 20 candidate facts and
+their source claims is larger than an identity state: estimate **2,000–5,000 input
+tokens, $0.00008–$0.00021 per call**.
+
+| Merge shape | Incoming facts | Consolidation cost |
+|---|---:|---:|
+| Thin fragment (the common case) into a protagonist | 1–20 | ≤ $0.004 |
+| A LoCoMo conversation whose two speakers were split into ~20 fragments each (the D99/D100 scale) | ~400–800 | ~$0.03–$0.17 |
+| Human-approved merge of two hubs with 5,000 facts on the smaller side | 5,000 | ~$0.40–$1.05 |
+
+The smaller side bounds the work, every call is stored and reused on retry, and the
+hub and closure guards keep the expensive shape out of the automatic path.
 
 **Wall time.** Jev calls run concurrently inside the job (starting concurrency 8). At
 an *assumed* 1 s per call (to be measured), the largest document's ~3,700 calls take
@@ -351,6 +377,8 @@ pairs were re-asked. Consequential verdicts are copied into their durable homes:
 | Merge target no longer active / already merged | `apply_merge`'s existing guards; the pair is skipped | No stale redirect |
 | Survivor profile refresh after a merge fails | The merge transaction itself queues the survivor; the job refreshes queued entities whose profile is missing | Self-healing without waiting for new evidence |
 | Two job runs overlap | Both may ask the same pair once (a few hundredths of a cent); the verdict upsert and `apply_merge` are idempotent | No lock needed for correctness |
+| A consolidation call fails or its snapshot went stale | The item stays open and is retried; a stored answer is reused when the snapshot is unchanged; each item's writes commit together | No half-applied consolidation |
+| An operator unmerges after consolidation | Items are reversed from their transcripts; a fact changed since is flagged by the existing ripple review instead of forced | Reversal never overwrites newer decisions |
 | The ledger task dead-letters | Any later profile publication enqueues the next slot; the next deployment setup also enqueues one | Durable requests outlive any single task |
 
 The wake-up rule is timing-independent: a trigger enqueues the ledger row for the
@@ -385,8 +413,10 @@ write a cannot-link) until measured:
    precision too). Report recall at both thresholds and the order-swap disagreement
    rate.
 4. **Record** the result with the served model id and question version in
-   `benchmarks/d166.md`. A change of question version or served model invalidates the
-   record and requires a re-run before auto-merge is enabled on the new identity.
+   `benchmarks/d166.md`. The record is part of release qualification (auto-merge is on
+   by default, §10); a change of question version or served model invalidates it and
+   requires a re-run before a release ships the change. Above a 2 % order-swap
+   disagreement, the release asks both orders and requires agreement.
 
 The hosted project's 15 owner-labelled proposals are re-evaluated privately as an
 acceptance canary: the 12 wrong pairs must not merge; only aggregate counts are
@@ -400,23 +430,81 @@ reported.
   the graph return. The protocol therefore needs a new identity, an explicit settle
   step that runs convergence to completion after pipeline readiness and before
   answering, and its report checkpointed in the run. conv-42 is measured this way.
+- **Consolidation** changes which facts are current for a merged survivor (duplicates
+  fold, superseded states close), so the settle step waits for it too.
 - **Reuse boundaries (CLAUDE.md Rule 4):** no extraction, Selection, Claimify,
   chunking, embedding-input-policy, normalizer or resolver identity changes. Active
   entities' profile inputs and vectors are unchanged. New paid work is Jev calls
-  keyed by the pair key, and the survivor-profile re-embedding that any merge already
-  causes. Retiring merged rows' member-local profiles makes no provider call.
+  keyed by the pair key, one consolidation call per incoming fact of a merge, and the
+  survivor-profile re-embedding and label repair that any merge or fact decision
+  already causes. Retiring merged rows' member-local profiles makes no provider call.
 
-## 10. Open questions
+## 10. Decisions on the open questions (supervisor, 2026-11-30)
 
-1. **Default for auto-merge.** The design keeps it off by default (fail closed, as
-   today) and requires the §8 calibration record before a deployment enables it. The
-   owner may prefer it on by default once calibrated.
-2. **Agent surface for the review queue and unmerge.** No shipped surface decides
-   merge proposals or invokes unmerge (D108 deleted the CLI). D166 keeps human review
-   only for hub merges and auto-merge-off deployments; whether to expose
-   decide/unmerge on API/CLI/MCP is a separate decision.
-3. **Jev latency and position sensitivity** are unmeasured; §8 measures order-swap
-   disagreement. If it is material, the question would be asked in both orders and
-   the design revised before thresholds are accepted.
-4. **Entities without a profile** (mentioned, but with no surviving fact) are never
-   compared; recognition is their only identity path. Design B may revisit this.
+1. **Auto-merge default: on**, with a setting to turn it off. The calibration record
+   is part of release qualification.
+2. **Agent surface: yes, minimal** — list recent merges, unmerge, list and decide pair
+   proposals, on API, CLI and MCP (design §10.1).
+3. **Entity order:** measured in calibration; above a 2 % order-flip tolerance the
+   release asks both orders and requires agreement (design §7.2).
+4. **Entities without facts:** accepted as a boundary. Under D167 recognition mints
+   when candidates lack profile evidence; those entities enter the needs-check set when
+   their facts land and their first profile is published.
+5. **Member-local profiles:** retired, as proposed.
+6. **Guards under split-early recognition** (agreed with the D167 design): both guards
+   refuse only when *both* sides are large, so a protagonist absorbs single fragments
+   one direct verdict at a time without a closure ceiling, while fusing two large
+   groups goes to review.
+7. **Fact consolidation after merges:** added (§11).
+
+## 11. What a merge leaves behind, and consolidation
+
+### 11.1 What happens today
+
+- **Redirect only.** `apply_merge` sets the absorbed entity's `status='merged'` and
+  `merged_into`, snapshots mention membership and appends `merge_events`
+  ([`clustering.py:807-880`](../../src/rememberstack/spine/clustering.py#L807-L880)).
+  No relation or observation row is touched; each keeps the entity id it was
+  adjudicated under.
+- **Reads re-point, never deduplicate.** The live graph's `relations_history` maps both
+  endpoints through `v_memory_entity_survivor`
+  ([`p9_17_0038:116-144`](../../src/rememberstack/spine/migrations/versions/p9_17_0038_postgres19_live_graph.py#L116-L144)),
+  so both sides' facts appear under the survivor, each row separately. No retrieval
+  path groups equivalent facts (the only text grouping, in `hydrate_claims`, is over
+  claims).
+- **Adjudication sees the closure only for new evidence.** `application_snapshot`
+  nominates candidates with `subject_entity_id = ANY(:members)` over the survivor's
+  closure ([`fact_application_inputs.py:48-140`](../../src/rememberstack/spine/fact_application_inputs.py#L48-L140)),
+  so an assertion arriving *after* the merge is placed against both sides. Facts
+  adjudicated *before* the merge were each placed against their own fragment only and
+  are never compared again: adjudication is streaming, one incoming assertion at a
+  time.
+- **Superseded states stay open.** The default Jev engine never caps a predecessor:
+  its translation keeps `updates`, `support_moves` and `contradict_with` empty
+  ([`fact_adjudication.py:655-660`](../../src/rememberstack/spine/fact_adjudication.py#L655-L660),
+  D126 §1C). Within one entity this is the documented streaming boundary; across a
+  merge it is systematic, because "lives in Boston" on one fragment never saw "moved to
+  Denver" on the other.
+- **Profiles inherit the duplicates.** The survivor's profile aggregates the closure, so
+  its eight salient facts can be filled with near-identical statements whose evidence
+  is split between rows, which also weakens the next identity comparison.
+
+### 11.2 Options
+
+- **Do nothing; rely on retrieval.** Rejected: duplicates and stale open states are
+  served as current truth, counts are split, and profiles degrade.
+- **Deterministic dedup by identical triple or statement.** Rejected: D118 §3 forbids
+  identity-by-equal-text (two tournaments can share participants and a date) and it
+  cannot detect succession.
+- **Re-run every original assertion of both sides through adjudication.** Rejected:
+  completed applications are idempotent by design (a retry returns the recorded
+  result), and replaying all evidence of a hub multiplies cost by evidence count.
+- **Re-place the smaller side's facts against the other side through the existing
+  writer (chosen).** One Jev call per incoming fact with the D126 questions plus one
+  succession Choice; folds use the writer's existing `support_moves`, caps its
+  existing `updates`, all under D118's `application_block` coordination and stored-answer
+  rule, with a transcript that unmerge replays backwards. Bounded by the smaller
+  side; idempotent per (merge, fact).
+
+The succession question is consolidation-only: adding it to streaming placement would
+change D126's generation and every fact application's key, a separate decision.

@@ -9,6 +9,11 @@ what it ships (D66), passes `uv run ruff format --check src/ benchmarks/ && uv r
 check src/ benchmarks/ && uv run pyright src/ benchmarks/`, and is reviewed before merge.
 Every slice states in its PR that it changes no CLAUDE.md Rule 4 reuse key.
 
+Sequencing rule: automatic merges without fact consolidation would leave duplicate and
+stale facts on every survivor. Slices 1–2 therefore ship the setting with
+`auto_merge_enabled = false`; slice 3 lands consolidation and flips the default to the
+design's `true`; no release carries that flip without the slice 6 calibration record.
+
 ## 1. Replace inline convergence with the trigger and the job
 
 One pull request, because the job and HAC must not run side by side (HAC's proposal
@@ -31,8 +36,9 @@ supersession would fight the job's pair proposals).
   `EntityProfileRefresher`; delete `ConvergingProfileRefresher`, `recluster_entities`,
   HAC, split, `ClusterConfig`, `NeighborhoodReport`, `RECLUSTER_TXN_*` and the cluster
   locks; move `apply_merge`, unmerge and the gather SQL into the identity module.
-- `auto_merge_enabled` defaults to `false`, so this slice changes no stored identity.
-- Tests: design §15 unit items, PostgreSQL items 1–10 and 13 with a recording System One
+- `auto_merge_enabled` temporarily defaults to `false` (sequencing rule above), so this
+  slice changes no stored identity.
+- Tests: design §15 unit items, PostgreSQL items 1–10, 13 and 18 with a recording System One
   fake, and the measured-shape load test; `test_reuse_lifecycle.py` and
   `test_d140_text_origin_pg.py` stay green unchanged.
 
@@ -44,23 +50,48 @@ supersession would fight the job's pair proposals).
   roots and clears merged rows without provider calls (§13).
 - Tests: design §15 PostgreSQL items 11, 12 and 14.
 
-## 3. Calibration fixture
+## 3. Fact consolidation and the default flip
+
+- Migration: `merge_consolidation_items`; adjudication outcomes `consolidated_into` and
+  `reopened_unmerge` (autocommit enum additions).
+- Merge transactions (job and `decide_merge`) insert the smaller side's items; the run
+  drains them (§8.5.2) with the D126 questions plus the `succession` Choice, stored
+  answers and snapshot revalidation.
+- A consolidation entry point on `apply_fact_decision` that applies support moves,
+  window updates and contradiction records under `application_block` and writes the
+  item transcript instead of an application receipt.
+- Unmerge reverses completed items before replaying the snapshot (§8.5.4).
+- `--until-settled` and `inspect` include open items.
+- `auto_merge_enabled` defaults to `true`.
+- Tests: design §15 PostgreSQL items 15–16 and load test (c); `test_reuse_lifecycle.py`
+  stays green.
+
+## 4. Agent surface
+
+- `GET /identity/merges`, `POST /identity/merges/{merge_id}/unmerge`,
+  `GET /identity/proposals`, `POST /identity/proposals/{review_id}/decision`; the
+  `remember identity …` CLI commands; the four MCP tools in the shared catalogue;
+  Python SDK methods and TypeScript parity entries (D141); OpenAPI export.
+- Tests: design §15 item 17 and the client/parity contract checks.
+
+## 5. Calibration fixture
 
 - Build the labelled pair fixture (§11): nominator output on the ten retained LoCoMo
   Full-v45 stores plus synthetic hard negatives and positives; human labels; a harness
   that runs the exact question over the fixture in both orders and computes the Wilson
   bounds.
 
-## 4. Calibration and replay qualification
+## 6. Calibration and replay qualification
 
 - Run the calibration (paid; needs explicit authorization of call budget and spend),
-  choose thresholds, record `benchmarks/d166.md` with the served model and question
+  including the order-swap measurement (set `ask_both_orders` above the 2 % tolerance)
+  and the consolidation decision sample, choose thresholds, record `benchmarks/d166.md` with the served model and question
   version, and set the setting defaults to the measured values.
 - Replay qualification on private clones of the retained stores with auto-merge on
   (§15): zero labelled-`different` merges is a hard gate. Re-evaluate the hosted
   project's 15 labelled proposals privately; report aggregates only.
 
-## 5. LoCoMo protocol and conv-42
+## 7. LoCoMo protocol and conv-42
 
 - New protocol identity after `full-v46` with the §5.1 settlement step of the
   [LoCoMo design](../designs/locomo_benchmark_design.md#51-identity-settlement-d166),
@@ -72,6 +103,6 @@ supersession would fight the job's pair proposals).
 
 Per D66 the docs ship in the same pull request as the behaviour: slice 1 documents the
 identity settings, `remember ops converge-identities` and `inspect`, the cost model and
-what auto-merge means, and updates `/docs/project/not-built-yet` (for example, no agent
-surface decides merge proposals); slice 2 documents the human cannot-links and the
-setup re-seed; slice 4 records the calibrated defaults.
+what auto-merge means; slice 2 the human cannot-links and the setup re-seed; slice 3
+consolidation and the default; slice 4 the HTTP, CLI and MCP reference pages; slice 6
+the calibrated defaults. Each keeps `/docs/project/not-built-yet` truthful.

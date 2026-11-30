@@ -1,8 +1,10 @@
 # Postgres Schema Design — the Plane-E Spine
 
 > **D166 amendment (2026-11-30; accepted on merge, not implemented).** Identity
-> convergence adds `identity_check_requests`, `identity_pair_verdicts` and
-> `identity_convergence_generations`, the `pair_different` exclusion basis, the
+> convergence adds `identity_check_requests`, `identity_pair_verdicts`,
+> `identity_convergence_generations` and `merge_consolidation_items`, the
+> `consolidated_into`/`reopened_unmerge` adjudication outcomes, the `pair_different`
+> exclusion basis, the
 > `converge_identities` stage and the `identity_convergence` processing target. The
 > DDL is below; behaviour is in
 > [`periodic_identity_convergence_design.md`](periodic_identity_convergence_design.md).
@@ -282,7 +284,7 @@ CREATE TYPE selection_drop_reason  AS ENUM ('opinion','advice','hypothetical','g
 
 CREATE TYPE evidence_stance        AS ENUM ('supports','contradicts');
 CREATE TYPE relation_status        AS ENUM ('active','invalidated');  -- generated mirror of invalidated_at; retirement (zero-evidence GC, §13) = setting invalidated_at
-CREATE TYPE adjudication_outcome   AS ENUM ('add','noop','supersede','contradict','same_as_merge_proposal','retracted_source_removal','reopened_unarchive');
+CREATE TYPE adjudication_outcome   AS ENUM ('add','noop','supersede','contradict','same_as_merge_proposal','retracted_source_removal','reopened_unarchive','consolidated_into','reopened_unmerge');  -- last two: D166 merge consolidation and its reversal
 -- 'retracted_source_removal' = D54/D55 source-acted closure: a living lineage's removal, OR
 -- an archive (version / lineage / source-observed), withdrew a fact's sole current support →
 -- adjudicated closed per shape (states: valid_until cap; measurements: invalidated_at — the
@@ -1098,6 +1100,7 @@ CREATE TABLE identity_pair_verdicts (
   p_different        real NOT NULL,
   p_insufficient     real NOT NULL,
   confidence         real NOT NULL,
+  orders_asked       smallint NOT NULL DEFAULT 1 CHECK (orders_asked IN (1, 2)),
   nominated_by       text[] NOT NULL,
   decided_at         timestamptz NOT NULL DEFAULT now(),
   PRIMARY KEY (deployment_id, entity_id_low, entity_id_high),
@@ -1111,6 +1114,26 @@ CREATE TABLE identity_convergence_generations (
   generation     text NOT NULL,
   seeded_at      timestamptz NOT NULL
 );
+
+-- One row per incoming fact a merge must re-place against the other side (D166 §8.5).
+-- Answer, outcome and transcript hold ids, choices, probabilities and windows only.
+CREATE TABLE merge_consolidation_items (
+  deployment_id     uuid NOT NULL REFERENCES deployments,
+  merge_id          uuid NOT NULL REFERENCES merge_events,
+  fact_kind         text NOT NULL CHECK (fact_kind IN ('relation','observation')),
+  fact_id           uuid NOT NULL,
+  question_version  text NOT NULL,
+  snapshot_hash     text,
+  answer            jsonb,
+  outcome           text CHECK (outcome IN ('distinct','folded','capped','contradiction','below_floor')),
+  transcript        jsonb,
+  failed_attempts   integer NOT NULL DEFAULT 0,
+  completed_at      timestamptz,
+  reversed_at       timestamptz,
+  PRIMARY KEY (deployment_id, merge_id, fact_kind, fact_id)
+);
+CREATE INDEX ix_merge_consolidation_open
+  ON merge_consolidation_items (deployment_id, merge_id) WHERE completed_at IS NULL;
 
 -- ─────────────────────────────────────────────────────────────────────────
 -- golden_pairs — the unbiased ER eval set (D22). Human-adjudicated (the cascade/LLM may propose,
@@ -3064,7 +3087,7 @@ Labs."*
 | D22 golden set + eval | `golden_pairs` (+ `expected_blocking_tier`), `golden_claim_labels`, `eval_runs`, `canary_cases` |
 | D23/D94 partition the big tables; btree-only; GIN on registry targets | §12's eight parents (6 monthly RANGE via `pg_partman`, 2 static HASH-64); claims are non-partitioned for one global current-testimony BM25/HNSW corpus; single-column `ix_entities_name_trgm`, `ix_aliases_lemma_trgm`, `ix_aliases_lemma_dm` |
 | D24 cluster review queue | `review_queue` (band boundaries in `resolver_versions.tier_config`) |
-| D166 periodic identity convergence | `identity_check_requests`, `identity_pair_verdicts`, `identity_convergence_generations`; `resolution_exclusions.basis = 'pair_different'`; stage `converge_identities` / target `identity_convergence` |
+| D166 periodic identity convergence | `identity_check_requests`, `identity_pair_verdicts`, `identity_convergence_generations`, `merge_consolidation_items`; outcomes `consolidated_into`/`reopened_unmerge`; `resolution_exclusions.basis = 'pair_different'`; stage `converge_identities` / target `identity_convergence` |
 | D25 no value gate | non-goal §15 |
 | D31/D32 Claimify staged extraction + grounding | `claims` (`source_span`, `added_context`, grounding flags + gate CHECK), `grounding_audits` |
 | D33 extraction decision ledger | `claim_extraction_decisions` |

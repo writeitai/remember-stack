@@ -800,9 +800,12 @@ current roots themselves, on their current profiles. A~B and B~C never merge A w
 Each root takes part in at most one merge per job run, so the next comparison is made
 against the survivor as it now is, including the evidence it just absorbed.
 
-**Cap runaway groups.** Auto-merge is refused when the merged closure would exceed a size
-limit (starting 50 entities) — a runaway closure is the signature of a systematic error —
-and the pair goes to review instead.
+**Cap runaway groups.** Auto-merge is refused when **both** the survivor's closure and the
+absorbed root's closure already hold more than a size limit (starting 50 entities): fusing
+two large accumulated groups is the signature of a systematic error, and the pair goes to
+review instead. A closure that grows by absorbing small fragments one direct verdict at a
+time is not limited, because recognition may legitimately leave many fragments of one
+widely mentioned referent (D167).
 
 **Converge from what changed, independent of arrival order.** When a document adds
 facts, we do **not** re-check the whole registry. The profile refresher records each
@@ -850,8 +853,18 @@ absorbing a small fragment — the common case of a main "Caroline" and a newly 
 "Caroline" with three facts — is not a hub merge and may proceed automatically.
 
 **Reversal is explicit.** An applied merge is never split automatically. An operator
-unmerge replays the snapshot and records a human cannot-link for the pair, so the job does
-not re-merge it.
+unmerge (HTTP, CLI or MCP) replays the snapshot and records a human cannot-link for the
+pair, so the job does not re-merge it.
+
+**Consolidate the merged facts.** A merge only redirects the absorbed entity; its facts
+were adjudicated without ever seeing the survivor's. Each merge therefore re-places the
+smaller side's current facts against the other side through ordinary fact adjudication:
+a duplicate folds into its equivalent (its evidence moves over), and an old state left
+open beside a newer one ("lives in Boston" beside "moved to Denver in June 2023") is
+closed at the newer state's known start. Unmerge replays this backwards.
+
+Auto-merge is on by default: recognition is allowed to split when unsure (D167) precisely
+because this process merges later.
 
 ## 7. Governance — predicate promotion
 
@@ -871,10 +884,12 @@ the split cost are under-researched — registry SYNTHESIS G5.)*
 
 > **Amended by D166.** Merge proposals are no longer HAC clusters. Identity convergence
 > writes one `merge_cluster` row per entity *pair* only where a human gate adds value:
-> when a deployment keeps auto-merge disabled, and for hub or oversized-closure merges.
+> when a deployment keeps auto-merge disabled, and for merges of two hubs or two large closures.
 > Each carries the Jev `p_same` as its confidence and a deterministic id over the pair
 > and its verdict key. A `not_merge` verdict now also records a human cannot-link.
-> Pending HAC proposals are retired at setup.
+> Pending HAC proposals are retired at setup. A minimal identity surface (HTTP, CLI
+> `remember identity …`, MCP) lists and decides these proposals and lists and reverses
+> merges; it is not the deleted general review CLI.
 
 **Build** a thin cluster-review queue over Postgres (no OSS tool offers cluster-queue +
 append-only reversible verdicts + provenance + blast-radius gating). Review **clusters, not

@@ -5734,6 +5734,12 @@ D32, D43's untyped statement, D98, D100–D105.
 
 ## D108. Single canonical PyPI distribution (`remember`), container-first engine (`remember-stack`), and platform CLI
 
+> **Partially amended by [D166](#d166-periodic-identity-convergence-decided-by-jev-with-a-pair-decision-log) (2026-11-30).** The retirement of `remember review` stands,
+> but identity merges are reversible only if someone can reach them: D166 adds a minimal
+> identity surface (HTTP, CLI `remember identity …`, MCP, SDKs) to list recent merges,
+> unmerge, and list and decide pending entity-pair proposals. Fact adjudication stays
+> autonomous.
+
 > **Partially superseded by [D157](#d157-postgresql-18-is-the-reference-server) (2026-11-14).**
 > PostgreSQL 18 replaces every PostgreSQL 19 runtime/image requirement in
 > this entry, including prerelease upgrade policy and the RC-only compiler
@@ -6271,6 +6277,12 @@ absence-based closures indefinitely.
 
 ## D118. Immutable claims, mutable facts, one world-time window
 
+> **Extended by [D166](#d166-periodic-identity-convergence-decided-by-jev-with-a-pair-decision-log) (2026-11-30).** After an identity merge, the smaller side's current
+> facts are re-placed against the survivor's through this writer (support moves, window
+> updates, contradiction records) under the same `application_block` coordination and
+> stored-answer rule, with a transcript that unmerge replays backwards. The streaming
+> contract is unchanged.
+
 > Processing amendments D120–D123 clarify assertion identity, project concise
 > model inputs and add source-backed context nomination. D118's one world window,
 > ordered application and validation/forget authority remain in force.
@@ -6504,6 +6516,11 @@ building a managed mount/download service were also rejected. Full contract:
 [retrieval-access ablations](plan/analysis/locomo_retrieval_access_ablations.md).
 
 ## D126. Configurable System One Jev fact adjudication engine
+
+> **Extended by [D166](#d166-periodic-identity-convergence-decided-by-jev-with-a-pair-decision-log) (2026-11-30).** Jev also decides identity pair verdicts and merge
+> consolidation through this design's System One configuration. Consolidation adds one
+> `succession` Choice that streaming placement does not ask; the streaming question set
+> and its generations are unchanged.
 
 **Default-engine amendment, 2026-11-25 (owner):** Jev is the default fact
 adjudication engine and OpenRouter is its default route
@@ -8949,7 +8966,9 @@ and component versions are unchanged.
 profile-publication convergence boundary and its benchmark `auto_merge_enabled=false`
 rule; D164's batched neighborhood attestation and the unchosen ledger-continuation
 proposal. **Amends:** D24 (pair proposals; `not_merge` records a cannot-link), D22
-(adds identity-verdict calibration). **Preserves:** recognition (D95/D100/D102/D151),
+(adds identity-verdict calibration), D108 (a minimal identity surface exposes merge
+review and unmerge again), D118/D126 (merge consolidation uses the D118 writer and the
+D126 Jev questions plus a consolidation-only succession Choice). **Preserves:** recognition (D95/D100/D102/D151),
 D21's reversibility records and no-chaining rule, D103, D126's System One
 configuration, D164's batched profile refresh and indexed gather.
 
@@ -8967,20 +8986,31 @@ salient facts, source claims and linking facts. Every verdict is stored in
 `identity_pair_verdicts` and reused while its key — both entity ids, both profile input
 hashes (`embedding_text_hash`), the configured Jev model, the question version and the
 state fingerprint — is unchanged. `same` at `p_same ≥ 0.95` merges the two current
-roots directly when `auto_merge_enabled` is on (at most one mutation per root per run,
-refused when both roots are hubs or the closure would exceed 50 members, re-checking
-both profile hashes inside the merge transaction), else writes a pair review proposal;
+roots directly when `auto_merge_enabled` is on — the default, with a setting to turn it
+off — (at most one mutation per root per run, refused only when both roots are hubs or
+both closures already exceed 50 members, re-checking both profile hashes inside the
+merge transaction), else writes a pair review proposal;
 `different` at `p_different ≥ 0.90` writes a permanent `pair_different` cannot-link;
-anything else waits for a profile change. Thresholds and guards are starting points to
-be calibrated on human-labelled pairs (Wilson lower bounds on precision) before
-auto-merge is enabled. A failed check stays queued; no new lock is introduced. HAC,
+anything else waits for a profile change. Thresholds and guards are starting points
+calibrated on human-labelled pairs (Wilson lower bounds on precision) as part of
+release qualification; if swapping the two entities changes more than 2 % of labelled
+outcomes, both orders are asked and must agree. A failed check stays queued; no new
+lock is introduced. Every merge queues **fact consolidation**: the smaller side's
+current facts are re-placed against the other side's through the existing D118 writer
+and D126 Jev questions plus one succession Choice, folding duplicates by support moves
+and capping superseded states at the successor's known world start, bounded to one call
+per incoming fact, stored and idempotent per (merge, fact), and reversed from its
+transcript on unmerge. A minimal agent surface (HTTP, CLI, MCP, both SDKs) lists recent
+merges, unmerges, and lists and decides pending pair proposals. HAC,
 `ConvergingProfileRefresher`, `ClusterConfig` and merged rows' member-local profiles are
 removed; pending HAC proposals are retired at setup, which also re-seeds every profiled
 root once whenever the convergence generation (question, model, state configuration,
 thresholds, guards, auto-merge) changes. Unmerge and `not_merge` verdicts record human
 cannot-links so the job does not re-merge what a person undid. The LoCoMo protocol that
-measures this (conv-42 first) runs with auto-merge on and settles identity with
-`remember ops converge-identities --until-settled` before answering.
+measures this (conv-42 first) runs with auto-merge on and settles identity and
+consolidation with `remember ops converge-identities --until-settled` before answering.
+This is the "merge late" half of the engine's identity model; D167 makes recognition
+split early.
 
 **Context.** Measured on the owner's hosted remember.dev project (aggregates only):
 1,364 active entities, 1,133 profiled, 4,128 lemmas; the largest document touches 609
@@ -8998,20 +9028,27 @@ context; its calibrated per-option probabilities make a threshold meaningful.
 content costs zero convergence. Per-change cost is at most ~15 Jev calls per changed
 root (~$0.00004–$0.00008 each) and a fixed number of set-based statements per 256-entity
 batch; the largest measured document costs an estimated $0.16–$0.77 once, and the
-hosted project's one-time seed ~$0.36–$1.43. With auto-merge off no stored identity
-changes; with it on, identities change after ingestion, so benchmark protocols must
-settle before answering. No extraction, Selection, Claimify, chunking, embedding-input,
+hosted project's one-time seed ~$0.36–$1.43. Consolidation costs ~$0.00008–$0.00021
+per incoming fact (≤ $0.004 for a typical fragment). With auto-merge off no stored
+identity changes; with it on (the default), identities and the survivor's current facts
+change after ingestion, so benchmark protocols must settle before answering. No extraction, Selection, Claimify, chunking, embedding-input,
 normalizer or resolver identity changes; active profiles are unchanged; new paid work is
-Jev calls keyed by the verdict key and the survivor re-embedding any merge causes.
+Jev calls keyed by the verdict key, consolidation calls, and the survivor re-embedding
+and label repair any merge or fact decision causes.
 Applied merges are never split automatically; reversal is explicit unmerge.
 
 **Rejected.** A stricter HAC cut; a generative LLM pair judge; Jev inline in the stages;
 a periodic full-registry sweep as the steady-state mechanism; one work-ledger row per
 entity; all candidates of an entity in one Jev call; merging by transitive closure of
-verdicts; automatic splits; keeping the review queue as the default path.
+verdicts; automatic splits; keeping the review queue as the default path; leaving
+merged duplicates to retrieval; deterministic dedup by equal text; replaying every
+original assertion after a merge; an absolute closure-size cap (it would strand
+split-early fragments).
 
-**Open.** Default of `auto_merge_enabled` after calibration; an agent surface for
-review decisions and unmerge; measured Jev latency and order sensitivity.
+**Resolved (supervisor, following the owner, 2026-11-30).** Auto-merge on by default;
+the minimal agent surface; the order rule; entities without facts as a boundary (under
+D167 they enter the set once their first profile is published); member-local profile
+retirement; fact consolidation after merges. Jev latency remains to be measured.
 
 [Design](plan/designs/periodic_identity_convergence_design.md) ·
 [Analysis](plan/analysis/periodic_identity_convergence_analysis.md) ·

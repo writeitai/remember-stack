@@ -476,19 +476,21 @@ Identity convergence runs after ingestion, in the periodic `converge_identities`
 change which entity `resolve_entity` and the graph return, so answers must not start
 while it is still working. The protocol therefore:
 
-1. pins `REMEMBERSTACK_IDENTITY_AUTO_MERGE_ENABLED=true` and the calibrated thresholds
-   in the worker environment, and requires the identity bindings (configured Jev
+1. pins `REMEMBERSTACK_IDENTITY_AUTO_MERGE_ENABLED=true` (the engine default, pinned
+   explicitly) and the calibrated thresholds in the worker environment, and requires the identity bindings (configured Jev
    model, question version, thresholds, auto-merge) in the readiness report to equal
    the pinned values;
 2. after the sample's readiness report is true, runs
    `remember ops converge-identities --deployment "$REMEMBERSTACK_SELFHOST_DEPLOYMENT_ID" --until-settled`
-   and refuses to answer unless it exits successfully with `remaining = 0`;
+   and refuses to answer unless it exits successfully with `remaining = 0` for both
+   identity checks and merge fact consolidation;
 3. stores the settlement report (merges, cannot-links, review proposals by reason,
    Jev calls and cost) and its SHA-256 in `run.json`, and repeats the readiness check
    before answering; and
 4. performs no human review: review proposals written by the hub or closure guards
    stay pending and are reported, never accepted, so operator action cannot become a
-   hidden answer tool (the D99 rule).
+   hidden answer tool (the D99 rule). The identity administration operations (list,
+   unmerge, decide) are not part of the answer catalog in §6.
 
 With auto-merge off the job writes no identity change and the settlement step is a
 diagnostic only; a protocol identity that measures identity convergence runs with it
