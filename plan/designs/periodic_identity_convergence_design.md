@@ -878,7 +878,10 @@ A failure keeps the item open under §4.3.
    - a step whose fact was changed by a later decision is not forced. It is recorded on
      the item and raises one `review_queue` row of a new kind,
      `consolidation_reversal`, naming the merge, item and facts, for relations and
-     observations alike;
+     observations alike. Its id is item-scoped,
+     `uuid5(deployment, merge_id, fact_kind, fact_id, "consolidation_reversal")`,
+     inserted `ON CONFLICT DO NOTHING`, so a retried reversal never duplicates it and it
+     never collides with the merge-scoped row below;
    - every fact a reversal changed gets the same single-fact repair as §8.5.3 step 4
      (`target_id = uuid5(item key, fact id, "reverse")`, `origin =
      merge_consolidation`), including facts of an outside subject such as Melanie, so
@@ -917,12 +920,14 @@ in, so forget and unmerge can run in either order:
   requested and not finished, set `reversed_at = now()`. The row keeps only ids, the
   outcome and timestamps — no world dates, claim ids or answers — and is no longer
   work: it leaves every due, parked and reversal index.
-- Signal. Whenever forget erases a `folded` or `capped` item of a merge that has
-  already been reversed, or unmerge part 1 meets an `erased` item, the transaction
-  upserts **one** `consolidation_reversal` review row for that merge, with id
+- Signal. Whenever forget erases a `folded` or `capped` item whose reversal is
+  **pending** (`reversal_requested_at IS NOT NULL AND reversed_at IS NULL`), or unmerge
+  part 1 meets an `erased` item, the transaction upserts **one** merge-scoped
+  `consolidation_reversal` review row, with id
   `uuid5(deployment, merge_id, "consolidation_reversal")` and `ON CONFLICT DO NOTHING`.
-  Whichever of forget and unmerge comes second therefore raises the signal exactly once,
-  and a review row is never raised for a merge nobody unmerged.
+  Whichever of forget and unmerge comes second therefore raises the signal exactly once.
+  No row is raised for a merge nobody unmerged, nor for an item whose reversal had
+  already finished (its fact was restored before the erase).
 - Part 2 of unmerge never sees an erased item as work, because erasing already set
   `reversed_at`.
 
