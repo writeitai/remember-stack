@@ -1823,9 +1823,20 @@ def test_a_retained_claim_subset_runs_no_fact_work_before_its_facts_admission(
         )
         == 2
     )
+    # The rig does not run D166's deployment-level identity job either: the
+    # profiles v1's fact work published scheduled its pending cadence slot.
     assert (
         rig.scalar(
-            "SELECT count(*) FROM processing_state WHERE stage <> 'publish_corpus' AND status <> 'succeeded'"
+            "SELECT count(*) FROM processing_state"
+            " WHERE stage = 'converge_identities' AND status = 'pending'"
+        )
+        > 0
+    )
+    assert (
+        rig.scalar(
+            "SELECT count(*) FROM processing_state"
+            " WHERE stage NOT IN ('publish_corpus', 'converge_identities')"
+            " AND status <> 'succeeded'"
         )
         == 0
     )
