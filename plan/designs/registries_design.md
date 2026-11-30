@@ -878,28 +878,31 @@ operation is *splitting* a heavily-used predicate** (D15 flags it; D7 retro-clea
 splits cleanly) — hence start strict with a small core. *(Open: the promotion workflow owner +
 the split cost are under-researched — registry SYNTHESIS G5.)*
 
-## 8. Review tooling (D24)
+## 8. Review tooling (D24, D108, D166)
 
-> **Amended by D108 (2026-09-24, PR #460).** The `remember review` CLI is
-> deleted; no command exposes the queue to humans. The Postgres review-queue
-> store and its append-only verdict records below remain the engine's
-> contract; adjudication is autonomous (D3/D43/D107).
+The engine keeps a thin review queue in PostgreSQL (`review_queue`). Each item is a
+proposal with a status, a verdict and a reversible, provenance-stamped result in
+`resolution_decisions` or `merge_events`. Items are ranked by
+`expected_impact = blast_radius × (1 − confidence)`. Adjudication of facts is autonomous
+(D3/D43/D107); D108 deleted the general `remember review` CLI, and no surface exposes
+fact-review items to humans.
 
-> **Amended by D166.** Merge proposals are no longer HAC clusters. Identity convergence
-> writes one `merge_cluster` row per entity *pair* only where a human gate adds value:
-> when a deployment keeps auto-merge disabled, and for merges of two hubs or two large closures.
-> Each carries the Jev `p_same` as its confidence and a deterministic id over the pair
-> and its verdict key. A `not_merge` verdict now also records a human cannot-link.
-> Pending HAC proposals are retired at setup. A minimal identity surface (HTTP, CLI
-> `remember identity …`, MCP) lists and decides these proposals and lists and reverses
-> merges; it is not the deleted general review CLI.
+Identity is the exception, because a merge must stay reversible by someone who is not
+running spine code (D166):
 
-**Build** a thin cluster-review queue over Postgres (no OSS tool offers cluster-queue +
-append-only reversible verdicts + provenance + blast-radius gating). Review **clusters, not
-pairs**; the queue ranks items by `expected_impact = blast_radius × (1 − confidence)`; hub
-merges never auto-accept. Evidence panel borrows Splink's waterfall; 3-way verdict
-ergonomics from Zingg; cluster-card-with-exclude interaction from OpenRefine. Every action
-appends a reversible, provenance-stamped record to `resolution_decisions`/`merge_events`.
+- **What is queued.** Identity convergence writes one `merge_cluster` item per entity
+  *pair* only where a human gate adds value: when a deployment keeps auto-merge off, and
+  when both entities are hubs (each mentioned in several documents) or both closures are
+  already large. The item carries Jev's `p_same` as its confidence, the reason it was
+  not merged (`blocked_by`), and a deterministic id over the pair and its verdict key, so
+  a replay never duplicates it. Profile-cosine (HAC) cluster proposals are retired at
+  setup. A `consolidation_reversal` item is raised when an unmerge cannot undo a fact
+  consolidation step because the fact changed since.
+- **How it is decided.** A minimal identity surface — HTTP, `remember identity …`, MCP
+  and both SDKs — lists recent merges, unmerges one, and lists and decides pending pair
+  proposals ([design §10.1](periodic_identity_convergence_design.md#101-agent-surface-d136-d141-d154)).
+  `merge` applies the merge as `decided_by = human` and queues fact consolidation;
+  `not_merge` records a human cannot-link. Every action appends a reversible record.
 
 ## 9. Scale & schema (D23)
 

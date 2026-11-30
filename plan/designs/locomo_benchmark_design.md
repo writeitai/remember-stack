@@ -482,8 +482,9 @@ while it is still working. The protocol therefore:
    the pinned values;
 2. after the sample's readiness report is true, runs
    `remember ops converge-identities --deployment "$REMEMBERSTACK_SELFHOST_DEPLOYMENT_ID" --until-settled`
-   and refuses to answer unless it exits successfully with `remaining = 0` for both
-   identity checks and merge fact consolidation;
+   and refuses to answer unless it exits successfully with `remaining = 0`: no identity
+   request or consolidation item left (parked included), no unreversed item, and no
+   pending consolidation label/profile repair (design §10);
 3. stores the settlement report (merges, cannot-links, review proposals by reason,
    Jev calls and cost) and its SHA-256 in `run.json`, and repeats the readiness check
    before answering; and

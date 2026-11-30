@@ -1,6 +1,6 @@
 # Periodic identity convergence decided by Jev (D166)
 
-**Status:** accepted on this PR's merge; not implemented.
+**Status:** D166, accepted 2026-11-30; binding when merged; not implemented.
 **Decision:** [D166](../../decisions.md#d166-periodic-identity-convergence-decided-by-jev-with-a-pair-decision-log).
 **Analysis:** [`periodic_identity_convergence_analysis.md`](../analysis/periodic_identity_convergence_analysis.md)
 (evidence, alternatives, cost model, calibration plan).
@@ -8,8 +8,9 @@
 **Replaces:** the D21/D99 inline neighbourhood convergence (HAC on profile-embedding
 cosine) and D164's batched neighbourhood attestation. D164's batched profile refresh,
 indexed gather SQL and salience indexes remain binding.
-**Does not change:** recognition — the T0–T4 cascade, D100 T4, D102 document-local
-replay, D151 commit checks — which is the subject of a separate decision.
+**Does not change:** recognition — the T0–T4 cascade, T4, D102 document-local replay,
+D151 commit checks. Recognition policy is D167 (conservative recognition); this design
+is the convergence half it relies on.
 
 Written for a cold reader (CLAUDE.md Rule 1). Numbers are starting points to be
 measured (Rule 2); the calibration procedure is in §11.
@@ -75,7 +76,10 @@ of 15 measured proposals were related-but-distinct pairs). See the
 - **Closure.** A root plus every entity that redirects into it.
 - **Profile hash.** `entities.embedding_text_hash`: SHA-256 of the exact profile input
   (canonical name + profile summary + the eight salient facts) under the current entity
-  input policy. Two profiles with the same hash present identical evidence.
+  input policy. Two profiles with the same hash present the same name, summary and
+  salient facts. They do **not** necessarily present the same alias spellings, source
+  claims or facts linking the two entities, which the Jev state also carries (§7.1);
+  §8.1 therefore re-checks the full state before a cached verdict changes anything.
 - **Pair.** Two roots, always stored in canonical order (`entity_id_low <
   entity_id_high`, PostgreSQL `uuid` order), so (A, B) and (B, A) are one pair.
 - **Verdict key.** (pair, low profile hash, high profile hash, configured Jev model,
@@ -98,11 +102,14 @@ CREATE TABLE identity_check_requests (
   requested_at     timestamptz NOT NULL DEFAULT now(),  -- first request time, kept on coalesce
   failed_attempts  integer NOT NULL DEFAULT 0,
   last_error_code  text,                                -- stable D158 code, never content
+  retry_after      timestamptz NOT NULL DEFAULT now(),  -- capped backoff after a failure (§4.3)
+  parked_at        timestamptz,                         -- set after max_attempts failures (§4.3)
   PRIMARY KEY (deployment_id, entity_id),
   FOREIGN KEY (deployment_id, entity_id) REFERENCES entities (deployment_id, entity_id)
 );
-CREATE INDEX ix_identity_check_requests_age
-  ON identity_check_requests (deployment_id, requested_at, entity_id);
+CREATE INDEX ix_identity_check_requests_due
+  ON identity_check_requests (deployment_id, retry_after, requested_at, entity_id)
+  WHERE parked_at IS NULL;
 COMMENT ON TABLE identity_check_requests IS
   'D166 needs-identity-check set: one row per active entity whose published profile changed since its last completed identity check. Coalescing; request_seq guards deletion against a newer change.';
 ```
@@ -115,16 +122,22 @@ single-entity `_commit_if_current` — for every entity whose row it **wrote** (
 executes one set-based statement:
 
 ```sql
+SELECT pg_advisory_xact_lock_shared(hashtextextended(:deployment_id || ':identity-requests', 0));
+
 INSERT INTO identity_check_requests (deployment_id, entity_id)
-SELECT :deployment_id, ids.entity_id FROM unnest(CAST(:entity_ids AS uuid[])) AS ids(entity_id)
+SELECT :deployment_id, ids.entity_id
+FROM unnest(CAST(:entity_ids AS uuid[])) AS ids(entity_id)
+ORDER BY ids.entity_id                      -- one global row order: no deadlock between writers
 ON CONFLICT (deployment_id, entity_id) DO UPDATE
   SET request_seq = nextval('identity_check_request_seq'),
-      failed_attempts = 0,
-      last_error_code = NULL;
+      failed_attempts = 0, last_error_code = NULL,
+      retry_after = now(), parked_at = NULL;   -- a new profile releases a parked request
 ```
 
 and enqueues the next cadence slot (§4.1) in the same transaction when at least one row
-was written. Consequences:
+was written. The shared advisory lock is the writer half of the wake-up handshake in
+§4.1. Every statement that inserts, updates or deletes several request rows orders its
+input by `entity_id`. Consequences:
 
 - A first profile of a newly minted entity is a write, so new entities are covered
   without a separate mint hook. An entity with no facts has no profile and nothing to
@@ -154,12 +167,28 @@ pattern as D155's corpus verification
   content_hash = IDENTITY_CONVERGENCE_VERSION`.
 
 Every trigger in one interval maps to the same deterministic row, so the ledger's
-idempotent insert coalesces them. **No lost wake-up:** a trigger always enqueues a row
-whose `not_before` is in the future on the database clock, so that row cannot already
-be running; a request written while a run is in flight is always seen by a later row.
-A run that leaves requests behind (budget reached, or failures) enqueues the next slot
-itself. Deployment setup enqueues one slot whenever requests exist, so a dead-lettered
-row cannot strand the set. There is no scheduler process and no mutable timer row.
+idempotent insert coalesces them. There is no scheduler process and no mutable timer row.
+
+**No lost wake-up, independent of timing.** The danger is a trigger whose request is
+still uncommitted when the slot row it attached to is claimed: the run reads an empty
+set, succeeds, and nothing is left to wake for the request that commits a moment later.
+Two rules close this without depending on how long any transaction takes:
+
+1. A trigger whose enqueue executes at or after a slot's start computes a later slot,
+   because `slot` comes from the database clock and a row is claimable only once
+   `now() ≥ not_before`. Only triggers whose enqueue ran *before* the claimed slot began
+   can attach to it.
+2. Every request writer holds the deployment's `identity-requests` advisory lock in
+   **shared** mode for the rest of its transaction (§3.2). After its last batch, a run
+   takes the same lock in **exclusive** mode in a short transaction. That waits until
+   every in-flight writer has committed or rolled back; the run then re-reads whether any
+   due request or open consolidation item exists and, if so, enqueues the next slot
+   (§4.3). A writer that starts after the exclusive lock is released enqueues a later slot
+   by rule 1.
+
+The lock is held only for the duration of the writers' own short transactions and the
+run's final check; it has no timeout of its own and no correctness depends on timing.
+Deployment setup also enqueues one slot whenever due requests exist.
 
 The stage belongs to the `llm` worker class (D146) and runs only when the facts layer
 is enabled (D143).
@@ -170,16 +199,18 @@ A run repeats the following batch loop until the set is empty, the run budget
 (`run_budget_s`, starting 900 s — half the hosted 1,800 s task limit) is spent, or a
 provider-availability failure occurs:
 
-1. **Take a batch.** Read up to `batch_entities` (starting 256) requests, oldest
-   `requested_at` first, with their `request_seq`, skipping entities this run has
-   already taken (a run takes each request at most once; whatever remains is handled
-   by the next slot). Plain read; no row locks are held across provider calls.
+1. **Take a batch.** Read up to `batch_entities` (starting 256) **due** requests
+   (`parked_at IS NULL AND retry_after <= now()`), oldest `requested_at` first, through
+   `ix_identity_check_requests_due`, with their `request_seq`, skipping entities this run
+   has already taken (a run takes each request at most once; whatever remains, including
+   a request healed in step 2, is handled by the next run). Plain read; no row locks are
+   held across provider calls.
 2. **Resolve and heal.** Load each requested entity's root, status and current
    profile columns in one statement. Requests for entities that are no longer active
    roots are completed (the survivor carries its own request when its profile changes).
    For roots whose profile columns are empty, call the base `refresh_many` on them
    (D164 batched, debounced): if it publishes a profile, the publication bumps the
-   request and the entity is processed in a later batch; if the entity has no
+   request and the entity is processed by the next run; if the entity has no
    evidence, the request is completed; contention leaves the request for the next run.
 3. **Nominate** candidates for the whole batch (§5).
 4. **Look up cached verdicts** for all nominated pairs in one statement and keep the
@@ -202,42 +233,73 @@ WHERE r.deployment_id = :deployment_id
 ```
 
 A request is completed only when every one of its pairs reached an outcome in this run.
-A pair left for a later run by the one-mutation-per-root rule (§8.2) keeps the request;
-the next run reprocesses it from cached verdicts without a provider call. A request
-whose check had any failed Jev call is not completed either; its
-`failed_attempts` increments and `last_error_code` records the stable error code.
-After `failed_attempts` reaches 5 (starting point) every further failure logs at
-ERROR with code `identity_check_failing` (D158), and the request stays queued.
+A pair left for a later run by the one-mutation-per-root rule (§8.2) keeps the request.
+In the next run, pairs whose two profile hashes are unchanged reuse their cached verdict
+without a provider call; a pair whose survivor changed (the merge changed its profile)
+is asked again, which is the point of the rule. A request whose check had any failed
+Jev call is not completed either; it is retried under §4.3.
 
-After its verdict batches, and under the same budget, the run drains open fact
-consolidation items oldest merge first (§8.5). A run that leaves requests or open items
-behind enqueues the next slot.
+After its verdict batches, and under the same budget, the run drains due fact
+consolidation items, oldest first (§8.5), then performs the §4.1 final check.
 
 If any Jev call fails with a provider-availability error after the adapter's bounded
 retries, the run finishes the current batch's writes and stops opening new batches;
 the next slot retries.
 
+### 4.3 Failures: backoff, parking and release
+
+A request or consolidation item whose work failed is not retried every minute forever,
+and it never blocks healthy work behind it:
+
+- **Backoff.** Each failure increments `failed_attempts`, records the stable error code,
+  and sets `retry_after = now() + min(interval_s × 2^(failed_attempts − 1), 6 h)`
+  (starting points). Batches take only due rows, so a failing row never occupies the
+  head of the queue.
+- **Parking.** At `max_attempts` failures (starting 8) the row is **parked**
+  (`parked_at` set) and logged once at ERROR with code `identity_check_parked` or
+  `merge_consolidation_parked` (D158). Parked rows are never taken by a run.
+- **Release.** A parked request is released by the next profile change of its entity
+  (the §3.2 upsert resets it), by a generation reseed (§9), or by
+  `remember ops converge-identities --retry-parked`. A parked consolidation item is
+  released by a generation reseed that changes `MERGE_CONSOLIDATION_VERSION` or by the
+  same operations flag.
+- **Scheduling.** The next slot is enqueued only while due or backing-off rows exist, for
+  the slot containing `max(next slot start, min(retry_after))`. When every remaining row
+  is parked, nothing is enqueued: an idle or fully parked deployment costs nothing.
+  `remember ops inspect` and the settle report list parked rows, so they are visible,
+  and a settle with parked rows does not report success (§10).
+
 ## 5. Nomination
 
 Nomination is recall-oriented, cheap and indexed. It never decides.
 
-1. **By spelling.** Gather candidates for every alias spelling of every batch root with
-   D164's indexed gather (`_GATHER_NEIGHBORHOOD_MANY`: trigram similarity ≥ 0.3 via
-   `ix_aliases_lemma_trgm`, or a shared Daitch–Mokotoff phonetic code via
-   `ix_aliases_lemma_dm`, resolved to current roots), extended to return the trigram
-   similarity of the matching spellings. Rank each source root's candidates by best
+1. **By spelling.** Expand every batch root to its closure (aliases stay on the entity
+   they were recorded for, so a survivor's spellings include its absorbed members'), then
+   gather candidates for all those spellings with D164's indexed gather
+   (`_GATHER_NEIGHBORHOOD_MANY`: trigram similarity ≥ 0.3 via `ix_aliases_lemma_trgm`, or
+   a shared Daitch–Mokotoff phonetic code — a sound-alike code for names — via
+   `ix_aliases_lemma_dm`, resolved to current roots), with
+   `set_config('pg_trgm.similarity_threshold', '0.3', true)` pinned in the transaction as
+   D164 §2.1 requires, and extended to return the trigram similarity of the matching
+   spellings. Rank each source root's candidates by best
    similarity, then by entity id, and keep `name_candidates` (starting 10).
 2. **By profile vector.** One lateral nearest-neighbour query over
-   `ix_entities_embedding_hnsw` for all batch roots, restricted to active roots with an
-   embedding under the configured model and entity input policy, with
-   `hnsw.iterative_scan = 'strict_order'` so the filter cannot starve the result (the
-   D142 nomination pattern). Keep `vector_candidates` (starting 5) whose cosine
-   similarity is at least `vector_min_similarity` (starting 0.80). This catches
-   duplicates whose names do not resemble each other, such as a nickname.
+   `ix_entities_embedding_hnsw` for all batch roots. Inside the lateral subquery only the
+   cheap row filters the index scan can satisfy quickly are applied — active status, the
+   configured embedding model and entity input policy — with
+   `hnsw.iterative_scan = 'strict_order'` (the D142 nomination pattern) and `LIMIT
+   vector_candidates + 1` (starting 5 + 1). The source entity itself and the
+   `vector_min_similarity` floor (starting 0.80) are applied **outside** the limit, so a
+   root with few close neighbours never drives the index scan to its tuple ceiling. This
+   catches duplicates whose names do not resemble each other, such as a nickname.
 3. **Filter.** Drop the root itself, candidates in the same closure, candidates
    without a current published profile, and pairs with an **effective cannot-link**
    (`resolution_exclusions.is_effective` with basis `supported_different`,
-   `pair_different` or `human`).
+   `pair_different` or `human`) between **any member of one closure and any member of
+   the other**. Cannot-links are recorded between the entities that existed when they
+   were written; after one of them is absorbed into another root, the constraint still
+   binds the whole closure. The check is one indexed lookup over the cross product of
+   both closures' member ids, and §8.2 repeats it inside the merge transaction.
 
 The union is at most 15 candidates per changed root. Nomination asymmetry does not
 lose pairs: when a candidate's own profile later changes, its own check nominates by
@@ -256,7 +318,7 @@ CREATE TABLE identity_pair_verdicts (
   served_model       text NOT NULL,   -- model the provider reported, recorded verbatim
   question_version   text NOT NULL,   -- IDENTITY_PAIR_QUESTION_VERSION
   state_fingerprint  text NOT NULL,   -- hash of the state-building settings (§7.1)
-  state_hash         text NOT NULL,   -- SHA-256 of the canonical JSON state sent; audit only
+  state_hash         text NOT NULL,   -- SHA-256 of the canonical JSON state sent (§8.1 re-check)
   choice             text NOT NULL CHECK (choice IN ('same','different','insufficient')),
   p_same             real NOT NULL,
   p_different        real NOT NULL,
@@ -276,7 +338,9 @@ COMMENT ON TABLE identity_pair_verdicts IS
 
 - **Lookup.** One statement joins the nominated pairs (`unnest` of low/high arrays)
   to this table by primary key and compares the five key columns with current values.
-  Equal → reuse, no provider call. Different or missing → ask.
+  Equal → reuse, no provider call. Different or missing → ask. The key is cheap to
+  compare for every nominated pair; the full state is rebuilt only when a cached verdict
+  is about to change something (§8.1).
 - **Write.** `INSERT … ON CONFLICT (deployment_id, entity_id_low, entity_id_high) DO
   UPDATE` replaces the row. The table therefore holds the **latest** verdict per pair:
   storage is bounded by the number of nominated pairs, not by how often a pair was
@@ -375,9 +439,15 @@ switching it re-asks every pair once.
 
 ### 7.3 Provider, routing and metering
 
-The job uses the deployment's System One client exactly as D126 configures it
-(`TypeSafeSettings`, the OpenRouter route by default, ZDR routing and its refusals,
-no generative fallback), whether or not fact adjudication uses Jev. Each call is
+The job uses the deployment's System One configuration from D126 (`TypeSafeSettings`,
+the OpenRouter route by default, and zero-data-retention routing — ZDR, OpenRouter's
+mode in which the provider keeps no copy of the request — with its refusals), whether
+or not fact adjudication uses Jev. It is composed with the **primary Jev client only**:
+the optional D126 availability backup (`REMEMBERSTACK_TYPESAFE_BACKUP=openai_decisions`)
+is never used for identity or consolidation. Its probabilities are not calibrated
+against these thresholds and would be cached under the Jev model key. A Jev outage
+simply leaves rows queued under §4.3 until Jev returns. There is no generative
+fallback. Each call is
 metered on the run's work-attempt meter with `tier = "identity_pair_jev"` and
 `call_key = "identity_pair:{low}:{high}:{verdict_key_hash[:16]}"`; calls made by the
 operations command (§10) go to the operational surface-cost ledger, like setup
@@ -393,8 +463,19 @@ backfill.
 | `different` | `choice = different` and `p_different ≥ different_threshold` (0.90) | permanent cannot-link: `resolution_exclusions` row, basis `pair_different`, effective |
 | anything else | — | nothing; the pair is re-asked only when either profile hash, the model, question or state configuration changes |
 
-Cannot-links use the resolver's existing conflict rule: an effective or human row is
-never overwritten; an ineffective legacy row may be revalidated. `reason` records
+**Re-check before acting on a cached verdict.** The verdict key covers both profile
+hashes, but the state also carries alias spellings, source claims and facts linking the
+two entities (§7.1), which can change without changing either profile hash — for
+example a new relation between two entities whose eight salient facts are all
+higher-ranked. Before a *cached* verdict merges, proposes or writes a cannot-link, the
+job rebuilds that pair's state and compares its hash with `state_hash`; on a mismatch it
+asks Jev again and acts on the new answer. A verdict asked in the same run already
+matches. Pairs whose verdict leads to no action are never rebuilt, so the check costs
+SQL only for the few pairs about to change something.
+
+Automatic `pair_different` cannot-links use the resolver's existing conflict rule: an
+effective or human row is never overwritten; an ineffective legacy row may be
+revalidated. `reason` records
 `identity-pair:{question_version}:{served_model}:p_different={p}` (ids and versions
 only). Because the pair is filtered out of nomination from then on, it is never asked
 again.
@@ -442,7 +523,10 @@ Each merge is one transaction:
 1. Take `{deployment}:identity-epoch` exclusive (as `apply_merge` already does).
 2. Re-read both entities `ORDER BY entity_id FOR UPDATE`; require both active roots,
    both `embedding_text_hash` values equal to the verdict's, and no effective
-   cannot-link. Recompute both guards. Any failure skips the pair.
+   cannot-link between any member of one closure and any member of the other (§5 step
+   3). A changed root or hash skips the pair: whatever changed it already re-queued the
+   entity. Recompute both guards; a guard that now refuses routes the pair to a review
+   proposal (§8.3) instead of dropping it.
 3. Call the existing `apply_merge` (survivor = the older root by `created_at`, then id;
    `decided_by = 'auto'`; `trigger_lemmas = '{}'`; `evidence = {"basis":
    "identity_pair_verdict", "question_version", "model", "served_model", "p_same",
@@ -469,7 +553,8 @@ guard or closure guard — the job writes one `review_queue` row:
 - `candidate = {"origin": "identity_pair", "survivor_id", "absorbed_ids": [id],
   "p_same", "served_model", "question_version", "blocked_by": "auto_merge_disabled" |
   "hub_guard" | "closure_guard"}`; `confidence = p_same`; `blast_radius` = the combined
-  D24 measure; `expected_impact = blast_radius × (1 − p_same)`.
+  D24 measure summed over **both closures' members** (`apply_merge` leaves each member's
+  `mention_count` on its own row); `expected_impact = blast_radius × (1 − p_same)`.
 - Any older pending proposal for the same pair is marked `auto_resolved` with a note
   naming the replacement.
 
@@ -480,13 +565,18 @@ hub merges. Applying a proposal is the existing `decide_merge`.
 ### 8.4 Human verdicts are cannot-links too
 
 - `decide_merge(verdict="not_merge")` writes an effective `human` cannot-link between
-  the proposal's survivor and each absorbed id, in the verdict transaction.
+  the proposal's survivor and each absorbed id, in the verdict transaction. Human
+  cannot-links use an **unconditional** upsert: an existing automatic row
+  (`supported_different`, `pair_different`, `legacy_binary`) for the same pair is
+  upgraded to `basis = human`, `created_by = human`, effective, with retirement columns
+  cleared. Only the automatic rules above refuse to overwrite.
   `decide_merge(verdict="merge")` applies the merge with `decided_by = 'human'` and
   queues consolidation exactly as §8.2 does.
-- Unmerge (kept as the reversible undo, moved to the identity module) first reverses
-  the merge's fact consolidation (§8.5.4), then replays the membership snapshot, and
-  writes an effective `human` cannot-link between the two entities. Otherwise the job
-  would re-ask the pair, receive `same` again and re-merge what an operator just undid.
+- Unmerge (kept as the reversible undo, moved to the identity module) replays the
+  membership snapshot, writes an effective `human` cannot-link between the two
+  entities (same upsert), and reverses the merge's fact consolidation (§8.5.4).
+  Without the cannot-link the job would re-ask the pair, receive `same` again and
+  re-merge what an operator just undid.
 
 ### 8.5 Fact consolidation after a merge
 
@@ -503,6 +593,7 @@ Today:
   `subject_entity_id = ANY(closure members)`), so evidence arriving after the merge is
   placed correctly. But facts adjudicated before the merge, under two separate
   entities, never meet: adjudication is streaming, one incoming assertion at a time.
+- The default Jev path never closes a superseded state (D126 keeps `updates` empty).
 - The survivor's profile aggregates the closure, so duplicates also crowd its eight
   salient facts with near-identical statements whose evidence is split.
 
@@ -510,11 +601,29 @@ Example (LoCoMo style). Fragment A of "Caroline" holds "Caroline lives in Boston
 (open) and "Caroline attends an LGBTQ support group" (2 sources). Fragment B holds
 "Caroline attends an LGBTQ support group" (1 source) and "Caroline moved to Denver in
 June 2023". After the merge, the survivor shows the support-group fact twice with
-split evidence counts, and "lives in Boston" stays open beside the Denver move.
+split evidence counts, and "lives in Boston" stays open beside the Denver move. The
+same happens one hop away: "Melanie met Caroline" recorded once against each fragment
+becomes two identical relations from Melanie's side.
 
-**8.5.1 Work items.** The merge transaction inserts one row per current fact of the
-*smaller* side (by current fact count; ties take the absorbed side), the **incoming**
-side, into:
+Vocabulary used below. An **application** is the stored record of one claim's assertion
+being placed on a fact (`fact_applications`); a fact's evidence is the set of
+applications pointing at it. **`application_block`** is the existing D118 coordination
+for writing one subject entity's facts: it takes the deployment identity lock in shared
+mode and the advisory locks of that subject's closure and the touched facts in a fixed
+order, so two writers of the same subject's facts cannot interleave. **Snapshot
+revalidation** means the inputs read before an unlocked model call are read again under
+those locks and compared by hash before anything is written; a mismatch discards the
+answer and retries.
+
+**8.5.1 Work items.** The merge transaction inserts, in one set-based statement ordered
+by fact id, one row per current fact (`invalidated_at IS NULL` with current supporting
+evidence) on the **incoming** side — the side with fewer current facts; ties take the
+absorbed side:
+
+- every relation and observation whose **subject** is in the incoming side's closure;
+  and
+- every relation whose **object** is in the incoming side's closure and whose subject
+  is outside both closures (the "Melanie met Caroline" shape).
 
 ```sql
 CREATE TABLE merge_consolidation_items (
@@ -522,78 +631,140 @@ CREATE TABLE merge_consolidation_items (
   merge_id          uuid NOT NULL REFERENCES merge_events,
   fact_kind         text NOT NULL CHECK (fact_kind IN ('relation','observation')),
   fact_id           uuid NOT NULL,                 -- the incoming fact
+  created_at        timestamptz NOT NULL DEFAULT now(),
   question_version  text NOT NULL,                 -- MERGE_CONSOLIDATION_VERSION
   snapshot_hash     text,                          -- consumed inputs of the stored answer
-  answer            jsonb,                         -- stored Jev answer (ids, choices, probabilities)
-  outcome           text CHECK (outcome IN ('distinct','folded','capped','contradiction','below_floor')),
-  transcript        jsonb,                         -- ids moved, target fact, window before/after
+  answer            jsonb,                         -- stored Jev answer (handles, choices, probabilities)
+  outcome           text CHECK (outcome IN ('distinct','folded','capped','below_floor','dropped')),
+  transcript        jsonb,                         -- ids moved, target fact, windows before/after
   failed_attempts   integer NOT NULL DEFAULT 0,
+  retry_after       timestamptz NOT NULL DEFAULT now(),
+  parked_at         timestamptz,
   completed_at      timestamptz,
   reversed_at       timestamptz,                   -- set when an unmerge reversed it
   PRIMARY KEY (deployment_id, merge_id, fact_kind, fact_id)
 );
-CREATE INDEX ix_merge_consolidation_open
-  ON merge_consolidation_items (deployment_id, merge_id) WHERE completed_at IS NULL;
+CREATE INDEX ix_merge_consolidation_due
+  ON merge_consolidation_items (deployment_id, retry_after, created_at, merge_id)
+  WHERE completed_at IS NULL AND parked_at IS NULL;
+CREATE INDEX ix_merge_consolidation_unreversed
+  ON merge_consolidation_items (deployment_id, merge_id)
+  WHERE completed_at IS NOT NULL AND reversed_at IS NULL;
 ```
 
-Current facts are rows with `invalidated_at IS NULL` and current supporting evidence.
-Self-relations created by the merge (both endpoints now in one closure) are incoming
-facts like any other.
+**8.5.2 The question.** For each due item the run builds the ordinary D121 concise
+presentation (the bounded, handle-based JSON that D126 already sends: facts appear as
+`F1…Fn`, source claims as `C1…Cn`, handles local to one call) with the incoming fact as
+the assertion — its statement, chosen window and current supporting claims — and, as
+candidates, the other side's facts with the same subject root (for object-side items:
+relations with the same subject and predicate whose object is in the other closure),
+chosen by the existing `application_snapshot` nomination: exact triple or statement
+first, then full-text relevance, at most 20. If no candidate is nominated, the item
+completes as `distinct` with no provider call (D126's empty-candidate short-circuit).
+Otherwise Jev answers four Choices in one call (`MERGE_CONSOLIDATION_VERSION`, starting
+`merge-consolidation-2026.11a`):
 
-**8.5.2 The decision.** The `converge_identities` run drains open items after its
-verdict batches, under the same run budget. For each item it builds the ordinary D121
-concise presentation with the incoming fact as the assertion (its statement, chosen
-window and current supporting claims as C-names) and, as candidates, the other side's
-facts chosen by the existing `application_snapshot` nomination (exact triple or
-statement first, then full-text relevance, at most 20). If no candidate is nominated,
-the item completes as `distinct` with no provider call (D126's empty-candidate
-short-circuit). Otherwise Jev answers, in one call:
+- `match`: D126's wording and options (`F1…Fn`, `NEW`).
+- `stance`: `supports`, `contradicts`, `not_applicable`.
+- `window_action`: `keep` (keep the matched fact's window) or `use_incoming` (take the
+  incoming fact's chosen window and its window claims) — the consolidation form of D126's
+  `use_claim`, because an incoming *fact* has a chosen window, not one claim.
+- `succession`: for each candidate `Fk`, `Fk` ("the incoming fact is the later state
+  and ends `Fk`, e.g. a new residence replacing an old one") and `Fk_later` ("`Fk` is
+  the later state and ends the incoming fact"), plus `none`. Only candidates whose
+  later-state start would be known are offered, so the option list stays at most 41.
 
-- D126's `match`, `stance` and `window_action` Choices, unchanged; and
-- one consolidation-only Choice, `succession`: for each candidate `Fk`, option `Fk`
-  ("the incoming fact is the later state and ends `Fk`, e.g. a new residence replacing
-  an old one") and option `Fk_later` ("`Fk` is the later state and ends the incoming
-  fact"), plus `none`. It exists because the streaming Jev path never caps a
-  predecessor (D126 §1C keeps `updates` empty), while facts from two fragments are
-  exactly where a superseded state was never shown its successor.
+The answer is stored on the item with its snapshot hash; a retry whose snapshot is
+unchanged reuses it without a provider call (the D118 §4 stored-answer rule).
 
-`MERGE_CONSOLIDATION_VERSION` (starting `merge-consolidation-2026.11a`) names this
-question set. The answer is stored on the item with its snapshot hash; a retry whose
-snapshot is unchanged reuses it without a provider call (the D118 §4 stored-answer
-rule).
+**8.5.3 Decision and application.** Every gate uses the **probability of the chosen
+option** (not the derived confidence), at the D126 floor of 0.75. Precedence is fixed:
 
-**8.5.3 Applying it through the existing writer.** The decision is translated into a
-D118 fact decision and applied by `apply_fact_decision` under the same coordination
-as streaming adjudication — `application_block` on the survivor root (identity epoch
-shared, canonical entity and fact locks), snapshot revalidation, no model call under
-locks — through an entry point that records the transcript on the consolidation item
-instead of an application receipt:
+| Order | Condition | Outcome |
+|---|---|---|
+| 1 | `match = Fk` with P ≥ 0.75 and `stance = supports` with P ≥ 0.75 | **fold** |
+| 2 | otherwise, `succession = Fk` or `Fk_later` with P ≥ 0.75 and the cap is valid (below) | **cap** |
+| 3 | otherwise, any choice clears the floor (`NEW`, `none`, or `contradicts`) | **distinct** — both facts and all their evidence stay visible; a contradiction stays as two facts whose testimony disagrees |
+| 4 | nothing clears the floor | **below_floor** — nothing changes |
 
-| Answer (D126 confidence floor, 0.75, applies) | Effect |
-|---|---|
-| `match = Fk`, `stance = supports` | **fold**: `support_moves` re-point every application supporting the incoming fact to `Fk` (evidence links and counts recompute as for any support move); `window_action` may revise `Fk`'s window as in streaming; the emptied incoming fact is invalidated with adjudication outcome `consolidated_into` naming `Fk` and the item |
-| `match = Fk`, `stance = contradicts` | **contradiction**: both facts stay; the incoming fact's contradiction of `Fk` is recorded through the writer's existing contradiction outcome |
-| `succession = Fk` or `Fk_later` with the later fact's start known | **cap**: an `updates` entry ends the earlier fact at the later fact's world start (never `now()` or publication time, D118 §3.2); an unknown start caps nothing |
-| `match = NEW`, `succession = none`, or below the floor | **distinct / below_floor**: nothing changes |
+Application is a dedicated **consolidation entry point** next to `apply_fact_decision`.
+It does not synthesize a streaming `FactApplicationDecision`: there is no incoming
+application, and streaming validation (one unapplied incoming application, at most
+100 assertions) does not describe a whole-fact operation. It reuses the writer's
+low-level primitives — the `fact_applications` support-pointer update, `_recount_link`,
+`_recount_fact`, the window update with its before/after transcript, the adjudication
+row insert, and `enqueue_fact_projection_repair` — in one transaction per item:
 
-The writer's existing projection repair invalidates the survivor's profile and label
-work; the profile refresh that follows re-queues the survivor for identity checks.
+1. Take `application_block` on the **incoming fact's subject root** (for an object-side
+   item that is the outside subject, e.g. Melanie, which also covers the candidates
+   because they share that subject). Lock the item row `FOR UPDATE`, require
+   `completed_at IS NULL`, and require its `merge_events` row to have `reversed_by IS
+   NULL`; otherwise drop the work (`outcome = dropped`). Revalidate the snapshot hash.
+2. **Fold:** re-point **every** application of the incoming fact — both stances, paged,
+   no assertion cap — to `Fk`; recompute the touched evidence links and both facts'
+   counts; with `window_action = use_incoming` at P ≥ 0.75, replace `Fk`'s window with
+   the incoming fact's window and window claims (the window check below applies);
+   invalidate the emptied incoming fact with a new adjudication outcome
+   `consolidated_into` naming `Fk` and the item. The transcript records every moved
+   application id and `Fk`'s previous window. Consolidation never changes
+   `contradiction_group`.
+3. **Cap:** end the earlier fact at the later fact's world start, only if the later
+   start is known and the earlier fact's start is unknown or strictly earlier (never
+   `now()` or publication time, D118 §3.2). The result must satisfy the fact window
+   check (`p9_30_0051` `_WINDOW_CHECK`): an `open` earlier window becomes the later
+   fact's start precision; an `unknown` earlier window becomes `valid_until` only with
+   that precision; `window_claim_ids` becomes the earlier fact's plus the later fact's
+   window claims, so it is never empty. A cap that cannot satisfy the check is not
+   applied and the item completes as `distinct`. The transcript records the previous
+   window.
+4. Write the transcript, outcome and `completed_at`. Queue label and profile repair per
+   changed fact with `enqueue_fact_projection_repair(target_kind = <fact kind>,
+   target_id = uuid5(item key, fact id), payload = {fact id, "origin":
+   "merge_consolidation"}, invalidate_profiles = False)` — the single-fact repair form
+   the D140 window review already uses, which `LabelFactsHandler` accepts. Profiles are
+   kept, not cleared: the label stage's profile refresh re-embeds only if a profile input
+   actually changed, and that publication re-queues the survivor for identity checks.
 
-**8.5.4 Reversal on unmerge.** Unmerge reverses the merge's completed items in
-reverse completion order before replaying the membership snapshot, each under the same
-writer coordination: a fold moves exactly the recorded applications back to the
-original fact and reopens it (adjudication outcome `reopened_unmerge`); a cap restores
-the recorded previous window; a contradiction record is withdrawn. If a later decision
-has since changed a recorded fact or window, that step is not forced: the existing
-unmerge supersession ripple (`_flag_ripple`, registries §11.3) flags the pair for
-review instead. Items are marked `reversed_at`; open items are deleted.
+A failure keeps the item open under §4.3.
 
-**8.5.5 Bounds and failure.** One merge queues at most the smaller side's current
-facts, and each item makes at most one Jev call. A failed call keeps the item open
-(`failed_attempts` increments, the D158 code `merge_consolidation_failing` logs at
-ERROR from 5 attempts on). Consolidation never blocks identity checks; the settle
-command (§10) waits for both. A deployment can never end with half-applied items: each
-item's decision, evidence moves, window changes and transcript commit together.
+**8.5.4 Reversal on unmerge.** Unmerge has two parts.
+
+1. **One short transaction** under `{deployment}:identity-epoch` exclusive: lock the
+   `merge_events` row `FOR UPDATE`, require `reversed_by IS NULL`, replay the membership
+   snapshot, write the reversal event and the human cannot-link, and delete the merge's
+   **open** consolidation items. Because an item's apply locks its row and re-checks
+   `reversed_by` (§8.5.3 step 1), no item can complete after this commits.
+2. **Bounded per-item reversals**, newest completed item first, each in its own
+   transaction under `application_block` on the affected fact's subject root (identity
+   lock shared, so ingestion continues), idempotent through `reversed_at`:
+   - *fold:* move back exactly the recorded applications that still point at `Fk`,
+     recompute both facts, restore `Fk`'s recorded window if it is still the one the fold
+     wrote, and reopen the incoming fact with a new adjudication outcome
+     `reopened_unmerge`;
+   - *cap:* restore the recorded window if the fact's current window still equals the
+     capped one;
+   - a step whose fact was changed by a later decision is not forced. It is recorded on
+     the item and raises one `review_queue` row of a new kind,
+     `consolidation_reversal`, naming the merge, item and facts, for relations and
+     observations alike.
+
+   Unmerge runs these reversals before returning. If it is interrupted, the job drains
+   completed-but-unreversed items of reversed merges (`ix_merge_consolidation_unreversed`)
+   on its next run, so the reversal always finishes.
+
+Belief history stays correct: `consolidated_into` is a close event and
+`reopened_unmerge` a reopen event in `rememberstack_graph_internal.fact_believed_at` and
+in `lifecycle.py`'s reopen SQL, beside `retracted_source_removal`/`invalidated` and
+`reopened_unarchive`. A belief-as-of read inside the consolidated interval therefore
+sees the folded fact closed, and unarchive does not reopen a fact that consolidation
+closed.
+
+**8.5.5 Bounds, forget and failure.** One merge queues at most the smaller side's
+current facts plus the object-side relations into it, and each item makes at most one
+Jev call. Forget (D159 sweep step 1) deletes every consolidation item whose `fact_id`,
+moved applications or recorded window claims belong to the forgotten document; an item
+whose fact no longer exists completes as `dropped`. A later unmerge cannot replay an
+erased item; it raises the same `consolidation_reversal` review row for the merge.
 
 ## 9. Generation seeding at setup
 
@@ -612,7 +783,9 @@ current generation. If they differ, it:
    proposal replaced by pair verdicts" (idempotent; also retires proposals written by a
    previous-release worker during a rolling upgrade);
 2. inserts every active root with a published profile into `identity_check_requests`
-   in keyset pages of 10,000 (the §3.2 statement);
+   in keyset pages of 10,000 ordered by entity id (the §3.2 statement, which also
+   releases parked requests); if `MERGE_CONSOLIDATION_VERSION` changed, it also releases
+   parked consolidation items;
 3. enqueues a slot, then records the new generation.
 
 An interrupted seed simply runs again at the next setup. Because thresholds and
@@ -638,6 +811,7 @@ once (§13).
 | `aliases_per_entity` / `sources_per_entity` / `max_chars_per_text` | 10 / 3 / 400 | §7.1 |
 | `interval_s` | 60 | Cadence slot length (§4.1) |
 | `batch_entities` / `run_budget_s` / `jev_concurrency` | 256 / 900 / 8 | §4.2 |
+| `max_attempts` / `max_backoff_s` | 8 / 21,600 | §4.3 backoff and parking |
 
 The settings, the configured model and the question version are reported as
 non-secret readiness bindings, like the other model bindings, so a benchmark run pins
@@ -645,17 +819,27 @@ them.
 
 Operations (`remember ops`, D159 pattern):
 
-- `remember ops converge-identities --deployment ID [--until-settled]` runs the same
-  run loop in-process. With `--until-settled` it repeats runs until both the request
-  set and the open consolidation items are empty, exits non-zero if a run completes no
-  request or item and applies no merge while work remains, and prints a JSON report
-  (runs, checks, pairs nominated, cached, asked, verdict counts by outcome, merges,
-  cannot-links, proposals, consolidation outcomes, Jev calls and cost, remaining). The
-  loop terminates: every merge reduces the number of roots, every other verdict
-  completes a request, each merge queues a finite set of items, and a re-queued
-  survivor whose pairs are unchanged completes from cached verdicts.
-- `remember ops inspect` reports the set size, the oldest request age, open
-  consolidation items, and the counts at or above the failure threshold.
+- `remember ops converge-identities --deployment ID [--until-settled]
+  [--retry-parked] [--max-wait-s N]` runs the same run loop in-process (ignoring
+  `retry_after`, so a settle does not sleep through backoff). `--retry-parked` first
+  releases parked rows. With `--until-settled` it repeats until the deployment is
+  **settled**, meaning all of:
+  1. no request and no open consolidation item remains, parked or not;
+  2. no completed consolidation item of a reversed merge is left unreversed; and
+  3. no `label_relation` work row with payload `origin = merge_consolidation` is pending
+     or running. Those are the label and profile repairs of §8.5.3. The ordinary
+     workers run them, and their profile refreshes can re-queue survivors, so the
+     command waits for them and then re-runs the loop.
+  It exits non-zero when a run completes nothing and applies no merge while
+  unparked work remains, when parked rows remain, or after `--max-wait-s` (default
+  1,800) of waiting on repairs. It prints a JSON report: runs, checks, pairs nominated,
+  cached and asked, verdicts by outcome, merges, cannot-links, proposals, consolidation
+  outcomes, parked rows, Jev calls and cost, and what remains.
+  The loop terminates. Every merge reduces the number of roots, and every other verdict
+  completes a request. Each merge queues a finite set of items. A survivor that is
+  re-queued with unchanged pairs completes from cached verdicts.
+- `remember ops inspect` reports the request set size and oldest age, open and parked
+  consolidation items, parked requests, and pending consolidation repairs.
 
 ### 10.1 Agent surface (D136, D141, D154)
 
@@ -693,7 +877,9 @@ Thresholds are measured, not assumed:
    private deployments may add labels in their own `golden_pairs`.
 2. **Measure** with the exact question version and model, both entity orders.
 3. **Choose** the smallest `merge_threshold` whose Wilson 95 % lower bound on `same`
-   precision is ≥ 0.97 with no hard-negative merge, and the smallest
+   precision is ≥ 0.97 with no hard-negative merge (the Wilson bound is a conservative
+   estimate of the true precision that accounts for how few labelled pairs a measured
+   precision rests on: 50 of 50 correct gives a lower bound of about 0.93, not 1.0), and the smallest
    `different_threshold` whose Wilson lower bound on `different` precision is ≥ 0.95.
    Report recall and order-swap disagreement.
 4. **Record** in `benchmarks/d166.md` with the served model id. The record is part of
@@ -705,8 +891,7 @@ Thresholds are measured, not assumed:
    `ask_both_orders` (§7.2) and re-measures precision with both orders required to
    agree.
 6. **Consolidation.** On the replayed merges, label a sample of consolidation decisions
-   (fold, cap, contradiction, distinct) and report precision of folds and caps at the
-   D126 confidence floor; a wrong fold of two distinct facts is a hard failure.
+   (fold, cap, distinct) and report precision of folds and caps at the 0.75 floor; a wrong fold of two distinct facts is a hard failure.
 
 `max_closure_members` and `hub_document_cap` are measured in the same replay: report
 the distribution of merged-closure sizes and of refused merges per guard. Both guards
@@ -723,28 +908,46 @@ merges per run, cannot-links per run, share of `insufficient`, and review propos
 
 ## 12. Locking, idempotency and privacy
 
-- **No new locks.** Reads are plain snapshot reads; requests are not locked while Jev
-  runs. The only lock the job takes is the existing identity-epoch exclusive inside a
-  merge transaction, shared with `apply_merge`, review verdicts and unmerge. The
-  `{deployment}:cluster` and `{deployment}:cluster:{lemma}` locks are removed.
-- **Idempotent by construction.** Requests coalesce on their primary key and are
-  deleted only at the sequence that was checked; verdicts upsert by pair; cannot-links
-  and proposals insert with conflict rules; `apply_merge` refuses stale or repeated
-  redirects. Two overlapping runs can at worst ask one pair twice.
-- **Accepted residual.** A merge is judged on the latest *published* profiles. An
-  evidence change whose refresh has not yet published can make a verdict one mutation
-  behind; that publication re-queues the entity, but a merge already applied is not
-  re-judged. Explicit unmerge remains the remedy.
-- **Consolidation coordination.** Consolidation applies through the D118 writer under
-  the same `application_block` locks, snapshot revalidation and stored-answer rule as
-  streaming fact adjudication, so a concurrent new assertion about the survivor and a
-  consolidation item cannot both commit against a stale view; the loser retries.
-- **Privacy and erasure.** Verdict rows, requests, proposals and consolidation items
-  hold ids, hashes, versions, choices and probabilities, never source text. States are sent only through the
-  deployment's System One route under D126's ZDR rules and are not stored. Forget's
-  existing scrubs (merge-event evidence, review candidates, exclusion reasons) cover
-  every row this design writes; merge events written here carry empty
-  `trigger_lemmas`.
+- **Locks.** Reads are plain snapshot reads, and no lock is held while Jev runs. The job
+  adds one advisory lock key, `{deployment}:identity-requests`. Request writers hold it
+  in shared mode, and a run takes it in exclusive mode only for its final check (§4.1).
+  Everything else uses existing locks:
+  - The identity-epoch exclusive lock inside a merge transaction and unmerge's first
+    transaction, shared with `apply_merge` and review verdicts.
+  - `application_block` for consolidation and its reversal, shared with streaming fact
+    adjudication.
+  The `{deployment}:cluster` and `{deployment}:cluster:{lemma}` locks are removed.
+- **Row order.** Multi-row writes to `identity_check_requests` and
+  `merge_consolidation_items` order their input by key, so concurrent writers cannot
+  deadlock.
+- **Idempotent by construction.**
+  - Requests coalesce on their primary key and are deleted only at the sequence that
+    was checked.
+  - Verdicts upsert by pair.
+  - Cannot-links and proposals insert with conflict rules.
+  - `apply_merge` refuses stale or repeated redirects.
+  - Consolidation items complete once, under a row lock, and reverse once, guarded by
+    `reversed_at`.
+  - Two overlapping runs can at worst ask one pair twice.
+- **Accepted residual.** A merge is judged on the latest *published* profiles. Sometimes
+  an evidence change has not yet been refreshed into a published profile, so a verdict
+  can be one mutation behind. That publication re-queues the entity, but a merge
+  already applied is not re-judged. Explicit unmerge remains the remedy.
+- **Consolidation coordination.** Consolidation applies under the same
+  `application_block`, snapshot revalidation and stored-answer rule as streaming fact
+  adjudication. A concurrent new assertion about the same subject and a consolidation
+  item therefore cannot both commit against a stale view; the loser retries.
+- **Privacy and erasure.**
+  - Verdict rows, requests and proposals hold ids, hashes, versions, choices and
+    probabilities, never source text.
+  - Consolidation transcripts hold ids and world-date windows. Forget therefore deletes
+    every consolidation item that touches the forgotten document (§8.5.5, and the
+    [archive and forget design](archive_and_forget_design.md) §3.3).
+  - States are sent only through the deployment's System One route, under D126's ZDR
+    rules, and are not stored.
+  - Forget's existing scrubs (merge-event evidence, review candidates, exclusion
+    reasons) cover the other rows. Merge events written here carry empty
+    `trigger_lemmas`.
 
 ## 13. Removed machinery and reuse boundaries
 
@@ -765,6 +968,12 @@ Removed (no compatibility layer):
   closure-aggregated input is unchanged) and clears merged rows' profile columns
   without a provider call. Unmerge refreshes the restored entity as today.
 
+Changed beside it: adjudication outcomes `consolidated_into` and `reopened_unmerge`
+are added to `fact_believed_at` and to the lifecycle reopen SQL (§8.5.4); review item
+kind `consolidation_reversal` is added; `document_entity_bindings` gains the
+`(deployment_id, entity_id, doc_id)` index for the hub guard; the D126 System One
+availability backup is not composed into the identity job (§7.3).
+
 Reuse boundaries (CLAUDE.md Rule 4): **no** extraction, Selection, Claimify, chunking,
 packing, embedding-input-policy, normalizer or resolver identity changes, and no
 re-embedding or re-extraction. Active roots' profile inputs and vectors are unchanged.
@@ -776,8 +985,8 @@ decision already causes.
 
 ## 14. Non-goals and documented boundaries
 
-- Recognition (T0–T4, D102, D151) is unchanged. Mention-level reassignment is not
-  convergence.
+- This design does not change recognition (T0–T4, D102, D151; recognition policy is
+  D167). Mention-level reassignment is not convergence.
 - No automatic split of an applied merge (analysis §5.8); reversal is explicit unmerge.
 - No transitive merging and no full-registry sweep except the generation seed.
 - No generative or prompt fallback for identity verdicts.
@@ -803,29 +1012,42 @@ ordering; hub and closure guard arithmetic.
 
 1. A profile write enqueues exactly the written active entities and one slot row;
    `updated=False` and clears enqueue nothing; twenty triggers in one interval produce
-   one ledger row.
+   one ledger row. **Lost-wake-up race:** a writer holds its transaction open after
+   enqueueing into slot *s*; a run claims *s* and finishes its batches; its final
+   exclusive check waits for the writer's commit, sees the request and enqueues the next
+   slot, which processes it.
 2. A publication between batch read and completion bumps `request_seq`; the guarded
    delete leaves the row, and the next run checks the new profile.
 3. Spelling and vector nomination both surface candidates (including a nickname pair
-   with dissimilar names); same-closure, profile-less and cannot-linked candidates are
-   dropped; `EXPLAIN` shows the GIN and HNSW indexes, no sequential scan on `aliases`
-   or `entities`.
+   with dissimilar names, and a spelling held only by an absorbed member); same-closure,
+   profile-less and cannot-linked candidates are dropped, including a cannot-link
+   recorded against a member that was later absorbed into another root; `EXPLAIN` shows
+   the GIN and HNSW indexes, no sequential scan on `aliases` or `entities`, and a root
+   with no neighbour above the similarity floor stops after `vector_candidates + 1`
+   index rows.
 4. A cached verdict with an equal key causes zero Jev calls; a changed profile hash,
-   model, question version or state fingerprint causes exactly one call per pair.
+   model, question version or state fingerprint causes exactly one call per pair. A
+   cached `same` whose state changed without a profile-hash change (a new linking
+   relation or alias) is re-asked before it can merge.
 5. `different` above threshold writes an effective `pair_different` row and the pair is
-   never nominated again; a `human` row is never overwritten.
+   never nominated again; an automatic write never overwrites a `human` row, and a human
+   write upgrades an automatic row to `human`.
 6. Anti-chaining: with A~B `same`, B~C `same` and A~C `insufficient`, one run merges at
    most one of the pairs and C merges only after a direct `same` against the survivor.
 7. Guards: a pair of roots each spanning more than `hub_document_cap` documents, and a
    large-closure/large-closure pair, produce one deterministic review
    proposal and no merge; two single-document fragments with over 100 mentions each,
    and a multi-document root with a single-document fragment, merge automatically;
-   auto-merge disabled produces proposals only; a replayed run inserts nothing new; a
-   newer verdict supersedes the older pending proposal.
+   auto-merge disabled produces proposals only; a guard that starts refusing between
+   verdict and merge transaction produces a proposal, not a silent skip; a replayed run
+   inserts nothing new; a newer verdict supersedes the older pending proposal.
 8. A profile hash that changes between verdict and merge transaction skips the merge.
 9. A failing survivor refresh after a merge is healed by the next run.
-10. Jev failure keeps the request with `failed_attempts` incremented; an availability
-    failure stops the run early; nothing is merged or excluded on failure.
+10. Jev failure keeps the request with `failed_attempts` incremented and `retry_after`
+    pushed out; healthy requests behind it are processed; after `max_attempts` it parks,
+    no further slot is enqueued for it, and a profile change or `--retry-parked`
+    releases it; an availability failure stops the run early; nothing is merged or
+    excluded on failure; the job never calls the D126 availability backup.
 11. `not_merge` and unmerge write `human` cannot-links; the job does not re-merge an
     unmerged pair.
 12. Setup reseeds on a generation change, retires non-`identity_pair` pending
@@ -835,16 +1057,30 @@ ordering; hub and closure guard arithmetic.
     and component versions equal `main`'s on a fixture document.
 14. Merged rows' profile columns are cleared without an embedding call; active roots'
     profile hashes are byte-identical to `main`'s.
-15. Consolidation: a merge queues exactly the smaller side's current facts; a duplicate
-    folds (applications re-pointed, counts recomputed, the emptied fact invalidated with
-    `consolidated_into`); an old open state is capped at the successor's known start and
-    never at `now()`; an unknown start caps nothing; no nominated candidate completes
-    with zero calls; a stale snapshot is retried; a stored answer is reused without a
-    call; a concurrent streaming application on the survivor and a consolidation item
-    serialize through `application_block`.
-16. Unmerge reverses folds, caps and contradictions from the transcript, reopening the
-    original facts; a recorded fact changed later is flagged by the ripple review
-    instead of forced; open items are deleted.
+15. Consolidation: a merge queues exactly the smaller side's current facts plus
+    object-side relations into it; a duplicate folds (applications of both stances
+    re-pointed beyond 100, counts recomputed, the emptied fact invalidated with
+    `consolidated_into`); an object-side duplicate ("Melanie met Caroline") folds under
+    Melanie's `application_block`; an old `open` and an old `unknown` window are capped
+    at the successor's known start into windows that pass `_WINDOW_CHECK`, never at
+    `now()`, and an unknown start or a later-or-equal earlier start caps nothing; `match`
+    takes precedence over `succession`; `contradicts` completes as `distinct`; no
+    nominated candidate completes with zero calls; a stale snapshot is retried; a stored
+    answer is reused without a call; a concurrent streaming application on the same
+    subject and a consolidation item serialize through `application_block`; repairs are
+    single-fact `label_relation` rows that keep profiles.
+16. Unmerge: the first transaction deletes open items and an in-flight item apply then
+    drops its work; completed folds and caps reverse in per-item transactions while
+    ingestion continues, reopening the original facts with `reopened_unmerge`; a fact
+    changed later raises one `consolidation_reversal` review row instead of being forced;
+    an interrupted unmerge's remaining reversals are finished by the next run; a
+    belief-as-of read inside the consolidated interval sees the folded fact closed, and
+    unarchive does not reopen it.
+19. Forget of a document whose facts or claims appear in a consolidation item deletes
+    that item; a later unmerge of that merge raises a `consolidation_reversal` review row.
+20. Settle: `--until-settled` waits for pending consolidation repairs and the survivor
+    re-checks they cause, exits non-zero with parked rows, and reports `remaining = 0`
+    only when §10's three conditions hold.
 17. Agent surface: each of the four operations over HTTP, CLI, MCP and both SDKs;
     paging; read/write authority; idempotent unmerge and decision retries; no source
     text in responses.
@@ -863,9 +1099,9 @@ merge makes at most one call per incoming fact.
 LoCoMo Full-v45 stores (manifests in [`benchmarks/d162.md`](../../benchmarks/d162.md)):
 seed, run `converge-identities --until-settled` with auto-merge on and the calibrated
 thresholds, and report per conversation: roots before and after, merges, cannot-links,
-proposals by `blocked_by`, consolidation outcomes (folds, caps, contradictions,
-distinct), duplicate current facts per survivor before and after, Jev calls and cost. Every merge is checked against the
-labelled pairs: zero merges of a labelled `different` pair is a hard gate. The hosted
+proposals by `blocked_by`, consolidation outcomes (folds, caps, distinct, below
+floor), duplicate current facts per survivor before and after, Jev calls and cost.
+Every merge is checked against the labelled pairs: zero merges of a labelled `different` pair is a hard gate. The hosted
 project's 15 owner-labelled HAC proposals are re-evaluated privately; the 12 wrong
 pairs must not merge (aggregate result only).
 

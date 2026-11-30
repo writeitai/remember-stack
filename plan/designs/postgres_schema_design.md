@@ -239,7 +239,7 @@ CREATE TYPE resolution_tier        AS ENUM ('T0','T1','T2','T3','T4_small','T4_f
 CREATE TYPE decision_actor         AS ENUM ('auto','human');
 CREATE TYPE resolution_exclusion_basis AS ENUM ('supported_different','human','legacy_binary','pair_different');  -- pair_different: D166 Jev `different` verdict
 
-CREATE TYPE review_item_kind       AS ENUM ('merge_cluster','split_cluster','type_conflict','generic_identifier','contradiction','support_withdrawn');
+CREATE TYPE review_item_kind       AS ENUM ('merge_cluster','split_cluster','type_conflict','generic_identifier','contradiction','support_withdrawn','consolidation_reversal');  -- consolidation_reversal: D166 §8.5.4
 CREATE TYPE review_status          AS ENUM ('pending','accepted','rejected','deferred','auto_resolved');
 -- Covers all review_item_kinds (D24), not just merges: pick_a/pick_b/both_stand for contradictions,
 -- downweight/keep_signal for generic_identifier, retype for type_conflict.
@@ -899,7 +899,7 @@ CREATE TABLE resolution_exclusions (
   reason          text,                        -- why they are known-distinct (evidence / reviewer note)
   created_by      decision_actor NOT NULL,     -- auto | human
   basis           resolution_exclusion_basis NOT NULL, -- D99/D100: positive new-vs-supplied-candidate distinction, human verdict, or pre-D99 binary legacy; D166: pair_different from the identity_pair_verdicts row of the same pair
-  is_effective    boolean NOT NULL,             -- clustering consults only effective rows
+  is_effective    boolean NOT NULL,             -- identity convergence (D166) consults only effective rows
   source_decision_id uuid,                      -- LOGICAL FK: append-only resolution decision supporting an automatic edge
   source_resolver_version text,                 -- resolver generation that produced supported_different
   created_at      timestamptz NOT NULL DEFAULT now(),
@@ -1048,7 +1048,7 @@ CREATE TABLE review_queue (
   review_id       uuid PRIMARY KEY,             -- merge_cluster: deterministic UUID over deployment + entity pair + verdict key (D166); historical HAC rows used sorted live roots + cluster-config fingerprint (D99)
   deployment_id   uuid NOT NULL REFERENCES deployments,
   item_kind       review_item_kind NOT NULL,   -- merge_cluster | split_cluster | contradiction (type_conflict inert since D96; generic_identifier inert since D103 — retained for historical rows, never produced)
-  candidate       jsonb NOT NULL,              -- the cluster: entity/mention ids + the Splink-style per-feature score waterfall + cluster card
+  candidate       jsonb NOT NULL,              -- the proposal; D166 identity pairs: origin='identity_pair', survivor_id, absorbed_ids[1], p_same, served_model, question_version, blocked_by
   blast_radius    integer NOT NULL,            -- combined size/connectedness if wrong (registries §6)
   confidence      real NOT NULL,               -- model confidence in the proposal
   expected_impact real NOT NULL,               -- blast_radius × (1−confidence) — the routing/ranking score (D24)
@@ -1069,7 +1069,8 @@ CREATE INDEX ix_review_pending ON review_queue (deployment_id, expected_impact D
 -- needs-check set written by the profile refresher; identity_pair_verdicts is the pair
 -- decision log (latest Jev verdict per pair, reused while its key is unchanged);
 -- identity_convergence_generations records the generation whose setup seed completed.
--- None of them stores source text.
+-- None of them stores source text. Multi-row writes order their input by key; request
+-- writers hold the {deployment}:identity-requests advisory lock in shared mode (D166 §4.1).
 -- ─────────────────────────────────────────────────────────────────────────
 CREATE SEQUENCE identity_check_request_seq;
 CREATE TABLE identity_check_requests (
@@ -1079,10 +1080,13 @@ CREATE TABLE identity_check_requests (
   requested_at     timestamptz NOT NULL DEFAULT now(),  -- first request time, kept on coalesce
   failed_attempts  integer NOT NULL DEFAULT 0,
   last_error_code  text,                                -- stable D158 code
+  retry_after      timestamptz NOT NULL DEFAULT now(),  -- capped backoff after a failure
+  parked_at        timestamptz,                         -- set after max_attempts; released by a profile change, reseed or --retry-parked
   PRIMARY KEY (deployment_id, entity_id),
   FOREIGN KEY (deployment_id, entity_id) REFERENCES entities (deployment_id, entity_id)
 );
-CREATE INDEX ix_identity_check_requests_age ON identity_check_requests (deployment_id, requested_at, entity_id);
+CREATE INDEX ix_identity_check_requests_due ON identity_check_requests (deployment_id, retry_after, requested_at, entity_id)
+  WHERE parked_at IS NULL;
 
 CREATE TABLE identity_pair_verdicts (
   deployment_id      uuid NOT NULL REFERENCES deployments,
@@ -1126,18 +1130,25 @@ CREATE TABLE merge_consolidation_items (
   merge_id          uuid NOT NULL REFERENCES merge_events,
   fact_kind         text NOT NULL CHECK (fact_kind IN ('relation','observation')),
   fact_id           uuid NOT NULL,
+  created_at        timestamptz NOT NULL DEFAULT now(),
   question_version  text NOT NULL,
   snapshot_hash     text,
   answer            jsonb,
-  outcome           text CHECK (outcome IN ('distinct','folded','capped','contradiction','below_floor')),
+  outcome           text CHECK (outcome IN ('distinct','folded','capped','below_floor','dropped')),
   transcript        jsonb,
   failed_attempts   integer NOT NULL DEFAULT 0,
+  retry_after       timestamptz NOT NULL DEFAULT now(),
+  parked_at         timestamptz,
   completed_at      timestamptz,
   reversed_at       timestamptz,
   PRIMARY KEY (deployment_id, merge_id, fact_kind, fact_id)
 );
-CREATE INDEX ix_merge_consolidation_open
-  ON merge_consolidation_items (deployment_id, merge_id) WHERE completed_at IS NULL;
+CREATE INDEX ix_merge_consolidation_due
+  ON merge_consolidation_items (deployment_id, retry_after, created_at, merge_id)
+  WHERE completed_at IS NULL AND parked_at IS NULL;
+CREATE INDEX ix_merge_consolidation_unreversed
+  ON merge_consolidation_items (deployment_id, merge_id)
+  WHERE completed_at IS NOT NULL AND reversed_at IS NULL;
 
 -- ─────────────────────────────────────────────────────────────────────────
 -- golden_pairs — the unbiased ER eval set (D22). Human-adjudicated (the cascade/LLM may propose,

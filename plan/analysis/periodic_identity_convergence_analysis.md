@@ -371,20 +371,24 @@ pairs were re-asked. Consequential verdicts are copied into their durable homes:
 |---|---|---|
 | Profile publication commits but the process dies | The needs-check row was written in the same transaction as the profile | No lost trigger |
 | Job task killed mid-run | Verdicts already written are durable; requests not yet deleted stay; merges are one transaction each | Re-run hits the verdict cache and repeats no paid call |
-| Jev unavailable / invalid answer | The pair's entity keeps its request row, `failed_attempts` increments; the run stops opening new checks on an availability failure | Retried on the next run; never silently merged or excluded |
+| Jev unavailable / invalid answer | The pair's entity keeps its request row, `failed_attempts` increments and `retry_after` backs off (capped); after a bounded number of attempts the row parks until a profile change, reseed or operator release; the run stops opening new checks on an availability failure | No retry storm, no head-of-line blocking, a fully parked deployment enqueues nothing; never silently merged or excluded |
 | Profile changes while its check is in flight | The publication bumps the request's sequence number; the job deletes only the sequence it read | The newer change is checked again |
 | Profile changes between verdict and merge | The merge transaction re-reads both profile hashes and refuses on mismatch | The publication already re-queued the entity |
 | Merge target no longer active / already merged | `apply_merge`'s existing guards; the pair is skipped | No stale redirect |
 | Survivor profile refresh after a merge fails | The merge transaction itself queues the survivor; the job refreshes queued entities whose profile is missing | Self-healing without waiting for new evidence |
 | Two job runs overlap | Both may ask the same pair once (a few hundredths of a cent); the verdict upsert and `apply_merge` are idempotent | No lock needed for correctness |
 | A consolidation call fails or its snapshot went stale | The item stays open and is retried; a stored answer is reused when the snapshot is unchanged; each item's writes commit together | No half-applied consolidation |
-| An operator unmerges after consolidation | Items are reversed from their transcripts; a fact changed since is flagged by the existing ripple review instead of forced | Reversal never overwrites newer decisions |
+| An operator unmerges after consolidation | A short transaction marks the merge reversed and deletes open items (an in-flight item apply re-checks and drops its work); completed items reverse in per-item transactions; a fact changed since raises a `consolidation_reversal` review item instead of being forced; an interrupted reversal is finished by the next run | Reversal never overwrites newer decisions and never freezes the deployment |
 | The ledger task dead-letters | Any later profile publication enqueues the next slot; the next deployment setup also enqueues one | Durable requests outlive any single task |
 
-The wake-up rule is timing-independent: a trigger enqueues the ledger row for the
-*next* cadence slot, whose `not_before` lies in the future (database clock), so that
-row cannot already be running; requests written during a run are always picked up by
-a later row.
+The wake-up rule is timing-independent. A future `not_before` alone is not enough: a
+trigger that attached to a slot row just before that slot began could still be
+uncommitted when the row is claimed, and a run that read an empty set would finish
+without seeing it (round-1 design review). Request writers therefore hold a shared
+advisory lock for the rest of their transaction, and a run takes it exclusively for its
+final check: that waits for every in-flight writer, re-reads the set and enqueues the
+next slot if anything is due. Writers that start later compute a later slot from the
+database clock. No step depends on how long a transaction takes.
 
 ## 8. Calibration plan (D22)
 
@@ -505,11 +509,16 @@ reported.
   completed applications are idempotent by design (a retry returns the recorded
   result), and replaying all evidence of a hub multiplies cost by evidence count.
 - **Re-place the smaller side's facts against the other side through the existing
-  writer (chosen).** One Jev call per incoming fact with the D126 questions plus one
-  succession Choice; folds use the writer's existing `support_moves`, caps its
-  existing `updates`, all under D118's `application_block` coordination and stored-answer
-  rule, with a transcript that unmerge replays backwards. Bounded by the smaller
-  side; idempotent per (merge, fact).
+  writer's primitives (chosen).** One Jev call per incoming fact with D126's match and
+  stance questions, a `keep`/`use_incoming` window question and one succession Choice.
+  A dedicated consolidation entry point reuses the writer's support-pointer move,
+  recount, window-update and projection-repair primitives rather than synthesizing a
+  streaming `FactApplicationDecision` (which assumes one unapplied incoming application
+  and a 100-assertion cap). It runs under D118's `application_block` coordination and
+  stored-answer rule, keeps a transcript that unmerge replays backwards, is bounded by
+  the smaller side and is idempotent per (merge, fact). Contradictions stay as two
+  facts, so consolidation never rewrites contradiction groups and reversal never has to
+  restore them.
 
 The succession question is consolidation-only: adding it to streaming placement would
 change D126's generation and every fact application's key, a separate decision.

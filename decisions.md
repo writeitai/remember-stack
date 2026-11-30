@@ -6278,9 +6278,11 @@ absence-based closures indefinitely.
 ## D118. Immutable claims, mutable facts, one world-time window
 
 > **Extended by [D166](#d166-periodic-identity-convergence-decided-by-jev-with-a-pair-decision-log) (2026-11-30).** After an identity merge, the smaller side's current
-> facts are re-placed against the survivor's through this writer (support moves, window
-> updates, contradiction records) under the same `application_block` coordination and
-> stored-answer rule, with a transcript that unmerge replays backwards. The streaming
+> facts are re-placed against the survivor's through a consolidation entry point built
+> on this writer's primitives (support-pointer moves, recounts, window updates with
+> transcript) under the same `application_block` coordination and stored-answer rule;
+> unmerge replays the transcript backwards. Outcomes `consolidated_into` and
+> `reopened_unmerge` join the close/reopen events of belief history. The streaming
 > contract is unchanged.
 
 > Processing amendments D120–D123 clarify assertion identity, project concise
@@ -6518,9 +6520,10 @@ building a managed mount/download service were also rejected. Full contract:
 ## D126. Configurable System One Jev fact adjudication engine
 
 > **Extended by [D166](#d166-periodic-identity-convergence-decided-by-jev-with-a-pair-decision-log) (2026-11-30).** Jev also decides identity pair verdicts and merge
-> consolidation through this design's System One configuration. Consolidation adds one
-> `succession` Choice that streaming placement does not ask; the streaming question set
-> and its generations are unchanged.
+> consolidation through this design's System One route, with the primary client only
+> (never the availability backup, whose probabilities are not calibrated for those
+> thresholds). Consolidation adds one `succession` Choice that streaming placement does
+> not ask; the streaming question set and its generations are unchanged.
 
 **Default-engine amendment, 2026-11-25 (owner):** Jev is the default fact
 adjudication engine and OpenRouter is its default route
@@ -8978,14 +8981,20 @@ recognition needs current profiles. When the refresher writes a new profile for 
 active entity (first profile or changed input hash) it records that entity, in the same
 transaction, in the coalescing `identity_check_requests` set and enqueues the next
 deterministic cadence slot; an unchanged re-touch records nothing, and an idle
-deployment enqueues nothing. The job nominates candidate roots by spelling (D164's
-indexed trigram/phonetic gather) and by profile-vector nearest neighbours (the existing
-HNSW index); similarity never decides. For each pair Jev answers one Choice —
+deployment enqueues nothing. Writers hold a shared advisory lock that each run's final
+check takes exclusively, so no request can slip past a finishing run regardless of
+timing. Failed requests back off and park after a bounded number of attempts until a
+profile change, reseed or operator release. The job nominates candidate roots by
+spelling over each root's whole closure (D164's indexed trigram/phonetic gather) and by
+profile-vector nearest neighbours (the existing HNSW index), drops pairs with any
+effective cannot-link between the two closures, and never lets similarity decide. For each pair Jev answers one Choice —
 `same`, `different` or `insufficient` — over both entities' names, profile summaries,
 salient facts, source claims and linking facts. Every verdict is stored in
 `identity_pair_verdicts` and reused while its key — both entity ids, both profile input
 hashes (`embedding_text_hash`), the configured Jev model, the question version and the
-state fingerprint — is unchanged. `same` at `p_same ≥ 0.95` merges the two current
+state fingerprint — is unchanged; a cached verdict's full state is rebuilt and compared
+before it changes anything. Jev is called through its primary client only, never the
+D126 availability backup. `same` at `p_same ≥ 0.95` merges the two current
 roots directly when `auto_merge_enabled` is on — the default, with a setting to turn it
 off — (at most one mutation per root per run, refused only when both roots are hubs —
 each mentioned in more than `hub_document_cap` = 3 documents — or both closures already
@@ -8995,19 +9004,27 @@ merge transaction), else writes a pair review proposal;
 anything else waits for a profile change. Thresholds and guards are starting points
 calibrated on human-labelled pairs (Wilson lower bounds on precision) as part of
 release qualification; if swapping the two entities changes more than 2 % of labelled
-outcomes, both orders are asked and must agree. A failed check stays queued; no new
-lock is introduced. Every merge queues **fact consolidation**: the smaller side's
-current facts are re-placed against the other side's through the existing D118 writer
-and D126 Jev questions plus one succession Choice, folding duplicates by support moves
-and capping superseded states at the successor's known world start, bounded to one call
-per incoming fact, stored and idempotent per (merge, fact), and reversed from its
-transcript on unmerge. A minimal agent surface (HTTP, CLI, MCP, both SDKs) lists recent
+outcomes, both orders are asked and must agree. Every merge queues **fact
+consolidation**: the smaller side's current facts (and relations pointing into it) are
+re-placed against the other side's facts with D126's match/stance questions, a
+`keep`/`use_incoming` window question and one succession Choice, gated on the chosen
+option's probability at 0.75 with match before succession. A fold re-points every
+application of the duplicate and closes it as `consolidated_into`; a cap ends the
+earlier state at the successor's known world start within the fact window check;
+contradictions stay as two facts. It is applied through a dedicated entry point on the
+D118 writer's primitives under `application_block`, bounded to one call per incoming
+fact, stored and idempotent per (merge, fact). Unmerge commits its reversal marker
+first, then reverses items in bounded per-item transactions (`reopened_unmerge`),
+raising a review item for any step a later decision invalidated; belief-as-of reads and
+unarchive honour the new close/reopen outcomes, and forget deletes items touching the
+forgotten document. A minimal agent surface (HTTP, CLI, MCP, both SDKs) lists recent
 merges, unmerges, and lists and decides pending pair proposals. HAC,
 `ConvergingProfileRefresher`, `ClusterConfig` and merged rows' member-local profiles are
 removed; pending HAC proposals are retired at setup, which also re-seeds every profiled
 root once whenever the convergence generation (question, model, state configuration,
 thresholds, guards, auto-merge) changes. Unmerge and `not_merge` verdicts record human
-cannot-links so the job does not re-merge what a person undid. The LoCoMo protocol that
+cannot-links, upgrading any automatic row, so the job does not re-merge what a person
+undid. The LoCoMo protocol that
 measures this (conv-42 first) runs with auto-merge on and settles identity and
 consolidation with `remember ops converge-identities --until-settled` before answering.
 This is the "merge late" half of the engine's identity model; D167 makes recognition

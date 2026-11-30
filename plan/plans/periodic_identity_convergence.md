@@ -24,14 +24,18 @@ supersession would fight the job's pair proposals).
   concurrently built `ix_document_entity_bindings_entity` index for the hub guard; enum values
   `pair_different`, `converge_identities`, `identity_convergence` added in an
   autocommit block like `p9_52_0073`.
-- `EntityProfileRefresher`'s commit paths (`_commit_batch_if_current`, `_commit_if_current`) record written active entities
-  (design §3.2) and enqueues the next cadence slot (§4.1) in the same transaction.
+- `EntityProfileRefresher`'s commit paths (`_commit_batch_if_current`,
+  `_commit_if_current`) take the shared `identity-requests` advisory lock, record written
+  active entities in key order (design §3.2) and enqueue the next cadence slot (§4.1) in
+  the same transaction; the run's exclusive final check (§4.1); backoff, parking and
+  release (§4.3).
 - `spine/identity_convergence.py`: run loop (§4.2), nomination (§5), verdict lookup and
   upsert (§6), state rendering and question (§7), outcome application including merges,
   guards, proposals and cannot-links (§8), `IdentityConvergenceSettings` (§10).
-- `ConvergeIdentitiesHandler` in the `llm` worker class; self-host wiring of the System
-  One client for identity regardless of the fact engine (D126 routing checks).
-- `remember ops converge-identities [--until-settled]`, the `remember ops inspect`
+- `ConvergeIdentitiesHandler` in the `llm` worker class, held while the facts layer is
+  off (D143); self-host wiring of the primary System One client only (no availability
+  backup) for identity regardless of the fact engine (D126 routing checks).
+- `remember ops converge-identities [--until-settled] [--retry-parked]`, the `remember ops inspect`
   fields, and readiness bindings for the identity settings (§10).
 - Compose every stage, review queue, archive, forget and backfill with the base
   `EntityProfileRefresher`; delete `ConvergingProfileRefresher`, `recluster_entities`,
@@ -45,7 +49,8 @@ supersession would fight the job's pair proposals).
 
 ## 2. Human cannot-links, generation seeding and member-local profile retirement
 
-- `decide_merge(not_merge)` and unmerge write `human` cannot-links (§8.4).
+- `decide_merge(not_merge)` and unmerge write `human` cannot-links with the upgrading
+  upsert (§8.4).
 - Setup generation seeding and HAC-proposal retirement (§9).
 - Retire merged rows' member-local profiles: the refresher keeps profiles on active
   roots and clears merged rows without provider calls (§13).
@@ -53,19 +58,26 @@ supersession would fight the job's pair proposals).
 
 ## 3. Fact consolidation and the default flip
 
-- Migration: `merge_consolidation_items`; adjudication outcomes `consolidated_into` and
-  `reopened_unmerge` (autocommit enum additions).
-- Merge transactions (job and `decide_merge`) insert the smaller side's items; the run
-  drains them (§8.5.2) with the D126 questions plus the `succession` Choice, stored
-  answers and snapshot revalidation.
-- A consolidation entry point on `apply_fact_decision` that applies support moves,
-  window updates and contradiction records under `application_block` and writes the
-  item transcript instead of an application receipt.
-- Unmerge reverses completed items before replaying the snapshot (§8.5.4).
-- `--until-settled` and `inspect` include open items.
+- Migration: `merge_consolidation_items` with its two partial indexes; adjudication
+  outcomes `consolidated_into` and `reopened_unmerge` and review kind
+  `consolidation_reversal` (autocommit enum additions); `fact_believed_at` recreated and
+  `lifecycle.py`'s reopen SQL updated for the new close/reopen outcomes.
+- Merge transactions (job and `decide_merge`) insert the smaller side's items,
+  subject-side and object-side; the run drains due items (§8.5.2) with the
+  consolidation question set, stored answers and snapshot revalidation.
+- The consolidation entry point built on the writer's primitives (support-pointer move,
+  recounts, window update with transcript, adjudication rows, single-fact projection
+  repair with `invalidate_profiles = False`) under `application_block` on the incoming
+  fact's subject root (§8.5.3).
+- Unmerge in two parts: the marker transaction, then per-item reversals; the job drains
+  unreversed items of reversed merges (§8.5.4).
+- Forget sweep step 1 deletes consolidation items touching the forgotten document
+  (archive and forget design §3.3).
+- `--until-settled` waits for open, parked and unreversed items and pending
+  consolidation repairs; `inspect` reports them.
 - `auto_merge_enabled` defaults to `true`.
-- Tests: design §15 PostgreSQL items 15–16 and load test (c); `test_reuse_lifecycle.py`
-  stays green.
+- Tests: design §15 PostgreSQL items 15, 16, 19 and 20 and load test (c);
+  `test_reuse_lifecycle.py` stays green.
 
 ## 4. Agent surface
 

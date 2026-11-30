@@ -131,9 +131,10 @@ Authenticated with the one signed key (verified by the engine's signed-key perim
 - **`remember operations list|run`**: Discovers and invokes remote assured operations by name.
 - **`remember mcp [OPTIONS]`**: Runs the Model Context Protocol (MCP) server. Engine mode serves the shared `remember.mcp_tools` catalogue against the resolved data plane over stdio or Streamable HTTP (`--transport http`); bridge mode relays stdio to a remote MCP URL (`--remote-url` / `REMEMBER_MCP_URL`) with the key. Specified in D136 §5.
 - **`remember doctor`**: Verifies connectivity, auth token validity, tenant endpoint health, and agent harness configurations.
+- **`remember identity merges|unmerge|proposals|decide`** (D166): The minimal identity surface — list recent entity merges, reverse one, and list and decide pending entity-pair merge proposals — so a merge made by identity convergence is reversible from the client. Same operations over HTTP and MCP.
 
 ### 3.3 Retirement of Legacy Commands
-- **`remember review` (Removed)**: The D24 human review queue commands (`review list`, `review decide`) are deleted from the CLI, including their internal-ops path. They were built for early prototype cluster curation. The production engine uses autonomous bitemporal adjudication (D3/D43/D107). Human review has been removed from all documentation and is not part of the public product.
+- **`remember review` (Removed)**: The D24 human review queue commands (`review list`, `review decide`) are deleted from the CLI, including their internal-ops path. They were built for early prototype cluster curation. The production engine uses autonomous bitemporal adjudication (D3/D43/D107), and general human review is not part of the public product. The one exception is D166's `remember identity` surface above, limited to entity merges and pair proposals.
 - **`remember budget` (Removed)**: The command is deleted from the CLI, including its internal-ops path. Spend ceilings are an internal worker detail enforced by the workers; operators read spend with `remember ops cost-export`, and the platform exposes credits through `remember balance`.
 - **`remember ops` (Confined to Internal/Docker)**: SRE tasks (`ops replay`, `ops rebuild`) are executed inside the server container environment via internal scripts, not exposed on the developer client CLI.
 
