@@ -395,3 +395,92 @@ def test_identity_readiness_bindings_are_a_fixed_target() -> None:
         "identity_pair_question_version",
         "identity_convergence_settings",
     }
+
+
+class _StubConvergence:
+    """Scripted runs and backlogs for the settle loop."""
+
+    def __init__(self, *, runs: list[dict[str, int]], backlogs: list[tuple[int, int]]):
+        self._runs = runs
+        self._backlogs = backlogs
+        self.released = 0
+
+    def release_parked(self, *, deployment_id: UUID) -> int:
+        del deployment_id
+        self.released += 1
+        return 2
+
+    def run(self, *, deployment_id: UUID, meter: object, ignore_retry_after: bool):
+        del deployment_id, meter
+        assert ignore_retry_after is True
+        from rememberstack.spine.identity_convergence import IdentityRunReport
+
+        report = IdentityRunReport(runs=1)
+        for name, value in self._runs.pop(0).items():
+            setattr(report, name, value)
+        return report
+
+    def backlog(self, *, deployment_id: UUID):
+        del deployment_id
+        from rememberstack.spine.identity_convergence import IdentityBacklog
+
+        requests, parked = self._backlogs.pop(0)
+        return IdentityBacklog(
+            requests=requests,
+            due=requests - parked,
+            parked=parked,
+            oldest_requested_at=None,
+        )
+
+
+def _settle(stub: _StubConvergence, *, until_settled: bool, retry_parked: bool):
+    from typing import cast
+
+    from rememberstack.adapters.testing import NoopCostMeter
+    from rememberstack.spine.identity_convergence import converge_identities
+    from rememberstack.spine.identity_convergence import IdentityConvergence
+
+    return converge_identities(
+        convergence=cast(IdentityConvergence, stub),
+        deployment_id=_DEPLOYMENT,
+        meter=NoopCostMeter(),
+        until_settled=until_settled,
+        retry_parked=retry_parked,
+        max_wait_s=1800.0,
+    )
+
+
+def test_settle_repeats_until_no_request_remains() -> None:
+    """Settled means no request, parked or not; progress keeps the loop going."""
+    stub = _StubConvergence(
+        runs=[{"completed": 3}, {"merges": 1}, {"completed": 1}],
+        backlogs=[(2, 0), (1, 0), (0, 0)],
+    )
+    result = _settle(stub, until_settled=True, retry_parked=True)
+    assert result.settled and result.exit_code == 0
+    assert result.report.runs == 3 and result.report.completed == 4
+    assert result.released_parked == 2
+    assert result.as_dict()["remaining"] == {"requests": 0, "due": 0, "parked": 0}
+
+
+def test_settle_stops_on_parked_rows_and_on_no_progress() -> None:
+    """Only parked rows left, or a run that changes nothing, exits non-zero."""
+    parked = _settle(
+        _StubConvergence(runs=[{"completed": 1}], backlogs=[(2, 2)]),
+        until_settled=True,
+        retry_parked=False,
+    )
+    assert parked.stopped_because == "parked_requests_remain"
+    assert parked.exit_code == 1
+    stuck = _settle(
+        _StubConvergence(runs=[{"failed": 2}], backlogs=[(2, 0)]),
+        until_settled=True,
+        retry_parked=False,
+    )
+    assert stuck.stopped_because == "no_progress"
+    single = _settle(
+        _StubConvergence(runs=[{"completed": 1}], backlogs=[(5, 0)]),
+        until_settled=False,
+        retry_parked=False,
+    )
+    assert single.exit_code == 0 and not single.settled

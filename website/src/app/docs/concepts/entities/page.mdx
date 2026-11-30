@@ -93,25 +93,61 @@ descriptions stayed unchanged until the match was recorded.
 
 ## Merges and reversibility
 
-Identity is revisited as knowledge grows. When an entity's profile is
-refreshed, RememberStack re-examines its neighbourhood: entities that share
-aliases or similar profiles are grouped by profile similarity, never by
-chaining pairwise guesses, so the result does not depend on the order in
-which documents arrived.
+Recognition sometimes creates two entities for one thing, for example a
+second "Caroline" minted before anything was known about her. A periodic
+background job, **identity convergence**, notices such pairs later and decides
+them one pair at a time:
+
+1. **Record what changed.** Whenever an entity's profile is published for the
+   first time or changes, the entity is queued for an identity check. Many
+   changes to one entity collapse into one queued check, and an unchanged
+   profile queues nothing.
+2. **Nominate a few candidates.** Each queued entity is compared with at most
+   15 others: entities with a similar or sound-alike spelling (its merged
+   members' spellings included), and entities whose profile embeddings are
+   close. Nomination never decides anything.
+3. **Ask Jev.** For each candidate pair, Jev (the System One model fact
+   adjudication uses) answers one question: are the two records the `same`
+   referent, `different` referents, or is the evidence `insufficient`? Jev
+   sees each record's names, profile, eight salient facts, a few source
+   sentences, and any facts that link the two records.
+4. **Remember the verdict.** Verdicts are stored per pair together with both
+   profiles' content hashes, the model and the question version. A pair is
+   asked again only when one of those changes, so an unchanged pair costs
+   nothing however often the job runs.
+5. **Act conservatively.** A confident `different` (probability at least
+   0.90) records a permanent "not the same" link, and the pair is never
+   proposed again. A confident `same` (at least 0.95) becomes a merge
+   proposal in the review queue. Anything else waits until one of the two
+   profiles changes.
 
 A merge, when applied, is a redirect from the absorbed entity to the
 survivor, stored with a snapshot of the state before the merge. Undoing it
-replays that snapshot. Nothing is overwritten. Merges that would touch many
-facts, and entity groups that grow suspiciously large, are held back rather
-than applied.
+replays that snapshot. Nothing is overwritten. Merges are never chained: two
+entities merge only on a direct `same` verdict between them.
 
 <Callout type="note">
 
-Automatic merging is off by default. Merge proposals are recorded for
-review instead of applied, and there is no user-facing command to review
-them yet. In practice the write-time cascade above decides identity.
+Automatic merging is off (`REMEMBERSTACK_IDENTITY_AUTO_MERGE_ENABLED=false`):
+every confident `same` becomes a proposal and no stored identity changes. There
+is no user-facing command to review proposals yet. Turning automatic merging on
+is not recommended in this release, because the merged entities' facts are not
+yet consolidated: duplicate facts from both sides would stay visible under the
+survivor.
 
 </Callout>
+
+**What it costs.** The job runs only when something is queued, and only while
+the facts layer is on. Each newly nominated pair costs one Jev call; an
+unchanged pair costs none. In practice the calls follow the profiles that
+change: one ingested document that adds facts about 50 entities asks at most
+15 questions for each of them the first time, and only the questions whose
+profiles changed afterwards. The job's calls are metered with the rest of the
+pipeline under the `identity_pair_jev` tier.
+See [operating the pipeline](/docs/self-hosting/operating#identity-convergence)
+for running it on demand and reading its state, and
+[configuration](/docs/reference/configuration#identity-convergence) for its
+settings.
 
 ## Resolving a name at query time
 

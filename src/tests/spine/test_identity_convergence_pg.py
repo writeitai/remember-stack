@@ -118,7 +118,9 @@ class _VectorProvider(FakeModelProvider):
 
 def _answer(choice: str, p: float) -> ScriptedAnswer:
     rest = (1.0 - p) / 2
-    probabilities = dict.fromkeys(("same", "different", "insufficient"), rest)
+    probabilities: dict[str, float] = {
+        option: rest for option in ("same", "different", "insufficient")
+    }
     probabilities[choice] = p
     return identity_answer(
         choice=choice,
@@ -716,16 +718,17 @@ def test_spelling_and_vector_nomination_with_filters(database_engine: Engine) ->
     assert "Root Person" not in names_asked  # cannot-link through absorbed member
     assert "Carolin" not in names_asked and "Mel Garden" not in names_asked
     with database_engine.connect() as connection:
-        nominated = dict(
-            connection.execute(
+        nominated = {
+            str(value)
+            for value in connection.execute(
                 text(
-                    "SELECT array_to_string(nominated_by, ','), count(*)"
-                    " FROM identity_pair_verdicts GROUP BY 1"
+                    "SELECT DISTINCT array_to_string(nominated_by, ',')"
+                    " FROM identity_pair_verdicts"
                 )
-            ).all()
-        )
-    assert "vector" in "".join(nominated)
-    assert "spelling" in "".join(nominated)
+            ).scalars()
+        }
+    assert "vector" in ",".join(nominated)
+    assert "spelling" in ",".join(nominated)
 
 
 # --- 4. the pair decision log -----------------------------------------------

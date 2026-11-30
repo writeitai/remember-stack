@@ -2395,3 +2395,118 @@ def test_d162_downgrade_sees_split_committed_during_lock_wait() -> None:
         command.upgrade(
             config=_alembic_config(database_url=database_url), revision="head"
         )
+
+
+def test_d166_hub_guard_index_builds_online_resumes_and_refuses_offline_sql() -> None:
+    """The partitioned membership index is built per leaf, resumes and rebuilds.
+
+    An interrupted run is simulated by a parent created ``ON ONLY`` with one
+    leaf already attached and another leaf left invalid by a failed concurrent
+    build; the migration reuses the first, rebuilds the second and attaches
+    every leaf, which makes the parent valid. Offline ``--sql`` is refused.
+    """
+    from sqlalchemy.exc import DBAPIError
+
+    database_url = _database_url()
+    config = _alembic_config(database_url=database_url)
+    reset_database(config=config)
+    command.upgrade(config=config, revision="p9_62_0083")
+    with pytest.raises(RuntimeError, match="requires an online migration"):
+        command.upgrade(config=config, revision="p9_62_0083:p9_63_0084", sql=True)
+    engine = create_engine(database_url)
+    quote = engine.dialect.identifier_preparer.quote
+    columns = "(deployment_id, entity_id, doc_id)"
+    try:
+        with engine.connect() as connection:
+            leaves = connection.execute(
+                text("""
+                SELECT c.oid, c.relname FROM pg_inherits i
+                JOIN pg_class c ON c.oid = i.inhrelid
+                WHERE i.inhparent = 'public.document_entity_bindings'::regclass
+                ORDER BY c.oid
+            """)
+            ).all()
+        (done_oid, done_leaf), (stuck_oid, stuck_leaf) = leaves[0], leaves[1]
+        with engine.connect().execution_options(
+            isolation_level="AUTOCOMMIT"
+        ) as builder:
+            builder.exec_driver_sql(
+                "CREATE INDEX ix_document_entity_bindings_entity"
+                f" ON ONLY public.document_entity_bindings {columns}"
+            )
+            done_index = f"ix_document_entity_bindings_entity_{done_oid}"
+            builder.exec_driver_sql(
+                f"CREATE INDEX CONCURRENTLY {quote(done_index)}"
+                f" ON public.{quote(done_leaf)} {columns}"
+            )
+            builder.exec_driver_sql(
+                "ALTER INDEX public.ix_document_entity_bindings_entity"
+                f" ATTACH PARTITION public.{quote(done_index)}"
+            )
+            stuck_index = f"ix_document_entity_bindings_entity_{stuck_oid}"
+            with engine.begin() as writer:
+                writer.exec_driver_sql(
+                    f"LOCK TABLE public.{quote(stuck_leaf)} IN ROW EXCLUSIVE MODE"
+                )
+                builder.exec_driver_sql("SET lock_timeout = '100ms'")
+                with pytest.raises(DBAPIError) as blocked:
+                    builder.exec_driver_sql(
+                        f"CREATE INDEX CONCURRENTLY {quote(stuck_index)}"
+                        f" ON public.{quote(stuck_leaf)} {columns}"
+                    )
+                assert getattr(blocked.value.orig, "sqlstate", None) == "55P03"
+        with engine.connect() as connection:
+            assert (
+                connection.execute(
+                    text(
+                        "SELECT indisvalid FROM pg_index"
+                        " WHERE indexrelid = to_regclass(:name)"
+                    ),
+                    {"name": f"public.{stuck_index}"},
+                ).scalar_one()
+                is False
+            )
+        command.upgrade(config=config, revision="head")
+        with engine.connect() as connection:
+            assert (
+                connection.execute(
+                    text("""
+                    SELECT i.indisvalid AND i.indisready FROM pg_index i
+                    WHERE indexrelid =
+                      'public.ix_document_entity_bindings_entity'::regclass
+                """)
+                ).scalar_one()
+                is True
+            )
+            attached = connection.execute(
+                text("""
+                SELECT count(*) FROM pg_inherits
+                WHERE inhparent =
+                  'public.ix_document_entity_bindings_entity'::regclass
+            """)
+            ).scalar_one()
+            assert attached == len(leaves) == 64
+            assert (
+                connection.execute(
+                    text(
+                        "SELECT indisvalid FROM pg_index"
+                        " WHERE indexrelid = to_regclass(:name)"
+                    ),
+                    {"name": f"public.{stuck_index}"},
+                ).scalar_one()
+                is True
+            )
+        command.downgrade(config=config, revision="p9_62_0083")
+        with engine.connect() as connection:
+            assert (
+                connection.execute(
+                    text(
+                        "SELECT to_regclass('public.ix_document_entity_bindings_entity')"
+                    )
+                ).scalar_one()
+                is None
+            )
+        command.upgrade(config=config, revision="head")
+    finally:
+        engine.dispose()
+    assert _head_revision(database_url=database_url) == "p9_63_0084"

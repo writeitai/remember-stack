@@ -1060,6 +1060,7 @@ docker compose exec api \
 | `inspect` | `--deployment ID` | A bounded report of the pipeline: work in progress, dead letters, projections and freshness. | JSON |
 | `cost-export` | `--deployment ID`, `--cursor CURSOR`, `--limit N` (default 100, max 500) | One page of the cost export, which holds no document content. Exit 2 when `--deployment` does not match the engine or the cursor is invalid. | JSON |
 | `resume-no-route` | `--deployment ID` | Releases documents that were parked because no converter handled their media type, once a route now covers them. | `{"released": [...]}` |
+| `converge-identities` | `--deployment ID`, `--until-settled`, `--retry-parked`, `--max-wait-s N` (default 1800) | Runs [identity convergence](/docs/self-hosting/operating#identity-convergence) now, in the container. `--retry-parked` first releases parked checks; `--until-settled` repeats runs until no check is queued. Exit 1 when a settle stops unsettled. | JSON |
 | `replay` | `PROCESSING_ID`, `--deployment ID`, `--attempts N` (default 1), `--lane {steady,backfill}`, `--not-before ISO8601` | Reopens one dead-lettered work item with N more attempts. | JSON |
 | `graph-catalog ensure` | none | Checks the database's graph metadata and repairs it when needed. | `{"ready", "changed", "problems_before", "problems_after", "definitions"}` |
 
@@ -1076,7 +1077,7 @@ orchestration.
 |---|---|
 | `setup` | Applies database migrations and prepares the deployment. Runs once; the other services start after it succeeds. |
 | `api` | The HTTP API. Listens on `REMEMBERSTACK_SELFHOST_API_HOST` (default `0.0.0.0`) and `REMEMBERSTACK_SELFHOST_API_PORT` (default `8000`). This is the image's default command. |
-| `worker --class CLASS [--concurrency N]` | One pipeline worker for a class of stages. `convert` runs the `convert` stage; `llm` runs every other stage (`structure`, `crossref`, `chunk`, `embed_chunk`, `extract_claims`, `ground_claims`, `normalize_relations`, `adjudicate_observations`, `adjudicate_supersession`, `embed_claim`, `reconcile`, `label_relation`, `review_fact_windows`). `N` is how many items it runs at once (default `1` for `convert`, `20` for `llm`). Run one process per class; add processes to add capacity. |
+| `worker --class CLASS [--concurrency N]` | One pipeline worker for a class of stages. `convert` runs the `convert` stage; `llm` runs every other stage (`structure`, `crossref`, `chunk`, `embed_chunk`, `extract_claims`, `ground_claims`, `normalize_relations`, `adjudicate_observations`, `adjudicate_supersession`, `embed_claim`, `reconcile`, `label_relation`, `review_fact_windows`, `converge_identities`). `N` is how many items it runs at once (default `1` for `convert`, `20` for `llm`). Run one process per class; add processes to add capacity. |
 | `project --plane p3` | Verifies and reconciles the live corpus once. In `compose.yaml` it belongs to the `operations` profile. |
 
 <Cloud>
