@@ -8987,8 +8987,9 @@ salient facts, source claims and linking facts. Every verdict is stored in
 hashes (`embedding_text_hash`), the configured Jev model, the question version and the
 state fingerprint — is unchanged. `same` at `p_same ≥ 0.95` merges the two current
 roots directly when `auto_merge_enabled` is on — the default, with a setting to turn it
-off — (at most one mutation per root per run, refused only when both roots are hubs or
-both closures already exceed 50 members, re-checking both profile hashes inside the
+off — (at most one mutation per root per run, refused only when both roots are hubs —
+each mentioned in more than `hub_document_cap` = 3 documents — or both closures already
+exceed 50 members, re-checking both profile hashes inside the
 merge transaction), else writes a pair review proposal;
 `different` at `p_different ≥ 0.90` writes a permanent `pair_different` cannot-link;
 anything else waits for a profile change. Thresholds and guards are starting points

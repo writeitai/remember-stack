@@ -846,11 +846,14 @@ profile evidence, T4, and the cannot-link edges below.
 
 **Blast-radius rule.** A merge's *blast radius* is how much it would affect if wrong — roughly the
 combined size/connectedness of the two entities (their mention counts + graph degree).
-Wrongly merging two *hubs* is the worst case of all, so auto-merge is refused when **both**
-entities' own blast radius exceeds a cap (starting 100), and the pair is routed to human
-review (§8), ranked by `expected_impact = blast_radius × (1 − confidence)`. A large entity
-absorbing a small fragment — the common case of a main "Caroline" and a newly minted
-"Caroline" with three facts — is not a hub merge and may proceed automatically.
+Blast radius ranks review work by `expected_impact = blast_radius × (1 − confidence)` (§8).
+Wrongly merging two *hubs* is the worst case of all; for the automatic decision a hub is an
+entity whose evidence spans many independent documents, so auto-merge is refused when
+**both** entities are mentioned in more than a few documents (starting 3) and the pair is
+routed to review. Mention count is not the test, because one long conversation can mention
+a single-session fragment a hundred times. A large entity absorbing a fragment confined to
+one document — the common case of a main "Caroline" and a session's "Caroline" — is not a
+hub merge and may proceed automatically.
 
 **Reversal is explicit.** An applied merge is never split automatically. An operator
 unmerge (HTTP, CLI or MCP) replays the snapshot and records a human cannot-link for the

@@ -454,7 +454,12 @@ reported.
 6. **Guards under split-early recognition** (agreed with the D167 design): both guards
    refuse only when *both* sides are large, so a protagonist absorbs single fragments
    one direct verdict at a time without a closure ceiling, while fusing two large
-   groups goes to review.
+   groups goes to review. The hub guard counts **distinct documents** per root
+   (`hub_document_cap`, starting 3) rather than mentions plus degree: under D167's
+   document-local replay one long LoCoMo session can give a single-session fragment of
+   a speaker over 100 mentions, and two such fragments would otherwise both count as
+   hubs and never auto-merge. A fragment confined to one document always passes; two
+   entities each evidenced by several independent documents still go to review.
 7. **Fact consolidation after merges:** added (§11).
 
 ## 11. What a merge leaves behind, and consolidation

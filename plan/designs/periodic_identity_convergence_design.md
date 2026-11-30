@@ -411,12 +411,21 @@ with these rules:
    run, every other pair involving it is left for a later run. The merge changes the
    survivor's profile, so the next comparison is judged against the survivor as it now
    is — the merged evidence — not against a stale fragment.
-3. **Hub guard.** Each root's *own* blast radius is its mention count plus its live
-   relation degree (the existing D24 measure). Auto-merge is refused when **both**
-   roots exceed `hub_blast_radius_cap` (starting 100): merging two large entities is
-   the most damaging and least noticeable error. A protagonist absorbing a small
-   fragment — the common LoCoMo case of a main "Caroline" and a new "Caroline" with a
-   few facts — passes.
+3. **Hub guard.** A *hub* is a root whose closure is mentioned in many independent
+   documents. The guard counts the distinct documents (lineages) with current mentions
+   resolved into each root's closure, read from the per-document membership rows every
+   resolution decision upserts (D102's `document_entity_bindings`, through an index on
+   `(deployment_id, entity_id, doc_id)`, counting no further than the cap plus one).
+   Auto-merge is refused when **both** roots span more than `hub_document_cap`
+   (starting 3) documents: wrongly fusing two entities that each carry evidence from
+   several independent sources contaminates the most contexts and is the least likely
+   to be noticed. Mention count plus degree (the D24 blast radius) is not used here,
+   because it measures how talkative one document is: under D167's split-early
+   recognition, one long LoCoMo session can give a single-session fragment of "Nate"
+   more than 100 mentions, yet it spans one document. A fragment confined to one
+   document always passes, so a protagonist absorbs session fragments and two session
+   fragments merge with each other. The D24 blast radius is still computed for merge
+   events and review ranking.
 4. **Closure guard.** Auto-merge is refused when **both** the survivor's closure and
    the absorbed root's closure already hold more than `max_closure_members` (starting
    50) entities. Fusing two large accumulated groups is the signature of a systematic
@@ -619,7 +628,7 @@ once (§13).
 | `ask_both_orders` | `false` | §7.2 order rule; set when calibration shows order disagreement above tolerance |
 | `merge_threshold` | 0.95 | Minimum `p_same` for a merge or merge proposal |
 | `different_threshold` | 0.90 | Minimum `p_different` for a cannot-link |
-| `hub_blast_radius_cap` | 100 | §8.2 hub guard |
+| `hub_document_cap` | 3 | §8.2 hub guard: distinct documents per root, refused only when both roots exceed it |
 | `max_closure_members` | 50 | §8.2 closure guard (both closures larger) |
 | `name_candidates` / `vector_candidates` / `vector_min_similarity` | 10 / 5 / 0.80 | §5 |
 | `aliases_per_entity` / `sources_per_entity` / `max_chars_per_text` | 10 / 3 / 400 | §7.1 |
@@ -695,11 +704,14 @@ Thresholds are measured, not assumed:
    (fold, cap, contradiction, distinct) and report precision of folds and caps at the
    D126 confidence floor; a wrong fold of two distinct facts is a hard failure.
 
-`max_closure_members` and `hub_blast_radius_cap` are measured in the same replay: report
+`max_closure_members` and `hub_document_cap` are measured in the same replay: report
 the distribution of merged-closure sizes and of refused merges per guard. Both guards
 refuse only when both sides are large, so a referent that recognition split into many
 small fragments (D167's split-early policy) converges fragment by fragment; qualification
-must show no labelled `same` group stranded in review by the guards.
+must show no labelled `same` group stranded in review by the guards, and zero
+`hub_guard` and `closure_guard` refusals for the LoCoMo conv-42 speakers. The
+one-mutation-per-root rule means a protagonist absorbing *n* fragments needs at least *n*
+runs; `--until-settled` runs them back to back.
 
 Continuous health metrics extend registries §10: closure-size distribution,
 merges per run, cannot-links per run, share of `insufficient`, and review proposals by
@@ -800,9 +812,12 @@ ordering; hub and closure guard arithmetic.
    never nominated again; a `human` row is never overwritten.
 6. Anti-chaining: with A~B `same`, B~C `same` and A~C `insufficient`, one run merges at
    most one of the pairs and C merges only after a direct `same` against the survivor.
-7. Guards: hub/hub and large-closure/large-closure pairs produce one deterministic review
-   proposal and no merge; auto-merge disabled produces proposals only; a replayed run
-   inserts nothing new; a newer verdict supersedes the older pending proposal.
+7. Guards: a pair of roots each spanning more than `hub_document_cap` documents, and a
+   large-closure/large-closure pair, produce one deterministic review
+   proposal and no merge; two single-document fragments with over 100 mentions each,
+   and a multi-document root with a single-document fragment, merge automatically;
+   auto-merge disabled produces proposals only; a replayed run inserts nothing new; a
+   newer verdict supersedes the older pending proposal.
 8. A profile hash that changes between verdict and merge transaction skips the merge.
 9. A failing survivor refresh after a merge is healed by the next run.
 10. Jev failure keeps the request with `failed_attempts` incremented; an availability

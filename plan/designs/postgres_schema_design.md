@@ -1109,6 +1109,10 @@ CREATE TABLE identity_pair_verdicts (
   FOREIGN KEY (deployment_id, entity_id_high) REFERENCES entities (deployment_id, entity_id)
 );
 
+-- D166 hub guard: distinct documents per entity, read from D102 membership rows.
+CREATE INDEX ix_document_entity_bindings_entity
+  ON document_entity_bindings (deployment_id, entity_id, doc_id);  -- built CONCURRENTLY (D160/D161)
+
 CREATE TABLE identity_convergence_generations (
   deployment_id  uuid PRIMARY KEY REFERENCES deployments,
   generation     text NOT NULL,

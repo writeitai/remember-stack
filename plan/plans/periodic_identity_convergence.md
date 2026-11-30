@@ -20,7 +20,8 @@ One pull request, because the job and HAC must not run side by side (HAC's propo
 supersession would fight the job's pair proposals).
 
 - Migration (D160 expand-only, D161 lock timeouts): `identity_check_requests` and its
-  sequence, `identity_pair_verdicts`, `identity_convergence_generations`; enum values
+  sequence, `identity_pair_verdicts`, `identity_convergence_generations`, the
+  concurrently built `ix_document_entity_bindings_entity` index for the hub guard; enum values
   `pair_different`, `converge_identities`, `identity_convergence` added in an
   autocommit block like `p9_52_0073`.
 - `EntityProfileRefresher`'s commit paths (`_commit_batch_if_current`, `_commit_if_current`) record written active entities
