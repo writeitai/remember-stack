@@ -384,14 +384,33 @@ pairs were re-asked. Consequential verdicts are copied into their durable homes:
 | An operator unmerges after consolidation | A short transaction marks the merge reversed and deletes open items (an in-flight item apply re-checks and drops its work); completed items reverse in per-item transactions; a fact changed since raises a `consolidation_reversal` review item instead of being forced; an interrupted reversal is finished by the next run | Reversal never overwrites newer decisions and never freezes the deployment |
 | The ledger task dead-letters | Any later profile publication enqueues the next slot; the next deployment setup also enqueues one | Durable requests outlive any single task |
 
-The wake-up rule is timing-independent. A future `not_before` alone is not enough: a
-trigger that attached to a slot row just before that slot began could still be
-uncommitted when the row is claimed, and a run that read an empty set would finish
-without seeing it (round-1 design review). Request writers therefore hold a shared
-advisory lock for the rest of their transaction, and a run takes it exclusively for its
-final check: that waits for every in-flight writer, re-reads the set and enqueues the
-next slot if anything is due. Writers that start later compute a later slot from the
-database clock. No step depends on how long a transaction takes.
+**Wake-up without locks or timeouts.** A future `not_before` alone is not enough: a
+writer that attached to a slot row just before that slot began can still be uncommitted
+when the row is claimed, and a run that read an empty set would finish without seeing
+it (round-1 design review). Three ways to close the gap were weighed:
+
+1. *Bound the writers' transactions and schedule the slot beyond the bound.* The
+   writers are not bounded in total time. The refresher's commit transaction sets a
+   15 s statement timeout and a 15 s idle timeout, but those limit each statement and
+   each idle gap, not the transaction. Merge transactions, review verdicts and setup
+   seeding set no timeout at all. Making correctness depend on adding and maintaining
+   timeouts everywhere is the fragile coupling the owner rejects.
+2. *An advisory lock handshake.* Writers hold a shared lock and the run's final check
+   takes it exclusively (round 1). The round-2 review found a real three-way deadlock:
+   a queued exclusive request blocks new shared requests, and the seeding transaction's
+   foreign-key check waits on a refresher's entity lock. Fixing it needs a global lock
+   rank threaded through every writer — more machinery, and still a lock.
+3. *Read the in-progress transaction list (chosen).* A writer upserts its request
+   before enqueueing the slot, so it has a transaction id. The run's final check reads,
+   from one snapshot, both the due work and `pg_snapshot_xip(pg_current_snapshot())`. If
+   a writer that attached to the claimed slot is still uncommitted, it is in that list
+   and the run re-arms; if it committed, its row is visible. Nothing waits and nothing
+   is locked. The price is an occasional empty run when unrelated writes are in flight
+   at a final check — a few indexed reads.
+
+The design gives the case-by-case proof (§4.1) and the deadlock argument (§12). The
+request table also drops its foreign key to `entities`: the key-share lock its check
+took was the edge that let a seeding transaction wait on a refresher.
 
 ## 8. Calibration plan (D22)
 

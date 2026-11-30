@@ -21,14 +21,18 @@ supersession would fight the job's pair proposals).
 
 - Migration (D160 expand-only, D161 lock timeouts): `identity_check_requests` and its
   sequence, `identity_pair_verdicts`, `identity_convergence_generations`, the
-  concurrently built `ix_document_entity_bindings_entity` index for the hub guard; enum values
+  online-built `ix_document_entity_bindings_entity` index for the hub guard (the table
+  is hash-partitioned, so follow `p9_60_0081`: parent `ON ONLY`, each partition
+  `CREATE INDEX CONCURRENTLY` in an autocommit block, then `ATTACH PARTITION`, resumable,
+  refusing offline `--sql` mode); enum values
   `pair_different`, `converge_identities`, `identity_convergence` added in an
   autocommit block like `p9_52_0073`.
 - `EntityProfileRefresher`'s commit paths (`_commit_batch_if_current`,
-  `_commit_if_current`) take the shared `identity-requests` advisory lock, record written
+  `_commit_if_current`) record written
   active entities in key order (design §3.2) and enqueue the next cadence slot (§4.1) in
-  the same transaction; the run's exclusive final check (§4.1); backoff, parking and
-  release (§4.3).
+  the same transaction, request statement first; the run's lock-free final check over
+  the snapshot's in-progress list (§4.1); backoff, parking and release (§4.3). The
+  request table has no foreign key (§3.1).
 - `spine/identity_convergence.py`: run loop with the run-wide merge phase (§4.2),
   nomination (§5), verdict lookup and upsert (§6), state rendering and question (§7),
   outcome application including star-shaped merges, guards, proposals and cannot-links
@@ -44,7 +48,7 @@ supersession would fight the job's pair proposals).
   locks; move `apply_merge`, unmerge and the gather SQL into the identity module.
 - `auto_merge_enabled` temporarily defaults to `false` (sequencing rule above), so this
   slice changes no stored identity.
-- Tests: design §15 unit items, PostgreSQL items 1–10, 13 and 18 with a recording System One
+- Tests: design §15 unit items, PostgreSQL items 1–10, 13, 19, 20 and 22 with a recording System One
   fake, and the measured-shape load test; `test_reuse_lifecycle.py` and
   `test_d140_text_origin_pg.py` stay green unchanged.
 
@@ -59,7 +63,8 @@ supersession would fight the job's pair proposals).
 
 ## 3. Fact consolidation and the default flip
 
-- Migration: `merge_consolidation_items` with its two partial indexes; adjudication
+- Migration: `merge_consolidation_items` (with `incoming_side` and
+  `reversal_requested_at`) and its two partial indexes; adjudication
   outcomes `consolidated_into` and `reopened_unmerge` and review kind
   `consolidation_reversal` (autocommit enum additions); `fact_believed_at` recreated and
   `lifecycle.py`'s reopen SQL updated for the new close/reopen outcomes.
@@ -70,14 +75,16 @@ supersession would fight the job's pair proposals).
   recounts, window update with transcript, adjudication rows, single-fact projection
   repair with `invalidate_profiles = False`) under `application_block` on the incoming
   fact's subject root (§8.5.3).
-- Unmerge in two parts: the marker transaction, then per-item reversals; the job drains
-  unreversed items of reversed merges (§8.5.4).
-- Forget sweep step 1 deletes consolidation items touching the forgotten document
+- Unmerge in two parts: the marker transaction (sets `reversal_requested_at`, enqueues
+  a slot), then per-item reversals with single-fact repairs; the job drains requested
+  reversals (§8.5.4).
+- Forget sweep step 1 erases (scrubs to `outcome = erased`) consolidation items touching
+  the forgotten document
   (archive and forget design §3.3).
-- `--until-settled` waits for open, parked and unreversed items and pending
-  consolidation repairs; `inspect` reports them.
+- `--until-settled` waits for open and parked items, requested reversals and
+  pending, running or failed consolidation repairs, and fails on a dead-lettered one; `inspect` reports them.
 - `auto_merge_enabled` defaults to `true`.
-- Tests: design §15 PostgreSQL items 15, 16, 19 and 20 and load test (c);
+- Tests: design §15 PostgreSQL items 15–18 and load test (c);
   `test_reuse_lifecycle.py` stays green.
 
 ## 4. Agent surface
@@ -86,7 +93,9 @@ supersession would fight the job's pair proposals).
   `GET /identity/proposals`, `POST /identity/proposals/{review_id}/decision`; the
   `remember identity …` CLI commands; the four MCP tools in the shared catalogue;
   Python SDK methods and TypeScript parity entries (D141); OpenAPI export.
-- Tests: design §15 item 17 and the client/parity contract checks.
+- `ix_merge_events_recent` on `merge_events (deployment_id, decided_at DESC, merge_id
+  DESC)`, built `CONCURRENTLY` (plain table).
+- Tests: design §15 item 21 and the client/parity contract checks.
 
 ## 5. Calibration fixture
 

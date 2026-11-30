@@ -8964,7 +8964,7 @@ and component versions are unchanged.
 
 ## D166. Periodic identity convergence decided by Jev with a pair decision log
 
-**Status:** accepted on this PR's merge; not implemented. **Date:** 2026-11-30.
+**Status:** accepted 2026-11-30; binding when merged; not implemented. **Date:** 2026-11-30.
 **Supersedes:** D21's HAC decide stage and nDR neighborhood re-decision; D99's
 profile-publication convergence boundary and its benchmark `auto_merge_enabled=false`
 rule; D164's batched neighborhood attestation and the unchosen ledger-continuation
@@ -8981,9 +8981,11 @@ recognition needs current profiles. When the refresher writes a new profile for 
 active entity (first profile or changed input hash) it records that entity, in the same
 transaction, in the coalescing `identity_check_requests` set and enqueues the next
 deterministic cadence slot; an unchanged re-touch records nothing, and an idle
-deployment enqueues nothing. Writers hold a shared advisory lock that each run's final
-check takes exclusively, so no request can slip past a finishing run regardless of
-timing. Failed requests back off and park after a bounded number of attempts until a
+deployment enqueues nothing. No lock is added: a writer upserts its request before
+enqueueing, and each run's final check re-arms the next slot if due work exists or the
+snapshot's in-progress transaction list is non-empty, which provably catches a writer
+still uncommitted at the slot boundary; the request table has no foreign key, so the new
+rows add no deadlock edge. Failed requests back off and park after a bounded number of attempts until a
 profile change, reseed or operator release. The job nominates candidate roots by
 spelling over each root's whole closure (D164's indexed trigram/phonetic gather) and by
 profile-vector nearest neighbours (the existing HNSW index), drops pairs with any
@@ -8998,7 +9000,8 @@ D126 availability backup. `same` at `p_same ≥ 0.95` merges the two current
 roots directly when `auto_merge_enabled` is on — the default, with a setting to turn it
 off — (star-shaped: per run at most one merge per connected component of qualifying
 pairs, always into its oldest root, so fragments never form a balanced tree that the
-guards would strand; refused only when both roots are hubs —
+guards would strand, and a fully refused anchor is set aside so the rest of its component
+still converges; refused only when both roots are hubs —
 each mentioned in more than `hub_document_cap` = 3 documents — or both closures already
 exceed 50 members, re-checking both profile hashes inside the
 merge transaction), else writes a pair review proposal;
@@ -9018,8 +9021,8 @@ D118 writer's primitives under `application_block`, bounded to one call per inco
 fact, stored and idempotent per (merge, fact). Unmerge commits its reversal marker
 first, then reverses items in bounded per-item transactions (`reopened_unmerge`),
 raising a review item for any step a later decision invalidated; belief-as-of reads and
-unarchive honour the new close/reopen outcomes, and forget deletes items touching the
-forgotten document. A minimal agent surface (HTTP, CLI, MCP, both SDKs) lists recent
+unarchive honour the new close/reopen outcomes, interrupted reversals are durable work the
+job finishes, and forget erases (content-scrubs) items touching the forgotten document. A minimal agent surface (HTTP, CLI, MCP, both SDKs) lists recent
 merges, unmerges, and lists and decides pending pair proposals. HAC,
 `ConvergingProfileRefresher`, `ClusterConfig` and merged rows' member-local profiles are
 removed; pending HAC proposals are retired at setup, which also re-seeds every profiled

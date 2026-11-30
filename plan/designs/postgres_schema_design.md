@@ -1069,8 +1069,9 @@ CREATE INDEX ix_review_pending ON review_queue (deployment_id, expected_impact D
 -- needs-check set written by the profile refresher; identity_pair_verdicts is the pair
 -- decision log (latest Jev verdict per pair, reused while its key is unchanged);
 -- identity_convergence_generations records the generation whose setup seed completed.
--- None of them stores source text. Multi-row writes order their input by key; request
--- writers hold the {deployment}:identity-requests advisory lock in shared mode (D166 §4.1).
+-- None of them stores source text. Multi-row writes order their input by key; no
+-- identity lock exists (D166 §4.1 wake-up reads the snapshot's in-progress list).
+-- identity_check_requests.entity_id is a logical reference (no FK, D166 §3.1/§12).
 -- ─────────────────────────────────────────────────────────────────────────
 CREATE SEQUENCE identity_check_request_seq;
 CREATE TABLE identity_check_requests (
@@ -1082,8 +1083,7 @@ CREATE TABLE identity_check_requests (
   last_error_code  text,                                -- stable D158 code
   retry_after      timestamptz NOT NULL DEFAULT now(),  -- capped backoff after a failure
   parked_at        timestamptz,                         -- set after max_attempts; released by a profile change, reseed or --retry-parked
-  PRIMARY KEY (deployment_id, entity_id),
-  FOREIGN KEY (deployment_id, entity_id) REFERENCES entities (deployment_id, entity_id)
+  PRIMARY KEY (deployment_id, entity_id)                -- entity_id: LOGICAL FK -> entities
 );
 CREATE INDEX ix_identity_check_requests_due ON identity_check_requests (deployment_id, retry_after, requested_at, entity_id)
   WHERE parked_at IS NULL;
@@ -1098,7 +1098,7 @@ CREATE TABLE identity_pair_verdicts (
   served_model       text NOT NULL,   -- serving model reported by the provider
   question_version   text NOT NULL,
   state_fingerprint  text NOT NULL,
-  state_hash         text NOT NULL,   -- SHA-256 of the canonical state sent (audit only)
+  state_hash         text NOT NULL,   -- SHA-256 of the canonical state sent; re-checked before a cached verdict acts (D166 §8.1)
   choice             text NOT NULL CHECK (choice IN ('same','different','insufficient')),
   p_same             real NOT NULL,
   p_different        real NOT NULL,
@@ -1114,8 +1114,12 @@ CREATE TABLE identity_pair_verdicts (
 );
 
 -- D166 hub guard: distinct documents per entity, read from D102 membership rows.
+-- document_entity_bindings is HASH-partitioned: built online as ON ONLY parent, then
+-- CREATE INDEX CONCURRENTLY per partition and ATTACH PARTITION (the p9_60_0081 pattern).
 CREATE INDEX ix_document_entity_bindings_entity
-  ON document_entity_bindings (deployment_id, entity_id, doc_id);  -- built CONCURRENTLY (D160/D161)
+  ON ONLY document_entity_bindings (deployment_id, entity_id, doc_id);
+-- D166 identity surface: recent merges, newest first (plain table, built CONCURRENTLY).
+CREATE INDEX ix_merge_events_recent ON merge_events (deployment_id, decided_at DESC, merge_id DESC);
 
 CREATE TABLE identity_convergence_generations (
   deployment_id  uuid PRIMARY KEY REFERENCES deployments,
@@ -1130,25 +1134,27 @@ CREATE TABLE merge_consolidation_items (
   merge_id          uuid NOT NULL REFERENCES merge_events,
   fact_kind         text NOT NULL CHECK (fact_kind IN ('relation','observation')),
   fact_id           uuid NOT NULL,
+  incoming_side     text NOT NULL CHECK (incoming_side IN ('absorbed','survivor')),
   created_at        timestamptz NOT NULL DEFAULT now(),
   question_version  text NOT NULL,
   snapshot_hash     text,
   answer            jsonb,
-  outcome           text CHECK (outcome IN ('distinct','folded','capped','below_floor','dropped')),
+  outcome           text CHECK (outcome IN ('distinct','folded','capped','below_floor','dropped','erased')),
   transcript        jsonb,
   failed_attempts   integer NOT NULL DEFAULT 0,
   retry_after       timestamptz NOT NULL DEFAULT now(),
   parked_at         timestamptz,
   completed_at      timestamptz,
+  reversal_requested_at timestamptz,
   reversed_at       timestamptz,
   PRIMARY KEY (deployment_id, merge_id, fact_kind, fact_id)
 );
 CREATE INDEX ix_merge_consolidation_due
   ON merge_consolidation_items (deployment_id, retry_after, created_at, merge_id)
   WHERE completed_at IS NULL AND parked_at IS NULL;
-CREATE INDEX ix_merge_consolidation_unreversed
-  ON merge_consolidation_items (deployment_id, merge_id)
-  WHERE completed_at IS NOT NULL AND reversed_at IS NULL;
+CREATE INDEX ix_merge_consolidation_reversal_due
+  ON merge_consolidation_items (deployment_id, retry_after, reversal_requested_at, merge_id)
+  WHERE reversal_requested_at IS NOT NULL AND reversed_at IS NULL AND parked_at IS NULL;
 
 -- ─────────────────────────────────────────────────────────────────────────
 -- golden_pairs — the unbiased ER eval set (D22). Human-adjudicated (the cascade/LLM may propose,

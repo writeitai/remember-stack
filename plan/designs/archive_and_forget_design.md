@@ -191,8 +191,9 @@ success, so a sweep can be interrupted and run again at any point.
      profile recomputed from surviving evidence, or cleared until ordinary work recomputes
      them; adjudication rows of surviving facts lose payload text from the document.
      D166 merge consolidation items whose fact, moved applications or recorded window claims
-     belong to the document are deleted (their transcripts hold its world dates); an unmerge
-     of that merge later raises a review item instead of replaying them.
+     belong to the document are erased: their answer, transcript and snapshot hash (which hold
+     its world dates and claim ids) are cleared and the outcome becomes `erased`, so an
+     unmerge of that merge later raises a review item instead of replaying them.
    - Raw originals: for each content hash, if no surviving version of any lineage uses it, the
      `content_objects` row is marked retired in this transaction and its object key is kept on
      the record; an ingest that attaches to a content row locks that existing row, so it either
