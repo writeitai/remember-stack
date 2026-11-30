@@ -182,10 +182,19 @@ PostgreSQL already reports about in-flight transactions:
 - **Writer order.** A writer upserts its request rows (which gives its transaction a
   transaction id, because it wrote) *before* it enqueues the slot row.
 - **Final check.** After its last batch, a run executes one read-only statement that,
-  from a single snapshot, returns (a) whether any due request, open consolidation item
-  or requested reversal exists and (b) whether the snapshot's in-progress list
-  `pg_snapshot_xip(pg_current_snapshot())` is non-empty. If either holds, it enqueues the
-  next slot (§4.3 chooses which).
+  from a single snapshot, reads the **unparked** (`parked_at IS NULL`) rows of the three
+  work sets — requests, open consolidation items, and requested reversals not yet
+  finished — and the snapshot's in-progress list
+  `pg_snapshot_xip(pg_current_snapshot())`. It then applies exactly one of three
+  branches:
+  1. some unparked row is **due** (`retry_after <= now()`) **or** the in-progress list
+     is non-empty → enqueue the immediate next slot, `floor(db_now / interval_s) + 1`;
+  2. otherwise, some unparked row is **backing off** (`retry_after > now()`) → enqueue
+     the slot `ceil(max(next slot start, min(retry_after)) / interval_s)`;
+  3. otherwise → enqueue nothing.
+
+  An in-flight writer therefore always wins over backoff: a new request is never made
+  to wait for an unrelated row's six-hour retry.
 
 Proof, by the three ways a writer W can relate to a claimed run R of slot *s*:
 
@@ -205,7 +214,10 @@ only once `now() ≥ not_before`), and R's final check comes after its claim, so
 cases are exhaustive. The in-progress list covers every writing transaction in the
 database, not only identity writers. The cost of that over-approximation is an extra
 empty run (a few indexed reads) when unrelated writes happen to be in flight at a final
-check; on an idle deployment the list is empty and nothing is enqueued.
+check. `pg_current_snapshot()` describes the whole PostgreSQL instance, so on an
+instance shared by several deployments, writes of other deployments can trigger such
+empty runs; they stop at the first final check that finds no write in flight. On an
+idle instance the list is empty and nothing is enqueued.
 
 No lock is involved, so the rule adds no wait and no deadlock edge (§12). The one
 non-proof residual is operational: a run whose handler dead-letters does not perform its
@@ -240,7 +252,8 @@ provider-availability failure occurs:
 5. **Build states** for those pairs in a fixed number of set-based statements (§7.1)
    and **ask Jev** concurrently (`jev_concurrency`, starting 8).
 6. **Write verdicts** (one upsert statement) and **cannot-links** (one insert
-   statement) for this batch.
+   statement) for this batch, each with its input ordered by `(entity_id_low,
+   entity_id_high)` so overlapping runs lock these rows in one order.
 7. **Collect** this batch's merge-worthy `same` pairs (§8.1) into the run's candidate
    set; with auto-merge off, write their review proposals (§8.3) now.
 
@@ -251,12 +264,24 @@ short transaction. Then the run **completes requests** whose checks finished, in
 statement guarded by the sequence number read in step 1:
 
 ```sql
-DELETE FROM identity_check_requests r
-USING unnest(CAST(:entity_ids AS uuid[]), CAST(:seqs AS bigint[])) AS done(entity_id, seq)
-WHERE r.deployment_id = :deployment_id
-  AND r.entity_id = done.entity_id
-  AND r.request_seq = done.seq;
+WITH locked AS (
+  SELECT r.ctid
+  FROM identity_check_requests r
+  JOIN unnest(CAST(:entity_ids AS uuid[]), CAST(:seqs AS bigint[])) AS done(entity_id, seq)
+    ON r.entity_id = done.entity_id AND r.request_seq = done.seq
+  WHERE r.deployment_id = :deployment_id
+  ORDER BY r.entity_id
+  FOR UPDATE OF r                 -- rows are locked in entity_id order, whatever the plan
+)
+DELETE FROM identity_check_requests r USING locked WHERE r.ctid = locked.ctid;
 ```
+
+A plain `DELETE … USING unnest(…)` would lock rows in whatever order the chosen plan
+visits them. The locking CTE fixes the order. **Every** multi-row `UPDATE` or `DELETE`
+on `identity_check_requests` or `merge_consolidation_items` uses this shape, ordered by
+the table's key: backoff and parking updates, unmerge's marker statement, and forget's
+erase. Multi-row `INSERT … SELECT` statements order their `SELECT`, because PostgreSQL
+inserts, and takes conflict locks, in that order.
 
 A request is completed only when every one of its pairs reached an outcome in this run.
 A pair left for a later run by the star rule (§8.2) keeps the request. In the next run,
@@ -291,13 +316,12 @@ every minute forever, and it never blocks healthy work behind it:
   `remember ops converge-identities --retry-parked`. A parked consolidation item is
   released by a generation reseed that changes `MERGE_CONSOLIDATION_VERSION` or by the
   same operations flag.
-- **Scheduling.** The final check enqueues the next slot only while due or backing-off
-  rows exist or a writing transaction is in flight (§4.1). For backing-off rows it uses
-  `slot = ceil(max(next slot start, min(retry_after)) / interval_s)`, so the row's
+- **Scheduling.** The final check's three branches (§4.1) decide. Due work or a
+  writing transaction in flight means the immediate next slot. Otherwise backing-off
+  rows mean `slot = ceil(max(next slot start, min(retry_after)) / interval_s)`, so
   `not_before = slot × interval_s` is never earlier than the earliest `retry_after` and
-  the run never wakes to find nothing due. When every remaining row is parked and
-  nothing is in flight, nothing is enqueued: an idle or fully parked deployment costs
-  nothing.
+  the run never wakes to find nothing due. Otherwise nothing is enqueued. Parked rows
+  count in none of the branches, so an idle or fully parked deployment costs nothing.
   `remember ops inspect` and the settle report list parked rows, so they are visible,
   and a settle with parked rows does not report success (§10).
 
@@ -606,8 +630,9 @@ Each merge is one transaction:
    redirect and append-only `merge_events` row are unchanged, so the merge stays
    reversible by unmerge.
 4. Queue the survivor in `identity_check_requests`, insert the merge's fact
-   consolidation items (§8.5) in one set-based statement, and mark any pending review
-   proposal for this pair `auto_resolved` with a note naming the merge event.
+   consolidation items (§8.5) in one set-based statement, enqueue the next cadence slot
+   (§4.1; the merge is a writer), and mark any pending review proposal for this pair
+   `auto_resolved` with a note naming the merge event.
 5. Commit. Then refresh `profile_refresh_targets(survivor, absorbed)` with the base
    refresher, outside the transaction (as merges do today). Its publication bumps the
    survivor's request; if the refresh fails, step 4 already queued it and §4.2 step 2
@@ -643,7 +668,8 @@ hub merges. Applying a proposal is the existing `decide_merge`.
   upgraded to `basis = human`, `created_by = human`, effective, with retirement columns
   cleared. Only the automatic rules above refuse to overwrite.
   `decide_merge(verdict="merge")` applies the merge with `decided_by = 'human'` and
-  queues consolidation exactly as §8.2 does.
+  queues the survivor, the consolidation items and the next cadence slot exactly as §8.2
+  step 4 does, so a decision on an idle deployment is still processed.
 - Unmerge (kept as the reversible undo, moved to the identity module) replays the
   membership snapshot, writes an effective `human` cannot-link between the two
   entities (same upsert), and reverses the merge's fact consolidation (§8.5.4).
@@ -787,13 +813,14 @@ row insert, and `enqueue_fact_projection_repair` — in one transaction per item
    `consolidated_into` naming `Fk` and the item. The transcript records every moved
    application id and `Fk`'s previous window. Consolidation never changes
    `contradiction_group`.
-3. **Cap:** end the earlier fact at the later fact's world start, only if the later
-   start is known and the earlier fact's start is unknown or strictly earlier (never
-   `now()` or publication time, D118 §3.2). The result must satisfy the fact window
-   check (`p9_30_0051` `_WINDOW_CHECK`): an `open` earlier window becomes the later
-   fact's start precision; an `unknown` earlier window becomes `valid_until` only with
-   that precision; `window_claim_ids` becomes the earlier fact's plus the later fact's
-   window claims, so it is never empty. A cap that cannot satisfy the check is not
+3. **Cap:** end the earlier fact at the later fact's world start (never `now()` or
+   publication time, D118 §3.2), only if all three hold: the later start is known; the
+   earlier fact's start is unknown or strictly earlier; and the earlier fact has no end
+   yet or ends after the later start (`valid_until IS NULL OR valid_until >
+   later.valid_from`) — a cap only ever shortens a window, never extends one that
+   already ended. The result must satisfy the fact window check (`p9_30_0051`
+   `_WINDOW_CHECK`) under the precision rule below; `window_claim_ids` becomes the
+   earlier fact's plus the later fact's window claims, so it is never empty. A cap that cannot satisfy the check is not
    applied and the item completes as `distinct`. The transcript records the previous
    window.
 
@@ -802,7 +829,7 @@ row insert, and `enqueue_fact_projection_repair` — in one transaction per item
    `open`. Each side's precision is first mapped to a finite one: a finite precision
    stays as it is; `open` becomes `day` when that side's start is a UTC midnight and
    `instant` otherwise (the boundary the window already records). The capped window
-   takes the **finer** of the earlier fact's mapped precision (if it had a start) and the
+   takes the **finer** of the earlier fact's mapped precision (when it is not `unknown`) and the
    later fact's mapped precision (instant < day < month < quarter < year). The capped
    window then always satisfies `_WINDOW_CHECK`: its precision is finite; it has an end
    (`num_nonnulls > 0`); its start is null or strictly before the end (the
@@ -831,8 +858,17 @@ A failure keeps the item open under §4.3.
    can complete after this commits. If the merge has items with `outcome = erased`
    (§8.5.5), it raises one `consolidation_reversal` review row for the merge here.
 2. **Bounded per-item reversals**, newest completed item first, each in its own
-   transaction under `application_block` on the affected fact's subject root (identity
-   lock shared, so ingestion continues), idempotent through `reversed_at`:
+   transaction, idempotent through `reversed_at`. After part 1 the two entities are
+   separate roots again, and a fold reversal changes facts of both (it reopens the
+   incoming fact and takes applications back from `Fk`), so one root's lock is not
+   enough. Each reversal transaction takes `{deployment}:identity-epoch` in shared mode
+   (ingestion continues), then the `{deployment}:obs:{root}` lock of **every distinct
+   current subject root among the facts it touches** — both facts' roots for a fold,
+   the capped fact's root for a cap — acquired in one statement in ascending lock-key
+   string order, exactly as the profile refresher acquires its batch (`_LOCK_KEYS_BATCH`,
+   D164 §1). Every writer of those facts takes the same locks in the same order, so the
+   reversal cannot interleave with streaming adjudication or profile refresh on either
+   root:
    - *fold:* move back exactly the recorded applications that still point at `Fk`,
      recompute both facts, restore `Fk`'s recorded window if it is still the one the fold
      wrote, and reopen the incoming fact with a new adjudication outcome
@@ -863,14 +899,32 @@ closed.
 
 **8.5.5 Bounds, forget and failure.** One merge queues at most the smaller side's
 current facts plus the object-side relations into it, and each item makes at most one
-Jev call. Forget (D159 sweep step 1) **erases**, rather than deletes, every
-consolidation item whose `fact_id`, moved applications or recorded window claims belong
-to the forgotten document: it clears `answer`, `transcript` and `snapshot_hash`, sets
-`outcome = erased` and `completed_at` if unset. The row keeps only ids and the outcome —
-no world dates, claim ids or answers — so a later unmerge can still see that something
-was erased and raise one `consolidation_reversal` review row instead of silently
-skipping it. An item whose fact no longer exists for another reason completes as
+Jev call. An item whose fact no longer exists for another reason completes as
 `dropped`.
+
+**Forget makes an item terminal.** Forget (D159 sweep step 1) **erases**, rather than
+deletes, every consolidation item whose `fact_id`, moved applications or recorded window
+claims belong to the forgotten document. One rule covers every state the item can be
+in, so forget and unmerge can run in either order:
+
+- Scope. Only items of the merges that `forget.py`'s existing `_MERGE_COMPONENT` already
+  collects (every merge event linked to an entity the document touched) are examined,
+  through `ix_merge_survivor`/`ix_merge_absorbed` and the item primary key's
+  `(deployment_id, merge_id)` prefix — never a deployment-wide scan.
+- Erase. Clear `answer`, `transcript` and `snapshot_hash`. Set `outcome = erased`, set
+  `completed_at` if unset, and clear every pending-work field (`parked_at`,
+  `failed_attempts`, `last_error_code`, `retry_after = now()`). If a reversal was
+  requested and not finished, set `reversed_at = now()`. The row keeps only ids, the
+  outcome and timestamps — no world dates, claim ids or answers — and is no longer
+  work: it leaves every due, parked and reversal index.
+- Signal. Whenever forget erases a `folded` or `capped` item of a merge that has
+  already been reversed, or unmerge part 1 meets an `erased` item, the transaction
+  upserts **one** `consolidation_reversal` review row for that merge, with id
+  `uuid5(deployment, merge_id, "consolidation_reversal")` and `ON CONFLICT DO NOTHING`.
+  Whichever of forget and unmerge comes second therefore raises the signal exactly once,
+  and a review row is never raised for a merge nobody unmerged.
+- Part 2 of unmerge never sees an erased item as work, because erasing already set
+  `reversed_at`.
 
 ## 9. Generation seeding at setup
 
@@ -1026,8 +1080,10 @@ merges per run, cannot-links per run, share of `insufficient`, and review propos
   instead of locking. It uses only existing locks:
   - The identity-epoch exclusive lock inside a merge transaction and unmerge's first
     transaction, shared with `apply_merge` and review verdicts.
-  - `application_block` for consolidation and its reversals, shared with streaming fact
-    adjudication.
+  - `application_block` for consolidation applies (after a merge the two sides share one
+    root), shared with streaming fact adjudication; and, for an unmerge's per-item
+    reversals, identity-epoch shared plus the `:obs:` locks of every touched root in
+    ascending key order (§8.5.4), the same order the profile refresher uses.
   The `{deployment}:cluster` and `{deployment}:cluster:{lemma}` locks are removed.
 - **No deadlock edge.** The only new rows locked by several kinds of transaction are
   `identity_check_requests` rows. They cannot take part in a cycle, for three reasons.
@@ -1063,8 +1119,9 @@ merges per run, cannot-links per run, share of `insufficient`, and review propos
 - **Privacy and erasure.**
   - Verdict rows, requests and proposals hold ids, hashes, versions, choices and
     probabilities, never source text.
-  - Consolidation transcripts hold ids and world-date windows. Forget therefore deletes
-    every consolidation item that touches the forgotten document (§8.5.5, and the
+  - Consolidation transcripts hold ids and world-date windows. Forget therefore erases
+    every consolidation item that touches the forgotten document, leaving a terminal
+    content-free row (§8.5.5, and the
     [archive and forget design](archive_and_forget_design.md) §3.3).
   - States are sent only through the deployment's System One route, under D126's ZDR
     rules, and are not stored.
@@ -1134,14 +1191,18 @@ selection, and the star rule's choice and fallback order; hub and closure guard 
 **PostgreSQL integration.**
 
 1. A profile write enqueues exactly the written active entities and one slot row;
+   a `decide_merge` merge on an idle deployment enqueues a slot and is processed;
    `updated=False` and clears enqueue nothing; twenty triggers in one interval produce
    one ledger row. **Lost-wake-up race:** a writer holds its transaction open after
    enqueueing into slot *s*; a run claims *s*, finds nothing, and its final check sees
    the writer's transaction id in the in-progress list and enqueues the next slot
    without waiting; once the writer commits, a later run processes the request. With no
-   transaction in flight and nothing due, the final check enqueues nothing. A seeding
-   page, a refresher batch and a merge running concurrently over overlapping entities
-   complete without `40P01`.
+   transaction in flight and nothing due, the final check enqueues nothing; with a
+   writer in flight and an unrelated row backing off for hours, it enqueues the
+   immediate next slot, not the backoff slot. A seeding
+   page, a refresher batch, a merge and two overlapping runs' completion deletes and
+   backoff updates, all over overlapping entities, complete without `40P01` (the locking
+   CTE orders rows whatever plan is chosen).
 2. A publication between batch read and completion bumps `request_seq`; the guarded
    delete leaves the row, and the next run checks the new profile.
 3. Spelling and vector nomination both surface candidates (including a nickname pair
@@ -1199,7 +1260,8 @@ selection, and the star rule's choice and fallback order; hub and closure guard 
     at the successor's known start into windows that pass `_WINDOW_CHECK`, including an
     `open` successor at a UTC midnight (capped precision `day`) and at a non-midnight
     instant (`instant`), and a finer earlier precision kept over a coarser successor;
-    never at `now()`; an unknown start or a later-or-equal earlier start caps nothing; `match`
+    never at `now()`; an unknown start, a later-or-equal earlier start, or an earlier
+    fact that already ended at or before the later start caps nothing; `match`
     takes precedence over `succession`; `contradicts` completes as `distinct`; no
     nominated candidate completes with zero calls; a stale snapshot is retried; a stored
     answer is reused without a call; a concurrent streaming application on the same
@@ -1210,14 +1272,20 @@ selection, and the star rule's choice and fallback order; hub and closure guard 
     its work; completed folds and caps reverse in per-item transactions while ingestion
     continues, reopening the original facts with `reopened_unmerge` and queueing
     single-fact repairs, including an outside subject's relation; a fact changed later
-    raises one `consolidation_reversal` review row instead of being forced; an unmerge
+    raises one `consolidation_reversal` review row instead of being forced; a fold
+    reversal holds both restored roots' `:obs:` locks, so a concurrent streaming
+    application on either root waits and then sees the reversed state; an unmerge
     killed after its first transaction on an otherwise idle deployment is finished by the
     job; `ix_merge_consolidation_reversal_due` is empty when no unmerge is pending; a
     belief-as-of read inside the consolidated interval sees the folded fact closed, and
     unarchive does not reopen it.
 17. Forget of a document whose facts or claims appear in a consolidation item erases
-    that item (no answer, transcript or snapshot hash left; `outcome = erased`); a later
-    unmerge of that merge raises one `consolidation_reversal` review row.
+    that item (no answer, transcript or snapshot hash left; `outcome = erased`; no
+    pending-work fields; not in any due, parked or reversal index), examining only items
+    of merges in the forget's `_MERGE_COMPONENT`. Both orders converge to exactly one
+    `consolidation_reversal` row: forget then unmerge, unmerge then forget (including
+    forget between unmerge part 1 and part 2), and forget alone raises none. A parked
+    item that is erased stops being reported as parked.
 18. Settle: `--until-settled` waits for pending, running and failed consolidation
     repairs and the survivor re-checks they cause, exits non-zero with parked rows or a
     dead-lettered repair, and reports `remaining = 0` only when §10's three conditions

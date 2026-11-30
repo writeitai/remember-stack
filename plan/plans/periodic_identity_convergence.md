@@ -78,8 +78,10 @@ supersession would fight the job's pair proposals).
 - Unmerge in two parts: the marker transaction (sets `reversal_requested_at`, enqueues
   a slot), then per-item reversals with single-fact repairs; the job drains requested
   reversals (§8.5.4).
-- Forget sweep step 1 erases (scrubs to `outcome = erased`) consolidation items touching
-  the forgotten document
+- Forget sweep step 1 erases (scrubs to a terminal `outcome = erased`, scoped to the
+  sweep's `_MERGE_COMPONENT` merges) consolidation items touching the forgotten document,
+  raising the merge's single idempotent `consolidation_reversal` row when the merge was
+  already reversed
   (archive and forget design §3.3).
 - `--until-settled` waits for open and parked items, requested reversals and
   pending, running or failed consolidation repairs, and fails on a dead-lettered one; `inspect` reports them.
