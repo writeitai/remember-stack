@@ -1,5 +1,14 @@
 # Registries Design — Entity Resolution, Ontology, Governance
 
+> **D166 amendment (2026-11-30; accepted on merge, not implemented).** Post-hoc
+> identity convergence is a periodic job: changed entities are queued when their
+> profile changes, candidate pairs are nominated by spelling and profile vector, and
+> Jev decides `same` / `different` / `insufficient`, with every verdict cached in a pair
+> decision log. HAC on profile cosine, neighborhood re-decision inside the stages and
+> merged rows' member-local profiles are removed. §6 and §8 below describe the current
+> contract; the full one is
+> [`periodic_identity_convergence_design.md`](periodic_identity_convergence_design.md).
+
 > **D118 amendment (2026-09-07; effective when merged).** Salient fact inputs use one chosen world window and source timestamps. Date-qualified profiles use stable selection; occurrence unions/bases and wall-clock recency are superseded (§§5–6).
 > [Authoritative contract and supersession map](mutable_fact_windows_design.md#10-authority-and-supersession-map).
 > Conflicting temporal rules in the historical body below are superseded by that map.
@@ -22,13 +31,13 @@
 > binary call over every candidate in the bounded snapshot. It selects one
 > candidate id or `new`; the current generation has no frontier seat,
 > confidence-routing branch, `insufficient_evidence`, or provisional mint.
-> D99's completeness audit, T3 diagnostics, D151 commit checks, profile
-> convergence, and recovery behavior remain binding. Section 3 contains the
+> D99's completeness audit, T3 diagnostics, D151 commit checks and recovery
+> behavior remain binding; profile convergence is replaced by D166. Section 3 contains the
 > current cascade.
 
 > **Historical D99 amendment (2026-08-28; superseded in part by D100).** Identity uncertainty is provisional,
 > not a durable negative edge. Candidate completeness, tri-state T4,
-> post-profile neighborhood convergence, T3 gate diagnostics, and the resolver's
+> post-profile neighborhood convergence (superseded by D166), T3 gate diagnostics, and the resolver's
 > unlocked-provider/operation-specific commit contract (D151) are normative in
 > [`entity_identity_and_retrieval_design.md`](entity_identity_and_retrieval_design.md)
 > §3 and supersede binary-T4 wording below.
@@ -171,29 +180,26 @@ exhaustion.
 New entities have no profile vector until they have evidence. Evidence add/recount/supersession,
 merge/un-merge, terminal human review, archive, and the forget sweep invoke the same
 refresher. A survivor profile includes evidence anchored to every entity in its complete redirect
-closure. A merged row retains a separately attested member-local/subtree profile solely for joint
-neighborhood re-decision. Relation prose names an endpoint inside that subtree as the local
-profile root and preserves the raw canonical name of an endpoint outside the subtree; it never
-rewrites a sibling to their shared outer survivor. Thus a previous merge cannot self-reinforce
-the vector used to reconsider it. The row remains excluded from public entity resolution and search. Fact-
-triggered refresh repairs raw endpoints, every retained merged intermediate, and the terminal
-active survivor, so later lifecycle changes cannot strand evidence behind a redirect;
+closure. Only active roots carry a profile: merged rows' member-local profiles existed solely
+for HAC neighborhood re-decision and are retired by D166 (cleared without a provider call);
+merged rows remain excluded from public entity resolution and search. Fact-triggered refresh
+resolves raw endpoints to their terminal active survivor, so later lifecycle changes cannot
+strand evidence behind a redirect;
 the forget sweep refreshes shared survivor ids after it
 deletes the document's rows. When no supported fact remains, the
 summary, vector, and complete attestation clear together. The resolver independently loads the
 current salient facts and reconstructs the expected summary/hash. A mismatch makes T3 see a
 missing profile and makes T4 rely on the current facts rather than stale cached prose. Thus a
-missed or queued stale refresh can cost the cheap path but cannot authorize a merge. Clustering
-performs the same exact current-input attestation under evidence locks and reads only the active
-model/policy generation, so stale member state cannot authorize an automatic merge or split.
-The borrowed clustering transaction does not inherit the refresher-owned statement/idle timeouts
-while it performs its bounded in-process HAC decision.
+missed or queued stale refresh can cost the cheap path but cannot authorize a merge. Every
+profile write of an active entity also records it in D166's needs-identity-check set in the same
+transaction; identity convergence re-checks both profile hashes inside each merge transaction, so
+a profile that changed after its verdict cannot authorize a merge.
 Boundaries:
 the refresher writes only the disposable profile projection and its attestation — never names,
 aliases, status, or identity.
 
 The hard policy cut vacates every legacy name-only vector. Deployment setup first finishes its
-idempotent registry and saved-query seeds, then scans active and merged entity ids in bounded keyset pages
+idempotent registry and saved-query seeds, then scans active entity ids in bounded keyset pages
 through this same idempotent refresher before marking the entity semantic channel ready. A
 provider failure leaves only that channel unavailable; rerunning setup resumes safely because
 already-attested profiles debounce. Setup and human-review embeddings are
@@ -769,68 +775,56 @@ reasonable; chaining them merges two real people, and a single weak link can fus
 groups. So chaining (the technical term is *transitive closure*) is forbidden — everything below
 is how we avoid it.
 
-**Gather loosely, then decide tightly (two stages).** (1) *Gather*: follow the pairwise links to
-collect a rough candidate *blob* of mentions that are connected somehow (graph
-*connected-components* — just everyone reachable via a match link). (2) *Decide*: inside the
-blob, a stricter check looks at how similar the mentions actually are and **splits the blob into
-the real entities** — so a Smith blob becomes "Jim Smith" (one entity) and "James Smith"
-(another). That tighter check builds a similarity tree of the blob's members and cuts it at a
-threshold, so each piece below the cut is one entity (*hierarchical agglomerative clustering
-with a distance cut* — in practice dedupe's `linkage(centroid)` + `fcluster(distance)`). The
-blob is only ever a *candidate pool*, never automatically one entity. (Community-detection
-algorithms like Louvain/Leiden are for topic communities — D11 — and must never be used to
-decide identity.)
+**Nominate loosely, decide on evidence, one pair at a time (D166).** Convergence has
+two steps. (1) *Nominate*: for an entity whose profile just changed, collect a few
+candidate entities it might be — similar spellings (the trigram and phonetic GIN indexes on
+`aliases`, ≥ 0.3 trigram similarity or a shared Daitch–Mokotoff code) and nearest profile
+vectors (the HNSW index on `entities.embedding`). This step is cheap and recall-oriented;
+it never decides anything. (2) *Decide*: for each candidate pair, Jev — the calibrated
+System One model D126 already uses for fact adjudication — answers one typed question,
+`same`, `different` or `insufficient`, over both entities' names, profile summaries,
+salient facts, source claims and any facts that relate them to each other. The answer
+carries a probability per option. Only `same` above a calibrated threshold can merge;
+`different` above its threshold records a permanent cannot-link; everything else waits.
 
-The starting profile-vector distance cut has no accepted calibration record. Therefore automatic
-HAC merge is fail-closed by default: deployments may only enable it with explicit measured
-configuration, while otherwise every multi-entity proposal routes to the reversible human review
-queue. Test scenarios opt in to their synthetic measured cut explicitly.
-A missing or stale member profile is ambiguity in both directions: it can neither authorize a
-merge nor automatically split an existing merge. Merged members therefore retain a current,
-member-local disposable profile for nDR; a failed refresh clears its old attestation before the
-provider call. Joint re-decision may split only when both the member and its live survivor have
-exact, generation-pinned vectors that disagree;
-otherwise it requires an explicit audited unmerge.
+Why not cluster profile vectors (the earlier D21 design, HAC with a cosine cut)? A profile
+embedding describes what an entity is *about*. Two closely related but distinct
+entities — "Caroline" and "Caroline's support group", or an API endpoint and the service
+that implements it — are described by the same facts seen from both ends, so their
+vectors are among the closest pairs in the registry. Measured on a hosted deployment, 12
+of 15 HAC proposals were such related-but-distinct pairs. Similarity is therefore
+allowed to *nominate* and never to *decide*.
 
-**Cap runaway blobs (the "black-hole guard").** Occasionally a blob balloons to thousands of
-mentions because one bad link or a generic name connected everything — almost always garbage,
-and expensive to process. When a blob crosses a size limit, **raise the matching bar and
-re-split it** rather than swallow the monster. ("Black hole" = an entity that sucks in
-everything; the guard stops it.)
+**Merge only on a direct verdict.** A merge needs a `same` verdict between the two
+current roots themselves, on their current profiles. A~B and B~C never merge A with C.
+Merges are star-shaped: in each run, the merge-worthy pairs are grouped into connected
+components, and each component makes at most one merge, always into its oldest root (its
+anchor). Fragments therefore join one survivor one at a time, and every later comparison
+is made against that survivor as it now is. Merging disjoint pairs in parallel would build
+a balanced tree of mid-sized entities whose final merge looks like two large entities
+meeting, which the guards below refuse.
 
-**Place new mentions locally, and independent of arrival order (incremental).** When a new
-document adds a mention, we do **not** re-cluster the whole (million-entity) registry. We
-re-examine only the small set of existing entities the new mention could plausibly be — its
-blocking candidates, i.e. its *neighborhood* — and re-decide just that local pocket. Crucially,
-we re-cluster the pocket **jointly**, rather than greedily gluing the new mention to its single
-best match — because greedy attachment makes the result depend on **ingestion order**:
+**Cap runaway groups.** Auto-merge is refused when **both** the survivor's closure and the
+absorbed root's closure already hold more than a size limit (starting 50 entities): fusing
+two large accumulated groups is the signature of a systematic error, and the pair goes to
+review instead. A closure that grows by absorbing small fragments one direct verdict at a
+time is not limited, because recognition may legitimately leave many fragments of one
+widely mentioned referent (D167).
 
-> if "R. Klein" arrives *before* "Robert Klein" has been seen, the only Klein in the system might
-> be "Rachel Klein", so it wrongly attaches there; had "Robert Klein" arrived first, "R. Klein"
-> would have joined Robert. Same documents, different *people*, purely from order.
+**Converge from what changed, independent of arrival order.** When a document adds
+facts, we do **not** re-check the whole registry. The profile refresher records each
+active entity whose published profile actually changed in a durable needs-check set;
+a periodic work-ledger job drains that set. Order independence comes from the trigger:
+whichever of two duplicates gains evidence later is re-checked against the other with
+both current profiles, so the same pair is judged on the same evidence whichever document
+arrived first. (Which entity a *mention* is attached to is recognition's decision, §3,
+not convergence's.)
 
-Re-clustering the local neighborhood as a unit fixes this: when "Robert Klein" later arrives, his
-neighborhood already contains "R. Klein", so the pocket is re-decided together and "R. Klein"
-moves to Robert. This gives the **bounded cost of a local operation** *and* the **correctness of
-a full re-cluster** — the same grouping no matter what order documents arrived in. (Technically:
-re-resolve the *1-hop neighborhood* — the entities one match-link away from the new mention —
-and look one link further only when the mention touches a *hub*, an entity already connected to
-many others.)
-
-This is a production lifecycle, not a callable left for tests: publishing a
-current profile after relation evidence or after the D88/D90 entity observation
-flush (which opens only when every claim in that document version has finished
-normalization—the claim-normalize barrier) nominates
-that entity's distinct alias lemmas for the bounded neighborhood operation.
-The deterministic proposal identity is deployment + sorted live root member
-ids + cluster-configuration fingerprint. Exact replay deduplicates; a changed
-member set creates a replacement and marks overlapping pending proposals
-`auto_resolved`, while resolved history is immutable. Merge-triggered profile
-refresh uses the base refresher without recursively nominating the same merge.
-Multi-entity refresh and neighborhood convergence execute with all-targets
-batched prepare, per-64-text-batch durable commits, GIN-indexed gather, and
-batched neighborhood attestation ([D164](bounded_profile_convergence_design.md))
-without changing clustering decisions or nDR arrival-order independence.
+**Remember every verdict.** Each verdict is stored under a key made of both entities'
+profile input hashes, the Jev model, the question version and the state configuration.
+A pair is asked again only when one of those changes, so the job can run often and an
+unchanged registry costs nothing. Ingestion stages run no identity work at all, and an
+idle deployment enqueues no job.
 
 **Keep every merge reversible.** Because over-merges are catastrophic *and* inevitable at scale,
 every merge must be undoable. Three mechanisms, all in Postgres (the single authority, D6):
@@ -855,10 +849,29 @@ name was generic. The concern is now carried by the mechanisms that adjudicate i
 profile evidence, T4, and the cannot-link edges below.
 
 **Blast-radius rule.** A merge's *blast radius* is how much it would affect if wrong — roughly the
-combined size/connectedness of the two entities (their mention counts + graph degree). Never
-auto-merge above a degree/evidence threshold — wrongly merging two
-*hubs* is the worst case of all. High-impact merges are routed to human review (§8), ranked by
-`expected_impact = blast_radius × (1 − confidence)`.
+combined size/connectedness of the two entities (their mention counts + graph degree).
+Blast radius ranks review work by `expected_impact = blast_radius × (1 − confidence)` (§8).
+Wrongly merging two *hubs* is the worst case of all; for the automatic decision a hub is an
+entity whose evidence spans many independent documents, so auto-merge is refused when
+**both** entities are mentioned in more than a few documents (starting 3) and the pair is
+routed to review. Mention count is not the test, because one long conversation can mention
+a single-session fragment a hundred times. A large entity absorbing a fragment confined to
+one document — the common case of a main "Caroline" and a session's "Caroline" — is not a
+hub merge and may proceed automatically.
+
+**Reversal is explicit.** An applied merge is never split automatically. An operator
+unmerge (HTTP, CLI or MCP) replays the snapshot and records a human cannot-link for the
+pair, so the job does not re-merge it.
+
+**Consolidate the merged facts.** A merge only redirects the absorbed entity; its facts
+were adjudicated without ever seeing the survivor's. Each merge therefore re-places the
+smaller side's current facts against the other side through ordinary fact adjudication:
+a duplicate folds into its equivalent (its evidence moves over), and an old state left
+open beside a newer one ("lives in Boston" beside "moved to Denver in June 2023") is
+closed at the newer state's known start. Unmerge replays this backwards.
+
+Auto-merge is on by default: recognition is allowed to split when unsure (D167) precisely
+because this process merges later.
 
 ## 7. Governance — predicate promotion
 
@@ -869,19 +882,31 @@ operation is *splitting* a heavily-used predicate** (D15 flags it; D7 retro-clea
 splits cleanly) — hence start strict with a small core. *(Open: the promotion workflow owner +
 the split cost are under-researched — registry SYNTHESIS G5.)*
 
-## 8. Review tooling (D24)
+## 8. Review tooling (D24, D108, D166)
 
-> **Amended by D108 (2026-09-24, PR #460).** The `remember review` CLI is
-> deleted; no command exposes the queue to humans. The Postgres review-queue
-> store and its append-only verdict records below remain the engine's
-> contract; adjudication is autonomous (D3/D43/D107).
+The engine keeps a thin review queue in PostgreSQL (`review_queue`). Each item is a
+proposal with a status, a verdict and a reversible, provenance-stamped result in
+`resolution_decisions` or `merge_events`. Items are ranked by
+`expected_impact = blast_radius × (1 − confidence)`. Adjudication of facts is autonomous
+(D3/D43/D107); D108 deleted the general `remember review` CLI, and no surface exposes
+fact-review items to humans.
 
-**Build** a thin cluster-review queue over Postgres (no OSS tool offers cluster-queue +
-append-only reversible verdicts + provenance + blast-radius gating). Review **clusters, not
-pairs**; the queue ranks items by `expected_impact = blast_radius × (1 − confidence)`; hub
-merges never auto-accept. Evidence panel borrows Splink's waterfall; 3-way verdict
-ergonomics from Zingg; cluster-card-with-exclude interaction from OpenRefine. Every action
-appends a reversible, provenance-stamped record to `resolution_decisions`/`merge_events`.
+Identity is the exception, because a merge must stay reversible by someone who is not
+running spine code (D166):
+
+- **What is queued.** Identity convergence writes one `merge_cluster` item per entity
+  *pair* only where a human gate adds value: when a deployment keeps auto-merge off, and
+  when both entities are hubs (each mentioned in several documents) or both closures are
+  already large. The item carries Jev's `p_same` as its confidence, the reason it was
+  not merged (`blocked_by`), and a deterministic id over the pair and its verdict key, so
+  a replay never duplicates it. Profile-cosine (HAC) cluster proposals are retired at
+  setup. A `consolidation_reversal` item is raised when an unmerge cannot undo a fact
+  consolidation step because the fact changed since.
+- **How it is decided.** A minimal identity surface — HTTP, `remember identity …`, MCP
+  and both SDKs — lists recent merges, unmerges one, and lists and decides pending pair
+  proposals ([design §10.1](periodic_identity_convergence_design.md#101-agent-surface-d136-d141-d154)).
+  `merge` applies the merge as `decided_by = human` and queues fact consolidation;
+  `not_merge` records a human cannot-link. Every action appends a reversible record.
 
 ## 9. Scale & schema (D23)
 
@@ -919,7 +944,13 @@ appends a reversible, provenance-stamped record to `resolution_decisions`/`merge
 - **Per-tier metrics**, canary regression re-run per `resolver_version`.
 - **Continuous health metrics:** cluster-size distribution (emerging giant cluster = over-merge),
   singleton rate per type (under-merge), unresolved-mention rate, merge-proposal acceptance rate,
-  alias-per-entity growth.
+  alias-per-entity growth; for D166 identity convergence, needs-check set size and oldest age,
+  merges and cannot-links per run, share of `insufficient` verdicts, and review proposals by
+  blocking reason.
+- **Identity-verdict calibration (D166):** the Jev merge and cannot-link thresholds are chosen
+  on human-labelled entity pairs (Wilson lower bounds on precision of `same` and `different`),
+  recorded with the served model and question version, and re-measured when either changes
+  ([design §11](periodic_identity_convergence_design.md#11-calibration-d22)).
 - **Reversibility is an invariant:** any automated decision must be undoable by replaying lineage;
   anything that can't be undone goes to the review queue.
 

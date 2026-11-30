@@ -52,7 +52,7 @@ re-extracting or re-embedding anything. The Czech-legislation product that motiv
 | `ingest`, `convert`, `structure`, `crossref`, `chunk`, `embed_chunk` | sources | Section summaries (D79) are part of `structure` and not separately switchable: they feed E1/E2 section orientation, which is an input of `E2_EXTRACTOR_VERSION`. |
 | `extract_claims`, `ground_claims`, `embed_claim` | claims | |
 | `reconcile` at `reconcile-2026.07:claims` | claims | The claims tail's reconcile (§4.2). |
-| `normalize_relations`, `adjudicate_observations`, `adjudicate_supersession`, `label_relation`, `review_fact_windows` | facts | |
+| `normalize_relations`, `adjudicate_observations`, `adjudicate_supersession`, `label_relation`, `review_fact_windows`, `converge_identities` | facts | `converge_identities` is D166's periodic identity job. |
 | `reconcile` at `reconcile-2026.07` | facts | The full reconcile, unchanged. |
 | `forget` | — | Never gated. |
 
@@ -241,9 +241,10 @@ today's chain unchanged.
 A version that entered a layer finishes that layer: work already queued for it is claimed and runs
 as normal after the layer is switched off. Every version therefore ends either past its frontier
 in a layer or with a gap — never half-processed — and no claims tail can be stranded behind held
-fact work. Only one kind of work is held: **`review_fact_windows` rows are not claimed while facts
-are disabled.** They are lineage-level reviews that declarations and reconciles queue outside the
-version chain; they run when facts are switched back on. A caller that needs spend to stop at once
+fact work. Only two kinds of work are held: **`review_fact_windows` and `converge_identities` rows
+are not claimed while facts are disabled.** Both are deployment-level work queued outside the
+version chain — lineage window reviews, and D166's periodic identity checks with their durable
+request set — and they run when facts are switched back on. A caller that needs spend to stop at once
 uses the existing lane budgets (orchestration §4).
 
 ### 4.5 Readiness and receipts
@@ -480,6 +481,7 @@ parameters are decoded, before any embedding call, nomination, planning or confi
 | `search_claims` | claims | — |
 | `resolve`, `lookup_relations`, `lookup_observations`, `transcript_relation`, `hydrate_relation`, `graph/neighborhood`, `graph/path` | facts | — |
 | `facts_context`, `resolve_entity` (operations) | facts | — |
+| D166 identity surface: list merges, unmerge, list and decide pair proposals | facts | — |
 | `claims_and_sources_context` | sources, claims | facts when `entity_ids` is non-empty (entity scoping reads mentions in every channel) |
 | `combined_context` | sources, claims, facts | facts when `entity_ids` is non-empty |
 | sandbox views and functions | per view (§7.5) | facts for a claim search with an `entity_id` filter |

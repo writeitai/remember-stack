@@ -1,5 +1,15 @@
 # Entity identity and retrieval — design (binding)
 
+> **D166 amendment (2026-11-30; accepted on merge, not implemented).** Post-hoc
+> identity convergence no longer runs when a profile is published. The profile
+> refresher records each active entity whose published profile changed in a
+> needs-identity-check set, and a periodic job nominates candidate pairs by spelling
+> and profile vector and lets Jev decide `same` / `different` / `insufficient`, with a
+> pair decision log so unchanged pairs are never asked twice
+> ([design](periodic_identity_convergence_design.md)). HAC neighborhood re-decision
+> and merged rows' member-local profiles are removed. §3.3.1 is the current summary;
+> recognition (§3.1–§3.3, §3.3.2) is unchanged.
+
 > **D118 amendment (2026-09-07; effective when merged).** Profiles are date-qualified historical summaries with mutation-driven repair (§6). D110 temporal deadline/certificate requirements are withdrawn; stale mutation-derived inputs still require existing revalidation.
 > [Authoritative contract and supersession map](mutable_fact_windows_design.md#10-authority-and-supersession-map).
 > Conflicting temporal rules in the historical body below are superseded by that map.
@@ -23,14 +33,14 @@
 > unless evidence positively distinguishes a new referent. The current
 > generation has no frontier seat, confidence-routing branch,
 > `insufficient_evidence`, or provisional mint. D99's snapshot audit, with D151 commit checks,
-> T3 diagnostics, convergence, and recovery contracts remain binding.
+> T3 diagnostics, and recovery contracts remain binding; D99 convergence is replaced by D166.
 >
 > **Historical D99 amendment (2026-08-28; superseded in part by D100).** T4 distinguishes `same`,
 > positively supported `different`, and `insufficient_evidence`. Only
 > `different` creates an automatic cannot-link. An incomplete candidate or T4
 > prefix cannot prove novelty; ingestion may mint a merge-eligible provisional
 > fragment whose uncertainty remains in the append-only decision evidence.
-> Current profile publication invokes bounded neighborhood convergence.
+> Current profile publication invokes bounded neighborhood convergence (superseded by D166).
 > Resolver provider calls run outside the lemma-lock transaction and commit
 > only after locked state revalidation. Section 3 and the implementation/test
 > contracts below contain the complete amended behavior.
@@ -44,13 +54,14 @@
 on 2026-11-10. Dual implementation review still applies before code lands;
 this document is the *how*, not a phased MVP.
 **Date:** 2026-08-26
-**Decision log:** D95, D96, D97, D99, D100, D102, D151
+**Decision log:** D95, D96, D97, D99, D100, D102, D151, D166
 **Analysis:**
 [`entity_identity_and_retrieval_analysis.md`](../analysis/entity_identity_and_retrieval_analysis.md),
 [`entity_resolution_uncertainty_and_convergence.md`](../analysis/entity_resolution_uncertainty_and_convergence.md),
 [`d99_proposal_convergence_lock_convoy.md`](../analysis/d99_proposal_convergence_lock_convoy.md),
 [`binary_match_biased_t4.md`](../analysis/binary_match_biased_t4.md),
-[`document_local_t0_anchor.md`](../analysis/document_local_t0_anchor.md)
+[`document_local_t0_anchor.md`](../analysis/document_local_t0_anchor.md),
+[`periodic_identity_convergence_analysis.md`](../analysis/periodic_identity_convergence_analysis.md)
 **D99 review:**
 [`Claude Opus — identity uncertainty`](../../design/reviews/REVIEW_claude_opus_d99_identity_uncertainty_2026-08-28.md),
 [`Claude Opus — proposal coalescing`](../../design/reviews/REVIEW_claude_opus_d99_proposal_coalescing_2026-08-28.md)
@@ -118,8 +129,8 @@ T4 compares the bounded candidate set jointly and returns one candidate id or
 `new`. Compatible facts, missing overlap, and different topics favor an
 existing candidate; `new` requires positive distinction from every supplied
 candidate. Candidate limits bound work and remain visible in the decision
-audit. Current profile publication still reconsiders the touched neighborhood
-through D99 convergence.
+audit. A published profile change queues the entity for D166's periodic identity
+convergence, which can merge fragments that recognition split.
 
 **D96 — No entity types; extract names; profile is observation prose.**
 Mentions are a diary of names (string, claim, span). E3 does not emit
@@ -284,8 +295,8 @@ or row-order noise from minting another active identity.
 referent from every candidate shown to T4. It mints an authoritative
 `entity_id` with the same canonical spelling and a new alias row. The lemma
 advisory lock serializes the commit; it does not forbid a second row.
-`resolution_exclusions` may record the supplied candidate pairs so clustering
-does not immediately re-propose the positively distinguished identities. Each
+`resolution_exclusions` may record the supplied candidate pairs so identity
+convergence does not re-ask about the positively distinguished identities. Each
 effective automatic row names its supporting append-only decision and resolver
 version. Human rows name `basis=human`.
 
@@ -301,8 +312,8 @@ meant difference or uncertainty. Existing human rows become effective
 `basis=human`. A later supported `different` or human verdict may revalidate the
 same canonical pair by updating its basis/support pointers; a later superseding
 decision may retire it with `is_effective=false`, `retired_at`, and the retiring
-decision id. Clustering reads only effective `supported_different` and `human`
-rows. The append-only decisions retain both the original and later evidence.
+decision id. Identity convergence (D166) reads only effective `supported_different`,
+`pair_different` (its own Jev `different` verdicts) and `human` rows. The append-only decisions retain both the original and later evidence.
 
 Father/son and two employees in different cities are this path. SAP
 shorthand stays one id because T3/T4 see one referent, not because T0
@@ -338,19 +349,18 @@ into `profile_summary`, and
 embeds `name + summary + salient facts` under `entity-profile-v2`. It is
 composed synchronously after evidence add/recount/supersession, merge/un-merge, terminal human
 review, archive, and the forget sweep. Survivor profiles aggregate the complete
-redirect closure. Merged members retain separately attested member-local profiles solely for
-joint neighborhood re-decision; retired rows clear, and public resolution/search still exposes
-only active survivors. Deployment setup keyset-
-backfills every active or merged entity after a policy-cut migration and republishes the
+redirect closure. Only active roots carry a profile: merged rows' member-local profiles
+existed solely for HAC neighborhood re-decision and are retired by D166 (cleared without a
+provider call); retired rows clear, and public resolution/search exposes only active
+survivors. Deployment setup keyset-
+backfills every active entity (clearing any merged row's profile) after a policy-cut migration and republishes the
 entity semantic channel only after that resumable pass completes. The exact
 text hash debounces unchanged evidence. Resolution
 reconstructs the expected summary/hash from current facts; stale or missing
 attestation disables T3 and T4 still receives the current salient statements.
-Clustering performs the same exact current-input check under evidence locks before reading a
-generation-pinned vector, so stale or missing member state cannot authorize a merge or split.
-Merged-member relation prose keeps endpoints inside the member subtree named as that local profile
-root and preserves raw canonical names outside it, rather than rewriting a sibling to the shared
-outer survivor and self-reinforcing an earlier merge.
+D166 identity convergence compares only published profiles and re-checks both entities'
+profile hashes inside the merge transaction, so a profile that changed after its verdict
+cannot authorize a merge.
 Hot-path redirect traversal uses recursive CTEs anchored at the requested ids rather than the
 deployment-wide survivor view. No queued stale snapshot can overwrite newer evidence: the
 refresher snapshots under the identity/evidence locks, releases the transaction for the provider
@@ -406,63 +416,49 @@ share a vector because they share a spelling.
 City, job, employer, “is a bank” **update observations and then the
 profile**. They do not change `entity_id` and do not mint a type.
 
-### 3.3.1 Profile publication is the convergence boundary
+### 3.3.1 Profile publication queues identity convergence (D166)
 
-Every successful current-profile publication nominates the refreshed entity's
-distinct alias lemmas for bounded `recluster_neighborhood`. The production
-composition invokes that existing clusterer after relation-profile refresh and
-after observation-profile refresh. The latter runs in an entity observation
-flush only after every claim in that document version has finished relation
-normalization (the **claim-normalize barrier**, D88/D90), so the refresh sees
-the entity's globally ordered staged observations rather than a partial claim
-prefix. A later fragment refresh therefore sees every earlier current peer.
-Duplicate
-nominations are idempotent: an already-live equivalent merge is a no-op. A
-merge-review proposal uses a deterministic identity over deployment id, sorted
-live root entity ids, and the cluster-configuration fingerprint. Replaying the
-same member set/configuration therefore conflicts on the same `review_id` and
-does not queue twice. If the live member set changes, the new identity is a new
-proposal; in the same transaction it marks overlapping pending proposals
-`auto_resolved` with a supersession note naming the replacement. An accepted or
-rejected historical proposal is never rewritten.
+Recognition can split one referent into two entities — most often a fragment minted
+before any facts existed. Post-hoc **identity convergence** repairs that later. It is
+specified in [`periodic_identity_convergence_design.md`](periodic_identity_convergence_design.md);
+this section states how it meets recognition and profiles.
 
-Convergence keeps D21/D24 safety. Missing or stale member profiles cannot merge
-or split. Automatic merge remains disabled without an accepted calibration;
-otherwise qualifying small pieces may use the configured reversible auto path.
-Any component above the blast-radius cap produces one cluster review proposal.
-Human-confirmed and positively supported `different` exclusions remain hard
-cannot-links. Uncertainty never creates one, so it cannot poison later repair.
-When automatic merge is disabled, the proposal-only pass holds the deployment
-identity epoch in shared mode: it cannot merge or split identities. Repeated
-nominations for the same normalized lemma are coalesced by a nonblocking
-neighborhood advisory lock. The pass also tries, rather than waits for, every
-member evidence lock; one busy member makes that nomination finish without a
-proposal. A later successful profile publication nominates the neighborhood
-again. This is safe because a report-only pass cannot change identity, while a
-proposal is useful only when every compared profile is from one coherent
-snapshot. It also prevents a large provisional component from making ordinary
-profile workers queue behind a proposal that is waiting for one slow provider-
-backed observation transaction.
+- **Trigger.** When the profile refresher writes a new profile for an active entity
+  (its first profile, or one whose exact input hash changed), the same transaction
+  records the entity in `identity_check_requests` and enqueues the next cadence slot of
+  the `converge_identities` work-ledger job. Re-touching an entity whose profile did not
+  change records nothing. No ingestion stage nominates, gathers or decides identity.
+- **Nominate, then decide.** The job nominates candidate roots by spelling (the D164
+  indexed trigram/phonetic gather) and by profile-vector nearest neighbours, then asks
+  Jev one Choice question per pair — `same`, `different` or `insufficient` — over both
+  entities' names, profiles, salient facts, source claims and any facts that link them.
+  Similarity only nominates; profile-embedding cosine never decides identity, because it
+  measures topical relatedness (two related entities share mirrored facts).
+- **Pair decision log.** Each verdict is keyed by both entities' profile hashes, the Jev
+  model, the question version and the state configuration; an unchanged pair is never
+  asked again.
+- **Act conservatively.** `same` above a calibrated threshold merges the two current
+  roots directly (never by chaining), star-shaped into the oldest root of each group of
+  qualifying pairs (one merge per group per run), unless both sides
+  are hubs or both closures are already large; auto-merge is on by default and can be
+  switched off, in which case it writes a review proposal. `different` above its threshold writes a permanent `pair_different`
+  cannot-link. Anything else waits for either profile to change.
+- **Reversibility.** Merges use the existing `apply_merge` redirect, snapshot and
+  append-only `merge_events`; unmerge replays the snapshot and now also records a
+  `human` cannot-link so the job does not re-merge what an operator undid. Merge and
+  unmerge refresh affected profiles through the same base refresher, whose publication
+  re-queues the survivor. The minimal identity surface (HTTP, CLI, MCP) lists merges,
+  unmerges, and lists and decides pair proposals.
+- **Fact consolidation.** Facts of the two sides were adjudicated separately, so each
+  merge re-places the smaller side's current facts against the other side through the
+  ordinary D118 writer and D126 Jev questions (plus a consolidation-only succession
+  question): duplicates fold by support moves, superseded states are capped at the
+  successor's known start. Unmerge reverses it from the transcript.
+- **Split early, merge late.** Recognition may leave fragments when unsure (D167); this
+  is the process that merges them once their evidence supports a confident verdict.
 
-A pass authorized to auto-merge retains the global blocking neighborhood lock,
-the exclusive identity epoch lock, and blocking member evidence locks because
-it may split or merge identities. Both modes consider the union of member
-identity closures in one global entity-id order before reading profile inputs,
-matching the profile publisher's closure order and preventing cross-closure
-advisory-lock cycles. Proposal-only passes may run for different lemmas; if
-their blocking neighborhoods overlap, the sorted nonblocking evidence locks
-allow one coherent pass to proceed and make the other defer without a cycle.
-
-This is local convergence, not a deployment sweep: gather starts from the
-touched alias lemma, applies existing blocking reach (using the existing
-`ix_aliases_lemma_trgm` and `ix_aliases_lemma_dm` GIN indexes) and black-hole
-bounds, and batches attestation across up to 64 lemmas / 256 entities per
-transaction (committing and refreshing immediately on any auto-merge mutation,
-[D164](bounded_profile_convergence_design.md)). Failure to converge does not roll back already-durable facts
-or profiles. The ordinary worker retry replays the idempotent nomination; an
-operator can inspect or replay queued proposals. Merge and unmerge continue to
-refresh affected profiles through the non-recursive base refresher so a merge
-does not recursively trigger itself.
+Because the job only reads published profiles and runs outside ingestion, a failure to
+converge never blocks or rolls back facts, profiles or recognition.
 
 Profile publication has its own bounded identity/evidence lock wait. SQLSTATE
 `57014` while executing either fixed identity/evidence advisory-lock statement
@@ -890,10 +886,10 @@ Minimum rows:
 | document-local T0 decision | normal mention plus method `T0`, `is_new_entity=false`, and the source T4 confidence; document contract/coordinate and source T4 decision id; no T1/T2, embedding, or generation call |
 | review/re-decision and unmerge restore | use the same binding writer for the decision's document/canonical lemma/entity; a human split creates its conflict row before commit; merge status filtering and unmerge reactivation remain fail-closed |
 | resolution decision method | keep `T4_small` for the configured simple-model seat; `resolver_version` and features distinguish D99 pairwise rows from D100 joint rows; retain `T4_frontier` only for historical readability |
-| `resolution_exclusions` | a T4 `new` may write supported-different rows only for candidates supplied to that joint decision; historical D99 and human rows retain their existing basis/effectiveness rules |
+| `resolution_exclusions` | a T4 `new` may write supported-different rows only for candidates supplied to that joint decision; D166 writes `pair_different` rows from Jev `different` verdicts; `decide_merge(not_merge)` and unmerge write `human` rows; historical D99 rows retain their existing basis/effectiveness rules |
 | T3 upsert | embed name+profile (+ salient facts) when they exist |
 | Profile refresher | deterministic current-fact projection under `entity-profile-v2`; rewrite `profile_summary` + vector attestation from remaining observations/relations; shared-entity forget recomputes, not exclusive-id scrub only |
-| convergence composition | after a current relation/observation profile refresh, nominate distinct touched alias lemmas to the existing bounded clusterer; deduplicate equivalent open review proposals |
+| identity convergence trigger (D166) | the profile refresher's batch commit records written active entities in `identity_check_requests` and enqueues the next `converge_identities` slot; stages use the base refresher and never nominate or cluster |
 | `_INSERT_MENTION` | no `emitted_type` |
 | `_INSERT_ENTITY` | no `type` column |
 | `_signature_allows` | removed |
@@ -954,6 +950,7 @@ generations are abandoned, not dual-run. Sequencing:
 | Keep types for “list companies” | Enumerative lists come from observation/profile text; facets if ever added are derived from those facts |
 | Description as identity key | Move city → new person; profile is evidence, not the key |
 | Hold the lemma lock across provider calls | Serializes unrelated database work behind network latency; snapshot decisions and operation-specific commit checks preserve short critical sections |
+| Keep HAC neighborhood convergence on profile cosine inside the stages (D21/D99) | Re-decides every touched spelling three times per document even when nothing changed, and cosine of profile embeddings measures topical relatedness (12 of 15 measured proposals were related-but-distinct pairs); replaced by D166 pair verdicts in a periodic job |
 
 ---
 
@@ -999,8 +996,10 @@ generations are abandoned, not dual-run. Sequencing:
 - Every non-T3 decision records why T3 did not accept; multiple candidates,
   stale profiles, missing/wrong-generation vectors, hash mismatch, and an
   evaluated below-threshold score remain distinguishable.
-- A current profile refresh invokes bounded convergence. Equivalent replay
-  neither duplicates an open cluster proposal nor repeats a completed merge.
+- A profile refresh that writes a new profile queues exactly that entity for D166
+  identity convergence; an unchanged refresh queues nothing and no stage runs any
+  gather or clustering statement. Equivalent replay neither duplicates a request or
+  review proposal nor repeats a completed merge.
 - T4 sees profile **and** salient observations; two same-name vectors
   differ once profiles differ; “lives in Prague” can split homonyms.
 - `judge_pair` false-merge/false-split on §8 rows.

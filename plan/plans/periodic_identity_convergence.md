@@ -1,0 +1,133 @@
+# Periodic identity convergence — delivery order (D166)
+
+Build order for the [periodic identity convergence design](../designs/periodic_identity_convergence_design.md)
+([analysis](../analysis/periodic_identity_convergence_analysis.md),
+[D166](../../decisions.md#d166-periodic-identity-convergence-decided-by-jev-with-a-pair-decision-log)).
+Each slice is one independently mergeable pull request that removes what it replaces in
+the same change, ships the design §15 tests it can satisfy, updates the public docs for
+what it ships (D66), passes `uv run ruff format --check src/ benchmarks/ && uv run ruff
+check src/ benchmarks/ && uv run pyright src/ benchmarks/`, and is reviewed before merge.
+Every slice states in its PR that it changes no CLAUDE.md Rule 4 reuse key.
+
+Sequencing rule: automatic merges without fact consolidation would leave duplicate and
+stale facts on every survivor. Slices 1–2 therefore ship the setting with
+`auto_merge_enabled = false`; slice 3 lands consolidation and flips the default to the
+design's `true`; no release carries that flip without the slice 6 calibration record.
+
+## 1. Replace inline convergence with the trigger and the job
+
+One pull request, because the job and HAC must not run side by side (HAC's proposal
+supersession would fight the job's pair proposals).
+
+- Migration (D160 expand-only, D161 lock timeouts): `identity_check_requests` and its
+  sequence, `identity_pair_verdicts`, `identity_convergence_generations`, the
+  online-built `ix_document_entity_bindings_entity` index for the hub guard (the table
+  is hash-partitioned, so follow `p9_60_0081`: parent `ON ONLY`, each partition
+  `CREATE INDEX CONCURRENTLY` in an autocommit block, then `ATTACH PARTITION`, resumable,
+  refusing offline `--sql` mode); enum values
+  `pair_different`, `converge_identities`, `identity_convergence` added in an
+  autocommit block like `p9_52_0073`.
+- `EntityProfileRefresher`'s commit paths (`_commit_batch_if_current`,
+  `_commit_if_current`) record written
+  active entities in key order (design §3.2) and enqueue the next cadence slot (§4.1) in
+  the same transaction, request statement first; the run's lock-free final check over
+  the snapshot's in-progress list (§4.1); backoff, parking and release (§4.3). The
+  request table has no foreign key (§3.1).
+- `spine/identity_convergence.py`: run loop with the run-wide merge phase (§4.2),
+  nomination (§5), verdict lookup and upsert (§6), state rendering and question (§7),
+  outcome application including star-shaped merges, guards, proposals and cannot-links
+  (§8), `IdentityConvergenceSettings` (§10).
+- `ConvergeIdentitiesHandler` in the `llm` worker class, held while the facts layer is
+  off (D143); self-host wiring of the primary System One client only (no availability
+  backup) for identity regardless of the fact engine (D126 routing checks).
+- `remember ops converge-identities [--until-settled] [--retry-parked]`, the `remember ops inspect`
+  fields, and readiness bindings for the identity settings (§10).
+- Compose every stage, review queue, archive, forget and backfill with the base
+  `EntityProfileRefresher`; delete `ConvergingProfileRefresher`, `recluster_entities`,
+  HAC, split, `ClusterConfig`, `NeighborhoodReport`, `RECLUSTER_TXN_*` and the cluster
+  locks; move `apply_merge`, unmerge and the gather SQL into the identity module.
+- `auto_merge_enabled` temporarily defaults to `false` (sequencing rule above), so this
+  slice changes no stored identity.
+- Tests: design §15 unit items, PostgreSQL items 1–10, 13, 19, 20 and 22 with a recording System One
+  fake, and the measured-shape load test; `test_reuse_lifecycle.py` and
+  `test_d140_text_origin_pg.py` stay green unchanged.
+
+## 2. Human cannot-links, generation seeding and member-local profile retirement
+
+- `decide_merge(not_merge)` and unmerge write `human` cannot-links with the upgrading
+  upsert (§8.4).
+- Setup generation seeding and HAC-proposal retirement (§9).
+- Retire merged rows' member-local profiles: the refresher keeps profiles on active
+  roots and clears merged rows without provider calls (§13).
+- Tests: design §15 PostgreSQL items 11, 12 and 14.
+
+## 3. Fact consolidation and the default flip
+
+- Migration: `merge_consolidation_items` (with `incoming_side` and
+  `reversal_requested_at`) and its two partial indexes; adjudication
+  outcomes `consolidated_into` and `reopened_unmerge` and review kind
+  `consolidation_reversal` (autocommit enum additions); `fact_believed_at` recreated and
+  `lifecycle.py`'s reopen SQL updated for the new close/reopen outcomes.
+- Merge transactions (job and `decide_merge`) insert the smaller side's items,
+  subject-side and object-side; the run drains due items (§8.5.2) with the
+  consolidation question set, stored answers and snapshot revalidation.
+- The consolidation entry point built on the writer's primitives (support-pointer move,
+  recounts, window update with transcript, adjudication rows, single-fact projection
+  repair with `invalidate_profiles = False`) under `application_block` on the incoming
+  fact's subject root (§8.5.3).
+- Unmerge in two parts: the marker transaction (sets `reversal_requested_at`, enqueues
+  a slot), then per-item reversals with single-fact repairs; the job drains requested
+  reversals (§8.5.4).
+- Forget sweep step 1 erases (scrubs to a terminal `outcome = erased`, scoped to the
+  sweep's `_MERGE_COMPONENT` merges) consolidation items touching the forgotten document,
+  raising the merge's single idempotent `consolidation_reversal` row when the merge was
+  already reversed
+  (archive and forget design §3.3).
+- `--until-settled` waits for open and parked items, requested reversals and
+  pending, running or failed consolidation repairs, and fails on a dead-lettered one; `inspect` reports them.
+- `auto_merge_enabled` defaults to `true`.
+- Tests: design §15 PostgreSQL items 15–18 and load test (c);
+  `test_reuse_lifecycle.py` stays green.
+
+## 4. Agent surface
+
+- `GET /identity/merges`, `POST /identity/merges/{merge_id}/unmerge`,
+  `GET /identity/proposals`, `POST /identity/proposals/{review_id}/decision`; the
+  `remember identity …` CLI commands; the four MCP tools in the shared catalogue;
+  Python SDK methods and TypeScript parity entries (D141); OpenAPI export.
+- `ix_merge_events_recent` on `merge_events (deployment_id, decided_at DESC, merge_id
+  DESC)`, built `CONCURRENTLY` (plain table).
+- Tests: design §15 item 21 and the client/parity contract checks.
+
+## 5. Calibration fixture
+
+- Build the labelled pair fixture (§11): nominator output on the ten retained LoCoMo
+  Full-v45 stores plus synthetic hard negatives and positives; human labels; a harness
+  that runs the exact question over the fixture in both orders and computes the Wilson
+  bounds.
+
+## 6. Calibration and replay qualification
+
+- Run the calibration (paid; needs explicit authorization of call budget and spend),
+  including the order-swap measurement (set `ask_both_orders` above the 2 % tolerance)
+  and the consolidation decision sample, choose thresholds, record `benchmarks/d166.md` with the served model and question
+  version, and set the setting defaults to the measured values.
+- Replay qualification on private clones of the retained stores with auto-merge on
+  (§15): zero labelled-`different` merges is a hard gate. Re-evaluate the hosted
+  project's 15 labelled proposals privately; report aggregates only.
+
+## 7. LoCoMo protocol and conv-42
+
+- New protocol identity after `full-v46` with the §5.1 settlement step of the
+  [LoCoMo design](../designs/locomo_benchmark_design.md#51-identity-settlement-d166),
+  identity bindings pinned, auto-merge on.
+- Run conv-42 end to end (paid; explicit authorization), report judge accuracy against
+  the `full-v46` conv-42 result and the settlement report.
+
+## Public documentation
+
+Per D66 the docs ship in the same pull request as the behaviour: slice 1 documents the
+identity settings, `remember ops converge-identities` and `inspect`, the cost model and
+what auto-merge means; slice 2 the human cannot-links and the setup re-seed; slice 3
+consolidation and the default; slice 4 the HTTP, CLI and MCP reference pages; slice 6
+the calibrated defaults. Each keeps `/docs/project/not-built-yet` truthful.

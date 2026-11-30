@@ -8,6 +8,14 @@ and [image-input parity analysis](../analysis/locomo_image_input_parity_20261110
 and [unpublished-branch audit](../analysis/locomo_unpublished_branch_audit_20261111.md)
 and [superseded protocol history](../analysis/locomo-protocol-history-through-v38.md).
 
+> **D166 amendment (accepted on merge; not implemented).** Identity convergence
+> leaves the ingestion stages and becomes a periodic job whose merges change stored
+> identity when auto-merge is on. The next protocol identity after `full-v46` runs
+> with auto-merge on and adds the identity settlement step in
+> [§5.1](#51-identity-settlement-d166); `full-v46` stays the executable protocol until
+> the implementation introduces that identity. Contract:
+> [periodic identity convergence](periodic_identity_convergence_design.md).
+
 ## 1. Acceptance boundary
 
 The adapter is repository tooling around the public `MemoryClient`. Every real
@@ -460,6 +468,35 @@ Public readiness never inserts or expects a synthetic tenant sentinel. The
 benchmark's committed-edge and invalid-short/valid-longer probes are separate
 acceptance checks over the already-isolated sample fixture and do not redefine
 the machine-client readiness capability.
+
+### 5.1 Identity settlement (D166)
+
+Identity convergence runs after ingestion, in the periodic `converge_identities` job
+([design](periodic_identity_convergence_design.md)). With auto-merge on, its merges
+change which entity `resolve_entity` and the graph return, so answers must not start
+while it is still working. The protocol therefore:
+
+1. pins `REMEMBERSTACK_IDENTITY_AUTO_MERGE_ENABLED=true` (the engine default, pinned
+   explicitly) and the calibrated thresholds in the worker environment, and requires the identity bindings (configured Jev
+   model, question version, thresholds, auto-merge) in the readiness report to equal
+   the pinned values;
+2. after the sample's readiness report is true, runs
+   `remember ops converge-identities --deployment "$REMEMBERSTACK_SELFHOST_DEPLOYMENT_ID" --until-settled`
+   and refuses to answer unless it exits successfully with `remaining = 0`: no identity
+   request or consolidation item left (parked included), no unfinished requested
+   reversal, and no consolidation label/profile repair pending, running, failed or
+   dead-lettered (design §10);
+3. stores the settlement report (merges, cannot-links, review proposals by reason,
+   Jev calls and cost) and its SHA-256 in `run.json`, and repeats the readiness check
+   before answering; and
+4. performs no human review: review proposals written by the hub or closure guards
+   stay pending and are reported, never accepted, so operator action cannot become a
+   hidden answer tool (the D99 rule). The identity administration operations (list,
+   unmerge, decide) are not part of the answer catalog in §6.
+
+With auto-merge off the job writes no identity change and the settlement step is a
+diagnostic only; a protocol identity that measures identity convergence runs with it
+on.
 
 ## 6. Complete retrieval surface
 

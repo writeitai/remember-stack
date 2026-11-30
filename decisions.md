@@ -569,6 +569,14 @@ canonical `entity_id`). No `external_ids` table ships now.
 
 ## D21. Clustering algorithm + incremental procedure + reversibility records
 
+> **Partially superseded by [D166](#d166-periodic-identity-convergence-decided-by-jev-with-a-pair-decision-log) (2026-11-30).** The decide stage (HAC distance-cut on
+> profile-embedding cosine inside connected-component blobs), the black-hole re-split and
+> nDR neighborhood re-decision are replaced by Jev pair verdicts in a periodic job over
+> entities whose profile changed. Still binding: never chain pairwise guesses (now: merge
+> only on a direct verdict between the two current roots), and the reversibility records —
+> append-only `resolution_decisions`, `merge_events` snapshots, `merged_into` redirects and
+> exclusion edges.
+
 **Decision.** Decision clustering = **connected-components-to-gather** (with a black-hole guard:
 raise threshold + repartition above component size T) → **HAC distance-cut inside each blob**
 (never bare transitive closure; never Louvain/Leiden for ER — that's D11 community detection).
@@ -586,6 +594,11 @@ is correct, not over-engineering. dedupe uses exactly HAC `linkage(centroid)`+`f
 + a `max_components` guard. (R8.)
 
 ## D22. Golden-set + evaluation plan
+
+> **Extended by [D166](#d166-periodic-identity-convergence-decided-by-jev-with-a-pair-decision-log) (2026-11-30).** The golden-set method also calibrates the identity
+> convergence thresholds: human-labelled entity pairs, Wilson lower bounds on the precision
+> of Jev `same` (merge) and `different` (cannot-link) verdicts, recorded per question
+> version and served model.
 
 **Decision.** Two **separate** assets: a **golden EVAL set** (unbiased, measures P/R, tunes
 thresholds) and a **training set** (built only if a learned matcher is ever added; AL-sampled,
@@ -647,6 +660,12 @@ the same access pattern. The large evidence tables are never fuzzy-scanned; fuzz
 on the unpartitioned registry targets. (R9; `postgres_schema_design.md` §§9, 9.A, 12.)
 
 ## D24. Review tooling — build a thin Postgres-backed cluster-review queue
+
+> **Amended by [D166](#d166-periodic-identity-convergence-decided-by-jev-with-a-pair-decision-log) (2026-11-30).** Merge proposals are now entity *pairs* whose Jev
+> `same` verdict qualified but could not be applied automatically (auto-merge disabled, or
+> hub/closure guard); HAC cluster proposals are retired. A `not_merge` verdict also records
+> a human cannot-link. The queue store, append-only verdicts and `expected_impact` ranking
+> remain.
 
 **Decision.** **Build** (don't adopt as system-of-record) a thin CLI cluster-review queue over
 Postgres; no OSS tool offers cluster-queue + append-only reversible verdicts + provenance +
@@ -4708,6 +4727,17 @@ query principle remains; only its public Cypher surface is removed.
 
 ## D99. Identity uncertainty is provisional and converges after profile publication
 
+> **Partially superseded by [D166](#d166-periodic-identity-convergence-decided-by-jev-with-a-pair-decision-log) (2026-11-30).** Profile publication no longer nominates
+> neighborhoods to the clusterer; it records a changed active entity in a needs-check set
+> drained by a periodic Jev-decided job. Superseded here: the "production convergence
+> boundary" paragraph (nomination, HAC fail-closed calibration rule, proposal identity over
+> sorted live roots and cluster fingerprint), the proposal-only lock/coalescing paragraph,
+> and the benchmark rule that `auto_merge_enabled` stays false (the D166 LoCoMo protocol runs
+> with auto-merge on and settles identity before answering; human proposal acceptance
+> remains forbidden). Still binding: exclusion basis/effectiveness and retirement,
+> resolver snapshot/revalidation, T3 diagnostics, fail-closed profile contention and the
+> answer-loop guard.
+
 > **Refined by [D164](#d164-batch-converging-profile-refresh-and-index-neighborhood-gather) (2026-11-28).**
 > Multi-entity profile refresh prepares all pending targets in 64-entity batched
 > transactions (preserving fail-closed clearing before any provider call) and then
@@ -4877,6 +4907,10 @@ Preserves D20 registry self-containment, D95's no exact-name auto-merge rule,
 D97's explicit ambiguity and zero-LLM engine query path, and D98's live graph.
 
 ## D100. T4 is one binary, match-biased candidate-selection call
+
+> **Note (2026-11-30).** The "bounded convergence nomination" and convergence contracts
+> this entry preserves from D99 are replaced by [D166](#d166-periodic-identity-convergence-decided-by-jev-with-a-pair-decision-log); D100's recognition contract is
+> unchanged.
 
 > **D151 partial supersession (2026-11-10).** Resolver matches now commit
 > against their recorded evidence after source/canonical-target checks;
@@ -5700,6 +5734,12 @@ D32, D43's untyped statement, D98, D100–D105.
 
 ## D108. Single canonical PyPI distribution (`remember`), container-first engine (`remember-stack`), and platform CLI
 
+> **Partially amended by [D166](#d166-periodic-identity-convergence-decided-by-jev-with-a-pair-decision-log) (2026-11-30).** The retirement of `remember review` stands,
+> but identity merges are reversible only if someone can reach them: D166 adds a minimal
+> identity surface (HTTP, CLI `remember identity …`, MCP, SDKs) to list recent merges,
+> unmerge, and list and decide pending entity-pair proposals. Fact adjudication stays
+> autonomous.
+
 > **Partially superseded by [D157](#d157-postgresql-18-is-the-reference-server) (2026-11-14).**
 > PostgreSQL 18 replaces every PostgreSQL 19 runtime/image requirement in
 > this entry, including prerelease upgrade policy and the RC-only compiler
@@ -6237,6 +6277,14 @@ absence-based closures indefinitely.
 
 ## D118. Immutable claims, mutable facts, one world-time window
 
+> **Extended by [D166](#d166-periodic-identity-convergence-decided-by-jev-with-a-pair-decision-log) (2026-11-30).** After an identity merge, the smaller side's current
+> facts are re-placed against the survivor's through a consolidation entry point built
+> on this writer's primitives (support-pointer moves, recounts, window updates with
+> transcript) under the same `application_block` coordination and stored-answer rule;
+> unmerge replays the transcript backwards. Outcomes `consolidated_into` and
+> `reopened_unmerge` join the close/reopen events of belief history. The streaming
+> contract is unchanged.
+
 > Processing amendments D120–D123 clarify assertion identity, project concise
 > model inputs and add source-backed context nomination. D118's one world window,
 > ordered application and validation/forget authority remain in force.
@@ -6470,6 +6518,12 @@ building a managed mount/download service were also rejected. Full contract:
 [retrieval-access ablations](plan/analysis/locomo_retrieval_access_ablations.md).
 
 ## D126. Configurable System One Jev fact adjudication engine
+
+> **Extended by [D166](#d166-periodic-identity-convergence-decided-by-jev-with-a-pair-decision-log) (2026-11-30).** Jev also decides identity pair verdicts and merge
+> consolidation through this design's System One route, with the primary client only
+> (never the availability backup, whose probabilities are not calibrated for those
+> thresholds). Consolidation adds one `succession` Choice that streaming placement does
+> not ask; the streaming question set and its generations are unchanged.
 
 **Default-engine amendment, 2026-11-25 (owner):** Jev is the default fact
 adjudication engine and OpenRouter is its default route
@@ -8808,6 +8862,13 @@ inputs.
 
 ## D164. Batch converging profile refresh and index neighborhood gather
 
+> **Partially superseded by [D166](#d166-periodic-identity-convergence-decided-by-jev-with-a-pair-decision-log) (2026-11-30).** Neighborhood convergence leaves the
+> refresh path and every stage; batched neighborhood attestation, its decision
+> transactions and `{deployment}:cluster` locks are removed, and the single-task
+> convergence ceiling with its ledger-continuation proposal no longer applies (proposal
+> withdrawn). Still binding: batched profile refresh, the indexed gather SQL (now used to
+> nominate D166 candidate pairs) and the `*_v2` salience indexes.
+
 **Status:** accepted; implemented. **Date:** 2026-11-28.
 **Refines:** D99's profile-refresh and neighborhood-convergence execution.
 
@@ -8900,3 +8961,118 @@ and component versions are unchanged.
 [Design](plan/designs/object_store_unavailable_design.md) ·
 [Error reporting contract (D158)](plan/designs/error_reporting_contract_design.md) ·
 [E0 files & corpus filesystem](plan/designs/e0_files_design.md)
+
+## D166. Periodic identity convergence decided by Jev with a pair decision log
+
+**Status:** accepted 2026-11-30; binding when merged; not implemented. **Date:** 2026-11-30.
+**Supersedes:** D21's HAC decide stage and nDR neighborhood re-decision; D99's
+profile-publication convergence boundary and its benchmark `auto_merge_enabled=false`
+rule; D164's batched neighborhood attestation and the unchosen ledger-continuation
+proposal. **Amends:** D24 (pair proposals; `not_merge` records a cannot-link), D22
+(adds identity-verdict calibration), D108 (a minimal identity surface exposes merge
+review and unmerge again), D118/D126 (merge consolidation uses the D118 writer and the
+D126 Jev questions plus a consolidation-only succession Choice). **Preserves:** recognition (D95/D100/D102/D151),
+D21's reversibility records and no-chaining rule, D103, D126's System One
+configuration, D164's batched profile refresh and indexed gather.
+
+**Decision.** Post-hoc identity convergence leaves every ingestion stage and becomes the
+periodic work-ledger job `converge_identities`. Profile refresh stays inline because
+recognition needs current profiles. When the refresher writes a new profile for an
+active entity (first profile or changed input hash) it records that entity, in the same
+transaction, in the coalescing `identity_check_requests` set and enqueues the next
+deterministic cadence slot; an unchanged re-touch records nothing, and an idle
+deployment enqueues nothing. No lock is added: a writer upserts its request before
+enqueueing, and each run's final check re-arms the next slot if due work exists or the
+snapshot's in-progress transaction list is non-empty, which provably catches a writer
+still uncommitted at the slot boundary; the request table has no foreign key, so the new
+rows add no deadlock edge. Failed requests back off and park after a bounded number of attempts until a
+profile change, reseed or operator release. The job nominates candidate roots by
+spelling over each root's whole closure (D164's indexed trigram/phonetic gather) and by
+profile-vector nearest neighbours (the existing HNSW index), drops pairs with any
+effective cannot-link between the two closures, and never lets similarity decide. For each pair Jev answers one Choice —
+`same`, `different` or `insufficient` — over both entities' names, profile summaries,
+salient facts, source claims and linking facts. Every verdict is stored in
+`identity_pair_verdicts` and reused while its key — both entity ids, both profile input
+hashes (`embedding_text_hash`), the configured Jev model, the question version and the
+state fingerprint — is unchanged; a cached verdict's full state is rebuilt and compared
+before it changes anything. Jev is called through its primary client only, never the
+D126 availability backup. `same` at `p_same ≥ 0.95` merges the two current
+roots directly when `auto_merge_enabled` is on — the default, with a setting to turn it
+off — (star-shaped: per run at most one merge per connected component of qualifying
+pairs, always into its oldest root, so fragments never form a balanced tree that the
+guards would strand, and a fully refused anchor is set aside so the rest of its component
+still converges; refused only when both roots are hubs —
+each mentioned in more than `hub_document_cap` = 3 documents — or both closures already
+exceed 50 members, re-checking both profile hashes inside the
+merge transaction), else writes a pair review proposal;
+`different` at `p_different ≥ 0.90` writes a permanent `pair_different` cannot-link;
+anything else waits for a profile change. Thresholds and guards are starting points
+calibrated on human-labelled pairs (Wilson lower bounds on precision) as part of
+release qualification; if swapping the two entities changes more than 2 % of labelled
+outcomes, both orders are asked and must agree. Every merge queues **fact
+consolidation**: the smaller side's current facts (and relations pointing into it) are
+re-placed against the other side's facts with D126's match/stance questions, a
+`keep`/`use_incoming` window question and one succession Choice, gated on the chosen
+option's probability at 0.75 with match before succession. A fold re-points every
+application of the duplicate and closes it as `consolidated_into`; a cap ends the
+earlier state at the successor's known world start within the fact window check;
+contradictions stay as two facts. It is applied through a dedicated entry point on the
+D118 writer's primitives under `application_block`, bounded to one call per incoming
+fact, stored and idempotent per (merge, fact). Unmerge commits its reversal marker
+first, then reverses items in bounded per-item transactions (`reopened_unmerge`),
+raising a review item for any step a later decision invalidated; belief-as-of reads and
+unarchive honour the new close/reopen outcomes, interrupted reversals are durable work the
+job finishes, and forget erases (content-scrubs) items touching the forgotten document. A minimal agent surface (HTTP, CLI, MCP, both SDKs) lists recent
+merges, unmerges, and lists and decides pending pair proposals. HAC,
+`ConvergingProfileRefresher`, `ClusterConfig` and merged rows' member-local profiles are
+removed; pending HAC proposals are retired at setup, which also re-seeds every profiled
+root once whenever the convergence generation (question, model, state configuration,
+thresholds, guards, auto-merge) changes. Unmerge and `not_merge` verdicts record human
+cannot-links, upgrading any automatic row, so the job does not re-merge what a person
+undid. The LoCoMo protocol that
+measures this (conv-42 first) runs with auto-merge on and settles identity and
+consolidation with `remember ops converge-identities --until-settled` before answering.
+This is the "merge late" half of the engine's identity model; D167 makes recognition
+split early.
+
+**Context.** Measured on the owner's hosted remember.dev project (aggregates only):
+1,364 active entities, 1,133 profiled, 4,128 lemmas; the largest document touches 609
+entities / 2,941 lemmas; neighbourhoods mean 7.9, max 76. Convergence ran three
+document-wide times per version plus per entity at flush, re-checking every touched
+spelling even in the job that hit the 1,800 s limit with zero changed profiles; D164 made
+that pass ~300× cheaper but kept its breadth. Of 15 pending HAC proposals, a manual
+review judged 1 correct, 2 borderline and 12 wrong — all related-but-distinct pairs,
+because profile embeddings built from facts that mention each other encode topical
+relatedness, not identity. No shipped surface decides proposals, so convergence merged
+nothing. D126 already chose Jev because generative models falsely merged on shared
+context; its calibrated per-option probabilities make a threshold meaningful.
+
+**Consequences.** Ingestion stages run no identity work; re-ingesting unchanged
+content costs zero convergence. Per-change cost is at most ~15 Jev calls per changed
+root (~$0.00004–$0.00008 each) and a fixed number of set-based statements per 256-entity
+batch; the largest measured document costs an estimated $0.16–$0.77 once, and the
+hosted project's one-time seed ~$0.36–$1.43. Consolidation costs ~$0.00008–$0.00021
+per incoming fact (≤ $0.004 for a typical fragment). With auto-merge off no stored
+identity changes; with it on (the default), identities and the survivor's current facts
+change after ingestion, so benchmark protocols must settle before answering. No extraction, Selection, Claimify, chunking, embedding-input,
+normalizer or resolver identity changes; active profiles are unchanged; new paid work is
+Jev calls keyed by the verdict key, consolidation calls, and the survivor re-embedding
+and label repair any merge or fact decision causes.
+Applied merges are never split automatically; reversal is explicit unmerge.
+
+**Rejected.** A stricter HAC cut; a generative LLM pair judge; Jev inline in the stages;
+a periodic full-registry sweep as the steady-state mechanism; one work-ledger row per
+entity; all candidates of an entity in one Jev call; merging by transitive closure of
+verdicts; automatic splits; keeping the review queue as the default path; leaving
+merged duplicates to retrieval; deterministic dedup by equal text; replaying every
+original assertion after a merge; an absolute closure-size cap (it would strand
+split-early fragments).
+
+**Resolved (supervisor, following the owner, 2026-11-30).** Auto-merge on by default;
+the minimal agent surface; the order rule; entities without facts as a boundary (under
+D167 they enter the set once their first profile is published); member-local profile
+retirement; fact consolidation after merges. Jev latency remains to be measured.
+
+[Design](plan/designs/periodic_identity_convergence_design.md) ·
+[Analysis](plan/analysis/periodic_identity_convergence_analysis.md) ·
+[Delivery order](plan/plans/periodic_identity_convergence.md)

@@ -2,9 +2,20 @@
 
 **Status** Accepted; implemented. [Analysis, SQL plans, exactness proofs, and cost model](../analysis/bounded_profile_convergence_analysis.md).
 
+> **D166 partial supersession (accepted on merge; not implemented).** Neighborhood
+> convergence no longer runs inside profile refresh or any worker stage: the
+> profile refresher records changed entities in a needs-identity-check set and a
+> periodic job decides identity with Jev pair verdicts
+> ([design](periodic_identity_convergence_design.md)). Superseded here: the
+> neighborhood half of §2.2 (batched attestation and HAC decision transactions),
+> the clustering rows of §3, the clustering part of §4's residual bound, and the
+> clusterer acceptance items in §6. Still binding: §1 batched profile refresh, the
+> §2.1 indexed gather SQL (now used by D166 nomination) and salience indexes, the
+> §5 rollout, and the refresher acceptance items.
+
 **Problem in plain language.** When a document adds or updates facts, the engine updates each affected entity's text profile and embedding (*profile refresh*, D95) and then checks each of those entities' name spellings against similar entities in the registry to merge duplicates or queue review proposals (*neighborhood convergence*, D21/D99). Today both paths query PostgreSQL one entity and one spelling at a time, bypass both existing blocking indexes on `aliases` (causing a full table scan per spelling), and cannot use the stale partial salience indexes on `observations` and `relations`. On a large document over a WAN database connection, one worker task issues hundreds of thousands of round trips, hits the 1,800-second hosted task ceiling, discards all work on kill, and dead-letters.
 
-D164 fixes those root causes directly inside `EntityProfileRefresher` and `EntityClusterer` — identically on self-host and hosted deployments — with zero changes to callers, worker stages, payloads, component versions, or observable identity/retrieval behaviour.
+D164 fixes those root causes directly inside `EntityProfileRefresher` and `EntityClusterer` — identically on self-host and hosted deployments — with zero changes to callers, worker stages, payloads, component versions, or observable identity/retrieval behaviour. D166 then removes neighborhood convergence from the refresh path altogether; the clusterer parts below remain only as the record of D164's measured execution and point to their successor.
 
 ---
 
@@ -49,50 +60,37 @@ D164 fixes those root causes directly inside `EntityProfileRefresher` and `Entit
   - `ix_relations_profile_object_salience_v2` on `relations (deployment_id, object_entity_id, evidence_count DESC, updated_at DESC, relation_id)`
   After all three `*_v2` indexes are verified valid (`indisvalid AND indisready AND indislive` with exact expected definitions), drop the three reader-less `p9_16_0037` legacy indexes in the same migration with `DROP INDEX CONCURRENTLY IF EXISTS` (see §5; zero `ACCESS EXCLUSIVE` locks taken on either table).
 
-### 2.2 Batched neighborhood attestation and decision transactions
+### 2.2 Neighborhood decisions (superseded by D166)
 
-[`EntityClusterer.recluster_entities`](../../src/rememberstack/spine/clustering.py#L58-L83) loads `raw_lemmas` from `_SELECT_ENTITY_LEMMAS` (`ORDER BY normalized_lemma`), **preserves PostgreSQL's exact SQL collation row order** (never re-sorting in Python), and maps each row through [`normalized_lemma(surface=raw)`](../../src/rememberstack/spine/entity_registry.py#L28-L32) without collapsing slots. This produces an indexed list of `(slot_idx, lemma)` inputs — matching pre-D164's `recluster_neighborhood(surface=raw)` call per SQL row even if `aliases.normalized_lemma` contains un-normalized or non-ASCII rows whose SQL collation order differs from Python code-point order — and guarantees **exactly one `NeighborhoodReport` per input lemma** in exact slot order.
-
-Pending slots are evaluated in transactions bounded by two starting code constants (to be measured, no new config knobs): **`RECLUSTER_TXN_LEMMAS = 64`** slots and **`RECLUSTER_TXN_ENTITIES = 256`** distinct neighborhood entities (a single slot whose own neighborhood exceeds 256 members still runs atomically as one 1-slot transaction so joint re-decision is never split).
-
-Within one transaction over pending slots $s_1, \dots, s_k$ ($k \le 64$):
-
-1. Pin `SELECT set_config('pg_trgm.similarity_threshold', '0.3', true)`.
-2. Acquire the neighborhood lock and `identity-epoch` lock according to mutation policy (unchanged from D99):
-   - **`auto_merge_enabled=True`**: blocking `{deployment}:cluster` exclusive, then `{deployment}:identity-epoch` exclusive.
-   - **`auto_merge_enabled=False`** (default): batched nonblocking `_TRY_LOCK_KEYS_BATCH` (`pg_try_advisory_xact_lock` over deduplicated pre-sorted `text[]` of exact Python-built `{deployment}:cluster:{lemma}` keys) in one statement — any slot whose lemma lock was not acquired records `NeighborhoodReport(members=0)` and is dropped from the batch (identical coalescing) — then `{deployment}:identity-epoch` shared.
-3. Run `_GATHER_NEIGHBORHOOD_MANY` for the deduplicated acquired lemmas in one statement. For every slot with `< 2` members, record `NeighborhoodReport(members=len(members))` and drop it from further work. Walk the remaining slots in exact SQL collation order, keeping the prefix whose union of member IDs $U$ stays $\le 256$ (always keeping at least the first remaining slot); any trailing slots carry over to the next transaction.
-4. **Batched attestation (eliminates the ~27× per-entity reload):**
-   - Load closures $M(e)$ for all $e \in U$ in one `_SELECT_PROFILE_MEMBER_IDS_MANY` query; let $C = \bigcup_{e \in U} M(e)$.
-   - Build exact `{deployment_id}:obs:{member_id}` key strings in Python for every $m \in C$, sort them in strict ascending string order (`text[]`), and acquire them in one statement:
-     - `auto_merge_enabled=True`: blocking `_LOCK_KEYS_BATCH` over the pre-sorted `text[]`; all kept slots survive ($U_{\text{ok}} = U$).
-     - `auto_merge_enabled=False`: nonblocking `_TRY_LOCK_KEYS_BATCH` over the pre-sorted `text[]` returning `(lock_key, acquired)`. Any slot touching an unacquired closure member defers independently with `NeighborhoodReport(members=len(N(slot)))` without aborting uncontended slots in the batch. Let $U_{\text{ok}}$ be the deduplicated entities of all surviving slots.
-   - Lock and read all `entities` rows for $U_{\text{ok}}$ in **both** modes with a **waiting** `SELECT ... FROM entities WHERE deployment_id = :deployment_id AND entity_id = ANY(CAST(:entity_ids AS uuid[])) ORDER BY entity_id FOR UPDATE`. Because [`_BUMP_MENTION_COUNT`](../../src/rememberstack/spine/resolver.py#L1574-L1576) in the resolver row-locks `entities` without holding `:obs:`, using a waiting `FOR UPDATE` (matching pre-D164 `_SELECT_ENTITY_FOR_UPDATE`) prevents transient mention-count bumps from introducing a new deferral with no guaranteed later nomination; deferral happens **only** on a failed `:obs:` try-lock.
-   - Load salient facts in **one** call to `_load_salient_facts_many` over deduplicated $U_{\text{ok}}$ (no extra 64-chunking), compute `current_profile_ids` in Python once per entity, fetch vectors once via `self._entity_index.entity_vectors(...)` (preserving the D61 port), and load `resolution_exclusions` once for $U_{\text{ok}}$.
-5. **Decision loop in exact SQL collation slot order:** For each surviving slot in order, slice `vectors` and `exclusions` to $N(\text{slot})$, run the unchanged `_hac_pieces`, `_split_disagreeing_members` (when `auto_merge_enabled=True`), `_proposals`, and `_queue_for_review`, and record its `NeighborhoodReport` at `slot_idx`.
-   - When `auto_merge_enabled=False`, no identity mutation occurs, so every surviving slot in the batch finishes in the single transaction.
-   - When `auto_merge_enabled=True`, if slot $s_j$ produces any split or merge (`changed_entity_ids` non-empty), stop the batch immediately after $s_j$, compute `refresh_entity_ids = profile_refresh_targets(changed_entity_ids)`, commit, run the non-recursive base `self._profile_refresher.refresh_many(entity_ids=refresh_entity_ids)` outside the transaction (identical to today), and open a fresh transaction starting at $s_{j+1}$.
-
-All callers — worker handlers (`AdjudicateSupersessionHandler`, `ReconcileHandler`, `LabelFactsHandler`, `AdjudicateObservationsHandler`, `ForgetHandler`) and synchronous callers (`DocumentArchiver`, `ReviewQueue`, `EntityClusterer.unmerge`, `EntityProfileRefresher.backfill`) — keep their existing call sites, work stages, payloads, and component versions unchanged and automatically inherit §1–§2 through `EntityProfileRefresher` and `EntityClusterer`.
+D164 batched the per-lemma neighborhood re-decision (up to 64 lemmas / 256 entities per
+transaction, one attestation and salient-fact load per entity, HAC per slot). D166
+removes that decision: no stage or profile refresh nominates neighborhoods, HAC and
+`recluster_entities` are deleted, and identity is decided by the periodic job in
+[`periodic_identity_convergence_design.md`](periodic_identity_convergence_design.md),
+which reuses the §2.1 gather SQL only to nominate candidate pairs. All callers listed
+here — `AdjudicateSupersessionHandler`, `ReconcileHandler`, `LabelFactsHandler`,
+`AdjudicateObservationsHandler`, `ForgetHandler`, `DocumentArchiver`, `ReviewQueue`,
+unmerge and backfill — use the base `EntityProfileRefresher`, whose batch commit
+records changed active entities for the job.
 
 ## 3. Lock hierarchy, fail-closed invariants, and behavioural equivalence
 
 | Lock | Mode & order | What it still protects |
 |---|---|---|
-| `{dep}:cluster` / `{dep}:cluster:{lemma}` | 1st. Blocking exclusive (`auto_merge=True`) / nonblocking `_TRY_LOCK_KEYS_BATCH` over pre-sorted `text[]` (`auto_merge=False`) | Serializes auto-merge mutations globally; coalesces concurrent proposal passes per lemma. |
-| `{dep}:identity-epoch` | 2nd. Exclusive (`auto_merge=True`, `unmerge`, `apply_merge`) / shared (refresh, `auto_merge=False`, `application_block`, `resolver`) | Freezes `entities.status` and `merged_into` redirect topology across closure reads and mutations. |
-| `{dep}:obs:{member_id}` | 3rd. Pre-sorted `text[]` of exact Python-built keys in strict ascending string order (blocking `_LOCK_KEYS_BATCH` in refresh/`auto_merge=True`, 15 s chunk-wide `statement_timeout` → `57014` → `ProfileRefreshContendedError`; nonblocking `_TRY_LOCK_KEYS_BATCH` in `auto_merge=False`) | Serializes fact/profile mutations per closure member; identical global total order prevents advisory-lock cycles. |
-| `entities` row lock | 4th. Waiting `ORDER BY entity_id FOR UPDATE` in refresh and **both** clustering modes (applied to $U_{\text{ok}}$ only) | Serializes against [`enqueue_fact_projection_repair`](../../src/rememberstack/spine/apply_fact_decision.py#L498-L517) clearing a relation's `object` profile under `:obs:{subject_root}` and waits cleanly through [`_BUMP_MENTION_COUNT`](../../src/rememberstack/spine/resolver.py#L1574-L1576) without new deferrals; ascending PK order prevents row-lock deadlocks. |
+| `{dep}:identity-epoch` | 1st. Exclusive (`unmerge`, `apply_merge`, including D166 merges) / shared (refresh, `application_block`, `resolver`) | Freezes `entities.status` and `merged_into` redirect topology across closure reads and mutations. |
+| `{dep}:obs:{member_id}` | 2nd. Pre-sorted `text[]` of exact Python-built keys in strict ascending string order (blocking `_LOCK_KEYS_BATCH`, 15 s chunk-wide `statement_timeout` → `57014` → `ProfileRefreshContendedError`) | Serializes fact/profile mutations per closure member; identical global total order prevents advisory-lock cycles. |
+| `entities` row lock | 3rd. Waiting `ORDER BY entity_id FOR UPDATE` in refresh | Serializes against [`enqueue_fact_projection_repair`](../../src/rememberstack/spine/apply_fact_decision.py#L498-L517) clearing a relation's `object` profile under `:obs:{subject_root}` and waits cleanly through [`_BUMP_MENTION_COUNT`](../../src/rememberstack/spine/resolver.py#L1574-L1576); ascending PK order prevents row-lock deadlocks. |
+
+The `{dep}:cluster` and `{dep}:cluster:{lemma}` locks D164 used for neighborhood passes are removed by D166.
 
 **Equivalence analysis:**
 
 - **Isolated execution (same inputs, no concurrent writers — benchmarks, deterministic tests):**
   1. `EntityProfileRefresher`: identical target set, identical `_SELECT_SALIENT_FACTS` ranking (`PARTITION BY profile_entity_id`), identical `profile_summary`, `profile_input`, `input_hash`, byte-identical 64-text `EmbeddingRequest.texts` batches and `call_key`s, and identical vectors.
-  2. `EntityClusterer`: `_GATHER_NEIGHBORHOOD_MANY` returns the exact same member sets as `_GATHER_NEIGHBORHOOD`; slots run in the exact `_SELECT_ENTITY_LEMMAS` SQL collation order after `normalized_lemma(surface=row)` and return one `NeighborhoodReport` per input slot; `vectors`, `exclusions`, `_hac_pieces`, `_proposals`, and `_queue_for_review` receive identical inputs; in `auto_merge_enabled=True`, any split or merge immediately ends the transaction, commits, and runs base `refresh_many` before the next slot re-gathers, so every subsequent slot sees the exact post-merge, post-refresh state.
+  2. `EntityClusterer` (D164 record; superseded by D166): the batched neighborhood path was proven equivalent to the per-lemma path it replaced. D166 removes that path; the gather SQL's row-set equivalence (§2.1) remains the property D166 nomination relies on.
 - **Concurrent writers & failure/rollback scope:**
   1. **Fail-closed clearing:** Preparing all pending targets in 64-entity chunks before any provider call ensures every stale target is cleared before a provider failure, kill, or optimistic exhaustion — matching pre-D164 even when `_run_profile_refresh` or `reconcile.py` swallows `ProfileRefreshContendedError`.
-  2. **Lock hold & deferral:** Holding locks for up to 64 lemmas / 256 entities (~100–140 ms locally, ~220–260 ms WAN) is shorter than the previous single-lemma unindexed transaction (~200–600 ms) and preserves the identical lock hierarchy; in `auto_merge_enabled=False`, deferral occurs **only** on a failed `:obs:` try-lock (never on a transient `entities` row lock), preserving D99's exact coalescing contract.
-  3. **Batch rollback scope (accepted):** In a multi-lemma batch transaction, an unexpected exception at slot $j$ rolls back uncommitted `review_queue` writes of slots $1..j-1$ in that transaction (already-durable facts, profiles, and any prior committed auto-merge mutations are unaffected). Because ordinary at-least-once retries (D12/D99) replay `recluster_entities` idempotently using deterministic `uuid5` `review_id`s (`ON CONFLICT DO NOTHING`, [`clustering.py:552-588`](../../src/rememberstack/spine/clustering.py#L552-L588)), the review queue converges to the identical state; this wider rollback unit is explicitly accepted.
+  2. **Neighborhood lock hold, deferral and batch rollback scope** applied to D164's batched clustering transactions and are removed with them by D166.
 - **Reuse boundary (D56):** No extraction, chunking, embedding-input policy, normalizer, or resolver version or identity key changes. No re-embedding or re-extraction is triggered.
 
 ## 4. Residual bound and scope boundary
@@ -102,13 +100,7 @@ With §1–§2 in place, the [cost model](../analysis/bounded_profile_convergenc
 - **0% profiles changed:** **~930 queries** (~1,590 worst-case with zero inter-lemma overlap), **~8–11 s locally**, and **~17–20 s over a 10 ms-RTT WAN** (~90–105× below the 1,800 s hosted cap).
 - **100% profiles changed** (18 embed batches at ~2 s/batch): **~1,110 queries**, **~45–48 s locally**, and **~56–60 s over a 10 ms-RTT WAN** (~30× below the 1,800 s hosted cap).
 
-**Documented non-goal / scope boundary (CLAUDE.md Rule 2):** Sub-linear or cross-task continuation of converging profile refresh across multiple chained work-ledger tasks is deliberately **not** part of D164. `ConvergingProfileRefresher` completes synchronously inside the calling worker task, so one task's wall time remains **linear** in touched lemmas $L$ and changed entities $E$:
-
-- At the modelled **~4.3–4.8 ms/lemma** WAN cost (0%-changed / proposal-only path), a single task reaches the 1,800 s hosted cap at **~375,000–420,000 touched lemmas** (~97–108× the measured 3,862-lemma document).
-- When 100% of touched entities also require fresh embeddings (~15 ms/lemma WAN at 3.4 lemmas/entity and 2 s per 64-text embed batch), one attempt reaches 1,800 s at **~120,000 touched lemmas** (~35,000 newly changed entities in one task); if killed mid-embed, §1's per-64-text-batch commits keep completed batches durable while remaining targets are already fail-closed cleared, so retries only pay the remaining batches.
-- Under `auto_merge_enabled=True`, each actual merge stops the current batch and adds one base-refresh embed round (~2 s), reducing the single-task ceiling linearly with merge count.
-
-If real workloads ever approach that linear ceiling, cross-task continuation is recorded as an unchosen proposal with its explicit adoption trigger in [`plan/proposals/ledger_continued_profile_convergence.md`](../proposals/ledger_continued_profile_convergence.md).
+**Residual bound after D166.** The figures above are D164's measured converging pass and remain its record. D166 removes neighborhood convergence from every worker task, so the only identity-related work left inside a stage is §1's profile refresh, which costs batched reads linear in the touched entities (unchanged profiles are debounced by their exact input hash; ~0.3 ms per entity locally for the salient-fact load) and embedding calls only for the *changed* entities $E$. The touched-lemma ceilings D164 modelled (~375,000–420,000 lemmas at 0% changed, ~120,000 at 100% changed) no longer bound a stage: an unchanged re-touch performs no gather, attestation or decision at all. The cross-task continuation idea for converging refresh is therefore withdrawn ([historical proposal](../proposals/ledger_continued_profile_convergence.md)); identity work is drained by D166's periodic job in bounded runs.
 
 ## 5. Rollout
 
@@ -131,23 +123,23 @@ If real workloads ever approach that linear ceiling, cross-task continuation is 
    - Verify `EXPLAIN (ANALYZE, FORMAT JSON)` on a ≥ 1,364-entity / ≥ 3,862-lemma store uses `ix_aliases_lemma_trgm` and `ix_aliases_lemma_dm` (zero `Seq Scan on aliases`) and uses the three `*_v2` salience indexes for `_SELECT_SALIENT_FACTS`.
    - **Online plain-table migration verification:** assert `pg_class.relkind = 'r'` on both `public.observations` and `public.relations`; verify offline `--sql` mode is refused; verify an interrupted build resumes cleanly (pre-seeded invalid own-named `*_v2` index is dropped via `DROP INDEX CONCURRENTLY` and rebuilt, an already-valid matching `*_v2` index is verified and reused, and a colliding foreign object with the same name raises `RuntimeError`); verify the three legacy `p9_16_0037` indexes are removed via `DROP INDEX CONCURRENTLY IF EXISTS`; and verify **no `ACCESS EXCLUSIVE` lock** is ever requested or taken on `observations` or `relations` during the migration (run a concurrent loop of short, individually committed reads and writes on both tables during the upgrade, assert none blocks longer than a small bound, and sample `pg_locks` to assert no `AccessExclusiveLock` is ever requested or held on either table; a long-lived transaction is not used because concurrent index builds and drops correctly wait for it).
 2. **Profile refresher unit + PostgreSQL integration:**
-   - Exact equivalence of `profile_summary`, `embedding`, `embedding_model`, `embedding_input_policy_version`, `embedding_text_hash`, `salient_facts`, `EmbeddingRequest.texts` batching, and `call_key`s on batched vs single-entity refresh, including merged-member local prose, dated history windows, and optimistic revalidation conflicts.
+   - Exact equivalence of `profile_summary`, `embedding`, `embedding_model`, `embedding_input_policy_version`, `embedding_text_hash`, `salient_facts`, `EmbeddingRequest.texts` batching, and `call_key`s on batched vs single-entity refresh, including dated history windows and optimistic revalidation conflicts. (D164 also covered merged-member local prose; D166 retires member-local profiles on merged rows.)
    - **Batched commit edge cases:** (a) when a concurrent writer populates an identical current profile for one entity in a batch between prepare and commit, assert `_commit_batch_if_current` skips updating that row and reports `updated=False` while updating the remaining rows in the batch (`updated=True`), matching [`profile_refresher.py:196-208`](../../src/rememberstack/spine/profile_refresher.py#L196-L208); (b) assert a mismatch between expected update IDs and the IDs returned by the batched `UPDATE ... RETURNING entity_id` raises `RuntimeError`, matching [`profile_refresher.py:221-224`](../../src/rememberstack/spine/profile_refresher.py#L221-L224).
    - **Fail-closed mid-embed failure:** Fail the provider on embed batch 2 of 4: assert batches 0–1 remain durably committed, **both batches 2 and 3 are fail-closed cleared (`NULL`)** (already committed by the all-targets prepare pass), and retry makes **zero** embedding calls for batches 0–1 while completing batches 2–3.
    - **Fail-closed optimistic exhaustion:** Force repeated concurrent mutations across multi-batch targets until `PROFILE_REFRESH_MAX_ATTEMPTS` exhausts: assert `ProfileRefreshContendedError` is raised and **every** stale target across all batches is left fail-closed cleared (`NULL`).
    - **Prepare lock-timeout continuation & error typing:** Hold an `:obs:` lock so chunk 1 of 3 hits `57014` on `_LOCK_KEYS_BATCH`: assert chunk 0 and chunk 2 still commit their fail-closed clears, zero embed calls occur, and `ProfileRefreshContendedError` is raised afterwards; verify non-lock timeouts remain `OperationalError` and `cost_ledger` records unique `(processing_id, attempt, call_key)` across multi-batch retries.
-3. **Clusterer unit + PostgreSQL integration:**
+3. **Clusterer unit + PostgreSQL integration** (D164 acceptance, executed; the clusterer is removed by D166, whose [§15 test plan](periodic_identity_convergence_design.md#15-test-plan) replaces these items):
    - Exact equivalence in `auto_merge_enabled=False`: verify a held `:obs:` advisory lock defers only affected lemmas while deciding uncontended lemmas in the same batch; **and** verify a concurrent `entities` row lock without `:obs:` (matching `_BUMP_MENTION_COUNT` in `resolver.py:1574-1576`) **waits and completes** the lemma rather than deferring.
    - Exact equivalence in `auto_merge_enabled=True` (including mid-batch split and merge stopping the batch immediately, refreshing mutated entities via base refresher, and re-gathering for the next slot; also test `RECLUSTER_TXN_ENTITIES` trimming and a single lemma > 256 members staying atomic).
    - **Non-ASCII lemma order, normalisation, and 1-to-1 report parity:** Populate aliases with non-ASCII lemmas whose PostgreSQL collation order differs from Python code-point order plus un-normalized stored values (e.g., `'İ'`, `'Café'`), and verify D164 matches pre-D164 `recluster_entities` in execution order, re-normalised lemma matching, and exact 1-to-1 `tuple[NeighborhoodReport, ...]` length and entries (including `< 2`-member and lock-skipped lemmas).
-4. **Frozen corpus replay (non-vacuous behaviour equivalence):**
+4. **Frozen corpus replay (non-vacuous behaviour equivalence)** (D164 acceptance, executed against the pre-D166 clusterer; D166 qualification replays the same retained stores):
    - Replay `ConvergingProfileRefresher.refresh_many` (both `auto_merge_enabled=False` and `auto_merge_enabled=True`) on a private clone of the frozen LoCoMo Full-v45 retained PostgreSQL store (`conv-26`, manifest SHA-256 `4db6705f9440099a39c4169bf1a6a0156259c35215a774e20f4acb5f7d5f7439` from [`benchmarks/d162.md`](../../benchmarks/d162.md)), plus a checked-in deterministic PostgreSQL replay fixture in `src/tests/spine/` for CI.
    - Before clearing a deterministic subset of entity profiles in the private clone, extract recorded vectors from the store's `entities` rows keyed strictly by `input_hash` (`embedding_text_hash -> embedding`), backed by deterministic fixture vectors keyed by `input_hash` for any newly formed post-merge/post-split profile input (zero live provider calls; both pre-D164 and D164 receive the exact same vector for every `input_hash`).
    - **Require real execution (fail if any count is 0):** at least **one embed batch**, at least **one merge or split** (`auto_merge_enabled=True`), at least **one queued review** (`auto_merge_enabled=False`), and at least **one `:obs:` lock deferral** (`auto_merge_enabled=False` with a second connection holding one `:obs:` advisory lock).
    - Compare pre-D164 vs D164 across every row and column of `entities` (`status`, `merged_into`, `profile_summary`, `embedding`, `embedding_model`, `embedding_input_policy_version`, `embedding_text_hash`), `aliases`, `merge_events` (modulo fresh UUIDs/timestamps), `review_queue` (`review_id`, `status`, `candidate`, `blast_radius`, `verdict_note`), and returned `tuple[NeighborhoodReport, ...]`. Require **zero behavioural diffs**.
 5. **Measured-shape timing and query-budget test:**
    - Build a synthetic PostgreSQL 18 corpus matching the measured production shape (**1,364 active / 1,133 profiled entities**, **3,862 distinct lemmas**, neighborhoods **mean ~7.9 / max 76**) in both 0%-changed and 100%-changed modes.
-   - Run the full converging refresh (`ConvergingProfileRefresher.refresh_many`) end-to-end and assert:
+   - Run the full converging refresh (`ConvergingProfileRefresher.refresh_many`) end-to-end and assert (D164 record; after D166 the same budgets bound the base `refresh_many` alone):
      - **Query budget:** the whole converging refresh issues **≤ 2,500 SQL queries** in both 0%-changed and 100%-changed modes (vs ~287,052 baseline).
      - **Local wall time:** **≤ 20 s** in 0%-changed mode (vs 893 s baseline).
      - **Simulated WAN budget (10 ms injected per-query latency):** **≤ 60 s** in 0%-changed mode (30× below the 1,800 s hosted cap), and **≤ 60 s** DB+RTT (≤ 120 s with simulated 2 s/batch embedder latency) in 100%-changed mode.
