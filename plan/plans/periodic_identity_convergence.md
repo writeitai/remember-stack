@@ -31,7 +31,7 @@ supersession would fight the job's pair proposals).
   `_commit_if_current`) record written
   active entities in key order (design §3.2) and enqueue the next cadence slot (§4.1) in
   the same transaction, request statement first; the run's lock-free final check over
-  the snapshot's in-progress list (§4.1); backoff, parking and release (§4.3). The
+  in-flight transaction-id locks (§4.1); backoff, parking and release (§4.3). The
   request table has no foreign key (§3.1).
 - `spine/identity_convergence.py`: run loop with the run-wide merge phase (§4.2),
   nomination (§5), verdict lookup and upsert (§6), state rendering and question (§7),

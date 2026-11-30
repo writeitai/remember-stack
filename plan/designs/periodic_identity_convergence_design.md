@@ -182,14 +182,18 @@ PostgreSQL already reports about in-flight transactions:
 
 - **Writer order.** A writer upserts its request rows (which gives its transaction a
   transaction id, because it wrote) *before* it enqueues the slot row.
-- **Final check.** After its last batch, a run executes one read-only statement that,
-  from a single snapshot, reads the **unparked** (`parked_at IS NULL`) rows of the three
+- **Final check.** After its last batch, a run executes two read-only statements, in
+  this order, in one read-committed transaction (so the second has a newer snapshot):
+  (a) whether any **writing transaction is in flight** on the instance, read from
+  `pg_locks` as a granted `transactionid` lock held by another backend — every
+  transaction that has written holds the lock on its own transaction id until its
+  commit is visible; then (b) the **unparked** (`parked_at IS NULL`) rows of the three
   work sets — requests, open consolidation items, and requested reversals not yet
-  finished — and the snapshot's in-progress list
-  `pg_snapshot_xip(pg_current_snapshot())`. It then applies exactly one of three
-  branches:
-  1. some unparked row is **due** (`retry_after <= now()`) **or** the in-progress list
-     is non-empty → enqueue the immediate next slot, `floor(db_now / interval_s) + 1`;
+  finished. (A snapshot's own in-progress list, `pg_snapshot_xip`, is not used: it lists
+  only transaction ids below the snapshot's `xmax`, so a lone writer holding the newest
+  id would be missing from it.) It then applies exactly one of three branches:
+  1. some unparked row is **due** (`retry_after <= now()`) **or** a writer is in flight
+     → enqueue the immediate next slot, `floor(db_now / interval_s) + 1`;
   2. otherwise, some unparked row is **backing off** (`retry_after > now()`) → enqueue
      the slot `ceil(max(next slot start, min(retry_after)) / interval_s)`;
   3. otherwise → enqueue nothing.
@@ -205,22 +209,24 @@ Proof, by the three ways a writer W can relate to a claimed run R of slot *s*:
 2. **W enqueued before slot *s* began and committed before R's final check.** W's
    request is visible in the final check's snapshot, so R either processed it or
    re-arms.
-3. **W enqueued before slot *s* began and had not committed at R's final check.** W
-   wrote its request before enqueueing, so it holds a transaction id and appears in that
-   snapshot's in-progress list; R re-arms. The next run repeats the check, so the chain
+3. **W enqueued before slot *s* began and had not committed when R read the locks.** W
+   wrote its request before enqueueing, so it holds its transaction-id lock and statement
+   (a) sees it; R re-arms. If W committed between (a) and (b), its row is visible to (b)
+   instead (case 2). The next run repeats the check, so the chain
    continues until W has committed (case 2) or rolled back (nothing to do).
 
 A W that enqueued before slot *s* began did so before R was claimed (a row is claimable
 only once `now() ≥ not_before`), and R's final check comes after its claim, so these
-cases are exhaustive. The in-progress list covers every writing transaction in the
-database, not only identity writers. The cost of that over-approximation is an extra
+cases are exhaustive. Statement (a) covers every writing transaction on the instance,
+not only identity writers. The cost of that over-approximation is an extra
 empty run (a few indexed reads) when unrelated writes happen to be in flight at a final
-check. `pg_current_snapshot()` describes the whole PostgreSQL instance, so on an
-instance shared by several deployments, writes of other deployments can trigger such
-empty runs; they stop at the first final check that finds no write in flight. On an
-idle instance the list is empty and nothing is enqueued.
+check. `pg_locks` describes the whole PostgreSQL instance, so on an instance shared by
+several deployments, writes of other deployments can trigger such empty runs; they stop
+at the first final check that finds no write in flight. On an idle instance nothing is
+in flight and nothing is enqueued.
 
-No lock is involved, so the rule adds no wait and no deadlock edge (§12). The one
+Reading `pg_locks` acquires no lock, so the rule adds no wait and no deadlock edge
+(§12). The one
 non-proof residual is operational: a run whose handler dead-letters does not perform its
 final check. The rows stay durable, `remember ops inspect` shows them, and the next
 profile change, merge, unmerge or deployment setup enqueues a slot.
@@ -1085,7 +1091,7 @@ merges per run, cannot-links per run, share of `insufficient`, and review propos
 ## 12. Locking, idempotency and privacy
 
 - **Locks.** D166 adds **no new lock**. Reads are plain snapshot reads, and nothing is
-  held while Jev runs. The wake-up rule (§4.1) reads the snapshot's in-progress list
+  held while Jev runs. The wake-up rule (§4.1) reads in-flight transaction-id locks from `pg_locks`
   instead of locking. It uses only existing locks:
   - The identity-epoch exclusive lock inside a merge transaction and unmerge's first
     transaction, shared with `apply_merge` and review verdicts.
@@ -1204,7 +1210,7 @@ selection, and the star rule's choice and fallback order; hub and closure guard 
    `updated=False` and clears enqueue nothing; twenty triggers in one interval produce
    one ledger row. **Lost-wake-up race:** a writer holds its transaction open after
    enqueueing into slot *s*; a run claims *s*, finds nothing, and its final check sees
-   the writer's transaction id in the in-progress list and enqueues the next slot
+   the writer's transaction-id lock and enqueues the next slot
    without waiting; once the writer commits, a later run processes the request. With no
    transaction in flight and nothing due, the final check enqueues nothing; with a
    writer in flight and an unrelated row backing off for hours, it enqueues the

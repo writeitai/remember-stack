@@ -1081,7 +1081,7 @@ CREATE INDEX ix_review_pending ON review_queue (deployment_id, expected_impact D
 -- decision log (latest Jev verdict per pair, reused while its key is unchanged);
 -- identity_convergence_generations records the generation whose setup seed completed.
 -- None of them stores source text. Multi-row writes order their input by key; no
--- identity lock exists (D166 §4.1 wake-up reads the snapshot's in-progress list).
+-- identity lock exists (D166 §4.1 wake-up reads in-flight transaction-id locks).
 -- identity_check_requests.entity_id is a logical reference (no FK, D166 §3.1/§12).
 -- ─────────────────────────────────────────────────────────────────────────
 CREATE SEQUENCE identity_check_request_seq;

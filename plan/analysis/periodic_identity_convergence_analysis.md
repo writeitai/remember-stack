@@ -400,11 +400,15 @@ it (round-1 design review). Three ways to close the gap were weighed:
    a queued exclusive request blocks new shared requests, and the seeding transaction's
    foreign-key check waits on a refresher's entity lock. Fixing it needs a global lock
    rank threaded through every writer — more machinery, and still a lock.
-3. *Read the in-progress transaction list (chosen).* A writer upserts its request
-   before enqueueing the slot, so it has a transaction id. The run's final check reads,
-   from one snapshot, both the due work and `pg_snapshot_xip(pg_current_snapshot())`. If
-   a writer that attached to the claimed slot is still uncommitted, it is in that list
-   and the run re-arms; if it committed, its row is visible. Nothing waits and nothing
+3. *Read which writers are in flight (chosen).* A writer upserts its request before
+   enqueueing the slot, so it has a transaction id and holds the lock on it until its
+   commit is visible. The run's final check first reads whether any such
+   transaction-id lock is held (`pg_locks`), then, with a newer snapshot, the due work.
+   If a writer that attached to the claimed slot is still uncommitted, the first read
+   sees it and the run re-arms; if it committed, the second read sees its row.
+   (`pg_snapshot_xip` was the first candidate, but it omits in-progress ids at or above
+   the snapshot's `xmax`, so a lone writer holding the newest id would be missed; found
+   while implementing slice 1.) Nothing waits and nothing
    is locked. The price is an occasional empty run when unrelated writes are in flight
    at a final check — a few indexed reads.
 
