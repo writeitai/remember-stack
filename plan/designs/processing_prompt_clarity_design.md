@@ -12,7 +12,7 @@ not change the fact schema, adjudication writer operations or retrieval semantic
 > temporal contracts are unchanged. Evidence:
 > [normalizer output format](../analysis/normalizer_output_format_20260915.md).
 >
-> **T4 and fact output-format clarification (2026-09-15).** The T4 prompt
+> **T4 and fact output-format clarification (2026-09-15; the T4 part is superseded by D167, whose T4 is a Jev `Choice` with no prompt).** The T4 prompt
 > states that one JSON object must contain all four existing fields:
 > `candidate_id`, `confidence`, `decision`, and `rationale`, including nulls.
 > That completed one captured Gemma/Vertex T4 input. The fact-adjudication
@@ -152,11 +152,11 @@ generate failure. Meaning and temporal rules above are unchanged. Evidence:
 [normalizer output format](../analysis/normalizer_output_format_20260915.md),
 [normalizer nested fields](../analysis/normalizer_nested_fields_20260915.md).
 
-T4 already returns one `T4Selection` with `decision`, `candidate_id`,
-`confidence`, and `rationale`. The prompt states that all four fields must be
-present, including when a value is null. That is the existing response shape,
-not a new identity policy. Incomplete JSON remains a generate failure.
-Evidence: [T4 output format](../analysis/t4_output_format_20260915.md).
+Identity T4 no longer uses a generative prompt: since D167 it is a System One
+Jev `Choice` whose answer shape and validation are defined in
+[entity identity §3.2](entity_identity_and_retrieval_design.md#32-same-lemma-two-idsor-one-confidently-selected-candidate).
+The former four-field `T4Selection` prompt contract is historical
+([T4 output format](../analysis/t4_output_format_20260915.md)).
 
 Fact adjudication already returns one `PromptFactDecision` with nine
 top-level fields. The prompt names those fields, uses `[]` when an array has

@@ -473,7 +473,7 @@ meets it:
   the reconcile stage finds its version's lineage archived or the version itself removed —
   scoping that version's own claims for recount and closure even when the lineage is live
   again, since fact work may have attached a claim a finalization had already retired — it
-  repairs T4 anchors (D102) — cleared for an archived lineage, rebuilt from live testimony for
+  repairs document anchors (D102/D167) — cleared for an archived lineage, rebuilt from live testimony for
   a lineage that is live again, so a document that came back keeps the anchors its live
   version earned — runs this section's cascade over whatever the archived input still holds
   current, recounting every fact any of the lineage's claims touches, and ends the chain. The

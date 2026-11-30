@@ -457,9 +457,10 @@ compatibility form. The response contains:
   same-snapshot proven-absent-anchor execution checks when live graph is required;
 - an overall `ready` that is the conjunction of the requested capabilities;
 - every non-secret ingestion/query model binding; and
-- the non-secret `document_binding_generation`, which Full-v38 requires to be
-  exactly `document-t0-v1` and stores in `run.json` plus the protocol
-  fingerprint.
+- the non-secret `document_binding_generation`, which the protocol pins
+  exactly and stores in `run.json` plus the protocol fingerprint. Full-v38
+  through Full-v47 pin `document-t0-v1`; every protocol that includes D167
+  recognition pins `document-t0-v2` (§8.2).
 
 The answer command refuses a false report and checkpoints a true one. The old
 `--confirm-index-ready` flag is removed.
@@ -812,6 +813,64 @@ is rejected; no historical registry or source-identity rewrite is introduced.
 Canonical ingestion and answering still require their current protocol.
 These comparison controls change no ingestion or D56 paid-reuse boundary.
 
+### 8.2 D167 recognition qualification
+
+D167 makes recognition mint when unsure and relies on D166's periodic
+convergence to merge later
+([analysis](../analysis/conservative_recognition_split_early_merge_late.md#9-locomo-qualification)).
+Full-v47 cannot measure it: Full-v47 pins the pre-D163 query-surface manifest,
+pins `document-t0-v1`, and has no convergence settle step. The qualification
+therefore runs under the first protocol identity that pins the current D163
+surface, D166's settle step with the convergence job and auto-merge enabled
+(§5.1), and D167's recognition identity. D167 defines no protocol without the
+settle step.
+
+**What the protocol pins for recognition.** `E3_NORMALIZER_VERSION` does not
+change under D167, so the stage component versions alone cannot fingerprint
+recognition. The protocol therefore requires, stores in `run.json` and
+fingerprints these readiness values: `document_binding_generation =
+document-t0-v2`, `resolver_version`, `t4_match_accept` and the
+`entity_resolution` binding (the pinned Jev release, `jev-1.14`). A change to
+any of them is a new protocol identity.
+
+**Models and depths.** Ingestion uses the protocol's ingestion bindings
+unchanged except recognition: T4 uses the pinned Jev release instead of the
+former generative simple-model seat. To be comparable with the baseline,
+answering and both judges use the published run's settings rather than the
+protocol's default answer model: `openai/gpt-6-luna-pro` at high reasoning and
+temperature 0 for the answerer, the native judge and the Mem0-style judge,
+retrieval `k=50` and `candidate_k=200` per channel, through the explicit
+comparison controls of §8.1. Answer prompt, tool catalogue and loop limits are
+the protocol's.
+
+The run ingests `conv-42` (29 sessions, 199 scored questions) into one fresh
+deployment from the D166-plus-D167 implementation revision, lets the settle
+step finish, then answers and grades with both judges. Its baseline is the
+`conv-42` subset of the published result (the 2026-11-16 re-answer run over
+retained Full-v45 ingestion): 182 of 199 correct with the native judge and 191
+of 199 with the Mem0-style judge, per that run's external record; per-question
+answers and grades come from its retained artifacts. Because the identities
+differ, the comparison is a development result, not a publishable score.
+
+It passes when all of these hold:
+
+1. at least 182 of 199 correct with the native judge **and** at least 191 of
+   199 with the Mem0-style judge;
+2. every question that was correct in the baseline under **either** judge and
+   is wrong now under that judge is explained from its saved tool trace, and
+   none of those is caused by identity (an unmerged fragment, a wrong merge, or
+   a fact split across fragments);
+3. each `conv-42` speaker is exactly one active entity after settle, no merge
+   joins two people, and no hub- or closure-guard review proposal involves a
+   speaker; and
+4. the D22 same-name canaries stay at zero false merges.
+
+The run also reports active entities before and after settle, merges applied,
+the `recognition_basis` distribution, Jev T4 call count and latency, and spend
+by tier. A failure blocks merging the D167 implementation; it is fixed by a
+reviewed design change and a fresh run. The paid run needs the usual explicit
+authorization of revision, call budget and spend ceiling.
+
 ## 9. State and failure rules
 
 `run.json`, manifests, and rendered document hashes are immutable. `state.json` is atomically
@@ -868,8 +927,9 @@ fresh prepared run and fresh ingestion rather than resuming over those records.
   for D155 runs.
 - Public readiness is true; current serving-process model bindings are reviewed as
   configuration, not processing-time provenance.
-- Public readiness reports `document_binding_generation=document-t0-v1`, and
-  the checkpointed/fingerprinted value matches.
+- Public readiness reports the protocol's pinned `document_binding_generation`
+  (`document-t0-v1` through Full-v47, `document-t0-v2` with D167), and the
+  checkpointed/fingerprinted value matches.
 - Public surface hash, assured-operation descriptors, live implementation-plan hashes,
   seven open-query names, and the fingerprinted complete answer catalog match.
 - Account/provider hard limits and the CLI reported-spend stop threshold are acceptable.

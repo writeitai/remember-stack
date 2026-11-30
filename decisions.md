@@ -488,6 +488,10 @@ handles empty/conflict/many candidates. The same spelling may be two
 the configured simple model. It selects a candidate from the bounded snapshot
 or returns `new`; the small→frontier ladder above is historical.
 
+**Amended by [D167](#d167-conservative-recognition-split-early-merge-late).** T4 is a calibrated System One Jev `Choice` over the bounded
+snapshot; it matches only above the versioned `t4_match_accept` threshold and
+otherwise mints. The match-biased generative call above is historical.
+
 ## D18. Ontology seed core — 8 types + 14 predicates, schema.org-anchored, domain/range not OWL
 
 **Decision.** Seed core: 8 entity types (`Person`, `Organization`, `Place`, `Document` (a root
@@ -4426,6 +4430,15 @@ statistics without a duplicated claim-search table.
 
 ## D95. Entity identity is the real-world referent
 
+> **D167 amendment (2026-11-30).** T4 is a calibrated System One Jev `Choice`;
+> a match needs profile evidence and a probability at least `t4_match_accept`,
+> and recognition mints when unsure. The D100 bullet below ("preferring a
+> compatible existing entity") is superseded. The D102 amendment below is
+> amended too: replay starts "after a confident match or mint
+> (`document-t0-v2`)", not "after one T4 match". Candidate-only global T0 and
+> conservative T3 are unchanged. [D167](#d167-conservative-recognition-split-early-merge-late) contains the complete amendment.
+>
+
 > **D102 amendment (2026-08-31).** T0 remains candidate-only globally. After
 > one T4 match, the exact canonical lemma may replay that entity within the
 > same document through the bounded `document_entity_bindings` projection.
@@ -4738,6 +4751,12 @@ query principle remains; only its public Cypher surface is removed.
 > resolver snapshot/revalidation, T3 diagnostics, fail-closed profile contention and the
 > answer-loop guard.
 
+> **[D167](#d167-conservative-recognition-split-early-merge-late) partial supersession (2026-11-30).** Recognition writes no automatic
+> `resolution_exclusions` row for any outcome, so "only `different` writes an
+> automatic cannot-link" no longer produces new rows; existing rows keep their
+> status. Uncertain recognition mints an ordinary entity (not a provisional
+> one) for D166 convergence.
+
 > **Refined by [D164](#d164-batch-converging-profile-refresh-and-index-neighborhood-gather) (2026-11-28).**
 > Multi-entity profile refresh prepares all pending targets in 64-entity batched
 > transactions (preserving fail-closed clearing before any provider call) and then
@@ -4909,8 +4928,18 @@ D97's explicit ambiguity and zero-LLM engine query path, and D98's live graph.
 ## D100. T4 is one binary, match-biased candidate-selection call
 
 > **Note (2026-11-30).** The "bounded convergence nomination" and convergence contracts
-> this entry preserves from D99 are replaced by [D166](#d166-periodic-identity-convergence-decided-by-jev-with-a-pair-decision-log); D100's recognition contract is
-> unchanged.
+> this entry preserves from D99 are replaced by [D166](#d166-periodic-identity-convergence-decided-by-jev-with-a-pair-decision-log); D166 leaves D100's recognition
+> contract unchanged, and D167 (next note) supersedes it in part.
+
+> **Superseded in part by [D167](#d167-conservative-recognition-split-early-merge-late) (2026-11-30).** T4 is now a calibrated System
+> One Jev `Choice` that matches only above `t4_match_accept` and only a
+> candidate with profile evidence; otherwise it mints. Superseded here: the
+> configured generative simple-model seat, the match bias ("compatible facts
+> favor match ... `new` requires positive evidence"), the first-candidate tie
+> rule, and `supported_different` exclusions on `new`. Still binding: one call
+> over the whole bounded candidate snapshot, no frontier seat, no confidence
+> routing to another model, no provisional status, the completeness audit,
+> D99/D151 snapshot and commit checks, and readable historical rows.
 
 > **D151 partial supersession (2026-11-10).** Resolver matches now commit
 > against their recorded evidence after source/canonical-target checks;
@@ -5091,6 +5120,16 @@ authorization. Does not change D55 versioning, D74 forget, D95/D99/D100
 identity, or any retrieval contract.
 
 ## D102. Exact T0 may replay a T4 match inside one document
+
+> **Superseded in part by [D167](#d167-conservative-recognition-split-early-merge-late) (2026-11-30).** The anchor rule changes: under
+> the `document-t0-v2` contract the first decision for a name in a document
+> anchors when it is a D167 confident match (T3, or T4 at the threshold) or a
+> mint. "Only a `T4_small` match anchors; T0 mints, T3 matches and T4 `new` do
+> not" is superseded, and `document-t0-v1` sources no longer authorize replay.
+> Binding rows gain `recorded_contract`; only v2 and human rows replay or
+> conflict, and v1 rows are kept as membership history. Still
+> binding: the key, the bounded projection, conflict rows, the generation gate,
+> archive/forget/rebuild lifecycle and the accepted same-document risk.
 
 > **D151 partial supersession (2026-11-10).** Resolver matches now commit
 > against their recorded evidence after source/canonical-target checks;
@@ -6524,6 +6563,12 @@ building a managed mount/download service were also rejected. Full contract:
 > (never the availability backup, whose probabilities are not calibrated for those
 > thresholds). Consolidation adds one `succession` Choice that streaming placement does
 > not ask; the streaming question set and its generations are unchanged.
+
+**Scope note, 2026-11-30 ([D167](#d167-conservative-recognition-split-early-merge-late)):** identity recognition's T4 also uses System One
+through the same port, routing and ZDR rules, with the primary Jev client
+only: the optional `openai_decisions` backup applies to fact adjudication, never
+to recognition. The profile therefore validates System One routing whichever
+fact engine is selected.
 
 **Default-engine amendment, 2026-11-25 (owner):** Jev is the default fact
 adjudication engine and OpenRouter is its default route
@@ -8213,6 +8258,7 @@ throughput require separate measurements.
 **Analysis:** [parallel identity resolution](plan/analysis/parallel_identity_resolution.md).
 **Amends:** D99 whole-snapshot equality and D102 in-flight binding invalidation;
 retains D95/D100 identity decisions, D21 reversible merges and D74/D135 deletion.
+[D167](#d167-conservative-recognition-split-early-merge-late) later replaced D100's T4 policy; D151's commit rules apply to it unchanged.
 
 ## D152. Engine-owned storage capture consumes complete provider evidence
 
@@ -9076,3 +9122,144 @@ retirement; fact consolidation after merges. Jev latency remains to be measured.
 [Design](plan/designs/periodic_identity_convergence_design.md) ·
 [Analysis](plan/analysis/periodic_identity_convergence_analysis.md) ·
 [Delivery order](plan/plans/periodic_identity_convergence.md)
+
+## D167. Conservative recognition: split early, merge late
+
+**Status:** accepted 2026-11-30 (owner direction), binding when merged.
+**Date:** 2026-11-30.
+**Depends on:** D166 (periodic identity convergence). D167's implementation does
+not ship before D166's convergence job and LoCoMo settle step are on `main`.
+
+**Decision.** When recognition (the per-mention identity decision made during
+ingestion) is unsure, it creates a new, ordinary, merge-eligible entity instead
+of reusing an existing one. D166's periodic, reversible, Jev-decided
+convergence merges such entities later, with more evidence.
+
+1. **T4 is a System One Jev `Choice`.** It receives the same bounded candidate
+   snapshot as before. Options are the candidates that have profile evidence,
+   `NEW` and `UNSURE`. A match commits only when Jev chooses a candidate with
+   probability at least `ResolutionThresholds.t4_match_accept` (starting value
+   0.90, calibrated on the D22 golden set, versioned with the resolver
+   generation). Every other answer mints. A match needs specific identifying
+   evidence; a shared name, generic compatibility or absence of contradiction
+   is not evidence, and different numbers or codes in names denote different
+   things. There is no tie rule and no generative T4.
+2. **No match on names alone.** A candidate has profile evidence when it has a
+   non-empty profile description or a salient fact. If none does, the resolver
+   mints without T3 or T4.
+3. **T3 is unchanged:** one candidate, current profile vector, cosine at least
+   `t3_accept` (0.88).
+4. **Document-local replay replays only confident decisions.** The binding
+   contract becomes `document-t0-v2`: the first decision for a name in a
+   document anchors later exact mentions there when it is a confident match
+   (T3, or T4 at the threshold) or a mint. D100-era T4 matches never authorize
+   replay. Binding rows record the contract that wrote them
+   (`recorded_contract`, rising v1 < v2 < human); only v2 and human rows
+   replay or conflict, while v1 rows stay as membership history that D166's
+   hub guard counts. The insert trigger, the live-lineage rebuild and the setup
+   rebuild share one derivation. A v1 deployment keeps `document-t0-v1` until
+   human-decision rows are relabelled through a new partial index
+   `ix_resdec_human`; only a NULL generation runs the full rebuild.
+5. **Recognition writes no automatic cannot-link** (`resolution_exclusions`).
+   Pair verdicts belong to D166. Existing rows keep their status. A mint
+   enters D166's needs-identity-check set when its first profile is published.
+6. Every decision records one fixed `recognition_basis`: `document_replay`,
+   `mint_no_candidates`, `mint_names_only`, `t3_match`, `t4_match`, `t4_new` or
+   `t4_unsure`.
+7. **Provider-free decisions commit in the first lemma-locked transaction**
+   (replay, candidate-free and names-only mints). A retried normalize attempt
+   does not recognize already-committed references again: when the normalize
+   worker supplies a recognition coordinate, `mention_id` is a UUIDv5 of the
+   claim, normalizer generation and reference coordinate, and a retry's
+   lookup is bounded by the normalization's publication time so it prunes
+   partitions; without a coordinate the id is random. T4 uses the primary Jev
+   client only; D126's `openai_decisions` backup never answers recognition.
+
+**Context.** D100 made T4 match-biased because D99's uncertain mints were
+never repaired (610 entities, 313 named Caroline, in LoCoMo `conv-26`). The
+owner's hosted deployment then showed the cost of match bias: of 3,828 T4
+matches in force, 965 were made at reported confidence below 0.7 and 1,228 when
+no candidate had a profile; 4,540 same-document replays repeated those
+matches; 12 of 1,364 active entities carry more than 30 alias spellings and 56
+carry 11–30, including entities that absorbed many distinct numbered items. A
+recognition match writes the mention directly onto an entity and is not a
+merge event, so `unmerge` cannot undo it, while a false split is repaired by a
+reversible merge. D166 now supplies the working merge side that D99 lacked.
+
+**Consequences.** More entities exist before convergence: at most one extra per
+document and name outside same-name conflict documents. On the hosted corpus,
+re-ingestion would add between about 1,228 (the names-only matches) and 3,828
+entities before convergence. Entity-centric reads see fragments until D166
+merges them; text channels are unaffected. LoCoMo answers only after D166's
+settle step. Recognition makes fewer and cheaper provider calls; convergence
+work grows with the number of mints. Jev becomes a required provider for every
+deployment, through the existing D126 port, routing and ZDR rules; an
+OpenRouter key suffices. A Jev outage never mints or matches: the error
+propagates and the normalize work item takes the work ledger's existing
+dependency-unavailable retry path (the adapter attaches HTTP status codes so
+429/5xx/529 rejections are recognized, as connection failures already are).
+T4 requests a versioned Jev release pinned in the resolver configuration
+(starting Jev 1.14; the providers document no requestable dated ID) and
+records the served model ID in every decision; a release change is a new
+resolver generation with a new calibration. Existing decisions and
+over-merged entities are not changed; their repair is fresh re-ingestion into
+a new deployment, gated by the owner, and no re-recognition machinery is
+designed. D166 owns merge-triggered consolidation of the survivor's facts
+through the existing fact adjudication. Its hub guard counts distinct
+documents per root, its closure guard fires only when both closures are large,
+and absorption is star-shaped (at most one merge per connected component of
+qualifying pairs per run, always into the component's oldest root), so
+single-document fragments of one referent always auto-merge into the
+protagonist instead of forming balanced trees that trip the guards. Two parts
+of one referent that each grew past the cap before being linked go to review,
+an accepted residual.
+
+**Reuse boundaries (Rule 4).** New `RESOLVER_VERSION` and a `t4_match_accept`
+threshold: nothing re-runs on existing stores. `E3_NORMALIZER_VERSION` and all
+extraction, embedding and adjudication generations are unchanged, so reused
+claims in later versions keep their normalization outputs and fact
+applications and are not recognized again. `document_binding_generation` rolls
+to `document-t0-v2` through a metadata-only column add and a provider-free,
+bounded relabelling of human-decision rows (no row deleted); afterwards the
+first mention of each name in changed content of an existing lineage pays one
+recognition instead of a v1 replay.
+
+**Qualification.** A fresh `conv-42` LoCoMo ingestion on the D166-plus-D167
+revision, under a new protocol identity that pins the D163 surface, D166's
+settle step with auto-merge on, and recognition through readiness
+(`document-t0-v2`, `resolver_version`, `t4_match_accept`, the pinned Jev
+release). It is answered and judged with the published run's settings
+(`openai/gpt-6-luna-pro`, high reasoning, `k=50`, `candidate_k=200`) and
+compared with the `conv-42` subset of the published
+Full-v45-ingestion/Full-v46-answering result (external run record,
+2026-11-16: 182 of 199 native-judge, 191 of 199 Mem0-style). It must reach at
+least 182 native and at least 191 Mem0-style correct answers; no newly wrong
+answer under either judge may be caused by identity; each speaker must be one
+entity after settle with no hub- or closure-guard proposal; and the D22
+same-name canaries must hold. A failure blocks merging the implementation.
+
+**Rejected.** Keep match bias and make convergence stricter (convergence
+cannot undo recognition matches); generative T4 with a confidence threshold
+(uncalibrated); a per-deployment policy knob; recording every match as a
+reversible merge (one entity per mention); D99's provisional mint without a
+working merge side; a pending store for unresolved mentions; replaying weak
+matches; denying mints a document anchor (one entity per mention); recognition
+cannot-links; a normalizer-generation bump (re-normalizes unchanged claims on
+every lineage's next version for no benefit).
+
+**Design.** [Entity identity §3](plan/designs/entity_identity_and_retrieval_design.md#3-identity-cascade-amends-d17-t0-as-verdict),
+[periodic identity convergence (D166)](plan/designs/periodic_identity_convergence_design.md),
+[registries §3](plan/designs/registries_design.md#3-resolution-cascade--t0t4-block-loose--decide-tight-d17),
+[PostgreSQL schema](plan/designs/postgres_schema_design.md),
+[Jev amendment](plan/designs/jev_adjudication_design.md),
+[LoCoMo §8.2](plan/designs/locomo_benchmark_design.md#82-d167-recognition-qualification).
+**Analysis.** [Conservative recognition](plan/analysis/conservative_recognition_split_early_merge_late.md).
+**Sequencing.** [Conservative recognition plan](plan/plans/conservative_recognition.md).
+
+**Supersedes/amends.** Supersedes D100's generative model seat, match bias,
+first-candidate tie rule and T4-`new` exclusions; D102's rule that only a T4
+match anchors replay and its `document-t0-v1` contract; D99's automatic
+`supported_different` writes. Amends D95's and D17's T4 description. Preserves
+D95's candidate-only global T0, conservative T3, D99/D151 snapshot, unlocked
+provider and commit checks, D102's binding lifecycle (conflicts, archive,
+forget, rebuild), D20 registry self-containment and D126's System One routing.

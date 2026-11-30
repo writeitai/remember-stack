@@ -1,5 +1,9 @@
 # Sequencing — entity identity and retrieval (D95–D103)
 
+> **D167 (2026-11-30).** WP-I.9's match-biased generative T4 and WP-I.10's
+> T4-only anchors are superseded by conservative recognition; its sequence is
+> [`conservative_recognition.md`](conservative_recognition.md).
+
 **Status:** sequencing only (not design). Binding how:
 [`entity_identity_and_retrieval_design.md`](../designs/entity_identity_and_retrieval_design.md).
 **Why:**

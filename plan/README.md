@@ -70,6 +70,15 @@ The [analysis](analysis/format_coverage_and_conversion_architecture.md) records 
 current coverage and rejected alternatives; the
 [delivery order](plans/format_coverage_delivery.md) sequences the work.
 
+For entity identity at ingestion time — how a mention is recognized as an
+existing entity or a new one — start with
+[entity identity §3](designs/entity_identity_and_retrieval_design.md#3-identity-cascade-amends-d17-t0-as-verdict).
+[D167](../decisions.md#d167-conservative-recognition-split-early-merge-late)
+makes recognition split early (mint when unsure, with a calibrated Jev T4)
+and relies on D166's periodic convergence to merge late; see its
+[analysis](analysis/conservative_recognition_split_early_merge_late.md) and
+[delivery order](plans/conservative_recognition.md).
+
 For conversational anaphora and question-affirmation resolution across dialogue turns,
 see [D131 cross-turn conversational anaphora extraction](designs/cross_turn_conversational_anaphora_extraction_design.md)
 and the [analysis](analysis/cross_turn_conversational_anaphora_analysis.md).
