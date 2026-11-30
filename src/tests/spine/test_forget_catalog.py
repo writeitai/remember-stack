@@ -740,7 +740,7 @@ def test_shared_survivor_profile_rebuild_removes_forgotten_phrase(
     seeded_engine: Engine,
 ) -> None:
     """A shared entity's profile is cleared and rebuilt from what survives."""
-    from rememberstack.spine.clustering import apply_merge
+    from rememberstack.spine.identity_merges import apply_merge
 
     old_input = f"Shared\n{_TOKEN}\nshared observation"
     with seeded_engine.begin() as connection:

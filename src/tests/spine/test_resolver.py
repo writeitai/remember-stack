@@ -35,7 +35,7 @@ from rememberstack.spine import EntityProfileRefresher
 from rememberstack.spine import ResolutionContendedError
 from rememberstack.spine import RESOLVER_VERSION
 from rememberstack.spine import seed_resolver_version
-from rememberstack.spine.clustering import apply_merge
+from rememberstack.spine.identity_merges import apply_merge
 from rememberstack.spine.document_bindings import DocumentBindingRebuilder
 from rememberstack.spine.entity_registry import normalized_lemma
 from rememberstack.spine.resolver import _CandidateSnapshot

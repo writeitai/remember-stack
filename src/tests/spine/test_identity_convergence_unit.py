@@ -1,0 +1,382 @@
+"""Unit tests for D166 identity convergence's pure decision helpers (§15 unit)."""
+
+from datetime import datetime
+from datetime import timedelta
+from datetime import UTC
+import math
+from uuid import UUID
+
+import pytest
+
+from rememberstack.adapters.testing import identity_answer
+from rememberstack.model import ProviderInvalidResponseError
+from rememberstack.spine.identity_convergence import apply_star_rule
+from rememberstack.spine.identity_convergence import backoff_seconds
+from rememberstack.spine.identity_convergence import backoff_slot
+from rememberstack.spine.identity_convergence import canonical_pair
+from rememberstack.spine.identity_convergence import closure_guard_refuses
+from rememberstack.spine.identity_convergence import combine_orders
+from rememberstack.spine.identity_convergence import connected_components
+from rememberstack.spine.identity_convergence import convergence_generation
+from rememberstack.spine.identity_convergence import hub_guard_refuses
+from rememberstack.spine.identity_convergence import identity_slot_target
+from rememberstack.spine.identity_convergence import IdentityConvergenceSettings
+from rememberstack.spine.identity_convergence import next_slot
+from rememberstack.spine.identity_convergence import PairAnswer
+from rememberstack.spine.identity_convergence import render_state
+from rememberstack.spine.identity_convergence import StarStatus
+from rememberstack.spine.identity_convergence import state_hash
+from rememberstack.spine.identity_convergence import validate_answer
+from rememberstack.spine.identity_convergence import verdict_key_hash
+from rememberstack.spine.identity_convergence import verdict_outcome
+
+_A = UUID("00000000-0000-0000-0000-00000000000a")
+_B = UUID("00000000-0000-0000-0000-00000000000b")
+_C = UUID("00000000-0000-0000-0000-00000000000c")
+_D = UUID("00000000-0000-0000-0000-00000000000d")
+_DEPLOYMENT = UUID("d1660000-0000-0000-0000-000000000001")
+_T0 = datetime(2026, 1, 1, tzinfo=UTC)
+
+
+def _age(*nodes: UUID) -> dict[UUID, tuple[datetime, int]]:
+    """Ages in the given order: the first node is the oldest."""
+    return {
+        node: (_T0 + timedelta(seconds=index), node.int)
+        for index, node in enumerate(nodes)
+    }
+
+
+def test_canonical_pair_orders_like_postgres_uuid() -> None:
+    """(A, B) and (B, A) are one pair; byte order, not string case, decides."""
+    low = UUID("0fffffff-ffff-ffff-ffff-ffffffffffff")
+    high = UUID("f0000000-0000-0000-0000-000000000000")
+    assert canonical_pair(high, low) == (low, high)
+    assert canonical_pair(low, high) == (low, high)
+    with pytest.raises(ValueError):
+        canonical_pair(low, low)
+
+
+def test_state_rendering_is_deterministic_and_hash_ignores_key_order() -> None:
+    """A fixed state renders and hashes identically however it was assembled."""
+    entity_a = {"names": ["Caroline"], "profile": "p", "facts": ["f"], "sources": []}
+    entity_b = dict(reversed(list(entity_a.items())))
+    first = render_state(entity_a=entity_a, entity_b=entity_a, linking=["x"])
+    second = render_state(entity_a=entity_b, entity_b=entity_b, linking=["x"])
+    assert state_hash(state=first) == state_hash(state=second)
+    assert list(first) == ["entity_a", "entity_b", "facts_linking_a_and_b"]
+    changed = render_state(entity_a=entity_a, entity_b=entity_a, linking=["y"])
+    assert state_hash(state=changed) != state_hash(state=first)
+
+
+def test_verdict_key_hash_changes_with_every_component() -> None:
+    """Each verdict-key component re-keys the pair; equal keys hash equally."""
+    base = {
+        "low": _A,
+        "high": _B,
+        "low_profile_hash": "h1",
+        "high_profile_hash": "h2",
+        "model": "jev-latest",
+        "question_version": "q1",
+        "state_fingerprint": "s1",
+    }
+    reference = verdict_key_hash(**base)  # type: ignore[arg-type]
+    assert verdict_key_hash(**base) == reference  # type: ignore[arg-type]
+    for name, value in (
+        ("low", _C),
+        ("high", _D),
+        ("low_profile_hash", "h9"),
+        ("high_profile_hash", "h9"),
+        ("model", "jev-2026"),
+        ("question_version", "q2"),
+        ("state_fingerprint", "s2"),
+    ):
+        assert verdict_key_hash(**{**base, name: value}) != reference  # type: ignore[arg-type]
+
+
+def test_state_fingerprint_and_generation_hashing() -> None:
+    """State limits and the order rule re-key; thresholds only change the generation."""
+    settings = IdentityConvergenceSettings()
+    assert settings.auto_merge_enabled is False  # sequencing rule (slices 1-2)
+    fingerprint = settings.state_fingerprint()
+    assert IdentityConvergenceSettings().state_fingerprint() == fingerprint
+    for update in (
+        {"ask_both_orders": True},
+        {"aliases_per_entity": 3},
+        {"sources_per_entity": 1},
+        {"max_chars_per_text": 100},
+    ):
+        assert settings.model_copy(update=update).state_fingerprint() != fingerprint
+    assert (
+        settings.model_copy(update={"merge_threshold": 0.9}).state_fingerprint()
+        == fingerprint
+    )
+    generation = convergence_generation(settings=settings, model="jev-latest")
+    for update in (
+        {"merge_threshold": 0.9},
+        {"different_threshold": 0.8},
+        {"hub_document_cap": 5},
+        {"max_closure_members": 10},
+        {"auto_merge_enabled": True},
+        {"name_candidates": 3},
+    ):
+        changed = settings.model_copy(update=update)
+        assert (
+            convergence_generation(settings=changed, model="jev-latest") != generation
+        )
+    assert convergence_generation(settings=settings, model="jev-x") != generation
+
+
+def test_settings_read_the_identity_prefix(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Every setting is configurable as REMEMBERSTACK_IDENTITY_*."""
+    monkeypatch.setenv("REMEMBERSTACK_IDENTITY_AUTO_MERGE_ENABLED", "true")
+    monkeypatch.setenv("REMEMBERSTACK_IDENTITY_INTERVAL_S", "30")
+    settings = IdentityConvergenceSettings()
+    assert settings.auto_merge_enabled is True
+    assert settings.interval_s == 30.0
+    bindings = settings.bindings(model="jev-latest")
+    assert bindings["identity_convergence_model"] == "jev-latest"
+    assert '"auto_merge_enabled":true' in bindings["identity_convergence_settings"]
+
+
+def test_valid_answer_is_accepted() -> None:
+    """A well-formed Choice answer becomes a verdict."""
+    answer = validate_answer(
+        answers=identity_answer(
+            choice="same", p_same=0.96, p_different=0.01, p_insufficient=0.03
+        )
+    )
+    assert answer == PairAnswer(
+        choice="same",
+        p_same=0.96,
+        p_different=0.01,
+        p_insufficient=0.03,
+        confidence=0.96,
+    )
+
+
+@pytest.mark.parametrize(
+    "mutate",
+    (
+        lambda a: a["identity"].update(choice="maybe"),
+        lambda a: a["identity"]["probabilities"].pop("insufficient"),
+        lambda a: a["identity"]["probabilities"].update(same=math.nan),
+        lambda a: a["identity"]["probabilities"].update(same=math.inf),
+        lambda a: a["identity"]["probabilities"].update(same=1.4, different=-0.44),
+        lambda a: a["identity"]["probabilities"].update(same=0.5),
+        lambda a: a["identity"].update(choice="different"),
+        lambda a: a["identity"]["probabilities"].update(same="0.96"),
+        lambda a: a.pop("identity"),
+        lambda a: a["identity"].update(probabilities=[0.96, 0.01, 0.03]),
+    ),
+    ids=(
+        "unknown_option",
+        "missing_probability",
+        "nan_probability",
+        "infinite_probability",
+        "out_of_range",
+        "sum_not_one",
+        "choice_not_argmax",
+        "string_probability",
+        "missing_answer",
+        "probabilities_not_a_mapping",
+    ),
+)
+def test_invalid_answers_are_failures_never_verdicts(mutate: object) -> None:
+    """Every malformed answer raises ProviderInvalidResponseError (§7.2)."""
+    answers = identity_answer(
+        choice="same", p_same=0.96, p_different=0.01, p_insufficient=0.03
+    )
+    mutate(answers)  # type: ignore[operator]
+    with pytest.raises(ProviderInvalidResponseError):
+        validate_answer(answers=answers)
+
+
+def test_outcome_table_at_threshold_boundaries() -> None:
+    """Merge at p_same >= 0.95, cannot-link at p_different >= 0.90, else nothing."""
+    settings = IdentityConvergenceSettings()
+    assert (
+        verdict_outcome(choice="same", p_same=0.95, p_different=0.0, settings=settings)
+        == "merge_worthy"
+    )
+    assert (
+        verdict_outcome(
+            choice="same", p_same=0.9499, p_different=0.0, settings=settings
+        )
+        == "no_action"
+    )
+    assert (
+        verdict_outcome(
+            choice="different", p_same=0.0, p_different=0.90, settings=settings
+        )
+        == "different"
+    )
+    assert (
+        verdict_outcome(
+            choice="different", p_same=0.0, p_different=0.8999, settings=settings
+        )
+        == "no_action"
+    )
+    assert (
+        verdict_outcome(
+            choice="insufficient", p_same=0.99, p_different=0.99, settings=settings
+        )
+        == "no_action"
+    )
+
+
+def test_both_orders_combine_conservatively() -> None:
+    """Disagreeing orders yield insufficient; probabilities take the smaller value."""
+    same = PairAnswer("same", 0.97, 0.01, 0.02, 0.97)
+    weaker = PairAnswer("same", 0.93, 0.02, 0.05, 0.93)
+    different = PairAnswer("different", 0.05, 0.92, 0.03, 0.92)
+    combined = combine_orders(first=same, second=weaker)
+    assert combined.choice == "same"
+    assert combined.p_same == 0.93
+    settings = IdentityConvergenceSettings()
+    assert (
+        verdict_outcome(
+            choice=combined.choice,
+            p_same=combined.p_same,
+            p_different=combined.p_different,
+            settings=settings,
+        )
+        == "no_action"
+    )
+    assert combine_orders(first=same, second=different).choice == "insufficient"
+
+
+def test_components_are_connected_and_deterministic() -> None:
+    """Edges group by connectivity regardless of input order."""
+    edges = [(_C, _D), (_A, _B)]
+    assert connected_components(edges=edges) == [[(_A, _B)], [(_C, _D)]]
+    assert connected_components(edges=[(_B, _C), (_A, _B)]) == [[(_A, _B), (_B, _C)]]
+
+
+def test_star_rule_merges_one_anchor_pair_per_component() -> None:
+    """A~B, B~C qualifying with A oldest: only A merges with B; B~C waits."""
+    attempts: list[tuple[tuple[UUID, UUID], UUID]] = []
+
+    def attempt(edge: tuple[UUID, UUID], anchor: UUID) -> StarStatus:
+        attempts.append((edge, anchor))
+        return "merged"
+
+    status = apply_star_rule(
+        edges={(_A, _B): 0.97, (_B, _C): 0.99}, age=_age(_A, _B, _C), attempt=attempt
+    )
+    assert attempts == [((_A, _B), _A)]
+    assert status == {(_A, _B): "merged", (_B, _C): "waiting"}
+
+
+def test_star_rule_tries_anchor_pairs_best_first_then_next_best() -> None:
+    """A refused best pair becomes a proposal and the next-best anchor pair merges."""
+    attempts: list[tuple[UUID, UUID]] = []
+
+    def attempt(edge: tuple[UUID, UUID], anchor: UUID) -> StarStatus:
+        del anchor
+        attempts.append(edge)
+        return "refused" if edge == (_A, _C) else "merged"
+
+    status = apply_star_rule(
+        edges={(_A, _B): 0.96, (_A, _C): 0.99, (_A, _D): 0.96},
+        age=_age(_A, _B, _C, _D),
+        attempt=attempt,
+    )
+    assert attempts == [(_A, _C), (_A, _B)]  # ties by the other root's id
+    assert status == {(_A, _C): "refused", (_A, _B): "merged", (_A, _D): "waiting"}
+
+
+def test_star_rule_recurses_past_a_fully_refused_anchor() -> None:
+    """{A, B, C}: (A, B) refused, (B, C) qualifying merges C into B in one run."""
+
+    def attempt(edge: tuple[UUID, UUID], anchor: UUID) -> StarStatus:
+        del anchor
+        return "refused" if _A in edge else "merged"
+
+    status = apply_star_rule(
+        edges={(_A, _B): 0.99, (_B, _C): 0.96}, age=_age(_A, _B, _C), attempt=attempt
+    )
+    assert status == {(_A, _B): "refused", (_B, _C): "merged"}
+
+
+def test_star_rule_with_every_pair_refused_reaches_every_pair() -> None:
+    """All refused: every pair becomes a proposal; nothing is left waiting."""
+    status = apply_star_rule(
+        edges={(_A, _B): 0.99, (_B, _C): 0.96, (_A, _C): 0.97},
+        age=_age(_A, _B, _C),
+        attempt=lambda edge, anchor: "refused",
+    )
+    assert set(status.values()) == {"refused"}
+    assert len(status) == 3
+
+
+def test_star_rule_converges_eight_fragments_in_seven_runs() -> None:
+    """Eight pairwise-same fragments merge into the oldest, one per run."""
+    nodes = [UUID(int=index + 1) for index in range(8)]
+    age = _age(*nodes)
+    roots = set(nodes)
+    runs = 0
+    while len(roots) > 1:
+        runs += 1
+        edges = {
+            canonical_pair(left, right): 0.99
+            for left in roots
+            for right in roots
+            if left.int < right.int
+        }
+        merged: list[tuple[UUID, UUID]] = []
+
+        def attempt(
+            edge: tuple[UUID, UUID],
+            anchor: UUID,
+            merged: list[tuple[UUID, UUID]] = merged,
+        ) -> StarStatus:
+            merged.append((anchor, edge[1] if edge[0] == anchor else edge[0]))
+            return "merged"
+
+        apply_star_rule(edges=edges, age=age, attempt=attempt)
+        assert len(merged) == 1
+        anchor, absorbed = merged[0]
+        assert anchor == nodes[0]
+        roots.discard(absorbed)
+    assert runs == 7
+    assert roots == {nodes[0]}
+
+
+def test_hub_and_closure_guards_refuse_only_when_both_sides_are_large() -> None:
+    """A single-document fragment always passes the hub guard; so does a small closure."""
+    assert hub_guard_refuses(survivor_documents=4, absorbed_documents=4, cap=3)
+    assert not hub_guard_refuses(survivor_documents=4, absorbed_documents=3, cap=3)
+    assert not hub_guard_refuses(survivor_documents=100, absorbed_documents=1, cap=3)
+    assert closure_guard_refuses(survivor_members=51, absorbed_members=51, cap=50)
+    assert not closure_guard_refuses(survivor_members=51, absorbed_members=50, cap=50)
+    assert not closure_guard_refuses(survivor_members=500, absorbed_members=1, cap=50)
+
+
+def test_slots_never_wake_before_the_earliest_retry() -> None:
+    """A row backing off until 305 s with a 60 s interval wakes at 360 s, not 300 s."""
+    assert next_slot(now_epoch_s=100.0, interval_s=60.0) == 2
+    assert backoff_slot(now_epoch_s=100.0, interval_s=60.0, retry_after_s=305.0) == 6
+    assert backoff_slot(now_epoch_s=100.0, interval_s=60.0, retry_after_s=300.0) == 5
+    # a retry inside the next slot still waits for the next slot's start
+    assert backoff_slot(now_epoch_s=100.0, interval_s=60.0, retry_after_s=110.0) == 2
+    assert (
+        backoff_seconds(failed_attempts=1, interval_s=60.0, max_backoff_s=21_600) == 60
+    )
+    assert (
+        backoff_seconds(failed_attempts=3, interval_s=60.0, max_backoff_s=21_600) == 240
+    )
+    assert (
+        backoff_seconds(failed_attempts=20, interval_s=60.0, max_backoff_s=21_600)
+        == 21_600
+    )
+
+
+def test_slot_targets_coalesce_within_an_interval() -> None:
+    """One deterministic row per (deployment, interval, slot)."""
+    first = identity_slot_target(deployment_id=_DEPLOYMENT, interval_s=60, slot=5)
+    assert first == identity_slot_target(
+        deployment_id=_DEPLOYMENT, interval_s=60.0, slot=5
+    )
+    assert first != identity_slot_target(
+        deployment_id=_DEPLOYMENT, interval_s=60, slot=6
+    )

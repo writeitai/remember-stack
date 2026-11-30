@@ -23,8 +23,10 @@ from rememberstack.model import ReviewDecisionError
 from rememberstack.model import ReviewItem
 from rememberstack.ports.cost_meter import CostMeterPort
 from rememberstack.ports.profile_refresher import ProfileRefresherPort
-from rememberstack.spine.clustering import apply_merge
 from rememberstack.spine.fact_applications import application_block
+from rememberstack.spine.identity_convergence import IdentityConvergenceSettings
+from rememberstack.spine.identity_convergence import request_identity_checks_on
+from rememberstack.spine.identity_merges import apply_merge
 from rememberstack.spine.lifecycle import LIVE_CARRIAGE_SQL
 from rememberstack.spine.lifecycle import REVIEW_MOOT_SQL
 from rememberstack.spine.profile_refresher import profile_refresh_targets
@@ -191,6 +193,15 @@ class ReviewQueue:
                     except MergeApplicationError as error:
                         raise ReviewDecisionError(str(error)) from error
                     events = tuple(event for event in events if event is not None)
+                    if events:
+                        # D166 §8.4: the survivor is re-checked and a cadence
+                        # slot exists even on an otherwise idle deployment.
+                        request_identity_checks_on(
+                            connection=connection,
+                            deployment_id=deployment_id,
+                            entity_ids=(survivor,),
+                            interval_s=IdentityConvergenceSettings().interval_s,
+                        )
                 self._close(
                     connection=connection,
                     review_id=review_id,

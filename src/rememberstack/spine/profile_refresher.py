@@ -52,6 +52,15 @@ class ProfileRefreshResult:
 
 
 @dataclass(frozen=True)
+class SalientFact:
+    """One salient statement of a profile and the fact it was rendered from."""
+
+    statement: str
+    kind: str
+    fact_id: UUID
+
+
+@dataclass(frozen=True)
 class ProfileBackfillResult:
     """Bounded-keyset backfill totals for one deployment."""
 
@@ -71,24 +80,35 @@ class _PreparedProfile:
     salient_facts: tuple[str, ...]
 
 
-@dataclass(frozen=True)
-class BatchProfileAttestation:
-    """Locked current-profile attestation across a multi-slot clustering batch."""
-
-    surviving_slot_indices: frozenset[int]
-    current_profile_ids: frozenset[UUID]
-
-
 class EntityProfileRefresher:
     """Rewrite one entity's disposable profile from current supported facts."""
 
     def __init__(
-        self, *, engine: Engine, model_provider: ModelProviderPort, embedding_model: str
+        self,
+        *,
+        engine: Engine,
+        model_provider: ModelProviderPort,
+        embedding_model: str,
+        identity_interval_s: float | None = None,
     ) -> None:
-        """Bind the projection to its registry, embedder, and model generation."""
+        """Bind the projection to its registry, embedder, and model generation.
+
+        Every published profile of an active entity also queues an identity
+        check (D166 §3.2) and its cadence slot of ``identity_interval_s``
+        seconds; ``None`` reads the deployment's identity settings.
+        """
+        from rememberstack.spine.identity_convergence import (  # noqa: PLC0415
+            IdentityConvergenceSettings,
+        )
+
         self._engine = engine
         self._model_provider = model_provider
         self._embedding_model = embedding_model
+        self._identity_interval_s = (
+            IdentityConvergenceSettings().interval_s
+            if identity_interval_s is None
+            else identity_interval_s
+        )
 
     def refresh(
         self,
@@ -229,6 +249,12 @@ class EntityProfileRefresher:
             if result.rowcount != 1:
                 raise RuntimeError(
                     f"clusterable entity {entity_id} vanished during refresh"
+                )
+            if str(entity["status"]) == "active":
+                self._request_identity_checks(
+                    connection=connection,
+                    deployment_id=deployment_id,
+                    entity_ids=(entity_id,),
                 )
             return ProfileRefreshResult(
                 entity_id=entity_id,
@@ -486,6 +512,15 @@ class EntityProfileRefresher:
                         "clusterable entity batch update mismatch during refresh: "
                         f"missing={missing} unexpected={unexpected}"
                     )
+                self._request_identity_checks(
+                    connection=connection,
+                    deployment_id=deployment_id,
+                    entity_ids=tuple(
+                        entity_id
+                        for entity_id, _, _ in to_update
+                        if str(entities_by_id[entity_id]["status"]) == "active"
+                    ),
+                )
                 for entity_id, current, _ in to_update:
                     completed[entity_id] = ProfileRefreshResult(
                         entity_id=entity_id,
@@ -495,6 +530,30 @@ class EntityProfileRefresher:
                         salient_facts=current.salient_facts,
                     )
             return completed, retry
+
+    def _request_identity_checks(
+        self,
+        *,
+        connection: Connection,
+        deployment_id: UUID,
+        entity_ids: tuple[UUID, ...],
+    ) -> None:
+        """Queue written active entities for an identity check (D166 §3.2).
+
+        Runs in the commit transaction after the entity locks, request rows
+        first and the cadence slot second, so an uncommitted request always
+        holds a transaction id the job's final check can see.
+        """
+        from rememberstack.spine.identity_convergence import (  # noqa: PLC0415
+            request_identity_checks_on,
+        )
+
+        request_identity_checks_on(
+            connection=connection,
+            deployment_id=deployment_id,
+            entity_ids=entity_ids,
+            interval_s=self._identity_interval_s,
+        )
 
     def refresh_many(
         self,
@@ -704,113 +763,6 @@ def load_entity_profile_evidence_many(
 def profile_summary(*, salient_facts: tuple[str, ...]) -> str:
     """Build the bounded deterministic blurb from the highest-ranked facts."""
     return "; ".join(salient_facts[:PROFILE_SUMMARY_FACT_LIMIT])
-
-
-def attest_profile_entities_batch(
-    *,
-    connection: Connection,
-    deployment_id: UUID,
-    slot_entity_ids: dict[int, tuple[UUID, ...]],
-    wait_for_locks: bool,
-) -> BatchProfileAttestation:
-    """Lock and attest current profile inputs across a batched clustering window.
-
-    Caller already holds the clustering lock and ``identity-epoch`` lock in
-    this transaction. In blocking mode (``wait_for_locks=True``), every closure
-    member's ``:obs:`` lock is acquired in strict ascending string order. In
-    nonblocking mode (``wait_for_locks=False``), any slot touching an
-    unacquired ``:obs:`` lock defers independently while uncontended slots
-    proceed. Surviving entities always take waiting ``ORDER BY entity_id FOR
-    NO KEY UPDATE`` row locks so transient mention-count bumps never trigger
-    spurious deferrals.
-    """
-    all_entity_ids = tuple(
-        sorted({eid for ids in slot_entity_ids.values() for eid in ids}, key=str)
-    )
-    if not all_entity_ids:
-        return BatchProfileAttestation(
-            surviving_slot_indices=frozenset(slot_entity_ids),
-            current_profile_ids=frozenset(),
-        )
-    closures = _load_profile_member_closures(
-        connection=connection, deployment_id=deployment_id, entity_ids=all_entity_ids
-    )
-    all_member_ids = {
-        member_id for members in closures.values() for member_id in members
-    }
-    obs_keys = sorted(
-        f"{deployment_id}:obs:{member_id}" for member_id in all_member_ids
-    )
-    if wait_for_locks:
-        if obs_keys:
-            connection.execute(_LOCK_KEYS_BATCH, {"keys": obs_keys})
-        surviving_indices = frozenset(slot_entity_ids)
-    else:
-        unacquired_keys: set[str] = set()
-        if obs_keys:
-            lock_rows = connection.execute(
-                _TRY_LOCK_KEYS_BATCH, {"keys": obs_keys}
-            ).all()
-            unacquired_keys = {
-                str(lock_key) for lock_key, acquired in lock_rows if not bool(acquired)
-            }
-        surviving_indices = frozenset(
-            slot_idx
-            for slot_idx, entity_ids in slot_entity_ids.items()
-            if not any(
-                f"{deployment_id}:obs:{member_id}" in unacquired_keys
-                for entity_id in entity_ids
-                for member_id in closures.get(entity_id, ())
-            )
-        )
-    u_ok = tuple(
-        sorted(
-            {
-                eid
-                for slot_idx in surviving_indices
-                for eid in slot_entity_ids[slot_idx]
-            },
-            key=str,
-        )
-    )
-    if not u_ok:
-        return BatchProfileAttestation(
-            surviving_slot_indices=surviving_indices, current_profile_ids=frozenset()
-        )
-    entity_rows = (
-        connection.execute(
-            _SELECT_ENTITIES_FOR_NO_KEY_UPDATE,
-            {"deployment_id": deployment_id, "entity_ids": list(u_ok)},
-        )
-        .mappings()
-        .all()
-    )
-    entities_by_id = {UUID(str(row["entity_id"])): row for row in entity_rows}
-    clusterable_ids = tuple(
-        entity_id
-        for entity_id in u_ok
-        if (row := entities_by_id.get(entity_id)) is not None
-        and str(row["status"]) in {"active", "merged"}
-    )
-    facts_by_id = _load_salient_facts_many(
-        connection=connection, deployment_id=deployment_id, entity_ids=clusterable_ids
-    )
-    current: set[UUID] = set()
-    for entity_id in clusterable_ids:
-        facts = facts_by_id.get(entity_id, ())
-        if not facts:
-            continue
-        entity = entities_by_id[entity_id]
-        prepared = _prepared_profile(entity=entity, facts=facts)
-        if _profile_input_is_current(
-            entity=entity,
-            profile_summary=prepared.profile_summary,
-            input_hash=prepared.input_hash,
-        ):
-            current.add(entity_id)
-    return BatchProfileAttestation(
-        surviving_slot_indices=surviving_indices, current_profile_ids=frozenset(current)
-    )
 
 
 def _load_profile_member_closures(
@@ -1037,6 +989,22 @@ def _load_salient_facts_many(
     *, connection: Connection, deployment_id: UUID, entity_ids: tuple[UUID, ...]
 ) -> dict[UUID, tuple[str, ...]]:
     """Return evidence-ranked statements for active survivor ids in one query."""
+    return {
+        entity_id: tuple(fact.statement for fact in facts)
+        for entity_id, facts in load_salient_fact_rows_many(
+            connection=connection, deployment_id=deployment_id, entity_ids=entity_ids
+        ).items()
+    }
+
+
+def load_salient_fact_rows_many(
+    *, connection: Connection, deployment_id: UUID, entity_ids: tuple[UUID, ...]
+) -> dict[UUID, tuple[SalientFact, ...]]:
+    """Return each profile's salient facts with the fact each statement came from.
+
+    The statements are exactly the ones the profile hash attests, in rank
+    order; a statement repeated by a lower-ranked fact keeps its first fact.
+    """
     unique_ids = tuple(dict.fromkeys(entity_ids))
     if not unique_ids:
         return {}
@@ -1048,7 +1016,7 @@ def _load_salient_facts_many(
             "limit": PROFILE_SALIENT_FACT_LIMIT * 2,
         },
     ).all()
-    unique: dict[UUID, list[str]] = {}
+    unique: dict[UUID, dict[str, SalientFact]] = {}
     for (
         entity_id,
         kind,
@@ -1059,8 +1027,9 @@ def _load_salient_facts_many(
         start,
         end,
         precision,
+        fact_id,
     ) in rows:
-        statements = unique.setdefault(entity_id, [])
+        statements = unique.setdefault(entity_id, {})
         value = (
             deterministic_fact_label(
                 subject=str(subject),
@@ -1076,9 +1045,11 @@ def _load_salient_facts_many(
         temporal = format_fact_temporal_annotation(window=window)
         normalized = " ".join(f"{value}{temporal}".split())
         if normalized and normalized not in statements:
-            statements.append(normalized)
+            statements[normalized] = SalientFact(
+                statement=normalized, kind=str(kind), fact_id=UUID(str(fact_id))
+            )
     return {
-        entity_id: tuple(statements[:PROFILE_SALIENT_FACT_LIMIT])
+        entity_id: tuple(statements.values())[:PROFILE_SALIENT_FACT_LIMIT]
         for entity_id, statements in unique.items()
     }
 
@@ -1112,14 +1083,6 @@ _LOCK_ENTITY = text("SELECT pg_advisory_xact_lock(hashtextextended(:key, 0))")
 _LOCK_KEYS_BATCH = text(
     """
     SELECT pg_advisory_xact_lock(hashtextextended(lock_key, 0))
-    FROM unnest(CAST(:keys AS text[])) AS k(lock_key)
-    """
-)
-
-_TRY_LOCK_KEYS_BATCH = text(
-    """
-    SELECT k.lock_key,
-           pg_try_advisory_xact_lock(hashtextextended(k.lock_key, 0)) AS acquired
     FROM unnest(CAST(:keys AS text[])) AS k(lock_key)
     """
 )
@@ -1339,7 +1302,7 @@ _SELECT_SALIENT_FACTS = text(
       SELECT * FROM relation_candidates
     ), ranked AS (
       SELECT profile_entity_id, kind, statement, subject_entity_id, predicate,
-             object_entity_id, valid_from, valid_until, valid_precision,
+             object_entity_id, valid_from, valid_until, valid_precision, fact_id,
              row_number() OVER (
                PARTITION BY profile_entity_id
                ORDER BY evidence_count DESC, updated_at DESC, kind, fact_id
@@ -1358,7 +1321,8 @@ _SELECT_SALIENT_FACTS = text(
                 THEN profile.canonical_name
                 WHEN profile.status = 'merged' THEN object_raw.canonical_name
                 ELSE object.canonical_name END,
-           selected.valid_from, selected.valid_until, selected.valid_precision::text
+           selected.valid_from, selected.valid_until, selected.valid_precision::text,
+           selected.fact_id
     FROM selected
     JOIN entities profile
       ON profile.deployment_id = :deployment_id

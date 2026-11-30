@@ -71,6 +71,12 @@ _DEPENDENCY_RETRY_COOLDOWN_S: Final = 20 * 60
 _DEPENDENCY_RETRY_JITTER_MAX: Final = 1.2
 
 
+_HELD_WHILE_FACTS_OFF = frozenset(
+    {PipelineStage.REVIEW_FACT_WINDOWS, PipelineStage.CONVERGE_IDENTITIES}
+)
+"""Deployment- or lineage-level stages that wait while the facts layer is off."""
+
+
 class WorkLedgerSettings(BaseSettings):
     """Retry backoff, claim leases and explicit route budgets for one deployment.
 
@@ -161,11 +167,12 @@ class WorkLedger:
 
         _require_valid_lane(stage=stage, lane=lane)
         with self._engine.begin() as connection:
-            if stage is PipelineStage.REVIEW_FACT_WINDOWS and hold_window_reviews_on(
+            if stage in _HELD_WHILE_FACTS_OFF and hold_window_reviews_on(
                 connection=connection, deployment_id=deployment_id
             ):
-                # D143 §4.4: lineage-level window reviews wait while the
-                # facts layer is off; they run when it is switched back on.
+                # D143 §4.4: lineage-level window reviews and D166 identity
+                # convergence wait while the facts layer is off; they run
+                # when it is switched back on.
                 return None
             route = {"deployment_id": deployment_id, "stage": stage, "lane": lane}
             row = (

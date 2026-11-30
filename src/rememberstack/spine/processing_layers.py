@@ -615,7 +615,10 @@ def admit_layers_on(
 
 
 def hold_window_reviews_on(*, connection: Connection, deployment_id: UUID) -> bool:
-    """Whether ``review_fact_windows`` work is held because facts are disabled."""
+    """Whether facts-only deployment work is held because facts are disabled.
+
+    Holds ``review_fact_windows`` (D143 §4.4) and ``converge_identities`` (D166).
+    """
     return not layer_configuration_on(
         connection=connection, deployment_id=deployment_id
     ).facts_enabled

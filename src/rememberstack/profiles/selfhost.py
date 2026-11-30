@@ -100,6 +100,7 @@ if TYPE_CHECKING:
     from rememberstack.ports.queue import TaskQueuePort
     from rememberstack.ports.telemetry import TelemetryPort
     from rememberstack.spine import WorkLedger
+    from rememberstack.spine.identity_convergence import IdentityConvergence
     from rememberstack.surfaces.http_api import ApiDeployment
     from rememberstack.workers import RunResult
     from rememberstack.workers import StageHandler
@@ -124,6 +125,7 @@ _SUPPORTED_WORKER_STAGES = (
     PipelineStage.PUBLISH_CORPUS,
     PipelineStage.RECONCILE_CORPUS,
     PipelineStage.FORGET,
+    PipelineStage.CONVERGE_IDENTITIES,
 )
 
 #: The worker classes (D146). ``convert`` is the one input-size-dependent,
@@ -997,8 +999,28 @@ class SelfHostProfile:
         self._k_git = k_git
         self._systemone_settings: TypeSafeSettings | None = None
         self._systemone_openrouter: OpenRouterSettings | None = None
+        self._identity_systemone_error: str | None = None
         fact_settings = FactAdjudicationSettings.model_validate({})
         self._fact_settings = fact_settings
+        if fact_settings.engine != "jev":
+            # D166 §7.3: identity convergence asks Jev whatever the fact engine,
+            # through the same checked route. A deployment whose OpenRouter
+            # policy is unknown here still serves every other stage; its
+            # identity slots fail with this reason until it is configured.
+            try:
+                openrouter = _jev_openrouter_settings(
+                    model_provider=model_provider,
+                    model_provider_settings=model_provider_settings,
+                )
+            except ConfigurationError as error:
+                self._identity_systemone_error = str(error)
+            else:
+                systemone_settings = TypeSafeSettings.model_validate({})
+                validate_systemone_routing(
+                    settings=systemone_settings, openrouter=openrouter
+                )
+                self._systemone_settings = systemone_settings
+                self._systemone_openrouter = openrouter
         if fact_settings.engine == "jev":
             openrouter = _jev_openrouter_settings(
                 model_provider=model_provider,
@@ -1066,6 +1088,43 @@ class SelfHostProfile:
             )
         return build_systemone_provider(
             settings=self._systemone_settings, openrouter=self._systemone_openrouter
+        )
+
+    def identity_convergence(self) -> "IdentityConvergence":
+        """The D166 identity job over the primary Jev client only (§7.3).
+
+        The optional availability backup is never composed here: its
+        probabilities are not calibrated against the identity thresholds and
+        would be cached under the Jev model key. A Jev outage leaves requests
+        queued under backoff until Jev returns.
+        """
+        from rememberstack.adapters.typesafe import TypeSafeSystemOneClient
+        from rememberstack.spine import EntityProfileRefresher
+        from rememberstack.spine.identity_convergence import IdentityConvergence
+        from rememberstack.spine.identity_convergence import IdentityConvergenceSettings
+        from rememberstack.workers import P1Settings
+
+        if self._systemone_settings is None:
+            raise ConfigurationError(
+                self._identity_systemone_error
+                or "identity convergence needs the deployment's System One settings"
+            )
+        embedding_model = P1Settings.model_validate({}).embedding_model
+        settings = IdentityConvergenceSettings.model_validate({})
+        return IdentityConvergence(
+            engine=self._engine,
+            systemone=TypeSafeSystemOneClient(
+                settings=self._systemone_settings, openrouter=self._systemone_openrouter
+            ),
+            model=self._systemone_settings.model,
+            profile_refresher=EntityProfileRefresher(
+                engine=self._engine,
+                model_provider=self._model_provider,
+                embedding_model=embedding_model,
+                identity_interval_s=settings.interval_s,
+            ),
+            embedding_model=embedding_model,
+            settings=settings,
         )
 
     @classmethod
@@ -1768,18 +1827,19 @@ class SelfHostProfile:
             )
         if stage is PipelineStage.FORGET:
             return self.forget().handler
+        if stage is PipelineStage.CONVERGE_IDENTITIES:
+            from rememberstack.workers import ConvergeIdentitiesHandler
+
+            return ConvergeIdentitiesHandler(build=self.identity_convergence)
         from rememberstack.adapters.postgres_p1 import PostgresP1Index
         from rememberstack.core import chunker_version
         from rememberstack.core import ChunkerParams
         from rememberstack.core import ConversionRouter
-        from rememberstack.model import ClusterConfig
         from rememberstack.model import ResolverConfig
         from rememberstack.spine import CascadeResolver
         from rememberstack.spine import ChunkCatalog
         from rememberstack.spine import ClaimCatalog
-        from rememberstack.spine import ConvergingProfileRefresher
         from rememberstack.spine import DocumentCatalog
-        from rememberstack.spine import EntityClusterer
         from rememberstack.spine import EntityProfileRefresher
         from rememberstack.spine import EntityRegistry
         from rememberstack.spine import FactCatalog
@@ -1817,22 +1877,13 @@ class SelfHostProfile:
         facts = FactCatalog(engine=self._engine)
 
         p1_settings = P1Settings.model_validate({})
-        base_profile_refresher = EntityProfileRefresher(
+        profile_refresher = EntityProfileRefresher(
             engine=self._engine,
             model_provider=self._model_provider,
             embedding_model=p1_settings.embedding_model,
         )
         index = PostgresP1Index(
             engine=self._engine, embedding_model=p1_settings.embedding_model
-        )
-        profile_refresher = ConvergingProfileRefresher(
-            refresher=base_profile_refresher,
-            clusterer=EntityClusterer(
-                engine=self._engine,
-                entity_index=index,
-                profile_refresher=base_profile_refresher,
-                config=ClusterConfig(),
-            ),
         )
         params = ChunkerParams()
         chunk_generation = chunker_version(params=params)
@@ -2330,6 +2381,7 @@ def _model_bindings(
     settings; without them each is read from the environment.
     """
     from rememberstack.spine import ObservationSettings
+    from rememberstack.spine.identity_convergence import IdentityConvergenceSettings
     from rememberstack.workers import E2Settings
     from rememberstack.workers import E3Settings
     from rememberstack.workers import P1Settings
@@ -2355,6 +2407,7 @@ def _model_bindings(
         fact_adjudication_model = systemone.model
     else:
         fact_adjudication_model = facts.model
+    identity_model = (systemone or TypeSafeSettings.model_validate({})).model
     bindings = {
         "structure_fallback": structurer.model,
         "skeleton_check": skeleton_check.model,
@@ -2400,6 +2453,9 @@ def _model_bindings(
         if openrouter.reasoning_effort_map
         else "unset",
     }
+    bindings.update(
+        IdentityConvergenceSettings.model_validate({}).bindings(model=identity_model)
+    )
     if openrouter.embedding_provider_only:
         # Present only when set, so deployments without the allowlist keep
         # byte-identical bindings (and benchmark fingerprints).

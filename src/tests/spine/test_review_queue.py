@@ -427,7 +427,7 @@ def test_merge_resolves_a_stale_survivor_to_its_live_terminal_root(
     database_engine: Engine,
 ) -> None:
     """A queued survivor may move; applying its proposal must not create a cycle."""
-    from rememberstack.spine.clustering import apply_merge
+    from rememberstack.spine.identity_merges import apply_merge
 
     queued_survivor = _entity(engine=database_engine, name="Queued Survivor")
     absorbed = _entity(engine=database_engine, name="Queued Target")
@@ -496,7 +496,7 @@ def test_merge_rejects_a_target_absorbed_by_another_cluster(
     database_engine: Engine,
 ) -> None:
     """A stale blast radius cannot silently swallow a target's newer cluster."""
-    from rememberstack.spine.clustering import apply_merge
+    from rememberstack.spine.identity_merges import apply_merge
 
     survivor = _entity(engine=database_engine, name="Review Survivor")
     absorbed = _entity(engine=database_engine, name="Review Target")

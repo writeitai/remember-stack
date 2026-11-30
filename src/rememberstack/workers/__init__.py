@@ -39,6 +39,7 @@ from rememberstack.workers.fact_window_review import FactWindowReviewHandler
 from rememberstack.workers.forget import ForgetHandler
 from rememberstack.workers.forget import ForgetKnowledgeEraser
 from rememberstack.workers.forget import ForgetService
+from rememberstack.workers.identity_convergence import ConvergeIdentitiesHandler
 from rememberstack.workers.knowledge_authored import KnowledgeAuthoredSynchronizer
 from rememberstack.workers.knowledge_authored import KnowledgeDispatchHandler
 from rememberstack.workers.knowledge_authored import KnowledgeWorkflowDispatcher
@@ -83,6 +84,7 @@ __all__ = (
     "ConvertHandler",
     "CrossrefHandler",
     "FactWindowReviewHandler",
+    "ConvergeIdentitiesHandler",
     "E1Settings",
     "E1_CHUNK_VERSION",
     "E1_EMBED_VERSION",

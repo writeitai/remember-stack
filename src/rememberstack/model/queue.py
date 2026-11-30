@@ -43,6 +43,7 @@ class PipelineStage(StrEnum):
     REVIEW_FACT_WINDOWS = "review_fact_windows"  # appended by D140 WP-ET.7
     PUBLISH_CORPUS = "publish_corpus"
     RECONCILE_CORPUS = "reconcile_corpus"
+    CONVERGE_IDENTITIES = "converge_identities"  # appended by D166
 
 
 class ProcessingLane(StrEnum):

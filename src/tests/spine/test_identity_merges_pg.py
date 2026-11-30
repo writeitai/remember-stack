@@ -1,4 +1,7 @@
-"""WP-2.7: the un-merge ↔ supersession ripple, executable (registries §11.3).
+"""Reversible merges: snapshot replay and the un-merge ripple (D21, registries §11.3).
+
+The merge and unmerge machinery moved to ``spine/identity_merges.py`` with D166;
+these proofs keep it covered.
 
 The spike scenario: two entities are merged; a supersession is adjudicated
 under the merged identity across what were originally two different
@@ -22,26 +25,17 @@ from sqlalchemy import text
 from sqlalchemy.engine import Engine
 
 from rememberstack.adapters.testing import RecordingProfileRefresher
-from rememberstack.model import ClusterConfig
 from rememberstack.model import DeploymentBootstrapInput
+from rememberstack.model import UnmergeError
 from rememberstack.spine import DeploymentBootstrapper
-from rememberstack.spine import EntityClusterer
+from rememberstack.spine.entity_registry import normalized_lemma
+from rememberstack.spine.identity_merges import apply_merge
+from rememberstack.spine.identity_merges import unmerge
 from rememberstack.spine.settings import load_database_settings
 from tests.database_reset import reset_database
 
 _ROOT = Path(__file__).resolve().parents[3]
 _DEPLOYMENT_ID = UUID("b1000000-0000-0000-0000-000000000001")
-
-
-class _StaticIndex:
-    """An EntityIndexPort double (profiles unused in these proofs)."""
-
-    def entity_vectors(
-        self, *, deployment_id: str, entity_ids: tuple[str, ...]
-    ) -> dict[str, tuple[float, ...]]:
-        """No profiles."""
-        del deployment_id, entity_ids
-        return {}
 
 
 @pytest.fixture(scope="module")
@@ -76,6 +70,8 @@ def bootstrapped_deployment(database_engine: Engine) -> None:
             "relations",
             "claims",
             "aliases",
+            "resolution_decisions",
+            "mentions",
         ):
             connection.execute(statement=text(f"TRUNCATE TABLE {table} CASCADE"))
         connection.execute(statement=text("TRUNCATE TABLE deployments CASCADE"))
@@ -180,15 +176,7 @@ def test_merged_identity_blocks_across_endpoints_and_unmerge_flags_the_ripple(
     # the absorbed identity's employment spell, pre-merge:
     old_spell = _relation(engine=database_engine, subject=variant, object_=oldco)
 
-    # merge variant -> canonical (as the clusterer would):
-    clusterer = EntityClusterer(
-        engine=database_engine,
-        entity_index=_StaticIndex(),
-        profile_refresher=RecordingProfileRefresher(),
-        config=ClusterConfig(),
-    )
-    from rememberstack.spine.clustering import apply_merge
-
+    # merge variant -> canonical:
     with database_engine.begin() as connection:
         merge_id = apply_merge(
             connection=connection,
@@ -216,7 +204,12 @@ def test_merged_identity_blocks_across_endpoints_and_unmerge_flags_the_ripple(
 
     # the un-merge: the closure crossed what are now two different people —
     # flagged for review, NEVER silently reopened or silently kept:
-    clusterer.unmerge(deployment_id=_DEPLOYMENT_ID, merge_id=merge_id)
+    unmerge(
+        engine=database_engine,
+        profile_refresher=RecordingProfileRefresher(),
+        deployment_id=_DEPLOYMENT_ID,
+        merge_id=merge_id,
+    )
     with database_engine.connect() as connection:
         still_closed = connection.execute(
             text("SELECT valid_until FROM relations WHERE relation_id = :r"),
@@ -242,8 +235,6 @@ def test_same_identity_closures_do_not_ripple(database_engine: Engine) -> None:
     """Codex review: a closure whose BOTH endpoints are the survivor survives
     the un-merge of that survivor's pair without a flag — only closures that
     STRADDLE the split identities ripple."""
-    from rememberstack.spine.clustering import apply_merge
-
     survivor = _entity(engine=database_engine, name="Alice")
     variant = _entity(engine=database_engine, name="A. Nova")
     a_co = _entity(engine=database_engine, name="ACo")
@@ -265,12 +256,12 @@ def test_same_identity_closures_do_not_ripple(database_engine: Engine) -> None:
     first = _relation(engine=database_engine, subject=survivor, object_=a_co)
     _relation(engine=database_engine, subject=survivor, object_=b_co, prior=first)
 
-    EntityClusterer(
+    unmerge(
         engine=database_engine,
-        entity_index=_StaticIndex(),
         profile_refresher=RecordingProfileRefresher(),
-        config=ClusterConfig(),
-    ).unmerge(deployment_id=_DEPLOYMENT_ID, merge_id=merge_id)
+        deployment_id=_DEPLOYMENT_ID,
+        merge_id=merge_id,
+    )
 
     with database_engine.connect() as connection:
         flags = connection.execute(
@@ -290,8 +281,6 @@ def test_same_identity_closures_do_not_ripple(database_engine: Engine) -> None:
 def test_nested_split_members_are_flagged(database_engine: Engine) -> None:
     """Codex review: unmerging B -> A flags a closure whose far side sits on
     C (merged into B) — the ripple scan walks the FULL post-split closures."""
-    from rememberstack.spine.clustering import apply_merge
-
     a = _entity(engine=database_engine, name="A Root")
     b = _entity(engine=database_engine, name="B Mid")
     c = _entity(engine=database_engine, name="C Leaf")
@@ -335,12 +324,12 @@ def test_nested_split_members_are_flagged(database_engine: Engine) -> None:
 
     # unmerging B -> A: the A-side closure straddles into the B-subtree
     # (C included) — flagged even though neither endpoint equals B:
-    EntityClusterer(
+    unmerge(
         engine=database_engine,
-        entity_index=_StaticIndex(),
         profile_refresher=RecordingProfileRefresher(),
-        config=ClusterConfig(),
-    ).unmerge(deployment_id=_DEPLOYMENT_ID, merge_id=ba_merge)
+        deployment_id=_DEPLOYMENT_ID,
+        merge_id=ba_merge,
+    )
     with database_engine.connect() as connection:
         flagged = connection.execute(
             text(
@@ -349,3 +338,133 @@ def test_nested_split_members_are_flagged(database_engine: Engine) -> None:
             )
         ).scalar_one()
     assert flagged == str(c_spell)
+
+
+def test_merge_is_reversible_by_snapshot_replay(database_engine: Engine) -> None:
+    """Un-merge (D21): the redirect is removed, the snapshot replayed, the
+    reversal event appended and linked, and a second reversal refused."""
+    robert = _entity(engine=database_engine, name="Robert Klein")
+    variant = _entity(engine=database_engine, name="R. Klein")
+    doc_id = uuid4()
+    mention_by_entity = {robert: uuid4(), variant: uuid4()}
+    decision_by_entity = {robert: uuid4(), variant: uuid4()}
+    surface_by_entity = {robert: "Robert Klein", variant: "R. Klein"}
+    with database_engine.begin() as connection:
+        connection.execute(
+            text(
+                "INSERT INTO documents (doc_id, deployment_id, source_kind,"
+                " source_ref) VALUES (:doc, :deployment, 'upload', :source)"
+            ),
+            {"doc": doc_id, "deployment": _DEPLOYMENT_ID, "source": f"u-{doc_id}"},
+        )
+        for entity_id, mention_id in mention_by_entity.items():
+            surface = surface_by_entity[entity_id]
+            connection.execute(
+                text(
+                    "INSERT INTO mentions (mention_id, deployment_id, surface_form,"
+                    " normalized_lemma, canonical_name_form, doc_id)"
+                    " VALUES (:mention, :deployment, :surface, :lemma,"
+                    " :surface, :doc)"
+                ),
+                {
+                    "mention": mention_id,
+                    "deployment": _DEPLOYMENT_ID,
+                    "surface": surface,
+                    "lemma": normalized_lemma(surface=surface),
+                    "doc": doc_id,
+                },
+            )
+            connection.execute(
+                text(
+                    "INSERT INTO resolution_decisions (decision_id, deployment_id,"
+                    " mention_id, entity_id, method, confidence, resolver_version)"
+                    " VALUES (:decision, :deployment, :mention, :entity,"
+                    " 'T0', 1.0, 'test')"
+                ),
+                {
+                    "decision": decision_by_entity[entity_id],
+                    "deployment": _DEPLOYMENT_ID,
+                    "mention": mention_id,
+                    "entity": entity_id,
+                },
+            )
+        merge_id = apply_merge(
+            connection=connection,
+            deployment_id=_DEPLOYMENT_ID,
+            survivor_id=robert,
+            absorbed_id=variant,
+            trigger_lemmas=[],
+            evidence={},
+            blast_radius=1,
+            decided_by="auto",
+        )
+    assert merge_id is not None
+    # Post-merge, a newer decision re-points the absorbed mention at the survivor.
+    absorbed_mention = mention_by_entity[variant]
+    supersessor = uuid4()
+    with database_engine.begin() as connection:
+        connection.execute(
+            text(
+                "INSERT INTO resolution_decisions (decision_id, deployment_id,"
+                " mention_id, entity_id, method, confidence, resolver_version)"
+                " VALUES (:i, :d, :m, :e, 'T0', 1.0, 'test')"
+            ),
+            {"i": supersessor, "d": _DEPLOYMENT_ID, "m": absorbed_mention, "e": robert},
+        )
+        connection.execute(
+            text(
+                "UPDATE resolution_decisions SET superseded_by = :s"
+                " WHERE decision_id = :i"
+            ),
+            {"s": supersessor, "i": decision_by_entity[variant]},
+        )
+    refresher = RecordingProfileRefresher()
+    reversal = unmerge(
+        engine=database_engine,
+        profile_refresher=refresher,
+        deployment_id=_DEPLOYMENT_ID,
+        merge_id=merge_id,
+    )
+    with database_engine.connect() as connection:
+        active = connection.execute(
+            text(
+                "SELECT count(*) FROM entities WHERE status = 'active'"
+                " AND deployment_id = :d AND entity_id = ANY(:ids)"
+            ),
+            {"d": _DEPLOYMENT_ID, "ids": [robert, variant]},
+        ).scalar_one()
+        reversed_by = connection.execute(
+            text("SELECT reversed_by FROM merge_events WHERE merge_id = :m"),
+            {"m": merge_id},
+        ).scalar_one()
+        live_entity = connection.execute(
+            text(
+                "SELECT entity_id FROM resolution_decisions"
+                " WHERE mention_id = :m AND superseded_by IS NULL"
+            ),
+            {"m": absorbed_mention},
+        ).scalar_one()
+        binding_entity = connection.execute(
+            text(
+                "SELECT entity_id FROM document_entity_bindings"
+                " WHERE deployment_id = :deployment AND doc_id = :doc"
+                " AND canonical_lemma = :lemma"
+            ),
+            {
+                "deployment": _DEPLOYMENT_ID,
+                "doc": doc_id,
+                "lemma": normalized_lemma(surface="R. Klein"),
+            },
+        ).scalar_one()
+    assert active == 2  # both Kleins active again
+    assert reversed_by == reversal
+    assert live_entity == variant  # snapshot replay restored the mention
+    assert binding_entity == live_entity
+    assert set(refresher.entity_ids) >= {robert, variant}
+    with pytest.raises(UnmergeError):
+        unmerge(
+            engine=database_engine,
+            profile_refresher=refresher,
+            deployment_id=_DEPLOYMENT_ID,
+            merge_id=merge_id,
+        )
