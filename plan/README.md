@@ -178,9 +178,18 @@ durable commits), GIN-indexed neighborhood gather, matching partial salience
 indexes on `observations` and `relations` (built and swapped concurrently), and
 batched neighborhood attestation, see
 [D164's design](designs/bounded_profile_convergence_design.md) and its
-[analysis](analysis/bounded_profile_convergence_analysis.md). Cross-task ledger
-continuation of converging refresh remains an
-[unchosen proposal](proposals/ledger_continued_profile_convergence.md).
+[analysis](analysis/bounded_profile_convergence_analysis.md). Its neighborhood half is
+superseded by D166 below, and the cross-task ledger continuation
+[proposal](proposals/ledger_continued_profile_convergence.md) is withdrawn.
+
+For post-hoc entity identity convergence — the needs-identity-check set written when a
+profile changes, the periodic `converge_identities` job, spelling and profile-vector
+nomination, Jev `same` / `different` / `insufficient` pair verdicts, the pair decision
+log, merge guards, calibration and the LoCoMo settlement step — start with
+[D166's design](designs/periodic_identity_convergence_design.md), its
+[analysis](analysis/periodic_identity_convergence_analysis.md) and
+[delivery order](plans/periodic_identity_convergence.md). Recognition (the T0–T4
+cascade) is unchanged by it.
 
 For classifying transient S3/object-store failures without re-enabling automatic
 boto retries (`ObjectStoreUnavailableError`, HTTP 503 with retryable structured

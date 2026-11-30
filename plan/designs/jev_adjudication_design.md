@@ -5,6 +5,10 @@
 D118/D121/v38). Providing a dedicated, alternate adjudication engine powered by
 TypeSafe AI's System One model (`jev-latest`), the default engine, alongside the
 generative prompt engine.
+**Also used by:** [D166 periodic identity convergence](periodic_identity_convergence_design.md),
+which asks Jev one `same` / `different` / `insufficient` Choice per candidate entity
+pair through this design's System One configuration (route, ZDR rules, no generative
+fallback), independent of which fact adjudication engine is selected.
 
 ---
 

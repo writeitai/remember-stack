@@ -1,5 +1,12 @@
 # Postgres Schema Design — the Plane-E Spine
 
+> **D166 amendment (2026-11-30; accepted on merge, not implemented).** Identity
+> convergence adds `identity_check_requests`, `identity_pair_verdicts` and
+> `identity_convergence_generations`, the `pair_different` exclusion basis, the
+> `converge_identities` stage and the `identity_convergence` processing target. The
+> DDL is below; behaviour is in
+> [`periodic_identity_convergence_design.md`](periodic_identity_convergence_design.md).
+
 > **Binding D102 amendment (2026-08-31).** Exact same-document T0 replay uses
 > the bounded derived `document_entity_bindings` table below. Every D102
 > decision writes its document/canonical-lemma coordinate transactionally;
@@ -212,8 +219,8 @@ CREATE TYPE pipeline_component     AS ENUM (
   'extractor','grounder','resolver','normalizer','adjudicator','embedder','fact_labeler',
   'profile_summarizer','corpus_publisher','knowledge_planner',
   'knowledge_writer','knowledge_reflector','knowledge_linter','judge','forgetter');
-CREATE TYPE processing_target      AS ENUM ('forget','document','document_section','chunk','claim','relation','observation','entity','knowledge_artifact','document_version','knowledge_dispatch','corpus_publication');
-CREATE TYPE pipeline_stage         AS ENUM ('ingest','convert','structure','crossref','chunk','embed_chunk','extract_claims','embed_claim','ground_claims','resolve_entities','normalize_relations','adjudicate_supersession','adjudicate_observations','embed_relation','label_relation','embed_observation','label_observation','refresh_profile','publish_corpus','compile_knowledge','reflect_knowledge','lint_knowledge','reconcile','dispatch_knowledge','forget','review_fact_windows');
+CREATE TYPE processing_target      AS ENUM ('forget','document','document_section','chunk','claim','relation','observation','entity','knowledge_artifact','document_version','knowledge_dispatch','corpus_publication','identity_convergence');
+CREATE TYPE pipeline_stage         AS ENUM ('ingest','convert','structure','crossref','chunk','embed_chunk','extract_claims','embed_claim','ground_claims','resolve_entities','normalize_relations','adjudicate_supersession','adjudicate_observations','embed_relation','label_relation','embed_observation','label_observation','refresh_profile','publish_corpus','compile_knowledge','reflect_knowledge','lint_knowledge','reconcile','dispatch_knowledge','forget','review_fact_windows','converge_identities');
 CREATE TYPE processing_status      AS ENUM ('pending','running','succeeded','failed','dead_letter','skipped');
 -- D67: only plane-E routes use operational lanes. K/P (and other scheduled aggregate) jobs
 -- represent their single unlaned route with SQL NULL, never a synthetic third enum value.
@@ -228,7 +235,7 @@ CREATE TYPE entity_status          AS ENUM ('active','merged','retired');
 CREATE TYPE alias_provenance       AS ENUM ('source','llm_canonical');
 CREATE TYPE resolution_tier        AS ENUM ('T0','T1','T2','T3','T4_small','T4_frontier','human'); -- D100 keeps T4_small for the configured simple-model seat; frontier is historical
 CREATE TYPE decision_actor         AS ENUM ('auto','human');
-CREATE TYPE resolution_exclusion_basis AS ENUM ('supported_different','human','legacy_binary');
+CREATE TYPE resolution_exclusion_basis AS ENUM ('supported_different','human','legacy_binary','pair_different');  -- pair_different: D166 Jev `different` verdict
 
 CREATE TYPE review_item_kind       AS ENUM ('merge_cluster','split_cluster','type_conflict','generic_identifier','contradiction','support_withdrawn');
 CREATE TYPE review_status          AS ENUM ('pending','accepted','rejected','deferred','auto_resolved');
@@ -889,7 +896,7 @@ CREATE TABLE resolution_exclusions (
   entity_id_high  uuid NOT NULL,               -- greatest(a,b)
   reason          text,                        -- why they are known-distinct (evidence / reviewer note)
   created_by      decision_actor NOT NULL,     -- auto | human
-  basis           resolution_exclusion_basis NOT NULL, -- D99/D100: positive new-vs-supplied-candidate distinction, human verdict, or pre-D99 binary legacy
+  basis           resolution_exclusion_basis NOT NULL, -- D99/D100: positive new-vs-supplied-candidate distinction, human verdict, or pre-D99 binary legacy; D166: pair_different from the identity_pair_verdicts row of the same pair
   is_effective    boolean NOT NULL,             -- clustering consults only effective rows
   source_decision_id uuid,                      -- LOGICAL FK: append-only resolution decision supporting an automatic edge
   source_resolver_version text,                 -- resolver generation that produced supported_different
@@ -908,7 +915,7 @@ CREATE TABLE resolution_exclusions (
   FOREIGN KEY (deployment_id, entity_id_high) REFERENCES entities (deployment_id, entity_id)
 );
 COMMENT ON TABLE resolution_exclusions IS
-  'Adjudicated positive-difference constraints (D21/D99/D100). Clustering consults only effective supported_different or human rows. Migration classifies pre-D99 auto rows as ineffective legacy_binary until a new supported-different or human decision revalidates the pair. Current T4 new may constrain only candidates supplied to its joint decision; an unchecked candidate never creates this row. Withdrawal retains the append-only supporting/retiring decision ids.';
+  'Adjudicated positive-difference constraints (D21/D99/D100/D166). Identity convergence consults only effective supported_different, pair_different or human rows. Migration classifies pre-D99 auto rows as ineffective legacy_binary until a new supported-different or human decision revalidates the pair. Current T4 new may constrain only candidates supplied to its joint decision; an unchecked candidate never creates this row. Withdrawal retains the append-only supporting/retiring decision ids.';
 
 -- ─────────────────────────────────────────────────────────────────────────
 -- resolver_versions — per-version tier config + one global threshold set (D17/D22/D96).
@@ -1036,7 +1043,7 @@ set), and the **eval-run history** (per-tier metrics with Wilson confidence inte
 -- versioned, in resolver_versions.tier_config (so routing thresholds are auditable per version).
 -- ─────────────────────────────────────────────────────────────────────────
 CREATE TABLE review_queue (
-  review_id       uuid PRIMARY KEY,             -- merge_cluster: deterministic UUID over deployment + sorted live roots + cluster-config fingerprint (D99)
+  review_id       uuid PRIMARY KEY,             -- merge_cluster: deterministic UUID over deployment + entity pair + verdict key (D166); historical HAC rows used sorted live roots + cluster-config fingerprint (D99)
   deployment_id   uuid NOT NULL REFERENCES deployments,
   item_kind       review_item_kind NOT NULL,   -- merge_cluster | split_cluster | contradiction (type_conflict inert since D96; generic_identifier inert since D103 — retained for historical rows, never produced)
   candidate       jsonb NOT NULL,              -- the cluster: entity/mention ids + the Splink-style per-feature score waterfall + cluster card
@@ -1052,8 +1059,58 @@ CREATE TABLE review_queue (
   resolved_at     timestamptz
 );
 COMMENT ON TABLE review_queue IS
-  'Cluster-level human review queue (D24/D99). Exact merge-proposal replay deduplicates by deterministic review_id; changed membership inserts a replacement and auto_resolves overlapping pending proposals without rewriting resolved history. Hub merges never auto-accept. Verdicts append reversible, provenance-stamped rows.';
+  'Human review queue (D24/D99/D166). D166 merge proposals are entity pairs whose Jev same verdict qualified but auto-merge was disabled or a hub/closure guard refused it; exact replay deduplicates by deterministic review_id and a newer verdict auto_resolves the older pending proposal for the same pair. Resolved history is never rewritten. Verdicts append reversible, provenance-stamped rows; not_merge also writes a human exclusion.';
 CREATE INDEX ix_review_pending ON review_queue (deployment_id, expected_impact DESC) WHERE status = 'pending';
+
+-- ─────────────────────────────────────────────────────────────────────────
+-- D166 periodic identity convergence. identity_check_requests is the coalescing
+-- needs-check set written by the profile refresher; identity_pair_verdicts is the pair
+-- decision log (latest Jev verdict per pair, reused while its key is unchanged);
+-- identity_convergence_generations records the generation whose setup seed completed.
+-- None of them stores source text.
+-- ─────────────────────────────────────────────────────────────────────────
+CREATE SEQUENCE identity_check_request_seq;
+CREATE TABLE identity_check_requests (
+  deployment_id    uuid NOT NULL REFERENCES deployments,
+  entity_id        uuid NOT NULL,
+  request_seq      bigint NOT NULL DEFAULT nextval('identity_check_request_seq'), -- bumped on every re-request; deletion is guarded by the value read
+  requested_at     timestamptz NOT NULL DEFAULT now(),  -- first request time, kept on coalesce
+  failed_attempts  integer NOT NULL DEFAULT 0,
+  last_error_code  text,                                -- stable D158 code
+  PRIMARY KEY (deployment_id, entity_id),
+  FOREIGN KEY (deployment_id, entity_id) REFERENCES entities (deployment_id, entity_id)
+);
+CREATE INDEX ix_identity_check_requests_age ON identity_check_requests (deployment_id, requested_at, entity_id);
+
+CREATE TABLE identity_pair_verdicts (
+  deployment_id      uuid NOT NULL REFERENCES deployments,
+  entity_id_low      uuid NOT NULL,
+  entity_id_high     uuid NOT NULL,
+  low_profile_hash   text NOT NULL,   -- entities.embedding_text_hash when asked
+  high_profile_hash  text NOT NULL,
+  model              text NOT NULL,   -- configured Jev model id
+  served_model       text NOT NULL,   -- serving model reported by the provider
+  question_version   text NOT NULL,
+  state_fingerprint  text NOT NULL,
+  state_hash         text NOT NULL,   -- SHA-256 of the canonical state sent (audit only)
+  choice             text NOT NULL CHECK (choice IN ('same','different','insufficient')),
+  p_same             real NOT NULL,
+  p_different        real NOT NULL,
+  p_insufficient     real NOT NULL,
+  confidence         real NOT NULL,
+  nominated_by       text[] NOT NULL,
+  decided_at         timestamptz NOT NULL DEFAULT now(),
+  PRIMARY KEY (deployment_id, entity_id_low, entity_id_high),
+  CHECK (entity_id_low < entity_id_high),
+  FOREIGN KEY (deployment_id, entity_id_low)  REFERENCES entities (deployment_id, entity_id),
+  FOREIGN KEY (deployment_id, entity_id_high) REFERENCES entities (deployment_id, entity_id)
+);
+
+CREATE TABLE identity_convergence_generations (
+  deployment_id  uuid PRIMARY KEY REFERENCES deployments,
+  generation     text NOT NULL,
+  seeded_at      timestamptz NOT NULL
+);
 
 -- ─────────────────────────────────────────────────────────────────────────
 -- golden_pairs — the unbiased ER eval set (D22). Human-adjudicated (the cascade/LLM may propose,
@@ -3007,6 +3064,7 @@ Labs."*
 | D22 golden set + eval | `golden_pairs` (+ `expected_blocking_tier`), `golden_claim_labels`, `eval_runs`, `canary_cases` |
 | D23/D94 partition the big tables; btree-only; GIN on registry targets | §12's eight parents (6 monthly RANGE via `pg_partman`, 2 static HASH-64); claims are non-partitioned for one global current-testimony BM25/HNSW corpus; single-column `ix_entities_name_trgm`, `ix_aliases_lemma_trgm`, `ix_aliases_lemma_dm` |
 | D24 cluster review queue | `review_queue` (band boundaries in `resolver_versions.tier_config`) |
+| D166 periodic identity convergence | `identity_check_requests`, `identity_pair_verdicts`, `identity_convergence_generations`; `resolution_exclusions.basis = 'pair_different'`; stage `converge_identities` / target `identity_convergence` |
 | D25 no value gate | non-goal §15 |
 | D31/D32 Claimify staged extraction + grounding | `claims` (`source_span`, `added_context`, grounding flags + gate CHECK), `grounding_audits` |
 | D33 extraction decision ledger | `claim_extraction_decisions` |

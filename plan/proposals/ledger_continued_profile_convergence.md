@@ -1,6 +1,12 @@
 # Ledger continuation of converging profile refresh
 
-**Status:** unchosen proposal — not accepted for implementation (2026-11-28).
+**Status:** historical — withdrawn by [D166](../../decisions.md#d166-periodic-identity-convergence-decided-by-jev-with-a-pair-decision-log) (2026-11-30). Originally an unchosen proposal (2026-11-28).
+
+> D166 removes neighborhood convergence from worker tasks: stages only refresh
+> profiles, and changed entities are checked by a periodic job in bounded runs
+> ([design](../designs/periodic_identity_convergence_design.md)). The single-task
+> convergence ceiling this proposal guarded against no longer exists, so its
+> adoption trigger cannot fire. The text below is kept as history.
 **Related binding design:** [Batched converging profile refresh (D164)](../designs/bounded_profile_convergence_design.md) · [Analysis](../analysis/bounded_profile_convergence_analysis.md) · [D164](../../decisions.md#d164-batch-converging-profile-refresh-and-index-neighborhood-gather).
 
 ## Problem and proposed alternative
