@@ -44,7 +44,7 @@ in one transaction under the lineage row lock and sets `documents.archived_at`:
   its world-time window is left as the evidence stated it, and the closure is recorded as
   `retracted_source_removal` under the archive's reconciliation id;
 - open `support_withdrawn` reviews are left as they are (they are moot while the document is
-  archived and apply again if it comes back); T4 anchors (D102) are cleared;
+  archived and apply again if it comes back); document anchors (D102/D167) are cleared;
 - the K citation path emits the usual evidence-changed delta, so compiled pages rebuild and
   authored pages citing the document get an ordinary review flag.
 

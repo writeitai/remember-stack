@@ -9,12 +9,15 @@
 > DDL is below; behaviour is in
 > [`periodic_identity_convergence_design.md`](periodic_identity_convergence_design.md).
 
-> **Binding D102 amendment (2026-08-31).** Exact same-document T0 replay uses
-> the bounded derived `document_entity_bindings` table below. Every D102
-> decision writes its document/canonical-lemma coordinate transactionally;
-> only T4 match stores a source decision and partition timestamp. Deployment
-> generation readiness, source validation, conservative conflicts, rebuild,
-> and forget lifecycle are part of the schema contract.
+> **Binding D102 amendment (2026-08-31; anchor rule amended by D167 on
+> 2026-11-30).** Exact same-document T0 replay uses the bounded derived
+> `document_entity_bindings` table below. Every decision writes its
+> document/canonical-lemma coordinate transactionally; a `document-t0-v2`
+> confident match or mint stores a source decision and partition timestamp.
+> Deployment generation readiness, source validation, conservative conflicts,
+> rebuild, and forget lifecycle are part of the schema contract. D167 adds one
+> column, `document_entity_bindings.recorded_contract`; `t4_match_accept` and
+> the pinned T4 release live in the existing `resolver_versions` JSON.
 
 > **Binding D98/D157 amendment (2026-11-14).** PostgreSQL 18 is also the live graph
 > execution host. Private live views over normalized authority data are the
@@ -235,7 +238,7 @@ CREATE TYPE scope_interest_kind    AS ENUM ('entity_type','predicate','metadata'
 
 CREATE TYPE entity_status          AS ENUM ('active','merged','retired');
 CREATE TYPE alias_provenance       AS ENUM ('source','llm_canonical');
-CREATE TYPE resolution_tier        AS ENUM ('T0','T1','T2','T3','T4_small','T4_frontier','human'); -- D100 keeps T4_small for the configured simple-model seat; frontier is historical
+CREATE TYPE resolution_tier        AS ENUM ('T0','T1','T2','T3','T4_small','T4_frontier','human'); -- T4_small names the T4 tier (D167: System One Jev; engine/model in features); frontier is historical
 CREATE TYPE decision_actor         AS ENUM ('auto','human');
 CREATE TYPE resolution_exclusion_basis AS ENUM ('supported_different','human','legacy_binary','pair_different');  -- pair_different: D166 Jev `different` verdict
 
@@ -358,13 +361,13 @@ CREATE TABLE deployments (
   artifacts_bucket text NOT NULL,              -- gs:// artifacts bucket (markdown/pageindex, mount-readable) — D37
   corpusfs_bucket text NOT NULL,               -- dedicated mutable S3-compatible corpus root — D155
   knowledge_repo_uri text,                     -- plane-K git remote (git is truth for K; PG holds provenance only) — D1
-  document_binding_generation text,            -- NULL disables D102 replay; document-t0-v1 only after binding build/verification
+  document_binding_generation text,            -- NULL or document-t0-v1 disables replay; document-t0-v2 (D167) only after human-row relabelling/verification; NULL alone triggers a full rebuild
   status          deployment_status NOT NULL DEFAULT 'active',
   created_at      timestamptz NOT NULL DEFAULT now(),
   updated_at      timestamptz NOT NULL DEFAULT now()
 );
 COMMENT ON TABLE deployments IS
-  'Identity root for the independent deployment served by this Postgres instance/schema (D16/D68). Entity spaces, registries, graphs and buckets are never shared across deployments; deployment_id is constant here and participates in every scoped FK as defense in depth. document_binding_generation is NULL while D102 bindings are unavailable/rebuilding and document-t0-v1 only after verified completeness.';
+  'Identity root for the independent deployment served by this Postgres instance/schema (D16/D68). Entity spaces, registries, graphs and buckets are never shared across deployments; deployment_id is constant here and participates in every scoped FK as defense in depth. document_binding_generation is NULL while D102 bindings are unavailable/rebuilding and document-t0-v2 (D167) only after a verified v2 rebuild; document-t0-v1 is a pre-D167 value that disables replay.';
 
 -- D94 current-only P1 control state. This is not a search-row mirror or a
 -- generation history: exactly one row describes each target/channel now served.
@@ -898,7 +901,7 @@ CREATE TABLE resolution_exclusions (
   entity_id_high  uuid NOT NULL,               -- greatest(a,b)
   reason          text,                        -- why they are known-distinct (evidence / reviewer note)
   created_by      decision_actor NOT NULL,     -- auto | human
-  basis           resolution_exclusion_basis NOT NULL, -- D99/D100: positive new-vs-supplied-candidate distinction, human verdict, or pre-D99 binary legacy; D166: pair_different from the identity_pair_verdicts row of the same pair
+  basis           resolution_exclusion_basis NOT NULL, -- D99/D100 historical recognition rows, human verdict, or pre-D99 binary legacy; D166: pair_different from the identity_pair_verdicts row of the same pair; D167 recognition writes none
   is_effective    boolean NOT NULL,             -- identity convergence (D166) consults only effective rows
   source_decision_id uuid,                      -- LOGICAL FK: append-only resolution decision supporting an automatic edge
   source_resolver_version text,                 -- resolver generation that produced supported_different
@@ -917,7 +920,7 @@ CREATE TABLE resolution_exclusions (
   FOREIGN KEY (deployment_id, entity_id_high) REFERENCES entities (deployment_id, entity_id)
 );
 COMMENT ON TABLE resolution_exclusions IS
-  'Adjudicated positive-difference constraints (D21/D99/D100/D166). Identity convergence consults only effective supported_different, pair_different or human rows. Migration classifies pre-D99 auto rows as ineffective legacy_binary until a new supported-different or human decision revalidates the pair. Current T4 new may constrain only candidates supplied to its joint decision; an unchecked candidate never creates this row. Withdrawal retains the append-only supporting/retiring decision ids.';
+  'Adjudicated positive-difference constraints (D21/D99/D100/D166/D167). Identity convergence consults only effective supported_different, pair_different or human rows. Migration classifies pre-D99 auto rows as ineffective legacy_binary until a new supported-different or human decision revalidates the pair. Since D167 recognition writes no row; historical D99/D100 T4 new rows constrained only candidates supplied to their decision. Withdrawal retains the append-only supporting/retiring decision ids.';
 
 -- ─────────────────────────────────────────────────────────────────────────
 -- resolver_versions — per-version tier config + one global threshold set (D17/D22/D96).
@@ -927,7 +930,7 @@ CREATE TABLE resolver_versions (
   deployment_id   uuid NOT NULL REFERENCES deployments,
   resolver_version text NOT NULL,              -- e.g. 'resolver-2026-03a'
   tier_config     jsonb NOT NULL,              -- T0–T4 enable/order, blocking floors, escalation bands, review band boundaries + hub-merge blast-radius cutoff (D24)
-  thresholds jsonb NOT NULL,                   -- one global accept/reject band set, golden-set measured; starting points, not constants
+  thresholds jsonb NOT NULL,                   -- one global accept/reject band set (t3_accept, t3_reject, D167 t4_match_accept), golden-set measured; starting points, not constants
   configured_at   timestamptz NOT NULL DEFAULT now(),
   notes           text,
   PRIMARY KEY (deployment_id, resolver_version)
@@ -959,6 +962,10 @@ CREATE TABLE mentions (
 ) PARTITION BY RANGE (created_at);
 COMMENT ON TABLE mentions IS
   'Immutable transcript of entity mentions (D17). Evidence for resolution verdicts; never edited. Monthly-partitioned, btree-only, logical FKs (D23). canonical_name_form is the LLM nominative form feeding T0 (registries §5).';
+-- D167: when a recognition coordinate is supplied (the normalize worker), the resolver derives
+-- mention_id as UUIDv5 over (deployment, claim, normalizer generation, reference call key) so a
+-- retried normalize attempt finds its committed decision via ix_resdec_live (re-checked under the
+-- lemma lock before writing); other callers use a random mention_id.
 CREATE INDEX ix_mentions_claim ON mentions (claim_id);
 CREATE INDEX ix_mentions_doc   ON mentions (deployment_id, doc_id);
 -- D153: final index shape; populated upgrades use concurrent leaf builds/attachment.
@@ -977,9 +984,9 @@ CREATE TABLE resolution_decisions (
   mention_id      uuid NOT NULL,               -- LOGICAL FK → mentions
   entity_id       uuid NOT NULL,               -- LOGICAL FK → entities; the resolved canonical id
   method          resolution_tier NOT NULL,    -- current: T0 | T3 | T4_small | human; T4_frontier is historical (NOT T1/T2)
-  confidence      real NOT NULL,               -- tier confidence for audit/eval; D100 does not route to another seat by this value
+  confidence      real NOT NULL,               -- tier confidence for audit/eval; D167 T4: probability of the chosen option, compared with t4_match_accept
   is_new_entity   boolean NOT NULL DEFAULT false, -- true if this decision minted a new entity (no confident match)
-  features        jsonb,                       -- D100: candidate completeness/order, T3 scores/gates, match id or new, model/rationale; retains historical D99 feature shapes
+  features        jsonb,                       -- D167: recognition_basis, candidate completeness/order/selectability, T3 scores/gates, Jev option distribution/threshold/model; retains historical D99/D100 feature shapes
   resolver_version text NOT NULL,              -- LOGICAL FK → resolver_versions; pins the thresholds in force
   decided_by      decision_actor NOT NULL DEFAULT 'auto',
   decided_at      timestamptz NOT NULL DEFAULT now(),  -- partition key
@@ -988,10 +995,14 @@ CREATE TABLE resolution_decisions (
   CHECK (method NOT IN ('T1','T2'))            -- T1/T2 are candidate generation, never a verdict (D17)
 ) PARTITION BY RANGE (decided_at);
 COMMENT ON TABLE resolution_decisions IS
-  'Append-only resolution verdicts (D17/D21/D99/D100/D102). Replaced by superseded_by, never overwritten — re-adjudicable. Monthly-partitioned, logical FKs (D23). method excludes blocking T1/T2; current features include the document-t0-v1 doc/canonical-lemma coordinate; T4 also keeps candidate completeness/order, bounded T3 evidence, binary selection, model and rationale while historical D99 shapes remain readable.';
+  'Append-only resolution verdicts (D17/D21/D99/D100/D102). Replaced by superseded_by, never overwritten — re-adjudicable. Monthly-partitioned, logical FKs (D23). method excludes blocking T1/T2; current features include the document-t0-v2 doc/canonical-lemma coordinate and one recognition_basis; T4 also keeps candidate completeness/order/selectability, bounded T3 evidence, the Jev option distribution, threshold and serving model while historical D99/D100 shapes remain readable.';
 CREATE INDEX ix_resdec_mention ON resolution_decisions (mention_id);
 CREATE INDEX ix_resdec_entity  ON resolution_decisions (deployment_id, entity_id);
 CREATE INDEX ix_resdec_live    ON resolution_decisions (mention_id) WHERE superseded_by IS NULL;
+-- D167: bounded paging over human decisions for the document-t0-v2 relabel; built per
+-- partition concurrently and attached (D160/D161). Human decisions are rare.
+CREATE INDEX ix_resdec_human   ON resolution_decisions (deployment_id, decided_at, decision_id)
+  WHERE decided_by = 'human';
 
 -- ─────────────────────────────────────────────────────────────────────────
 -- merge_events — append-only reversibility record (D21). Snapshots pre-merge membership so
@@ -1310,6 +1321,8 @@ CREATE TABLE document_entity_bindings (
   entity_id        uuid NOT NULL,
   anchor_decision_id uuid,                      -- LOGICAL FK → resolution_decisions
   anchor_decided_at timestamptz,                -- source partition key; paired with anchor_decision_id
+  recorded_contract text NOT NULL DEFAULT 'document-t0-v1'  -- D167: contract that last wrote this membership; only v2/human rows replay or conflict
+    CHECK (recorded_contract IN ('document-t0-v1','document-t0-v2','human')),
   PRIMARY KEY (deployment_id, doc_id, canonical_lemma, entity_id),
   FOREIGN KEY (deployment_id, doc_id)
     REFERENCES documents (deployment_id, doc_id) ON DELETE CASCADE,
@@ -1318,7 +1331,7 @@ CREATE TABLE document_entity_bindings (
   CHECK ((anchor_decision_id IS NULL) = (anchor_decided_at IS NULL))
 ) PARTITION BY HASH (doc_id);
 COMMENT ON TABLE document_entity_bindings IS
-  'D102 bounded derived membership for exact T0 replay inside one document. Every resolver decision upserts membership; only T4 match stores its source decision id plus decided_at partition coordinate. Exactly one active row with a still-current source may authorize replay. Extra rows fail closed. Archive and forget delete by document; setup rebuilds before deployments.document_binding_generation becomes document-t0-v1.';
+  'D102/D167 bounded derived membership for exact T0 replay inside one document. Written by the maintain_document_entity_binding() AFTER INSERT trigger on resolution_decisions, by the live-lineage rebuild and by the setup rebuild, all with one derivation: decided_by=human -> human (no anchor); automatic document-t0-v2 -> document-t0-v2, anchored for t3_match/t4_match and every mint basis, never for document_replay; automatic document-t0-v1 -> document-t0-v1 with the D102 T4_small-match anchor. On conflict the contract only rises (v1 < v2 < human); a v2 anchor replaces any stored anchor; a v1 anchor is written only onto a v1 row; a rise from v1 clears a v1 anchor; a human write keeps a v2 anchor. Coordinate-less (pre-D102) human decisions are expanded by setup over canonical aliases as human rows. Every resolver decision upserts membership; a document-t0-v2 confident match or mint stores its source decision id plus decided_at partition coordinate. Exactly one active v2-or-human row, carrying a still-current v2 source, may authorize replay; two such rows fail closed. document-t0-v1 rows are retained membership history (D166 counts documents per entity from all rows) and neither authorize nor block replay. Archive and forget delete by document; setup relabels human-decision rows before deployments.document_binding_generation becomes document-t0-v2.';
 
 -- ─────────────────────────────────────────────────────────────────────────
 -- document_versions — semantically append-only observed snapshots of a lineage (D55).
@@ -3028,9 +3041,10 @@ Labs."*
    Labs" → `mentions` with `canonical_name_form`.
 4. **Resolution** (T0–T4) writes `resolution_decisions` (method ∈ {T0,T3,T4_*,human}) linking each
    mention to an `entities` row via the `aliases` blocking indexes and transactionally upserts
-   its D102 `document_entity_bindings` membership. A T4 match stores the exact source decision
-   pair; a later sole active same-document/name binding may replay as T0. "Beacon Labs" is new
-   (`is_new_entity`) and its membership is not an anchor.
+   its D102 `document_entity_bindings` membership. A confident match or a mint stores the exact
+   source decision pair; a later sole active same-document/name binding may replay as T0. "Beacon
+   Labs" is new (`is_new_entity`) and its mint anchors later "Beacon Labs" mentions in the same
+   document.
 5. **E3 normalize**: `c4` → `(alice, founded, beacon_labs)` — new `relations` row (the
    governed predicate is valid; endpoint classes are not a write gate), one `relation_evidence(supports)` row keyed
    `(relation_id, claim_id)` (a re-link is an `ON CONFLICT` no-op). `c3` triggers **supersession** on `(alice, works_for, acme)`: the

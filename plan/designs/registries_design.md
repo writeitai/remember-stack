@@ -13,11 +13,21 @@
 > [Authoritative contract and supersession map](mutable_fact_windows_design.md#10-authority-and-supersession-map).
 > Conflicting temporal rules in the historical body below are superseded by that map.
 
-> **Binding D102 amendment (2026-08-31).** T0 remains candidate-only globally.
-> One current `T4_small` match may establish a derived exact-name binding inside
-> the same catalog document; later exact canonical-name occurrences replay it
-> as auditable T0 decisions without T3/T4. No T1/T2 verdict or
-> source-attribution dependency is added. Section 3 contains the boundary.
+> **Binding D167 amendment (2026-11-30).** Recognition splits early; D166's
+> periodic convergence merges late. T4 is a calibrated System One Jev `Choice`
+> that matches only above `t4_match_accept` and only a candidate with profile
+> evidence; otherwise the resolver mints an ordinary entity. No candidate with
+> profile evidence means a mint without T4. Document-local replay
+> (`document-t0-v2`) replays a document's confident match or mint. Recognition
+> writes no cannot-link. Section 3 contains the current cascade; the D100 and
+> D102 banners below are superseded where they conflict.
+
+> **D102 amendment (2026-08-31; superseded in part by D167).** T0 remains
+> candidate-only globally. The first decision for a name inside a catalog
+> document may establish a derived exact-name binding; later exact
+> canonical-name occurrences replay it as auditable T0 decisions without T3/T4.
+> D167 replaced "only a `T4_small` match anchors" with "a confident match or a
+> mint anchors". No T1/T2 verdict or source-attribution dependency is added.
 
 > **Binding D98 amendment (2026-08-27).** Registry merges and predicate changes
 > flow into the live PostgreSQL graph through normalized views after commit.
@@ -27,20 +37,19 @@
 > community K routing, and community refresh hints are removed. Pre-D98
 > graph-projection/community wording below is superseded.
 
-> **Binding D100 amendment (2026-08-31).** T4 is one joint, match-biased
-> binary call over every candidate in the bounded snapshot. It selects one
-> candidate id or `new`; the current generation has no frontier seat,
-> confidence-routing branch, `insufficient_evidence`, or provisional mint.
-> D99's completeness audit, T3 diagnostics, D151 commit checks and recovery
-> behavior remain binding; profile convergence is replaced by D166. Section 3 contains the
-> current cascade.
+> **Historical D100 amendment (2026-08-31; superseded in part by D167).** T4
+> became one joint call over every candidate in the bounded snapshot. Its
+> generative model, match bias, first-candidate tie rule and `new` exclusions
+> are superseded by D167. No frontier seat, no provisional mint, D99's
+> completeness audit, T3 diagnostics, D151 commit checks and recovery behavior
+> remain binding; profile convergence is replaced by D166.
 
 > **Historical D99 amendment (2026-08-28; superseded in part by D100).** Identity uncertainty is provisional,
 > not a durable negative edge. Candidate completeness, tri-state T4,
 > post-profile neighborhood convergence (superseded by D166), T3 gate diagnostics, and the resolver's
 > unlocked-provider/operation-specific commit contract (D151) are normative in
 > [`entity_identity_and_retrieval_design.md`](entity_identity_and_retrieval_design.md)
-> §3 and supersede binary-T4 wording below.
+> §3. D100 replaced its tri-state T4 and D167 replaced D100's binary T4.
 
 The plane-E substrate that canonicalizes entities and predicates. Distills the registry
 research (`plan/analysis/registry_research/SYNTHESIS.md`, R1–R10) and the entity-registry
@@ -48,7 +57,7 @@ analysis (`plan/analysis/entity_registry.md`) into binding design. Formalizes ob
 decisions **D15–D24** (and D4/D5). Numbers here are starting points to be measured on the
 golden set (D22) / a corpus slice — not committed constants.
 
-> **Amended 2026-08-26/28/31 (D95–D96, D99–D100, D102).** Identity, T0-as-verdict, and **entity types**
+> **Amended 2026-08-26/28/31 and 2026-11-30 (D95–D96, D99–D100, D102, D167).** Identity, T0-as-verdict, and **entity types**
 > (including first-mint `entities.type` and domain/range) are superseded by
 > [`entity_identity_and_retrieval_design.md`](entity_identity_and_retrieval_design.md).
 > This file remains current for blocking, clustering, review, **predicate** packs,
@@ -209,17 +218,19 @@ attempt ledger.
 ## 3. Resolution cascade — T0–T4, block-loose / decide-tight (D17)
 
 One canonical cascade. Names block loosely; only profile-bearing T3 or
-evidence-bearing T4 may accept a candidate. **Registry-self-contained — no
+evidence-bearing, calibrated T4 may accept a candidate. **Registry-self-contained — no
 3rd-party external-authority tier** (D20). D95 makes an exact lemma a candidate
-list globally; D102 permits only the T4-backed document-local replay below.
+list globally; D102 permits only the document-local replay below. When
+recognition is unsure it mints, and D166's periodic convergence merges later
+(D167).
 
 | Tier | Mechanism | Role | Where |
 |---|---|---|---|
-| **T0** | exact match on the canonical name form (LLM-emitted, §5) | candidate generation globally; exact replay only after a same-document T4 match (D102) | Postgres |
+| **T0** | exact match on the canonical name form (LLM-emitted, §5) | candidate generation globally; exact replay of the document's anchor (D102/D167) | Postgres |
 | **T1** | fuzzy blocking — `pg_trgm` GIN, recall-first low floor | **candidate generation, NOT a decision** | Postgres |
 | **T2** | phonetic — Daitch-Mokotoff (`fuzzystrmatch`), **not Soundex** | candidate generation | Postgres |
 | **T3** | embedding similarity, residue only | decision (mid band) | PostgreSQL P1 (D94) |
-| **T4** | one joint binary candidate-selection call on the configured simple model; human review remains separate for merge proposals | decision (ambiguous band) | worker |
+| **T4** | one System One Jev `Choice` over the bounded candidates plus `NEW` and `UNSURE`; match only at or above `t4_match_accept`; human review remains separate for merge proposals | decision (ambiguous band, profile evidence required) | worker |
 
 - **Thresholds are global, golden-set-measured, and versioned** (`resolver_versions`), stamped
   on every decision. No threshold ships without one global P/R curve plus blocking-stratum and
@@ -228,29 +239,36 @@ list globally; D102 permits only the T4-backed document-local replay below.
   annotation; any false merge of that canary blocks independently of the global precision
   floor. The old JW≥0.92 / cosine≥0.88 are placeholders to overwrite.
 - T0 hits are distinct active entity ids, not alias rows. A sole candidate
-  with a current evidence-backed profile may T3-accept. Empty/conflicting
-  evidence or several candidates reaches one joint T4 call. T4 receives every
-  candidate in the bounded snapshot in deterministic T3-relevance order and
-  returns `match(candidate_id)` or `new`. Compatible or topically different
-  evidence favors the best existing candidate; `new` requires positive
-  distinction from every supplied candidate. Every decision retains candidate
-  completeness/order, T3 scores/gates, model/rationale, and one bounded T3
-  outcome reason.
+  with a current evidence-backed profile may T3-accept. When no candidate has a
+  profile description or salient fact, the resolver mints without T4: a shared
+  name is not identity. Otherwise one Jev T4 call receives every candidate in
+  the bounded snapshot in deterministic T3-relevance order; only candidates
+  with profile evidence are selectable. A match commits only when the chosen
+  candidate's probability reaches `t4_match_accept` (starting 0.90, calibrated
+  on D22); `NEW`, `UNSURE` and below-threshold answers mint an ordinary,
+  merge-eligible entity. Recognition writes no cannot-link. Every decision
+  retains candidate completeness/order, T3 scores/gates, the T4 distribution
+  and serving model, one bounded T3 outcome reason and one `recognition_basis`
+  ([entity identity §3](entity_identity_and_retrieval_design.md#3-identity-cascade-amends-d17-t0-as-verdict)).
 - Blocking (T1/T2) sets a hard recall ceiling, so cheap tiers **escalate near-misses to T4**,
   never auto-reject — textual recall is mediocre and over-rejection is a silent hole.
 - D102's narrow replay key is `(deployment_id, doc_id, normalized canonical
-  name)`. Every D102 decision records that `document-t0-v1` coordinate in
-  features and upserts a derived `document_entity_bindings` membership row.
-  Only T4 match stores a source decision id plus partition time. Exactly one
-  active row with a still-current T4 source authorizes replay; a prior T4
-  `new`, human re-decision, or other membership for a second exact entity
-  remains a conservative conflict. `deployments.document_binding_generation`
+  name)`. Every decision records the `document-t0-v2` coordinate in features
+  and upserts a derived `document_entity_bindings` membership row. A D167
+  confident match (T3 or T4 at threshold) or mint stores a source decision id
+  plus partition time; replays and human decisions store membership only.
+  Exactly one active row with a still-current v2 source authorizes replay; a
+  human re-decision or other membership for a second exact entity remains a
+  conservative conflict. Each row records the contract that last wrote it;
+  `document-t0-v1` rows and sources neither authorize nor block replay but are
+  retained (D166 counts an entity's documents from them). `deployments.document_binding_generation`
   gates projection completeness and survives unrelated resolver-generation
-  bumps. An anchor hit commits in its first lemma-locked transaction; provider
+  bumps. An anchor hit, like every provider-free decision (candidate-free and
+  names-only mints), commits in its first lemma-locked transaction; provider
   paths use D151: existing matches check the canonical target, while new-entity
   decisions recheck candidate and document identity memberships. Profile
   enrichment and peer-anchor changes alone do not repeat completed matches. Exact
-  T0 writes a normal mention and decision with its source T4 decision id. T1/T2
+  T0 writes a normal mention and decision with its source decision id. T1/T2
   never accept, and a different document never inherits the binding.
 - Human re-decision and unmerge restoration use the same transactional binding
   writer before exposing changed membership. Merge status filters inactive
@@ -846,7 +864,7 @@ identifying**. We do not act on that at the blocking stage. A shipped guard that
 such lemmas ranked them **ahead of match score**, and its counter counted entity rows rather
 than people — so the second row D95 deliberately mints for one real person read as proof the
 name was generic. The concern is now carried by the mechanisms that adjudicate identity: T3
-profile evidence, T4, and the cannot-link edges below.
+profile evidence, T4's calibrated threshold (D167), and convergence's pair verdicts.
 
 **Blast-radius rule.** A merge's *blast radius* is how much it would affect if wrong — roughly the
 combined size/connectedness of the two entities (their mention counts + graph degree).

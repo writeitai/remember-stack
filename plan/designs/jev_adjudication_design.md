@@ -1,5 +1,27 @@
 # Design: Configurable System One Jev fact adjudication engine (D126)
 
+> **D167 amendment (2026-11-30).** Identity recognition's T4 is also a System
+> One `Choice` through the same `SystemOnePort`, route, zero-data-retention
+> rules and metering, but with the **primary Jev client only**: the optional
+> `openai_decisions` availability backup never answers recognition, because its
+> probabilities are not calibrated against the recognition threshold (as for
+> D166's identity job)
+> ([entity identity §3.2](entity_identity_and_retrieval_design.md#32-same-lemma-two-idsor-one-confidently-selected-candidate)).
+> Because recognition always needs it, the profile reads and validates
+> `TypeSafeSettings` (route, ZDR, backup) when it is built, whichever fact
+> adjudication engine is selected, and wires a System One provider into the
+> `normalize_relations` handler. Recognition passes a route-independent
+> pinned release (`jev-1.14`, from the resolver configuration) as the `model`
+> argument, never `REMEMBERSTACK_TYPESAFE_MODEL`; the adapter maps it to its
+> route's wire ID (`jev-1.14.0` direct, `typesafe/jev-1.14` on OpenRouter).
+> The adapter attaches the HTTP `status_code` to every error for a response of
+> 400 or above, so the worker classifies 408, 429, 5xx and 529 rejections, like
+> connection failures, as dependency outages; a recognition outage retries and
+> never mints. The fact-adjudication contract below is otherwise unchanged;
+> `fallback_to_prompt` and `confidence_floor` apply only to fact adjudication.
+> Recognition calls are metered on tier `T4_small` with a `:jev` call-key
+> suffix.
+
 **Status:** accepted 2026-09-17, binding when merged.
 **Scope:** Fact and observation adjudication in RememberStack (`FactAdjudicator`,
 D118/D121/v38). Providing a dedicated, alternate adjudication engine powered by
@@ -223,8 +245,8 @@ sibling `TypeSafeSettings` class:
 
 | Setting | Type | Default | Description |
 | :--- | :--- | :--- | :--- |
-| `api_key` | `str \| None` | `None` | Authentication bearer token. Plain string matching repo conventions (`OpenRouterSettings.api_key`). Required when `engine="jev"` on the `typesafe` route; the `openrouter` route uses the deployment's OpenRouter key. |
-| `model` | `str` | `"jev-latest"` | Model identifier. Note: `jev-latest` is an unpinned floating tag pointing to TypeSafe's flagship System One model. |
+| `api_key` | `str \| None` | `None` | Authentication bearer token. Plain string matching repo conventions (`OpenRouterSettings.api_key`). Required on the `typesafe` route (System One is always used for recognition, D167); the `openrouter` route uses the deployment's OpenRouter key. |
+| `model` | `str` | `"jev-latest"` | Model identifier for fact adjudication. Note: `jev-latest` is an unpinned floating tag pointing to TypeSafe's flagship System One model. Recognition ignores it and passes its own pinned release (D167). |
 | `base_url` | `str` | `"https://api.typesafe.ai/v1"` | API base URL. Ignored on the `openrouter` route. |
 | `route` | `Literal["typesafe", "openrouter"]` | `"openrouter"` | Who serves System One (see *System One through OpenRouter*). Env: `REMEMBERSTACK_TYPESAFE_ROUTE`. |
 | `timeout_s` | `float` | `30.0` | Client HTTP timeout in seconds (matching `timeout_s` convention). |
@@ -270,16 +292,22 @@ To preserve the strict architectural separation where `spine` never imports
    `FactAdjudicator` raises `ValueError("systemone_provider must be supplied when fact adjudication engine is 'jev'")`.
    Spine imports only from `ports.systemone`, never from `adapters`.
 4. **Composition Root (`src/rememberstack/profiles/selfhost.py`):**
-   When the profile is built it reads `FactAdjudicationSettings` and, for
-   `jev`, `TypeSafeSettings`, checks route, ZDR, backup and prompt fallback
-   against the deployment's OpenRouter settings, and keeps those checked
-   settings. Both fact handlers use them: if the engine or the prompt-fallback
-   flag in the environment differs from the checked values, building a
-   handler raises `ConfigurationError`. For `jev` the handler wires
+   When the profile is built it reads `FactAdjudicationSettings` and always
+   reads `TypeSafeSettings` (D167: recognition uses System One whichever fact
+   engine is selected), checks route, ZDR, backup and prompt fallback against
+   the deployment's OpenRouter settings, and keeps those checked settings.
+   Both fact handlers use them: if the engine or the prompt-fallback flag in
+   the environment differs from the checked values, building a handler raises
+   `ConfigurationError`. The `normalize_relations` handler always wires the
+   primary `TypeSafeSystemOneClient` (built from the checked `TypeSafeSettings`
+   and the deployment's `OpenRouterSettings`, without the backup wrapper) into
+   the resolver; for `jev` the fact handlers receive
    `build_systemone_provider(settings=<checked TypeSafeSettings>,
-   openrouter=<the deployment's OpenRouterSettings>)` as `systemone_provider`;
-   the selected route's API key is checked there, when the handler builds the
-   client, not when the profile is built.
+   openrouter=<the deployment's OpenRouterSettings>)`, which may add the
+   backup, as `systemone_provider`. The selected route's API key is checked
+   when a handler builds its client, not when the profile is built. Readiness
+   reports `systemone_route` (when not `typesafe`) with either fact engine;
+   `systemone_backup*` describes fact adjudication only.
 
 ---
 
@@ -564,6 +592,11 @@ call has its own receipt. Invalid native answers follow the same ownership rule.
 
 1. **Provider errors (HTTP 429, 500, 502, 503, 504, timeouts):**
    - Retried up to 3 times with exponential backoff on HTTP 429, 500, 502, 503, 504.
+   - Every error raised for a response of 400 or above carries its HTTP
+     `status_code` (D167), so the worker's `_TRANSIENT_HTTP_STATUS` set
+     classifies transient rejections (including 408 and 520–524, which the
+     adapter does not retry in-call) as dependency outages, as it already does
+     for connection failures and timeouts by their chained cause.
    - If retries fail:
      - If `fallback_to_prompt=True`: log warning and delegate attempt to prompt engine (using `self._provider`).
      - If `fallback_to_prompt=False`: raise `ProviderCallError` with parsed usage. Standard
