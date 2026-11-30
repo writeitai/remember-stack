@@ -517,6 +517,13 @@ Thresholds are measured, not assumed:
 4. **Record** in `benchmarks/d166.md` with the served model id. A different question
    version or served model needs a new record before auto-merge is enabled on it.
 
+`max_closure_members` and `hub_blast_radius_cap` are measured in the same replay: report
+the distribution of merged-closure sizes and of refused merges per guard. A recognition
+policy that mints more fragments per referent (one per document while recognition is
+unsure) raises the honest closure size; the cap must sit above the largest closure of a
+labelled `same` group in qualification, or refused merges go to review instead of
+converging.
+
 Continuous health metrics extend registries §10: closure-size distribution,
 merges per run, cannot-links per run, share of `insufficient`, and review proposals by
 `blocked_by`.
