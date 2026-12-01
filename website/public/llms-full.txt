@@ -425,8 +425,8 @@ pip install remember
 This installs the Python client and the `remember` command. It needs
 Python 3.12 or later.
 The current release is
-[v0.22.9](https://github.com/writeitai/remember-stack/releases/tag/v0.22.9)
-([on PyPI](https://pypi.org/project/remember/0.22.9/)).
+[v0.22.10](https://github.com/writeitai/remember-stack/releases/tag/v0.22.10)
+([on PyPI](https://pypi.org/project/remember/0.22.10/)).
 
 ## 3. Point the client at your endpoint
 
@@ -7412,8 +7412,8 @@ Graviton, Ampere) runs them natively, without emulation:
 
 | Image | Used by |
 |---|---|
-| `ghcr.io/writeitai/remember-stack:0.22.9` | The API, the workers and `setup` |
-| `ghcr.io/writeitai/remember-stack-postgres:18-0.22.9` | PostgreSQL |
+| `ghcr.io/writeitai/remember-stack:0.22.10` | The API, the workers and `setup` |
+| `ghcr.io/writeitai/remember-stack-postgres:18-0.22.10` | PostgreSQL |
 
 Compose pulls both from GitHub Container Registry. It builds an image from
 source (`Dockerfile` or `Dockerfile.postgres`) only when the pull fails, or
@@ -7609,7 +7609,7 @@ that ship in the repository. Check [Requirements](https://remember.dev/docs/self
 ```bash
 git clone https://github.com/writeitai/remember-stack.git
 cd remember-stack
-git checkout v0.22.9
+git checkout v0.22.10
 cp .env.example .env
 printf 'REMEMBERSTACK_POSTGRES_PASSWORD=%s\nREMEMBERSTACK_MINIO_ACCESS_KEY=%s\nREMEMBERSTACK_MINIO_SECRET_KEY=%s\nREMEMBERSTACK_SELFHOST_DEPLOYMENT_ID=%s\n' \
   "$(openssl rand -hex 32)" "$(openssl rand -hex 12)" "$(openssl rand -hex 32)" \
@@ -7621,7 +7621,7 @@ credentials and the deployment id (a random UUID); `.env.example` ships
 none of them, and Compose refuses to start without them.
 
 Checking out a release tag keeps `compose.yaml` in step with the image tag
-it names (`ghcr.io/writeitai/remember-stack:0.22.9`). Each GitHub release
+it names (`ghcr.io/writeitai/remember-stack:0.22.10`). Each GitHub release
 also attaches `compose.yaml` and `.env.example`. GitHub renames the second
 one on download, so it appears as `default.env.example`.
 
@@ -10978,7 +10978,7 @@ space, `memory_v1`, a fixed set of prepared, read-only views and functions.
 The engine validates every statement against the query space before running it.
 
 The machine-readable schema is attached to every GitHub release:
-[openapi.json](https://github.com/writeitai/remember-stack/releases/download/v0.22.9/openapi.json).
+[openapi.json](https://github.com/writeitai/remember-stack/releases/download/v0.22.10/openapi.json).
 
 ## Base URL
 
@@ -20438,7 +20438,7 @@ Source: https://remember.dev/docs/reference/cli
 
 Pagination follows the shared [Pagination and truncation](https://remember.dev/docs/reference/http-api#pagination-and-truncation) contract (D154).
 
-This page describes the `remember` CLI (v0.22.9), installed by `pip install remember`.
+This page describes the `remember` CLI (v0.22.10), installed by `pip install remember`.
 
 The `remember` command stores documents, asks the memory questions and
 connects coding agents. It
@@ -23332,6 +23332,47 @@ published as `rememberstack`.
 
 The engine is pre-1.0. A minor version can change the API; changes that
 need action from you are marked **Action needed**.
+
+## 0.22.10 (December 2026)
+
+**Embedding jobs retry provider error replies.** On the hosted embedding route
+used for hosted chunk splitting (OpenRouter's `qwen/qwen3-embedding-8b` pinned
+to Nebius with fallbacks off and zero data retention), when the provider
+answers with an error and returns neither vectors nor usage, for example a
+request timeout reported inside an otherwise successful response, the job now
+retries within the worker's retry budget. Previously it was dead-lettered on
+its first attempt. Replies that report usage are still accounted for normally,
+and inputs the provider explicitly rejects are still dead-lettered.
+
+**Markdown with Unicode line separators keeps all its text.** A Unicode line
+or paragraph separator (such as U+2028), a form feed or a similar control
+character anywhere in a Markdown document shifted the converter's line
+offsets. The block containing it and the blocks after it could be truncated or
+left out of every embedding input; a table could lose its last row. Markdown
+is now converted with blockizer generation `07c`, which counts lines exactly
+as the Markdown parser does. Documents without these characters convert
+byte-for-byte as before and keep their existing extraction and embedding
+results, so the upgrade starts no reprocessing. Documents already converted
+keep their stored conversion: a document containing these characters stays
+incomplete until you ingest a new version of it. That version reprocesses the
+blocks from the first such character onward: the changed chunks, the claim
+extraction around them and the summaries of affected sections. If a corrected
+block makes a chunk too large for the embedding model and it is split, that
+version reuses no earlier results and is processed in full.
+
+**Action needed (self-hosted): drain before upgrading.** Previous-release
+workers must not handle work written with blockizer `07c`. Pause ingestion,
+let in-flight conversion, structure, chunking and claim work finish, and stop
+every previous-release worker and `setup` run before starting this release's.
+Rolling back after the upgrade has written any `07c` conversion requires
+restoring the database and object store together. See
+[Blockizer 07c cutover](https://remember.dev/docs/self-hosting/upgrades#blockizer-07c-cutover).
+
+**Entity profile refreshes no longer deadlock with fact writes.** A profile
+refresh could deadlock with a concurrent write that recorded facts about
+several of the same entities. PostgreSQL then aborted one side, and the
+retry could repeat model calls. The refresh now takes a row lock that does
+not conflict with those writes.
 
 ## 0.22.3 (November 2026)
 

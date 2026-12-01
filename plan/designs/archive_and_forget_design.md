@@ -211,7 +211,13 @@ success, so a sweep can be interrupted and run again at any point.
 2. **Objects.** Delete every object (and every retained object version) under the document's
    prefix that no surviving version references (this also catches an original an ingest wrote
    but never registered), and the retired originals kept on the record or collected as opaque
-   locators. An original another lineage still uses is never touched.
+   locators. An original another lineage still uses is never touched. Also purge the exact keys of
+   unfinished D165 discard items (unregistered copies E0 found redundant or refused) whose content
+   hash is one of the record's or unknown, or whose key is under the document's prefix, read afresh
+   in each sweep and never written to the record; such a key is never a kept object, removing its
+   bytes counts as residue (except an unknown-hash item outside the prefix, an abandoned upload),
+   and the purged items are marked succeeded with their keys cleared
+   ([D165 §6.4](object_store_unavailable_design.md#64-forget)).
 3. **Corpus filesystem (D155).** Delete the folders carrying the document's suffix and
    regenerate the navigation files that listed it (`_index.md` up the tree, root `llms.txt`)
    from the database, including retained object versions, then check that no navigation file
@@ -301,7 +307,10 @@ progress and paths for the authored-redaction wait. It is the only forget state.
 
 Every ingest path (`ingest`, `ingest_observed`, `ingest_stored`, connectors) checks the forget
 records for the request's source identity or content hash, before writing any bytes and again
-at registration under the lineage row lock.
+at registration under the lineage row lock. When a check refuses an ingest that already has
+an object (a byte ingest's written original, or a direct upload at either check), the refusal commits a D165
+discard item for that object before it is raised, and the work ledger deletes the object however
+long the store is unavailable ([D165 §6.2](object_store_unavailable_design.md#62-what-an-ingest-writes)).
 
 A direct upload has a staged key before either check. Byte ingest writes its original
 between the checks. If the applicable guard refuses an upload, E0 tries to purge its
