@@ -1032,7 +1032,7 @@ def test_batch_writes_take_entity_locks_in_the_refreshers_order(
     database_engine: Engine,
 ) -> None:
     """§12 lock order: with ids A < B < C < D, another transaction holds C
-    ``FOR UPDATE`` (as a refresher batch does); the job's write for the pairs
+    ``FOR UPDATE``; the job's write for the pairs
     (A, D) and (B, C) then waits on C holding only A and B, so the other
     transaction's request for D ``FOR UPDATE`` is granted and both finish.
     Inserting (A, D) first would have held D through its foreign key: 40P01."""

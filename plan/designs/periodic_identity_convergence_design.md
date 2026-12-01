@@ -1229,18 +1229,25 @@ merges per run, cannot-links per run, share of `insufficient`, and review propos
   commit. The epoch is each of these transactions' first lock, so the wait adds no
   cycle.
 - **Entity locks in one global order.** Inserting a row with a foreign key to
-  `entities` takes `FOR KEY SHARE` on the referenced entity. Sorting a batch's pairs does
-  not sort those locks: inserting verdicts for `(A, D)` then `(B, C)`, with
-  `A < B < C < D`, holds `D` before waiting for `C`, while a profile refresher that
-  locked `C` `FOR UPDATE` waits for `D` — a cycle. So every job transaction that inserts
-  rows referencing `entities` (verdict upserts and `pair_different` cannot-links, with
-  the batch's proposals in the same transaction) first locks **all** involved entity
-  rows in one statement, `SELECT … WHERE entity_id = ANY(:ids) ORDER BY entity_id FOR
-  KEY SHARE`. The refresher takes its `FOR UPDATE` in ascending `entity_id` order too,
-  so both acquire entity locks in one global order and cannot form a cycle; the later
-  foreign-key checks find the locks already held. The merge transaction locks its two
-  entities `FOR UPDATE` in the same order under the identity-epoch exclusive lock,
-  which no refresher holds concurrently.
+  `entities` takes `FOR KEY SHARE` on the referenced entity. The profile refresher
+  locks its entities `ORDER BY entity_id FOR NO KEY UPDATE`: it rewrites only profile
+  columns, never a key column, so the weaker row lock still serializes it with every
+  other `entities` writer, and it is compatible with `FOR KEY SHARE` (see the `entities`
+  row lock in [bounded profile convergence](bounded_profile_convergence_design.md)).
+  Foreign-key inserts still conflict with `FOR UPDATE`-strength holders, and sorting a
+  batch's pairs does not sort those locks: inserting verdicts for `(A, D)` then
+  `(B, C)`, with `A < B < C < D`, holds `D` before waiting for `C`, while a transaction
+  that holds `C` at `FOR UPDATE` strength waits for `D` — a cycle. So every job
+  transaction that inserts rows referencing `entities` (verdict upserts and
+  `pair_different` cannot-links, with the batch's proposals in the same transaction)
+  first locks **all** involved roots, with their closures read in the same statement,
+  `ORDER BY` root id `FOR KEY SHARE`. Ascending `entity_id` order prevents cycles among
+  lockers that take these rows in the same order, and the later foreign-key checks
+  find the locks already held. The merge transaction re-reads its two entities
+  `ORDER BY entity_id FOR NO KEY UPDATE` under the identity-epoch exclusive lock (a
+  merge rewrites `status` and `merged_into`, not a key column, so foreign-key inserts
+  that hold `FOR KEY SHARE` on either entity are not blocked and cannot deadlock with
+  it).
 - **No deadlock edge.** Entity rows are locked only in the one global ascending order
   above. Apart from them, the only new rows locked by several kinds of transaction are
   `identity_check_requests` rows. They cannot take part in a cycle, for three reasons.

@@ -109,7 +109,7 @@ class _CommitMismatchConnection:
         if "pg_advisory_xact_lock(hashtextextended(lock_key" in sql:
             self.lock_keys_batches.append(list(cast(list[str], params["keys"])))
             return _Result()
-        if "FOR UPDATE" in sql:
+        if "FOR NO KEY UPDATE" in sql:
             return _Result(mappings=self._rows)
         if "UPDATE entities SET" in sql and "RETURNING entities.entity_id" in sql:
             # Drop the second entity from RETURNING to trigger mismatch guard.

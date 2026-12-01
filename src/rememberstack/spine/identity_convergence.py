@@ -2621,8 +2621,9 @@ _LOCK_ROOTS_WITH_MEMBERS = text(
 
 The verdict and cannot-link inserts take ``FOR KEY SHARE`` on their entities
 through their foreign keys, pair by pair; taken here first in ascending id
-order, those locks can never interleave with the refresher's ascending
-``FOR UPDATE`` into a cycle (§12). The rows read are the §8.1 revalidation.
+order, those locks cannot form a cycle with any locker that takes these rows
+in the same order (§12). The refresher's ``FOR NO KEY UPDATE`` is compatible
+with them. The rows read are the §8.1 revalidation.
 """
 
 _SELECT_CLOSURE_MEMBERS = text(
@@ -2999,9 +3000,16 @@ _LOCK_PAIR_ENTITIES = text(
     WHERE deployment_id = :deployment_id
       AND entity_id = ANY(CAST(:entity_ids AS uuid[]))
     ORDER BY entity_id
-    FOR UPDATE
+    FOR NO KEY UPDATE
     """
 )
+"""The merge transaction's re-read of its two entities (§8.2 step 2).
+
+A merge rewrites ``status`` and ``merged_into``, not a key column, so foreign-key
+inserts that hold ``FOR KEY SHARE`` on either entity are not blocked and
+cannot deadlock with it; it still serializes with every other ``entities``
+row writer.
+"""
 
 _COUNT_CLOSURE_DOCUMENTS = text(
     """
