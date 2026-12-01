@@ -24,6 +24,9 @@ _logger = logging.getLogger(__name__)
 _SCOPE: ContextVar[SurfaceRequestScope | None] = ContextVar(
     "surface_cost_scope", default=None
 )
+_HELD: ContextVar[_HeldReceipts | None] = ContextVar(
+    "surface_cost_held_receipts", default=None
+)
 
 
 class SurfaceCostKind(StrEnum):
@@ -89,6 +92,70 @@ class SurfaceRequestScope:
 
 class SurfaceCostUnrecordedError(RuntimeError):
     """Neither a receipt nor a durable loss signal could be written."""
+
+
+@dataclass(slots=True)
+class _HeldReceipts:
+    """Receipts recorded while the caller holds a database session.
+
+    Nested holders and inherited thread contexts share this buffer; the
+    outermost holder writes ``receipts`` when it releases. A receipt
+    recorded after that (a thread that outlived its holder) is written at
+    once.
+    """
+
+    lock: RLock = field(default_factory=RLock)
+    released: bool = False
+    receipts: list[tuple[SqlSurfaceCostRecorder, dict[str, object]]] = field(
+        default_factory=list
+    )
+
+
+@contextmanager
+def receipts_after_release() -> Iterator[None]:
+    """Write the receipts recorded inside this block only after it ends.
+
+    A receipt is written in its own short transaction on the spine engine,
+    never on the caller's connection (design §4.1). A provider call made
+    while the caller holds a database session (a retrieval snapshot, the SQL
+    sandbox's transaction) would then need a second session at once; with
+    a fixed session budget per database, requests that each hold one and
+    wait for another can exhaust it. Every holder wraps its session in this
+    block, outside the session's own context, so the receipts are written
+    after the session is released. Nested and inherited holders share one
+    buffer; the outermost release writes it, and raises
+    :class:`SurfaceCostUnrecordedError` if any receipt could neither be
+    written nor marked lost (the same rule as an immediate receipt).
+    """
+    outer = _HELD.get()
+    if outer is not None and not outer.released:
+        yield
+        return
+    held = _HeldReceipts()
+    token = _HELD.set(held)
+    try:
+        yield
+    finally:
+        _HELD.reset(token)
+        with held.lock:
+            held.released = True
+            receipts = list(held.receipts)
+            held.receipts.clear()
+        _write_held(receipts=receipts)
+
+
+def _write_held(
+    *, receipts: list[tuple[SqlSurfaceCostRecorder, dict[str, object]]]
+) -> None:
+    """Write every held receipt; raise once if any could not be accounted for."""
+    unrecorded: SurfaceCostUnrecordedError | None = None
+    for recorder, parameters in receipts:
+        try:
+            recorder.persist(parameters=parameters)
+        except SurfaceCostUnrecordedError as error:
+            unrecorded = unrecorded or error
+    if unrecorded is not None:
+        raise unrecorded
 
 
 @contextmanager
@@ -176,30 +243,40 @@ class SqlSurfaceCostRecorder:
             scope = SurfaceRequestScope(
                 request_id=uuid4(), surface=SurfaceCostKind.LIBRARY
             )
-        ordinal = next_surface_ordinal()
+        parameters: dict[str, object] = {
+            "cost_id": uuid4(),
+            "deployment_id": deployment_id,
+            "request_id": scope.request_id,
+            "surface": scope.surface.value,
+            "call_site": call_site.value,
+            "ordinal": next_surface_ordinal(),
+            "outcome": outcome.value,
+            "model_name": usage.model_name,
+            "tokens_in": usage.tokens_in,
+            "tokens_out": usage.tokens_out,
+            "cost_usd": usage.cost_usd,
+            "latency_ms": usage.latency_ms,
+        }
+        held = _HELD.get()
+        if held is not None:
+            with held.lock:
+                if not held.released:
+                    held.receipts.append((self, parameters))
+                    return
+        self.persist(parameters=parameters)
+
+    def persist(self, *, parameters: dict[str, object]) -> None:
+        """Insert one prepared receipt in its own short transaction (design §4.1).
+
+        On failure, mark the loss durably; raise only if that fails too.
+        """
         try:
             with self._engine.begin() as connection:
                 connection.execute(text("SET LOCAL statement_timeout = '15s'"))
                 connection.execute(
                     text("SET LOCAL idle_in_transaction_session_timeout = '15s'")
                 )
-                connection.execute(
-                    _INSERT_SURFACE_COST,
-                    {
-                        "cost_id": uuid4(),
-                        "deployment_id": deployment_id,
-                        "request_id": scope.request_id,
-                        "surface": scope.surface.value,
-                        "call_site": call_site.value,
-                        "ordinal": ordinal,
-                        "outcome": outcome.value,
-                        "model_name": usage.model_name,
-                        "tokens_in": usage.tokens_in,
-                        "tokens_out": usage.tokens_out,
-                        "cost_usd": usage.cost_usd,
-                        "latency_ms": usage.latency_ms,
-                    },
-                )
+                connection.execute(_INSERT_SURFACE_COST, parameters)
         except Exception:
             _logger.exception(
                 "surface_cost_record_failed",

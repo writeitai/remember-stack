@@ -32,6 +32,7 @@ from rememberstack.spine.query_space.canonical import surface_manifest_hash
 from rememberstack.spine.query_space.manifest import build_hash_members
 from rememberstack.spine.query_space.manifest import declared_views
 from rememberstack.spine.query_space.manifest import live_schema_differences_psycopg
+from rememberstack.spine.surface_cost import receipts_after_release
 from rememberstack.surfaces.query_sandbox.audit import AuditTrail
 from rememberstack.surfaces.query_sandbox.audit import KillSwitches
 from rememberstack.surfaces.query_sandbox.bridge import explain_placeholders
@@ -874,6 +875,9 @@ class QuerySandboxExecutor:
 
         try:
             with (
+                # Receipts of SRF embeddings are written after the sandbox's
+                # transaction ends, never beside it (receipts_after_release).
+                receipts_after_release(),
                 self._transaction(
                     limits_ms=limits,
                     statement_timeout_ms=effective_statement_timeout_ms,
