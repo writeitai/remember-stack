@@ -32,6 +32,7 @@ from rememberstack.model import RoleClassificationResponse
 from rememberstack.model import SelectionResponse
 from rememberstack.model import SkeletonCheckResponse
 from rememberstack.model import T4Selection
+from rememberstack.workers.base import _dependency_unavailable
 
 
 class _Answer(BaseModel):
@@ -3188,15 +3189,172 @@ def test_d162_upstream_size_rejection_takes_precedence(
 
 
 @pytest.mark.parametrize(
-    ("status", "error"),
+    ("error", "reports_usage", "status_code"),
     [
-        (429, {"code": 429, "message": "rate limit"}),
-        (502, {"code": 502, "metadata": {"raw": {"error": {"type": "invalid_input"}}}}),
+        ({"code": 408}, False, 408),
+        ({"code": "408"}, True, 408),
+        ("upstream timeout", False, 200),
+        ("upstream timeout", True, 200),
+        ({"code": 408.0}, False, 200),
+        ({"code": 600}, False, 200),
+        ({"code": 400}, False, 400),
+        ({"code": 401}, False, 401),
+        ({"code": 403}, False, 403),
+        ({"code": 404}, False, 404),
     ],
-    ids=["throttle", "gateway-with-unqualified-code"],
+    ids=(
+        "timeout",
+        "timeout-with-usage",
+        "string-error",
+        "string-error-with-usage",
+        "non-integer-code",
+        "out-of-range-code",
+        "bare-400",
+        "bare-401",
+        "bare-403",
+        "bare-404",
+    ),
+)
+def test_d162_embedding_error_with_no_vectors_uses_the_worker_retry_budget(
+    error: object, reports_usage: bool, status_code: int
+) -> None:
+    provider = OpenRouterModelProvider(
+        settings=OpenRouterSettings(
+            api_key="offline", embedding_provider="nebius/bf16", zdr=True
+        )
+    )
+    request = EmbeddingRequest(
+        model="qwen/qwen3-embedding-8b", texts=("D80 text",), hosted_passage=True
+    )
+    submitted: list[bytes] = []
+
+    def respond(wire_request: httpx.Request) -> httpx.Response:
+        submitted.append(wire_request.content)
+        if len(submitted) == 1:
+            envelope: dict[str, object] = {"id": "embedding-error", "error": error}
+            if reports_usage:
+                envelope.update(
+                    model=request.model, usage={"prompt_tokens": 4, "cost": "0.01"}
+                )
+            return httpx.Response(200, json=envelope)
+        return httpx.Response(
+            200,
+            json={
+                "model": request.model,
+                "data": [{"index": 0, "embedding": [1.0, 0.5]}],
+                "error": None,
+                "usage": {"prompt_tokens": 4, "cost": 0},
+            },
+        )
+
+    provider._client.close()
+    with httpx.Client(
+        base_url="https://openrouter.ai/api/v1", transport=httpx.MockTransport(respond)
+    ) as client:
+        provider._client = client
+        with pytest.raises(OpenRouterProviderError) as failed:
+            provider.embed(request=request)
+        assert failed.value.status_code == status_code
+        assert f"(status {status_code})" in str(failed.value)
+        assert _dependency_unavailable(exception=failed.value) is (status_code == 408)
+        if reports_usage:
+            assert failed.value.usage is not None
+            assert failed.value.usage.cost_usd == Decimal("0.01")
+        else:
+            assert failed.value.usage is None
+            assert "without embedding data" in str(failed.value)
+        assert not failed.value.retryable_unbilled
+        assert len(submitted) == 1  # The worker owns the next attempt.
+        assert provider.embed(request=request).vectors == ((1.0, 0.5),)
+
+    assert len(submitted) == 2 and submitted[0] == submitted[1]
+
+
+def test_d162_embedding_null_error_with_missing_usage_is_an_accounting_error() -> None:
+    provider = OpenRouterModelProvider(
+        settings=OpenRouterSettings(
+            api_key="offline", embedding_provider="nebius/bf16", zdr=True
+        )
+    )
+    provider._client.close()
+    with httpx.Client(
+        base_url="https://openrouter.ai/api/v1",
+        transport=httpx.MockTransport(
+            lambda _: httpx.Response(200, json={"id": "missing-usage", "error": None})
+        ),
+    ) as client:
+        provider._client = client
+        with pytest.raises(
+            ProviderAccountingError, match="carries no usage accounting"
+        ):
+            provider.embed(
+                request=EmbeddingRequest(
+                    model="qwen/qwen3-embedding-8b",
+                    texts=("D80 text",),
+                    hosted_passage=True,
+                )
+            )
+
+
+@pytest.mark.parametrize(
+    ("status", "body", "expected_status", "retry_after", "expected_wait"),
+    [
+        (429, {"error": {"code": 429, "message": "rate limit"}}, 429, "3600", 30.0),
+        (
+            502,
+            {
+                "error": {
+                    "code": 502,
+                    "metadata": {"raw": {"error": {"type": "invalid_input"}}},
+                }
+            },
+            502,
+            "3600",
+            30.0,
+        ),
+        (200, {"error": {"code": 503, "message": "overloaded"}}, 503, "3600", 30.0),
+        (200, {"error": {"code": 429}, "usage": None}, 429, "17", 17.0),
+        (
+            200,
+            {
+                "error": {
+                    "code": "402",
+                    "metadata": {"reason": "in_flight_budget_exhausted"},
+                }
+            },
+            402,
+            "17",
+            17.0,
+        ),
+        (
+            200,
+            {
+                "error": {
+                    "code": 402,
+                    "metadata": {"reason": "in_flight_budget_exhausted"},
+                }
+            },
+            402,
+            "3600",
+            120.0,
+        ),
+    ],
+    ids=[
+        "throttle",
+        "gateway-with-unqualified-code",
+        "success-envelope-with-capacity-error",
+        "success-envelope-with-null-usage",
+        "success-envelope-with-credit-throttle",
+        "credit-throttle-wait-cap",
+    ],
 )
 def test_d162_capacity_retries_stay_bounded(
-    status: int, error: dict[str, object], monkeypatch: pytest.MonkeyPatch
+    status: int,
+    body: dict[str, object],
+    expected_status: int,
+    retry_after: str,
+    expected_wait: float,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     from rememberstack.adapters import openrouter
 
@@ -3209,9 +3367,7 @@ def test_d162_capacity_retries_stay_bounded(
     monkeypatch.setattr(openrouter.time, "sleep", waits.append)
 
     def reject(_: httpx.Request) -> httpx.Response:
-        return httpx.Response(
-            status, headers={"Retry-After": "3600"}, json={"error": error}
-        )
+        return httpx.Response(status, headers={"Retry-After": retry_after}, json=body)
 
     provider._client.close()
     with httpx.Client(
@@ -3226,8 +3382,8 @@ def test_d162_capacity_retries_stay_bounded(
                     hosted_passage=True,
                 )
             )
-    assert rejected.value.status_code == status
-    assert waits == [30.0, 30.0, 30.0]
+    assert rejected.value.status_code == expected_status
+    assert waits == [expected_wait] * 3
 
 
 @pytest.mark.parametrize(

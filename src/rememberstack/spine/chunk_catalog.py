@@ -8,12 +8,15 @@ artifacts store and vectors in the P1 index.
 from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import datetime
+from itertools import groupby
 from uuid import UUID
 
 from sqlalchemy import Connection
 from sqlalchemy import text
 from sqlalchemy.engine import Engine
 
+from rememberstack.core.blockizer import BLOCKIZER_VERSION_07C
+from rememberstack.core.blockizer import LEGACY_LINE_GRID_VERSIONS
 from rememberstack.model import ChunkForEmbedding
 from rememberstack.model import ChunkRecord
 from rememberstack.model import ChunkSource
@@ -94,39 +97,118 @@ class ChunkCatalog:
         identities: tuple[str, ...],
         has_split: bool,
         build_records: Callable[[dict[str, TextOriginMatch]], tuple[ChunkRecord, ...]],
+        load_legacy_block_exactness: Callable[[UUID, str, str], tuple[bool, ...]],
     ) -> None:
         """Freeze a complete grid and its text origins under the lineage lock."""
-        with read_committed(self._engine) as connection:
-            lock_chunk_lineage(
-                connection=connection,
+        version_date = source.source_modified_at or source.published_at
+        params = None
+        legacy_exactness: dict[UUID, bool] = {}
+        if version_date is not None and not has_split and identities:
+            params = _text_origin_params(
                 deployment_id=source.deployment_id,
                 doc_id=source.doc_id,
-                exclusive=True,
+                version_id=source.version_id,
+                reuse_identity_hashes=identities,
+                not_after=version_date,
             )
-            if (
-                connection.execute(
-                    _SELECT_EXISTING_CHUNKS,
-                    {
-                        "representation_id": source.representation_id,
-                        "chunker_version": chunker_version,
-                    },
-                ).first()
-                is not None
-            ):
-                return
-            version_date = source.source_modified_at or source.published_at
-            matches = {}
-            if version_date is not None and not has_split:
-                matches = self._text_origin_matches_on(
+
+        validation_params = params
+        # A corrected donor can disappear after preflight. Allow one fallback
+        # read per attempt, then use the worker retry budget if donors change again.
+        for can_recheck in (True, False):
+            if validation_params is not None:
+                self._check_legacy_origins(
+                    params=validation_params,
+                    legacy_exactness=legacy_exactness,
+                    load_legacy_block_exactness=load_legacy_block_exactness,
+                )
+
+            with read_committed(self._engine) as connection:
+                lock_chunk_lineage(
                     connection=connection,
                     deployment_id=source.deployment_id,
                     doc_id=source.doc_id,
-                    version_id=source.version_id,
-                    reuse_identity_hashes=tuple(dict.fromkeys(identities)),
-                    not_after=version_date,
+                    exclusive=True,
                 )
-            for record in build_records(matches):
-                connection.execute(_INSERT_CHUNK, record.model_dump(mode="json"))
+                if (
+                    connection.execute(
+                        _SELECT_EXISTING_CHUNKS,
+                        {
+                            "representation_id": source.representation_id,
+                            "chunker_version": chunker_version,
+                        },
+                    ).first()
+                    is not None
+                ):
+                    return
+                matches, unchecked = (
+                    _text_origin_matches_on(
+                        connection=connection,
+                        params=params,
+                        legacy_exactness=legacy_exactness,
+                    )
+                    if params is not None
+                    else ({}, [])
+                )
+                if unchecked:
+                    if not can_recheck:
+                        raise RuntimeError(
+                            "Legacy text-origin windows need another validation pass "
+                            f"for representation {source.representation_id}"
+                        )
+                    assert params is not None
+                    validation_params = {**params, "hashes": unchecked}
+                    continue
+                for record in build_records(matches):
+                    connection.execute(_INSERT_CHUNK, record.model_dump(mode="json"))
+                return
+
+    def _check_legacy_origins(
+        self,
+        *,
+        params: dict[str, object],
+        legacy_exactness: dict[UUID, bool],
+        load_legacy_block_exactness: Callable[[UUID, str, str], tuple[bool, ...]],
+    ) -> None:
+        """Record candidate exactness with artifact reads outside the transaction."""
+        with self._engine.connect() as connection:
+            candidates = (
+                connection.execute(
+                    _SELECT_LEGACY_ORIGIN_WINDOWS,
+                    {**params, "checked_chunk_ids": list(legacy_exactness)},
+                )
+                .mappings()
+                .all()
+            )
+
+        for (representation_id, markdown_uri, blocks_uri), windows in groupby(
+            candidates,
+            key=lambda row: (
+                row["representation_id"],
+                row["markdown_uri"],
+                row["blocks_uri"],
+            ),
+        ):
+            exact_blocks = ()
+            if markdown_uri is not None and blocks_uri is not None:
+                try:
+                    exact_blocks = load_legacy_block_exactness(
+                        representation_id, markdown_uri, blocks_uri
+                    )
+                except FileNotFoundError:
+                    # The artifacts may have disappeared after the candidate read.
+                    pass
+            for window in windows:
+                legacy_exactness[window["chunk_id"]] = all(
+                    start is None
+                    or (
+                        0 <= start <= end < len(exact_blocks)
+                        and all(exact_blocks[start : end + 1])
+                    )
+                    for start, end in zip(
+                        window["block_starts"], window["block_ends"], strict=True
+                    )
+                )
 
     def text_origin_matches(
         self,
@@ -137,49 +219,27 @@ class ChunkCatalog:
         reuse_identity_hashes: tuple[str, ...],
         not_after: datetime,
     ) -> dict[str, TextOriginMatch]:
-        """Per identity, the earliest eligible text origin in the lineage (D140 §5).
+        """Per identity, the earliest stored text-origin match before validation.
 
         Eligible: same lineage and ``reuse_identity_hash``, a version that is
         not deleted now, and a known origin not later than ``not_after`` (the
-        new version's own date). Ties break by version number, then ordinal.
-        Chunks created before D140 carry no identity and never match.
+        new version's own date). Ties favor 07c, then version number and ordinal.
+        Grid creation validates legacy windows before using a match.
         """
-        with self._engine.connect() as connection:
-            return self._text_origin_matches_on(
-                connection=connection,
-                deployment_id=deployment_id,
-                doc_id=doc_id,
-                version_id=version_id,
-                reuse_identity_hashes=reuse_identity_hashes,
-                not_after=not_after,
-            )
-
-    def _text_origin_matches_on(
-        self,
-        *,
-        connection: Connection,
-        deployment_id: UUID,
-        doc_id: UUID,
-        version_id: UUID,
-        reuse_identity_hashes: tuple[str, ...],
-        not_after: datetime,
-    ) -> dict[str, TextOriginMatch]:
         if not reuse_identity_hashes:
             return {}
-        rows = connection.execute(
-            _SELECT_TEXT_ORIGIN_MATCHES,
-            {
-                "deployment_id": deployment_id,
-                "doc_id": doc_id,
-                "version_id": version_id,
-                "hashes": list(reuse_identity_hashes),
-                "not_after": not_after,
-            },
-        ).mappings()
-        return {
-            row["reuse_identity_hash"]: TextOriginMatch.model_validate(dict(row))
-            for row in rows
-        }
+        with self._engine.connect() as connection:
+            matches, _ = _text_origin_matches_on(
+                connection=connection,
+                params=_text_origin_params(
+                    deployment_id=deployment_id,
+                    doc_id=doc_id,
+                    version_id=version_id,
+                    reuse_identity_hashes=reuse_identity_hashes,
+                    not_after=not_after,
+                ),
+            )
+        return matches
 
     def chunks_for_embedding(
         self, *, representation_id: UUID, chunker_version: str
@@ -475,21 +535,144 @@ _INSERT_CHUNK = text(
     """
 )
 
-_SELECT_TEXT_ORIGIN_MATCHES = text(
-    f"""
-    SELECT DISTINCT ON (c.reuse_identity_hash)
-           c.reuse_identity_hash, c.text_origin_at, v.version_no, c.ordinal
+
+def _text_origin_params(
+    *,
+    deployment_id: UUID,
+    doc_id: UUID,
+    version_id: UUID,
+    reuse_identity_hashes: tuple[str, ...],
+    not_after: datetime,
+) -> dict[str, object]:
+    return {
+        "deployment_id": deployment_id,
+        "doc_id": doc_id,
+        "version_id": version_id,
+        "hashes": list(dict.fromkeys(reuse_identity_hashes)),
+        "not_after": not_after,
+        "legacy_grid_versions": list(LEGACY_LINE_GRID_VERSIONS),
+        "corrected_version": BLOCKIZER_VERSION_07C,
+    }
+
+
+def _text_origin_matches_on(
+    *,
+    connection: Connection,
+    params: dict[str, object],
+    legacy_exactness: dict[UUID, bool] | None = None,
+) -> tuple[dict[str, TextOriginMatch], list[str]]:
+    checked = legacy_exactness or {}
+    rows = connection.execute(
+        _SELECT_TEXT_ORIGIN_MATCHES,
+        {
+            **params,
+            "check_legacy": legacy_exactness is not None,
+            "checked_chunk_ids": list(checked),
+            "legacy_exactness": list(checked.values()),
+        },
+    ).mappings()
+    matches = {}
+    unchecked = []
+    for row in rows:
+        identity = row["reuse_identity_hash"]
+        if row["needs_validation"]:
+            unchecked.append(identity)
+        else:
+            matches[identity] = TextOriginMatch(
+                reuse_identity_hash=identity,
+                text_origin_at=row["text_origin_at"],
+                version_no=row["version_no"],
+                ordinal=row["ordinal"],
+            )
+    return matches, unchecked
+
+
+# A retained row can establish a date even if its version is no longer eligible
+# to donate.
+_TEXT_ORIGIN_CANDIDATES = f"""
+    SELECT c.chunk_id, c.reuse_identity_hash, c.text_origin_at, v.version_no,
+           c.ordinal, c.representation_id, c.section_id, c.chunker_version,
+           c.block_start, c.block_end, r.markdown_uri, r.blocks_uri,
+           coalesce(r.blockizer_version = ANY(:legacy_grid_versions), false) AS legacy,
+           r.blockizer_version IS NOT DISTINCT FROM :corrected_version AS corrected,
+           c.text_origin_at = coalesce(v.source_modified_at, v.published_at) AS establishes_origin,
+           v.deleted_at IS NULL AND {version_is_reusable("c.version_id")} AS eligible
     FROM chunks c
     JOIN document_versions v ON v.version_id = c.version_id
+    JOIN document_representations r ON r.representation_id = c.representation_id
     WHERE c.deployment_id = :deployment_id
       AND c.doc_id = :doc_id
       AND c.reuse_identity_hash = ANY(:hashes)
       AND c.text_origin_at IS NOT NULL
       AND c.text_origin_at <= :not_after
-      AND v.deleted_at IS NULL
       AND {version_is_reusable(":version_id")}
-      AND {version_is_reusable("c.version_id")}
-    ORDER BY c.reuse_identity_hash, c.text_origin_at, v.version_no, c.ordinal
+"""
+
+_TEXT_ORIGIN_ORDER = (
+    "reuse_identity_hash, text_origin_at, corrected DESC, version_no, ordinal, chunk_id"
+)
+
+# Only inspect legacy windows when a legacy date would win. Join the exact
+# neighbors used by E1's identity: the adjacent chunks of the same section,
+# representation and packing generation, even if they have other identities.
+_SELECT_LEGACY_ORIGIN_WINDOWS = text(
+    f"""
+    WITH candidates AS ({_TEXT_ORIGIN_CANDIDATES}),
+    earliest AS (
+        SELECT DISTINCT ON (reuse_identity_hash) reuse_identity_hash, legacy
+        FROM candidates
+        WHERE eligible
+        ORDER BY {_TEXT_ORIGIN_ORDER}
+    )
+    SELECT c.chunk_id, c.representation_id, c.markdown_uri, c.blocks_uri,
+           ARRAY[c.block_start, prev.block_start, next.block_start] AS block_starts,
+           ARRAY[c.block_end, prev.block_end, next.block_end] AS block_ends
+    FROM candidates c
+    JOIN earliest e USING (reuse_identity_hash)
+    LEFT JOIN unnest(CAST(:checked_chunk_ids AS uuid[])) AS checked(chunk_id)
+        ON checked.chunk_id = c.chunk_id
+    LEFT JOIN chunks prev ON prev.representation_id = c.representation_id
+        AND prev.chunker_version = c.chunker_version AND prev.section_id = c.section_id
+        AND prev.ordinal = c.ordinal - 1
+    LEFT JOIN chunks next ON next.representation_id = c.representation_id
+        AND next.chunker_version = c.chunker_version AND next.section_id = c.section_id
+        AND next.ordinal = c.ordinal + 1
+    WHERE c.legacy AND e.legacy
+      AND (c.eligible OR c.establishes_origin)
+      AND checked.chunk_id IS NULL
+    ORDER BY c.representation_id
+    """
+)
+
+# A legacy donor needs an exact window and a date established by a corrected
+# row or an exact legacy row. NULL legacy exactness marks a window worth checking
+# if it could win the ranking or establish the winner's date.
+_SELECT_TEXT_ORIGIN_MATCHES = text(
+    f"""
+    WITH candidates AS ({_TEXT_ORIGIN_CANDIDATES}),
+    checked AS (
+        SELECT c.*, inspected.exact
+        FROM candidates c
+        LEFT JOIN unnest(CAST(:checked_chunk_ids AS uuid[]),
+                         CAST(:legacy_exactness AS boolean[])) AS inspected(chunk_id, exact)
+          USING (chunk_id)
+    ),
+    legacy_dates AS (
+        SELECT reuse_identity_hash, text_origin_at,
+               coalesce(bool_or(NOT legacy OR exact), false) AS proven
+        FROM checked
+        WHERE establishes_origin AND (NOT legacy OR exact IS DISTINCT FROM false)
+        GROUP BY reuse_identity_hash, text_origin_at
+    )
+    SELECT DISTINCT ON (reuse_identity_hash)
+           reuse_identity_hash, text_origin_at, version_no, ordinal,
+           :check_legacy AND legacy AND (exact IS NULL OR NOT proven) AS needs_validation
+    FROM checked
+    LEFT JOIN legacy_dates USING (reuse_identity_hash, text_origin_at)
+    WHERE eligible
+      AND (NOT :check_legacy OR NOT legacy
+           OR (exact IS DISTINCT FROM false AND proven IS NOT NULL))
+    ORDER BY {_TEXT_ORIGIN_ORDER}
     """
 )
 

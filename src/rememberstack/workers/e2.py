@@ -2271,7 +2271,7 @@ def _occurrences_for_claims(
 def _load_blocks(
     *, artifact_store: ObjectStorePort, source: ChunkSource, document_md: str
 ) -> tuple[Block, ...]:
-    """Load the representation's block map; re-blockize if the sidecar is stale."""
+    """Load the block map for the chunk's recorded representation."""
     payload = json.loads(
         artifact_store.read_bytes(key=ObjectKey(source.blocks_uri)).decode("utf-8")
     )

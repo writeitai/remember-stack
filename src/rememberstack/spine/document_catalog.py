@@ -494,8 +494,9 @@ class DocumentCatalog:
         route: str,
         converter_version: str,
         blockizer_version: str,
+        compatible_blockizer_versions: tuple[str, ...] = (),
     ) -> UUID | None:
-        """Find a prior conversion of this version by the same toolchain (D65/D7).
+        """Find the first committed conversion for these replay-compatible grids.
 
         A retried convert attempt replays the stored representation instead of
         re-calling the converter and minting a second immutable reading.
@@ -507,7 +508,10 @@ class DocumentCatalog:
                     "version_id": version_id,
                     "route": route,
                     "converter_version": converter_version,
-                    "blockizer_version": blockizer_version,
+                    "blockizer_versions": [
+                        blockizer_version,
+                        *compatible_blockizer_versions,
+                    ],
                 },
             ).scalar_one_or_none()
 
@@ -1373,9 +1377,9 @@ _SELECT_EXISTING_REPRESENTATION = text(
     WHERE version_id = :version_id
       AND route = :route
       AND converter_version = :converter_version
-      AND blockizer_version = :blockizer_version
+      AND blockizer_version = ANY(:blockizer_versions)
       AND status IN ('structuring', 'ready')
-    ORDER BY created_at
+    ORDER BY created_at, representation_id
     LIMIT 1
     """
 )

@@ -140,8 +140,21 @@ passages take 2024 and are read afresh; nothing already stamped is re-dated.
 Passages of forgotten versions are never drawn on, and the date is recorded
 once and never changes. `chunks_live.text_origin_at` in the
 [query space](/docs/reference/query-space#chunks_live) shows it. Passages
-written by an earlier release have no recorded origin, so the first new
-version of each document after an upgrade is read in full once.
+saved before text origin tracking have no date to pass on.
+
+Across the Markdown offset fix, a passage on an older block grid can pass
+on its date if every block in the passage and its immediate same-section
+neighbors has the same span and block hash as in the corrected parse of
+that reading. To establish the date, a matching occurrence on the corrected
+grid or an older grid that passes the same check must have recorded the date
+as its own version's date (`source_modified_at`, or `published_at` when
+absent). A retained occurrence can establish the date even if its version was
+soft-deleted or another matching occurrence was truncated. The donor itself
+must belong to a non-deleted version.
+
+The engine applies the same span and hash check to a saved older conversion
+when it first reaches chunking after the upgrade. A passage uses its own
+version's date if its saved window fails the check or if no donor qualifies.
 
 ## Re-ingesting the same bytes: `created=false`
 

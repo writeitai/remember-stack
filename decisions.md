@@ -2017,6 +2017,10 @@ speaker labels, model family). D57–D58 formalize the chunking-strategy design 
 
 ## D57. The block substrate — a deterministic blockizer owns identity; sections snap to the block grid
 
+> [D162](#d162-split-oversized-chunks-before-embedding) supersedes the blanket
+> blockizer-bump reuse rule below for `07b` → `07c`. Versioned block grids and
+> section snapping remain binding.
+
 **Decision.** Between conversion and everything else sits one deterministic layer: the
 **blockizer** (ours, versioned `blockizer_version`) derives the document's **block sequence**
 (paragraph-grain structural atoms: paragraphs, headings, list items, atomic tables, code
@@ -7347,7 +7351,13 @@ tests cover born-digital, scanned and mixed PDFs without a text-layer escape.
 
 ## D140. Declared effective periods, section keys, and version-aware references
 
-> [D162](#d162-split-oversized-chunks-before-embedding) requires eligible versions on both sides of text-origin inheritance.
+> [D162](#d162-split-oversized-chunks-before-embedding) amends text-origin eligibility in
+> item 5. Both versions must pass the split-version gate. The offset correction allows
+> `07c` to share the `07b` identity seed. Both legacy donors and legacy receivers must
+> have exact windows. A legacy donor's date requires an occurrence of the same
+> identity stamped with its own version date, on a corrected grid or a legacy
+> grid with an exact window.
+> The existing identity, date and lineage checks still apply.
 
 > **D142 refinement (2026-10-21, proposed).** "Scoping is a predicate inside the ranked
 > statement" is executed as a predicate of the eligibility (confirmation) step of D142's
@@ -8816,6 +8826,13 @@ barrier, restore replay and stop-and-remount clauses.
 
 ## D160. Keep the previous release working through migrations
 
+> [D162's worker cutover](plan/designs/split_oversized_chunks_design.md#4-rollout)
+> is a deliberate exception for CONVERT, STRUCTURE, CHUNK, Selection
+> (`EXTRACT_CLAIMS`), Claimify (`GROUND_CLAIMS`) and `setup` or standalone
+> `SectionIndexBackfill` runners. The `span_kind` migration is additive.
+> Before the first hosted split writes, also retire previous-release EMBED_CHUNK
+> workers and readers serving section history or resolved document references.
+
 **Decision (2026-11-26, binding on merge).** A release's migrations must
 preserve the reads and writes of the previous release while it runs. Add
 first. Remove or rename an object in a later release once the running code
@@ -8872,6 +8889,50 @@ saved grids and work keys. Typed terminal failures apply to that binding. An imm
 split row excludes its entire version from both sides of E1/E2 reuse and D140 date
 inheritance. Require offline equality for requests, full E1 rows and persisted extraction
 outputs on frozen LoCoMo Full-v45 and BEAM.
+
+**Follow-up.** Error-only hosted replies such as a timeout with a request ID use the
+worker's retry budget after capacity and explicit input checks. A valid inner HTTP
+error code informs diagnostics and existing outage backoff. A wrapped credit
+reservation throttle uses the bounded adapter retry and honors `Retry-After`.
+Blockizer `07c` uses the parser's LF, CRLF and CR boundaries to recover exact source
+spans. CONVERT retries replay committed readings with their recorded grids.
+`07c` shares the `07b` seed for text origin. `07` has its own seed and remains
+eligible for saved-grid replay. Compare legacy target and consumed same-section
+neighbour blocks on both sides of any date transfer against a corrected parse
+of each representation's saved Markdown. An inexact legacy receiver takes its
+own date. An exact legacy donor's date requires a row of the same identity
+whose `text_origin_at` equals its own version date. A corrected row establishes
+the date from its saved metadata. A legacy row must also pass the window check.
+A retained row can establish the date even when its version is ineligible to
+donate. Corrected donors win date ties.
+Validate artifacts outside the lineage lock and recheck eligibility under it.
+If the leading legacy match still needs validation, release the lock for one
+more validation pass. If the final check still needs validation, retry CHUNK
+under the existing attempt limit before saving a grid. Replay uses saved dates.
+Reuse follows the per-stage keys and the split-version gate.
+
+**Worker cutover.** For every `07c` cutover, pause ingestion and drain
+in-flight work and handoffs. Stop work claims by retiring previous-release
+CONVERT, STRUCTURE, CHUNK, Selection (`EXTRACT_CLAIMS`) and Claimify
+(`GROUND_CLAIMS`) workers. Retire any previous-release `setup` or standalone
+`SectionIndexBackfill` runners before this release's workers start. STRUCTURE,
+CHUNK, Selection, Claimify and `SectionIndexBackfill` rebuild unrecognized
+`07c` sidecars with legacy offsets, which can corrupt spans and omit source
+passages even on unsplit grids. CONVERT needs the new replay lookup to find
+committed `07c` readings on retry.
+
+When first enabling hosted chunk splitting, also drain and retire previous-release
+EMBED_CHUNK workers and retire previous-release readers serving section history
+or resolved document references. Their PostgreSQL entry-chunk lookups need to
+handle split rows before the first split writes.
+
+If an old worker or backfill runner is found with `07c` work queued, retire it
+and resume untouched work on the new release. If an old process may have handled
+the `07c` work, restore the pre-cutover database and object store and repeat the
+cutover. The same restore is required to roll back to the previous release after
+any `07c` writes. For Compose rollback, use the previous release's Compose
+file and images to restore and restart. Follow the
+[rollout procedure](plan/designs/split_oversized_chunks_design.md#4-rollout).
 
 [Design](plan/designs/split_oversized_chunks_design.md) ·
 [Analysis](plan/analysis/split_oversized_chunks_analysis.md) ·

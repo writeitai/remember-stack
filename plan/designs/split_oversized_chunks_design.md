@@ -36,7 +36,10 @@ D133 gap labels. Unlabelled gaps are eligible. Keep whitespace labels, attaching
 to the first piece and separator whitespace to the preceding piece. For size cuts, prefer block
 seams, recorded turn/page/table-row seams, sentence, line, whitespace, then Unicode scalars.
 Markdown table rows end at LF, CRLF or CR. Unicode line separators inside a cell
-count as cell text.
+count as cell text. Blockizer `07c` uses the same line endings to map parser tokens to
+original character offsets, so a table's last row reaches the embedding input even when
+the document ends without a newline. Existing representations use their stored grid.
+[Block offsets and storage](e1_chunks_design.md#2-blocks-and-the-blockizer-d57).
 In the first legal tier, cut nearest the midpoint, breaking ties earlier. Keep CRLF together
 and nonblank text on both sides. Repeat until each piece fits and their exact bytes reassemble.
 
@@ -73,14 +76,15 @@ For D140, also check the receiver's final grid awaiting insert.
 
 | Reused product | Existing lookup |
 |---|---|
-| E1 vectors | [`ChunkCatalog.replay_or_copy_embeddings`](../../src/rememberstack/spine/chunk_catalog.py#L299) |
+| E1 vectors | [`ChunkCatalog.replay_or_copy_embeddings`](../../src/rememberstack/spine/chunk_catalog.py#L357) |
 | E2 Selection | [`SelectionCatalog.prior`](../../src/rememberstack/spine/selection_catalog.py#L102-L138) |
 | E2 Claimify | [`ClaimCatalog.prior_extracted_chunk`](../../src/rememberstack/spine/claim_catalog.py#L62-L100) |
-| D140 dates | [`ChunkCatalog.text_origin_matches`](../../src/rememberstack/spine/chunk_catalog.py#L130) |
+| D140 dates | [`ChunkCatalog.save_grid`](../../src/rememberstack/spine/chunk_catalog.py#L92) |
 
-CHUNK packs outside the lock. In a `READ COMMITTED` transaction it locks the
-lineage row in `documents` exclusively. Statements issued after acquiring the
-lock replay a saved grid or resolve D140 dates and insert the complete grid.
+CHUNK packs and checks legacy windows outside the lock. In a
+`READ COMMITTED` transaction it locks the lineage row in `documents` exclusively.
+Statements issued after acquiring the lock replay a saved grid or resolve
+D140 dates and insert the complete grid.
 The gate takes effect at grid commit, even before the representation becomes current.
 E1/E2 reuse writers take a shared lock on that row, recheck both versions in a fresh
 `READ COMMITTED` statement and hold the lock through commit. The recheck, vector copy
@@ -98,17 +102,127 @@ Missing results for a split version run fresh under existing skip rules. New chu
 version take its `source_modified_at` or `published_at` (`NULL` if undated). Eligible pairs
 keep keys, ranking and remapping.
 
+### Text origin across the offset correction
+
+`07c` shares the `07b` seed in the text-origin hash. Both use the same block text
+normalization. A fresh seed would make the next dated version repeat Selection and
+Claimify for unchanged chunks. The older `07` seed forms a separate origin generation.
+Saved-grid replay supports both `07` and `07b` using their original coordinates.
+
+A matching legacy window is exact when every block in the target chunk and in its
+immediate previous and next same-section chunks has the same `(char_start, char_end)`
+and `block_hash` as the corresponding block in the `07c` parse of that representation's
+own `document.md`. These are the chunks whose hashes enter `reuse_identity_hash`.
+The comparison allows a separator elsewhere in the document and a U+2028 at EOF
+that leaves the spans unchanged.
+
+Every legacy side of a date transfer must have an exact window, including a
+saved `07` or `07b` conversion reaching CHUNK for the first time after the
+upgrade. CHUNK checks each legacy receiver using the Markdown and sidecar it
+already loaded. An inexact receiver uses its own version date even when a
+corrected donor matches its identity. An exact receiver with the same identity
+can still inherit.
+
+A legacy donor's date must also be established by a row of the same identity
+whose `text_origin_at` equals its own version's date (`source_modified_at`, or
+`published_at` when absent). A corrected `07c` row establishes that date from
+its saved metadata. A legacy row must also pass the window check. A retained
+row from a deleted or split version can establish a date. The donor itself
+must pass the version-wide reuse gate and belong to a non-deleted version.
+
+The previous release could give a truncated January occurrence's date to exact
+February text under `07b`. If February first reaches CHUNK after the cutover,
+reject the truncated January donor. If February already inherited January on
+the previous release, its window counts as evidence of February's wording and
+the January date still needs an exact January occurrence. An exact January
+duplicate can establish that date even alongside the truncated occurrence.
+Corrected donors follow the normal date and reuse checks.
+
+If an exact February `07b` window inherited its date from a January `07c`
+occurrence, unchanged March text can still inherit January after January is
+soft-deleted. The retained January row establishes the date, and February's
+window supplies the eligible donor.
+
+For a dated job whose pending grid has no split, a read-only query finds the
+legacy donor windows worth checking for the identities eligible to inherit.
+It skips an identity when an eligible `07c` donor already has the earliest
+date. In a tie, prefer `07c` before version number and
+ordinal. Release the database connection before reading `document.md` and
+`blocks.json`. Group windows by representation and cache the immutable block
+comparisons in a bounded in-process cache. Under the exclusive lock, recheck both
+versions' split eligibility and donor deletion. The leading legacy donor or the
+window that establishes its date may still need checking, for example if the
+corrected donor that won preflight was deleted. End the transaction and validate
+the newly needed windows outside the lock, then retry the locked step once.
+Another deletion during that read can expose a second unchecked legacy fallback.
+If the final locked check still needs validation, abort the grid write and
+retry CHUNK under the existing worker attempt limit. The next attempt starts
+with current donor eligibility.
+
+When an identity loses its legacy donors, use the earliest eligible corrected
+donor or the receiving version's own date. Assigning a fresh date can repeat
+Selection and Claimify on that occurrence. Subsequent eligible versions can
+inherit the date from an exact occurrence. A repair that changes a block's
+normalized text changes the applicable origin and Selection keys for the chunk
+and its same-section neighbours. Claimify also sees changes in its preceding-eight-chunk
+window. Vectors match chunk content and exact rendered embedding text under the
+same policy and model. Section summaries match their rendered blocks, child lines
+and prompt configuration. If the repair produces a split row, apply the version-wide
+gate to vectors, Selection, Claimify and origin inheritance.
+
+Replay uses the date saved with the chunk. A legacy date with only inherited
+occurrences is rejected even if the original inexact rows have been removed.
+
 ## 4. Rollout
 
-Add `span_kind` and its partial index online under [D160](packaging_distribution_design.md#61-migration-compatibility). Pause STRUCTURE claims and let legacy
-E1 attempts and handoffs settle. Retire outgoing CHUNK, EMBED_CHUNK, Selection, Claimify and both
-section-entry readers before enabling split writes and fit checks together. Keep the chunker
-version and work keys. Retries hand off saved grids as-is.
+Add `span_kind` and its partial index online. The `07c` release is a deliberate
+[D160](packaging_distribution_design.md#61-migration-compatibility) exception
+even when hosted chunk splitting is already enabled. Previous-release STRUCTURE,
+CHUNK, Selection (`EXTRACT_CLAIMS`), Claimify (`GROUND_CLAIMS`) and
+`SectionIndexBackfill` (run by `setup`) rebuild an unrecognized `07c` sidecar
+with legacy offsets. The wrong grid can corrupt section and chunk spans and
+leave E2 source passages incomplete, for example by dropping the last row of
+a table with U+2028 in a cell. Previous-release CONVERT workers can miss a
+committed `07c` reading on retry and run the conversion again.
+
+1. Pause ingestion and drain in-flight work and handoffs for all five worker
+   stages on the previous release. Keep this release's workers stopped during
+   the drain.
+2. Pause work claims by retiring every previous-release CONVERT, STRUCTURE,
+   CHUNK, Selection and Claimify worker. Finish or stop every previous-release
+   `setup` or standalone `SectionIndexBackfill` runner and keep them stopped.
+3. Run this release's `setup` and start its workers once the applicable cutover
+   steps are complete. Resume work claims and ingestion.
+
+When first enabling hosted chunk splitting, also drain and retire previous-release
+EMBED_CHUNK workers and retire previous-release readers serving section history or
+resolved document references before split writes begin. Those readers look up the
+section's entry chunk in PostgreSQL. Older queries match by block ordinal alone,
+which several pieces of a split block can share. Enable split writes and embedding
+fit checks together.
+
+If a previous-release worker or backfill runner is found after `07c` work is
+queued, pause ingestion and work claims and retire the old process. If the
+previous release left the `07c` work untouched, finish the cutover and let the
+incoming workers run it. If an old process may have handled `07c` work, restore
+the matching pre-cutover PostgreSQL and object-store backups, then repeat the
+cutover and resubmit work received after the backup. Normal retries replay
+committed outputs with their saved spans and claims. After any `07c`
+representation has been written, rolling back to the previous release requires
+the same paired restore, including for unsplit grids. In Compose deployments,
+stop the upgraded stack, then select the previous release's Compose file and
+images for the restore and restart.
+
+Keep the chunker version and work keys. Retries hand off saved grids as-is.
+When CONVERT retries or resumes after admission parking across the offset
+correction, reuse the committed `07`, `07b` or `07c` representation for the same
+document version, route and converter version. Fresh conversions write `07c`.
 
 The online migration connection uses `READ COMMITTED` before Alembic reads the
 revision. The column downgrade checks for split rows in a fresh statement after
 acquiring the exclusive lock, so it sees split rows committed during the wait.
-If any exist, rolling back requires restoring a backup from before the cutover.
+If any exist, rolling back past that migration requires restoring a backup from
+before the first split writes.
 
 ## 5. Terminal failure
 
@@ -124,8 +238,17 @@ layer takes precedence over other input rejections. Record chunk ID, rendered ha
 and binding.
 
 Capacity errors, including error-only HTTP 200 envelopes with a request ID, take bounded
-retries. Outages and unusable responses use the existing retry budget. Keep committed
-batches and the saved grid. Use existing ledger operations and D159 unarchive.
+adapter retries. An error-only envelope with a validated inner `402` and
+`in_flight_budget_exhausted` takes the same bounded credit-reservation retry as an
+HTTP 402 and uses `Retry-After` when supplied. Other hosted replies with an error object
+or populated non-object error and no vectors or usage use the worker retry budget.
+Pass a valid inner HTTP error code to the worker and diagnostics.
+A `408` uses the ledger's dependency-outage backoff and
+bare `400`, `401`, `403` and `404` envelopes use ordinary bounded worker retries.
+When an error envelope reports usage, normal accounting still applies. With no valid
+inner code, diagnostics use status 200. A null error follows the normal data and usage
+validation. Keep committed batches and the saved grid.
+Use existing ledger operations and D159 unarchive.
 
 A keyless D55 ingest is a no-op if its bytes match the highest-numbered version and that
 version is non-deleted. Changed bytes, re-ingest after deletion of the latest version, or a
@@ -150,9 +273,10 @@ Record fixture digests and the replay command.
 Test exact bytes, deterministic cuts, provenance, gap-only grounding, header growth and
 empty Selection without a call. For both section-entry readers, test version and representation
 scoping, ordered fitting-grid IDs, and the split piece containing the first block's start.
-Include `Lead\u2028\n# Terms {#terms}\n` and require both readers to return the same ID for its
-`[5, 5)` whole chunk as before. Verify the hosted routing payload and preserve request and
-error parity on self-host and custom bindings.
+For `Lead\u2028\n# Terms {#terms}\n`, require both readers to return the heading chunk
+ID at `[5, 5)` on a saved `07b` grid and at `[6, 22)` on a freshly ingested `07c` grid.
+Verify the hosted routing payload and preserve request and error parity on self-host and
+custom bindings.
 
 In a dated unsplit → split → unsplit lineage, put an intact sibling in a different chunker
 generation of the middle version. Test all four reuse paths on both sides with that sibling
@@ -162,7 +286,24 @@ split commits first, require an eligible donor or fresh work. Interrupt a vector
 upsert and stamp and verify rollback of both tables. Count E1 and both E2 calls and check
 pending split dates and claim IDs. Retain ordinary-edit D56 and D122 coverage.
 
-Race first writes for one grid. Rehearse above-cap replay, CHUNK retry after insertion and EMBED_CHUNK backoff.
+Race first writes for one grid. Rehearse above-cap replay, CHUNK retry after insertion and
+EMBED_CHUNK backoff. Verify that a CONVERT retry with a committed legacy grid makes no
+converter call and that fresh conversions write `07c`. Exercise exact legacy windows
+with U+2028 at EOF and a truncated same-section neighbour. Test a saved `07b`
+receiver against a truncated legacy donor and a truncated `07b` receiver
+against an exact `07c` donor. Keep a date established
+by an exact duplicate and reject a date inherited only from a truncated window in
+a three-version lineage. Soft-delete a `07c` origin after an exact `07b`
+window inherits its date. Verify that a third version keeps the date through
+the `07b` donor using only the `07c` row metadata as proof. Verify that a
+corrected donor wins a date tie without reading legacy artifacts. Delete that
+donor between preflight and the lineage lock and check that the fallback is
+validated outside the lock before the grid commits.
+Delete a second corrected donor during that validation and verify that CHUNK
+reschedules without inserting a grid. The next attempt keeps the verified
+legacy dates, paid outputs and claim IDs.
+Verify that an unchecked duplicate that ranks below the verified donor leaves
+its date usable.
 Test typed failures, retries and D55/D140 no-ops and successors, including a deleted latest version.
 
 ## Follow-ups (not part of D162)
