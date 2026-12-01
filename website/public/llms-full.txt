@@ -10069,7 +10069,7 @@ and stack frames, replaces the message with `[redacted]`, and drops request
 data, breadcrumbs, frame locals and extras. Worker attempt events include
 `stage` and `processing_id` tags, plus `lane` when available. Worker failures
 reported as metadata include the original exception class and any safe outage
-fields as tags, and are grouped by those fields. This covers typed storage
+fields as tags, and are grouped by their stage and those fields. This covers typed storage
 outages and failures in corpus publication, corpus reconciliation and forget.
 
 Leave `REMEMBERSTACK_SENTRY_DSN` unset and initialise the SDK in a bootstrap module (see [Where the setup runs](#where-the-setup-runs)):
@@ -22428,7 +22428,9 @@ known code at its expected status), and `retryable` (a diagnostic on
 `message`, and a boolean `retryable` in the structured `detail` envelope. Both
 SDKs preserve the wire boolean and an optional string `request_id` from
 `detail`. Both redact the presenting credential from the message and request
-ID, including percent-encoded and JSON-escaped spellings. A malformed outage
+ID, including percent-encoded and JSON-escaped spellings; if the credential can
+still be recovered by URL or JSON decoding, the whole message or request ID is
+replaced with `[redacted]`. A malformed outage
 envelope raises a plain `MemoryApiError` with the actual status and no code or
 retry hint, before host rediscovery or readiness polling. An ordinary admission `429` raises
 `remember.RateLimited`, whose `code` is `rate_limited` or

@@ -879,12 +879,18 @@ class KnowledgeControlPlane:
                 raise KnowledgeCommitBusyError(str(deployment_id))
 
             def release() -> None:
-                released = bool(
-                    connection.execute(
-                        _RELEASE_COMMIT_LEASE, {"deployment_id": deployment_id}
-                    ).scalar_one()
-                )
-                connection.commit()
+                try:
+                    released = bool(
+                        connection.execute(
+                            _RELEASE_COMMIT_LEASE, {"deployment_id": deployment_id}
+                        ).scalar_one()
+                    )
+                    connection.commit()
+                except BaseException:
+                    # A session that may still hold the lock must not return
+                    # to the pool: closing it releases the lock.
+                    connection.invalidate()
+                    raise
                 if not released:
                     raise KnowledgeCompilationError("Plane-K commit lease was lost")
 
@@ -894,9 +900,6 @@ class KnowledgeControlPlane:
                 try:
                     release()
                 except Exception as error:  # noqa: BLE001 — preserve the cycle failure
-                    # A session that may still hold the lock must not return
-                    # to the pool: closing it releases the lock.
-                    connection.invalidate()
                     _logger.error(
                         "Plane-K commit lease release failed.",
                         extra={
