@@ -112,7 +112,7 @@ async function readiness(client: Client, a: Arguments): Promise<void> {
   const versionIds = a.get<string[]>('version_ids');
   const p3 = a.get<boolean>('require_p3');
   const pollInterval = a.get<number>('poll_interval');
-  if (pollInterval <= 0 || pollInterval * 1000 > 2147483647) throw new UsageError('--poll-interval must be a finite positive number.');
+  if (!Number.isFinite(pollInterval) || pollInterval <= 0 || pollInterval * 1000 > 2147483647) throw new UsageError('--poll-interval must be a finite positive number.');
   if (!a.get('wait')) {
     json(await client.pipelineReadiness({ versionIds, require: { pipeline: true, p1: true, live_graph: true, p3 } }));
     return;

@@ -380,9 +380,10 @@ Checks must answer different questions; one regenerate-and-diff is not enough.
    types, allowing provider additions. This has no two-repo snapshot deadlock.
 6. **Distributed package.** Typecheck, build and install the packed tarball into
    clean ESM and CommonJS consumers on supported Node versions. Verify exported
-   declarations, runtime dependencies, no missing files or Python requirement,
-   no executables, and no source credentials. Run Linux/Windows checks for
-   platform-sensitive file and configuration behavior.
+   declarations and runtime dependencies. The tarball has the `remember` bin
+   and excludes development files and credentials. Run the packed executable's
+   help, and verify core commands with Node alone. Run Linux and Windows checks
+   for platform-sensitive credential and configuration behavior.
 7. **Released-engine compatibility.** Add the TypeScript client to the existing
    compatibility-matrix workflow against 0.15.0, 0.16.0 and candidate. Run all
    methods each deployment profile actually serves; absent/new features have

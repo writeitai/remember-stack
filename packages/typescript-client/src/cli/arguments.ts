@@ -102,11 +102,18 @@ function convert(action: Argument, raw: string, path: string): JsonValue {
         value = Number(raw.replaceAll('_', ''));
         if (!Number.isSafeInteger(value)) throw new Error('integer outside safe range');
         break;
-      case 'number':
-        if (!/^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:e[+-]?\d+)?$/i.test(raw.trim())) throw new Error('invalid number');
-        value = Number(raw);
-        if (!Number.isFinite(value)) throw new Error('invalid number');
+      case 'number': {
+        const numeric = raw.trim();
+        if (/^[+-]?(?:inf(?:inity)?|nan)$/i.test(numeric)) {
+          value = /nan$/i.test(numeric) ? NaN : numeric.startsWith('-') ? -Infinity : Infinity;
+          break;
+        }
+        if (!/^[+-]?(?:\d(?:_?\d)*(?:\.(?:\d(?:_?\d)*)?)?|\.\d(?:_?\d)*)(?:e[+-]?\d(?:_?\d)*)?$/i.test(numeric)) {
+          throw new Error('invalid number');
+        }
+        value = Number(numeric.replaceAll('_', ''));
         break;
+      }
       case 'uuid':
         value = normalizeUuid(raw);
         break;

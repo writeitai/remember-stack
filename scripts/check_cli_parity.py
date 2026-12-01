@@ -112,6 +112,7 @@ def traffic(probe: WireProbe) -> list[dict[str, Any]]:
             "query": sorted(wire["query"], key=lambda pair: pair[0]),
             "authorization": wire["headers"].get("authorization"),
             "contentType": wire["contentType"],
+            "idempotencyKey": wire["headers"].get("idempotency-key"),
             "body": wire["body"]
             if wire["contentType"] == "application/json"
             else wire["contentBase64"],
@@ -205,6 +206,8 @@ def usage_cases(commands: tuple[list[str], list[str]], directory: Path) -> None:
         (["unknown-subcommand"], 2, "invalid_arguments"),
         (["projects"], 2, "invalid_arguments"),
         (["projects", "create"], 2, "invalid_arguments"),
+        (["deployment", "--timeout", "nan"], 1, "invalid_configuration"),
+        (["readiness", ID, "--poll-interval", "inf"], 2, "invalid_arguments"),
         (
             ["ingest", "sample.md", "--source-modified-at", "2026-01-01"],
             2,
@@ -266,6 +269,8 @@ class IssuerProbe(WireProbe):
     def __init__(self) -> None:
         super().__init__(responses={}, refuses=False)
         self.revoked = []
+        self.token_key_id = "test-key"
+        self.refuse_revocation = False
 
     def answer(self, request: httpx.Request) -> httpx.Response:
         path = request.url.path
@@ -303,18 +308,35 @@ class IssuerProbe(WireProbe):
                 200,
                 json={
                     "token_type": "Bearer",
-                    "access_token": signed_fixture(self.origin, "test-key"),
+                    "access_token": signed_fixture(self.origin, self.token_key_id),
                     "default_project": ID,
                 },
             )
         if path == "/revoke":
             vals = parse_qs(request.content.decode())
             assert vals["client_id"] == ["remember-cli"]
+            if self.refuse_revocation:
+                return httpx.Response(503, json={})
             self.revoked.extend(vals["token"])
             return httpx.Response(200, json={})
         if path == "/project":
             return httpx.Response(
                 200, json={"api_url": self.origin, "project": ID, "name": "fixture"}
+            )
+        if path == "/account/v1/orgs/example-org/mount-sessions":
+            assert (
+                request.headers.get("authorization")
+                == f"Bearer {signed_fixture(self.origin, 'test-key')}"
+            )
+            body = json.loads(request.content)
+            assert body["project_id"] == ID and body["idempotency_key"]
+            return httpx.Response(
+                201,
+                json={
+                    "session_id": "fixture-mount-session",
+                    "ticket": "fixture-private-ticket",
+                    "expires_at": "2032-01-01T00:00:00Z",
+                },
             )
         if path.startswith("/account/"):
             assert (
@@ -428,6 +450,84 @@ def device_cases(commands: tuple[list[str], list[str]], directory: Path) -> None
     )
 
 
+def credential_recovery(commands: tuple[list[str], list[str]], directory: Path) -> None:
+    """A cross-process recovery revokes the replaced key and keeps the new key live."""
+    if sys.platform == "win32":
+        return
+    probe = IssuerProbe()
+    with serve(probe) as origin:
+        probe.origin = origin
+        env = environment(directory / "rotation")
+        python, node = commands
+        argv = ["--json", "login", "--issuer", origin]
+        assert invoke(python, argv, env).returncode == 0
+        probe.token_key_id = "replacement-key"
+        probe.refuse_revocation = True
+        replacement = invoke(node, argv, env)
+        assert observed(replacement)[1]["key_id"] == "replacement-key", (
+            replacement.stderr
+        )
+        assert "could not be revoked yet" in replacement.stderr
+        journal = Path(env["REMEMBER_CONFIG_DIR"]) / "pending-revocation.json"
+        assert journal.is_file() and journal.stat().st_mode & 0o777 == 0o600
+        probe.refuse_revocation = False
+        # The next Python command should settle the journal written by Node.
+        assert invoke(python, ["--help"], env).returncode == 0
+        assert not journal.exists()
+        assert probe.revoked == [signed_fixture(origin, "test-key")]
+        assert observed(invoke(node, ["--json", "logout"], env)) == (
+            0,
+            {"removed": True},
+            None,
+        )
+        assert probe.revoked == [
+            signed_fixture(origin, key) for key in ["test-key", "replacement-key"]
+        ]
+    print("Python recovered a deferred revocation written by Node.")
+
+
+def mount_cases(commands: tuple[list[str], list[str]], directory: Path) -> None:
+    """Check that the CLI hands mountable a one-time stdin ticket and redacts it."""
+    if sys.platform == "win32":
+        return
+    executable = directory / "mountable"
+    executable.write_text(
+        """#!/bin/sh
+if [ "$1" = unmount ]; then exit 0; fi
+if [ "$1" != mount ] || [ "$2" != --ticket-stdin ] || [ "$3" != --json ]; then exit 90; fi
+IFS= read -r ticket
+if [ "$ticket" != fixture-private-ticket ]; then exit 91; fi
+printf '{"event":"mounted","path":"%s","echo":"%s"}\n' "$4" "$ticket"
+printf '%s\\n' '{"diagnostic":"fixture-private-\\u0074icket"}' >&2
+""",
+        encoding="utf-8",
+    )
+    executable.chmod(0o700)
+    probe = IssuerProbe()
+    with serve(probe) as origin:
+        probe.origin = origin
+        env = environment(directory)
+        env["PATH"] = str(directory) + os.pathsep + env["PATH"]
+        env["REMEMBER_API_KEY"] = signed_fixture(origin, "test-key")
+        env["REMEMBER_PROJECT"] = ID
+        for command in commands:
+            mounted = invoke(command, ["mount", "--json", str(directory)], env)
+            assert observed(mounted) == (
+                0,
+                {
+                    "event": "mounted",
+                    "path": str(directory.resolve()),
+                    "echo": "[redacted]",
+                    "session_id": "fixture-mount-session",
+                },
+                {"diagnostic": "[redacted]"},
+            ), mounted.stderr
+            assert observed(
+                invoke(command, ["unmount", "--json", str(directory)], env)
+            ) == (0, {"unmounted": True}, None)
+    print("Mount and unmount parity passed with one-time ticket redaction.")
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--node-cli", type=Path, default=NODE_CLI)
@@ -440,6 +540,8 @@ def main() -> None:
         memory_cases(commands, directory, responses)
         account_cases(commands, directory)
         device_cases(commands, directory)
+        credential_recovery(commands, directory)
+        mount_cases(commands, directory)
 
 
 if __name__ == "__main__":

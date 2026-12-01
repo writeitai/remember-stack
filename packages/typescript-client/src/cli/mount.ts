@@ -96,6 +96,11 @@ function childExit(child: ChildProcess): Promise<number> {
 
 function safeLine(line: string, ticket: string): string {
   const encoded = JSON.stringify(ticket).slice(1, -1);
+  try {
+    line = JSON.stringify(JSON.parse(line));
+  } catch {
+    // Non-JSON diagnostics can still contain the literal ticket.
+  }
   return line.replaceAll(ticket, '[redacted]').replaceAll(encoded, '[redacted]');
 }
 
