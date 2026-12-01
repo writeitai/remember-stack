@@ -416,7 +416,10 @@ is `http://localhost:8000`. No token is needed by default, because the API
 is reachable from this machine only. To open it to others, see
 [Before you expose it](https://remember.dev/docs/self-hosting/install#before-you-expose-it).
 
-## 2. Install the client
+## 2. Choose a client
+
+For the CLI, use `npx @rememberdev/client` after the npm release, or
+`uvx remember`. For the Python SDK examples on this page, install:
 
 ```bash
 pip install remember

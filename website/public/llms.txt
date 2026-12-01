@@ -2,7 +2,7 @@
 
 > RememberStack is an open-source memory engine for AI agents. It keeps what each source said (claims), what is held true now (facts), when it was true, and the passage every answer came from. `remember` is its Python client, CLI and MCP server (`pip install remember`).
 
-Agents: resolve entities first (`resolve_entity`), then ask for facts (`facts_context`, with `time` for history), then claims and sources (`claims_and_sources_context`), then SQL queries over the query space. When the memory reports it knows nothing, say so; do not guess.
+Agents with a shell: use the CLI with `npx @rememberdev/client` after the npm release, or `uvx remember`. Use `query` for facts and `query text --combined` for source passages. Over MCP, resolve entities first (`resolve_entity`), then ask for facts (`facts_context`, with `time` for history), then claims and sources (`claims_and_sources_context`), then SQL queries over the query space. When the memory reports it knows nothing, say so.
 
 ## Start
 
