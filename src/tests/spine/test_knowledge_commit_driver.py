@@ -42,6 +42,7 @@ from rememberstack.model import KRevision
 from rememberstack.ports import KGitRemotePort
 from rememberstack.spine import DeploymentBootstrapper
 from rememberstack.spine import ForgetCatalog
+from rememberstack.spine import knowledge as knowledge_module
 from rememberstack.spine import KnowledgeCommitBusyError
 from rememberstack.spine import KnowledgeCompilationError
 from rememberstack.spine import KnowledgeControlPlane
@@ -748,6 +749,43 @@ def test_second_driver_cannot_enter_deployment_commit_cycle(
         with pytest.raises(KnowledgeCommitBusyError):
             with competing.commit_lease(deployment_id=_DEPLOYMENT_ID):
                 pytest.fail("competing driver unexpectedly acquired the commit lease")
+
+
+def test_a_lost_commit_lease_does_not_replace_the_cycle_error(
+    graph: _CompileGraph,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """A release that finds the lease lost is logged; the cycle error propagates."""
+    cycle_error = RuntimeError("simulated cycle failure")
+    # Release the lock, but report it as already lost.
+    monkeypatch.setattr(
+        knowledge_module,
+        "_RELEASE_COMMIT_LEASE",
+        text(
+            "SELECT pg_advisory_unlock(hashtextextended('k-commit:'"
+            " || CAST(:deployment_id AS text), 0)) AND false"
+        ),
+    )
+
+    with (
+        pytest.raises(RuntimeError) as raised,
+        graph.control.commit_lease(deployment_id=_DEPLOYMENT_ID),
+    ):
+        raise cycle_error
+
+    assert raised.value is cycle_error
+    (record,) = [
+        record
+        for record in caplog.records
+        if record.__dict__.get("error_code") == "k_commit_lease_release_failed"
+    ]
+    assert record.__dict__["exception_type"] == "KnowledgeCompilationError"
+    assert record.__dict__["deployment_id"] == str(_DEPLOYMENT_ID)
+    assert record.exc_info is None
+    with pytest.raises(KnowledgeCompilationError, match="lease was lost"):
+        with graph.control.commit_lease(deployment_id=_DEPLOYMENT_ID):
+            pass
 
 
 def test_driver_quarantines_direct_body_drift_before_compilation(

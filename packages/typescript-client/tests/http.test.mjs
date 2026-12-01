@@ -424,6 +424,25 @@ test('reserved object-store errors are validated before route fallbacks', async 
   }
 });
 
+test('reserved outage errors withhold keys recoverable by decoding (shared fixture)', async () => {
+  const fixture = outageFixture;
+  for (const canary of fixture.decoded_canaries) {
+    const detail = {...fixture.response.detail, request_id: canary.request_id};
+    const engine = await server({handler: ({response}) => json({response, status: fixture.status_code, value: {detail}})});
+    const client = new Client({apiKey: fixture.api_key, baseUrl: engine.url});
+    try {
+      await assert.rejects(client.ingest({content: new Uint8Array([1]), filename: 'note.md'}), error => {
+        assert.equal(error.requestId, canary.safe_request_id);
+        assert.equal(mapError({error}).asDict().error.request_id, canary.safe_request_id);
+        return true;
+      });
+    } finally {
+      client.close();
+      await engine.close();
+    }
+  }
+});
+
 test('reserved outage errors redact echoed credentials from diagnostics', async () => {
   const fixture = outageFixture;
   const engine = await server({handler: ({response}) => json({response, status: fixture.status_code, value: fixture.response})});

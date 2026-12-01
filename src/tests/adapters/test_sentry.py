@@ -21,6 +21,7 @@ class _FakeScope:
     def __init__(self, *, sdk: _FakeSentrySdk) -> None:
         self._sdk = sdk
         self.tags: dict[str, str] = {}
+        self.fingerprint: list[str] | None = None
 
     def __enter__(self) -> Self:
         self._sdk.scopes.append(self)
@@ -183,6 +184,41 @@ def test_sentry_captures_metadata_only_worker_failure() -> None:
     assert diagnostic.__context__ is None
     assert diagnostic.__traceback__ is None
     assert sdk.scopes[-1].tags == {name: str(value) for name, value in fields.items()}
+    assert sdk.scopes[-1].fingerprint == [
+        "rememberstack-worker-failure",
+        "stage=publish_corpus",
+        "exception_type=ObjectStoreUnavailableError",
+        "cause_type=ClientError",
+        "operation=DeleteObject",
+        "provider_code=SlowDown",
+        "provider_status_code=503",
+    ]
+
+
+def test_sentry_groups_metadata_only_failures_by_their_metadata() -> None:
+    """Two stackless failures of different stages and causes never share a group."""
+    from rememberstack.adapters.sentry import SentryTelemetry
+
+    sdk = _FakeSentrySdk()
+    telemetry = SentryTelemetry(sdk=sdk)
+    for stage, exception_type in (
+        ("publish_corpus", "ObjectStoreUnavailableError"),
+        ("forget", "OperationalError"),
+    ):
+        telemetry.export_event(
+            event=TelemetryEvent(
+                name="worker.run",
+                occurred_at=datetime(2026, 12, 1, tzinfo=UTC),
+                attributes=(
+                    TelemetryAttribute(name="stage", value=stage),
+                    TelemetryAttribute(name="exception_type", value=exception_type),
+                ),
+            )
+        )
+
+    first, second = (scope.fingerprint for scope in sdk.scopes)
+    assert first != second
+    assert first is not None and "stage=publish_corpus" in first
 
 
 def test_sentry_capture_failure_is_logged_and_suppressed(

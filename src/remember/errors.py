@@ -11,14 +11,60 @@ import json
 import re
 from typing import TYPE_CHECKING
 from urllib.parse import quote
+from urllib.parse import unquote
 from uuid import UUID
 
 if TYPE_CHECKING:
     from remember.models import PipelineReadinessReport
 
 
+_JSON_ESCAPE = re.compile(r'\\(?:u([0-9A-Fa-f]{4})|(["\\/bfnrt]))')
+_JSON_SIMPLE_ESCAPES = {
+    '"': '"',
+    "\\": "\\",
+    "/": "/",
+    "b": "\b",
+    "f": "\f",
+    "n": "\n",
+    "r": "\r",
+    "t": "\t",
+}
+
+
+def _json_unescaped(text: str) -> str:
+    """Decode JSON string escapes leniently, leaving anything else as it is."""
+    decoded = _JSON_ESCAPE.sub(
+        lambda escape: (
+            chr(int(escape[1], 16)) if escape[1] else _JSON_SIMPLE_ESCAPES[escape[2]]
+        ),
+        text,
+    )
+    try:
+        # Join escaped UTF-16 surrogate pairs into their code point.
+        return decoded.encode("utf-16", "surrogatepass").decode("utf-16")
+    except UnicodeDecodeError:
+        return decoded
+
+
+def _decoded_views(text: str) -> set[str]:
+    """The text as written and after up to two rounds of URL or JSON decoding."""
+    views = {text}
+    for _ in range(2):
+        views |= {
+            decoded
+            for view in views
+            for decoded in (unquote(view, errors="replace"), _json_unescaped(view))
+        }
+    return views
+
+
 def redact_diagnostic(text: str, *, secrets: tuple[str, ...] = ()) -> str:
-    """Remove credentials from diagnostic text, including echoed auth values."""
+    """Remove credentials from diagnostic text, including echoed auth values.
+
+    Known spellings of a credential are replaced where they appear. If the
+    credential can still be recovered by URL or JSON decoding (an encoding no
+    spelling covers), the whole text is withheld.
+    """
     candidates = {value for value in secrets if value}
     for value in tuple(candidates):
         scheme, _, token = value.partition(" ")
@@ -26,22 +72,25 @@ def redact_diagnostic(text: str, *, secrets: tuple[str, ...] = ()) -> str:
             candidates.add(token.strip())
     patterns: list[tuple[str, int]] = []
     for value in candidates:
-        encoded = quote(value, safe="")
-        # Fold the hex digits in percent escapes, keeping the key case-sensitive.
-        percent_pattern = re.sub(
-            r"%[0-9A-F]{2}", lambda escape: f"(?i:{escape[0]})", re.escape(encoded)
-        )
-        patterns.append((percent_pattern, len(encoded)))
-        for spelling in (
-            value,
-            json.dumps(value, ensure_ascii=False)[1:-1],
-            json.dumps(value, ensure_ascii=True)[1:-1],
-        ):
+        # RFC 3986 percent-encoding and JavaScript's encodeURIComponent.
+        for encoded in (quote(value, safe=""), quote(value, safe="!*'()")):
+            # Fold the hex digits in percent escapes, keeping the key case-sensitive.
+            percent_pattern = re.sub(
+                r"%[0-9A-F]{2}", lambda escape: f"(?i:{escape[0]})", re.escape(encoded)
+            )
+            patterns.append((percent_pattern, len(encoded)))
+        escaped = [json.dumps(value, ensure_ascii=only)[1:-1] for only in (False, True)]
+        # JSON may also escape "/" as "\/".
+        escaped += [spelling.replace("/", "\\/") for spelling in escaped]
+        for spelling in (value, *escaped):
             patterns.append((re.escape(spelling), len(spelling)))
     if patterns:
         # Prefer the full bearer value and longer escaped spellings at each position.
         patterns.sort(key=lambda spelling: spelling[1], reverse=True)
         text = re.sub("|".join(pattern for pattern, _ in patterns), "[redacted]", text)
+        views = _decoded_views(text)
+        if any(value in view for value in candidates for view in views):
+            return "[redacted]"
     return re.sub(r"(https?://)[^/\s@]+@", r"\1[redacted]@", text)
 
 

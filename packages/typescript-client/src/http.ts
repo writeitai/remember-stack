@@ -154,7 +154,39 @@ function diagnosticText({value}:{value:unknown}):string {
   return value!==null&&typeof value==='object'?JSON.stringify(value):String(value);
 }
 
-/** Remove the presenting key if it appears in a diagnostic. */
+const JSON_ESCAPE = /\\(?:u([0-9A-Fa-f]{4})|(["\\/bfnrt]))/g;
+const JSON_SIMPLE_ESCAPES: Record<string, string> = {
+  '"': '"', '\\': '\\', '/': '/', b: '\b', f: '\f', n: '\n', r: '\r', t: '\t',
+};
+/** Decode JSON string escapes leniently, leaving anything else as it is. */
+function jsonUnescaped(text: string): string {
+  return text.replace(JSON_ESCAPE, (_match, hex: string | undefined, simple: string | undefined) =>
+    hex ? String.fromCharCode(parseInt(hex, 16)) : JSON_SIMPLE_ESCAPES[simple as string] as string);
+}
+/** Decode runs of percent escapes as UTF-8, as Python's unquote does. */
+function percentDecoded(text: string): string {
+  return text.replace(/(?:%[0-9A-Fa-f]{2})+/g, run => new TextDecoder().decode(
+    Uint8Array.from(run.match(/%[0-9A-Fa-f]{2}/g) as string[], escape => parseInt(escape.slice(1), 16))));
+}
+/** The text as written and after up to two rounds of URL or JSON decoding. */
+function decodedViews(text: string): Set<string> {
+  const views = new Set([text]);
+  for (let round = 0; round < 2; round += 1) {
+    for (const view of [...views]) {
+      views.add(percentDecoded(view));
+      views.add(jsonUnescaped(view));
+    }
+  }
+  return views;
+}
+
+/**
+ * Remove the presenting key if it appears in a diagnostic.
+ *
+ * Known spellings of the key are replaced where they appear. If the key can
+ * still be recovered by URL or JSON decoding (an encoding no spelling covers),
+ * the whole text is withheld.
+ */
 function redactDiagnostic({value, authorization}: {value: string; authorization: string}): string {
   const secrets = [authorization];
   if (/^bearer /i.test(authorization)) {
@@ -164,18 +196,24 @@ function redactDiagnostic({value, authorization}: {value: string; authorization:
   const patterns: Array<[pattern: string, length: number]> = [];
   for (const secret of secrets) {
     if (!secret) continue;
-    // Python's quote(safe='') leaves only RFC 3986 unreserved characters.
-    const encoded = encodeURIComponent(secret).replace(/[!'()*]/g, character =>
+    // RFC 3986 percent-encoding (Python's quote(safe='')) and encodeURIComponent.
+    const component = encodeURIComponent(secret);
+    const rfc3986 = component.replace(/[!'()*]/g, character =>
       '%' + character.charCodeAt(0).toString(16).toUpperCase());
-    // Fold the hex digits in percent escapes, keeping the key case-sensitive.
-    const percentPattern = escapeLiteral(encoded).replace(/%[0-9A-F]{2}/g, escape =>
-      escape.replace(/[A-F]/g, digit => '[' + digit + digit.toLowerCase() + ']'));
-    patterns.push([percentPattern, encoded.length]);
+    for (const encoded of [rfc3986, component]) {
+      // Fold the hex digits in percent escapes, keeping the key case-sensitive.
+      const percentPattern = escapeLiteral(encoded).replace(/%[0-9A-F]{2}/g, escape =>
+        escape.replace(/[A-F]/g, digit => '[' + digit + digit.toLowerCase() + ']'));
+      patterns.push([percentPattern, encoded.length]);
+    }
     const json = JSON.stringify(secret).slice(1, -1);
     // Also cover JSON serializers that escape non-ASCII UTF-16 code units.
-    const asciiJson = json.replace(/[\u007f-\uffff]/g, character =>
+    const asciiJson = json.replace(/[\u007f-￿]/g, character =>
       '\\u' + character.charCodeAt(0).toString(16).padStart(4, '0'));
-    for (const spelling of [secret, json, asciiJson]) {
+    const escaped = [json, asciiJson];
+    // JSON may also escape "/" as "\/".
+    escaped.push(...escaped.map(spelling => spelling.replace(/\//g, '\\/')));
+    for (const spelling of [secret, ...escaped]) {
       patterns.push([escapeLiteral(spelling), spelling.length]);
     }
   }
@@ -183,6 +221,8 @@ function redactDiagnostic({value, authorization}: {value: string; authorization:
     // Prefer the full bearer value and longer escaped spellings at each position.
     patterns.sort((left, right) => right[1] - left[1]);
     value = value.replace(new RegExp(patterns.map(([pattern]) => pattern).join('|'), 'g'), '[redacted]');
+    const views = decodedViews(value);
+    if (secrets.some(secret => secret && [...views].some(view => view.includes(secret)))) return '[redacted]';
   }
   return value.replace(/(https?:\/\/)[^/\s@]+@/g, '$1[redacted]@');
 }

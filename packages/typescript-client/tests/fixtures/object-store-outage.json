@@ -25,5 +25,27 @@
     "body_prefix": "{\"detail\":{\"code\":\"object_store_unavailable\",\"message\":\"offline\",\"retryable\":",
     "array_depth": 10000,
     "expected_detail": "deployment API returned a malformed structured error"
-  }
+  },
+  "decoded_canaries": [
+    {
+      "request_id": "json slash: fixture.outage+key\\/\\\"\\\\!*'()",
+      "safe_request_id": "json slash: [redacted]"
+    },
+    {
+      "request_id": "uri component: fixture.outage%2Bkey%2F%22%5C!*'()",
+      "safe_request_id": "uri component: [redacted]"
+    },
+    {
+      "request_id": "unicode escape: fixture.outage\\u002bkey/\\\"\\\\!*'()",
+      "safe_request_id": "[redacted]"
+    },
+    {
+      "request_id": "url-encoded json: fixture.outage%2Bkey/%5C%22%5C%5C%21%2A%27%28%29",
+      "safe_request_id": "[redacted]"
+    },
+    {
+      "request_id": "unrelated: Fixture.outage%2Bkey and https://user:pass@example.test/x",
+      "safe_request_id": "unrelated: Fixture.outage%2Bkey and https://[redacted]@example.test/x"
+    }
+  ]
 }

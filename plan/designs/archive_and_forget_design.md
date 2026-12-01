@@ -242,7 +242,8 @@ job simply waits and sweeps again.
 Writers help but are not relied on: revoked work is skipped, every handler checks that its
 attempt is still current before each write, and shared publishers (corpus repair, label and
 profile jobs, K compilation) revalidate the inputs they rendered from at publication and skip a
-hidden document. Whatever slips through is found by the next sweep. A sweep "finds something"
+hidden document. Whatever such a writer slips through under the document's keys is found by the
+next sweep; bytes a refused ingest leaves outside them are a stated limit (§3.9). A sweep "finds something"
 only when it removes forgotten residue; an ordinary rebuild of a clean page or label is not
 residue.
 

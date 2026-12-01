@@ -1024,6 +1024,33 @@ def test_reserved_outage_error_redacts_echoed_credentials_from_diagnostics(
     assert tool_error.request_id == fixture["safe_request_id"]
 
 
+@pytest.mark.parametrize("case", range(5))
+def test_reserved_outage_error_withholds_keys_recoverable_by_decoding(
+    object_store_outage_canary: dict[str, Any], case: int
+) -> None:
+    """A key echoed in any URL or JSON encoding is never recoverable (shared fixture)."""
+    fixture = object_store_outage_canary
+    canary = fixture["decoded_canaries"][case]
+    response = {"detail": {**fixture["response"]["detail"], **canary}}
+    response["detail"].pop("safe_request_id")
+
+    def answer(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(fixture["status_code"], json=response)
+
+    with (
+        MemoryClient(
+            api_key=fixture["api_key"],
+            base_url="http://fixture.test",
+            transport=httpx.MockTransport(answer),
+        ) as client,
+        pytest.raises(MemoryApiError) as caught,
+    ):
+        client.ingest(content=b"hello", filename="note.md")
+
+    assert caught.value.request_id == canary["safe_request_id"]
+    assert map_error(caught.value).request_id == canary["safe_request_id"]
+
+
 def test_readiness_wait_stops_on_reserved_error_with_oversized_integer() -> None:
     """A JSON integer beyond Python's conversion limit must still be rejected."""
     content = (
