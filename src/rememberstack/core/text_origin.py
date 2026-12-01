@@ -13,10 +13,15 @@ from datetime import datetime
 import hashlib
 from typing import Final
 
+from rememberstack.core.blockizer import BLOCKIZER_VERSION_07B
+from rememberstack.core.blockizer import BLOCKIZER_VERSION_07C
 from rememberstack.model import TextOriginMatch
 
 REUSE_IDENTITY_VERSION: Final = "d140-reuse-identity-2"
 """Generation of the identity payload layout; a change re-keys every chunk."""
+
+_BLOCKIZER_ORIGIN_COMPATIBILITY: Final = {BLOCKIZER_VERSION_07C: BLOCKIZER_VERSION_07B}
+"""D162 shares the 07b seed with 07c and checks legacy windows on either side."""
 
 
 def reuse_identity_hash(
@@ -32,9 +37,9 @@ def reuse_identity_hash(
     """The date-free chunk identity used to find its text origin (D140 §5).
 
     The same inputs as the D56 extraction key except any date, plus the
-    blockizer version: ``header_facts`` must never carry a date or an
-    effective period. A toolchain change is therefore a reuse boundary — a
-    chunk under a new blockizer, structurer or extractor matches nothing.
+    blockizer version or its explicitly compatible predecessor. A matching
+    legacy identity requires exact legacy windows for date inheritance.
+    ``header_facts`` excludes dates and effective periods.
     """
     payload = "\x1e".join(
         (
@@ -42,7 +47,7 @@ def reuse_identity_hash(
             "\n".join(own_block_hashes),
             "\n".join(neighbor_block_hashes),
             "\n".join(header_facts),
-            blockizer_version,
+            _BLOCKIZER_ORIGIN_COMPATIBILITY.get(blockizer_version, blockizer_version),
             structurer_version,
             extractor_version,
             "\n".join(provenance_hashes),

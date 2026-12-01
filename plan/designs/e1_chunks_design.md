@@ -85,6 +85,13 @@ returns plain Markdown; docling/PyMuPDF-class tools expose richer structure) —
    exists. Heterogeneity is confined to Markdown *quality*, where it already lived (e0:
    conversion quality gates everything).
 
+The parser gives each block a half-open range of line numbers. It treats LF, CRLF and CR
+as line endings. The blockizer converts those line numbers to character offsets in the
+original `document.md`, counting both characters of CRLF and closing the last unterminated
+line at the end of the document. U+2028, U+2029, U+0085, vertical tab, form feed and the
+ASCII file, group and record separators stay inside the line. A block's span excludes its
+trailing Markdown line endings.
+
 **The block record** (in the `blocks.json` sidecar, one per document version):
 
 ```
@@ -122,11 +129,11 @@ audit/navigation metadata, never a correctness dependency.
 **Determinism, scoped precisely:** blocks = f(`document.md`, `blockizer_version`), and
 `document.md` = f(bytes, `converter_version`). Same bytes through the same toolchain →
 identical blocks — exactly what the D56 version-to-version diff needs, since a lineage's
-versions are converted by the deployment's current router config. The known cost (already the
-D7/D38 rule): a converter swap or blockizer bump changes block hashes document-wide and
-forfeits reuse across that boundary. **Rule: the conversion route is pinned per lineage**
-until a deliberate version bump — the router never silently picks different converters for
-different versions of one lineage.
+versions are converted by the deployment's current router config. The conversion route is
+pinned per lineage until a deliberate toolchain change. A converter change can alter the entire
+rendering. A blockizer bump records the grid that produced the representation. Paid reuse
+uses the keys in §7, including the [D162 compatibility rule](split_oversized_chunks_design.md#3-version-wide-reuse-gate)
+for the `07b` → `07c` offset correction.
 
 **Imperfection tolerance — why blocks can carry identity.** Suppose the converter's Markdown
 merges two paragraphs and the blockizer yields one block where two belong. Nothing breaks:
@@ -140,6 +147,9 @@ blocks and not sections carry identity.
 immutable, content-hash-addressed **coordinate system** everything references by offset
 (claims' `source_span`s, block spans, section spans, chunk spans), mounted read-only for
 agents (D51). `blocks.json` sits beside it in the version's artifact directory (D37/D55).
+Readers use the representation's own block grid. A pre-heading-metadata `07` sidecar
+recovers heading metadata by parsing with `07` offsets, so existing section and chunk spans
+still refer to the same grid.
 Blocks are deliberately **not Postgres rows** (~10⁸ substrate rows nobody queries
 individually); the spine gets only derived keys (§8) — the same bodies-in-GCS/keys-in-PG
 split as D37.
@@ -316,15 +326,21 @@ Both versions must pass the [D162 reuse gate](split_oversized_chunks_design.md#3
   `documents`/`document_versions`/`document_metadata` and the lineage's earlier chunks; never
   LLM-derived). The text origin time (D140) replaces both the `source_modified_at` and the
   `published_at` header facts. It is recorded once when the chunk is created: the
-  smallest `text_origin_at` (ties by version number, ordinal) among chunks of eligible, non-deleted
-  versions of the lineage with the same `reuse_identity_hash` whose `text_origin_at` is known
+  smallest `text_origin_at` (ties prefer `07c`, then version number and ordinal) among
+  chunks of eligible, non-deleted versions of the lineage with the same
+  `reuse_identity_hash` whose `text_origin_at` is known
   and **not later than this version's own date** (so a back-filled older edition never inherits
   a later date) — own and neighbour
   block hashes, non-date header facts, consumed converter-origin hashes,
-  blockizer/structurer/extractor versions, indexed per
-  lineage — otherwise this version's `source_modified_at` or `published_at`. It is immutable
-  and replayed, never recomputed; deleting the origin version later does not change it. The
-  E2 header shows the same value and fresh claims take it as `asserted_at`, so relative dates
+  blockizer reuse generation and the structurer/extractor versions, indexed per
+  lineage. Under [D162](split_oversized_chunks_design.md#text-origin-across-the-offset-correction),
+  `07c` shares the `07b` seed. Every legacy side of the transfer must have exact
+  target and same-section neighbour blocks. A legacy donor's date requires an
+  occurrence of the same identity stamped with its own version date, on a
+  corrected grid or a legacy grid with an exact window.
+  Without an eligible donor, use this version's `source_modified_at` or `published_at`.
+  Origins are immutable and replay uses the recorded date. The E2 header
+  shows the same value and fresh claims take it as `asserted_at`, so relative dates
   in unchanged text stay resolved against the time the text was written, and a dated new
   version reuses its unchanged chunks (with the version's own date in the key, nearly every
   new version would miss every key) — **no LLM *output* participates in the
