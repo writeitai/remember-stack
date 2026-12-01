@@ -1,5 +1,6 @@
 """Receipts recorded while a database session is held are written after it."""
 
+from concurrent.futures import ThreadPoolExecutor
 from contextvars import copy_context
 from decimal import Decimal
 from typing import cast
@@ -99,4 +100,30 @@ def test_held_receipts_are_written_when_the_body_fails() -> None:
             with receipts_after_release():
                 _record(recorder)
                 raise ValueError("read failed")
+    assert recorder.persisted == [1]
+
+
+def test_inherited_threads_record_into_the_open_holder() -> None:
+    """Sibling worker threads of one read share the holder's buffer."""
+    recorder = _Recorder()
+    with open_surface_scope(surface=SurfaceCostKind.SEARCH):
+        with receipts_after_release():
+            with ThreadPoolExecutor(max_workers=3) as pool:
+                for future in [
+                    pool.submit(copy_context().run, _record, recorder) for _ in range(3)
+                ]:
+                    future.result()
+            assert recorder.persisted == []
+        assert sorted(recorder.persisted) == [1, 2, 3]
+
+
+def test_an_unrecordable_receipt_fails_the_read_even_when_the_read_failed() -> None:
+    """Fail closed: the accounting failure is what the caller sees."""
+    recorder = _Recorder(fail={1})
+    with open_surface_scope(surface=SurfaceCostKind.SEARCH):
+        with pytest.raises(SurfaceCostUnrecordedError) as raised:
+            with receipts_after_release():
+                _record(recorder)
+                raise ValueError("read failed")
+    assert isinstance(raised.value.__context__, ValueError)
     assert recorder.persisted == [1]

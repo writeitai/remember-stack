@@ -16,6 +16,7 @@ from uuid import uuid4
 
 from alembic import command
 from alembic.config import Config
+from pydantic import BaseModel
 from pydantic import ValidationError
 import pytest
 from sqlalchemy import create_engine
@@ -73,11 +74,35 @@ def database_url() -> Iterator[str]:
     yield url
 
 
-def test_reads_complete_with_one_session(database_url: str) -> None:
-    """Search, lookup, resolve, operations and graph reads never hold two sessions.
+def _boundaries(answer: object) -> list[object]:
+    """Every ``boundary`` negative anywhere in a read's answer.
 
-    Every provider call still gets its receipt, written once the read has
-    released its session.
+    A read that cannot get a session inside its budget answers ``boundary``
+    instead of raising, so the answers themselves must be checked.
+    """
+    dumped = answer.model_dump(mode="json") if isinstance(answer, BaseModel) else answer
+    found: list[object] = []
+
+    def walk(value: object) -> None:
+        if isinstance(value, dict):
+            if value.get("kind") == "boundary":
+                found.append(value)
+            for item in value.values():
+                walk(item)
+        elif isinstance(value, list | tuple):
+            for item in value:
+                walk(item)
+
+    walk(dumped)
+    return found
+
+
+def test_reads_complete_with_one_session(database_url: str) -> None:
+    """Search, nomination, lookup, resolve, operations and graph reads hold one session.
+
+    Each answer is a real answer (no ``boundary``), each read that embeds made
+    its provider call, and every provider call has its receipt, written once
+    the read released its session.
     """
     single = create_engine(database_url, pool_size=1, max_overflow=0, pool_timeout=3)
     try:
@@ -105,34 +130,60 @@ def test_reads_complete_with_one_session(database_url: str) -> None:
             operation.name.value: operation for operation in CANONICAL_OPERATIONS
         }
 
+        answers: list[object] = []
         for channel in ("semantic", "bm25"):
-            query.search_claims(
-                deployment_id=_DEPLOYMENT_ID, query="who signed it", channel=channel
+            answers.append(
+                query.search_claims(
+                    deployment_id=_DEPLOYMENT_ID, query="claims", channel=channel
+                )
             )
-            query.search_chunks(
-                deployment_id=_DEPLOYMENT_ID, query="who signed it", channel=channel
+            answers.append(
+                query.search_chunks(
+                    deployment_id=_DEPLOYMENT_ID, query="chunks", channel=channel
+                )
             )
-        query.nominate_claims(deployment_id=_DEPLOYMENT_ID, query="nominated claims")
-        query.nominate_chunks(deployment_id=_DEPLOYMENT_ID, query="nominated chunks")
-        query.lookup_observations(
-            deployment_id=_DEPLOYMENT_ID, entity_id=uuid4(), property_query="headcount"
+        answers.append(
+            query.nominate_claims(
+                deployment_id=_DEPLOYMENT_ID, query="nominated claims"
+            )
         )
-        query.resolve(deployment_id=_DEPLOYMENT_ID, name="Acme Corporation")
-        query.claims_about(
-            deployment_id=_DEPLOYMENT_ID, entity="Acme Corporation", query="revenue"
+        answers.append(
+            query.nominate_chunks(
+                deployment_id=_DEPLOYMENT_ID, query="nominated chunks"
+            )
         )
-        for name in ("claims_and_sources_context", "facts_context", "combined_context"):
-            executor.execute(
+        answers.append(
+            query.lookup_observations(
                 deployment_id=_DEPLOYMENT_ID,
-                operation=operations[name],
-                arguments={"query": f"{name} question"},
+                entity_id=uuid4(),
+                property_query="headcount",
             )
-        graph.neighborhood(entity_id=uuid4())
-        graph.path(from_entity_id=uuid4(), to_entity_id=uuid4())
-        graph.citation_path(from_doc_id=uuid4(), to_doc_id=uuid4())
+        )
+        answers.append(query.resolve(deployment_id=_DEPLOYMENT_ID, name="Acme"))
+        for name in ("claims_and_sources_context", "facts_context", "combined_context"):
+            answers.append(
+                executor.execute(
+                    deployment_id=_DEPLOYMENT_ID,
+                    operation=operations[name],
+                    arguments={"query": f"{name} question"},
+                )
+            )
+        answers.append(graph.neighborhood(entity_id=uuid4()))
+        answers.append(graph.path(from_entity_id=uuid4(), to_entity_id=uuid4()))
+        answers.append(graph.citation_path(from_doc_id=uuid4(), to_doc_id=uuid4()))
 
-        # The proof needs reads that embed inside their snapshot.
-        assert len(provider.embedded_texts) >= 6, provider.embedded_texts
+        assert [_boundaries(answer) for answer in answers] == [[] for _ in answers]
+        for text_ in (
+            "claims",
+            "chunks",
+            "nominated claims",
+            "nominated chunks",
+            "Acme",
+            "claims_and_sources_context question",
+            "facts_context question",
+            "combined_context question",
+        ):
+            assert text_ in provider.embedded_texts, (text_, provider.embedded_texts)
         with single.connect() as connection:
             receipts = connection.execute(
                 text("SELECT count(*) FROM surface_cost_ledger")

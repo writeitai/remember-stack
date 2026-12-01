@@ -304,6 +304,15 @@ Persist algorithm:
    the held session itself: a snapshot is read-only, and its transaction can
    be rolled back after the call.
 
+   The same rule covers the operation's other reads. Inside an operation,
+   the layer gate (D143 §7.2) and the archived-document marks (D159) read
+   the operation's snapshot instead of opening another session, and the
+   facts operation checks its layer before it opens its snapshot. So an
+   interactive retrieval read holds one spine session at a time. The SQL
+   sandbox is the one read that holds two by contract: its query-role
+   transaction and the P1 snapshot that imports it (D142 §8.2). Its receipts
+   are written after both have closed.
+
    Failure semantics stay those of steps 4–5: every buffered receipt is
    attempted; if any could be neither written nor marked lost, the release
    raises `SurfaceCostUnrecordedError` (HTTP 503), also when the read itself
@@ -736,9 +745,11 @@ The parts of the original D92 contract that remain binding:
 - Force insert **and** `persist_failures` upsert to fail → query
   raises `SurfaceCostUnrecordedError` / HTTP 503.
 - With every engine a one-session pool, semantic and BM25 search, nomination,
-  observation lookup, resolve, `claims_about`, the three context operations and
-  the graph reads complete, and every provider call has its receipt
-  (`test_read_session_budget_pg.py`). A semantic search's receipt is written
+  observation lookup, resolve, the three context operations and the graph reads
+  answer without a `boundary`, each embedding read makes its provider call, and
+  every provider call has its receipt (`test_read_session_budget_pg.py`). A SQL
+  sandbox SRF's receipt is written after the sandbox's connection has closed
+  (`test_query_sandbox_batch_c.py`). A semantic search's receipt is written
   only after its snapshot is released. Held receipts: nested holders write
   once at the outermost release; a receipt after the release is written at
   once; every held receipt is attempted before an unrecordable one fails the

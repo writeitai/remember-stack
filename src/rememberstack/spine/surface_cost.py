@@ -226,6 +226,9 @@ class SqlSurfaceCostRecorder:
         deployment_id: UUID,
     ) -> None:
         """Insert one allowlisted receipt or raise if no loss signal is durable."""
+        # The two anomaly counters below (wiring corruption, a missing scope)
+        # are written at once even inside receipts_after_release(); a valid
+        # read always has a scope and its own deployment.
         if deployment_id != self._deployment_id:
             _logger.exception(
                 "surface_cost_deployment_mismatch",

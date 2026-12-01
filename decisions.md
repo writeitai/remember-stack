@@ -9305,7 +9305,10 @@ recorded inside it are prepared at the provider call and written in their
 own short transactions after the outermost holder has released its session.
 D91's persist and fail-closed rules are unchanged: every held receipt is
 attempted, and one that can be neither written nor marked lost fails the
-request with `surface_cost_unrecorded`.
+request with `surface_cost_unrecorded`. Inside an operation, the layer gate
+(D143 §7.2) and the archived-document marks (D159) read the operation's own
+snapshot instead of opening another session, and the facts operation checks
+its layer before it opens its snapshot.
 
 **Alternatives.** Writing the receipt on the held session: a snapshot is
 read-only and can roll back, and D91 forbids piggy-backing an interactive
@@ -9315,8 +9318,12 @@ coverage loops. Buffering every receipt until the request scope ends: setup
 and archive scopes run long profile backfills whose receipts would then wait
 for the whole run.
 
-**Consequences.** A read path holds one spine session at a time, proven by a
-test that runs every interactive read family over one-session pools.
+**Consequences.** Interactive retrieval reads (search, nomination, lookup,
+resolve, the context operations, graph) hold one spine session at a time,
+proven by a test that runs each of them over one-session pools and checks that
+every answer is a real answer. The SQL sandbox keeps its two sessions by
+contract (its query-role transaction and the P1 snapshot that imports it,
+D142 §8.2); its cost receipts no longer add a third.
 Receipts carry a later `occurred_at`; a process that dies before the release
 loses that read's receipts without a `persist_failures` signal, within the
 operation's database deadline. Worker paths (D67) and profile refreshes in
