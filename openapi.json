@@ -6243,7 +6243,7 @@
   },
   "info": {
     "title": "RememberStack query API",
-    "version": "0.22.9"
+    "version": "0.22.10"
   },
   "openapi": "3.1.0",
   "paths": {
