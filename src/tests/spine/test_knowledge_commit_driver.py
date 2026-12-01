@@ -758,13 +758,13 @@ def test_a_lost_commit_lease_does_not_replace_the_cycle_error(
 ) -> None:
     """A release that finds the lease lost is logged; the cycle error propagates."""
     cycle_error = RuntimeError("simulated cycle failure")
-    # Release the lock, but report it as already lost.
+    # Release the lock, but report it as already lost (NOT is never constant-folded).
     monkeypatch.setattr(
         knowledge_module,
         "_RELEASE_COMMIT_LEASE",
         text(
-            "SELECT pg_advisory_unlock(hashtextextended('k-commit:'"
-            " || CAST(:deployment_id AS text), 0)) AND false"
+            "SELECT NOT pg_advisory_unlock(hashtextextended('k-commit:'"
+            " || CAST(:deployment_id AS text), 0))"
         ),
     )
 
