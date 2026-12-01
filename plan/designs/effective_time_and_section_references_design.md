@@ -518,12 +518,10 @@ readers treat it as unknown (`changed = null`, and `section_history` reports `no
 
 ## 5. Reuse across versions: text origin time
 
-D56 keys extraction reuse on stable inputs. On `main`, the "stable header facts" in
-`extraction_input_hash` include both `source_modified_at` and `published_at` of the version
-(`e1.py:629-635`), the E2 header shows `source_modified_at or published_at` (`e2.py:1741-1749`)
-and claims take the same value as `asserted_at` (`e2.py:1293-1296`). Since nearly every new
-version has a new modification time, no chunk of a new version matches the previous version,
-and D56's "cost proportional to the edit" does not hold.
+D56 keys extraction reuse on stable inputs. Before D140, the key included the
+version's `source_modified_at` and `published_at`. A new modification time changed
+the extraction key even for unchanged text. D140 lets a chunk retain the date of
+the occurrence whose text it carries forward.
 
 **One per-chunk date.** Each chunk gets `text_origin_at`, and it replaces the version date in
 all three places: the reuse key (replacing *both* `source_modified_at` and `published_at`
@@ -547,10 +545,14 @@ reuse_identity_hash)`.
    `reuse_identity_hash`, belongs to a version that is non-deleted at this moment, and has a
    known `text_origin_at` that is **not later than `d`**. Both versions must also pass the
    [D162 reuse gate](split_oversized_chunks_design.md#3-version-wide-reuse-gate).
-   A `07c` chunk also requires a compatible grid from a `07` or `07b` donor.
+   For a `07c` receiver, inspect the [legacy windows](split_oversized_chunks_design.md#text-origin-across-the-offset-correction).
+   The target block run and its immediate same-section neighbour runs must have the
+   same spans and hashes in the saved grid and the corrected parse of that representation.
+   If any retained matching legacy window is inexact, reject every legacy date for that
+   identity. An exact window may have inherited the date of the inexact occurrence.
    If `d` is unknown there is no eligible match;
 3. with eligible matches, the new chunk's `text_origin_at` is the smallest of their
-   `text_origin_at` (ties broken by `version_no`, then `ordinal`). Otherwise `text_origin_at = d`
+   `text_origin_at` (ties prefer `07c`, then `version_no` and `ordinal`). Otherwise `text_origin_at = d`
    (possibly `NULL`, today's "date unknown"). E2 applies its own reuse lookups.
 
 `text_origin_at` is **recorded once and immutable**, like the `asserted_at` it feeds. It is
@@ -561,9 +563,12 @@ claims were already stamped with it and D135 retires testimony, not timestamps. 
 testimony (D55's refinement).
 
 A toolchain change that changes the reuse identity starts a new origin date.
-[D162](split_oversized_chunks_design.md#3-version-wide-reuse-gate) keeps the
-`07b` blockizer value in the `07c` identity so matches from compatible
-legacy grids can preserve their dates across the offset correction.
+[D162](split_oversized_chunks_design.md#text-origin-across-the-offset-correction)
+keeps the `07b` seed in the `07c` identity so exact `07b` windows can preserve
+their dates. The `07` seed defines a separate origin generation. Saved-grid replay
+still uses the recorded `07` or `07b` coordinates. Legacy assignments remain as
+recorded. If an inexact legacy occurrence's rows are removed, the lookup cannot
+detect or correct dates inherited from it.
 
 **Why this is correct.** An inherited date can preserve a Selection key and keep relative expressions anchored to a date no
 later than the version's own — the date of the earliest known version, among those not dated

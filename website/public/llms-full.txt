@@ -835,11 +835,14 @@ once and never changes. `chunks_live.text_origin_at` in the
 [query space](https://remember.dev/docs/reference/query-space#chunks_live) shows it. Passages
 saved before text origin tracking have no date to pass on.
 
-Across the Markdown offset fix, older readings remain eligible when their
-Markdown contains none of the extra line separators Python recognizes, such
-as U+2028. An older reading with one of these separators can have truncated
-passages. If all matches for a passage come from such readings, the first
-corrected version uses its own date and extracts the passage again.
+Across the Markdown offset fix, the engine compares each matching older
+passage and its same-section neighbors with the corrected parse of that
+reading. A separator such as U+2028 can truncate some passages and leave
+others exact. If any matching older passage or neighbor has a different
+span or block hash, the engine rejects the dates from older grids for
+that match. The date may already have passed to a later version with an exact span.
+If there is no eligible match from a corrected grid, the new version uses
+its own date and extracts the passage again.
 
 ## Re-ingesting the same bytes: `created=false`
 
@@ -9306,9 +9309,12 @@ With Qwen3-Embedding-8B pinned to OpenRouter's `nebius/bf16` route with zero
 data retention and fallbacks off, new chunk grids split passages that exceed
 16,384 model tokens. Adding the same sole host to the provider order also
 activates these checks. Error-only HTTP 200 capacity responses can retry even
-when they carry a request ID. Other HTTP 200 replies that report an error
-without vectors or usage use the stage's retry budget. A timeout code of
+when they carry a request ID. If the reply carries an inner `402` with
+`in_flight_budget_exhausted`, the adapter uses its bounded credit-reservation
+retry and honors `Retry-After` within that bound. Other HTTP 200 replies that
+report an error without vectors or usage use the stage's retry budget. A timeout code of
 `408` inside the reply uses dependency backoff and appears in `last_error`.
+Without a valid inner HTTP status, the error is reported as status `200`.
 An input above the ceiling or an explicit size code from OpenRouter or its
 upstream provider dead-letters as `embedding.input_too_large`.
 The size code takes precedence over a wrapper's generic rejection or capacity status.

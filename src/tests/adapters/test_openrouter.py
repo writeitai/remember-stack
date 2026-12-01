@@ -3194,6 +3194,7 @@ def test_d162_upstream_size_rejection_takes_precedence(
         ({"code": 408}, False, 408),
         ({"code": "408"}, True, 408),
         ("upstream timeout", False, 200),
+        ("upstream timeout", True, 200),
         ({"code": 408.0}, False, 200),
         ({"code": 600}, False, 200),
         ({"code": 400}, False, 400),
@@ -3205,6 +3206,7 @@ def test_d162_upstream_size_rejection_takes_precedence(
         "timeout",
         "timeout-with-usage",
         "string-error",
+        "string-error-with-usage",
         "non-integer-code",
         "out-of-range-code",
         "bare-400",
@@ -3295,26 +3297,46 @@ def test_d162_embedding_null_error_with_missing_usage_is_an_accounting_error() -
 
 
 @pytest.mark.parametrize(
-    ("status", "error", "expected_status"),
+    ("status", "error", "expected_status", "retry_after", "expected_wait"),
     [
-        (429, {"code": 429, "message": "rate limit"}, 429),
+        (429, {"code": 429, "message": "rate limit"}, 429, "3600", 30.0),
         (
             502,
             {"code": 502, "metadata": {"raw": {"error": {"type": "invalid_input"}}}},
             502,
+            "3600",
+            30.0,
         ),
-        (200, {"code": 503, "message": "overloaded"}, 503),
+        (200, {"code": 503, "message": "overloaded"}, 503, "3600", 30.0),
+        (
+            200,
+            {"code": "402", "metadata": {"reason": "in_flight_budget_exhausted"}},
+            402,
+            "17",
+            17.0,
+        ),
+        (
+            200,
+            {"code": 402, "metadata": {"reason": "in_flight_budget_exhausted"}},
+            402,
+            "3600",
+            120.0,
+        ),
     ],
     ids=[
         "throttle",
         "gateway-with-unqualified-code",
         "success-envelope-with-capacity-error",
+        "success-envelope-with-credit-throttle",
+        "credit-throttle-wait-cap",
     ],
 )
 def test_d162_capacity_retries_stay_bounded(
     status: int,
     error: dict[str, object],
     expected_status: int,
+    retry_after: str,
+    expected_wait: float,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     from rememberstack.adapters import openrouter
@@ -3329,7 +3351,7 @@ def test_d162_capacity_retries_stay_bounded(
 
     def reject(_: httpx.Request) -> httpx.Response:
         return httpx.Response(
-            status, headers={"Retry-After": "3600"}, json={"error": error}
+            status, headers={"Retry-After": retry_after}, json={"error": error}
         )
 
     provider._client.close()
@@ -3346,7 +3368,7 @@ def test_d162_capacity_retries_stay_bounded(
                 )
             )
     assert rejected.value.status_code == expected_status
-    assert waits == [30.0, 30.0, 30.0]
+    assert waits == [expected_wait] * 3
 
 
 @pytest.mark.parametrize(

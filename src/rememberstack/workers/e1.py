@@ -8,6 +8,7 @@ on the spine.
 """
 
 from datetime import datetime
+from functools import lru_cache
 import json
 from typing import Final
 from uuid import UUID
@@ -23,7 +24,7 @@ from rememberstack.core import chunker_version
 from rememberstack.core import ChunkerParams
 from rememberstack.core import extraction_input_hash
 from rememberstack.core import pack_blocks
-from rememberstack.core.blockizer import legacy_line_grid_is_compatible
+from rememberstack.core.blockizer import legacy_block_exactness
 from rememberstack.core.embedding_input_policy import EMBEDDING_INPUT_POLICY_VERSION
 from rememberstack.core.embedding_input_policy import EmbeddingInputRender
 from rememberstack.core.embedding_input_policy import location_facts_json
@@ -143,6 +144,9 @@ class ChunkHandler:
         self._params = params
         self._chunker_version = chunker_version(params=params)
         self._hosted_embedding = hosted_embedding
+        self._legacy_block_exactness = lru_cache(maxsize=32)(
+            self._load_legacy_block_exactness
+        )
 
     def handle(self, *, work: ClaimedWork, meter: CostMeterPort) -> HandlerOutcome:
         """Pack one representation into chunks and chain the embed stage.
@@ -228,13 +232,21 @@ class ChunkHandler:
             identities=identities,
             has_split=any(chunk.span_kind == "split" for chunk in packed),
             build_records=build_records,
-            legacy_grid_is_compatible=self._legacy_grid_is_compatible,
+            load_legacy_block_exactness=self._legacy_block_exactness,
         )
         return _embed_follow_up(work=work, source=source)
 
-    def _legacy_grid_is_compatible(self, markdown_uri: str) -> bool:
-        markdown = self._artifact_store.read_bytes(key=ObjectKey(markdown_uri))
-        return legacy_line_grid_is_compatible(document_md=markdown.decode("utf-8"))
+    def _load_legacy_block_exactness(
+        self, _representation_id: UUID, markdown_uri: str, blocks_uri: str
+    ) -> tuple[bool, ...]:
+        """Load immutable artifacts once and retain only per-block comparisons."""
+        document_md = self._artifact_store.read_bytes(key=ObjectKey(markdown_uri))
+        blocks_doc = json.loads(
+            self._artifact_store.read_bytes(key=ObjectKey(blocks_uri))
+        )
+        return legacy_block_exactness(
+            blocks_doc=blocks_doc, document_md=document_md.decode("utf-8")
+        )
 
     def _fit_packed(
         self,

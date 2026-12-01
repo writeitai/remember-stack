@@ -10,6 +10,7 @@ from datetime import datetime
 from datetime import UTC
 from functools import partial
 from typing import Any
+from unittest.mock import Mock
 from uuid import UUID
 
 import pytest
@@ -20,6 +21,9 @@ from rememberstack.core.blockizer import BLOCKIZER_VERSION_07
 from rememberstack.core.blockizer import BLOCKIZER_VERSION_07B
 from rememberstack.model import DocumentUpload
 from rememberstack.model import IngestedVersion
+from rememberstack.model import ObjectKey
+from rememberstack.model import PipelineStage
+from rememberstack.workers import ChunkHandler
 from rememberstack.workers import e0
 from tests.workers.test_reuse_lifecycle import _DEPLOYMENT_ID
 from tests.workers.test_reuse_lifecycle import _paragraphs
@@ -35,6 +39,17 @@ _JAN_2024 = datetime(2024, 1, 10, tzinfo=UTC)
 _FEB_2024 = datetime(2024, 2, 10, tzinfo=UTC)
 _NOV_2025 = datetime(2025, 11, 10, tzinfo=UTC)
 _MAR_2026 = datetime(2026, 3, 1, tzinfo=UTC)
+
+
+def _use_legacy_blockizer(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(e0, "BLOCKIZER_VERSION", BLOCKIZER_VERSION_07B)
+    monkeypatch.setattr(
+        e0,
+        "blockize",
+        partial(
+            blocks_from_sidecar, blocks_doc={"blockizer_version": BLOCKIZER_VERSION_07}
+        ),
+    )
 
 
 def _observe(
@@ -62,7 +77,8 @@ def _chunks(*, rig: _ReuseRig, version_id: UUID) -> list[dict[str, Any]]:
         rows = (
             connection.execute(
                 text(
-                    "SELECT chunk_id, ordinal, chunk_content_hash, char_start, char_end,"
+                    "SELECT chunk_id, representation_id, section_id, ordinal,"
+                    " chunk_content_hash, char_start, char_end,"
                     " extraction_input_hash, reuse_identity_hash, text_origin_at"
                     " FROM chunks WHERE version_id = :v ORDER BY ordinal"
                 ),
@@ -179,22 +195,26 @@ def test_blockizer_upgrade_skips_truncated_origin_donors(
     january = "We ship tomorrow\u2028if the audit passes."
     february = "We ship\u2028 tomorrow"
     with monkeypatch.context() as legacy:
-        legacy.setattr(e0, "BLOCKIZER_VERSION", BLOCKIZER_VERSION_07B)
-        legacy.setattr(
-            e0,
-            "blockize",
-            partial(
-                blocks_from_sidecar,
-                blocks_doc={"blockizer_version": BLOCKIZER_VERSION_07},
-            ),
-        )
+        _use_legacy_blockizer(legacy)
         first = _observe(rig=rig, content=january, modified_at=_JAN_2024)
         rig.drain()
+    [truncated] = _chunks(rig=rig, version_id=first.version_id)
+    source = rig.chunk_catalog.chunk_source(
+        representation_id=truncated["representation_id"]
+    )
+    legacy_reads: list[str] = []
+    read_bytes = rig.artifact_store.read_bytes
+
+    def track_legacy_reads(*, key: ObjectKey) -> bytes:
+        if key.root in (source.markdown_uri, source.blocks_uri):
+            legacy_reads.append(key.root)
+        return read_bytes(key=key)
+
+    monkeypatch.setattr(rig.artifact_store, "read_bytes", track_legacy_reads)
     before_february = rig.selection_calls()
     second = _observe(rig=rig, content=february, modified_at=_FEB_2024)
     rig.drain()
 
-    [truncated] = _chunks(rig=rig, version_id=first.version_id)
     [corrected] = _chunks(rig=rig, version_id=second.version_id)
     assert january[truncated["char_start"] : truncated["char_end"]] == (
         "We ship tomorrow\u2028"
@@ -216,6 +236,164 @@ def test_blockizer_upgrade_skips_truncated_origin_donors(
     assert inherited["reuse_identity_hash"] == corrected["reuse_identity_hash"]
     assert inherited["text_origin_at"] == _FEB_2024
     assert rig.selection_calls() == before_third
+    # January still ranks ahead of corrected February, but its artifact
+    # comparisons survive across the two CHUNK jobs in this worker.
+    assert legacy_reads == [source.markdown_uri, source.blocks_uri]
+
+
+@pytest.mark.parametrize("tombstone", (False, True))
+def test_blockizer_upgrade_rejects_dates_inherited_through_exact_legacy_windows(
+    rig: _ReuseRig, monkeypatch: pytest.MonkeyPatch, tombstone: bool
+) -> None:
+    january = "We ship tomorrow\u2028if the audit passes."
+    # The extra space matches the length and origin hash of January's slice
+    # without changing the block hash. February's legacy grid is exact.
+    february = "We ship  tomorrow"
+    with monkeypatch.context() as legacy:
+        _use_legacy_blockizer(legacy)
+        first = _observe(rig=rig, content=january, modified_at=_JAN_2024)
+        rig.drain()
+        second = _observe(rig=rig, content=february, modified_at=_FEB_2024)
+        rig.drain()
+    if tombstone:
+        # A retained row can explain the inherited date even after its version
+        # stops being eligible to donate.
+        with rig.engine.begin() as connection:
+            connection.execute(
+                text(
+                    "UPDATE document_versions SET deleted_at = now() WHERE version_id = :v"
+                ),
+                {"v": first.version_id},
+            )
+    [inexact] = _chunks(rig=rig, version_id=first.version_id)
+    [inherited] = _chunks(rig=rig, version_id=second.version_id)
+    assert january[: inexact["char_end"]] == "We ship tomorrow\u2028"
+    assert february[: inherited["char_end"]] == february
+    assert inherited["text_origin_at"] == inexact["text_origin_at"] == _JAN_2024
+
+    before_march = rig.selection_calls()
+    third = _observe(rig=rig, content="We ship\u2028 tomorrow", modified_at=_MAR_2026)
+    rig.drain()
+    [corrected] = _chunks(rig=rig, version_id=third.version_id)
+    assert corrected["reuse_identity_hash"] == inherited["reuse_identity_hash"]
+    assert corrected["reuse_identity_hash"] == inexact["reuse_identity_hash"]
+    assert corrected["text_origin_at"] == _MAR_2026
+    assert rig.selection_calls() == before_march + 1
+    assert _asserted_at(rig=rig, chunk_id=corrected["chunk_id"], minted=True) == {
+        _MAR_2026
+    }
+
+
+def test_blockizer_upgrade_checks_same_section_neighbors(
+    rig: _ReuseRig, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # The packer's token budget separates the two paragraphs in one section.
+    target = (
+        "Stable target "
+        + "in the report " * 5
+        + "confirmed by the audit team this week."
+    )
+    with monkeypatch.context() as legacy:
+        _use_legacy_blockizer(legacy)
+        first = _observe(
+            rig=rig,
+            content=target + "\n\nWe ship tomorrow\u2028if the audit passes.",
+            modified_at=_JAN_2024,
+        )
+        rig.drain()
+    second = _observe(
+        rig=rig, content=target + "\n\nWe ship  tomorrow", modified_at=_FEB_2024
+    )
+    rig.drain()
+
+    old_target, old_neighbor = _chunks(rig=rig, version_id=first.version_id)
+    new_target, new_neighbor = _chunks(rig=rig, version_id=second.version_id)
+    assert old_target["section_id"] == old_neighbor["section_id"]
+    assert new_target["section_id"] == new_neighbor["section_id"]
+    assert old_target["char_end"] == new_target["char_end"] == len(target)
+    assert old_target["reuse_identity_hash"] == new_target["reuse_identity_hash"]
+    assert new_target["text_origin_at"] == _FEB_2024
+
+
+@pytest.mark.parametrize("rolling_upgrade", (False, True))
+def test_legacy_origin_reads_and_locked_recheck(
+    rig: _ReuseRig, monkeypatch: pytest.MonkeyPatch, rolling_upgrade: bool
+) -> None:
+    with monkeypatch.context() as legacy:
+        _use_legacy_blockizer(legacy)
+        first = _observe(rig=rig, content="We ship  tomorrow", modified_at=_JAN_2024)
+        rig.drain()
+    [donor] = _chunks(rig=rig, version_id=first.version_id)
+    source = rig.chunk_catalog.chunk_source(
+        representation_id=donor["representation_id"]
+    )
+    handler = rig.worker._registry.handler_for(stage=PipelineStage.CHUNK)
+    assert isinstance(handler, ChunkHandler)
+    read_bytes = rig.artifact_store.read_bytes
+    legacy_reads: list[str] = []
+
+    def read_donor_without_lock(*, key: ObjectKey) -> bytes:
+        if key.root == source.markdown_uri:
+            legacy_reads.append(key.root)
+            with rig.engine.begin() as connection:
+                connection.execute(
+                    text(
+                        "SELECT doc_id FROM documents WHERE doc_id=:d FOR UPDATE NOWAIT"
+                    ),
+                    {"d": first.doc_id},
+                ).scalar_one()
+                if rolling_upgrade:
+                    # A second packing generation can publish during the
+                    # artifact read. Its row sorts after the checked donor.
+                    connection.execute(
+                        text("""
+                            INSERT INTO chunks (
+                                chunk_id, deployment_id, doc_id, version_id, representation_id,
+                                section_id, ordinal, block_start, block_end, chunk_content_hash,
+                                extraction_input_hash, char_start, char_end, chunker_version,
+                                reuse_identity_hash, text_origin_at
+                            )
+                            SELECT :new, deployment_id, doc_id, version_id, representation_id,
+                                   section_id, ordinal, block_start, block_end, chunk_content_hash,
+                                   extraction_input_hash, char_start, char_end, 'rolling-generation',
+                                   reuse_identity_hash, text_origin_at
+                            FROM chunks WHERE chunk_id=:original
+                        """),
+                        {
+                            "new": UUID(int=(1 << 128) - 1),
+                            "original": donor["chunk_id"],
+                        },
+                    )
+        return read_bytes(key=key)
+
+    chunk_artifacts = Mock(wraps=rig.artifact_store)
+    chunk_artifacts.read_bytes.side_effect = read_donor_without_lock
+    monkeypatch.setattr(handler, "_artifact_store", chunk_artifacts)
+    second = _observe(rig=rig, content="We ship\u2028 tomorrow", modified_at=_FEB_2024)
+    rig.drain()
+    [corrected] = _chunks(rig=rig, version_id=second.version_id)
+    identity = corrected["reuse_identity_hash"]
+    assert identity == donor["reuse_identity_hash"]
+    assert legacy_reads == [source.markdown_uri]
+    if rolling_upgrade:
+        assert corrected["text_origin_at"] == _FEB_2024
+        return
+
+    assert corrected["text_origin_at"] == _JAN_2024
+    matches = rig.chunk_catalog.text_origin_matches(
+        deployment_id=_DEPLOYMENT_ID,
+        doc_id=first.doc_id,
+        version_id=second.version_id,
+        reuse_identity_hashes=(identity,),
+        not_after=_MAR_2026,
+    )
+    assert matches[identity].version_no == 2  # 07c wins the date tie.
+    handler._legacy_block_exactness.cache_clear()
+    third = _observe(rig=rig, content="We\u2028 ship tomorrow", modified_at=_MAR_2026)
+    rig.drain()
+    [inherited] = _chunks(rig=rig, version_id=third.version_id)
+    assert inherited["text_origin_at"] == _JAN_2024
+    assert legacy_reads == [source.markdown_uri]  # No reads even on a cold cache.
 
 
 def test_back_filled_older_edition_is_extracted_afresh(rig: _ReuseRig) -> None:

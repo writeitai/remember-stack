@@ -40,8 +40,6 @@ Python-only line separators are identical to ``07b`` (D162).
 MARKDOWN_LINE_END = re.compile(r"\r\n?|\n")
 """The line endings recognized by the pinned Markdown parser."""
 
-_PYTHON_ONLY_LINE_END = re.compile(r"[\v\f\x1c-\x1e\x85\u2028\u2029]")
-
 _ATOMIC_CONTAINERS: Final = {
     "table_open": ("table_close", BlockType.TABLE),
     "blockquote_open": ("blockquote_close", BlockType.QUOTE),
@@ -80,9 +78,19 @@ def blocks_from_sidecar(
     return blockize(document_md=document_md)
 
 
-def legacy_line_grid_is_compatible(*, document_md: str) -> bool:
-    """Certify a legacy donor by the line endings in its original Markdown."""
-    return _PYTHON_ONLY_LINE_END.search(document_md) is None
+def legacy_block_exactness(
+    *, blocks_doc: dict[str, object], document_md: str
+) -> tuple[bool, ...]:
+    """Compare stored legacy block spans and hashes with the corrected grid."""
+    stored = blocks_doc["blocks"]
+    assert isinstance(stored, list)
+    # Both generations emit the same parser tokens in the same order. Read
+    # only the coordinate and hash fields shared by 07 and 07b sidecars.
+    return tuple(
+        (old["ordinal"], old["char_start"], old["char_end"], old["block_hash"])
+        == (new.ordinal, new.char_start, new.char_end, new.block_hash)
+        for old, new in zip(stored, blockize(document_md=document_md), strict=False)
+    )
 
 
 def blockize(*, document_md: str) -> tuple[Block, ...]:

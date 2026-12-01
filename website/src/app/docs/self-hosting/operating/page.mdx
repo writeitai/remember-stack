@@ -91,9 +91,12 @@ With Qwen3-Embedding-8B pinned to OpenRouter's `nebius/bf16` route with zero
 data retention and fallbacks off, new chunk grids split passages that exceed
 16,384 model tokens. Adding the same sole host to the provider order also
 activates these checks. Error-only HTTP 200 capacity responses can retry even
-when they carry a request ID. Other HTTP 200 replies that report an error
-without vectors or usage use the stage's retry budget. A timeout code of
+when they carry a request ID. If the reply carries an inner `402` with
+`in_flight_budget_exhausted`, the adapter uses its bounded credit-reservation
+retry and honors `Retry-After` within that bound. Other HTTP 200 replies that
+report an error without vectors or usage use the stage's retry budget. A timeout code of
 `408` inside the reply uses dependency backoff and appears in `last_error`.
+Without a valid inner HTTP status, the error is reported as status `200`.
 An input above the ceiling or an explicit size code from OpenRouter or its
 upstream provider dead-letters as `embedding.input_too_large`.
 The size code takes precedence over a wrapper's generic rejection or capacity status.

@@ -76,14 +76,15 @@ For D140, also check the receiver's final grid awaiting insert.
 
 | Reused product | Existing lookup |
 |---|---|
-| E1 vectors | [`ChunkCatalog.replay_or_copy_embeddings`](../../src/rememberstack/spine/chunk_catalog.py#L299) |
+| E1 vectors | [`ChunkCatalog.replay_or_copy_embeddings`](../../src/rememberstack/spine/chunk_catalog.py#L346) |
 | E2 Selection | [`SelectionCatalog.prior`](../../src/rememberstack/spine/selection_catalog.py#L102-L138) |
 | E2 Claimify | [`ClaimCatalog.prior_extracted_chunk`](../../src/rememberstack/spine/claim_catalog.py#L62-L100) |
-| D140 dates | [`ChunkCatalog.text_origin_matches`](../../src/rememberstack/spine/chunk_catalog.py#L130) |
+| D140 dates | [`ChunkCatalog.save_grid`](../../src/rememberstack/spine/chunk_catalog.py#L92) |
 
-CHUNK packs outside the lock. In a `READ COMMITTED` transaction it locks the
-lineage row in `documents` exclusively. Statements issued after acquiring the
-lock replay a saved grid or resolve D140 dates and insert the complete grid.
+CHUNK packs and checks legacy donor artifacts outside the lock. In a
+`READ COMMITTED` transaction it locks the lineage row in `documents` exclusively.
+Statements issued after acquiring the lock replay a saved grid or resolve
+D140 dates and insert the complete grid.
 The gate takes effect at grid commit, even before the representation becomes current.
 E1/E2 reuse writers take a shared lock on that row, recheck both versions in a fresh
 `READ COMMITTED` statement and hold the lock through commit. The recheck, vector copy
@@ -101,25 +102,52 @@ Missing results for a split version run fresh under existing skip rules. New chu
 version take its `source_modified_at` or `published_at` (`NULL` if undated). Eligible pairs
 keep keys, ranking and remapping.
 
-`07c` shares the `07b` blockizer value in the text-origin hash. Both generations use the
-same block text normalization. A plain version bump in that hash would give unchanged
-chunks a new origin date on the next dated version and repeat paid Selection and Claimify.
-An old truncated slice can match those hashes too. A `07c` chunk can inherit an origin
-from a matching `07` or `07b` representation only if its `document.md` is free of
-Python-only line separators (`\v`, `\f`, `\x1c`, `\x1d`, `\x1e`, `\x85`,
-`\u2028`, `\u2029`). Their absence guarantees that the old and corrected offset maps
-agree. Check each legacy donor's Markdown once per CHUNK job and choose the earliest
-compatible match. Matching `07c` donors use the normal date and reuse checks.
+### Text origin across the offset correction
 
-If a lineage has matching history only on an affected legacy grid, the first corrected
-version takes its own date and can repeat Selection and Claimify even for matching
-content. Subsequent eligible versions can inherit from the corrected grid. When an offset
-repair changes the normalized text of a block, the chunk and its same-section neighbours
-receive the applicable new text-origin and Selection keys. Claimify's key also sees
-those changes in its preceding-eight-chunk window. Vectors match chunk content and exact rendered
-embedding text under the same policy and model. Section summaries match their rendered
-blocks, child lines and prompt configuration. If the repair creates a split row, the
-version-wide gate applies to vectors, Selection, Claimify and origin inheritance.
+`07c` shares the `07b` seed in the text-origin hash. Both use the same block text
+normalization. A fresh seed would make the next dated version repeat Selection and
+Claimify for unchanged chunks. The older `07` seed forms a separate origin generation.
+Saved-grid replay supports both `07` and `07b` using their original coordinates.
+
+A matching legacy window is exact when every block in the target chunk and in its
+immediate previous and next same-section chunks has the same `(char_start, char_end)`
+and `block_hash` as the corresponding block in the `07c` parse of that representation's
+own `document.md`. These are the chunks whose hashes enter `reuse_identity_hash`.
+The comparison allows a separator elsewhere in the document and a U+2028 at EOF
+that leaves the spans unchanged.
+
+An inexact legacy window rules out all legacy donors for that identity. For example,
+a truncated January occurrence of “We ship tomorrow” can give its date to exact
+February text under `07b`. March would still anchor “tomorrow” to January if it
+accepted February alone. Check all retained legacy rows for the identity with an
+origin on or before the receiver's date, including rows of deleted or split versions
+that could have passed on their dates while eligible. Deleted or split versions
+remain ineligible to donate. Corrected donors follow the normal date and reuse checks.
+
+For a dated `07c` job whose pending grid has no split, a read-only query finds the
+legacy windows worth checking. It skips an identity when an eligible `07c` donor
+already has the earliest date. In a tie, prefer `07c` before version number and
+ordinal. Release the database connection before reading `document.md` and
+`blocks.json`. Read each distinct representation at most once per job and retain
+the immutable block comparisons in a bounded in-process cache. Under the exclusive
+lock, recheck both versions' split eligibility and donor deletion, and reject
+legacy dates for any identity with a legacy candidate that was absent from the
+preflight. This covers a concurrent previous-release worker during a rolling upgrade.
+
+When an identity loses its legacy donors, use the earliest eligible corrected
+donor or the receiving version's own date. An identity that needs a fresh date
+can repeat Selection and Claimify on the first corrected occurrence. Subsequent
+eligible versions can inherit its corrected date. A repair that changes a block's
+normalized text changes the applicable origin and Selection keys for the chunk
+and its same-section neighbours. Claimify also sees changes in its preceding-eight-chunk
+window. Vectors match chunk content and exact rendered embedding text under the
+same policy and model. Section summaries match their rendered blocks, child lines
+and prompt configuration. If the repair produces a split row, apply the version-wide
+gate to vectors, Selection, Claimify and origin inheritance.
+
+Origins already assigned between legacy versions remain immutable. When the rows
+of an inexact legacy occurrence have been removed, its effect on an inherited
+date cannot be detected or corrected by this check.
 
 ## 4. Rollout
 
@@ -150,12 +178,16 @@ layer takes precedence over other input rejections. Record chunk ID, rendered ha
 and binding.
 
 Capacity errors, including error-only HTTP 200 envelopes with a request ID, take bounded
-adapter retries. Other hosted replies with an error object or populated non-object error
-and no vectors or usage use the worker retry budget. Pass a valid inner HTTP error code
-to the worker and diagnostics. A `408` uses the ledger's dependency-outage backoff and
+adapter retries. An error-only envelope with a validated inner `402` and
+`in_flight_budget_exhausted` takes the same bounded credit-reservation retry as an
+HTTP 402 and uses `Retry-After` when supplied. Other hosted replies with an error object
+or populated non-object error and no vectors or usage use the worker retry budget.
+Pass a valid inner HTTP error code to the worker and diagnostics.
+A `408` uses the ledger's dependency-outage backoff and
 bare `400`, `401`, `403` and `404` envelopes use ordinary bounded worker retries.
-When an error envelope reports usage, normal accounting still applies. A null error
-follows the normal data and usage validation. Keep committed batches and the saved grid.
+When an error envelope reports usage, normal accounting still applies. With no valid
+inner code, diagnostics use status 200. A null error follows the normal data and usage
+validation. Keep committed batches and the saved grid.
 Use existing ledger operations and D159 unarchive.
 
 A keyless D55 ingest is a no-op if its bytes match the highest-numbered version and that
@@ -196,9 +228,12 @@ pending split dates and claim IDs. Retain ordinary-edit D56 and D122 coverage.
 
 Race first writes for one grid. Rehearse above-cap replay, CHUNK retry after insertion and
 EMBED_CHUNK backoff. Verify that a CONVERT retry with a committed legacy grid makes no
-converter call and that fresh conversions write `07c`. Exercise both exact and truncated
-legacy origin donors with matching hashes, including a later eligible donor behind a
-rejected earlier match.
+converter call and that fresh conversions write `07c`. Exercise exact legacy windows
+with U+2028 at EOF, a truncated same-section neighbour, and a three-version lineage
+where an exact legacy window has already inherited a truncated window's date. Verify
+that legacy artifact reads run outside the lineage lock and that a concurrently added
+legacy candidate blocks legacy donation without another artifact read. Verify that a
+corrected donor wins a date tie without consulting legacy artifacts.
 Test typed failures, retries and D55/D140 no-ops and successors, including a deleted latest version.
 
 ## Follow-ups (not part of D162)

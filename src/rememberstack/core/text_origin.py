@@ -21,7 +21,7 @@ REUSE_IDENTITY_VERSION: Final = "d140-reuse-identity-2"
 """Generation of the identity payload layout; a change re-keys every chunk."""
 
 _BLOCKIZER_ORIGIN_COMPATIBILITY: Final = {BLOCKIZER_VERSION_07C: BLOCKIZER_VERSION_07B}
-"""D162 keeps the hash seed and checks legacy donor grids during lookup."""
+"""D162 shares the 07b seed with 07c and checks legacy donor windows."""
 
 
 def reuse_identity_hash(
@@ -38,7 +38,7 @@ def reuse_identity_hash(
 
     The same inputs as the D56 extraction key except any date, plus the
     blockizer version or its explicitly compatible predecessor. A matching
-    hash also requires an exact legacy donor grid for 07c date inheritance.
+    legacy identity requires exact donor windows for 07c date inheritance.
     ``header_facts`` excludes dates and effective periods.
     """
     payload = "\x1e".join(

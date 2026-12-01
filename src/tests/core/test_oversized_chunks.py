@@ -171,8 +171,10 @@ def test_split_tiers_keep_crlf_and_attach_separator_to_left() -> None:
 @pytest.mark.parametrize(
     "separator", ("\u2028", "\u2029", "\x85", "\v", "\f", "\r\n", "\r")
 )
-def test_real_block_grid_covers_paragraph_and_oversized_table(separator: str) -> None:
-    row_end = separator if separator in ("\r\n", "\r") else "\n"
+@pytest.mark.parametrize("row_end", ("\n", "\r\n", "\r"))
+def test_real_block_grid_covers_paragraph_and_oversized_table(
+    separator: str, row_end: str
+) -> None:
     paragraph = f"A paragraph{separator}with a continuation."
     header = f"| Data |{row_end}| --- |{row_end}"
     first_row = "| " + "🙂界" * 5_000 + " |" + row_end
@@ -225,7 +227,7 @@ def test_real_block_grid_covers_paragraph_and_oversized_table(separator: str) ->
     # A CR/LF sequence in the would-be cell starts a new parser row. The
     # other separators remain cell text and cannot win as table-row seams.
     cut = lead + header + first_row
-    if separator == row_end:
+    if separator in ("\r\n", "\r"):
         cut += cell_prefix
     assert left.char_end == right.char_start == len(cut)
     assert right.char_end == len(body)

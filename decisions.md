@@ -7353,7 +7353,8 @@ tests cover born-digital, scanned and mixed PDFs without a text-layer escape.
 
 > [D162](#d162-split-oversized-chunks-before-embedding) amends text-origin eligibility in
 > item 5. Both versions must pass the split-version gate. The offset correction allows
-> `07c` to share the `07b` identity seed and requires an exact grid from a legacy donor.
+> `07c` to share the `07b` identity seed. An inexact legacy target-and-neighbour window
+> disqualifies legacy dates for the identity.
 > The existing identity, date and lineage checks still apply.
 
 > **D142 refinement (2026-10-21, proposed).** "Scoping is a predicate inside the ranked
@@ -8882,12 +8883,19 @@ outputs on frozen LoCoMo Full-v45 and BEAM.
 
 **Follow-up.** Error-only hosted replies such as a timeout with a request ID use the
 worker's retry budget after capacity and explicit input checks. A valid inner HTTP
-error code informs diagnostics and existing outage backoff. Blockizer `07c` uses
-the parser's LF, CRLF and CR boundaries to recover exact source spans. CONVERT retries
-replay committed readings and those representations keep their recorded grids.
-`07c` uses the `07b` seed for D140 text origin. A matching `07` or `07b` donor can
-pass on its date when its saved Markdown has none of the Python-only separators.
-Reuse still follows the per-stage keys and the split-version reuse gate.
+error code informs diagnostics and existing outage backoff. A wrapped credit
+reservation throttle uses the bounded adapter retry and honors `Retry-After`.
+Blockizer `07c` uses the parser's LF, CRLF and CR boundaries to recover exact source
+spans. CONVERT retries replay committed readings with their recorded grids.
+`07c` shares the `07b` seed for text origin. `07` has its own seed and remains
+eligible for saved-grid replay. Compare legacy target and consumed same-section
+neighbour blocks against a corrected parse of the saved Markdown. One inexact
+matching window rules out legacy dates for its identity because the date can
+have passed to later exact windows. Validate artifacts before locking the lineage,
+then recheck current eligibility and reject unchecked legacy candidates.
+Corrected donors win date ties. Past assignments remain immutable. A removed
+inexact occurrence leaves no row with which to detect its effect on inherited
+dates. Reuse follows the per-stage keys and the split-version gate.
 
 [Design](plan/designs/split_oversized_chunks_design.md) ·
 [Analysis](plan/analysis/split_oversized_chunks_analysis.md) ·

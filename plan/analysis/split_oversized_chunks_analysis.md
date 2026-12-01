@@ -54,23 +54,42 @@ Reading it under its stored generation keeps those coordinates consistent.
 
 The shared origin seed also lets a truncated legacy slice match genuinely new
 text. In January, `We ship tomorrow\u2028if the audit passes.` had a legacy
-slice ending at the separator. In February, `We ship\u2028 tomorrow` has the
-same normalized text and the same length and origin labels across the consumed
-window. Inheriting January would anchor February's “tomorrow” to the old date.
-The absence of Python-only separators guarantees identical offset maps because
-both line scanners then count exactly LF, CR and CRLF, and the block parser
-is unchanged. With a separator, blocks can happen to align, for example when
-it is the final character on the last line. Checking the whole legacy Markdown
-once per candidate representation makes the guarantee conservative and avoids
-reparsing every donor. A new hash seed would discard dates for ordinary
-documents. Checking only the earliest hash match would miss later compatible
-donors when that earliest match has an affected grid.
+slice ending at the separator. In February, `We ship  tomorrow` has the same
+normalized text, span length and origin labels. A February `07b` occurrence
+can inherit January's date despite having an exact span of its own. Rejecting
+January alone lets March's `07c` occurrence still anchor “tomorrow” to January.
+An inexact matching legacy occurrence invalidates legacy dates for that identity,
+including dates that may have passed through a retained tombstoned occurrence.
+If the inexact occurrence has been removed, there is no record linking the
+date to that window. Existing dates are immutable.
+
+A new seed would discard dates for ordinary documents. Rejecting any legacy
+document with a Python-only separator would discard dates even when the spans
+agree, as when U+2028 is the last character in the document. Comparing only the
+target also misses shifted blocks in same-section neighbours consumed by its
+identity. Comparing spans and hashes in that window preserves dates for
+unaffected windows and detects inexact matches with otherwise identical keys.
+
+Read each relevant legacy Markdown and block sidecar outside the lineage lock
+and cache the block comparisons in a bounded worker-local LRU. A corrected
+donor wins date ties, which lets the lookup skip legacy validation altogether
+when the corrected donor is at least as early as the best legacy donor.
+On a cold cache, a CHUNK job can still read O(K) pairs of artifacts for K legacy
+representations whose identities need validation. This can recur on later jobs
+if legacy dates sort ahead of the corrected date and the comparison was evicted
+or the worker restarted. Persisting compatibility would require durable
+per-window metadata and lifecycle handling. Two read-only artifact fetches per
+uncached representation keep the schema free of that state. A fresh database
+statement under the lineage lock checks donor eligibility again and treats
+unseen legacy candidates as inexact for the job.
 
 `error: "upstream timeout"` carries the same failure signal as an error
 object with no data or usage. `error: null` can accompany a successful
 response, so usage validation still applies in that case. The ledger already
 uses dependency-outage backoff for provider status 408. Preserving a valid
 inner status reaches that path without a separate adapter retry policy.
+The same validated status lets an inner `402` with
+`in_flight_budget_exhausted` use the adapter's existing bounded credit wait.
 
 The CONVERT work generation stayed the same across the blockizer upgrade.
 Re-converting on a retry could pay for OCR again even though the previous

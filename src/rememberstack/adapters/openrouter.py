@@ -815,7 +815,9 @@ class OpenRouterModelProvider:
             response = self._post_once(path="/chat/completions", payload=payload)
             attempt_ms = (time.monotonic_ns() - attempt_start_ns) // 1_000_000
             if response.status_code == 402:
-                retry_after = _in_flight_budget_retry_after(response=response)
+                retry_after = _in_flight_budget_retry_after(
+                    response=response, status_code=response.status_code
+                )
                 if (
                     retry_after is not None
                     and budget402_used < _IN_FLIGHT_BUDGET_RETRIES
@@ -1079,7 +1081,7 @@ class OpenRouterModelProvider:
         record_embedding_usage(usage=usage)
         if hosted_passage and _has_embedding_error(body=body):
             raise _embedding_error_without_data(
-                status_code=_embedding_error_status(body=body), usage=usage
+                status_code=_embedding_error_status(body=body) or 200, usage=usage
             )
         try:
             ordered = sorted(body["data"], key=lambda item: item["index"])
@@ -1160,7 +1162,13 @@ class OpenRouterModelProvider:
                     if not _has_embedding_error(body=body):
                         return body
                     status_code = _embedding_error_status(body=body) or status_code
-            retry_after = _in_flight_budget_retry_after(response=response)
+            retry_after = (
+                _in_flight_budget_retry_after(
+                    response=response, status_code=status_code
+                )
+                if body is None or body.get("usage") is None
+                else None
+            )
             if retry_after is not None and attempt < _IN_FLIGHT_BUDGET_RETRIES:
                 _logger.warning(
                     "OpenRouter in-flight budget exhausted; retrying after %.1fs",
@@ -1244,11 +1252,10 @@ def _embedding_error_status(*, body: dict[str, Any]) -> int | None:
 
 
 def _embedding_error_without_data(
-    *, status_code: int | None, usage: ProviderCallUsage | None = None
+    *, status_code: int, usage: ProviderCallUsage | None = None
 ) -> OpenRouterProviderError:
-    detail = f" (status {status_code})" if status_code is not None else ""
     return OpenRouterProviderError(
-        f"OpenRouter /embeddings provider error without embedding data{detail}",
+        f"OpenRouter /embeddings provider error without embedding data (status {status_code})",
         status_code=status_code,
         usage=usage,
     )
@@ -1374,9 +1381,11 @@ def _success_body(
     return body
 
 
-def _in_flight_budget_retry_after(*, response: httpx.Response) -> float | None:
+def _in_flight_budget_retry_after(
+    *, response: httpx.Response, status_code: int
+) -> float | None:
     """Return one bounded wait only for OpenRouter's transient credit reservation."""
-    if response.status_code != 402:
+    if status_code != 402:
         return None
     try:
         body = response.json()

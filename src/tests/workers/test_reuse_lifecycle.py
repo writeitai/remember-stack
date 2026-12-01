@@ -14,6 +14,7 @@ from collections.abc import Iterator
 from collections.abc import Mapping
 from datetime import datetime
 from datetime import UTC
+from functools import partial
 from pathlib import Path
 import re
 from typing import Any
@@ -39,10 +40,12 @@ from rememberstack.adapters.selfhost import LocalFSObjectStore
 from rememberstack.adapters.testing import FakeModelProvider
 from rememberstack.adapters.testing import NoopCostMeter
 from rememberstack.core import BLOCKIZER_VERSION
+from rememberstack.core import blocks_from_sidecar
 from rememberstack.core import chunker_version
 from rememberstack.core import ChunkerParams
 from rememberstack.core import ConversionRouter
 from rememberstack.core import MarkdownPassthroughConverter
+from rememberstack.core.blockizer import BLOCKIZER_VERSION_07
 from rememberstack.core.blockizer import BLOCKIZER_VERSION_07B
 from rememberstack.core.embedding_input_policy import embedding_text_hash
 from rememberstack.model import ClaimedWork
@@ -736,18 +739,27 @@ def _edit_trace(
     dated: bool,
     archived: bool = False,
     first_blockizer_version: str = BLOCKIZER_VERSION,
+    suffix: str = "",
 ) -> dict[str, Any]:
     """Ingest v1 and the one-paragraph v2; return per-chunk reuse evidence.
 
     ``archived`` archives the lineage between the two (D159): the changed
     version must then cost exactly what the same live edit costs.
     """
-    # This corpus has only Markdown line endings. Old and new conversions
-    # produce identical grids, so the version stamped by E0 is the only change.
-    with patch.object(e0, "BLOCKIZER_VERSION", first_blockizer_version):
+    first_blockizer = (
+        partial(
+            blocks_from_sidecar, blocks_doc={"blockizer_version": BLOCKIZER_VERSION_07}
+        )
+        if first_blockizer_version == BLOCKIZER_VERSION_07B
+        else e0.blockize
+    )
+    with (
+        patch.object(e0, "BLOCKIZER_VERSION", first_blockizer_version),
+        patch.object(e0, "blockize", first_blockizer),
+    ):
         first = _observe_mode(
             rig,
-            content=_sectioned(edited=False),
+            content=_sectioned(edited=False) + suffix,
             dated=dated,
             at=datetime(2024, 1, 10, tzinfo=UTC),
         )
@@ -761,7 +773,7 @@ def _edit_trace(
     baseline_calls = len(rig.calls)
     second = _observe_mode(
         rig,
-        content=_sectioned(edited=True),
+        content=_sectioned(edited=True) + suffix,
         dated=dated,
         at=datetime(2025, 3, 1, tzinfo=UTC),
     )
@@ -1050,13 +1062,14 @@ def test_one_paragraph_edit_reuses_every_chunk_outside_its_neighbourhood(
     assert reused_claims > 0, "Claimify reuse reattaches v1 claim ids"
 
 
+@pytest.mark.parametrize("suffix", ("", "\u2028"), ids=("ordinary", "separator-at-eof"))
 def test_blockizer_upgrade_preserves_paid_reuse_for_a_grid_identical_document(
-    rig: _ReuseRig,
+    rig: _ReuseRig, suffix: str
 ) -> None:
-    control = _edit_trace(rig, dated=True)
+    control = _edit_trace(rig, dated=True, suffix=suffix)
     _fresh_deployment(engine=rig.engine)
     upgraded = _edit_trace(
-        rig, dated=True, first_blockizer_version=BLOCKIZER_VERSION_07B
+        rig, dated=True, first_blockizer_version=BLOCKIZER_VERSION_07B, suffix=suffix
     )
 
     assert {row["blockizer_version"] for row in upgraded["v1"]} == {

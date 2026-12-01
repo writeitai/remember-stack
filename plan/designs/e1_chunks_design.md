@@ -326,15 +326,20 @@ Both versions must pass the [D162 reuse gate](split_oversized_chunks_design.md#3
   `documents`/`document_versions`/`document_metadata` and the lineage's earlier chunks; never
   LLM-derived). The text origin time (D140) replaces both the `source_modified_at` and the
   `published_at` header facts. It is recorded once when the chunk is created: the
-  smallest `text_origin_at` (ties by version number, ordinal) among chunks of eligible, non-deleted
-  versions of the lineage with the same `reuse_identity_hash` whose `text_origin_at` is known
+  smallest `text_origin_at` (ties prefer `07c`, then version number and ordinal) among
+  chunks of eligible, non-deleted versions of the lineage with the same
+  `reuse_identity_hash` whose `text_origin_at` is known
   and **not later than this version's own date** (so a back-filled older edition never inherits
   a later date) — own and neighbour
   block hashes, non-date header facts, consumed converter-origin hashes,
   blockizer reuse generation and the structurer/extractor versions, indexed per
-  lineage — otherwise this version's `source_modified_at` or `published_at`. It is immutable
-  and replayed, never recomputed; deleting the origin version later does not change it. The
-  E2 header shows the same value and fresh claims take it as `asserted_at`, so relative dates
+  lineage. Under [D162](split_oversized_chunks_design.md#text-origin-across-the-offset-correction),
+  `07c` shares the `07b` seed. A single inexact legacy window disqualifies legacy dates
+  for that identity. The comparison covers the target and its same-section neighbours.
+  Without an eligible donor, use this version's `source_modified_at` or `published_at`.
+  Origins are immutable and replay uses the recorded date. If an inexact source window's
+  rows have been removed, the check cannot trace a date inherited from it. The E2 header
+  shows the same value and fresh claims take it as `asserted_at`, so relative dates
   in unchanged text stay resolved against the time the text was written, and a dated new
   version reuses its unchanged chunks (with the version's own date in the key, nearly every
   new version would miss every key) — **no LLM *output* participates in the

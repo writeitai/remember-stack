@@ -6,7 +6,6 @@ chunk stage's lookup and replay, and the E2 header date and ``asserted_at``.
 The lookup's SQL and the end-to-end reuse live in ``test_d140_text_origin_pg``.
 """
 
-from collections.abc import Callable
 from datetime import datetime
 from datetime import UTC
 import json
@@ -366,9 +365,9 @@ class _ChunkCatalog:
         has_split: bool,
         build_records,
         chunker_version: str,
-        legacy_grid_is_compatible: Callable[[str], bool],
+        load_legacy_block_exactness: object,
     ) -> None:
-        del legacy_grid_is_compatible
+        del load_legacy_block_exactness
         version_date = source.source_modified_at or source.published_at
         matches = (
             self.text_origin_matches(
