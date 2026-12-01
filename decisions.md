@@ -7947,7 +7947,7 @@ deployment's values into another's work.
      object unless a content keeps the key as its raw object (only the engine knows; a
      refused re-registration of a registered key keeps it), so refused uploads do not stay
      in storage unbilled. Storage and database failures delete nothing, so a retry can
-     succeed (*amended 2026-12-01, [D165 §6.2](plan/designs/object_store_unavailable_design.md#62-direct-upload-registration-ingest_stored-d147-in-process): only for failures while the key is streamed and classified. A refusal or an `erasing` forget deletes the key and stays the raised error even if that cleanup fails; after a post-commit cleanup failure the registration completed, the registered version is authoritative, and the key may be gone*). `UploadIngestor.discard_unregistered(deployment_id, key) -> bool` applies the
+     succeed. `UploadIngestor.discard_unregistered(deployment_id, key) -> bool` applies the
      same rule on its own, for a host sweeping uploads that were abandoned before
      registration (unregistered bytes would escape hard forget): it deletes the object
      unless a content keeps the key and returns whether it did. The caller serializes
@@ -9018,12 +9018,14 @@ and component versions are unchanged.
 > and no other write committed since. With a key (D140) at most one version per key exists
 > within a retained `doc_id`, and a retry creates it, is a no-op while it is the live latest,
 > or answers `409` `version_key_conflict` naming the owner. Callers whose writes can end
-> ambiguously choose the key before the first send and never add one on retry. Usual
+> ambiguously choose the key (which needs an explicit source pair) before the first send and
+> never add one on retry. Usual
 > validation applies, a no-op still applies declarations, concurrent writers are not
 > ordered, a forget ends the guarantee, and an `allow_forgotten` re-add is never replayed
 > blindly. A refused ingest records nothing but may leave a redundant copy under the lineage
-> prefix, which D159 forget purges. `ingest_stored` refusals and `forget_not_complete` stay the
-> raised error when their cleanup fails. The SDKs decode `VersionKeyConflict` strictly, and
+> prefix, which a D159 forget of that document purges (forgetting another document holding
+> the same bytes does not; open residual). `ingest_stored` refusals and `forget_not_complete`
+> stay the raised error when their cleanup fails (implemented with D147's wording in #702). The SDKs decode `VersionKeyConflict` strictly, and
 > the MCP retry hint changes accordingly. There is no request-receipt table.
 > [Design §6](plan/designs/object_store_unavailable_design.md#61-what-an-ingest-retry-guarantees-and-what-it-does-not)
 
