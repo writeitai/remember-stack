@@ -750,6 +750,15 @@ class _Sweep:
             FOR UPDATE"""),
             {"d": forget.deployment_id, "f": forget.forget_id},
         )
+        # After the lineage's record and before any entity or review row: the
+        # identity epoch shared, which every merge takes exclusively, so a
+        # merge and a sweep never hold entity rows the other waits for
+        # (D166 §12: lineage, identity epoch, entity rows, review and
+        # exclusion rows).
+        self._c.execute(
+            text("SELECT pg_advisory_xact_lock_shared(hashtextextended(:key, 0))"),
+            {"key": f"{forget.deployment_id}:identity-epoch"},
+        )
         collected = _collected(
             connection=self._c,
             deployment_id=forget.deployment_id,

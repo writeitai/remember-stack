@@ -2787,3 +2787,108 @@ def test_a_fresh_rationale_is_cleared_without_keeping_the_forget_erasing(
             {"d": decision},
         ).scalar_one()
     assert "rationale" not in features
+
+
+def _wait_for_an_advisory_lock_wait(engine: Engine) -> None:
+    """Return once some backend waits for an advisory lock (no timing assumption)."""
+    import time
+
+    limit = time.monotonic() + 30.0
+    while time.monotonic() < limit:
+        with engine.connect() as connection:
+            if connection.execute(
+                text(
+                    "SELECT EXISTS (SELECT 1 FROM pg_locks"
+                    " WHERE locktype = 'advisory' AND NOT granted)"
+                )
+            ).scalar_one():
+                return
+        time.sleep(0.02)
+    raise AssertionError("no backend started waiting for the identity epoch")
+
+
+def test_a_merge_and_a_sweep_serialize_on_the_identity_epoch(
+    seeded_engine: Engine,
+) -> None:
+    """D166 §12: the sweep takes the identity epoch shared after the lineage's
+    forget record and before any entity or review row; a merge takes it
+    exclusively. Either order completes without 40P01: a sweep started under
+    an open merge waits for it holding no entity row, and a merge started
+    while the sweep holds the epoch waits for the sweep."""
+    from concurrent.futures import ThreadPoolExecutor
+    import threading
+
+    from sqlalchemy import event
+
+    from rememberstack.model import MergeApplicationError
+    from rememberstack.spine.identity_merges import apply_merge
+
+    forget = _hide(engine=seeded_engine)
+    catalog = ForgetCatalog(engine=seeded_engine)
+
+    def merge(connection: Connection, *, absorbed: UUID) -> None:
+        apply_merge(
+            connection=connection,
+            deployment_id=_DEPLOYMENT_ID,
+            survivor_id=_SHARED_ENTITY_ID,
+            absorbed_id=absorbed,
+            trigger_lemmas=[],
+            evidence={"basis": "test"},
+            blast_radius=1,
+            decided_by="human",
+        )
+
+    # 1. A merge (the absorbed entity is the one the sweep retires) holds the
+    # epoch: the sweep waits for it.
+    with seeded_engine.connect() as merging:
+        merge(merging, absorbed=_EXCLUSIVE_ENTITY_ID)
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            swept = pool.submit(catalog.sweep_postgres, forget=forget)
+            _wait_for_an_advisory_lock_wait(seeded_engine)
+            assert not swept.done()
+            merging.commit()
+            swept.result(timeout=60)
+
+    # 2. The sweep holds the epoch: a merge waits for it.
+    reached, release = threading.Event(), threading.Event()
+    sweeper: list[int] = []
+
+    def pause(conn: object, cursor: object, statement: str, *args: object) -> None:
+        del conn, cursor, args
+        if (
+            sweeper
+            and threading.get_ident() == sweeper[0]
+            and "identity-epoch" not in statement
+            and "pg_advisory_xact_lock_shared" not in statement
+            and not reached.is_set()
+            and "forgets" not in statement
+        ):
+            reached.set()
+            assert release.wait(60)
+
+    def sweep() -> object:
+        sweeper.append(threading.get_ident())
+        return catalog.sweep_postgres(forget=forget)
+
+    event.listen(seeded_engine, "before_cursor_execute", pause)
+    try:
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            swept = pool.submit(sweep)
+            assert reached.wait(60)  # past its epoch lock, before entity rows
+
+            def merge_control() -> None:
+                with seeded_engine.begin() as connection:
+                    merge(connection, absorbed=_CONTROL_ENTITY_ID)
+
+            merged = pool.submit(merge_control)
+            _wait_for_an_advisory_lock_wait(seeded_engine)
+            assert not merged.done()
+            release.set()
+            swept.result(timeout=60)
+            try:
+                merged.result(timeout=60)
+            except MergeApplicationError:  # the sweep may have retired an entity
+                pass
+    finally:
+        release.set()
+        event.remove(seeded_engine, "before_cursor_execute", pause)

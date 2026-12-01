@@ -2612,3 +2612,88 @@ def test_d166_downgrade_refuses_persisted_identity_work() -> None:
         reset_database(config=config)
         command.upgrade(config=config, revision="head")
     assert _head_revision(database_url=database_url) == "p9_63_0084"
+
+
+def test_d166_downgrade_sees_a_request_committed_during_its_lock_wait() -> None:
+    """The guard fences request writers, then reads a fresh snapshot: a refresher
+    whose request and slot were uncommitted when the downgrade started, and
+    commit while it waits, refuse the downgrade instead of being dropped."""
+    database_url = _database_url()
+    config = _alembic_config(database_url=database_url)
+    reset_database(config=config)
+    command.upgrade(config=config, revision="head")
+    config.set_main_option("sqlalchemy.isolation_level", "REPEATABLE READ")
+    config.set_main_option("migration_lock_timeout_seconds", "15")
+    engine = create_engine(database_url)
+    deployment_id, entity_id = uuid4(), uuid4()
+    blocked_by_writer = text("""
+        SELECT EXISTS (
+            SELECT 1 FROM pg_locks
+            WHERE relation = 'public.identity_check_requests'::regclass
+              AND mode = 'AccessExclusiveLock' AND NOT granted
+              AND :writer_pid = ANY(pg_blocking_pids(pid))
+        )
+    """)
+    try:
+        with engine.begin() as connection:
+            connection.execute(
+                text(
+                    "INSERT INTO deployments (deployment_id, slug, name, raw_bucket,"
+                    " artifacts_bucket, corpusfs_bucket) VALUES"
+                    " (:d, 'd166-race', 'D166 race', 'mem://raw',"
+                    " 'mem://artifacts', 'mem://corpusfs')"
+                ),
+                {"d": deployment_id},
+            )
+        # the index revision rolls back on its own first
+        command.downgrade(config=config, revision="p9_62_0083")
+        with ThreadPoolExecutor(max_workers=1) as executor:
+            with engine.connect() as writer, engine.connect() as observer:
+                writer_pid = writer.exec_driver_sql(
+                    "SELECT pg_backend_pid()"
+                ).scalar_one()
+                # a refresher's commit transaction: request first, then the slot
+                writer.execute(
+                    text(
+                        "INSERT INTO identity_check_requests (deployment_id,"
+                        " entity_id) VALUES (:d, :e)"
+                    ),
+                    {"d": deployment_id, "e": entity_id},
+                )
+                writer.execute(
+                    text(
+                        "INSERT INTO processing_state (processing_id, deployment_id,"
+                        " target_kind, target_id, stage, lane, component_version,"
+                        " content_hash) VALUES (:p, :d, 'identity_convergence', :p,"
+                        " 'converge_identities', NULL, 'v', 'v')"
+                    ),
+                    {"p": uuid4(), "d": deployment_id},
+                )
+                pending = executor.submit(
+                    command.downgrade, config=config, revision="p9_61_0082"
+                )
+                deadline = monotonic() + 5
+                while not observer.execute(
+                    blocked_by_writer, {"writer_pid": writer_pid}
+                ).scalar_one():
+                    assert monotonic() < deadline, (
+                        "downgrade did not wait for the writer"
+                    )
+                    sleep(0.01)
+                writer.commit()
+            with pytest.raises(RuntimeError, match="D166 downgrade refuses"):
+                pending.result(timeout=10)
+        assert _head_revision(database_url=database_url) == "p9_62_0083"
+        with engine.connect() as connection:
+            assert (
+                connection.execute(
+                    text("SELECT count(*) FROM identity_check_requests")
+                ).scalar_one()
+                == 1
+            )
+    finally:
+        engine.dispose()
+        reset_database(config=_alembic_config(database_url=database_url))
+        command.upgrade(
+            config=_alembic_config(database_url=database_url), revision="head"
+        )

@@ -1111,10 +1111,10 @@ CREATE TABLE identity_pair_verdicts (
   state_fingerprint  text NOT NULL,
   state_hash         text NOT NULL,   -- SHA-256 of the canonical state sent; re-checked before a cached verdict acts (D166 §8.1)
   choice             text NOT NULL CHECK (choice IN ('same','different','insufficient')),
-  p_same             real NOT NULL,
-  p_different        real NOT NULL,
-  p_insufficient     real NOT NULL,
-  confidence         real NOT NULL,
+  p_same             double precision NOT NULL,  -- the precision thresholds compare at (D166 §6)
+  p_different        double precision NOT NULL,
+  p_insufficient     double precision NOT NULL,
+  confidence         double precision NOT NULL,
   orders_asked       smallint NOT NULL DEFAULT 1 CHECK (orders_asked IN (1, 2)),
   nominated_by       text[] NOT NULL,
   decided_at         timestamptz NOT NULL DEFAULT now(),

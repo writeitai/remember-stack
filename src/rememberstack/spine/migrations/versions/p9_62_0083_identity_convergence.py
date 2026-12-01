@@ -109,7 +109,19 @@ def downgrade() -> None:
     even a succeeded one, would break its operations report; requests and
     verdicts cannot be re-derived without paid calls. An empty deployment
     downgrades cleanly. Enum labels cannot be removed in place.
+
+    The guard first fences every writer: the identity tables are locked
+    exclusively (waiting for a refresher or merge that holds an uncommitted
+    request), then ``processing_state`` in share mode (no slot can be
+    inserted), in the order writers take them, requests before slots. The
+    guard then reads a fresh snapshot, so a writer that committed during the
+    lock wait is seen (the D162 downgrade pattern).
     """
+    op.execute(
+        "LOCK TABLE public.identity_check_requests, public.identity_pair_verdicts,"
+        " public.identity_convergence_generations IN ACCESS EXCLUSIVE MODE"
+    )
+    op.execute("LOCK TABLE public.processing_state IN SHARE MODE")
     if op.get_bind().execute(text(_PERSISTED_IDENTITY_DATA)).scalar_one():
         raise RuntimeError(
             "D166 downgrade refuses a store with identity convergence work:"

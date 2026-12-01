@@ -1,0 +1,418 @@
+{
+ "convergence_statements": 24,
+ "rows": {
+  "aliases": [
+   {
+    "alias_text": "Acme",
+    "entity": "Acme",
+    "normalized_lemma": "acme",
+    "provenance": "llm_canonical"
+   },
+   {
+    "alias_text": "Acme",
+    "entity": "Acme",
+    "normalized_lemma": "acme",
+    "provenance": "source"
+   },
+   {
+    "alias_text": "Alice Novak",
+    "entity": "Alice Novak",
+    "normalized_lemma": "alice novak",
+    "provenance": "llm_canonical"
+   },
+   {
+    "alias_text": "Alice Novak",
+    "entity": "Alice Novak",
+    "normalized_lemma": "alice novak",
+    "provenance": "source"
+   }
+  ],
+  "claims": [
+   {
+    "anchor_ok": true,
+    "claim_text": "Alice Novak joined Acme in 2024.",
+    "extractor_version": "e2-extract-2026.09:d119-multi-span-1:d80-location-elements-1:token-union-grounding-1:temporal-anchor-4:d107-kind-vocabulary-1:d79-section-orientation-v1:max-chars2048:target-first:unicode-ellipsis:assertion-clarity-4:d122-source-references-1:d131-anaphora-1:d134-selfref-1:source-origins-1",
+    "is_current_testimony": true
+   },
+   {
+    "anchor_ok": true,
+    "claim_text": "Alice Novak works for Acme.",
+    "extractor_version": "e2-extract-2026.09:d119-multi-span-1:d80-location-elements-1:token-union-grounding-1:temporal-anchor-4:d107-kind-vocabulary-1:d79-section-orientation-v1:max-chars2048:target-first:unicode-ellipsis:assertion-clarity-4:d122-source-references-1:d131-anaphora-1:d134-selfref-1:source-origins-1",
+    "is_current_testimony": true
+   }
+  ],
+  "entities": [
+   {
+    "canonical_name": "Acme",
+    "embedded": true,
+    "embedding_input_policy_version": "entity-profile-v3:dated-history",
+    "embedding_model": "qwen/qwen3-embedding-8b",
+    "mention_count": 4,
+    "merged_into": null,
+    "normalized_name": "acme",
+    "profile_summary": [
+     "Acme employs Alice Novak as an engineer.",
+     "Alice Novak works for Acme"
+    ],
+    "status": "active"
+   },
+   {
+    "canonical_name": "Alice Novak",
+    "embedded": true,
+    "embedding_input_policy_version": "entity-profile-v3:dated-history",
+    "embedding_model": "qwen/qwen3-embedding-8b",
+    "mention_count": 2,
+    "merged_into": null,
+    "normalized_name": "alice novak",
+    "profile_summary": [
+     "Alice Novak works for Acme"
+    ],
+    "status": "active"
+   }
+  ],
+  "mentions": [
+   {
+    "canonical_name_form": "Acme",
+    "claim_text": "Alice Novak joined Acme in 2024.",
+    "normalized_lemma": "acme",
+    "surface_form": "Acme"
+   },
+   {
+    "canonical_name_form": "Acme",
+    "claim_text": "Alice Novak joined Acme in 2024.",
+    "normalized_lemma": "acme",
+    "surface_form": "Acme"
+   },
+   {
+    "canonical_name_form": "Acme",
+    "claim_text": "Alice Novak works for Acme.",
+    "normalized_lemma": "acme",
+    "surface_form": "Acme"
+   },
+   {
+    "canonical_name_form": "Acme",
+    "claim_text": "Alice Novak works for Acme.",
+    "normalized_lemma": "acme",
+    "surface_form": "Acme"
+   },
+   {
+    "canonical_name_form": "Alice Novak",
+    "claim_text": "Alice Novak joined Acme in 2024.",
+    "normalized_lemma": "alice novak",
+    "surface_form": "Alice Novak"
+   },
+   {
+    "canonical_name_form": "Alice Novak",
+    "claim_text": "Alice Novak works for Acme.",
+    "normalized_lemma": "alice novak",
+    "surface_form": "Alice Novak"
+   }
+  ],
+  "merge_events": [],
+  "observation_adjudication_triggers": [
+   {
+    "claim_text": "Alice Novak joined Acme in 2024."
+   },
+   {
+    "claim_text": "Alice Novak works for Acme."
+   }
+  ],
+  "observation_adjudications": [
+   {
+    "adjudicator_version": "obs-adjudicator-2026.09d:concise-handles-5:d123-context-nom-2:output-fields-1:new-fact-refs-1:target-discipline-1:rej-feedback-1",
+    "decided_by": "auto",
+    "method": "novelty_gate",
+    "outcome": "add",
+    "statement": "Acme employs Alice Novak as an engineer."
+   },
+   {
+    "adjudicator_version": "obs-adjudicator-2026.09d:concise-handles-5:d123-context-nom-2:output-fields-1:new-fact-refs-1:target-discipline-1:rej-feedback-1",
+    "decided_by": "auto",
+    "method": "small_model",
+    "outcome": "noop",
+    "statement": "Acme employs Alice Novak as an engineer."
+   }
+  ],
+  "observation_evidence": [
+   {
+    "claim_text": "Alice Novak joined Acme in 2024.",
+    "stance": "supports",
+    "statement": "Acme employs Alice Novak as an engineer."
+   },
+   {
+    "claim_text": "Alice Novak works for Acme.",
+    "stance": "supports",
+    "statement": "Acme employs Alice Novak as an engineer."
+   }
+  ],
+  "observations": [
+   {
+    "adjudicator_version": null,
+    "contradict_count": 0,
+    "embedded": true,
+    "evidence_count": 1,
+    "invalidated": false,
+    "normalizer_version": "e3-normalize-2026.09f:temp0-1:claim-fanout-1:bare-noun-1:no-types-1:binary-t4-1:document-t0-1:mutable-window-1:assertion-clarity-3:d123-context-refs-2:both-lists-1:t4-format-1:nested-fields-1",
+    "obs_label": "Acme employs Alice Novak as an engineer.",
+    "statement": "Acme employs Alice Novak as an engineer.",
+    "status": "active",
+    "subject": "Acme",
+    "valid_from": null,
+    "valid_precision": "unknown",
+    "valid_until": null
+   }
+  ],
+  "processing_state": [
+   {
+    "attempts": 0,
+    "lane": null,
+    "stage": "publish_corpus",
+    "status": "pending",
+    "target_kind": "corpus_publication"
+   },
+   {
+    "attempts": 1,
+    "lane": "steady",
+    "stage": "adjudicate_observations",
+    "status": "succeeded",
+    "target_kind": "entity"
+   },
+   {
+    "attempts": 1,
+    "lane": "steady",
+    "stage": "adjudicate_observations",
+    "status": "succeeded",
+    "target_kind": "entity"
+   },
+   {
+    "attempts": 1,
+    "lane": "steady",
+    "stage": "adjudicate_supersession",
+    "status": "succeeded",
+    "target_kind": "document_version"
+   },
+   {
+    "attempts": 1,
+    "lane": "steady",
+    "stage": "chunk",
+    "status": "succeeded",
+    "target_kind": "document_version"
+   },
+   {
+    "attempts": 1,
+    "lane": "steady",
+    "stage": "convert",
+    "status": "succeeded",
+    "target_kind": "document_version"
+   },
+   {
+    "attempts": 1,
+    "lane": "steady",
+    "stage": "embed_chunk",
+    "status": "succeeded",
+    "target_kind": "document_version"
+   },
+   {
+    "attempts": 1,
+    "lane": "steady",
+    "stage": "embed_claim",
+    "status": "succeeded",
+    "target_kind": "document_version"
+   },
+   {
+    "attempts": 1,
+    "lane": "steady",
+    "stage": "extract_claims",
+    "status": "succeeded",
+    "target_kind": "chunk"
+   },
+   {
+    "attempts": 1,
+    "lane": "steady",
+    "stage": "ground_claims",
+    "status": "succeeded",
+    "target_kind": "chunk"
+   },
+   {
+    "attempts": 1,
+    "lane": "steady",
+    "stage": "label_relation",
+    "status": "succeeded",
+    "target_kind": "document_version"
+   },
+   {
+    "attempts": 1,
+    "lane": "steady",
+    "stage": "label_relation",
+    "status": "succeeded",
+    "target_kind": "fact_application"
+   },
+   {
+    "attempts": 1,
+    "lane": "steady",
+    "stage": "label_relation",
+    "status": "succeeded",
+    "target_kind": "fact_application"
+   },
+   {
+    "attempts": 1,
+    "lane": "steady",
+    "stage": "label_relation",
+    "status": "succeeded",
+    "target_kind": "fact_application"
+   },
+   {
+    "attempts": 1,
+    "lane": "steady",
+    "stage": "label_relation",
+    "status": "succeeded",
+    "target_kind": "fact_application"
+   },
+   {
+    "attempts": 1,
+    "lane": "steady",
+    "stage": "normalize_relations",
+    "status": "succeeded",
+    "target_kind": "claim"
+   },
+   {
+    "attempts": 1,
+    "lane": "steady",
+    "stage": "normalize_relations",
+    "status": "succeeded",
+    "target_kind": "claim"
+   },
+   {
+    "attempts": 1,
+    "lane": "steady",
+    "stage": "reconcile",
+    "status": "succeeded",
+    "target_kind": "document_version"
+   },
+   {
+    "attempts": 1,
+    "lane": "steady",
+    "stage": "structure",
+    "status": "succeeded",
+    "target_kind": "document_version"
+   }
+  ],
+  "relation_adjudication_triggers": [
+   {
+    "claim_text": "Alice Novak joined Acme in 2024."
+   },
+   {
+    "claim_text": "Alice Novak works for Acme."
+   }
+  ],
+  "relation_adjudications": [
+   {
+    "adjudicator_version": "relation-adjudicator-2026.09d:concise-handles-5:d123-context-nom-2:output-fields-1:new-fact-refs-1:target-discipline-1:rej-feedback-1",
+    "decided_by": "auto",
+    "method": "novelty_gate",
+    "outcome": "add",
+    "predicate": "works_for"
+   },
+   {
+    "adjudicator_version": "relation-adjudicator-2026.09d:concise-handles-5:d123-context-nom-2:output-fields-1:new-fact-refs-1:target-discipline-1:rej-feedback-1",
+    "decided_by": "auto",
+    "method": "small_model",
+    "outcome": "noop",
+    "predicate": "works_for"
+   }
+  ],
+  "relation_evidence": [
+   {
+    "claim_text": "Alice Novak joined Acme in 2024.",
+    "predicate": "works_for",
+    "stance": "supports"
+   },
+   {
+    "claim_text": "Alice Novak works for Acme.",
+    "predicate": "works_for",
+    "stance": "supports"
+   }
+  ],
+  "relations": [
+   {
+    "contradict_count": 0,
+    "embedded": true,
+    "evidence_count": 1,
+    "fact_label": "Alice Novak works for Acme",
+    "fact_label_version": "p1-fact-label-2026.09b:clean-temporal",
+    "invalidated": false,
+    "normalizer_version": "e3-normalize-2026.09f:temp0-1:claim-fanout-1:bare-noun-1:no-types-1:binary-t4-1:document-t0-1:mutable-window-1:assertion-clarity-3:d123-context-refs-2:both-lists-1:t4-format-1:nested-fields-1",
+    "object": "Acme",
+    "predicate": "works_for",
+    "status": "active",
+    "subject": "Alice Novak",
+    "valid_from": null,
+    "valid_precision": "unknown",
+    "valid_until": null
+   }
+  ],
+  "resolution_decisions": [
+   {
+    "blocking_tier": "T0",
+    "decided_by": "auto",
+    "entity": "Acme",
+    "is_new_entity": false,
+    "method": "T4_small",
+    "resolver_version": "resolver-2026.11a",
+    "superseded": false,
+    "surface_form": "Acme"
+   },
+   {
+    "blocking_tier": "T0",
+    "decided_by": "auto",
+    "entity": "Alice Novak",
+    "is_new_entity": false,
+    "method": "T4_small",
+    "resolver_version": "resolver-2026.11a",
+    "superseded": false,
+    "surface_form": "Alice Novak"
+   },
+   {
+    "blocking_tier": null,
+    "decided_by": "auto",
+    "entity": "Acme",
+    "is_new_entity": false,
+    "method": "T0",
+    "resolver_version": "resolver-2026.11a",
+    "superseded": false,
+    "surface_form": "Acme"
+   },
+   {
+    "blocking_tier": null,
+    "decided_by": "auto",
+    "entity": "Acme",
+    "is_new_entity": false,
+    "method": "T0",
+    "resolver_version": "resolver-2026.11a",
+    "superseded": false,
+    "surface_form": "Acme"
+   },
+   {
+    "blocking_tier": null,
+    "decided_by": "auto",
+    "entity": "Acme",
+    "is_new_entity": true,
+    "method": "T0",
+    "resolver_version": "resolver-2026.11a",
+    "superseded": false,
+    "surface_form": "Acme"
+   },
+   {
+    "blocking_tier": null,
+    "decided_by": "auto",
+    "entity": "Alice Novak",
+    "is_new_entity": true,
+    "method": "T0",
+    "resolver_version": "resolver-2026.11a",
+    "superseded": false,
+    "surface_form": "Alice Novak"
+   }
+  ],
+  "resolution_exclusions": []
+ }
+}
