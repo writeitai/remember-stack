@@ -19,6 +19,7 @@ if TYPE_CHECKING:
 
 
 _JSON_ESCAPE = re.compile(r'\\(?:u([0-9A-Fa-f]{4})|(["\\/bfnrt]))')
+_SURROGATE_PAIR = re.compile("([\ud800-\udbff])([\udc00-\udfff])")
 _JSON_SIMPLE_ESCAPES = {
     '"': '"',
     "\\": "\\",
@@ -39,11 +40,14 @@ def _json_unescaped(text: str) -> str:
         ),
         text,
     )
-    try:
-        # Join escaped UTF-16 surrogate pairs into their code point.
-        return decoded.encode("utf-16", "surrogatepass").decode("utf-16")
-    except UnicodeDecodeError:
-        return decoded
+    # Join escaped UTF-16 surrogate pairs into their code point, as JavaScript
+    # strings do; a lone surrogate stays as it is.
+    return _SURROGATE_PAIR.sub(
+        lambda pair: chr(
+            0x10000 + ((ord(pair[1]) - 0xD800) << 10) + (ord(pair[2]) - 0xDC00)
+        ),
+        decoded,
+    )
 
 
 def _decoded_views(text: str) -> set[str]:

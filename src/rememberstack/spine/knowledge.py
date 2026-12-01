@@ -894,6 +894,9 @@ class KnowledgeControlPlane:
                 try:
                     release()
                 except Exception as error:  # noqa: BLE001 — preserve the cycle failure
+                    # A session that may still hold the lock must not return
+                    # to the pool: closing it releases the lock.
+                    connection.invalidate()
                     _logger.error(
                         "Plane-K commit lease release failed.",
                         extra={
