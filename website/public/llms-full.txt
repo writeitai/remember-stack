@@ -833,8 +833,13 @@ passages take 2024 and are read afresh; nothing already stamped is re-dated.
 Passages of forgotten versions are never drawn on, and the date is recorded
 once and never changes. `chunks_live.text_origin_at` in the
 [query space](https://remember.dev/docs/reference/query-space#chunks_live) shows it. Passages
-written by an earlier release have no recorded origin, so the first new
-version of each document after an upgrade is read in full once.
+saved before text origin tracking have no date to pass on.
+
+Across the Markdown offset fix, older readings remain eligible when their
+Markdown contains none of the extra line separators Python recognizes, such
+as U+2028. An older reading with one of these separators can have truncated
+passages. If all matches for a passage come from such readings, the first
+corrected version uses its own date and extracts the passage again.
 
 ## Re-ingesting the same bytes: `created=false`
 
@@ -3499,6 +3504,10 @@ Source: https://remember.dev/docs/guides/file-types
 RememberStack reads text. Every document is turned into Markdown before
 anything else happens, so what a deployment accepts depends on which
 formats it can turn into Markdown.
+
+Markdown table rows end at LF, CRLF or CR. A Unicode line separator such as
+U+2028 inside a cell stays part of that cell's text, including when a large
+table is split into searchable passages.
 
 ## At a glance
 
@@ -9274,10 +9283,10 @@ entries (default 20).
 
 When a stage fails on an item:
 
-- A **retryable** failure, such as a provider timeout or a `5xx`, is retried
-  after a back-off: 2 seconds after the first failure, doubling each time,
-  never more than 60 seconds
+- A **retryable** failure normally waits 2 seconds after the first failure,
+  doubling each time up to 60 seconds
   (`REMEMBERSTACK_WORK_RETRY_BACKOFF_BASE_S`, `REMEMBERSTACK_WORK_RETRY_BACKOFF_MAX_S`).
+  Dependency outages such as provider timeouts use a longer, staggered delay.
 - An item gets **3 attempts** in total: the first try and two retries.
 - A **non-retryable** failure, such as a file that cannot be converted,
   goes straight to the dead letters.
@@ -9297,8 +9306,11 @@ With Qwen3-Embedding-8B pinned to OpenRouter's `nebius/bf16` route with zero
 data retention and fallbacks off, new chunk grids split passages that exceed
 16,384 model tokens. Adding the same sole host to the provider order also
 activates these checks. Error-only HTTP 200 capacity responses can retry even
-when they carry a request ID. An input above the ceiling or an explicit size code from
-OpenRouter or its upstream provider dead-letters as `embedding.input_too_large`.
+when they carry a request ID. Other HTTP 200 replies that report an error
+without vectors or usage use the stage's retry budget. A timeout code of
+`408` inside the reply uses dependency backoff and appears in `last_error`.
+An input above the ceiling or an explicit size code from OpenRouter or its
+upstream provider dead-letters as `embedding.input_too_large`.
 The size code takes precedence over a wrapper's generic rejection or capacity status.
 Other explicit per-input rejections dead-letter as `embedding.input_rejected`,
 including an upstream `invalid_embedding_input` wrapped in HTTP 502.

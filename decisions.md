@@ -7351,7 +7351,10 @@ tests cover born-digital, scanned and mixed PDFs without a text-layer escape.
 
 ## D140. Declared effective periods, section keys, and version-aware references
 
-> [D162](#d162-split-oversized-chunks-before-embedding) requires eligible versions on both sides of text-origin inheritance.
+> [D162](#d162-split-oversized-chunks-before-embedding) amends text-origin eligibility in
+> item 5. Both versions must pass the split-version gate. The offset correction allows
+> `07c` to share the `07b` identity seed and requires an exact grid from a legacy donor.
+> The existing identity, date and lineage checks still apply.
 
 > **D142 refinement (2026-10-21, proposed).** "Scoping is a predicate inside the ranked
 > statement" is executed as a predicate of the eligibility (confirmation) step of D142's
@@ -8878,11 +8881,13 @@ inheritance. Require offline equality for requests, full E1 rows and persisted e
 outputs on frozen LoCoMo Full-v45 and BEAM.
 
 **Follow-up.** Error-only hosted replies such as a timeout with a request ID use the
-worker's retry budget after capacity and explicit input checks. Blockizer `07c` uses
-the parser's LF, CRLF and CR boundaries to recover exact source spans. Older
-representations keep their recorded grids. `07c` uses the `07b` seed for D140 text
-origin so unchanged inputs inherit their date across the upgrade. Changed inputs
-use the existing per-stage keys and the split-version reuse gate.
+worker's retry budget after capacity and explicit input checks. A valid inner HTTP
+error code informs diagnostics and existing outage backoff. Blockizer `07c` uses
+the parser's LF, CRLF and CR boundaries to recover exact source spans. CONVERT retries
+replay committed readings and those representations keep their recorded grids.
+`07c` uses the `07b` seed for D140 text origin. A matching `07` or `07b` donor can
+pass on its date when its saved Markdown has none of the Python-only separators.
+Reuse still follows the per-stage keys and the split-version reuse gate.
 
 [Design](plan/designs/split_oversized_chunks_design.md) ·
 [Analysis](plan/analysis/split_oversized_chunks_analysis.md) ·

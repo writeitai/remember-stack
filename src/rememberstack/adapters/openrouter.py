@@ -1077,6 +1077,10 @@ class OpenRouterModelProvider:
         )
         # Billed from here on, even if the body below proves unusable.
         record_embedding_usage(usage=usage)
+        if hosted_passage and _has_embedding_error(body=body):
+            raise _embedding_error_without_data(
+                status_code=_embedding_error_status(body=body), usage=usage
+            )
         try:
             ordered = sorted(body["data"], key=lambda item: item["index"])
             raw_vectors = [item["embedding"] for item in ordered]
@@ -1139,6 +1143,7 @@ class OpenRouterModelProvider:
         """
         for attempt in range(_IN_FLIGHT_BUDGET_RETRIES + 1):
             response = self._post_once(path=path, payload=payload)
+            status_code = response.status_code
             body = None
             if classify_embedding_input:
                 body = (
@@ -1151,10 +1156,10 @@ class OpenRouterModelProvider:
                     raise ProviderEmbeddingInputRejected(
                         code=rejection, status_code=response.status_code
                     )
-                if body is not None and (
-                    body.get("data") or not isinstance(body.get("error"), dict)
-                ):
-                    return body
+                if body is not None:
+                    if not _has_embedding_error(body=body):
+                        return body
+                    status_code = _embedding_error_status(body=body) or status_code
             retry_after = _in_flight_budget_retry_after(response=response)
             if retry_after is not None and attempt < _IN_FLIGHT_BUDGET_RETRIES:
                 _logger.warning(
@@ -1177,9 +1182,9 @@ class OpenRouterModelProvider:
                 continue
             if overload_wait is not None:
                 raise OpenRouterProviderError(
-                    f"OpenRouter {path} returned {response.status_code}: "
+                    f"OpenRouter {path} returned {status_code}: "
                     "transient capacity retries exhausted",
-                    status_code=response.status_code,
+                    status_code=status_code,
                     retryable_unbilled=unbilled_capacity_rejection(response=response),
                 )
             if response.status_code >= 400:
@@ -1193,11 +1198,7 @@ class OpenRouterModelProvider:
                 # usage on the usual accounting path. An error-only reply,
                 # even with a request ID, can be retried by the worker.
                 if body.get("usage") is None:
-                    raise OpenRouterProviderError(
-                        f"OpenRouter {path} returned {response.status_code}: "
-                        "provider error without embedding data",
-                        status_code=response.status_code,
-                    )
+                    raise _embedding_error_without_data(status_code=status_code)
                 return body
             return _success_body(response=response, path=path, provider_host=None)
         raise AssertionError("bounded OpenRouter POST retry loop did not return")
@@ -1223,6 +1224,34 @@ _JSON_TYPE_NAMES: dict[type, str] = {
     bool: "boolean",
     type(None): "null",
 }
+
+
+def _has_embedding_error(*, body: dict[str, Any]) -> bool:
+    """Recognize an error envelope in a success response with no vectors."""
+    error = body.get("error")
+    return not body.get("data") and (isinstance(error, dict) or bool(error))
+
+
+def _embedding_error_status(*, body: dict[str, Any]) -> int | None:
+    """Give the worker an HTTP error status when the envelope supplies one."""
+    error = body.get("error")
+    code = str(error.get("code")) if isinstance(error, dict) else ""
+    if len(code) == 3 and code.isascii() and code.isdecimal():
+        status = int(code)
+        if 400 <= status < 600:
+            return status
+    return None
+
+
+def _embedding_error_without_data(
+    *, status_code: int | None, usage: ProviderCallUsage | None = None
+) -> OpenRouterProviderError:
+    detail = f" (status {status_code})" if status_code is not None else ""
+    return OpenRouterProviderError(
+        f"OpenRouter /embeddings provider error without embedding data{detail}",
+        status_code=status_code,
+        usage=usage,
+    )
 
 
 def _embedding_input_rejection(

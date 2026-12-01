@@ -17,6 +17,7 @@ from rememberstack.core import blocks_from_sidecar
 from rememberstack.core import ChunkerParams
 from rememberstack.core import pack_blocks
 from rememberstack.core.blockizer import BLOCKIZER_VERSION_07B
+from rememberstack.core.blockizer import legacy_line_grid_is_compatible
 from rememberstack.model import SectionSpan
 
 _CORPUS = Path(__file__).resolve().parents[1] / "blockizer_corpus"
@@ -156,6 +157,7 @@ def test_block_spans_follow_parser_line_maps(
         "| LAST ROW |" + (line_end if terminated else ""),
     )
     source = "".join(lines)
+    assert legacy_line_grid_is_compatible(document_md=source) is is_line_end
     offsets = tuple(accumulate(map(len, lines), initial=0))
     maps = [
         token.map

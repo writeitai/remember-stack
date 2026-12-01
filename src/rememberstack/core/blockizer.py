@@ -20,13 +20,14 @@ from markdown_it.token import Token
 from rememberstack.model import Block
 from rememberstack.model import BlockType
 
-_BLOCKIZER_VERSION_07: Final = "blockizer-2026.07:markdown-it-py-4:gfm-tables"
+BLOCKIZER_VERSION_07: Final = "blockizer-2026.07:markdown-it-py-4:gfm-tables"
 BLOCKIZER_VERSION_07B: Final = (
     "blockizer-2026.07b:markdown-it-py-4:gfm-tables:heading-metadata"
 )
 BLOCKIZER_VERSION_07C: Final = (
     "blockizer-2026.07c:markdown-it-py-4:gfm-tables:heading-metadata:line-offsets"
 )
+LEGACY_LINE_GRID_VERSIONS: Final = (BLOCKIZER_VERSION_07, BLOCKIZER_VERSION_07B)
 BLOCKIZER_VERSION: Final = BLOCKIZER_VERSION_07C
 """Pins the parser profile, D79 heading metadata and original-text offsets.
 
@@ -38,6 +39,8 @@ Python-only line separators are identical to ``07b`` (D162).
 
 MARKDOWN_LINE_END = re.compile(r"\r\n?|\n")
 """The line endings recognized by the pinned Markdown parser."""
+
+_PYTHON_ONLY_LINE_END = re.compile(r"[\v\f\x1c-\x1e\x85\u2028\u2029]")
 
 _ATOMIC_CONTAINERS: Final = {
     "table_open": ("table_close", BlockType.TABLE),
@@ -67,7 +70,7 @@ def blocks_from_sidecar(
         payloads = blocks_doc["blocks"]
         assert isinstance(payloads, list)
         return tuple(Block.model_validate(payload) for payload in payloads)
-    if blocks_doc.get("blockizer_version") == _BLOCKIZER_VERSION_07:
+    if blocks_doc.get("blockizer_version") == BLOCKIZER_VERSION_07:
         return _blockize_at_offsets(
             document_md=document_md,
             line_offsets=tuple(
@@ -75,6 +78,11 @@ def blocks_from_sidecar(
             ),
         )
     return blockize(document_md=document_md)
+
+
+def legacy_line_grid_is_compatible(*, document_md: str) -> bool:
+    """Certify a legacy donor by the line endings in its original Markdown."""
+    return _PYTHON_ONLY_LINE_END.search(document_md) is None
 
 
 def blockize(*, document_md: str) -> tuple[Block, ...]:

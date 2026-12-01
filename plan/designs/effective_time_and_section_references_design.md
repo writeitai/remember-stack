@@ -546,7 +546,9 @@ reuse_identity_hash)`.
    uses today). A chunk of `L` is an **eligible match** when it has the same
    `reuse_identity_hash`, belongs to a version that is non-deleted at this moment, and has a
    known `text_origin_at` that is **not later than `d`**. Both versions must also pass the
-   [D162 reuse gate](split_oversized_chunks_design.md#3-version-wide-reuse-gate). If `d` is unknown there is no eligible match;
+   [D162 reuse gate](split_oversized_chunks_design.md#3-version-wide-reuse-gate).
+   A `07c` chunk also requires a compatible grid from a `07` or `07b` donor.
+   If `d` is unknown there is no eligible match;
 3. with eligible matches, the new chunk's `text_origin_at` is the smallest of their
    `text_origin_at` (ties broken by `version_no`, then `ordinal`). Otherwise `text_origin_at = d`
    (possibly `NULL`, today's "date unknown"). E2 applies its own reuse lookups.
@@ -558,9 +560,10 @@ claims were already stamped with it and D135 retires testimony, not timestamps. 
 *after* a deletion never draw from deleted versions (step 2), so reuse never draws on retired
 testimony (D55's refinement).
 
-Because the parser, blockizer, structurer and extractor versions are part of the identity, a
-toolchain change is a reuse boundary exactly as D56/D65 define: a chunk under a new toolchain
-matches nothing and takes its own version's date.
+A toolchain change that changes the reuse identity starts a new origin date.
+[D162](split_oversized_chunks_design.md#3-version-wide-reuse-gate) keeps the
+`07b` blockizer value in the `07c` identity so matches from compatible
+legacy grids can preserve their dates across the offset correction.
 
 **Why this is correct.** An inherited date can preserve a Selection key and keep relative expressions anchored to a date no
 later than the version's own — the date of the earliest known version, among those not dated

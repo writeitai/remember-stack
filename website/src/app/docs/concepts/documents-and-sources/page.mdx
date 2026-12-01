@@ -140,8 +140,13 @@ passages take 2024 and are read afresh; nothing already stamped is re-dated.
 Passages of forgotten versions are never drawn on, and the date is recorded
 once and never changes. `chunks_live.text_origin_at` in the
 [query space](/docs/reference/query-space#chunks_live) shows it. Passages
-written by an earlier release have no recorded origin, so the first new
-version of each document after an upgrade is read in full once.
+saved before text origin tracking have no date to pass on.
+
+Across the Markdown offset fix, older readings remain eligible when their
+Markdown contains none of the extra line separators Python recognizes, such
+as U+2028. An older reading with one of these separators can have truncated
+passages. If all matches for a passage come from such readings, the first
+corrected version uses its own date and extracts the passage again.
 
 ## Re-ingesting the same bytes: `created=false`
 

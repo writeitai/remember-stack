@@ -8,13 +8,19 @@ versions and check the text origin lookup, the reuse it restores, and the
 
 from datetime import datetime
 from datetime import UTC
+from functools import partial
 from typing import Any
 from uuid import UUID
 
+import pytest
 from sqlalchemy import text
 
+from rememberstack.core import blocks_from_sidecar
+from rememberstack.core.blockizer import BLOCKIZER_VERSION_07
+from rememberstack.core.blockizer import BLOCKIZER_VERSION_07B
 from rememberstack.model import DocumentUpload
 from rememberstack.model import IngestedVersion
+from rememberstack.workers import e0
 from tests.workers.test_reuse_lifecycle import _DEPLOYMENT_ID
 from tests.workers.test_reuse_lifecycle import _paragraphs
 from tests.workers.test_reuse_lifecycle import _ReuseRig
@@ -26,6 +32,7 @@ from tests.workers.test_reuse_lifecycle import rig as rig
 
 _DEC_2023 = datetime(2023, 12, 10, tzinfo=UTC)
 _JAN_2024 = datetime(2024, 1, 10, tzinfo=UTC)
+_FEB_2024 = datetime(2024, 2, 10, tzinfo=UTC)
 _NOV_2025 = datetime(2025, 11, 10, tzinfo=UTC)
 _MAR_2026 = datetime(2026, 3, 1, tzinfo=UTC)
 
@@ -55,7 +62,7 @@ def _chunks(*, rig: _ReuseRig, version_id: UUID) -> list[dict[str, Any]]:
         rows = (
             connection.execute(
                 text(
-                    "SELECT chunk_id, ordinal, chunk_content_hash,"
+                    "SELECT chunk_id, ordinal, chunk_content_hash, char_start, char_end,"
                     " extraction_input_hash, reuse_identity_hash, text_origin_at"
                     " FROM chunks WHERE version_id = :v ORDER BY ordinal"
                 ),
@@ -164,6 +171,51 @@ def test_returning_text_matches_the_earliest_version(rig: _ReuseRig) -> None:
     assert {match.version_no for match in matches.values()} == {1}
     for row in v1:
         assert matches[str(row["reuse_identity_hash"])].ordinal <= row["ordinal"]
+
+
+def test_blockizer_upgrade_skips_truncated_origin_donors(
+    rig: _ReuseRig, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    january = "We ship tomorrow\u2028if the audit passes."
+    february = "We ship\u2028 tomorrow"
+    with monkeypatch.context() as legacy:
+        legacy.setattr(e0, "BLOCKIZER_VERSION", BLOCKIZER_VERSION_07B)
+        legacy.setattr(
+            e0,
+            "blockize",
+            partial(
+                blocks_from_sidecar,
+                blocks_doc={"blockizer_version": BLOCKIZER_VERSION_07},
+            ),
+        )
+        first = _observe(rig=rig, content=january, modified_at=_JAN_2024)
+        rig.drain()
+    before_february = rig.selection_calls()
+    second = _observe(rig=rig, content=february, modified_at=_FEB_2024)
+    rig.drain()
+
+    [truncated] = _chunks(rig=rig, version_id=first.version_id)
+    [corrected] = _chunks(rig=rig, version_id=second.version_id)
+    assert january[truncated["char_start"] : truncated["char_end"]] == (
+        "We ship tomorrow\u2028"
+    )
+    assert february[corrected["char_start"] : corrected["char_end"]] == february
+    assert corrected["reuse_identity_hash"] == truncated["reuse_identity_hash"]
+    assert truncated["text_origin_at"] == _JAN_2024
+    assert corrected["text_origin_at"] == _FEB_2024
+    assert rig.selection_calls() == before_february + 1
+    assert _asserted_at(rig=rig, chunk_id=corrected["chunk_id"], minted=True) == {
+        _FEB_2024
+    }
+
+    # A third edition still finds February after rejecting the earlier donor.
+    before_third = rig.selection_calls()
+    third = _observe(rig=rig, content="We\u2028 ship tomorrow", modified_at=_MAR_2026)
+    rig.drain()
+    [inherited] = _chunks(rig=rig, version_id=third.version_id)
+    assert inherited["reuse_identity_hash"] == corrected["reuse_identity_hash"]
+    assert inherited["text_origin_at"] == _FEB_2024
+    assert rig.selection_calls() == before_third
 
 
 def test_back_filled_older_edition_is_extracted_afresh(rig: _ReuseRig) -> None:

@@ -14,6 +14,7 @@ from collections.abc import Iterator
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
 from datetime import UTC
+from functools import partial
 import json
 from pathlib import Path
 from uuid import UUID
@@ -33,8 +34,12 @@ from remember.models import DocumentReferencesRequest
 from remember.models import EffectivePeriodInput
 from remember.models import SectionHistoryRequest
 from rememberstack.adapters.selfhost import LocalFSObjectStore
+from rememberstack.core import BLOCKIZER_VERSION
+from rememberstack.core import blocks_from_sidecar
 from rememberstack.core import ConversionRouter
 from rememberstack.core import MarkdownPassthroughConverter
+from rememberstack.core.blockizer import BLOCKIZER_VERSION_07
+from rememberstack.core.blockizer import BLOCKIZER_VERSION_07B
 from rememberstack.model import ChunkNotFoundError
 from rememberstack.model import DeploymentBootstrapInput
 from rememberstack.model import DocumentNotFoundError
@@ -62,6 +67,7 @@ from rememberstack.spine.settings import load_database_settings
 from rememberstack.workers import ChunkHandler
 from rememberstack.workers import ConvertHandler
 from rememberstack.workers import CrossrefHandler
+from rememberstack.workers import e0
 from rememberstack.workers import ForgetService
 from rememberstack.workers import HandlerRegistry
 from rememberstack.workers import StructureHandler
@@ -1088,17 +1094,30 @@ def test_a_chunk_handle_must_lie_in_a_ready_versions_current_reading(rig: _Rig) 
         rig.read(chunk_id=chunk_id, direction="outgoing")
 
 
-@pytest.mark.parametrize("zero_width", (True, False))
+@pytest.mark.parametrize("case", ("legacy-zero-width", "corrected-span", "split-entry"))
 def test_d162_section_entry_ids_preserve_whole_and_match_split_characters(
-    rig: _Rig, zero_width: bool
+    rig: _Rig, case: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     travel = rig.ingest(ref="policy/travel", body=_TRAVEL)
     body = (
-        "Lead\u2028\n# Terms {#terms}\n"
-        if zero_width
-        else "# Expense Policy\n\nCompany rules.\n\n## Terms {#terms}\n\nA receipt is required.\n"
+        "# Expense Policy\n\nCompany rules.\n\n## Terms {#terms}\n\nA receipt is required.\n"
+        if case == "split-entry"
+        else "Lead\u2028\n# Terms {#terms}\n"
     )
-    target = rig.ingest(ref="policy/expense", body=body)
+    target = rig.ingest(ref="policy/expense", body=body, process=False)
+    with monkeypatch.context() as saved_grid:
+        if case == "legacy-zero-width":
+            saved_grid.setattr(e0, "BLOCKIZER_VERSION", BLOCKIZER_VERSION_07B)
+            saved_grid.setattr(
+                e0,
+                "blockize",
+                partial(
+                    blocks_from_sidecar,
+                    blocks_doc={"blockizer_version": BLOCKIZER_VERSION_07},
+                ),
+            )
+        rig.drain(stages=(PipelineStage.CONVERT,))
+    rig.drain(stages=(PipelineStage.STRUCTURE, PipelineStage.CHUNK))
     rig.put(
         version=travel,
         body=_ndjson(
@@ -1113,9 +1132,9 @@ def test_d162_section_entry_ids_preserve_whole_and_match_split_characters(
     )
     rig.drain()
     with rig.engine.begin() as connection:
-        section_start, block_start, representation = connection.execute(
+        section = connection.execute(
             text("""
-            SELECT s.char_start,s.block_start,r.representation_id
+            SELECT s.char_start,s.block_start,r.representation_id,r.blockizer_version
             FROM document_sections s JOIN document_representations r
               ON r.representation_id=s.representation_id
              AND r.current_structure_generation_id=s.structure_generation_id
@@ -1123,6 +1142,7 @@ def test_d162_section_entry_ids_preserve_whole_and_match_split_characters(
         """),
             {"version": target.version_id},
         ).one()
+        section_start, block_start, representation, blockizer_version = section
         rows = connection.execute(
             text("""
             SELECT chunk_id,ordinal,char_start,char_end FROM chunks
@@ -1134,8 +1154,14 @@ def test_d162_section_entry_ids_preserve_whole_and_match_split_characters(
         ).all()
         assert rows
         expected = [(row.ordinal, row.chunk_id) for row in rows]
-        if zero_width:
-            assert any((row.char_start, row.char_end) == (5, 5) for row in rows)
+        if case == "legacy-zero-width":
+            assert blockizer_version == BLOCKIZER_VERSION_07B
+            assert section_start == 5
+            assert [(row.char_start, row.char_end) for row in rows] == [(5, 5)]
+        elif case == "corrected-span":
+            assert blockizer_version == BLOCKIZER_VERSION
+            assert section_start == 6
+            assert [(row.char_start, row.char_end) for row in rows] == [(6, 22)]
         else:
             seed = rows[0].chunk_id
             entry = uuid4()

@@ -49,3 +49,33 @@ changes normalized block text. Absolute offsets can move with edits, so adding
 them to the paid keys would also discard reuse for untouched text. Rebuilding an
 older sidecar with 07c would use new slices with old section and chunk rows.
 Reading it under its stored generation keeps those coordinates consistent.
+
+## Follow-up review
+
+The shared origin seed also lets a truncated legacy slice match genuinely new
+text. In January, `We ship tomorrow\u2028if the audit passes.` had a legacy
+slice ending at the separator. In February, `We ship\u2028 tomorrow` has the
+same normalized text and the same length and origin labels across the consumed
+window. Inheriting January would anchor February's “tomorrow” to the old date.
+The absence of Python-only separators guarantees identical offset maps because
+both line scanners then count exactly LF, CR and CRLF, and the block parser
+is unchanged. With a separator, blocks can happen to align, for example when
+it is the final character on the last line. Checking the whole legacy Markdown
+once per candidate representation makes the guarantee conservative and avoids
+reparsing every donor. A new hash seed would discard dates for ordinary
+documents. Checking only the earliest hash match would miss later compatible
+donors when that earliest match has an affected grid.
+
+`error: "upstream timeout"` carries the same failure signal as an error
+object with no data or usage. `error: null` can accompany a successful
+response, so usage validation still applies in that case. The ledger already
+uses dependency-outage backoff for provider status 408. Preserving a valid
+inner status reaches that path without a separate adapter retry policy.
+
+The CONVERT work generation stayed the same across the blockizer upgrade.
+Re-converting on a retry could pay for OCR again even though the previous
+attempt committed the artifacts and only its handoff was interrupted. Matching
+the version, route and converter on retry lets E0 replay the original reading
+and use its stored coordinates. Admission parking refunds the attempt counter
+for a text conversion that has already saved its reading, so the lookup must
+also find that committed representation when the approved work resumes.

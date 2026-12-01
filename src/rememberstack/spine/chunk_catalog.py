@@ -14,6 +14,8 @@ from sqlalchemy import Connection
 from sqlalchemy import text
 from sqlalchemy.engine import Engine
 
+from rememberstack.core.blockizer import BLOCKIZER_VERSION_07C
+from rememberstack.core.blockizer import LEGACY_LINE_GRID_VERSIONS
 from rememberstack.model import ChunkForEmbedding
 from rememberstack.model import ChunkRecord
 from rememberstack.model import ChunkSource
@@ -94,6 +96,7 @@ class ChunkCatalog:
         identities: tuple[str, ...],
         has_split: bool,
         build_records: Callable[[dict[str, TextOriginMatch]], tuple[ChunkRecord, ...]],
+        legacy_grid_is_compatible: Callable[[str], bool],
     ) -> None:
         """Freeze a complete grid and its text origins under the lineage lock."""
         with read_committed(self._engine) as connection:
@@ -124,6 +127,9 @@ class ChunkCatalog:
                     version_id=source.version_id,
                     reuse_identity_hashes=tuple(dict.fromkeys(identities)),
                     not_after=version_date,
+                    legacy_grid_is_compatible=legacy_grid_is_compatible
+                    if source.blockizer_version == BLOCKIZER_VERSION_07C
+                    else None,
                 )
             for record in build_records(matches):
                 connection.execute(_INSERT_CHUNK, record.model_dump(mode="json"))
@@ -137,12 +143,13 @@ class ChunkCatalog:
         reuse_identity_hashes: tuple[str, ...],
         not_after: datetime,
     ) -> dict[str, TextOriginMatch]:
-        """Per identity, the earliest eligible text origin in the lineage (D140 §5).
+        """Per identity, the earliest stored text-origin match in the lineage.
 
         Eligible: same lineage and ``reuse_identity_hash``, a version that is
         not deleted now, and a known origin not later than ``not_after`` (the
         new version's own date). Ties break by version number, then ordinal.
-        Chunks created before D140 carry no identity and never match.
+        Chunks created before D140 carry no identity. Grid creation also checks
+        compatibility when choosing legacy donors for corrected grids (D162).
         """
         with self._engine.connect() as connection:
             return self._text_origin_matches_on(
@@ -163,23 +170,55 @@ class ChunkCatalog:
         version_id: UUID,
         reuse_identity_hashes: tuple[str, ...],
         not_after: datetime,
+        legacy_grid_is_compatible: Callable[[str], bool] | None = None,
     ) -> dict[str, TextOriginMatch]:
-        if not reuse_identity_hashes:
-            return {}
-        rows = connection.execute(
-            _SELECT_TEXT_ORIGIN_MATCHES,
-            {
-                "deployment_id": deployment_id,
-                "doc_id": doc_id,
-                "version_id": version_id,
-                "hashes": list(reuse_identity_hashes),
-                "not_after": not_after,
-            },
-        ).mappings()
-        return {
-            row["reuse_identity_hash"]: TextOriginMatch.model_validate(dict(row))
-            for row in rows
-        }
+        matches: dict[str, TextOriginMatch] = {}
+        checked_grids: dict[UUID, bool] = {}
+        pending = list(reuse_identity_hashes)
+        while pending:
+            rows = (
+                connection.execute(
+                    _SELECT_TEXT_ORIGIN_MATCHES,
+                    {
+                        "deployment_id": deployment_id,
+                        "doc_id": doc_id,
+                        "version_id": version_id,
+                        "hashes": pending,
+                        "not_after": not_after,
+                        "rejected_grids": [
+                            key
+                            for key, compatible in checked_grids.items()
+                            if not compatible
+                        ],
+                    },
+                )
+                .mappings()
+                .all()
+            )
+            pending = []
+            for row in rows:
+                identity = row["reuse_identity_hash"]
+                if (
+                    legacy_grid_is_compatible is not None
+                    and row["blockizer_version"] in LEGACY_LINE_GRID_VERSIONS
+                ):
+                    representation_id = row["representation_id"]
+                    if representation_id not in checked_grids:
+                        uri = row["markdown_uri"]
+                        checked_grids[representation_id] = (
+                            uri is not None and legacy_grid_is_compatible(uri)
+                        )
+                    if not checked_grids[representation_id]:
+                        # The earliest compatible donor can be a later match.
+                        pending.append(identity)
+                        continue
+                matches[identity] = TextOriginMatch(
+                    reuse_identity_hash=identity,
+                    text_origin_at=row["text_origin_at"],
+                    version_no=row["version_no"],
+                    ordinal=row["ordinal"],
+                )
+        return matches
 
     def chunks_for_embedding(
         self, *, representation_id: UUID, chunker_version: str
@@ -478,14 +517,17 @@ _INSERT_CHUNK = text(
 _SELECT_TEXT_ORIGIN_MATCHES = text(
     f"""
     SELECT DISTINCT ON (c.reuse_identity_hash)
-           c.reuse_identity_hash, c.text_origin_at, v.version_no, c.ordinal
+           c.reuse_identity_hash, c.text_origin_at, v.version_no, c.ordinal,
+           r.representation_id, r.blockizer_version, r.markdown_uri
     FROM chunks c
     JOIN document_versions v ON v.version_id = c.version_id
+    JOIN document_representations r ON r.representation_id = c.representation_id
     WHERE c.deployment_id = :deployment_id
       AND c.doc_id = :doc_id
       AND c.reuse_identity_hash = ANY(:hashes)
       AND c.text_origin_at IS NOT NULL
       AND c.text_origin_at <= :not_after
+      AND NOT (r.representation_id = ANY(:rejected_grids))
       AND v.deleted_at IS NULL
       AND {version_is_reusable(":version_id")}
       AND {version_is_reusable("c.version_id")}

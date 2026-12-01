@@ -104,11 +104,19 @@ keep keys, ranking and remapping.
 `07c` shares the `07b` blockizer value in the text-origin hash. Both generations use the
 same block text normalization. A plain version bump in that hash would give unchanged
 chunks a new origin date on the next dated version and repeat paid Selection and Claimify.
-Matching chunk and same-section neighbour hashes, header facts and converter origins
-can therefore inherit the same date across this correction. When an offset repair changes
-the normalized text of a block, the chunk and its same-section neighbours receive the
-applicable new text-origin and Selection keys. Claimify's key also sees those changes in
-its preceding-eight-chunk window. Vectors still match chunk content and exact rendered
+An old truncated slice can match those hashes too. A `07c` chunk can inherit an origin
+from a matching `07` or `07b` representation only if its `document.md` is free of
+Python-only line separators (`\v`, `\f`, `\x1c`, `\x1d`, `\x1e`, `\x85`,
+`\u2028`, `\u2029`). Their absence guarantees that the old and corrected offset maps
+agree. Check each legacy donor's Markdown once per CHUNK job and choose the earliest
+compatible match. Matching `07c` donors use the normal date and reuse checks.
+
+If a lineage has matching history only on an affected legacy grid, the first corrected
+version takes its own date and can repeat Selection and Claimify even for matching
+content. Subsequent eligible versions can inherit from the corrected grid. When an offset
+repair changes the normalized text of a block, the chunk and its same-section neighbours
+receive the applicable new text-origin and Selection keys. Claimify's key also sees
+those changes in its preceding-eight-chunk window. Vectors match chunk content and exact rendered
 embedding text under the same policy and model. Section summaries match their rendered
 blocks, child lines and prompt configuration. If the repair creates a split row, the
 version-wide gate applies to vectors, Selection, Claimify and origin inheritance.
@@ -118,7 +126,10 @@ version-wide gate applies to vectors, Selection, Claimify and origin inheritance
 Add `span_kind` and its partial index online under [D160](packaging_distribution_design.md#61-migration-compatibility). Pause STRUCTURE claims and let legacy
 E1 attempts and handoffs settle. Retire outgoing CHUNK, EMBED_CHUNK, Selection, Claimify and both
 section-entry readers before enabling split writes and fit checks together. Keep the chunker
-version and work keys. Retries hand off saved grids as-is.
+version and work keys. Retries hand off saved grids as-is. When CONVERT retries or resumes
+after admission parking across the offset correction, reuse the committed `07`, `07b` or
+`07c` representation for the same document version, route and converter version.
+Fresh conversions write `07c`.
 
 The online migration connection uses `READ COMMITTED` before Alembic reads the
 revision. The column downgrade checks for split rows in a fresh statement after
@@ -139,11 +150,13 @@ layer takes precedence over other input rejections. Record chunk ID, rendered ha
 and binding.
 
 Capacity errors, including error-only HTTP 200 envelopes with a request ID, take bounded
-retries. Other hosted error envelopes without vectors or usage use the worker retry
-budget, including an HTTP 200 envelope with an ID and error code 408. When an error
-envelope reports usage, normal accounting still applies. Outages and unusable responses
-use the existing retry budget. Keep committed
-batches and the saved grid. Use existing ledger operations and D159 unarchive.
+adapter retries. Other hosted replies with an error object or populated non-object error
+and no vectors or usage use the worker retry budget. Pass a valid inner HTTP error code
+to the worker and diagnostics. A `408` uses the ledger's dependency-outage backoff and
+bare `400`, `401`, `403` and `404` envelopes use ordinary bounded worker retries.
+When an error envelope reports usage, normal accounting still applies. A null error
+follows the normal data and usage validation. Keep committed batches and the saved grid.
+Use existing ledger operations and D159 unarchive.
 
 A keyless D55 ingest is a no-op if its bytes match the highest-numbered version and that
 version is non-deleted. Changed bytes, re-ingest after deletion of the latest version, or a
@@ -168,9 +181,10 @@ Record fixture digests and the replay command.
 Test exact bytes, deterministic cuts, provenance, gap-only grounding, header growth and
 empty Selection without a call. For both section-entry readers, test version and representation
 scoping, ordered fitting-grid IDs, and the split piece containing the first block's start.
-Include `Lead\u2028\n# Terms {#terms}\n` and require both readers to return the same ID for its
-`[5, 5)` whole chunk as before. Verify the hosted routing payload and preserve request and
-error parity on self-host and custom bindings.
+For `Lead\u2028\n# Terms {#terms}\n`, require both readers to return the heading chunk
+ID at `[5, 5)` on a saved `07b` grid and at `[6, 22)` on a freshly ingested `07c` grid.
+Verify the hosted routing payload and preserve request and error parity on self-host and
+custom bindings.
 
 In a dated unsplit → split → unsplit lineage, put an intact sibling in a different chunker
 generation of the middle version. Test all four reuse paths on both sides with that sibling
@@ -180,7 +194,11 @@ split commits first, require an eligible donor or fresh work. Interrupt a vector
 upsert and stamp and verify rollback of both tables. Count E1 and both E2 calls and check
 pending split dates and claim IDs. Retain ordinary-edit D56 and D122 coverage.
 
-Race first writes for one grid. Rehearse above-cap replay, CHUNK retry after insertion and EMBED_CHUNK backoff.
+Race first writes for one grid. Rehearse above-cap replay, CHUNK retry after insertion and
+EMBED_CHUNK backoff. Verify that a CONVERT retry with a committed legacy grid makes no
+converter call and that fresh conversions write `07c`. Exercise both exact and truncated
+legacy origin donors with matching hashes, including a later eligible donor behind a
+rejected earlier match.
 Test typed failures, retries and D55/D140 no-ops and successors, including a deleted latest version.
 
 ## Follow-ups (not part of D162)

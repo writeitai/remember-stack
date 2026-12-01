@@ -11,6 +11,7 @@ from decimal import Decimal
 import hashlib
 import json
 from pathlib import Path
+from unittest.mock import Mock
 from uuid import UUID
 from uuid import uuid4
 
@@ -27,9 +28,12 @@ from rememberstack.adapters.selfhost import LocalFSObjectStore
 from rememberstack.adapters.testing import FakeModelProvider
 from rememberstack.adapters.testing import NoopCostMeter
 from rememberstack.core import blockize
+from rememberstack.core import BLOCKIZER_VERSION
 from rememberstack.core import ConversionRouter
 from rememberstack.core import Converter
 from rememberstack.core import MarkdownPassthroughConverter
+from rememberstack.core.blockizer import BLOCKIZER_VERSION_07
+from rememberstack.core.blockizer import BLOCKIZER_VERSION_07B
 from rememberstack.model import ClaimedWork
 from rememberstack.model import ConversionCoverage
 from rememberstack.model import ConversionResult
@@ -63,6 +67,7 @@ from rememberstack.spine import WorkLedger
 from rememberstack.spine import WorkLedgerSettings
 from rememberstack.spine.settings import load_database_settings
 from rememberstack.workers import ConvertHandler
+from rememberstack.workers import e0
 from rememberstack.workers import E0_CONVERT_VERSION
 from rememberstack.workers import E0_STRUCTURE_VERSION
 from rememberstack.workers import HandlerRegistry
@@ -368,6 +373,7 @@ def test_markdown_document_end_to_end(rig: _E0Rig) -> None:
     )
     assert representation["status"] == "ready"
     assert representation["route"] == "passthrough"
+    assert representation["blockizer_version"] == BLOCKIZER_VERSION
 
     markdown = rig.artifact_store.read_bytes(
         key=ObjectKey(str(representation["markdown_uri"]))
@@ -378,6 +384,7 @@ def test_markdown_document_end_to_end(rig: _E0Rig) -> None:
         rig.artifact_store.read_bytes(key=ObjectKey(str(representation["blocks_uri"])))
     )
     expected = blockize(document_md=_MARKDOWN_SOURCE)
+    assert blocks_doc["blockizer_version"] == BLOCKIZER_VERSION
     assert blocks_doc["block_count"] == len(expected)
     assert [b["block_hash"] for b in blocks_doc["blocks"]] == [
         block.block_hash for block in expected
@@ -1028,45 +1035,72 @@ def test_mime_replaced_mid_claim_is_not_stranded_as_no_route(rig: _E0Rig) -> Non
     assert rig.run(stage=PipelineStage.CONVERT) is RunResultOutcome.SUCCEEDED
 
 
-def test_retried_convert_replays_the_stored_representation(rig: _E0Rig) -> None:
-    """Codex review: D65 replay-not-regenerate — a retry never re-converts."""
+@pytest.mark.parametrize(
+    "first_blockizer_version",
+    (BLOCKIZER_VERSION_07, BLOCKIZER_VERSION_07B, BLOCKIZER_VERSION),
+    ids=("07", "07b", "07c"),
+)
+def test_retried_convert_replays_the_stored_representation(
+    rig: _E0Rig, first_blockizer_version: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A lost handoff replays the committed reading without paying for OCR twice."""
     ingested = rig.ingestor.ingest(
         deployment_id=_DEPLOYMENT_ID,
         upload=DocumentUpload(
-            filename="report.md",
-            mime="text/markdown",
-            content=_MARKDOWN_SOURCE.encode("utf-8"),
+            filename="scan.pdf", mime="application/pdf", content=_PDF_BYTES
         ),
     )
+    converter = _FakeScanConverter()
+    convert = Mock(wraps=converter.convert)
+    monkeypatch.setattr(converter, "convert", convert)
     handler = ConvertHandler(
         catalog=rig.catalog,
         raw_store=rig.raw_store,
         artifact_store=rig.artifact_store,
-        router=ConversionRouter(
-            routes={"text/markdown": MarkdownPassthroughConverter()}
-        ),
+        router=ConversionRouter(routes={"application/pdf": converter}),
     )
-    work = ClaimedWork(
-        processing_id=ingested.version_id,
+    work = rig.ledger.claim_one(
         deployment_id=_DEPLOYMENT_ID,
-        target_kind=ProcessingTarget.DOCUMENT,
-        target_id=ingested.doc_id,
         stage=PipelineStage.CONVERT,
-        component_version=E0_CONVERT_VERSION,
-        content_hash=ingested.content_hash,
         lane=ProcessingLane.STEADY,
-        attempt=1,
-        payload={"version_id": str(ingested.version_id)},
     )
-    first = handler.handle(work=work, meter=NoopCostMeter())
-    replay = handler.handle(work=work, meter=NoopCostMeter())  # the retried attempt
-    assert replay.follow_up[0].payload == first.follow_up[0].payload
+    assert isinstance(work, ClaimedWork)
+    assert work.component_version == E0_CONVERT_VERSION
+    assert work.attempt == 1
+    with monkeypatch.context() as legacy:
+        legacy.setattr(e0, "BLOCKIZER_VERSION", first_blockizer_version)
+        first = handler.handle(work=work, meter=NoopCostMeter())
+    assert (
+        rig.ledger.fail(
+            processing_id=work.processing_id,
+            attempt=work.attempt,
+            error="handoff interrupted",
+            retryable=True,
+        )
+        is not None
+    )
+    retry = rig.ledger.claim_one(
+        deployment_id=_DEPLOYMENT_ID,
+        stage=PipelineStage.CONVERT,
+        lane=ProcessingLane.STEADY,
+        processing_id=work.processing_id,
+    )
+    assert isinstance(retry, ClaimedWork) and retry.attempt == 2
+    replay = handler.handle(work=retry, meter=NoopCostMeter())
+    first_payload = first.follow_up[0].payload
+    assert first_payload is not None
+    assert replay.follow_up[0].payload == first_payload
+    convert.assert_called_once()
 
-    count = rig.row(
-        sql="SELECT count(*) AS representations FROM document_representations",
-        params={},
+    representation = rig.row(
+        sql="SELECT representation_id, blockizer_version FROM document_representations"
+        " WHERE version_id = :version_id",
+        params={"version_id": ingested.version_id},
     )
-    assert count == {"representations": 1}
+    assert (
+        str(representation["representation_id"]) == first_payload["representation_id"]
+    )
+    assert representation["blockizer_version"] == first_blockizer_version
 
 
 def test_stale_structure_never_overwrites_the_live_representation(rig: _E0Rig) -> None:

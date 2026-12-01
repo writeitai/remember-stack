@@ -21,7 +21,7 @@ REUSE_IDENTITY_VERSION: Final = "d140-reuse-identity-2"
 """Generation of the identity payload layout; a change re-keys every chunk."""
 
 _BLOCKIZER_ORIGIN_COMPATIBILITY: Final = {BLOCKIZER_VERSION_07C: BLOCKIZER_VERSION_07B}
-"""D162 corrected the slices fed to the existing hash, keeping its semantics."""
+"""D162 keeps the hash seed and checks legacy donor grids during lookup."""
 
 
 def reuse_identity_hash(
@@ -37,9 +37,9 @@ def reuse_identity_hash(
     """The date-free chunk identity used to find its text origin (D140 §5).
 
     The same inputs as the D56 extraction key except any date, plus the
-    blockizer version or its explicitly compatible predecessor. Corrected
-    content must still match its own and neighboring hashes, header facts
-    and origins. ``header_facts`` excludes dates and effective periods.
+    blockizer version or its explicitly compatible predecessor. A matching
+    hash also requires an exact legacy donor grid for 07c date inheritance.
+    ``header_facts`` excludes dates and effective periods.
     """
     payload = "\x1e".join(
         (
