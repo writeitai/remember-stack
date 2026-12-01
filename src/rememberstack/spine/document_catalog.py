@@ -247,17 +247,20 @@ class DocumentCatalog:
         )
         doc_id: UUID = lineage["doc_id"]
         # D165: a key with a discard item never becomes a kept object; the
-        # key lock orders this check against recording a discard.
-        lock_raw_key_on(
-            connection=connection,
-            deployment_id=record.deployment_id,
-            key=record.raw_uri,
-        )
-        discarded = key_discarded_on(
-            connection=connection,
-            deployment_id=record.deployment_id,
-            key=record.raw_uri,
-        )
+        # key lock orders this check against recording a discard. With
+        # nothing written the key is never kept (see below), so no check.
+        discarded = False
+        if original_written:
+            lock_raw_key_on(
+                connection=connection,
+                deployment_id=record.deployment_id,
+                key=record.raw_uri,
+            )
+            discarded = key_discarded_on(
+                connection=connection,
+                deployment_id=record.deployment_id,
+                key=record.raw_uri,
+            )
         took_key = (
             connection.execute(
                 _INSERT_CONTENT_OBJECT,

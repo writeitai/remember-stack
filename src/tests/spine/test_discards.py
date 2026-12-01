@@ -20,6 +20,9 @@ def test_the_target_never_depends_on_the_file_extension() -> None:
     assert target(f"{fresh}/original.secret") == target(f"{fresh}/original")
     assert target(f"{fresh}/original.md") != target(f"{base}/original.md")
     assert target("uploads/abcdefabcdefabcdef") != target("uploads/abcdefabcdefabcdee")
+    # An upload ID that merely starts with "original" is still its own target.
+    assert target("uploads/original00000001") != target("uploads/original00000002")
+    assert target(f"{base}/originals.md") != target(f"{base}/original.md")
     assert discard_target_id(
         deployment_id=UUID(int=1), key=f"{base}/original.md"
     ) != target(f"{base}/original.md")

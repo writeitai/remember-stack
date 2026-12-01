@@ -2429,6 +2429,78 @@ def test_a_refused_original_is_discarded_and_its_key_never_kept(
     assert raw.read_bytes(key=ObjectKey(kept)) == second_body
 
 
+@pytest.mark.parametrize("race", ["retired", "discarded"])
+def test_registration_starts_over_when_the_lookup_was_overtaken(
+    database_engine: Engine, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, race: str
+) -> None:
+    """D165 §6.2/§6.3: a stale lookup costs another round, never a lost original.
+
+    ``retired``: the content looked kept, so nothing was written, but no live
+    row keeps it by registration (a forget retired it): E0 writes and
+    registers again. ``discarded``: the key looked clean, but an item for it
+    committed before registration: E0 commits a new item for what it wrote
+    and registers a fresh key.
+    """
+    raw = LocalFSObjectStore(root=tmp_path / f"raw-{race}")
+    catalog = DocumentCatalog(engine=database_engine)
+    ingestor = UploadIngestor(
+        catalog=catalog,
+        raw_store=raw,
+        admission=ForgetCatalog(engine=database_engine),
+        routable_mimes=frozenset({"text/markdown"}),
+    )
+    body = f"# Raced {race}\n".encode()
+    content_hash = hashlib.sha256(body).hexdigest()
+    doc_id = ingestor._admission.lineage_doc_id(  # noqa: SLF001
+        deployment_id=_DEPLOYMENT_ID, source_kind="drive", source_ref=f"doc-{race}"
+    )
+    base = f"{doc_id}/{content_hash}/original.md"
+    if race == "retired":
+        lookup = catalog.raw_object_key
+        stale = iter(["elsewhere/original.md"])
+        monkeypatch.setattr(
+            catalog, "raw_object_key", lambda **kw: next(stale, lookup(**kw))
+        )
+    else:
+        assert catalog.record_discard(
+            deployment_id=_DEPLOYMENT_ID, key=base, content_hash=content_hash
+        )
+        discarded = catalog.discarded_keys
+        misses = iter([frozenset[str]()])
+        monkeypatch.setattr(
+            catalog, "discarded_keys", lambda **kw: next(misses, discarded(**kw))
+        )
+
+    version = ingestor.ingest_observed(
+        deployment_id=_DEPLOYMENT_ID,
+        source_kind="drive",
+        source_ref=f"doc-{race}",
+        upload=DocumentUpload(filename="raced.md", mime="text/markdown", content=body),
+        versioning_mode="snapshot",
+        source_modified_at=None,
+        source_version_ref=None,
+        sync_cycle_id=None,
+    )
+
+    assert version.created is True
+    with database_engine.connect() as connection:
+        kept = connection.execute(
+            text("SELECT raw_uri FROM content_objects WHERE content_hash = :h"),
+            {"h": content_hash},
+        ).scalar_one()
+    assert raw.read_bytes(key=ObjectKey(kept)) == body
+    items = discard_items(engine=database_engine)
+    if race == "retired":
+        assert kept == base
+        assert items == []
+    else:
+        assert kept != base and kept.startswith(f"{doc_id}/{content_hash}/")
+        assert items == [
+            ("pending", content_hash, base),
+            ("pending", content_hash, base),
+        ]
+
+
 def test_a_period_conflict_is_refused_before_the_write(
     database_engine: Engine, tmp_path: Path
 ) -> None:

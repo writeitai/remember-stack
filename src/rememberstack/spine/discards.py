@@ -14,6 +14,7 @@ so once an item exists its key is never kept again, and neither the handler
 nor a forget sweep can delete an original a registration relies on.
 """
 
+import re
 from typing import Final
 from uuid import UUID
 from uuid import uuid4
@@ -36,6 +37,9 @@ DISCARD_MAX_ATTEMPTS: Final = 32_767
 UNKNOWN_CONTENT_HASH: Final = ""
 """The content hash of an item recorded without reading the object."""
 
+_ORIGINAL_NAME: Final = re.compile(r"original(?:\.[^/]*)?")
+"""A byte-ingest original's last key segment: ``original<suffix>``."""
+
 _DISCARD_NAMESPACE: Final = UUID("d1650000-0000-4000-8000-00000000d15c")
 
 
@@ -48,7 +52,10 @@ def discard_target_id(*, deployment_id: UUID, key: str) -> UUID:
     treat more keys as discarded.
     """
     owner, _, name = key.rpartition("/")
-    scope = f"{owner}/" if owner and name.startswith("original") else key
+    original = (
+        not key.startswith("uploads/") and _ORIGINAL_NAME.fullmatch(name) is not None
+    )
+    scope = f"{owner}/" if original else key
     return uuid5(_DISCARD_NAMESPACE, f"{deployment_id}:{scope}")
 
 

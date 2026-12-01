@@ -279,7 +279,7 @@ class RawKeyDiscardedError(Exception):
     """Registration would keep a raw key that has a D165 discard item.
 
     A discarded key is never made a content's kept object, because its item
-    may delete the object at any time. Byte ingest writes the key's successor
+    may delete the object at any time. Byte ingest writes a fresh key
     instead; a direct upload is refused.
     """
 
