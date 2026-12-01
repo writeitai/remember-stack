@@ -26,17 +26,17 @@ jobs:
 
     steps:
       - uses: actions/checkout@v4
+      - name: Use an empty home for client and Docker setup
+        run: .github/ci/prepare-clean-home.sh
 
       - uses: astral-sh/setup-uv@v5
         with:
           version: "0.12.6"
-          enable-cache: true
+          enable-cache: false
 
       - uses: actions/setup-node@v4
         with:
           node-version: '22.0.0'
-          cache: npm
-          cache-dependency-path: packages/typescript-client/package-lock.json
       - name: Build candidate TypeScript client
         working-directory: packages/typescript-client
         run: npm ci && npm run build
@@ -121,7 +121,7 @@ jobs:
           docker run --detach --name "$name" "${rs_docker_labels[@]}" \
             --network "$RS_CI_NETWORK" --network-alias model-fixture \
             --mount "type=bind,source=$PWD/.github/ci/model-provider-fixture.mjs,target=/fixture.mjs,readonly" \
-            node:22.22.1-bookworm-slim node /fixture.mjs
+            node:22.22.1-bookworm-slim@sha256:4f77a690f2f8946ab16fe1e791a3ac0667ae1c3575c3e4d0d4589e9ed5bfaf3d node /fixture.mjs
           for attempt in $(seq 1 30); do
             if docker exec "$name" node -e "fetch('http://127.0.0.1:18882/healthz').then(r=>{if(!r.ok)process.exit(1)})"; then
               exit 0

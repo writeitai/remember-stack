@@ -47,9 +47,9 @@ jobs:
     env:
       UV_PYTHON: "3.13.15"
     steps:
-      - name: Use an empty home for tool installation and checks
-        run: echo "HOME=$(mktemp -d "$RUNNER_TEMP/remember-quality.XXXXXXXX")" >> "$GITHUB_ENV"
       - uses: actions/checkout@v4
+      - name: Use an empty home for tool installation and checks
+        run: .github/ci/prepare-clean-home.sh
       - uses: astral-sh/setup-uv@v5
         with:
           version: "0.12.6"
@@ -236,6 +236,8 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      - name: Use an empty home for Docker
+        run: .github/ci/prepare-clean-home.sh
       - name: Prepare .env as the quickstart documents
         run: |
           # .env.example ships no secrets; Compose must refuse it.

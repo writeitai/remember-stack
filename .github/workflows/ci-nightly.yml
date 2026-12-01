@@ -25,6 +25,8 @@ jobs:
       REMEMBERSTACK_BUILD_REVISION: ${{ github.sha }}
     steps:
       - uses: actions/checkout@v4
+      - name: Use an empty home for Docker
+        run: .github/ci/prepare-clean-home.sh
       - name: Prepare .env as the quickstart documents
         run: |
           # .env.example ships no secrets; Compose must refuse it.
