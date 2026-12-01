@@ -7819,6 +7819,11 @@ fact child).
 > D74's per-document corpus erasure/replay uses the separately durable manifest store.
 > No hosted scheduler or correctness authority is added to this repository.
 
+> **Amended by [D165](#d165-classify-transient-object-store-failures-as-objectstoreunavailableerror) (2026-12-01).**
+> Direct-upload copies and refused objects are deleted through durable discard items, never in
+> the request, and the per-key serialization of registration and discard is no longer required
+> (marked inline below).
+
 **Status:** accepted (owner direction 2026-11-06, relaunch plan phase 2 item c). Merged
 as D144 in #531 and renumbered the same day to avoid colliding with decisions being written
 in parallel. D144 is unused; D145 is the claim-lease decision, D146 the stage-class worker
