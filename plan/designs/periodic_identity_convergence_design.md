@@ -105,10 +105,11 @@ CREATE TABLE identity_check_requests (
   retry_after      timestamptz NOT NULL DEFAULT now(),  -- capped backoff after a failure (§4.3)
   parked_at        timestamptz,                         -- set after max_attempts failures (§4.3)
   PRIMARY KEY (deployment_id, entity_id)
-  -- entity_id is a LOGICAL reference to entities (entities are retired, never deleted).
-  -- No foreign key: its check would take a key-share lock on the entity row and let a
-  -- seeding transaction wait on a refresher's entity lock while holding request rows
-  -- the refresher needs (§12 lock order).
+  -- entity_id is a LOGICAL reference to entities: entities are retired, never deleted,
+  -- so the id stays valid without a foreign key, and seeding pages and request writes
+  -- take no entity-row lock at all. (A foreign key's FOR KEY SHARE would no longer
+  -- conflict with the refresher's FOR NO KEY UPDATE, but it would still wait on any
+  -- FOR UPDATE-strength lock and adds nothing the retention rule does not give.)
 );
 CREATE INDEX ix_identity_check_requests_due
   ON identity_check_requests (deployment_id, retry_after, requested_at, entity_id)
