@@ -1830,7 +1830,7 @@ def test_a_retained_claim_subset_runs_no_fact_work_before_its_facts_admission(
             "SELECT count(*) FROM processing_state"
             " WHERE stage = 'converge_identities' AND status = 'pending'"
         )
-        > 0
+        != 0
     )
     assert (
         rig.scalar(
