@@ -7947,7 +7947,8 @@ deployment's values into another's work.
      means that item was committed*). Callers never delete registered objects. A refusal (declared size, content type,
      managed metering, a forgotten identity, invalid metadata) raises
      `StoredObjectRefusedError(refusal, raw_object_deleted)`: the engine deletes the refused
-     object unless a content keeps the key as its raw object.
+     object (*by a D165 discard item, 2026-12-01; `raw_object_deleted` means the item was
+     committed*) unless a content keeps the key as its raw object.
      **Staged-key guarantee amended 2026-12-01 by
      [D165](#d165-classify-transient-object-store-failures-as-objectstoreunavailableerror).**
      Storage and database failures while streaming, classifying or registering the staged
@@ -9077,7 +9078,8 @@ amendment.
 > the exact keys of unfinished items holding the record's content hashes (or an unknown hash, from
 > `discard_unregistered`) or lying under the document's prefix, then mark them succeeded with their
 > keys cleared, so refused uploads leave no forgotten bytes. Caller contract: a `503`
-> `object_store_unavailable` from an ingest means nothing was committed and a retry is safe; when the
+> `object_store_unavailable` from an ingest means no version was committed (at most a discard item)
+> and a retry is safe; when the
 > commit outcome is unknown, a D140 `version_key` gives exactly-once (D140 unchanged). Stated limit:
 > an ingest that fails before its commit and is never retried leaves its original unregistered.
 > [Design §6](plan/designs/object_store_unavailable_design.md#6-ingest-after-a-commit-refused-originals-and-retries)
