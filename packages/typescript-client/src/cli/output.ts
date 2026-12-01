@@ -6,6 +6,7 @@ import {
 import { redactDiagnostic } from '../http';
 import { mapError, ToolError, type ToolErrorFields } from '../tool-errors';
 import { UsageError } from './arguments';
+import { DurabilityUnconfirmed } from './credential-files';
 
 export class CommandFailure extends Error {
   constructor(readonly diagnostic: ToolErrorFields, readonly exitCode = 1) {
@@ -35,6 +36,9 @@ function diagnostic(error: unknown): CommandFailure {
   }
   if (error instanceof CredentialError) {
     return failure('credentials_unusable', error.message, 'Check the credential file or run `remember login`.');
+  }
+  if (error instanceof DurabilityUnconfirmed) {
+    return failure('durability_unconfirmed', error.message, 'Check the credential directory and disk, then inspect the current sign-in state.');
   }
   if (error instanceof IssuerError) {
     return failure('issuer_error', error.detail, 'Check the issuer URL and network and retry.');

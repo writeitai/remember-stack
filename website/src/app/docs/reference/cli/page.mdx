@@ -22,8 +22,9 @@ agents<Cloud>. It also signs you in to remember.dev</Cloud>.
 
 The examples use the executable name `remember`. Substitute
 `npx @rememberdev/client` or `uvx remember` for that name. The Node executable
-uses `uvx` for `setup`, `doctor` and `mcp`. On Windows, use
-`REMEMBER_API_KEY` or `--api-key` for authenticated Node commands.
+uses `uvx` for `setup`, `doctor` and `mcp`. On Windows or on POSIX
+platforms where the credential lock is unavailable, use `REMEMBER_API_KEY`
+or `--api-key` for authenticated Node commands.
 
 Use the CLI if your agent can run shell commands. Its help and results enter
 the agent's context only when requested. MCP gives clients without a shell a
