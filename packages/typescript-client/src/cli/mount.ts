@@ -1,8 +1,8 @@
 import { spawn, type ChildProcess } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { constants } from 'node:fs';
-import { access, realpath, stat } from 'node:fs/promises';
-import { delimiter, join, resolve } from 'node:path';
+import { access, readFile, realpath, stat } from 'node:fs/promises';
+import { delimiter, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { createInterface } from 'node:readline';
 import { resolveConnection, resolveProject } from '../connection';
 import { InputValidationError } from '../errors';
@@ -31,6 +31,21 @@ async function regularFile(path: string, mode: number): Promise<boolean> {
   }
 }
 
+async function npmBin(directory: string): Promise<string | null> {
+  try {
+    const root = await realpath(directory);
+    const manifest: unknown = JSON.parse(await readFile(join(root, 'package.json'), 'utf8'));
+    if (!object(manifest) || manifest.name !== 'mountable-cli' || !object(manifest.bin)
+      || typeof manifest.bin.mountable !== 'string') return null;
+    const bin = await realpath(resolve(root, manifest.bin.mountable));
+    const fromRoot = relative(root, bin);
+    if (!fromRoot || fromRoot === '..' || fromRoot.startsWith('..' + sep) || isAbsolute(fromRoot)) return null;
+    return await regularFile(bin, constants.R_OK) ? bin : null;
+  } catch {
+    return null;
+  }
+}
+
 async function mountable(): Promise<Launcher> {
   const windows = process.platform === 'win32';
   for (const directory of (process.env.PATH ?? '').split(delimiter).filter(Boolean)) {
@@ -39,12 +54,9 @@ async function mountable(): Promise<Launcher> {
     if (windows && await regularFile(join(directory, 'mountable.cmd'), constants.R_OK)) {
       // npm wraps this JavaScript bin with cmd.exe. Launch the bin directly so
       // Windows cannot interpret the mount directory as shell syntax.
-      const bins = [
-        resolve(directory, 'node_modules/mountable-cli/bin/mountable.js'),
-        resolve(directory, '../mountable-cli/bin/mountable.js'),
-      ];
-      for (const bin of bins) {
-        if (await regularFile(bin, constants.R_OK)) return { executable: process.execPath, prefix: [bin] };
+      for (const root of [join(directory, 'node_modules/mountable-cli'), resolve(directory, '../mountable-cli')]) {
+        const bin = await npmBin(root);
+        if (bin) return { executable: process.execPath, prefix: [bin] };
       }
     }
   }

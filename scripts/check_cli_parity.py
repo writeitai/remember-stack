@@ -55,6 +55,8 @@ def serve(probe: WireProbe) -> Iterator[str]:
             self.send_response(response.status_code)
             self.send_header("Content-Type", "application/json")
             self.send_header("Content-Length", str(len(response.content)))
+            if location := response.headers.get("location"):
+                self.send_header("Location", location)
             self.end_headers()
             self.wfile.write(response.content)
 
@@ -489,6 +491,16 @@ def device_cases(commands: tuple[list[str], list[str]], directory: Path) -> None
             identity.append((receipt, who))
         assert identity[0] == identity[1], identity
         assert probe.revoked == [key, key], probe.revoked
+        probe.redirect_device = True
+        for command in commands:
+            env = environment(directory / "redirect")
+            error = observed(
+                invoke(command, ["login", "--issuer", origin, "--json"], env)
+            )
+            assert error[0] == 1 and error[1] is None, error
+            assert error[2]["error"]["code"] == "issuer_error", error
+            assert "cross-origin" in error[2]["error"]["detail"], error
+            assert not (Path(env["REMEMBER_CONFIG_DIR"]) / "credentials.json").exists()
     print(
         "Device sign-in, project switching, identity and revocation match across credential files."
     )
@@ -611,8 +623,13 @@ def windows_mount_shim(node: list[str], directory: Path) -> None:
     if sys.platform != "win32":
         return
     (directory / "mountable.cmd").write_text("@exit 97\n", encoding="utf-8")
-    bin_path = directory / "node_modules/mountable-cli/bin/mountable.js"
+    package = directory / "node_modules/mountable-cli"
+    bin_path = package / "launcher/cli.cjs"
     bin_path.parent.mkdir(parents=True)
+    (package / "package.json").write_text(
+        '{"name":"mountable-cli","bin":{"mountable":"launcher/cli.cjs"}}',
+        encoding="utf-8",
+    )
     bin_path.write_text(
         """const [command, useTicket, machine, path] = process.argv.slice(2);
 if (command !== "unmount") {
