@@ -3,7 +3,7 @@
 **Status:** accepted; implemented. §6 amended 2026-12-01 (accepted; not yet implemented).
 **Date:** 2026-11-29
 **Decision log:** [**D165**](../../decisions.md#d165-classify-transient-object-store-failures-as-objectstoreunavailableerror)
-**Amends:** [Error reporting contract (D158)](error_reporting_contract_design.md), [E0 files & corpus filesystem (§5, §6.5)](e0_files_design.md), [TypeScript client (§4)](typescript_client_design.md), [Archive and forget (D159 §3.3, §3.6)](archive_and_forget_design.md), [D147 direct-upload registration](../../decisions.md#d147-a-deployments-engine-is-built-from-explicit-settings-and-can-run-beside-others-in-one-process)
+**Amends:** [Error reporting contract (D158)](error_reporting_contract_design.md), [E0 files & corpus filesystem (§2, §5, §6.5)](e0_files_design.md), [TypeScript client (§4)](typescript_client_design.md), [Archive and forget (D159 §3.3, §3.6)](archive_and_forget_design.md), [D147 direct-upload registration](../../decisions.md#d147-a-deployments-engine-is-built-from-explicit-settings-and-can-run-beside-others-in-one-process)
 
 **Problem in plain language.** The S3-compatible object-store adapter (`MinIOObjectStore`, [`src/rememberstack/adapters/selfhost/minio.py`](../../src/rememberstack/adapters/selfhost/minio.py)) deliberately disables automatic botocore retries (`retries={"total_max_attempts": 1}`, commit `a8e0417ce`) so a write retry can never fire after a worker loses its PostgreSQL advisory lock or claim. Today, however, `MinIOObjectStore` lets every unhandled botocore error escape raw. On 2026-11-28 at 08:30:30 UTC (release `v0.22.6` on `remember.dev`), a single transient S3 `ClientError` inside `UploadIngestor.ingest_observed` (`write_bytes`) turned an unchanged-document ingest into an unhandled HTTP `500` (`api_unhandled_exception`); because log messages are sanitized, the provider error code was lost, and re-running the identical ingest succeeded as a no-op. In workers, raw botocore errors (`ClientError`, `EndpointConnectionError`, `ResponseStreamingError`, `IncompleteReadError`) also miss `workers/base.py:_dependency_unavailable`, so an object-store blip burns through retry attempts on short backoff instead of staggered dependency backoff.
 
@@ -141,8 +141,8 @@ durably, and the caller contract is §6.1.
 ### 6.1 What a caller can rely on
 
 - **A `503` `object_store_unavailable` from an ingest means nothing was committed; retrying is safe.**
-  Every object-store call of an ingest happens before its catalog transaction commits (§6.2). After
-  the commit the request answers with the committed receipt (`IngestedVersion`).
+  No object-store call follows the transaction that registers the version (§6.2). After that
+  commit the request answers with the committed receipt (`IngestedVersion`).
 - **When the caller cannot know whether the commit happened** (timeout, dropped connection, lost
   answer, another `5xx`), a lineage ingest (`source_kind`/`source_ref`) is exactly-once only with a
   [D140](effective_time_and_section_references_design.md) `version_key`, whose semantics are
@@ -163,10 +163,10 @@ Each content (SHA-256 of the bytes) keeps one raw object, recorded on its `conte
 1. **Byte ingest** (`ingest`, `ingest_observed`) writes the original only when no live (not retired)
    `content_objects` row keeps a raw object for the content, so an unchanged re-ingest (the
    2026-11-28 incident path) makes no object call. It writes `<doc_id>/<content_hash>/original<suffix>`
-   (or that key's successor, §6.3) with a conditional create that accepts an existing object, so a
-   retry after a failure before the commit reuses the first attempt's object. If a forget retires the
-   content between the lookup and the registration, the registration rolls back and E0 writes the
-   original and registers again.
+   with a conditional create that accepts an existing object, so a retry after a failure before the
+   commit reuses the first attempt's object. When that key was discarded before (§6.3) it writes a
+   fresh key instead. If a forget retires the content between the lookup and the registration, the
+   registration rolls back and E0 writes the original and registers again.
 2. **Direct upload** (`ingest_stored`, D147) registers the client's object at `uploads/<id>`.
 3. **Registration** is one catalog transaction and ends in one of three ways:
    - the request's key is (or becomes) the kept object;
@@ -174,16 +174,18 @@ Each content (SHA-256 of the bytes) keeps one raw object, recorded on its `conte
      discard item for it** (§6.3);
    - a refusal at registration (D159 `document_forgotten` or `forget_not_complete`, D156
      `unknown_tag` or `tag_limit_exceeded`, D140 `version_key_conflict`, `effective_period_conflict`
-     or `effective_time_requires_snapshot`): the catalog changes roll back to a savepoint, **a
-     discard item for the request's object is committed**, and then the refusal is raised. A byte
-     ingest that wrote nothing records none.
-4. **`ingest_stored` refusals decided before registration** (declared size, content type, the
-   guard's first check) commit the discard item in their own transaction before raising. If that
-   fails, the caller gets the database failure, and a repeat repeats the refusal.
+     or `effective_time_requires_snapshot`, or a discarded key, §6.3): the catalog changes roll back
+     to a savepoint; then, under the key lock taken again and unless a content keeps the key, **a
+     discard item for the object the request wrote or found at its key is committed**, and only then
+     is the refusal raised. A byte ingest that made no write recorded none.
+4. **`ingest_stored` refusals decided before registration** (declared size, content type, either
+   guard result) commit the discard item, with the content hash already computed, in their own
+   transaction before raising. If that fails, the caller gets the database failure, and a repeat
+   repeats the refusal.
 
-E0 itself deletes nothing: no object call follows a commit, and a refusal is not delayed by an
-outage. `StoredObjectRefusedError.raw_object_deleted` is `True` when the engine has committed the
-object's discard item and `False` when a content keeps the key.
+E0 itself deletes nothing, and no object call follows the commit that registers a version; a
+refusal is not delayed by an outage. `StoredObjectRefusedError.raw_object_deleted` is `True` when the
+engine has committed the object's discard item and `False` when a content keeps the key.
 
 ### 6.3 Discard items
 
@@ -191,15 +193,22 @@ A discard item is a work-ledger row in a new unlaned stage, `discard_object` (ta
 `raw_object`, target id derived from the deployment and the key, the key in the payload, the
 object's content hash in `content_hash`, empty when unknown). No existing stage fits: the forget sweep
 is keyed by a forget record. The ledger does the rest: the item commits with the transaction that
-decided it, is woken on commit, claimed under a lease and retried; an object-store outage takes §5's
-dependency backoff, and there is no practical attempt cap (as for forget), so an outage delays the
-delete but never drops it. Every recording inserts a new item (its component version carries a fresh
-ID), so a key discarded again after an earlier item finished is deleted again.
+decided it, is woken on commit (a host that delivers work by push announces the request's new work
+even when the route then raises a refusal), claimed under a lease and retried; an object-store
+outage takes §5's dependency backoff, and there is no practical attempt cap (as for forget), so an
+outage delays the delete but never drops it. Every recording inserts a new item (its component
+version carries a fresh ID), so a key discarded again after an earlier item finished is deleted
+again. The stage is served by the `llm` worker class with the other unlaned stages. An expand-only
+migration (D160) adds the stage and target labels and builds, concurrently (D161), a partial index of
+unfinished items by deployment and content hash and an index of `content_objects` by deployment and
+raw key, for the "does any content keep this key" check.
 
 The handler purges the exact key (`purge_objects`: the current object, retained versions and
-unfinished multipart uploads; absence succeeds) unless a content keeps it, then clears the key from
-the item's payload, so a finished item keeps no file extension. Failures keep only metadata in logs
-and in the ledger's error text (D158 Rule 4), as for forget.
+unfinished multipart uploads; absence succeeds), then clears the key from the item's payload, so a
+finished item keeps no file extension; an item without a key has nothing left to delete. It also
+skips a key a content keeps, a defensive check the rule below makes redundant. As for forget and the
+corpus stages, the ledger's error text and the logs keep only the exception class and safe outage
+metadata (D158 Rule 4), never a provider message that could quote the key.
 
 **A discarded key is never reused.** "Check unregistered, then delete" could race a registration of
 the same key: a retry's conditional create finds the object still there and its registration commits
@@ -211,46 +220,46 @@ transaction-scoped PostgreSQL advisory lock on a hash of a fixed prefix, the dep
 - a registration never makes a key that has an item (in any status) the kept object.
 
 Whichever transaction locks second sees the other's committed result, so once an item exists its key
-is never kept again, and the handler's check and forget's purge (§6.4) cannot be overtaken, with no
-lock in either. Consequences:
+is never kept again, and the handler's delete and forget's purge (§6.4) cannot be overtaken, with no
+lock in either. Locks are taken in one order: the lineage row, the key's advisory lock, then the
+`content_objects` row; recording an item outside a registration takes only the key lock.
+Consequences:
 
-- A byte ingest whose key has an item (a retry after a `409` that refused the same bytes) writes the
-  key's *successor* `<doc_id>/<content_hash>/<token>/original<suffix>`, `token` being the first 32 hex
-  digits of the SHA-256 of the previous key, and follows the chain to the first key without an item.
-  The chain is deterministic, so a retry reuses the same key, and it stays under the lineage's prefix,
-  so the lineage's forget sweeps it. If an item for the request's key appears between E0's lookup and
-  its registration, the registration rolls back, records a new item for the key if this request wrote
-  to it, and E0 starts again from the lookup. Storage capture (D152) classifies an unregistered
-  successor key as an unregistered original, like the first key.
-- `ingest_stored` of a key with an item is refused (`StoredObjectRefusedError`; upload again under a
-  new key) unless its content is already kept under another key, which answers the kept version as
-  before and records a new item.
+- A byte ingest whose key has an item (a retry after a `409` that refused the same bytes) writes a
+  fresh key `<doc_id>/<content_hash>/<random>/original<suffix>` under the lineage's prefix, so the
+  lineage's forget sweeps it. If an item for the request's key appears between E0's lookup and its
+  registration, the registration rolls back, commits a new item for the object it wrote or found,
+  and E0 starts again from the lookup, at most a few times. Storage capture (D152) classifies an
+  unregistered fresh key as an unregistered original, like the first key.
+- `ingest_stored` of a key with an item is refused with `StoredObjectRefusedError` wrapping
+  `RawKeyDiscardedError` (upload again under a new key) after committing a new item for the object,
+  because it may have landed after an earlier item finished; a key whose content is already kept
+  under another key answers the kept version as before and records a new item.
 - `UploadIngestor.discard_unregistered` (D147) records an item with an unknown content hash and
   returns `True`, or returns `False` when a content keeps the key. Hosts no longer serialize
   registration and discard of a key.
 
-A request that commits an item and then raises a refusal still announces its new work to the host's
-task queue (the announcement runs whether or not the route raised).
-
 ### 6.4 Forget
 
-Each forget sweep (D159 §3.3) reads the keys of unfinished discard items whose content hash is one of
-the record's, or unknown, and purges those exact keys with the document's objects. Because a key
-with an item is never kept, purging it needs no check; the keys are never written to the record. A
-sweep that removes such bytes has found residue, so the record completes only after a sweep after
-the quiet period finds none. Later bytes of forgotten content come only from an ingest that passed
-the first guard before the hide and still runs after the quiet period (the existing D159 limit); a
-direct upload after the hide is refused at registration and gets an item. Refused uploads therefore
-leave no forgotten bytes. A partial index on unfinished `discard_object` items by deployment and
-content hash keeps the read cheap however many items have finished.
+Each forget sweep (D159 §3.3) reads the unfinished (not yet succeeded) discard items whose content
+hash is one of the record's or unknown, or whose key is under the forgotten document's prefix, and
+purges those exact keys with the document's objects. Because a key with an item is never kept,
+purging it needs no check, and the keys are never written to the record. After the purge the sweep
+marks those items succeeded and clears their keys, so the ledger keeps no forgotten document ID or
+file extension once the forget completes. A sweep that removes such bytes has found residue, so the
+record completes only after a sweep after the quiet period finds none. Later bytes of forgotten
+content come only from an ingest that passed the first guard before the hide and still runs after
+the quiet period (the existing D159 limit); a direct upload after the hide is refused at a guard
+check and gets an item. Refused uploads therefore leave no forgotten bytes.
 
 ### 6.5 Stated limits
 
 - An ingest that wrote its original and failed before its commit (database failure, crash) leaves the
-  original unregistered until a retry registers the same key. Never retried, it is swept with its
+  original unregistered until a retry registers it or is refused. Never retried, it is swept with its
   lineage's prefix if that lineage is forgotten; under a never-registered lineage it stays until an
-  operator removes it, and an abandoned direct upload until the host discards it. Storage capture
-  counts these as unregistered originals.
+  operator removes it, and an abandoned direct upload until the host discards it. A retry that has to
+  write a fresh key (§6.3) leaves the failed attempt's fresh key the same way. Storage capture counts
+  these as unregistered originals.
 - §6.1's exactly-once limit when the commit outcome is unknown.
 
 Other HTTP store mutations are unchanged: references (`PUT …/references`) are content-addressed and
@@ -267,7 +276,10 @@ work before publishing, and repeating either is idempotent.
   delay (a timing assumption).
 - **A lock in the handler and an object check at registration:** both hold a database transaction
   across an object call (D161) for what the never-reuse rule gives with database work alone.
-- **A fresh random key per write:** every retry after a failed commit leaves another copy.
+- **A fresh random key for every write:** every retry after a failure before the commit would leave
+  another copy; only a write after a discarded key uses one.
+- **A deterministic chain of successor keys** instead of a fresh key after a discard: a client that
+  resends a refused request extends the chain each time, and every later lookup walks it.
 
 **Reuse boundary (D56):** no converter, blockizer, chunker, Selection, Claimify, embedding,
 normalizer, component version or identity key changes. Content hash, `doc_id` and the D55/D140
@@ -315,9 +327,9 @@ Per D66 (`website/` documents only what ships on `main`), the implementation PR 
    - `_dependency_unavailable(exception=...)` returns `True` for direct and chained `ObjectStoreUnavailableError`, so `WorkLedger.fail` schedules staggered dependency backoff (`>= 60 s` on attempt 1, `>= 20 min` on attempt 2+).
 5. **No `503` after the commit; durable discard; forget (§6), each failing on the code before the 2026-12-01 amendment:**
    - With the content already kept under another key, an `ingest_stored` (and a byte ingest that lost the first-write race) whose redundant-object delete would fail answers its receipt, not an error, and leaves one `discard_object` item committed with the version; a byte ingest of content already kept makes no object-store call.
-   - The `discard_object` handler purges the key (retained versions included), retries an `ObjectStoreUnavailableError` with dependency backoff, leaves a key a content keeps, and clears the key from its payload.
+   - The `discard_object` handler purges the key (retained versions included), retries an `ObjectStoreUnavailableError` with dependency backoff and leaves only metadata in the ledger's error text, and clears the key from its payload; a self-hosted `llm` worker claims and completes an item.
    - Each registration refusal (D159 `document_forgotten`/`forget_not_complete`, D156 `unknown_tag`/`tag_limit_exceeded`, D140 `version_key_conflict`/`effective_period_conflict`/`effective_time_requires_snapshot`) and each `ingest_stored` refusal commits a discard item for the written object and makes no object call; a byte ingest refused before writing records none; a refusal whose item cannot be recorded raises the database failure; a key discarded again after its item finished gets a new item.
-   - A key with a discard item is never made a kept object: a byte-ingest retry after a refusal writes the successor key and registers it, and `ingest_stored` of that key is refused.
-   - A forget of content whose refused copy is still pending deletion (the store failing for the item), and of content in a `discard_unregistered` object, leaves no object with those bytes when the forget completes.
-   - Storage capture classifies an unregistered successor key as an unregistered original.
+   - A key with a discard item is never made a kept object: a byte-ingest retry after a refusal writes a fresh key and registers it, and `ingest_stored` of that key is refused and records a new item, also after the earlier item finished.
+   - A forget of content whose refused copy is still pending deletion (the store failing for the item), of content in a `discard_unregistered` object, and of a lineage with a refused draft of other bytes leaves no object with those bytes and no discard item holding a key when the forget completes.
+   - Storage capture classifies an unregistered fresh key as an unregistered original.
    - PostgreSQL-backed tests run the registration, refusal, item and forget paths against the real catalog.

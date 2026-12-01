@@ -213,8 +213,9 @@ success, so a sweep can be interrupted and run again at any point.
    but never registered), and the retired originals kept on the record or collected as opaque
    locators. An original another lineage still uses is never touched. Also purge the exact keys of
    unfinished D165 discard items (unregistered copies E0 found redundant or refused) whose content
-   hash is one of the record's or unknown, read afresh in each sweep and never written to the
-   record; such a key is never a kept object, and removing its bytes counts as residue
+   hash is one of the record's or unknown, or whose key is under the document's prefix, read afresh
+   in each sweep and never written to the record; such a key is never a kept object, removing its
+   bytes counts as residue, and the purged items are marked succeeded with their keys cleared
    ([D165 §6.4](object_store_unavailable_design.md#64-forget)).
 3. **Corpus filesystem (D155).** Delete the folders carrying the document's suffix and
    regenerate the navigation files that listed it (`_index.md` up the tree, root `llms.txt`)

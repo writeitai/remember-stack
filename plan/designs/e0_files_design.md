@@ -43,7 +43,7 @@ storage observation cannot create either.
 Three stores per deployment have distinct purposes (D37/D55/D65/D155):
 
 - **raw** holds immutable source-of-truth originals. Ordinary E0 ingestion uses
-  `<doc_id>/<content_hash>/original<suffix>`, or `<doc_id>/<content_hash>/<token>/original<suffix>`
+  `<doc_id>/<content_hash>/original<suffix>`, or `<doc_id>/<content_hash>/<random>/original<suffix>`
   when that key was discarded before ([D165 §6.3](object_store_unavailable_design.md#63-discard-items));
   D147 registered uploads can retain `uploads/<id>`. Always follow the recorded `raw_uri`, including content shared
   with another lineage; never reconstruct it from the document id. Raw remains
