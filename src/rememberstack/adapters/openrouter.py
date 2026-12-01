@@ -1489,13 +1489,12 @@ def _retryable_upstream_error(
         body = response.json()
     except ValueError:
         body = None
-    # A request ID can accompany an error-only hosted embedding response.
+    # A request ID or null usage can accompany an error-only hosted embedding response.
+    hosted_error_only = hosted_embedding_error and response.status_code == 200
     if isinstance(body, dict) and (
-        any(key in body for key in ("usage", "choices"))
-        or (
-            "id" in body
-            and not (hosted_embedding_error and response.status_code == 200)
-        )
+        "choices" in body
+        or ("usage" in body and (not hosted_error_only or body["usage"] is not None))
+        or ("id" in body and not hosted_error_only)
     ):
         return False
     if isinstance(body, dict) and isinstance(body.get("error"), dict):

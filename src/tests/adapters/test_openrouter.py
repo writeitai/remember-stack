@@ -3297,27 +3297,43 @@ def test_d162_embedding_null_error_with_missing_usage_is_an_accounting_error() -
 
 
 @pytest.mark.parametrize(
-    ("status", "error", "expected_status", "retry_after", "expected_wait"),
+    ("status", "body", "expected_status", "retry_after", "expected_wait"),
     [
-        (429, {"code": 429, "message": "rate limit"}, 429, "3600", 30.0),
+        (429, {"error": {"code": 429, "message": "rate limit"}}, 429, "3600", 30.0),
         (
             502,
-            {"code": 502, "metadata": {"raw": {"error": {"type": "invalid_input"}}}},
+            {
+                "error": {
+                    "code": 502,
+                    "metadata": {"raw": {"error": {"type": "invalid_input"}}},
+                }
+            },
             502,
             "3600",
             30.0,
         ),
-        (200, {"code": 503, "message": "overloaded"}, 503, "3600", 30.0),
+        (200, {"error": {"code": 503, "message": "overloaded"}}, 503, "3600", 30.0),
+        (200, {"error": {"code": 429}, "usage": None}, 429, "17", 17.0),
         (
             200,
-            {"code": "402", "metadata": {"reason": "in_flight_budget_exhausted"}},
+            {
+                "error": {
+                    "code": "402",
+                    "metadata": {"reason": "in_flight_budget_exhausted"},
+                }
+            },
             402,
             "17",
             17.0,
         ),
         (
             200,
-            {"code": 402, "metadata": {"reason": "in_flight_budget_exhausted"}},
+            {
+                "error": {
+                    "code": 402,
+                    "metadata": {"reason": "in_flight_budget_exhausted"},
+                }
+            },
             402,
             "3600",
             120.0,
@@ -3327,13 +3343,14 @@ def test_d162_embedding_null_error_with_missing_usage_is_an_accounting_error() -
         "throttle",
         "gateway-with-unqualified-code",
         "success-envelope-with-capacity-error",
+        "success-envelope-with-null-usage",
         "success-envelope-with-credit-throttle",
         "credit-throttle-wait-cap",
     ],
 )
 def test_d162_capacity_retries_stay_bounded(
     status: int,
-    error: dict[str, object],
+    body: dict[str, object],
     expected_status: int,
     retry_after: str,
     expected_wait: float,
@@ -3350,9 +3367,7 @@ def test_d162_capacity_retries_stay_bounded(
     monkeypatch.setattr(openrouter.time, "sleep", waits.append)
 
     def reject(_: httpx.Request) -> httpx.Response:
-        return httpx.Response(
-            status, headers={"Retry-After": retry_after}, json={"error": error}
-        )
+        return httpx.Response(status, headers={"Retry-After": retry_after}, json=body)
 
     provider._client.close()
     with httpx.Client(

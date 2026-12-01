@@ -3513,9 +3513,11 @@ RememberStack reads text. Every document is turned into Markdown before
 anything else happens, so what a deployment accepts depends on which
 formats it can turn into Markdown.
 
-Markdown table rows end at LF, CRLF or CR. A Unicode line separator such as
-U+2028 inside a cell stays part of that cell's text, including when a large
-table is split into searchable passages.
+For conversions using blockizer `07c`, Markdown table spans follow LF, CRLF
+or CR row endings. A Unicode line separator such as U+2028 inside a cell
+stays part of that cell's text, including when a large table is split into
+searchable passages. Saved readings keep their original block grid when
+chunked after an upgrade.
 
 ## At a glance
 
