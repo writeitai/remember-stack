@@ -172,11 +172,8 @@ success, so a sweep can be interrupted and run again at any point.
    and shared), so later sweeps and authored-page checks can still recognize citations to
    them; the K pages, authored pages, sidecars, compilation summaries and transcripts that cite
    the document's evidence or those facts (including fact references a fact-sheet page renders
-   without recording them as citations); the opaque locators of originals the document
-   owns (an `uploads/<id>` key, D147); and the locators of objects whose D165 discard items
-   (unregistered copies E0 found redundant or refused) are unfinished and hold one of the
-   record's content hashes ([D165 §6.4](object_store_unavailable_design.md#64-forget)). All are
-   IDs or opaque keys, never text. Because each
+   without recording them as citations); and the opaque locators of originals the document
+   owns (an `uploads/<id>` key, D147). All are IDs or opaque keys, never text. Because each
    sweep collects in the same transaction that removes the links, something a late writer
    added after an earlier sweep is still found.
 1. **PostgreSQL, one transaction.**
@@ -213,9 +210,12 @@ success, so a sweep can be interrupted and run again at any point.
      work-ledger error text of the document's work items is cleared.
 2. **Objects.** Delete every object (and every retained object version) under the document's
    prefix that no surviving version references (this also catches an original an ingest wrote
-   but never registered), and the retired originals and discard-item copies kept on the record
-   or collected as opaque locators; a sweep that removes discard-item bytes has found residue. An
-   original another lineage still uses is never touched.
+   but never registered), and the retired originals kept on the record or collected as opaque
+   locators. An original another lineage still uses is never touched. Also purge the exact keys of
+   unfinished D165 discard items (unregistered copies E0 found redundant or refused) whose content
+   hash is one of the record's or unknown, read afresh in each sweep and never written to the
+   record; such a key is never a kept object, and removing its bytes counts as residue
+   ([D165 §6.4](object_store_unavailable_design.md#64-forget)).
 3. **Corpus filesystem (D155).** Delete the folders carrying the document's suffix and
    regenerate the navigation files that listed it (`_index.md` up the tree, root `llms.txt`)
    from the database, including retained object versions, then check that no navigation file

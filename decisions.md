@@ -7942,8 +7942,9 @@ deployment's values into another's work.
      bytes are already stored under another key, that version answers and every ingest
      path (`ingest`, `ingest_observed`, `ingest_stored`) deletes the copy it wrote or was
      given (*amended by [D165](#d165-classify-transient-object-store-failures-as-objectstoreunavailableerror),
-     2026-12-01: through a durable discard item after the commit, never in the request; a refused
-     object also gets an item*). Callers never delete registered objects. A refusal (declared size, content type,
+     2026-12-01: through a durable discard item committed with the registration and deleted by a
+     worker, never in the request; a refused object also gets an item, and `raw_object_deleted`
+     means that item was committed*). Callers never delete registered objects. A refusal (declared size, content type,
      managed metering, a forgotten identity, invalid metadata) raises
      `StoredObjectRefusedError(refusal, raw_object_deleted)`: the engine deletes the refused
      object unless a content keeps the key as its raw object (only the engine knows; a
@@ -7953,8 +7954,10 @@ deployment's values into another's work.
      same rule on its own, for a host sweeping uploads that were abandoned before
      registration (unregistered bytes would escape hard forget): it deletes the object
      unless a content keeps the key and returns whether it did. The caller serializes
-     registration and discard per key (*superseded by D165, 2026-12-01: a discarded key is never
-     registered, so no serialization is needed; a registration of a discarded key is refused*). The declared size must
+     registration and discard per key (*superseded by D165, 2026-12-01: `discard_unregistered`
+     records a discard item, and a discarded key is never made the kept object, so no
+     serialization is needed; `ingest_stored` of a discarded key is refused unless its content is
+     already kept under another key*). The declared size must
      match, and the uploader chooses the storage class (D51 routing is not applied). A
      metered deployment measures the version in the convert stage, as for every ingest
      path (D150); registration itself measures nothing.
@@ -9024,15 +9027,17 @@ and component versions are unchanged.
 [E0 files & corpus filesystem](plan/designs/e0_files_design.md)
 
 > **Amended 2026-12-01: no `503` after the commit; durable discard.** Every object-store call of an
-> ingest precedes its catalog commit, and a committed ingest answers its receipt. A byte ingest writes
-> the original only when no raw object is kept for the content. An object that registration finds
-> redundant, or that a refusal leaves behind (at registration, or an `ingest_stored` refusal before
-> it), gets a `discard_object` work-ledger item committed in the transaction that decided it; the
-> worker deletes it with dependency backoff and no practical attempt cap. Under a transaction-scoped
-> advisory lock on the key, an item is recorded only for a key no content keeps, and a key with an
-> item is never made a kept object: a byte ingest uses the key's deterministic successor, and
-> `ingest_stored` of such a key is refused. Forget sweeps purge the keys of unfinished items holding
-> the record's content hashes, so refused uploads leave no forgotten bytes. Caller contract: a `503`
+> ingest precedes its catalog commit; E0 deletes nothing in the request, and a committed ingest
+> answers its receipt. A byte ingest writes the original only when no live raw object is kept for
+> the content. An object that registration finds redundant, or that a refusal leaves behind (at
+> registration, or an `ingest_stored` refusal before it), gets a new `discard_object` work-ledger
+> item committed in the transaction that decided it; the worker purges the key with dependency
+> backoff and no practical attempt cap, then clears the key from the item. Under a
+> transaction-scoped advisory lock on the key, an item is recorded only for a key no content keeps,
+> and a key with an item is never made a kept object: a byte ingest uses the key's deterministic
+> successor, and `ingest_stored` of such a key is refused unless its content is kept elsewhere.
+> Forget sweeps purge the exact keys of unfinished items holding the record's content hashes (or an
+> unknown hash, from `discard_unregistered`), so refused uploads leave no forgotten bytes. Caller contract: a `503`
 > `object_store_unavailable` from an ingest means nothing was committed and a retry is safe; when the
 > commit outcome is unknown, a D140 `version_key` gives exactly-once (D140 unchanged). Stated limit:
 > an ingest that fails before its commit and is never retried leaves its original unregistered.
