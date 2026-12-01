@@ -52,6 +52,7 @@ from rememberstack.spine import EntityProfileRefresher
 from rememberstack.spine import ReviewQueue
 from rememberstack.spine.identity_convergence import _BACK_OFF_REQUESTS
 from rememberstack.spine.identity_convergence import _COMPLETE_REQUESTS
+from rememberstack.spine.identity_convergence import _load_closure_aliases
 from rememberstack.spine.identity_convergence import _load_roots
 from rememberstack.spine.identity_convergence import _RunState
 from rememberstack.spine.identity_convergence import _SET_NOMINATION_SETTINGS
@@ -1250,6 +1251,45 @@ def test_cached_verdicts_and_every_key_component_reask_once(
         assert len(world.jev.calls) == before + 1
 
 
+def test_an_alias_change_reasks_a_cached_verdict(database_engine: Engine) -> None:
+    """§6: the alias set is part of the decision state. Run 1 records a
+    verdict; an alias is added with no profile change and the entity is
+    re-queued; run 2 asks again, showing the new alias, instead of reusing
+    the cached verdict."""
+    world = _World(database_engine, auto_merge_enabled=False)
+    caroline = world.entity("Caroline")
+    world.entity("Carolina")
+    world.publish()
+    world.script.set("Caroline", "Carolina", _answer("insufficient", 0.8))
+    world.run()
+    assert len(world.jev.calls) == 1
+    published = _profile_hash(database_engine, caroline)
+    with database_engine.begin() as connection:
+        connection.execute(
+            text(
+                "INSERT INTO aliases (alias_id, deployment_id, entity_id,"
+                " alias_text, normalized_lemma, provenance)"
+                " VALUES (:a, :d, :e, 'Carrie', 'carrie', 'source')"
+            ),
+            {"a": uuid4(), "d": _DEPLOYMENT, "e": caroline},
+        )
+        request_identity_checks_on(
+            connection=connection,
+            deployment_id=_DEPLOYMENT,
+            entity_ids=(caroline,),
+            interval_s=_HOUR,
+        )
+    world.run()
+    assert _profile_hash(database_engine, caroline) == published
+    assert len(world.jev.calls) == 2
+    sides = (
+        world.jev.calls[-1].state["entity_a"],
+        world.jev.calls[-1].state["entity_b"],
+    )
+    assert any("Carrie" in side["names"] for side in sides)
+    assert world.requests() == {}
+
+
 def test_only_a_published_change_reasks_a_cached_same(database_engine: Engine) -> None:
     """§6/§7.1: the decision stands on published profiles only. A relation
     between the two entities that is not among either profile's salient facts
@@ -2311,6 +2351,12 @@ def _verdicts_on_current_state(
             root_ids=root_ids,
             embedding_model=_EMBED_MODEL,
         )
+        aliases = _load_closure_aliases(
+            connection=connection,
+            deployment_id=_DEPLOYMENT,
+            roots=roots,
+            root_ids=root_ids,
+        )
     probabilities = {"same": 0.02, "different": 0.02, "insufficient": 0.02}
     probabilities[choice] = 0.96
     answer = PairAnswer(
@@ -2331,7 +2377,7 @@ def _verdicts_on_current_state(
                 key=(low, high), roots=roots
             ),
             state_hash=job._decision_state(  # pyright: ignore[reportPrivateUsage]
-                key=(low, high), roots=roots
+                key=(low, high), roots=roots, aliases=aliases
             ),
             answer=answer,
             nominated_by=("spelling",),

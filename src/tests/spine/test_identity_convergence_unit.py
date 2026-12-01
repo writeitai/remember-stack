@@ -10,6 +10,7 @@ import pytest
 
 from rememberstack.adapters.testing import identity_answer
 from rememberstack.model import ProviderInvalidResponseError
+from rememberstack.spine.identity_convergence import alias_digest
 from rememberstack.spine.identity_convergence import apply_star_rule
 from rememberstack.spine.identity_convergence import backoff_slot
 from rememberstack.spine.identity_convergence import canonical_pair
@@ -67,13 +68,16 @@ def test_state_rendering_is_deterministic_and_hash_ignores_key_order() -> None:
 
 def test_decision_state_is_exactly_the_published_tuple() -> None:
     """§6: the decision state hashes the two roots, their published profile
-    hashes, the settings fingerprint and the question version, nothing else."""
+    hashes and alias digests, the settings fingerprint and the question
+    version, nothing else; the alias digest ignores order and repeats."""
     low, high = canonical_pair(UUID(int=7), UUID(int=3))
     base = {
         "low": low,
         "high": high,
         "low_profile_hash": "h-low",
         "high_profile_hash": "h-high",
+        "low_alias_digest": "a-low",
+        "high_alias_digest": "a-high",
         "state_fingerprint": "f",
         "question_version": "q",
     }
@@ -84,10 +88,18 @@ def test_decision_state_is_exactly_the_published_tuple() -> None:
         ("high", UUID(int=9)),
         ("low_profile_hash", "h-low-2"),
         ("high_profile_hash", "h-high-2"),
+        ("low_alias_digest", "a-low-2"),
+        ("high_alias_digest", "a-high-2"),
         ("state_fingerprint", "f2"),
         ("question_version", "q2"),
     ):
         assert decision_state_hash(**{**base, field_name: other}) != reference  # type: ignore[arg-type]
+    assert alias_digest(spellings=["Carrie", "Caroline", "Carrie"]) == alias_digest(
+        spellings=["Caroline", "Carrie"]
+    )
+    assert alias_digest(spellings=["Caroline"]) != alias_digest(
+        spellings=["Caroline", "Carrie"]
+    )
 
 
 def test_verdict_key_hash_changes_with_every_component() -> None:
@@ -585,6 +597,7 @@ def test_the_reverse_order_is_not_asked_after_the_forward_order_failed() -> None
         states={
             (low, high): render_state(entity_a=entity, entity_b=entity, linking=[])
         },
+        decision_states={(low, high): "decision"},
         meter=NoopCostMeter(),
         state=state,
     )

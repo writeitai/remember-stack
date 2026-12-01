@@ -112,12 +112,12 @@ them one pair at a time:
    sees each record's names, profile, eight salient facts, a few source
    sentences, and those salient facts that link the two records.
 4. **Remember the verdict.** Verdicts are stored per pair together with both
-   profiles' content hashes, the model and the question version. A pair is
-   asked again when one of those changes. A verdict is decided on the
-   published profiles: a new alias or source sentence is shown to Jev the next
-   time either profile changes, and an answer is recorded only if both
-   profiles are still the ones it was given on. An unchanged pair costs
-   nothing however often the job runs.
+   profiles' content hashes, both records' sets of spellings, the model and
+   the question version. A pair is asked again, the next time either record
+   is checked, when one of those changes. An answer is recorded only if both
+   profiles are still the ones it was given on. A new source sentence is shown
+   to Jev at the pair's next question. An unchanged pair costs nothing however
+   often the job runs.
 5. **Act conservatively.** A confident `different` (probability at least
    0.90) records a permanent "not the same" link, and the pair is never
    proposed again. A confident `same` (at least 0.95) becomes a merge

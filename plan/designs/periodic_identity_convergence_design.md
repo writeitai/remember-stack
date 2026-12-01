@@ -78,10 +78,12 @@ of 15 measured proposals were related-but-distinct pairs). See the
   (canonical name + profile summary + the eight salient facts) under the current entity
   input policy. Two profiles with the same hash present the same name, summary and
   salient facts, and therefore the same facts linking the two entities (§7.1). The
-  alias spellings and source claims the Jev state also carries are illustrative
-  inputs read when the pair is asked; they are not part of what a verdict stands on.
-- **Decision state.** (low root, its profile hash, high root, its profile hash, state
-  fingerprint, question version): exactly what a verdict stands on (§6).
+  alias spellings the Jev state also carries are covered by an alias digest instead
+  (below); the source claims are illustrative inputs read when the pair is asked.
+- **Alias digest.** SHA-256 of a root's closure alias spellings, distinct and sorted.
+- **Decision state.** (low root, its profile hash, its alias digest, high root, its
+  profile hash, its alias digest, state fingerprint, question version): exactly what a
+  verdict stands on (§6).
 - **Pair.** Two roots, always stored in canonical order (`entity_id_low <
   entity_id_high`, PostgreSQL `uuid` order), so (A, B) and (B, A) are one pair.
 - **Verdict key.** (pair, low profile hash, high profile hash, configured Jev model,
@@ -439,12 +441,15 @@ COMMENT ON TABLE identity_pair_verdicts IS
   when its `state_hash` equals the pair's current decision state and its model is the
   configured one.
 - **Decision state.** Everything Jev is shown for a pair is a function of the two
-  roots' published profiles, apart from the illustrative alias spellings and source
-  claims read when asking (§7.1). A verdict therefore stands on the tuple (low root,
-  its published profile hash, high root, its published profile hash, state
-  fingerprint, question version), and `state_hash` is the SHA-256 of exactly that
-  tuple. It is computed from the roots the batch read; no state is rebuilt to check a
-  verdict, neither at write time nor before a merge.
+  roots' published profiles and their closures' alias sets, apart from the
+  illustrative source claims read when asking (§7.1). A verdict therefore stands on
+  the tuple (low root, its published profile hash, its alias digest, high root, its
+  published profile hash, its alias digest, state fingerprint, question version), and
+  `state_hash` is the SHA-256 of exactly that tuple. The batch reads every involved
+  root's closure aliases in one statement before the lookup; a changed alias set
+  misses the cache, so the pair is asked again the next time either entity is
+  checked. No state is rebuilt to check a verdict, neither at write time nor before
+  a merge, and neither the apply statement nor the merge re-reads aliases (§12).
 - **Write.** One statement per batch, `_APPLY_VERDICTS`, built from data-modifying
   common table expressions:
   1. lock both roots of every pair `FOR SHARE`, ordered by `entity_id`;
@@ -487,9 +492,10 @@ COMMENT ON TABLE identity_pair_verdicts IS
 
 ### 7.1 State
 
-The state is canonical JSON, built from the two roots' published profiles plus two
-illustrative inputs read when asking (alias spellings and source claims), in
-deterministic order. "A" is the low entity id, "B" the high one.
+The state is canonical JSON, built from the two roots' published profiles, their
+closures' alias sets (both covered by the decision state, §6) and illustrative source
+claims read when asking, in deterministic order. "A" is the low entity id, "B" the
+high one.
 
 ```json
 {
@@ -509,9 +515,10 @@ deterministic order. "A" is the low entity id, "B" the high one.
 
 - `names`: the root's canonical name first, then up to `aliases_per_entity` (starting
   10) distinct alias spellings of its closure, oldest first. The profile hash covers
-  the canonical name but not the aliases: like `sources`, the aliases are read when the
-  pair is asked and do not re-key its verdict, so a new alias reaches Jev at the pair's
-  next decision (when either profile is republished).
+  the canonical name but not the aliases; the decision state covers them through each
+  root's alias digest (the whole closure alias set, not only the spellings shown), so
+  a cached verdict does not outlive an alias change: the next check of either entity
+  asks again.
 - `profile` and `facts`: the published `profile_summary` and the eight salient facts the
   profile hash attests (`PROFILE_SALIENT_FACT_LIMIT`). The profile hash therefore
   determines these fields exactly. The facts are loaded live, so before a pair is asked
@@ -606,7 +613,7 @@ metered on the run's work-attempt meter with `tier = "identity_pair_jev"` and
 where `state_hash` is the decision state (§6) and `order` is `ab` (canonical) or `ba`
 (swapped, §7.2). The ledger keeps one receipt per call key and attempt, so the key
 names each actual invocation: a pair re-asked in the same attempt because a profile was
-republished has a new decision state, and both orders are distinct. A run never
+republished or an alias added has a new decision state, and both orders are distinct. A run never
 invokes the same call key twice; a pair whose call failed on a decision state is not
 asked again on it in the same run, and its reverse order is not asked after its
 forward order failed. Calls made by the
@@ -627,12 +634,12 @@ slot that some other change enqueues.
 |---|---|---|
 | merge-worthy `same` | `choice = same` and `p_same ≥ merge_threshold` (0.95) | §8.2 when auto-merge is enabled and guards pass; otherwise a review proposal (§8.3) |
 | `different` | `choice = different` and `p_different ≥ different_threshold` (0.90) | permanent cannot-link: `resolution_exclusions` row, basis `pair_different`, effective |
-| anything else | — | nothing; the pair is re-asked only when either profile hash, the model, question or state configuration changes |
+| anything else | — | nothing; the pair is re-asked only when either profile hash or alias set, the model, question or state configuration changes |
 
 **Cached verdicts.** A cached verdict whose stored decision state equals the pair's
-current one (§6) — both published profile hashes, the settings and the question
-unchanged — is acted on as it stands: Jev would be asked on the same published
-profiles. No state is rebuilt to check it.
+current one (§6) — both published profile hashes and alias sets, the settings and
+the question unchanged — is acted on as it stands: Jev would be asked on the same
+published profiles and names. No state is rebuilt to check it.
 
 **Fenced apply.** A profile can be republished, or a root merged, while Jev answers,
 and another run may already have decided the pair. The batch's apply statement (§6)
@@ -1309,10 +1316,15 @@ merges per run, cannot-links per run, share of `insufficient`, and review propos
   pending proposals it closes in review-id order. Forget's subtree deletion locks the
   review items it deletes `ORDER BY review_id FOR UPDATE` in a CTE before deleting
   them, for the same reason.
-- **Accepted residual: ask-time inputs.** Alias spellings and source claims are read
-  when asking and are not part of the decision state (§6, §7.1). One written after
-  that read is shown to Jev at the pair's next decision, which follows a
-  republication of either profile; on its own it does not queue the entity.
+- **Accepted residual: aliases between ask and apply.** The apply statement and the
+  merge are fenced on the roots, their profile hashes and the verdict row only; they
+  take no alias lock and do not re-read aliases. An alias written between the batch's
+  alias read and the apply (or the merge) is therefore decided on the alias set that
+  was read; the next check of either entity misses the cache on the new alias set and
+  asks again.
+- **Accepted residual: source claims.** Source claims are read when asking and are not
+  part of the decision state (§6, §7.1). One written after that read is shown to Jev
+  at the pair's next decision; on its own it does not queue the entity.
 - **Accepted residual: forget's entity updates.** Forget's sweep updates entity rows
   (clearing profiles, retiring exclusive entities) in plan order rather than id
   order, the residual #703 accepted for the refresher's neighbours. If a sweep holds
@@ -1395,7 +1407,7 @@ decision already causes.
 
 **Unit.** Canonical pair ordering; state rendering is byte-deterministic for fixed
 inputs and truncates as specified; verdict-key, decision-state (exactly the tuple of
-§6) and generation hashing; the reverse order is not asked after the forward order
+§6, the alias digest independent of order and repeats) and generation hashing; the reverse order is not asked after the forward order
 failed; Choice answer
 validation (unknown option, missing or non-finite probability, sum ≠ 1, choice not the
 argmax are all invalid); outcome table at threshold boundaries; component and anchor
@@ -1447,7 +1459,8 @@ selection, and the star rule's choice and fallback order; hub and closure guard 
    model, question version or state fingerprint causes exactly one call per pair. A
    relation between the two entities that is salient for neither profile changes
    nothing (the cached verdict is reused); once a publication makes it salient, the
-   pair is asked again with it as a linking fact. Linking facts are only published
+   pair is asked again with it as a linking fact. An alias added to one entity, with no
+   profile change, makes the next check of that entity ask again, showing the alias. Linking facts are only published
    salient facts. A pair whose verdict row is replaced between its batch and the merge
    transaction is skipped and merged by a later run. A profile republished while Jev
    answers writes no verdict, cannot-link or proposal and keeps both requests; a

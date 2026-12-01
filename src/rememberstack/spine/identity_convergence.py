@@ -23,9 +23,10 @@ the "merge late" half of the engine's identity model:
    profile to change.
 
 Jev decides only on published state: everything it is shown for a pair is a
-function of the two roots' published profiles, plus illustrative source
-claims read when asking, and a verdict stands on the pair's decision state
-(both root ids and published profile hashes, the settings and the question).
+function of the two roots' published profiles and closure alias sets, plus
+illustrative source claims read when asking, and a verdict stands on the
+pair's decision state (both root ids, published profile hashes and alias
+digests, the settings and the question).
 No lock is held while Jev runs. A batch's verdicts are applied in one fenced
 statement that locks both roots of every pair ``FOR SHARE`` in ascending id
 order and writes a pair only while its roots still carry the hashes it was
@@ -509,26 +510,37 @@ def decision_state_hash(
     high: UUID,
     low_profile_hash: str,
     high_profile_hash: str,
+    low_alias_digest: str,
+    high_alias_digest: str,
     state_fingerprint: str,
     question_version: str,
 ) -> str:
     """The pair's decision state (§6): what a verdict stands on, and nothing else.
 
     Everything Jev is shown for a pair is a function of the two roots'
-    published profiles (§7.1), so the two root ids, their published profile
-    hashes, the state-building settings and the question version determine
-    the decision; the stored ``state_hash`` is the SHA-256 of exactly these.
+    published profiles and their closures' alias sets, apart from the
+    illustrative source claims (§7.1). The two root ids, their published
+    profile hashes and alias digests (:func:`alias_digest`), the
+    state-building settings and the question version therefore determine the
+    decision; the stored ``state_hash`` is the SHA-256 of exactly these.
     """
     return _sha256_json(
         [
             str(low),
             low_profile_hash,
+            low_alias_digest,
             str(high),
             high_profile_hash,
+            high_alias_digest,
             state_fingerprint,
             question_version,
         ]
     )
+
+
+def alias_digest(*, spellings: Iterable[str]) -> str:
+    """SHA-256 of a closure's distinct alias spellings, sorted (§6)."""
+    return _sha256_json(sorted(set(spellings)))
 
 
 def identity_question() -> dict[str, object]:
@@ -1080,8 +1092,8 @@ class IdentityConvergence:
         """Cached lookup, Jev for the rest, then one fenced apply statement (§4.2).
 
         A pair's decision state is its two roots' published profile hashes
-        under the configured model, question and settings (§6): a cached
-        verdict with an equal key is reused as is. Returns True when the run
+        and alias digests under the configured question and settings (§6): a
+        cached verdict with an equal key and decision state is reused as is. Returns True when the run
         must stop opening batches: the run budget ran out while asking or Jev
         is unavailable.
         """
@@ -1108,9 +1120,21 @@ class IdentityConvergence:
                 key: cached_rows[key]["decided_at"] if key in cached_rows else None
                 for key in keys
             }
+            # every root's closure alias set, read once for the batch: it is
+            # part of the decision state and of the names Jev is shown (§7.1)
+            aliases = _load_closure_aliases(
+                connection=connection,
+                deployment_id=deployment_id,
+                roots=roots,
+                root_ids={node for key in keys for node in key},
+            )
+            decision_states = {
+                key: self._decision_state(key=key, roots=roots, aliases=aliases)
+                for key in keys
+            }
             for key in keys:
                 row = cached_rows.get(key)
-                decision_state = self._decision_state(key=key, roots=roots)
+                decision_state = decision_states[key]
                 if (
                     row is not None
                     and row["low_profile_hash"] == roots[key[0]].profile_hash
@@ -1139,6 +1163,7 @@ class IdentityConvergence:
                     connection=connection,
                     deployment_id=deployment_id,
                     roots=roots,
+                    aliases=aliases,
                     keys=to_ask,
                 )
                 if to_ask
@@ -1159,7 +1184,12 @@ class IdentityConvergence:
         ]
         state.report.pairs_cached += len(usable)
         asked, failures, stop, accounting_error = self._ask(
-            keys=to_ask, roots=roots, states=built.states, meter=meter, state=state
+            keys=to_ask,
+            roots=roots,
+            states=built.states,
+            decision_states=decision_states,
+            meter=meter,
+            state=state,
         )
         usable.update(
             {
@@ -1244,13 +1274,19 @@ class IdentityConvergence:
         )
 
     def _decision_state(
-        self, *, key: tuple[UUID, UUID], roots: Mapping[UUID, _Root]
+        self,
+        *,
+        key: tuple[UUID, UUID],
+        roots: Mapping[UUID, _Root],
+        aliases: Mapping[UUID, tuple[str, ...]],
     ) -> str:
         return decision_state_hash(
             low=key[0],
             high=key[1],
             low_profile_hash=str(roots[key[0]].profile_hash),
             high_profile_hash=str(roots[key[1]].profile_hash),
+            low_alias_digest=alias_digest(spellings=aliases.get(key[0], ())),
+            high_alias_digest=alias_digest(spellings=aliases.get(key[1], ())),
             state_fingerprint=self._fingerprint,
             question_version=IDENTITY_PAIR_QUESTION_VERSION,
         )
@@ -1383,6 +1419,7 @@ class IdentityConvergence:
         keys: list[tuple[UUID, UUID]],
         roots: Mapping[UUID, _Root],
         states: Mapping[tuple[UUID, UUID], dict[str, object]],
+        decision_states: Mapping[tuple[UUID, UUID], str],
         meter: CostMeterPort,
         state: _RunState,
     ) -> tuple[
@@ -1410,7 +1447,7 @@ class IdentityConvergence:
         queue: list[tuple[tuple[UUID, UUID], str, str, tuple[str, ...]]] = []
         for key in keys:
             key_hash = self._key_hash(key=key, roots=roots)
-            pair_state_hash = self._decision_state(key=key, roots=roots)
+            pair_state_hash = decision_states[key]
             call_keys = tuple(
                 f"identity_pair:{key[0]}:{key[1]}:{key_hash[:16]}"
                 f":{pair_state_hash[:16]}:{order}"
@@ -1544,12 +1581,14 @@ class IdentityConvergence:
         connection: Connection,
         deployment_id: UUID,
         roots: Mapping[UUID, _Root],
+        aliases: Mapping[UUID, tuple[str, ...]],
         keys: list[tuple[UUID, UUID]],
     ) -> "_BuiltStates":
         """Build the state Jev is asked on, for the pairs about to be asked (§7.1).
 
-        Everything but ``sources`` (and the alias spellings, see §7.1) comes
-        from the two roots' published profiles: the canonical name, the
+        Everything but ``sources`` comes from the two roots' published
+        profiles and the closures' alias sets the decision state covers
+        (``aliases``, read by the caller): the canonical name and aliases, the
         published summary, the salient facts the profile hash attests, and as
         linking facts those salient relations of either root whose other end
         lies in the other root's closure. ``sources`` are illustrative claims
@@ -1572,13 +1611,6 @@ class IdentityConvergence:
         settings = self._settings
         limit = settings.max_chars_per_text
         root_ids = sorted({node for key in keys for node in key}, key=lambda v: v.int)
-        member_root = {
-            member: root_id for root_id in root_ids for member in roots[root_id].members
-        }
-        alias_rows = connection.execute(
-            _SELECT_CLOSURE_ALIASES,
-            {"deployment_id": deployment_id, "member_ids": list(member_root)},
-        ).all()
         salient = load_salient_fact_rows_many(
             connection=connection,
             deployment_id=deployment_id,
@@ -1604,14 +1636,14 @@ class IdentityConvergence:
         names: dict[UUID, list[str]] = {
             root_id: [roots[root_id].canonical_name] for root_id in root_ids
         }
-        for entity_id, alias_text in alias_rows:
-            root_id = member_root[UUID(str(entity_id))]
+        for root_id in root_ids:
             spelled = names[root_id]
-            if (
-                str(alias_text) not in spelled
-                and len(spelled) <= settings.aliases_per_entity
-            ):
-                spelled.append(str(alias_text))
+            for alias_text in aliases.get(root_id, ()):
+                if (
+                    alias_text not in spelled
+                    and len(spelled) <= settings.aliases_per_entity
+                ):
+                    spelled.append(alias_text)
         sources_by_fact = {
             (str(kind), UUID(str(fact_id))): (claim_text, title, asserted_at)
             for kind, fact_id, claim_text, title, asserted_at in source_rows
@@ -2202,6 +2234,30 @@ def _unit_float(*, value: object, what: str) -> float:
 
 def _clip(value: str, limit: int) -> str:
     return value[:limit]
+
+
+def _load_closure_aliases(
+    *,
+    connection: Connection,
+    deployment_id: UUID,
+    roots: Mapping[UUID, "_Root"],
+    root_ids: Iterable[UUID],
+) -> dict[UUID, tuple[str, ...]]:
+    """Each root's closure alias spellings, distinct, oldest first (one statement)."""
+    member_root = {
+        member: root_id for root_id in root_ids for member in roots[root_id].members
+    }
+    found: dict[UUID, dict[str, None]] = {
+        root_id: {} for root_id in set(member_root.values())
+    }
+    if not member_root:
+        return {}
+    for entity_id, alias_text in connection.execute(
+        _SELECT_CLOSURE_ALIASES,
+        {"deployment_id": deployment_id, "member_ids": list(member_root)},
+    ):
+        found[member_root[UUID(str(entity_id))]][str(alias_text)] = None
+    return {root_id: tuple(spellings) for root_id, spellings in found.items()}
 
 
 def _linking_facts(
