@@ -9015,7 +9015,9 @@ and component versions are unchanged.
 > every request (a retry or a delayed earlier attempt) is decided on its own when it commits.
 > Without a `version_key` it is a no-op exactly when the lineage's latest version is live with
 > the same bytes, so callers may rely on a keyless retry being a no-op only if every earlier
-> attempt has finished and no other write committed since (serialize per lineage). With a key (D140) at most one version per key exists
+> attempt has finished and no other write committed since. Every caller rule assumes the
+> caller serializes all writes to a document (ingest, retries, metadata changes) until earlier
+> attempts can no longer commit; otherwise writes are unordered. With a key (D140) at most one version per key exists
 > within a retained `doc_id`, and a retry creates it, is a no-op while it is the live latest,
 > or answers `409` `version_key_conflict` naming the owner. Callers whose writes can end
 > ambiguously choose the key (which needs an explicit source pair) before the first send, never

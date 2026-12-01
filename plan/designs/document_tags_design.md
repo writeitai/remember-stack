@@ -138,7 +138,7 @@ adds one if rule-based assignment is ever accepted.
 ### 3.3 Setting and changing tags
 
 Tags are assigned in two ways. Both refuse the whole request with
-`unknown_tag`, naming every unregistered tag, before anything is stored. (*2026-12-01, [D165 §6.1](object_store_unavailable_design.md#61-what-an-ingest-retry-guarantees-and-what-it-does-not) point 4:* at ingest, a tag limit reached by another writer between this preflight and registration is refused after the original was written; the catalog change rolls back and an unregistered copy can remain under the lineage prefix.)
+`unknown_tag`, naming every unregistered tag, before anything is stored. (*2026-12-01, [D165 §6.1](object_store_unavailable_design.md#61-what-an-ingest-retry-guarantees-and-what-it-does-not) point 4:* at ingest, a tag deleted, or a tag limit reached, by another writer between this preflight and registration is refused (`unknown_tag` / `tag_limit_exceeded`) after the original was written; the catalog change rolls back and an unregistered copy can remain under the lineage prefix.)
 
 **At ingest.** `ingest` takes an optional `tags` list. The listed tags are
 **added** to the lineage's tags; ingest never removes a tag. Omitting `tags`
