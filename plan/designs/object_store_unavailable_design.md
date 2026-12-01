@@ -147,12 +147,14 @@ durably, and the caller contract is §6.1.
 - **When the caller cannot know whether the commit happened** (timeout, dropped connection, lost
   answer, another `5xx`), a lineage ingest (`source_kind`/`source_ref`) is exactly-once only with a
   [D140](effective_time_and_section_references_design.md) `version_key`, whose semantics are
-  unchanged: the key names at most one version of the lineage; a retry with the same key and bytes is
-  a no-op while that version is the latest and otherwise answers `409` `version_key_conflict` naming
-  the owner. Without a key, each request is decided when it commits (D55), so a late retry can add a
-  version if another writer committed meanwhile. One-shot and direct uploads need no key: their
-  lineage is their content, so a retry never adds a version (a retried direct upload whose object
-  was already discarded as redundant fails to read it rather than registering anything).
+  unchanged: the key names at most one version of the lineage; a retry with the same key and bytes
+  creates no version while that version is the latest (its tags and declared period are applied
+  again, as for any D55 no-op) and otherwise answers `409` `version_key_conflict` naming the owner.
+  Without a key, each request is decided when it commits (D55), so a late retry can add a version if
+  another writer committed meanwhile. One-shot and direct uploads need no key: their lineage is their
+  content, so a retry adds no version unless that lineage's latest version changed in between (a
+  removal, or a sourced ingest naming the same `upload` identity). A retried direct upload whose
+  object was already discarded as redundant fails to read it rather than registering anything.
 
 There are no caller-side serialization, tag-stability or replay rules.
 
@@ -161,13 +163,17 @@ There are no caller-side serialization, tag-stability or replay rules.
 Each content (SHA-256 of the bytes) keeps one raw object, recorded on its `content_objects` row: the
 *kept* object, the only one a forget purges by key.
 
-1. **Byte ingest** (`ingest`, `ingest_observed`) writes the original only when no live (not retired)
+1. **Byte ingest** (`ingest`, `ingest_observed`) validates the request and checks the refusals it
+   can decide from the catalog (the D159 guard, D156 tags, D140 version-key ownership and the
+   lineage's versioning mode) before writing, so a resent refused request writes nothing; the
+   registration checks them again. It writes the original only when no live (not retired)
    `content_objects` row keeps a raw object for the content, so an unchanged re-ingest (the
    2026-11-28 incident path) makes no object call. It writes `<doc_id>/<content_hash>/original<suffix>`
    with a conditional create that accepts an existing object, so a retry after a failure before the
    commit reuses the first attempt's object. When that key was discarded before (§6.3) it writes a
    fresh key instead. If a forget retires the content between the lookup and the registration, the
-   registration rolls back and E0 writes the original and registers again.
+   registration rolls back and E0 writes the original and registers again. A byte ingest that
+   skipped its write has no object, so it records no discard item on any outcome below.
 2. **Direct upload** (`ingest_stored`, D147) registers the client's object at `uploads/<id>`.
 3. **Registration** is one catalog transaction and ends in one of three ways:
    - the request's key is (or becomes) the kept object;
@@ -175,11 +181,11 @@ Each content (SHA-256 of the bytes) keeps one raw object, recorded on its `conte
      discard item for it** (§6.3);
    - a refusal at registration (D159 `document_forgotten` or `forget_not_complete`, D156
      `unknown_tag` or `tag_limit_exceeded`, D140 `version_key_conflict`, `effective_period_conflict`
-     or `effective_time_requires_snapshot`, or a discarded key, §6.3): the catalog changes roll back
-     to a savepoint; then, under the key lock taken again and unless a content keeps the key, **a
-     discard item for the object the request wrote or found at its key is committed**, and only then
-     is the refusal raised. A byte ingest that skipped its write (the content was already kept)
-     records none.
+     or `effective_time_requires_snapshot`, or a discarded key, §6.3): the transaction rolls back to
+     a savepoint taken before the lineage row is created or locked, so no lineage, reference binding
+     or version survives; then, under the key lock taken again and unless a content keeps the key,
+     **a discard item for the object the request wrote or found at its key is committed**, and only
+     then is the refusal raised.
 4. **`ingest_stored` refusals decided before registration** (declared size, content type, invalid
    metadata, either guard result) commit the discard item, with the content hash already computed, in their own
    transaction before raising. If that fails, the caller gets the database failure, and a repeat
@@ -236,7 +242,8 @@ Consequences:
   digits, under the lineage's prefix, so the
   lineage's forget sweeps it. If an item for the request's key appears between E0's lookup and its
   registration, the registration rolls back, commits a new item for the object it wrote or found,
-  and E0 starts again from the lookup, at most a few times. Storage capture (D152) classifies an
+  and E0 starts again from the lookup, at most three times in all; past that the ingest fails
+  with a server error, after committing nothing but discard items. Storage capture (D152) classifies an
   unregistered fresh key as an unregistered original, like the first key.
 - `ingest_stored` of a key with an item is refused with `StoredObjectRefusedError` wrapping
   `RawKeyDiscardedError` (upload again under a new key) after committing a new item for the object,
@@ -252,8 +259,10 @@ Each forget sweep (D159 §3.3) reads the unfinished (not yet succeeded) discard 
 hash is one of the record's or unknown, or whose key is under the forgotten document's prefix, and
 purges those exact keys with the document's objects. Because a key with an item is never kept,
 purging it needs no check, and the keys are never written to the record. After the purge the sweep
-marks those items succeeded and clears their keys, so the ledger keeps no forgotten document ID or
-file extension once the forget completes. A sweep that removes such bytes has found residue, so the
+marks those items succeeded (setting `finished_at`) and clears their keys and error text, so the
+ledger keeps no forgotten document ID or file extension once the forget completes; a worker still
+running such an item then finds its attempt finished and records only the usual lease-lost
+warning. A sweep that removes such bytes has found residue, so the
 record completes only after a sweep after the quiet period finds none. Later bytes of forgotten
 content come only from an ingest that passed the first guard before the hide and still runs after
 the quiet period (the existing D159 limit); a direct upload after the hide is refused at a guard
@@ -262,7 +271,8 @@ check and gets an item. Refused uploads therefore leave no forgotten bytes.
 ### 6.5 Stated limits
 
 - An ingest that wrote its original and failed before its commit (database failure, crash) leaves the
-  original unregistered until a retry registers it or is refused. Never retried, it is swept with its
+  original unregistered until a retry registers it or is refused; a retry that finds the content
+  kept meanwhile skips its write and leaves it too. Never retried, it is swept with its
   lineage's prefix if that lineage is forgotten; under a never-registered lineage it stays until an
   operator removes it, and an abandoned direct upload until the host discards it. A retry that has to
   write a fresh key (§6.3) leaves the failed attempt's fresh key the same way. Storage capture counts
