@@ -9022,7 +9022,7 @@ and component versions are unchanged.
 > add one on retry, and replay only the original bytes (otherwise report the uncertain outcome). Usual
 > validation applies, a no-op still applies declarations, concurrent writers are not
 > ordered, a forget ends the guarantee, and an `allow_forgotten` re-add is never replayed
-> blindly. A refused ingest records nothing but may leave a redundant copy under the lineage
+> blindly. A refused ingest records nothing but may leave an unregistered copy under the lineage
 > prefix, which a D159 forget of that document purges (forgetting another document holding
 > the same bytes does not; open residual). `ingest_stored` refusals and `forget_not_complete`
 > stay the raised error when their cleanup fails (implemented with D147's wording in #702). The SDKs decode `VersionKeyConflict` strictly, and
