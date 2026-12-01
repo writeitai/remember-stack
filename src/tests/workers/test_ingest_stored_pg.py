@@ -658,3 +658,51 @@ def test_a_forget_cannot_finish_a_discard_recorded_after_it_read_the_items(
     run_discards(engine=database_engine, raw_store=raw, deployment_id=_DEPLOYMENT_ID)
     with pytest.raises(FileNotFoundError):
         raw.read_bytes(key=key)
+
+
+def test_a_re_recorded_key_keeps_every_forget_and_the_outage_backoff(
+    database_engine: Engine, tmp_path: Path
+) -> None:
+    """Superseding an item for other bytes leaves an unknown hash and its backoff."""
+    raw = LocalFSObjectStore(root=tmp_path / "raw")
+    catalog = DocumentCatalog(engine=database_engine)
+    key = _put(raw, "uploads/overwritten0000001", _BODY)
+    first = hashlib.sha256(_BODY).hexdigest()
+    assert catalog.record_discard(
+        deployment_id=_DEPLOYMENT_ID, key=key.root, content_hash=first
+    )
+    with database_engine.begin() as connection:
+        backoff = connection.execute(
+            text(
+                "UPDATE processing_state SET status = 'failed',"
+                " defer_reason = 'retry_backoff',"
+                " not_before = now() + interval '20 minutes'"
+                " WHERE stage = 'discard_object' RETURNING not_before"
+            )
+        ).scalar_one()
+    second = hashlib.sha256(b"other bytes").hexdigest()
+    assert catalog.record_discard(
+        deployment_id=_DEPLOYMENT_ID, key=key.root, content_hash=second
+    )
+    with database_engine.connect() as connection:
+        rows = connection.execute(
+            text(
+                "SELECT status::text, content_hash, not_before FROM processing_state"
+                " WHERE stage = 'discard_object' AND status <> 'succeeded'"
+            )
+        ).all()
+    assert [(status, content_hash) for status, content_hash, _ in rows] == [
+        ("pending", "")
+    ]
+    assert rows[0][2] == backoff
+    for forgotten in (first, second):
+        with database_engine.connect() as connection:
+            assert [
+                item_key
+                for _, item_key in pending_discards_on(
+                    connection=connection,
+                    deployment_id=_DEPLOYMENT_ID,
+                    content_hashes=(forgotten,),
+                    doc_id=uuid4(),
+                )
+            ] == [key.root]

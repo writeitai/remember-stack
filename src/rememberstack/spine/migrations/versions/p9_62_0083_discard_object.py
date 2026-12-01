@@ -2,7 +2,9 @@
 
 Adds the ``discard_object`` stage and the ``raw_object`` target kind, then builds
 the partial index a forget sweep uses to find unfinished discard items by
-content hash. Expand-only (D160): the previous release never reads either label.
+content hash. Expand-only (D160): the previous release's pipeline never claims the
+new stage; its operator report, which lists every route, can fail on the new labels
+until its processes are replaced (D165 §6.5).
 The index is built online and resumes after an interrupted build.
 """
 

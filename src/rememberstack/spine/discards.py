@@ -14,6 +14,7 @@ so once an item exists its key is never kept again, and neither the handler
 nor a forget sweep can delete an original a registration relies on.
 """
 
+from datetime import UTC
 import re
 from typing import Final
 from uuid import UUID
@@ -104,15 +105,32 @@ def record_discard_on(
     Returns whether an item was recorded. An item for this exact key that is
     still waiting to run is superseded (marked succeeded, its key cleared),
     so at most one waits per key, and a forget that read the old item and
-    finishes it by ID cannot finish the new one. The caller's transaction
-    commits it; the item is woken when it does.
+    finishes it by ID cannot finish the new one. The new item keeps what the
+    superseded one promised: an unknown hash when their hashes differ (every
+    forget still finds the key), and its outage backoff. The caller's
+    transaction commits it; the item is woken when it is due.
     """
     lock_raw_key_on(connection=connection, deployment_id=deployment_id, key=key)
     if raw_key_kept_on(connection=connection, deployment_id=deployment_id, key=key):
         return False
     target_id = discard_target_id(deployment_id=deployment_id, key=key)
-    connection.execute(
-        _SUPERSEDE, {"deployment_id": deployment_id, "target_id": target_id, "key": key}
+    superseded = (
+        connection.execute(
+            _SUPERSEDE,
+            {"deployment_id": deployment_id, "target_id": target_id, "key": key},
+        )
+        .mappings()
+        .all()
+    )
+    if any(row["content_hash"] != content_hash for row in superseded):
+        content_hash = UNKNOWN_CONTENT_HASH
+    not_before = max(
+        (
+            row["not_before"].astimezone(UTC)
+            for row in superseded
+            if row["not_before"] is not None
+        ),
+        default=None,
     )
     enqueue_on(
         connection=connection,
@@ -127,6 +145,7 @@ def record_discard_on(
             content_hash=content_hash,
             lane=None,
             payload={"key": key},
+            not_before=not_before,
             max_attempts=DISCARD_MAX_ATTEMPTS,
         ),
     )
@@ -201,6 +220,8 @@ _SUPERSEDE = text(
     WHERE target_kind = 'raw_object' AND target_id = :target_id
       AND deployment_id = :deployment_id AND stage = 'discard_object'
       AND status IN ('pending', 'failed') AND payload->>'key' = :key
+    RETURNING content_hash,
+              CASE WHEN not_before > now() THEN not_before END AS not_before
     """
 )
 

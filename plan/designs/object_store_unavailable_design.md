@@ -239,7 +239,8 @@ outage delays the delete but never drops it. Every recording inserts a new item 
 version carries a fresh ID, so a key discarded again after an earlier item finished is deleted
 again) and supersedes an item for the same key still waiting to run (marks it succeeded with its key
 cleared), so at most one item waits per key, and a forget that read the old item cannot finish the
-new one. The stage is served by the `llm` worker class with the other unlaned stages. An expand-only
+new one. The new item keeps the superseded one's outage backoff, and records an unknown hash when
+their hashes differ, so a forget of either content still finds the key. The stage is served by the `llm` worker class with the other unlaned stages. An expand-only
 migration (D160) adds the stage and target labels and builds, concurrently (D161), a partial index of
 unfinished items by deployment and content hash and an index of `content_objects` by deployment and
 raw key, for the "does any content keep this key" check.
@@ -318,7 +319,8 @@ check and gets an item. Refused uploads therefore leave no forgotten bytes.
 - During a rolling upgrade (D160) a previous-release process does not know discard items and can
   keep a discarded key. The handler and the forget purge skip a key some content keeps (the handler
   logs `discard_object_key_kept`), but a registration landing between that check and the delete in
-  that window can lose its original.
+  that window can lose its original. In the same window a previous-release operator report, which
+  lists every route, can fail on the new stage label until its process is replaced.
 
 Other HTTP store mutations are unchanged: references (`PUT …/references`) are content-addressed and
 replace the set idempotently; archive and unarchive commit their change and durable `publish_corpus`
