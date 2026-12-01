@@ -505,6 +505,56 @@ class DocumentCatalog:
             ),
         )
 
+    def check_registration(self, *, record: UploadRecord) -> None:
+        """Refuse before any write what registration would refuse (D165 §6.2).
+
+        Reads only: the D140 version-key ownership and, for a declared period,
+        the lineage's versioning mode. A request refused here writes nothing,
+        so resending it writes nothing either; registration checks again.
+        """
+        if record.version_key is None and record.effective_from is None:
+            return
+        with self._engine.connect() as connection:
+            lineage = (
+                connection.execute(
+                    _SELECT_DOCUMENT,
+                    {
+                        "deployment_id": record.deployment_id,
+                        "source_kind": record.source_kind,
+                        "source_ref": record.source_ref,
+                    },
+                )
+                .mappings()
+                .one_or_none()
+            )
+            if lineage is None:
+                return
+            if (
+                record.effective_from is not None
+                and lineage["versioning_mode"] != "snapshot"
+            ):
+                raise EffectiveTimeNotSupportedError(
+                    "effective periods require a snapshot lineage;"
+                    f" {lineage['doc_id']} is {lineage['versioning_mode']}"
+                )
+            if record.version_key is not None:
+                resolve_version_key_on(
+                    connection=connection,
+                    deployment_id=record.deployment_id,
+                    doc_id=lineage["doc_id"],
+                    version_key=record.version_key,
+                    content_hash=record.content_hash,
+                    latest=connection.execute(
+                        _SELECT_LATEST_VERSION,
+                        {
+                            "deployment_id": record.deployment_id,
+                            "doc_id": lineage["doc_id"],
+                        },
+                    )
+                    .mappings()
+                    .one_or_none(),
+                )
+
     def check_tags(
         self, *, deployment_id: UUID, doc_id: UUID, tags: Sequence[str]
     ) -> None:
@@ -1096,6 +1146,16 @@ _INSERT_DOCUMENT = text(
     )
     ON CONFLICT (deployment_id, source_kind, source_ref) DO NOTHING
     RETURNING doc_id, title, versioning_mode::text AS versioning_mode, archived_at
+    """
+)
+
+_SELECT_DOCUMENT = text(
+    """
+    SELECT doc_id, versioning_mode::text AS versioning_mode
+    FROM documents
+    WHERE deployment_id = :deployment_id
+      AND source_kind = :source_kind
+      AND source_ref = :source_ref
     """
 )
 

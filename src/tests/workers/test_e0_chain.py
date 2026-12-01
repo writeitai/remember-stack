@@ -2357,7 +2357,7 @@ def test_a_redundant_copy_is_discarded_durably_and_never_fails_the_ingest(
 
 
 def test_a_refused_original_is_discarded_and_its_key_never_kept(
-    database_engine: Engine, tmp_path: Path
+    database_engine: Engine, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """D165 §6.3: a refusal after the write records a discard item; the retry
     writes a fresh key, because a discarded key is never made a kept object."""
@@ -2391,10 +2391,18 @@ def test_a_refused_original_is_discarded_and_its_key_never_kept(
     first = observe(first_body, "k1")
     second_hash = hashlib.sha256(second_body).hexdigest()
     refused_key = ObjectKey(f"{first.doc_id}/{second_hash}/original.md")
-    # New bytes under a key that already names another version: refused at
-    # registration, after the original was written.
+    # Refused before any write: a resend of a refused request writes nothing.
     with pytest.raises(VersionKeyConflictError):
         observe(second_body, "k1")
+    with pytest.raises(FileNotFoundError):
+        raw.read_bytes(key=refused_key)
+    assert discard_items(engine=database_engine) == []
+    # A writer that takes the key between that check and registration makes
+    # registration refuse it, after the original was written.
+    with monkeypatch.context() as race:
+        race.setattr(DocumentCatalog, "check_registration", lambda self, **_: None)
+        with pytest.raises(VersionKeyConflictError):
+            observe(second_body, "k1")
     assert raw.read_bytes(key=refused_key) == second_body
     assert discard_items(engine=database_engine) == [
         ("pending", second_hash, refused_key.root)

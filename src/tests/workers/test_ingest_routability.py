@@ -258,6 +258,10 @@ class _RecordingCatalog:
         """No content is kept here, so every ingest writes its original."""
         _ = deployment_id, content_hash
 
+    def check_registration(self, *, record: UploadRecord) -> None:
+        """Nothing here is refused before the write."""
+        _ = record
+
     def discarded_keys(self, *, deployment_id: object, keys: object) -> frozenset[str]:
         """No key was ever discarded here."""
         _ = deployment_id, keys

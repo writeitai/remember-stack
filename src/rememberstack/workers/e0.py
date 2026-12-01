@@ -644,6 +644,7 @@ class UploadIngestor:
         lookup (the original must be written) or when the key was discarded
         meanwhile (a fresh key is used).
         """
+        self._catalog.check_registration(record=record)
         base = record.raw_uri
         for _ in range(_REGISTRATION_ATTEMPTS):
             kept = self._catalog.raw_object_key(
