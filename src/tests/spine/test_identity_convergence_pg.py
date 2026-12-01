@@ -53,7 +53,6 @@ from rememberstack.spine import ReviewQueue
 from rememberstack.spine.identity_convergence import _BACK_OFF_REQUESTS
 from rememberstack.spine.identity_convergence import _COMPLETE_REQUESTS
 from rememberstack.spine.identity_convergence import _load_roots
-from rememberstack.spine.identity_convergence import _Pair
 from rememberstack.spine.identity_convergence import _RunState
 from rememberstack.spine.identity_convergence import _SET_NOMINATION_SETTINGS
 from rememberstack.spine.identity_convergence import _VECTOR_NEIGHBOURS
@@ -66,7 +65,6 @@ from rememberstack.spine.identity_convergence import IdentityRunReport
 from rememberstack.spine.identity_convergence import next_slot
 from rememberstack.spine.identity_convergence import PairAnswer
 from rememberstack.spine.identity_convergence import request_identity_checks_on
-from rememberstack.spine.identity_convergence import state_hash
 from rememberstack.spine.identity_merges import GATHER_NEIGHBORHOOD_MANY
 from rememberstack.spine.identity_merges import SET_SIMILARITY_THRESHOLD
 from rememberstack.spine.settings import load_database_settings
@@ -591,15 +589,24 @@ def test_state_is_capped_and_truncated_as_specified(database_engine: Engine) -> 
         "Caroline", key="caroline-2", facts=("Caroline attends a support group",)
     )
     with database_engine.begin() as connection:
-        for n in range(5):
+        # four distinct linking relations, salient for the second entity
+        for n, predicate in enumerate(
+            ("works_for", "founded", "member_of", "related_to")
+        ):
             connection.execute(
                 text(
                     "INSERT INTO relations (relation_id, deployment_id,"
                     " subject_entity_id, predicate, object_entity_id, evidence_count,"
-                    " normalizer_version) VALUES (:r, :d, :s, 'works_for', :o, :c,"
-                    " 'd166')"
+                    " normalizer_version) VALUES (:r, :d, :s, :p, :o, :c, 'd166')"
                 ),
-                {"r": uuid4(), "d": _DEPLOYMENT, "s": first, "o": second, "c": n + 1},
+                {
+                    "r": uuid4(),
+                    "d": _DEPLOYMENT,
+                    "s": first,
+                    "o": second,
+                    "p": predicate,
+                    "c": n + 1,
+                },
             )
         # every observation of the first entity gets a live supporting claim with
         # long text and a long document title; they outrank the relations
@@ -1032,10 +1039,10 @@ def test_batch_writes_take_entity_locks_in_the_refreshers_order(
     database_engine: Engine,
 ) -> None:
     """§12 lock order: with ids A < B < C < D, another transaction holds C
-    ``FOR UPDATE``; the job's write for the pairs
-    (A, D) and (B, C) then waits on C holding only A and B, so the other
-    transaction's request for D ``FOR UPDATE`` is granted and both finish.
-    Inserting (A, D) first would have held D through its foreign key: 40P01."""
+    ``FOR UPDATE``; the apply statement for the pairs (A, D) and (B, C) takes
+    its ``FOR SHARE`` locks in id order, so it waits on C holding only A and
+    B, the other transaction's request for D ``FOR UPDATE`` is granted, and
+    both finish. Locking pair by pair, (A, D) first, would have held D: 40P01."""
     world = _World(database_engine, auto_merge_enabled=False)
     a, b, c, d = sorted(
         (world.entity(f"Person {index}") for index in range(4)),
@@ -1046,25 +1053,21 @@ def test_batch_writes_take_entity_locks_in_the_refreshers_order(
     roots, verdicts = _verdicts_on_current_state(
         engine=database_engine, job=job, keys=[(a, d), (b, c)], choice="different"
     )
-    pairs = {
-        (v.low, v.high): _Pair(low=v.low, high=v.high, nominated_by={"spelling"})
-        for v in verdicts
-    }
     state = _RunState(report=IdentityRunReport(), meter=NoopCostMeter(), deadline=0.0)
+    keys = frozenset((v.low, v.high) for v in verdicts)
+    pool = ThreadPoolExecutor(max_workers=1)
     with database_engine.connect() as holder:
-        holder.execute(text("SET lock_timeout = '20s'"))
-        holder.execute(
-            text("SELECT 1 FROM entities WHERE entity_id = :e FOR UPDATE"), {"e": c}
-        )
-        with ThreadPoolExecutor(max_workers=1) as pool:
+        try:
+            holder.execute(text("SET lock_timeout = '20s'"))
+            holder.execute(
+                text("SELECT 1 FROM entities WHERE entity_id = :e FOR UPDATE"), {"e": c}
+            )
             written = pool.submit(
-                job._write_outcomes,  # pyright: ignore[reportPrivateUsage]
-                deployment_id=_DEPLOYMENT,
+                _apply_verdicts,
+                engine=database_engine,
+                job=job,
                 verdicts=verdicts,
-                observed={key: None for key in pairs},
-                outcomes={key: "different" for key in pairs},
                 roots=roots,
-                pairs=pairs,
                 state=state,
             )
             _wait_for_a_lock_wait(database_engine)
@@ -1072,7 +1075,11 @@ def test_batch_writes_take_entity_locks_in_the_refreshers_order(
                 text("SELECT 1 FROM entities WHERE entity_id = :e FOR UPDATE"), {"e": d}
             )
             holder.commit()
-            assert written.result(timeout=60) == frozenset(pairs)
+            assert written.result(timeout=60) == keys
+        finally:
+            if holder.in_transaction():
+                holder.rollback()
+            pool.shutdown(wait=True)
     assert state.report.cannot_links == 2
     with database_engine.connect() as connection:
         assert (
@@ -1243,13 +1250,15 @@ def test_cached_verdicts_and_every_key_component_reask_once(
         assert len(world.jev.calls) == before + 1
 
 
-def test_cached_same_with_a_changed_state_is_reasked_before_merging(
-    database_engine: Engine,
-) -> None:
-    """A new linking relation changes the state, not the hashes: ask again.
+def test_only_a_published_change_reasks_a_cached_same(database_engine: Engine) -> None:
+    """§6/§7.1: the decision stands on published profiles only. A relation
+    between the two entities that is not among either profile's salient facts
+    changes nothing (the cached same is reused, no call); once it is salient
+    and published, both hashes change and the pair is asked again, with the
+    relation as a linking fact.
 
-    Eight stronger facts per entity keep the relation out of both profiles'
-    salient facts, so both published hashes still attest the facts (§7.1)."""
+    Eight stronger facts per entity keep the relation out of the salient
+    facts at first."""
     world = _World(database_engine, auto_merge_enabled=False)
     caroline = world.entity("Caroline", facts=_strong_facts("Caroline"), evidence=5)
     carolina = world.entity("Carolina", facts=_strong_facts("Carolina"), evidence=5)
@@ -1257,6 +1266,7 @@ def test_cached_same_with_a_changed_state_is_reasked_before_merging(
     world.script.set("Caroline", "Carolina", _answer("same", 0.97))
     world.run()
     assert len(world.jev.calls) == 1
+    relation_id = uuid4()
     with database_engine.begin() as connection:
         connection.execute(
             text(
@@ -1264,7 +1274,7 @@ def test_cached_same_with_a_changed_state_is_reasked_before_merging(
                 " subject_entity_id, predicate, object_entity_id, evidence_count,"
                 " normalizer_version) VALUES (:r, :d, :s, 'works_for', :o, 1, 'd166')"
             ),
-            {"r": uuid4(), "d": _DEPLOYMENT, "s": caroline, "o": carolina},
+            {"r": relation_id, "d": _DEPLOYMENT, "s": caroline, "o": carolina},
         )
         request_identity_checks_on(
             connection=connection,
@@ -1274,8 +1284,18 @@ def test_cached_same_with_a_changed_state_is_reasked_before_merging(
         )
     world.script.set("Caroline", "Carolina", _answer("different", 0.95))
     world.run()
+    assert len(world.jev.calls) == 1  # not salient: the decision state is unchanged
+    with database_engine.begin() as connection:
+        connection.execute(
+            text("UPDATE relations SET evidence_count = 9 WHERE relation_id = :r"),
+            {"r": relation_id},
+        )
+    world.publish(caroline, carolina)
+    world.run()
     assert len(world.jev.calls) == 2
-    assert world.jev.calls[-1].state["facts_linking_a_and_b"]
+    assert world.jev.calls[-1].state["facts_linking_a_and_b"] == [
+        "Caroline works for Carolina"
+    ]
     with database_engine.connect() as connection:
         basis = connection.execute(
             text("SELECT basis::text FROM resolution_exclusions")
@@ -2282,7 +2302,7 @@ def _verdicts_on_current_state(
     keys: list[tuple[UUID, UUID]],
     choice: str,
 ) -> tuple[dict[UUID, Any], list[_Verdict]]:
-    """Verdicts as a run would carry them after asking on the current state."""
+    """Verdicts as a run would carry them after asking on the published state."""
     root_ids = sorted({node for key in keys for node in key}, key=lambda v: v.int)
     with engine.connect() as connection:
         roots = _load_roots(
@@ -2291,11 +2311,6 @@ def _verdicts_on_current_state(
             root_ids=root_ids,
             embedding_model=_EMBED_MODEL,
         )
-        built = job._build_states(  # pyright: ignore[reportPrivateUsage]
-            connection=connection, deployment_id=_DEPLOYMENT, roots=roots, keys=keys
-        )
-    assert not built.held
-    states = built.states
     probabilities = {"same": 0.02, "different": 0.02, "insufficient": 0.02}
     probabilities[choice] = 0.96
     answer = PairAnswer(
@@ -2315,11 +2330,40 @@ def _verdicts_on_current_state(
             key_hash=job._key_hash(  # pyright: ignore[reportPrivateUsage]
                 key=(low, high), roots=roots
             ),
-            state_hash=state_hash(state=states[(low, high)]),
+            state_hash=job._decision_state(  # pyright: ignore[reportPrivateUsage]
+                key=(low, high), roots=roots
+            ),
             answer=answer,
+            nominated_by=("spelling",),
         )
         for low, high in keys
     ]
+
+
+def _apply_verdicts(
+    *,
+    engine: Engine,
+    job: IdentityConvergence,
+    verdicts: list[_Verdict],
+    roots: dict[UUID, Any],
+    state: _RunState | None = None,
+    observed: dict[tuple[UUID, UUID], Any] | None = None,
+) -> frozenset[tuple[UUID, UUID]]:
+    """One batch apply statement in its own transaction; the pairs written."""
+    with engine.begin() as connection:
+        written = job._apply(  # pyright: ignore[reportPrivateUsage]
+            connection=connection,
+            deployment_id=_DEPLOYMENT,
+            verdicts=verdicts,
+            observed=observed or {(v.low, v.high): None for v in verdicts},
+            roots=roots,
+            blocked_by={},
+            state=state
+            or _RunState(
+                report=IdentityRunReport(), meter=NoopCostMeter(), deadline=0.0
+            ),
+        )
+    return frozenset(written)
 
 
 def _wait_for_a_lock_wait(engine: Engine) -> None:
@@ -2435,46 +2479,40 @@ def test_a_slower_proposal_never_closes_a_newer_pending_one(
     assert closed["review_id"] == older
 
 
-def test_a_state_change_between_batch_and_merge_skips_and_reasks(
-    database_engine: Engine,
+def test_a_verdict_replaced_between_batch_and_merge_skips_the_merge(
+    database_engine: Engine, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """§8.2 step 2: a linking relation added after the answer, with both profile
-    hashes unchanged, fails the merge transaction's state check: no merge, the
-    requests stay, and the next run asks again on the new state. Eight stronger
-    facts keep the relation out of the profiles' salient facts."""
+    """§8.2 step 2: the merge proceeds only while the pair's verdict row is the
+    one the merge phase read. An overlapping run that rewrote it in between
+    makes the merge skip: no merge, the requests stay, and a later run merges
+    on the row it reads."""
     world = _World(database_engine)
-    caroline = world.entity("Caroline", facts=_strong_facts("Caroline"), evidence=5)
-    carolina = world.entity("Carolina", facts=_strong_facts("Carolina"), evidence=5)
+    caroline = world.entity("Caroline")
+    carolina = world.entity("Carolina")
     world.publish()
     world.script.set("Caroline", "Carolina", _answer("same", 0.99))
-    linked: list[bool] = []
+    original = IdentityConvergence._merge_pair  # pyright: ignore[reportPrivateUsage]
+    rewritten: list[bool] = []
 
-    def link(left: str, right: str) -> None:
-        del left, right
-        if not linked:
-            linked.append(True)
+    def merge_after_a_rewrite(self: IdentityConvergence, **kwargs: Any) -> Any:
+        if not rewritten:
+            rewritten.append(True)
             with database_engine.begin() as connection:
                 connection.execute(
                     text(
-                        "INSERT INTO relations (relation_id, deployment_id,"
-                        " subject_entity_id, predicate, object_entity_id,"
-                        " evidence_count, normalizer_version)"
-                        " VALUES (:r, :d, :s, 'works_for', :o, 1, 'd166')"
-                    ),
-                    {"r": uuid4(), "d": _DEPLOYMENT, "s": caroline, "o": carolina},
+                        "UPDATE identity_pair_verdicts"
+                        " SET decided_at = decided_at + interval '1 second'"
+                    )
                 )
+        return original(self, **kwargs)
 
-    world.script.side_effect = link
+    monkeypatch.setattr(IdentityConvergence, "_merge_pair", merge_after_a_rewrite)
     world.run()
-    assert world.merges() == []
+    assert rewritten and world.merges() == []
     requests = world.requests()
     assert {caroline, carolina} <= set(requests)
     assert all(row["failed_attempts"] == 0 for row in requests.values())
-    calls = len(world.jev.calls)
-    world.script.side_effect = None
     world.run()
-    assert len(world.jev.calls) == calls + 1  # the cached same was re-asked
-    assert world.jev.calls[-1].state["facts_linking_a_and_b"]
     assert len(world.merges()) == 1
 
 
@@ -2571,32 +2609,26 @@ def _worker_run(world: _World) -> Any:
 def test_every_jev_invocation_has_its_own_ledger_receipt(
     database_engine: Engine,
 ) -> None:
-    """§7.3: within one work attempt a pair re-asked on a changed state, under
-    the same verdict key, and both orders of a pair are distinct receipts on
-    the real work ledger; none is silently deduplicated."""
+    """§7.3: within one work attempt a pair re-asked on a changed decision
+    state (a profile republished while batch 1 waited for Jev) and both orders
+    of a pair are distinct receipts on the real work ledger; none is silently
+    deduplicated."""
     world = _World(database_engine, batch_entities=1, ask_both_orders=True)
     caroline = world.entity("Caroline")
     world.publish(caroline)
     carolina = world.entity("Carolina")
     world.publish(carolina)
     world.script.set("Caroline", "Carolina", _answer("same", 0.99))
-    aliased: list[bool] = []
+    republished: list[bool] = []
 
-    def alias(left: str, right: str) -> None:
+    def republish(left: str, right: str) -> None:
         del left, right
-        if not aliased:  # batch 1 answered; the state changes before batch 2
-            aliased.append(True)
-            with database_engine.begin() as connection:
-                connection.execute(
-                    text(
-                        "INSERT INTO aliases (alias_id, deployment_id, entity_id,"
-                        " alias_text, normalized_lemma, provenance)"
-                        " VALUES (:a, :d, :e, 'Carrie', 'carrie', 'source')"
-                    ),
-                    {"a": uuid4(), "d": _DEPLOYMENT, "e": caroline},
-                )
+        if not republished:  # batch 1 asked; the profile changes before batch 2
+            republished.append(True)
+            _add_observation(database_engine, caroline, "Caroline adopted a dog")
+            world.publish(caroline)
 
-    world.script.side_effect = alias
+    world.script.side_effect = republish
     world.clear_slots()
     _claimable_slot(database_engine)
     result = _worker_run(world)
@@ -2614,8 +2646,8 @@ def test_every_jev_invocation_has_its_own_ledger_receipt(
         )
     assert len(keys) == 4 and len(set(keys)) == 4
     assert sorted(key.rsplit(":", 1)[1] for key in keys) == ["ab", "ab", "ba", "ba"]
-    assert len({key.split(":")[3] for key in keys}) == 1  # one verdict key
-    assert len({key.split(":")[4] for key in keys}) == 2  # two states
+    assert len({key.split(":")[3] for key in keys}) == 2  # two verdict keys
+    assert len({key.split(":")[4] for key in keys}) == 2  # two decision states
 
 
 def test_an_accounting_error_propagates_after_writing_received_answers(
@@ -2745,11 +2777,15 @@ def test_vector_nomination_caps_tied_neighbours(database_engine: Engine) -> None
         assert all(pair.nominated_by == {"vector"} for pair in pairs.values())
 
 
-def test_linking_facts_are_only_current_relations(database_engine: Engine) -> None:
-    """§7.1: ended and future relations never displace a current linking fact."""
+def test_linking_facts_come_only_from_published_salient_facts(
+    database_engine: Engine,
+) -> None:
+    """§7.1: linking facts are the salient relations of either profile that
+    reach the other root's closure, as published (with their time windows);
+    a relation outside both salient sets never reaches Jev."""
     world = _World(database_engine)
-    caroline = world.entity("Caroline")
-    carolina = world.entity("Carolina")
+    caroline = world.entity("Caroline", facts=_strong_facts("Caroline"), evidence=5)
+    carolina = world.entity("Carolina", facts=_strong_facts("Carolina"), evidence=5)
     with database_engine.begin() as connection:
         for predicate, valid_from, valid_until, precision, count in (
             (
@@ -2795,10 +2831,13 @@ def test_linking_facts_are_only_current_relations(database_engine: Engine) -> No
     world.run()
     (call,) = world.jev.calls
     linking = call.state["facts_linking_a_and_b"]
-    assert len(linking) == 2
+    assert len(linking) == 3
+    assert any("works for" in fact for fact in linking)
+    assert any("founded" in fact for fact in linking)
     assert any("is a member of" in fact for fact in linking)
-    assert any("is related to" in fact for fact in linking)
-    assert not any("works for" in fact or "founded" in fact for fact in linking)
+    assert not any("is related to" in fact for fact in linking)  # not salient
+    published = [*call.state["entity_a"]["facts"], *call.state["entity_b"]["facts"]]
+    assert all(fact in published for fact in linking)
 
 
 def test_hub_count_stops_early_per_member(database_engine: Engine) -> None:
@@ -3062,12 +3101,12 @@ def test_settle_refuses_while_the_stored_facts_layer_is_off(
 # --- review round 2: superseded answers, the epoch, forget, attestation ----------
 
 
-def test_a_delayed_answer_on_a_superseded_state_writes_nothing(
+def test_a_delayed_answer_never_replaces_a_verdict_written_since(
     database_engine: Engine,
 ) -> None:
-    """§8.1: run 1 asks; an alias changes the state (no profile hash changes);
-    run 2 decides the new state as insufficient; run 1's delayed different then
-    writes nothing: no cannot-link, and run 2's verdict stays."""
+    """§6: run 1 asks; while it waits for Jev, run 2 asks the same pair and
+    writes insufficient; run 1's delayed different then writes nothing: no
+    cannot-link, and run 2's verdict stays."""
     world = _World(database_engine, auto_merge_enabled=False)
     caroline = world.entity("Caroline")
     world.entity("Carolina")
@@ -3079,15 +3118,6 @@ def test_a_delayed_answer_on_a_superseded_state_writes_nothing(
         del state
         calls["n"] += 1
         if calls["n"] == 1:
-            with database_engine.begin() as connection:
-                connection.execute(
-                    text(
-                        "INSERT INTO aliases (alias_id, deployment_id, entity_id,"
-                        " alias_text, normalized_lemma, provenance)"
-                        " VALUES (:a, :d, :e, 'Carrie', 'carrie', 'source')"
-                    ),
-                    {"a": uuid4(), "d": _DEPLOYMENT, "e": caroline},
-                )
             inner.append(world.run())  # run 2, while run 1 waits for Jev
             return _answer("different", 0.97)
         return _answer("insufficient", 0.8)
@@ -3099,12 +3129,11 @@ def test_a_delayed_answer_on_a_superseded_state_writes_nothing(
     assert outer.different == 0  # the superseded answer reached no outcome
     assert _count(database_engine, "SELECT count(*) FROM resolution_exclusions") == 0
     with database_engine.connect() as connection:
-        choice, stored_hash = connection.execute(
-            text("SELECT choice, state_hash FROM identity_pair_verdicts")
-        ).one()
+        choice = connection.execute(
+            text("SELECT choice FROM identity_pair_verdicts")
+        ).scalar_one()
     assert choice == "insufficient"
-    assert stored_hash == state_hash(state=world.jev.calls[1].state)
-    assert stored_hash != state_hash(state=world.jev.calls[0].state)
+    assert caroline not in world.requests()  # run 2 completed the check
 
 
 def _review_merge(
@@ -3163,10 +3192,10 @@ class _Pause:
 
 
 def test_a_human_merge_serializes_with_the_batch_write(database_engine: Engine) -> None:
-    """§12: the outcome transaction holds the identity epoch shared. A human
-    merge attempted after its root read waits until it commits; a merge that
-    commits before its epoch lock is seen by its root read, and the pair whose
-    root was absorbed gets no cannot-link."""
+    """§12: the apply statement holds both roots ``FOR SHARE``. A human merge
+    attempted after it waits until it commits; a merge that commits before it
+    is seen by its root lock, and the pair whose root was absorbed gets no
+    verdict and no cannot-link."""
     world = _World(database_engine, auto_merge_enabled=False)
     a = world.entity("Caroline")
     b = world.entity("Carolina")
@@ -3180,26 +3209,15 @@ def test_a_human_merge_serializes_with_the_batch_write(database_engine: Engine) 
         roots, verdicts = _verdicts_on_current_state(
             engine=database_engine, job=job, keys=keys, choice="different"
         )
-        pairs = {
-            key: _Pair(low=key[0], high=key[1], nominated_by={"spelling"})
-            for key in keys
-        }
-        return job._write_outcomes(  # pyright: ignore[reportPrivateUsage]
-            deployment_id=_DEPLOYMENT,
-            verdicts=verdicts,
-            observed={key: None for key in pairs},
-            outcomes={key: "different" for key in pairs},
-            roots=roots,
-            pairs=pairs,
-            state=_RunState(
-                report=IdentityRunReport(), meter=NoopCostMeter(), deadline=0.0
-            ),
+        return _apply_verdicts(
+            engine=database_engine, job=job, verdicts=verdicts, roots=roots
         )
 
-    # 1. Paused after its root read, the write holds the epoch: the merge waits.
+    # 1. Paused after its apply statement, the write holds both roots: the
+    # merge waits.
     first = canonical_pair(a, b)
     with (
-        _Pause(database_engine, marker="FOR KEY SHARE OF root", after=True) as pause,
+        _Pause(database_engine, marker="FOR SHARE OF root", after=True) as pause,
         ThreadPoolExecutor(max_workers=2) as pool,
     ):
         written = pool.submit(write, [first], pause)
@@ -3213,12 +3231,10 @@ def test_a_human_merge_serializes_with_the_batch_write(database_engine: Engine) 
         merged.result(timeout=60)
     assert world.root_of(b) == c
 
-    # 2. A merge that commits before the write's epoch lock: no outcome.
+    # 2. A merge that commits before the apply statement: no outcome.
     second = canonical_pair(a, d)
     with (
-        _Pause(
-            database_engine, marker="pg_advisory_xact_lock_shared", after=False
-        ) as pause,
+        _Pause(database_engine, marker="FOR SHARE OF root", after=False) as pause,
         ThreadPoolExecutor(max_workers=1) as pool,
     ):
         written = pool.submit(write, [second], pause)
@@ -3227,6 +3243,16 @@ def test_a_human_merge_serializes_with_the_batch_write(database_engine: Engine) 
         pause.release.set()
         assert written.result(timeout=60) == frozenset()
     with database_engine.connect() as connection:
+        assert (
+            connection.execute(
+                text(
+                    "SELECT count(*) FROM identity_pair_verdicts"
+                    " WHERE entity_id_low = :low AND entity_id_high = :high"
+                ),
+                {"low": second[0], "high": second[1]},
+            ).scalar_one()
+            == 0
+        )
         excluded = {
             frozenset((UUID(str(low)), UUID(str(high))))
             for low, high in connection.execute(
@@ -3245,13 +3271,14 @@ def test_forget_scrub_and_cannot_link_upsert_lock_exclusions_in_one_order(
     it holding nothing, so the upsert's later lock on (C, D) is granted. A plain
     heap-order UPDATE would hold (C, D) first: 40P01."""
     from rememberstack.spine.forget import _SCRUB_EXCLUSION_REASONS
-    from rememberstack.spine.identity_convergence import _INSERT_PAIR_DIFFERENT
 
     world = _World(database_engine)
     a, b, c, d = sorted(
         (world.entity(f"Person {index}") for index in range(4)),
         key=lambda value: value.int,
     )
+    world.publish()
+    job = world.job()
     with database_engine.begin() as connection:
         for low, high in ((c, d), (a, b)):  # heap order: (C, D) first
             connection.execute(
@@ -3265,15 +3292,22 @@ def test_forget_scrub_and_cannot_link_upsert_lock_exclusions_in_one_order(
             )
 
     def upsert(connection: Any, low: UUID, high: UUID) -> int:
-        return connection.execute(
-            _INSERT_PAIR_DIFFERENT,
-            {
-                "deployment_id": _DEPLOYMENT,
-                "lows": [low],
-                "highs": [high],
-                "reasons": ["identity-pair:test"],
-            },
-        ).rowcount
+        roots, verdicts = _verdicts_on_current_state(
+            engine=database_engine, job=job, keys=[(low, high)], choice="different"
+        )
+        state = _RunState(
+            report=IdentityRunReport(), meter=NoopCostMeter(), deadline=0.0
+        )
+        job._apply(  # pyright: ignore[reportPrivateUsage]
+            connection=connection,
+            deployment_id=_DEPLOYMENT,
+            verdicts=verdicts,
+            observed={(low, high): None},
+            roots=roots,
+            blocked_by={},
+            state=state,
+        )
+        return state.report.cannot_links
 
     def scrub() -> int:
         with database_engine.begin() as connection:
@@ -3295,7 +3329,9 @@ def test_forget_scrub_and_cannot_link_upsert_lock_exclusions_in_one_order(
         rows = connection.execute(
             text("SELECT basis::text, is_effective, reason FROM resolution_exclusions")
         ).all()
-    assert sorted(tuple(row) for row in rows) == [("pair_different", True, None)] * 2
+    assert [(basis, effective) for basis, effective, _ in rows] == [
+        ("pair_different", True)
+    ] * 2
 
 
 def test_facts_the_published_profile_does_not_attest_are_never_asked(
@@ -3641,11 +3677,11 @@ def test_a_fact_awaiting_an_archive_withdrawal_never_reaches_jev(
 def test_a_verdict_another_run_committed_is_never_overwritten(
     database_engine: Engine,
 ) -> None:
-    """§6 fenced write: run A revalidates its different answer, then pauses
-    before writing; an alias changes and run B commits insufficient on the new
-    state; A resumes and writes neither its verdict nor a cannot-link."""
+    """§6 fenced write: run A holds its different answer and pauses before its
+    apply statement; run B asks the same pair and commits insufficient; A
+    resumes and writes neither its verdict nor a cannot-link."""
     world = _World(database_engine, auto_merge_enabled=False)
-    caroline = world.entity("Caroline")
+    world.entity("Caroline")
     world.entity("Carolina")
     world.publish()
     calls = {"n": 0}
@@ -3668,17 +3704,8 @@ def test_a_verdict_another_run_committed_is_never_overwritten(
             return world.run()
 
         outer = pool.submit(run_a)
-        assert pause.reached.wait(60)  # A holds its revalidated answer
-        with database_engine.begin() as connection:
-            connection.execute(
-                text(
-                    "INSERT INTO aliases (alias_id, deployment_id, entity_id,"
-                    " alias_text, normalized_lemma, provenance)"
-                    " VALUES (:a, :d, :e, 'Carrie', 'carrie', 'source')"
-                ),
-                {"a": uuid4(), "d": _DEPLOYMENT, "e": caroline},
-            )
-        inner = world.run()  # run B decides the new state
+        assert pause.reached.wait(60)  # A holds its answer
+        inner = world.run()  # run B decides the same pair
         assert inner.no_action == 1
         pause.release.set()
         report_a = outer.result(timeout=60)
@@ -3686,11 +3713,10 @@ def test_a_verdict_another_run_committed_is_never_overwritten(
     assert report_a.different == 0
     assert _count(database_engine, "SELECT count(*) FROM resolution_exclusions") == 0
     with database_engine.connect() as connection:
-        choice, stored_hash = connection.execute(
-            text("SELECT choice, state_hash FROM identity_pair_verdicts")
-        ).one()
+        choice = connection.execute(
+            text("SELECT choice FROM identity_pair_verdicts")
+        ).scalar_one()
     assert choice == "insufficient"
-    assert stored_hash == state_hash(state=world.jev.calls[1].state)
 
 
 def test_a_merge_that_renames_a_relation_heals_the_third_root(
@@ -3798,3 +3824,274 @@ def test_the_merge_phase_stops_at_the_deadline(
             break
     assert len(world.merges()) == 2
     assert world.requests() == {}
+
+
+# --- review round 4: the fenced apply statement ------------------------------
+
+
+def _run_paused(world: _World, pause: _Pause) -> Any:
+    pause.thread = threading.get_ident()
+    return world.run()
+
+
+def _profile_hash(engine: Engine, entity_id: UUID) -> str | None:
+    with engine.connect() as connection:
+        return connection.execute(
+            text("SELECT embedding_text_hash FROM entities WHERE entity_id = :e"),
+            {"e": entity_id},
+        ).scalar_one()
+
+
+def test_a_fact_writer_is_never_blocked_by_the_apply_statement(
+    database_engine: Engine,
+) -> None:
+    """§12 (#703): while the apply statement holds both roots ``FOR SHARE``, a
+    writer inserting rows that reference them (an observation, an alias and a
+    relation between the two) takes ``FOR KEY SHARE`` through their foreign
+    keys and commits at once; both transactions finish, without 40P01."""
+    world = _World(database_engine, auto_merge_enabled=False)
+    caroline = world.entity("Caroline")
+    carolina = world.entity("Carolina")
+    world.publish()
+    world.script.set("Caroline", "Carolina", _answer("different", 0.97))
+    with (
+        ThreadPoolExecutor(max_workers=1) as pool,
+        _Pause(database_engine, marker="FOR SHARE OF root", after=True) as pause,
+    ):
+        outer = pool.submit(_run_paused, world, pause)
+        assert pause.reached.wait(60)  # the apply holds its locks, uncommitted
+        with database_engine.begin() as connection:
+            connection.execute(text("SET LOCAL lock_timeout = '5s'"))
+            for entity_id in (caroline, carolina):
+                connection.execute(
+                    text(
+                        "INSERT INTO observations (observation_id, deployment_id,"
+                        " subject_entity_id, statement, evidence_count,"
+                        " normalizer_version) VALUES (:o, :d, :e, 'new fact', 1,"
+                        " 'd166')"
+                    ),
+                    {"o": uuid4(), "d": _DEPLOYMENT, "e": entity_id},
+                )
+                connection.execute(
+                    text(
+                        "INSERT INTO aliases (alias_id, deployment_id, entity_id,"
+                        " alias_text, normalized_lemma, provenance)"
+                        " VALUES (:a, :d, :e, 'Carrie', 'carrie', 'source')"
+                    ),
+                    {"a": uuid4(), "d": _DEPLOYMENT, "e": entity_id},
+                )
+            connection.execute(
+                text(
+                    "INSERT INTO relations (relation_id, deployment_id,"
+                    " subject_entity_id, predicate, object_entity_id, evidence_count,"
+                    " normalizer_version) VALUES (:r, :d, :s, 'works_for', :o, 1,"
+                    " 'd166')"
+                ),
+                {"r": uuid4(), "d": _DEPLOYMENT, "s": caroline, "o": carolina},
+            )
+        assert not outer.done()  # the writer committed under the held locks
+        pause.release.set()
+        report = outer.result(timeout=60)
+    assert report.different == 1
+    assert _count(database_engine, "SELECT count(*) FROM resolution_exclusions") == 1
+
+
+def test_a_publication_before_the_apply_drops_the_pair(database_engine: Engine) -> None:
+    """§6 (a): the refresher commits a new profile hash after Jev answered and
+    before the apply statement locks the roots. The pair is dropped: no
+    verdict, no cannot-link, both requests stay, and a later run asks on the
+    new hash."""
+    world = _World(database_engine, auto_merge_enabled=False)
+    caroline = world.entity("Caroline")
+    world.entity("Carolina")
+    world.publish()
+    world.script.set("Caroline", "Carolina", _answer("different", 0.97))
+    with (
+        ThreadPoolExecutor(max_workers=1) as pool,
+        _Pause(database_engine, marker="FOR SHARE OF root", after=False) as pause,
+    ):
+        outer = pool.submit(_run_paused, world, pause)
+        assert pause.reached.wait(60)  # answered, before the apply statement
+        old_hash = _profile_hash(database_engine, caroline)
+        _add_observation(database_engine, caroline, "Caroline adopted a dog")
+        world.publish(caroline)
+        new_hash = _profile_hash(database_engine, caroline)
+        assert new_hash != old_hash
+        pause.release.set()
+        report = outer.result(timeout=60)
+    assert report.different == 0
+    assert _count(database_engine, "SELECT count(*) FROM identity_pair_verdicts") == 0
+    assert _count(database_engine, "SELECT count(*) FROM resolution_exclusions") == 0
+    requests = world.requests()
+    assert {caroline, world.ids["Carolina"]} <= set(requests)
+    assert all(row["failed_attempts"] == 0 for row in requests.values())
+    world.run()
+    assert len(world.jev.calls) == 2
+    sides = (
+        world.jev.calls[-1].state["entity_a"],
+        world.jev.calls[-1].state["entity_b"],
+    )
+    assert any("Caroline adopted a dog" in side["facts"] for side in sides)
+    with database_engine.connect() as connection:
+        stored = connection.execute(
+            text(
+                "SELECT CASE WHEN entity_id_low = :e THEN low_profile_hash"
+                " ELSE high_profile_hash END FROM identity_pair_verdicts"
+            ),
+            {"e": caroline},
+        ).scalar_one()
+    assert stored == new_hash
+
+
+def test_a_publication_during_the_apply_waits_and_requeues(
+    database_engine: Engine,
+) -> None:
+    """§6 (b): while the apply statement holds both roots ``FOR SHARE``, the
+    refresher's ``FOR NO KEY UPDATE`` waits for it. The verdict is written on
+    the old hash; the publication then commits and re-queues the entity, and a
+    later run asks on the new hash."""
+    world = _World(database_engine, auto_merge_enabled=False)
+    caroline = world.entity("Caroline")
+    world.entity("Carolina")
+    world.publish()
+    old_hash = _profile_hash(database_engine, caroline)
+    world.script.set("Caroline", "Carolina", _answer("insufficient", 0.8))
+    with (
+        ThreadPoolExecutor(max_workers=2) as pool,
+        _Pause(database_engine, marker="FOR SHARE OF root", after=True) as pause,
+    ):
+        outer = pool.submit(_run_paused, world, pause)
+        assert pause.reached.wait(60)  # the apply holds its locks, uncommitted
+        _add_observation(database_engine, caroline, "Caroline adopted a dog")
+        world.support_facts()
+        published = pool.submit(
+            world.refresher().refresh_many,
+            deployment_id=_DEPLOYMENT,
+            entity_ids=(caroline,),
+        )
+        _wait_for_a_lock_wait(database_engine)
+        assert not published.done()
+        assert _profile_hash(database_engine, caroline) == old_hash
+        pause.release.set()
+        report = outer.result(timeout=60)
+        published.result(timeout=60)
+    assert report.no_action == 1
+    new_hash = _profile_hash(database_engine, caroline)
+    assert new_hash != old_hash
+    with database_engine.connect() as connection:
+        stored = connection.execute(
+            text(
+                "SELECT CASE WHEN entity_id_low = :e THEN low_profile_hash"
+                " ELSE high_profile_hash END FROM identity_pair_verdicts"
+            ),
+            {"e": caroline},
+        ).scalar_one()
+    assert stored == old_hash
+    assert caroline in world.requests()  # re-queued by the publication
+    world.run()
+    assert len(world.jev.calls) == 2
+    with database_engine.connect() as connection:
+        stored = connection.execute(
+            text(
+                "SELECT CASE WHEN entity_id_low = :e THEN low_profile_hash"
+                " ELSE high_profile_hash END FROM identity_pair_verdicts"
+            ),
+            {"e": caroline},
+        ).scalar_one()
+    assert stored == new_hash
+
+
+def test_forget_deletes_review_items_in_the_apply_statements_order(
+    database_engine: Engine,
+) -> None:
+    """§12: two review items A < B naming one entity, stored in reverse heap
+    order. A holder locks A, as the apply statement's review-id-ordered update
+    does first; forget's delete then waits on A holding nothing, so the
+    holder's later lock on B is granted and both finish. A plain heap-order
+    DELETE would hold B first: 40P01."""
+    from rememberstack.spine.forget import _DELETE_REVIEW_ITEMS
+
+    world = _World(database_engine)
+    caroline = world.entity("Caroline")
+    first, second = sorted((uuid4(), uuid4()), key=lambda value: value.int)
+    with database_engine.begin() as connection:
+        for review_id in (second, first):  # heap order: B first
+            connection.execute(
+                text(
+                    "INSERT INTO review_queue (review_id, deployment_id, item_kind,"
+                    " candidate, blast_radius, confidence, expected_impact)"
+                    " VALUES (:r, :d, 'merge_cluster', CAST(:c AS jsonb), 1, 0.5,"
+                    " 0.5)"
+                ),
+                {
+                    "r": review_id,
+                    "d": _DEPLOYMENT,
+                    "c": f'{{"survivor_id": "{caroline}", "absorbed_ids": []}}',
+                },
+            )
+
+    def delete() -> int:
+        with database_engine.begin() as connection:
+            return connection.execute(
+                _DELETE_REVIEW_ITEMS,
+                {
+                    "deployment_id": _DEPLOYMENT,
+                    "doc_id": uuid4(),
+                    "claim_ids": [],
+                    "mention_ids": [],
+                    "exclusive_fact_ids": [],
+                    "exclusive_entity_ids": [caroline],
+                },
+            ).rowcount
+
+    lock = text("SELECT 1 FROM review_queue WHERE review_id = :r FOR UPDATE")
+    pool = ThreadPoolExecutor(max_workers=1)
+    with database_engine.connect() as holder:
+        try:
+            holder.execute(text("SET lock_timeout = '20s'"))
+            holder.execute(lock, {"r": first})
+            deleted = pool.submit(delete)
+            _wait_for_a_lock_wait(database_engine)
+            holder.execute(lock, {"r": second})  # granted: forget holds nothing
+            holder.commit()
+            assert deleted.result(timeout=60) == 2
+        finally:
+            if holder.in_transaction():
+                holder.rollback()
+            pool.shutdown(wait=True)
+
+
+def test_the_stale_root_heal_waits_for_a_run_with_budget(
+    database_engine: Engine, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """§4.2: a root whose published hash does not attest its facts is healed
+    by a refresh only while the run's budget lasts; past the deadline the run
+    stops early, the root stays held and queued, and the next run heals it."""
+    from rememberstack.spine import identity_convergence as module
+
+    clock = _Clock()
+    monkeypatch.setattr(module, "time", clock)
+    world = _World(database_engine, auto_merge_enabled=False, run_budget_s=25.0)
+    caroline = world.entity("Caroline")
+    world.entity("Carolina")
+    world.entity("Melanie")
+    world.entity("Melania")
+    world.publish()
+    _add_observation(database_engine, caroline, "Caroline adopted a dog")
+    world.support_facts()  # supported, but not yet in the published profile
+    published = _profile_hash(database_engine, caroline)
+
+    def tick(left: str, right: str) -> None:
+        del left, right
+        clock.now += 100.0  # the one asked pair spends the budget
+
+    world.script.side_effect = tick
+    report = world.run()
+    assert _pair_calls(world.jev) == [frozenset({"Melanie", "Melania"})]
+    assert report.stopped_early is True
+    assert _profile_hash(database_engine, caroline) == published  # not healed
+    assert caroline in world.requests()
+    clock.now = 0.0
+    world.script.side_effect = None
+    world.run()
+    assert _profile_hash(database_engine, caroline) != published  # healed

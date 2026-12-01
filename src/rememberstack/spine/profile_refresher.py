@@ -53,11 +53,16 @@ class ProfileRefreshResult:
 
 @dataclass(frozen=True)
 class SalientFact:
-    """One salient statement of a profile and the fact it was rendered from."""
+    """One salient statement of a profile and the fact it was rendered from.
+
+    ``endpoints`` are the stored subject and (for a relation) object entity
+    ids of that fact, as recorded, before any merge redirect.
+    """
 
     statement: str
     kind: str
     fact_id: UUID
+    endpoints: tuple[UUID, ...]
 
 
 @dataclass(frozen=True)
@@ -1028,6 +1033,8 @@ def load_salient_fact_rows_many(
         end,
         precision,
         fact_id,
+        subject_id,
+        object_id,
     ) in rows:
         statements = unique.setdefault(entity_id, {})
         value = (
@@ -1046,7 +1053,14 @@ def load_salient_fact_rows_many(
         normalized = " ".join(f"{value}{temporal}".split())
         if normalized and normalized not in statements:
             statements[normalized] = SalientFact(
-                statement=normalized, kind=str(kind), fact_id=UUID(str(fact_id))
+                statement=normalized,
+                kind=str(kind),
+                fact_id=UUID(str(fact_id)),
+                endpoints=tuple(
+                    UUID(str(value))
+                    for value in (subject_id, object_id)
+                    if value is not None
+                ),
             )
     return {
         entity_id: tuple(statements.values())[:PROFILE_SALIENT_FACT_LIMIT]
@@ -1322,7 +1336,7 @@ _SELECT_SALIENT_FACTS = text(
                 WHEN profile.status = 'merged' THEN object_raw.canonical_name
                 ELSE object.canonical_name END,
            selected.valid_from, selected.valid_until, selected.valid_precision::text,
-           selected.fact_id
+           selected.fact_id, selected.subject_entity_id, selected.object_entity_id
     FROM selected
     JOIN entities profile
       ON profile.deployment_id = :deployment_id

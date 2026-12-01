@@ -73,6 +73,13 @@ def apply_merge(
         raise MergeApplicationError(
             f"merge target {absorbed_id} is no longer active; re-evaluate the cluster"
         )
+    # Both rows this merge updates, in ascending id order before either
+    # update (D166 §12): a batch's verdict apply holds FOR SHARE on roots in
+    # the same order, so the two can wait for each other but never in a cycle.
+    connection.execute(
+        _LOCK_MERGE_ROWS,
+        {"deployment_id": deployment_id, "entity_ids": [survivor_id, absorbed_id]},
+    )
     snapshot = _membership_snapshot(
         connection=connection,
         deployment_id=deployment_id,
@@ -441,6 +448,18 @@ _SELECT_ENTITY_ROOT_AND_STATUS = text(
     """
 )
 
+
+_LOCK_MERGE_ROWS = text(
+    """
+    SELECT entity_id
+    FROM entities
+    WHERE deployment_id = :deployment_id
+      AND entity_id = ANY(CAST(:entity_ids AS uuid[]))
+    ORDER BY entity_id
+    FOR NO KEY UPDATE
+    """
+)
+"""The survivor and absorbed rows of one merge, locked in id order first."""
 
 BLAST_RADIUS_CTES = """
     blast_members AS MATERIALIZED (

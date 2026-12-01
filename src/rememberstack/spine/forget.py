@@ -1893,6 +1893,35 @@ _COMPILED_ARTIFACT_STATEMENTS = (
 # The document's subtree, children before parents. Foreign-key cascades that
 # exist inside the subtree (representations, sections, metadata, tags, ...)
 # do part of the work when the versions and the document row go.
+_DELETE_REVIEW_ITEMS = text(
+    """
+    WITH locked AS (
+      SELECT review.review_id
+      FROM review_queue review
+      WHERE review.deployment_id=:deployment_id
+        AND (review.candidate::text LIKE '%' || CAST(:doc_id AS text) || '%'
+             OR EXISTS (
+               SELECT 1 FROM unnest(CAST(:claim_ids AS uuid[])
+                 || CAST(:mention_ids AS uuid[])
+                 || CAST(:exclusive_fact_ids AS uuid[])
+                 || CAST(:exclusive_entity_ids AS uuid[])) AS ids(value)
+               WHERE review.candidate::text
+                     LIKE '%' || CAST(ids.value AS text) || '%'))
+      ORDER BY review.review_id
+      FOR UPDATE OF review
+    )
+    DELETE FROM review_queue review
+    USING locked
+    WHERE review.review_id = locked.review_id
+    """
+)
+"""Delete review items that name the document, locking them in review-id order.
+
+The identity job's verdict apply locks review rows in review-id order too
+(D166 §12); a plain ``DELETE`` would take them in heap order and could hold
+one row while waiting for another.
+"""
+
 _SUBTREE = (
     text(
         "DELETE FROM selection_results WHERE deployment_id=:deployment_id"
@@ -2059,20 +2088,7 @@ _SUBTREE = (
                OR payload->>'version_id'=ANY(CAST(CAST(:version_ids AS uuid[]) AS text[])))
         """
     ),
-    text(
-        """
-        DELETE FROM review_queue review
-        WHERE review.deployment_id=:deployment_id
-          AND (review.candidate::text LIKE '%' || CAST(:doc_id AS text) || '%'
-               OR EXISTS (
-                 SELECT 1 FROM unnest(CAST(:claim_ids AS uuid[])
-                   || CAST(:mention_ids AS uuid[])
-                   || CAST(:exclusive_fact_ids AS uuid[])
-                   || CAST(:exclusive_entity_ids AS uuid[])) AS ids(value)
-                 WHERE review.candidate::text
-                       LIKE '%' || CAST(ids.value AS text) || '%'))
-        """
-    ),
+    _DELETE_REVIEW_ITEMS,
 )
 
 # Raw originals no surviving version uses are retired; their keys are kept on

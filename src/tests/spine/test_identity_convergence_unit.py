@@ -17,6 +17,7 @@ from rememberstack.spine.identity_convergence import closure_guard_refuses
 from rememberstack.spine.identity_convergence import combine_orders
 from rememberstack.spine.identity_convergence import connected_components
 from rememberstack.spine.identity_convergence import convergence_generation
+from rememberstack.spine.identity_convergence import decision_state_hash
 from rememberstack.spine.identity_convergence import hub_guard_refuses
 from rememberstack.spine.identity_convergence import identity_slot_target
 from rememberstack.spine.identity_convergence import IdentityConvergenceSettings
@@ -24,7 +25,6 @@ from rememberstack.spine.identity_convergence import next_slot
 from rememberstack.spine.identity_convergence import PairAnswer
 from rememberstack.spine.identity_convergence import render_state
 from rememberstack.spine.identity_convergence import StarStatus
-from rememberstack.spine.identity_convergence import state_hash
 from rememberstack.spine.identity_convergence import validate_answer
 from rememberstack.spine.identity_convergence import verdict_key_hash
 from rememberstack.spine.identity_convergence import verdict_outcome
@@ -56,15 +56,38 @@ def test_canonical_pair_orders_like_postgres_uuid() -> None:
 
 
 def test_state_rendering_is_deterministic_and_hash_ignores_key_order() -> None:
-    """A fixed state renders and hashes identically however it was assembled."""
+    """A fixed state renders identically however it was assembled."""
     entity_a = {"names": ["Caroline"], "profile": "p", "facts": ["f"], "sources": []}
     entity_b = dict(reversed(list(entity_a.items())))
     first = render_state(entity_a=entity_a, entity_b=entity_a, linking=["x"])
     second = render_state(entity_a=entity_b, entity_b=entity_b, linking=["x"])
-    assert state_hash(state=first) == state_hash(state=second)
+    assert first == second
     assert list(first) == ["entity_a", "entity_b", "facts_linking_a_and_b"]
-    changed = render_state(entity_a=entity_a, entity_b=entity_a, linking=["y"])
-    assert state_hash(state=changed) != state_hash(state=first)
+
+
+def test_decision_state_is_exactly_the_published_tuple() -> None:
+    """§6: the decision state hashes the two roots, their published profile
+    hashes, the settings fingerprint and the question version, nothing else."""
+    low, high = canonical_pair(UUID(int=7), UUID(int=3))
+    base = {
+        "low": low,
+        "high": high,
+        "low_profile_hash": "h-low",
+        "high_profile_hash": "h-high",
+        "state_fingerprint": "f",
+        "question_version": "q",
+    }
+    reference = decision_state_hash(**base)  # type: ignore[arg-type]
+    assert decision_state_hash(**dict(base)) == reference  # type: ignore[arg-type]
+    for field_name, other in (
+        ("low", UUID(int=1)),
+        ("high", UUID(int=9)),
+        ("low_profile_hash", "h-low-2"),
+        ("high_profile_hash", "h-high-2"),
+        ("state_fingerprint", "f2"),
+        ("question_version", "q2"),
+    ):
+        assert decision_state_hash(**{**base, field_name: other}) != reference  # type: ignore[arg-type]
 
 
 def test_verdict_key_hash_changes_with_every_component() -> None:
@@ -511,3 +534,60 @@ def test_settle_refuses_while_the_facts_layer_is_off() -> None:
     with pytest.raises(IdentityConvergenceHeldError, match="facts layer"):
         _settle(stub, until_settled=True, retry_parked=True)
     assert stub.released == 0  # nothing released, no run taken
+
+
+def test_the_reverse_order_is_not_asked_after_the_forward_order_failed() -> None:
+    """§4.2: with both orders and one call in flight, a pair whose forward
+    order failed is not asked in the reverse order."""
+    from typing import cast
+    from uuid import uuid4
+
+    from sqlalchemy.engine import Engine
+
+    from rememberstack.adapters.testing import NoopCostMeter
+    from rememberstack.adapters.testing import RecordingSystemOne
+    from rememberstack.spine.identity_convergence import _Root
+    from rememberstack.spine.identity_convergence import _RunState
+    from rememberstack.spine.identity_convergence import IdentityConvergence
+    from rememberstack.spine.identity_convergence import IdentityRunReport
+
+    jev = RecordingSystemOne(
+        script=lambda state: ProviderInvalidResponseError("malformed")
+    )
+    job = IdentityConvergence(
+        engine=cast(Engine, None),
+        systemone=jev,
+        model="jev-latest",
+        profile_refresher=None,
+        embedding_model="embed",
+        settings=IdentityConvergenceSettings(ask_both_orders=True, jev_concurrency=1),
+    )
+    low, high = canonical_pair(uuid4(), uuid4())
+    roots = {
+        root: _Root(
+            entity_id=root,
+            created_at=datetime(2026, 1, 1, tzinfo=UTC),
+            canonical_name=name,
+            profile_summary="p",
+            profile_hash=f"h-{name}",
+            profiled=True,
+            members=(root,),
+        )
+        for root, name in ((low, "Caroline"), (high, "Carolina"))
+    }
+    entity = {"names": ["x"], "profile": "p", "facts": [], "sources": []}
+    state = _RunState(
+        report=IdentityRunReport(), meter=NoopCostMeter(), deadline=math.inf
+    )
+    verdicts, failures, stop, accounting = job._ask(  # pyright: ignore[reportPrivateUsage]
+        keys=[(low, high)],
+        roots=roots,
+        states={
+            (low, high): render_state(entity_a=entity, entity_b=entity, linking=[])
+        },
+        meter=NoopCostMeter(),
+        state=state,
+    )
+    assert len(jev.calls) == 1  # the forward order only
+    assert verdicts == {} and stop is False and accounting is None
+    assert failures == {(low, high): "identity_jev_invalid_response"}

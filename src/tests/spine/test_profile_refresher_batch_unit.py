@@ -90,6 +90,8 @@ class _CommitMismatchConnection:
                         None,
                         "unknown",
                         uuid4(),
+                        eid,
+                        None,
                     )
                     for eid in ids
                     if eid in self._facts

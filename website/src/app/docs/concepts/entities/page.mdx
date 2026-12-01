@@ -110,14 +110,14 @@ them one pair at a time:
    adjudication uses) answers one question: are the two records the `same`
    referent, `different` referents, or is the evidence `insufficient`? Jev
    sees each record's names, profile, eight salient facts, a few source
-   sentences, and any facts that link the two records.
+   sentences, and those salient facts that link the two records.
 4. **Remember the verdict.** Verdicts are stored per pair together with both
    profiles' content hashes, the model and the question version. A pair is
-   asked again when one of those changes. A stored verdict that would act (a
-   confident `same` or `different`) is also asked again when what Jev saw
-   for the pair has changed since, for example a new alias or a new fact
-   linking the two, even though neither profile changed. An unchanged pair
-   costs nothing however often the job runs.
+   asked again when one of those changes. A verdict is decided on the
+   published profiles: a new alias or source sentence is shown to Jev the next
+   time either profile changes, and an answer is recorded only if both
+   profiles are still the ones it was given on. An unchanged pair costs
+   nothing however often the job runs.
 5. **Act conservatively.** A confident `different` (probability at least
    0.90) records a permanent "not the same" link, and the pair is never
    proposed again. A confident `same` (at least 0.95) becomes a merge

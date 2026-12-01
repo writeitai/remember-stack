@@ -22,11 +22,15 @@ the "merge late" half of the engine's identity model:
    ``different`` records a permanent cannot-link. Anything else waits for a
    profile to change.
 
-No lock is held while Jev runs. A merge takes the identity-epoch lock it
-already took before D166; every transaction that writes rows referencing
-``entities`` first takes ``FOR KEY SHARE`` on all involved entity rows in
-ascending id order, the order the profile refresher locks them in (§12). A
-lost wake-up is prevented by the run's final check, which reads in-flight
+Jev decides only on published state: everything it is shown for a pair is a
+function of the two roots' published profiles, plus illustrative source
+claims read when asking, and a verdict stands on the pair's decision state
+(both root ids and published profile hashes, the settings and the question).
+No lock is held while Jev runs. A batch's verdicts are applied in one fenced
+statement that locks both roots of every pair ``FOR SHARE`` in ascending id
+order and writes a pair only while its roots still carry the hashes it was
+asked with (§6, §12). A merge takes the identity-epoch lock it already took
+before D166. A lost wake-up is prevented by the run's final check, which reads in-flight
 writers from their transaction-id locks in ``pg_locks`` before reading the
 work sets with a newer snapshot (§4.1).
 """
@@ -40,6 +44,7 @@ from concurrent.futures import ThreadPoolExecutor
 from concurrent.futures import wait
 from dataclasses import dataclass
 from dataclasses import field
+from dataclasses import replace
 from datetime import datetime
 from datetime import UTC
 import hashlib
@@ -64,7 +69,6 @@ from sqlalchemy.engine import RowMapping
 
 from rememberstack.core.embedding_input_policy import embedding_text_hash
 from rememberstack.core.entity_profile_input import entity_profile_embedding_input
-from rememberstack.core.fact_label import deterministic_fact_label
 from rememberstack.model import EnqueueWork
 from rememberstack.model import MergeApplicationError
 from rememberstack.model import PipelineStage
@@ -86,7 +90,7 @@ IDENTITY_CONVERGENCE_VERSION: Final = "identity-convergence-2026.11a"
 IDENTITY_PAIR_QUESTION_VERSION: Final = "identity-pair-2026.11a"
 """Names the exact question wording, criteria and state renderer (§7.2)."""
 
-IDENTITY_STATE_RENDERER_VERSION: Final = "identity-state-2026.11a"
+IDENTITY_STATE_RENDERER_VERSION: Final = "identity-state-2026.11b"
 """Version of the canonical state JSON layout; part of the state fingerprint."""
 
 LINKING_FACTS_PER_PAIR: Final = 3
@@ -499,9 +503,32 @@ def render_state(
     }
 
 
-def state_hash(*, state: Mapping[str, object]) -> str:
-    """SHA-256 of the canonical JSON state."""
-    return _sha256_json(state)
+def decision_state_hash(
+    *,
+    low: UUID,
+    high: UUID,
+    low_profile_hash: str,
+    high_profile_hash: str,
+    state_fingerprint: str,
+    question_version: str,
+) -> str:
+    """The pair's decision state (§6): what a verdict stands on, and nothing else.
+
+    Everything Jev is shown for a pair is a function of the two roots'
+    published profiles (§7.1), so the two root ids, their published profile
+    hashes, the state-building settings and the question version determine
+    the decision; the stored ``state_hash`` is the SHA-256 of exactly these.
+    """
+    return _sha256_json(
+        [
+            str(low),
+            low_profile_hash,
+            str(high),
+            high_profile_hash,
+            state_fingerprint,
+            question_version,
+        ]
+    )
 
 
 def identity_question() -> dict[str, object]:
@@ -658,8 +685,9 @@ class _Pair:
 class _Verdict:
     """A verdict usable now: cached with an equal key or asked in this run.
 
-    ``state_hash`` is the hash of the state the answer was given on; the
-    merge transaction requires the pair's current state to hash the same.
+    ``state_hash`` is the pair's decision state (:func:`decision_state_hash`);
+    ``decided_at`` is the stored row's stamp, once the verdict is stored, which
+    the merge transaction requires to be unchanged.
     """
 
     low: UUID
@@ -670,6 +698,8 @@ class _Verdict:
     key_hash: str
     state_hash: str
     answer: PairAnswer
+    nominated_by: tuple[str, ...]
+    decided_at: datetime | None = None
 
 
 @dataclass(frozen=True)
@@ -792,7 +822,7 @@ class IdentityConvergence:
             stop = self._process_batch(
                 deployment_id=deployment_id, batch=batch, state=state, meter=meter
             )
-        state.report.stopped_early = stop
+        state.report.stopped_early = state.report.stopped_early or stop
         if state.candidates:
             self._merge_phase(deployment_id=deployment_id, state=state)
         self._finish_requests(deployment_id=deployment_id, state=state)
@@ -885,7 +915,11 @@ class IdentityConvergence:
         # example a relation to an entity a merge renamed) is refreshed like a
         # missing profile; the publication re-queues it (§4.2 step 2).
         stale = tuple(sorted(state.stale - state.repaired, key=lambda v: v.int))
-        if stale:
+        if stale and time.monotonic() >= state.deadline:
+            # the budget is spent: the stale roots stay held and are found
+            # again by the next run (§4.2)
+            state.report.stopped_early = True
+        elif stale:
             state.repaired.update(stale)
             self._heal(deployment_id=deployment_id, entity_ids=stale, state=state)
         return stop
@@ -1043,15 +1077,17 @@ class IdentityConvergence:
         state: _RunState,
         meter: CostMeterPort,
     ) -> bool:
-        """Cached lookup, state re-check, Jev, then one revalidated write (§4.2).
+        """Cached lookup, Jev for the rest, then one fenced apply statement (§4.2).
 
-        Returns True when the run must stop opening batches: the run budget
-        ran out while asking or Jev is unavailable.
+        A pair's decision state is its two roots' published profile hashes
+        under the configured model, question and settings (§6): a cached
+        verdict with an equal key is reused as is. Returns True when the run
+        must stop opening batches: the run budget ran out while asking or Jev
+        is unavailable.
         """
         settings = self._settings
         keys = sorted(pairs, key=lambda key: (key[0].int, key[1].int))
         usable: dict[tuple[UUID, UUID], _Verdict] = {}
-        cached_actionable: list[tuple[UUID, UUID]] = []
         to_ask: list[tuple[UUID, UUID]] = []
         with self._engine.connect() as connection:
             cached_rows = {
@@ -1065,79 +1101,74 @@ class IdentityConvergence:
                     },
                 ).mappings()
             }
-            # The row each pair had at lookup: a write later replaces only that
-            # row, so a run that answered late never overwrites a newer verdict.
+            # The row each pair had at lookup: the apply statement replaces
+            # only that row (or inserts while there is none), so a run that
+            # answered late never overwrites a newer verdict.
             observed = {
                 key: cached_rows[key]["decided_at"] if key in cached_rows else None
                 for key in keys
             }
             for key in keys:
-                low_hash = str(roots[key[0]].profile_hash)
-                high_hash = str(roots[key[1]].profile_hash)
                 row = cached_rows.get(key)
+                decision_state = self._decision_state(key=key, roots=roots)
                 if (
                     row is not None
-                    and row["low_profile_hash"] == low_hash
-                    and row["high_profile_hash"] == high_hash
+                    and row["low_profile_hash"] == roots[key[0]].profile_hash
+                    and row["high_profile_hash"] == roots[key[1]].profile_hash
                     and row["model"] == self._model
                     and row["question_version"] == IDENTITY_PAIR_QUESTION_VERSION
                     and row["state_fingerprint"] == self._fingerprint
+                    and row["state_hash"] == decision_state
                 ):
-                    answer = _stored_answer(row=row)
                     usable[key] = _Verdict(
                         low=key[0],
                         high=key[1],
-                        low_profile_hash=low_hash,
-                        high_profile_hash=high_hash,
+                        low_profile_hash=str(roots[key[0]].profile_hash),
+                        high_profile_hash=str(roots[key[1]].profile_hash),
                         served_model=str(row["served_model"]),
                         key_hash=self._key_hash(key=key, roots=roots),
-                        state_hash=str(row["state_hash"]),
-                        answer=answer,
+                        state_hash=decision_state,
+                        answer=_stored_answer(row=row),
+                        nominated_by=tuple(sorted(pairs[key].nominated_by)),
+                        decided_at=row["decided_at"],
                     )
-                    if self._outcome(answer=answer) != "no_action":
-                        cached_actionable.append(key)
                 else:
                     to_ask.append(key)
-            need_state = sorted(
-                {*to_ask, *cached_actionable}, key=lambda key: (key[0].int, key[1].int)
-            )
             built = (
                 self._build_states(
                     connection=connection,
                     deployment_id=deployment_id,
                     roots=roots,
-                    keys=need_state,
+                    keys=to_ask,
                 )
-                if need_state
+                if to_ask
                 else _BuiltStates(
                     states={}, unattested=frozenset(), pending=frozenset()
                 )
             )
-        states = built.states
-        # A root whose published hash does not attest its current facts waits
-        # for its refresh (which this batch requests, §4.2 step 2), and one
-        # with a salient fact awaiting an archive's withdrawal waits for that:
-        # their pairs are neither asked nor acted on, and stay unreached.
+        # Ask-time holds: a root whose published hash does not attest its
+        # current facts waits for its refresh (which this batch requests,
+        # §4.2 step 2), and one with a salient fact awaiting an archive's
+        # withdrawal waits for that. Their pairs are not asked and stay
+        # unreached.
         state.stale.update(built.unattested)
-        held = {
-            key for key in need_state if key[0] in built.held or key[1] in built.held
-        }
-        to_ask = [key for key in to_ask if key not in held]
-        for key in cached_actionable:
-            if key in held:
-                usable.pop(key)
-            elif state_hash(state=states[key]) != usable[key].state_hash:
-                usable.pop(key)
-                to_ask.append(key)
+        to_ask = [
+            key
+            for key in to_ask
+            if key[0] not in built.held and key[1] not in built.held
+        ]
         state.report.pairs_cached += len(usable)
         asked, failures, stop, accounting_error = self._ask(
-            keys=sorted(to_ask, key=lambda key: (key[0].int, key[1].int)),
-            roots=roots,
-            states=states,
-            meter=meter,
-            state=state,
+            keys=to_ask, roots=roots, states=built.states, meter=meter, state=state
         )
-        usable.update(asked)
+        usable.update(
+            {
+                key: replace(
+                    verdict, nominated_by=tuple(sorted(pairs[key].nominated_by))
+                )
+                for key, verdict in asked.items()
+            }
+        )
         for key, code in failures.items():
             for source in pairs[key].sources:
                 state.failed.setdefault(source, code)
@@ -1154,31 +1185,41 @@ class IdentityConvergence:
                 or (outcomes[key] == "merge_worthy" and not settings.auto_merge_enabled)
             )
         ]
-        current = (
-            self._write_outcomes(
-                deployment_id=deployment_id,
-                verdicts=writes,
-                observed=observed,
-                outcomes=outcomes,
-                roots=roots,
-                pairs=pairs,
-                state=state,
-            )
-            if writes
-            else frozenset()
-        )
-        written = {(verdict.low, verdict.high) for verdict in writes}
+        written: dict[tuple[UUID, UUID], datetime] = {}
+        if writes:
+            with self._engine.begin() as connection:
+                written = self._apply(
+                    connection=connection,
+                    deployment_id=deployment_id,
+                    verdicts=writes,
+                    observed=observed,
+                    roots=roots,
+                    blocked_by=(
+                        {}
+                        if settings.auto_merge_enabled
+                        else {
+                            (v.low, v.high): "auto_merge_disabled"
+                            for v in writes
+                            if outcomes[(v.low, v.high)] == "merge_worthy"
+                        }
+                    ),
+                    state=state,
+                )
+        writing = {(verdict.low, verdict.high) for verdict in writes}
         for key in keys:
             verdict = usable.get(key)
-            if verdict is None or (key in written and key not in current):
+            if verdict is None or (key in writing and key not in written):
                 # No usable verdict (the call failed or was never made) or one
-                # whose roots changed while Jev answered: an earlier batch's
-                # merge-worthy verdict no longer stands, and the pair has not
-                # reached an outcome in this run, so no source of it -- this
-                # batch's or an earlier batch's -- may complete its request.
+                # whose apply was refused (a root changed or another run wrote
+                # first): an earlier batch's merge-worthy verdict no longer
+                # stands, and the pair has not reached an outcome in this run,
+                # so no source of it -- this batch's or an earlier batch's --
+                # may complete its request.
                 state.candidates.pop(key, None)
                 state.unreached.add(key)
                 continue
+            if key in written:
+                verdict = replace(verdict, decided_at=written[key])
             outcome = outcomes[key]
             if outcome != "merge_worthy":
                 state.candidates.pop(key, None)
@@ -1202,125 +1243,128 @@ class IdentityConvergence:
             settings=self._settings,
         )
 
-    def _write_outcomes(
+    def _decision_state(
+        self, *, key: tuple[UUID, UUID], roots: Mapping[UUID, _Root]
+    ) -> str:
+        return decision_state_hash(
+            low=key[0],
+            high=key[1],
+            low_profile_hash=str(roots[key[0]].profile_hash),
+            high_profile_hash=str(roots[key[1]].profile_hash),
+            state_fingerprint=self._fingerprint,
+            question_version=IDENTITY_PAIR_QUESTION_VERSION,
+        )
+
+    def _apply(
         self,
         *,
+        connection: Connection,
         deployment_id: UUID,
         verdicts: list[_Verdict],
         observed: Mapping[tuple[UUID, UUID], datetime | None],
-        outcomes: Mapping[tuple[UUID, UUID], Outcome],
         roots: Mapping[UUID, _Root],
-        pairs: Mapping[tuple[UUID, UUID], _Pair],
+        blocked_by: Mapping[tuple[UUID, UUID], str],
         state: _RunState,
-    ) -> frozenset[tuple[UUID, UUID]]:
-        """Write a batch's verdicts, cannot-links and proposals in one transaction.
+    ) -> dict[tuple[UUID, UUID], datetime]:
+        """Apply verdicts in one fenced statement (§6, §8); returns the pairs written.
 
-        It first takes the identity epoch shared, so no merge (automatic or
-        human, both take it exclusively) can change a root between this read
-        and the commit. Then it locks the roots ``FOR KEY SHARE`` in one
-        ascending statement (§12), so the foreign-key locks the inserts take
-        later are already held, in the refresher's lock order, and re-reads
-        them with their closures. Under those locks it rebuilds each pair's
-        full state: a verdict whose roots are no longer both active, whose
-        profile hashes changed, whose profile no longer attests its facts, or
-        whose state differs from the state the answer was given on writes
-        nothing (§8.1). Returns the pairs that were current.
+        :data:`_APPLY_VERDICTS` locks both roots of every pair ``FOR SHARE``
+        in ascending id order and keeps a pair only while both are active
+        roots with the profile hashes it was asked with. It then upserts the
+        kept verdicts, each only while its row is still the one seen at lookup
+        (or still absent), and for the pairs written: records ``pair_different``
+        cannot-links, retires pending proposals of pairs whose verdict does
+        not qualify, and inserts the proposals ``blocked_by`` names (closing
+        older pending ones of the same pair). Unwritten pairs stay unreached.
         """
-        del roots  # the roots are re-read under the locks
-        entity_ids = sorted(
-            {node for verdict in verdicts for node in (verdict.low, verdict.high)},
-            key=lambda value: value.int,
-        )
-        with self._engine.begin() as connection:
-            connection.execute(
-                _LOCK_IDENTITY_SHARED, {"key": f"{deployment_id}:identity-epoch"}
+        ordered = sorted(verdicts, key=lambda v: (v.low.int, v.high.int))
+        review_ids: list[UUID | None] = []
+        candidates: list[str | None] = []
+        member_sets: list[list[UUID]] = []
+        for verdict in ordered:
+            key = (verdict.low, verdict.high)
+            member_sets.append(
+                [*roots[verdict.low].members, *roots[verdict.high].members]
             )
-            live = _load_roots(
-                connection=connection,
-                deployment_id=deployment_id,
-                root_ids=entity_ids,
-                embedding_model=self._embedding_model,
-                lock=True,
-            )
-            keys = [
-                (verdict.low, verdict.high)
-                for verdict in verdicts
-                if verdict.low in live
-                and verdict.high in live
-                and live[verdict.low].profile_hash == verdict.low_profile_hash
-                and live[verdict.high].profile_hash == verdict.high_profile_hash
-            ]
-            built = (
-                self._build_states(
-                    connection=connection,
-                    deployment_id=deployment_id,
-                    roots=live,
-                    keys=keys,
-                )
-                if keys
-                else _BuiltStates(
-                    states={}, unattested=frozenset(), pending=frozenset()
+            reason = blocked_by.get(key)
+            if reason is None:
+                review_ids.append(None)
+                candidates.append(None)
+                continue
+            survivor = min(key, key=lambda root: (roots[root].created_at, root.int))
+            absorbed = verdict.high if survivor == verdict.low else verdict.low
+            review_ids.append(
+                uuid5(
+                    NAMESPACE_URL,
+                    f"rememberstack:identity-pair:{deployment_id}:{verdict.low}"
+                    f":{verdict.high}:{verdict.key_hash}",
                 )
             )
-            revalidated = [
-                verdict
-                for verdict in verdicts
-                if (verdict.low, verdict.high) in built.states
-                and verdict.low not in built.held
-                and verdict.high not in built.held
-                and state_hash(state=built.states[(verdict.low, verdict.high)])
-                == verdict.state_hash
-            ]
-            # Fenced write: a pair's row is replaced only if it is still the
-            # row seen at lookup (or still absent). A pair that lost that race
-            # to another run's newer verdict writes nothing else either.
-            won = (
-                _write_verdicts(
-                    connection=connection,
-                    deployment_id=deployment_id,
-                    verdicts=revalidated,
-                    observed=observed,
-                    pairs=pairs,
-                    model=self._model,
-                    fingerprint=self._fingerprint,
-                    orders_asked=2 if self._settings.ask_both_orders else 1,
+            candidates.append(
+                json.dumps(
+                    {
+                        "origin": "identity_pair",
+                        "survivor_id": str(survivor),
+                        "absorbed_ids": [str(absorbed)],
+                        "p_same": verdict.answer.p_same,
+                        "served_model": verdict.served_model,
+                        "question_version": IDENTITY_PAIR_QUESTION_VERSION,
+                        "blocked_by": reason,
+                    },
+                    sort_keys=True,
                 )
-                if revalidated
-                else frozenset()
             )
-            current = [v for v in revalidated if (v.low, v.high) in won]
-            cannot_links = [
-                v for v in current if outcomes[(v.low, v.high)] == "different"
-            ]
-            if cannot_links:
-                state.report.cannot_links += _write_cannot_links(
-                    connection=connection,
-                    deployment_id=deployment_id,
-                    verdicts=cannot_links,
-                )
-            proposals = [
-                v
-                for v in current
-                if outcomes[(v.low, v.high)] == "merge_worthy"
-                and not self._settings.auto_merge_enabled
-            ]
-            # A pair whose current verdict no longer qualifies retires any
-            # pending proposal it left (§8.3), in this transaction.
-            retired = [
-                v for v in current if outcomes[(v.low, v.high)] != "merge_worthy"
-            ]
-            if proposals or retired:
-                involved = {node for v in proposals for node in (v.low, v.high)}
-                state.report.proposals += _write_proposals(
-                    connection=connection,
-                    deployment_id=deployment_id,
-                    verdicts=proposals,
-                    blocked_by="auto_merge_disabled",
-                    members={root: live[root].members for root in involved},
-                    created_at={root: live[root].created_at for root in involved},
-                    retired=retired,
-                )
-        return frozenset((verdict.low, verdict.high) for verdict in current)
+        outcomes = [self._outcome(answer=v.answer) for v in ordered]
+        rows = connection.execute(
+            _APPLY_VERDICTS,
+            {
+                "deployment_id": deployment_id,
+                "lows": [v.low for v in ordered],
+                "highs": [v.high for v in ordered],
+                "low_hashes": [v.low_profile_hash for v in ordered],
+                "high_hashes": [v.high_profile_hash for v in ordered],
+                "observed": [observed.get((v.low, v.high)) for v in ordered],
+                "served_models": [v.served_model for v in ordered],
+                "state_hashes": [v.state_hash for v in ordered],
+                "choices": [v.answer.choice for v in ordered],
+                "p_same": [v.answer.p_same for v in ordered],
+                "p_different": [v.answer.p_different for v in ordered],
+                "p_insufficient": [v.answer.p_insufficient for v in ordered],
+                "confidences": [v.answer.confidence for v in ordered],
+                "nominated_by": [",".join(v.nominated_by) for v in ordered],
+                "reasons": [
+                    f"identity-pair:{IDENTITY_PAIR_QUESTION_VERSION}:{v.served_model}"
+                    f":p_different={v.answer.p_different:.4f}"
+                    if outcome == "different"
+                    else None
+                    for v, outcome in zip(ordered, outcomes, strict=True)
+                ],
+                "retire_notes": [
+                    None
+                    if outcome == "merge_worthy"
+                    else f"retired by identity pair verdict {v.answer.choice}"
+                    f" (p_same={v.answer.p_same:.4f},"
+                    f" p_different={v.answer.p_different:.4f})"
+                    for v, outcome in zip(ordered, outcomes, strict=True)
+                ],
+                "review_ids": review_ids,
+                "candidates": candidates,
+                "model": self._model,
+                "question_version": IDENTITY_PAIR_QUESTION_VERSION,
+                "state_fingerprint": self._fingerprint,
+                "orders_asked": 2 if self._settings.ask_both_orders else 1,
+                **_member_set_arrays(member_sets),
+            },
+        ).all()
+        written: dict[tuple[UUID, UUID], datetime] = {}
+        for kind, low, high, decided_at in rows:
+            if kind == "pair":
+                written[(UUID(str(low)), UUID(str(high)))] = decided_at
+            elif kind == "link":
+                state.report.cannot_links += 1
+            elif kind == "proposal":
+                state.report.proposals += 1
+        return written
 
     def _key_hash(self, *, key: tuple[UUID, UUID], roots: Mapping[UUID, _Root]) -> str:
         return verdict_key_hash(
@@ -1366,14 +1410,14 @@ class IdentityConvergence:
         queue: list[tuple[tuple[UUID, UUID], str, str, tuple[str, ...]]] = []
         for key in keys:
             key_hash = self._key_hash(key=key, roots=roots)
-            pair_state_hash = state_hash(state=states[key])
+            pair_state_hash = self._decision_state(key=key, roots=roots)
             call_keys = tuple(
                 f"identity_pair:{key[0]}:{key[1]}:{key_hash[:16]}"
                 f":{pair_state_hash[:16]}:{order}"
                 for order in orders
             )
             if call_keys[0] in state.invoked:
-                continue  # asked on this exact state earlier in the run, and failed
+                continue  # asked on this decision state earlier in the run, and failed
             queue.append((key, key_hash, pair_state_hash, call_keys))
         answers: dict[tuple[UUID, UUID], dict[int, tuple[PairAnswer, str]]] = {}
         failures: dict[tuple[UUID, UUID], str] = {}
@@ -1404,6 +1448,8 @@ class IdentityConvergence:
                         break
                     key, index, call_key = calls[position]
                     position += 1
+                    if key in failures:
+                        continue  # the forward order already failed: no reverse
                     state.invoked.add(call_key)
                     if index == 0:
                         state.report.pairs_asked += 1
@@ -1477,6 +1523,7 @@ class IdentityConvergence:
                 key_hash=key_hash,
                 state_hash=pair_state_hash,
                 answer=answer,
+                nominated_by=(),
             )
         return verdicts, failures, stop, accounting_error
 
@@ -1499,10 +1546,16 @@ class IdentityConvergence:
         roots: Mapping[UUID, _Root],
         keys: list[tuple[UUID, UUID]],
     ) -> "_BuiltStates":
-        """Build every pair's canonical state in a fixed number of statements.
+        """Build the state Jev is asked on, for the pairs about to be asked (§7.1).
 
-        Also reports two kinds of roots whose pairs are not asked or acted on
-        (§7.1). *Unattested* roots: their published profile hash does not
+        Everything but ``sources`` (and the alias spellings, see §7.1) comes
+        from the two roots' published profiles: the canonical name, the
+        published summary, the salient facts the profile hash attests, and as
+        linking facts those salient relations of either root whose other end
+        lies in the other root's closure. ``sources`` are illustrative claims
+        read at ask time.
+
+        Also reports two kinds of roots whose pairs are not asked (§7.1). *Unattested* roots: their published profile hash does not
         attest the salient facts loaded now (their profile input, rendered
         from these facts exactly as the refresher renders it, hashes
         differently), so a fact committed before its profile refresh would
@@ -1511,10 +1564,6 @@ class IdentityConvergence:
         eligible under D153 and in an unarchived, undeleted document, for
         example while an archive's finalizer has not yet withdrawn its
         testimony; the withdrawal's recount and refresh re-queue them.
-
-        The batch write and the merge transaction call this too, on their open
-        connection, to confirm that the state an answer was given on is still
-        the state.
         """
         from rememberstack.spine.profile_refresher import (  # noqa: PLC0415
             load_salient_fact_rows_many,
@@ -1552,10 +1601,6 @@ class IdentityConvergence:
             if source_facts
             else []
         )
-        linking_rows = connection.execute(
-            _SELECT_LINKING_RELATIONS,
-            {"deployment_id": deployment_id, "member_ids": list(member_root)},
-        ).all()
         names: dict[UUID, list[str]] = {
             root_id: [roots[root_id].canonical_name] for root_id in root_ids
         }
@@ -1595,38 +1640,18 @@ class IdentityConvergence:
                 "facts": [_clip(fact.statement, limit) for fact in facts],
                 "sources": rendered_sources,
             }
-        linking: dict[tuple[UUID, UUID], list[tuple[int, int, str]]] = {}
-        for (
-            subject_id,
-            predicate,
-            object_id,
-            evidence_count,
-            relation_id,
-        ) in linking_rows:
-            subject_root = member_root.get(UUID(str(subject_id)))
-            object_root = member_root.get(UUID(str(object_id)))
-            if (
-                subject_root is None
-                or object_root is None
-                or subject_root == object_root
-            ):
-                continue
-            key = canonical_pair(subject_root, object_root)
-            label = deterministic_fact_label(
-                subject=roots[subject_root].canonical_name,
-                predicate=str(predicate),
-                object_name=roots[object_root].canonical_name,
-            )
-            linking.setdefault(key, []).append(
-                (-int(evidence_count), UUID(str(relation_id)).int, _clip(label, limit))
-            )
         states: dict[tuple[UUID, UUID], dict[str, object]] = {}
         for key in keys:
-            links = sorted(linking.get(key, []))[:LINKING_FACTS_PER_PAIR]
             states[key] = render_state(
                 entity_a=entity_payload[key[0]],
                 entity_b=entity_payload[key[1]],
-                linking=[label for _, _, label in links],
+                linking=_linking_facts(
+                    low=salient.get(key[0], ()),
+                    high=salient.get(key[1], ()),
+                    low_members=frozenset(roots[key[0]].members),
+                    high_members=frozenset(roots[key[1]].members),
+                    limit=limit,
+                ),
             )
         unattested = frozenset(
             root_id
@@ -1677,12 +1702,12 @@ class IdentityConvergence:
     ) -> StarStatus:
         """One merge transaction (§8.2): re-check, guard, merge, queue, refresh.
 
-        Under the identity-epoch exclusive lock it re-reads both roots, the
-        cannot-links, the pair's stored verdict and the pair's current state:
-        the verdict row must still carry this verdict's key, state hash and a
-        merge-worthy answer, and the state rebuilt now must hash the same as
-        the state that answer was given on. Any change skips the pair, which
-        keeps its sources' requests for a fresh decision.
+        Under the identity-epoch exclusive lock and the two roots' row locks
+        it applies the same predicate as the batch's apply statement: both
+        roots still active with the profile hashes the verdict was given on,
+        and the pair's verdict row still the one the merge phase read. It also
+        re-checks the cannot-links. Any change skips the pair, which keeps its
+        sources' requests for a fresh decision.
         """
         from rememberstack.spine.identity_merges import apply_merge  # noqa: PLC0415
         from rememberstack.spine.profile_refresher import (  # noqa: PLC0415
@@ -1743,16 +1768,28 @@ class IdentityConvergence:
                 absorbed_members=members[absorbed],
             )
             if blocked_by is not None:
-                state.report.proposals += _write_proposals(
+                key = (verdict.low, verdict.high)
+                written = self._apply(
                     connection=connection,
                     deployment_id=deployment_id,
                     verdicts=[verdict],
-                    blocked_by=blocked_by,
-                    members=members,
-                    created_at={root: rows[root]["created_at"] for root in rows},
-                    retired=[],
+                    observed={key: verdict.decided_at},
+                    roots={
+                        root: _Root(
+                            entity_id=root,
+                            created_at=rows[root]["created_at"],
+                            canonical_name="",
+                            profile_summary=None,
+                            profile_hash=rows[root]["embedding_text_hash"],
+                            profiled=True,
+                            members=members[root],
+                        )
+                        for root in key
+                    },
+                    blocked_by={key: blocked_by},
+                    state=state,
                 )
-                return "refused"
+                return "refused" if key in written else "skipped"
             try:
                 merge_id = apply_merge(
                     connection=connection,
@@ -1859,12 +1896,10 @@ class IdentityConvergence:
     def _verdict_still_stands(
         self, *, connection: Connection, deployment_id: UUID, verdict: _Verdict
     ) -> bool:
-        """Whether the stored verdict and the pair's state are still this answer's.
+        """Whether the pair's verdict row is still the one the merge phase read.
 
-        Runs inside the merge transaction, after the roots are locked: an
-        overlapping run may have replaced the verdict row, and an alias,
-        source claim or linking relation may have changed the state without
-        changing either profile hash (§8.2 step 2).
+        An overlapping run may have replaced it since (§8.2 step 2); the
+        roots' profile hashes are checked by the caller on the locked rows.
         """
         row = (
             connection.execute(
@@ -1878,31 +1913,11 @@ class IdentityConvergence:
             .mappings()
             .first()
         )
-        if (
-            row is None
-            or row["low_profile_hash"] != verdict.low_profile_hash
-            or row["high_profile_hash"] != verdict.high_profile_hash
-            or row["model"] != self._model
-            or row["question_version"] != IDENTITY_PAIR_QUESTION_VERSION
-            or row["state_fingerprint"] != self._fingerprint
-            or row["state_hash"] != verdict.state_hash
-            or self._outcome(answer=_stored_answer(row=row)) != "merge_worthy"
-        ):
-            return False
-        roots = _load_roots(
-            connection=connection,
-            deployment_id=deployment_id,
-            root_ids=[verdict.low, verdict.high],
-            embedding_model=self._embedding_model,
-        )
-        if set(roots) != {verdict.low, verdict.high}:
-            return False
-        key = (verdict.low, verdict.high)
-        built = self._build_states(
-            connection=connection, deployment_id=deployment_id, roots=roots, keys=[key]
-        )
         return (
-            not built.held and state_hash(state=built.states[key]) == verdict.state_hash
+            row is not None
+            and verdict.decided_at is not None
+            and row["decided_at"] == verdict.decided_at
+            and row["state_hash"] == verdict.state_hash
         )
 
     # -- completion, backoff, scheduling (§4.2, §4.3, §4.1) -------------------
@@ -2189,6 +2204,32 @@ def _clip(value: str, limit: int) -> str:
     return value[:limit]
 
 
+def _linking_facts(
+    *,
+    low: Iterable[Any],
+    high: Iterable[Any],
+    low_members: frozenset[UUID],
+    high_members: frozenset[UUID],
+    limit: int,
+) -> list[str]:
+    """Salient relations of either root that reach the other root's closure.
+
+    Only published salient facts are used, as their rendered statements, the
+    low root's first, each in its profile's rank order, at most
+    ``LINKING_FACTS_PER_PAIR`` distinct statements (§7.1).
+    """
+    found: list[str] = []
+    for facts, other in ((low, high_members), (high, low_members)):
+        for fact in facts:
+            if (
+                fact.kind == "relation"
+                and any(endpoint in other for endpoint in fact.endpoints)
+                and fact.statement not in found
+            ):
+                found.append(fact.statement)
+    return [_clip(statement, limit) for statement in found[:LINKING_FACTS_PER_PAIR]]
+
+
 def _profile_input_hash(*, canonical_name: str, statements: tuple[str, ...]) -> str:
     """The refresher's profile input hash for these salient statements (D95)."""
     from rememberstack.spine.profile_refresher import profile_summary  # noqa: PLC0415
@@ -2217,15 +2258,10 @@ def _load_roots(
     deployment_id: UUID,
     root_ids: list[UUID],
     embedding_model: str,
-    lock: bool = False,
 ) -> dict[UUID, _Root]:
-    """Active roots with their closures; ``lock`` takes ``FOR KEY SHARE`` on them.
-
-    Locking reads the roots in ascending id order (§12) and keeps only rows
-    still active once locked.
-    """
+    """Active roots with their closures."""
     rows = connection.execute(
-        _LOCK_ROOTS_WITH_MEMBERS if lock else _SELECT_ROOTS_WITH_MEMBERS,
+        _SELECT_ROOTS_WITH_MEMBERS,
         {
             "deployment_id": deployment_id,
             "root_ids": root_ids,
@@ -2326,144 +2362,6 @@ def _member_set_arrays(member_sets: list[list[UUID]]) -> dict[str, list[Any]]:
             set_numbers.append(number)
             member_ids.append(member)
     return {"set_numbers": set_numbers, "member_ids": member_ids}
-
-
-def _write_verdicts(
-    *,
-    connection: Connection,
-    deployment_id: UUID,
-    verdicts: list[_Verdict],
-    observed: Mapping[tuple[UUID, UUID], datetime | None],
-    pairs: Mapping[tuple[UUID, UUID], _Pair],
-    model: str,
-    fingerprint: str,
-    orders_asked: int,
-) -> frozenset[tuple[UUID, UUID]]:
-    """Upsert the latest verdict per pair in one ordered, fenced statement (§6).
-
-    A pair is written only when its row is still the one observed at lookup
-    (``decided_at`` unchanged) or still absent; returns the pairs written.
-    """
-    ordered = sorted(verdicts, key=lambda v: (v.low.int, v.high.int))
-    rows = connection.execute(
-        _UPSERT_VERDICTS,
-        {
-            "deployment_id": deployment_id,
-            "lows": [v.low for v in ordered],
-            "highs": [v.high for v in ordered],
-            "low_hashes": [v.low_profile_hash for v in ordered],
-            "high_hashes": [v.high_profile_hash for v in ordered],
-            "served_models": [v.served_model for v in ordered],
-            "state_hashes": [v.state_hash for v in ordered],
-            "choices": [v.answer.choice for v in ordered],
-            "p_same": [v.answer.p_same for v in ordered],
-            "p_different": [v.answer.p_different for v in ordered],
-            "p_insufficient": [v.answer.p_insufficient for v in ordered],
-            "confidences": [v.answer.confidence for v in ordered],
-            "nominated_by": [
-                ",".join(sorted(pairs[(v.low, v.high)].nominated_by)) for v in ordered
-            ],
-            "observed": [observed.get((v.low, v.high)) for v in ordered],
-            "model": model,
-            "question_version": IDENTITY_PAIR_QUESTION_VERSION,
-            "state_fingerprint": fingerprint,
-            "orders_asked": orders_asked,
-        },
-    )
-    return frozenset((UUID(str(low)), UUID(str(high))) for low, high in rows)
-
-
-def _write_proposals(
-    *,
-    connection: Connection,
-    deployment_id: UUID,
-    verdicts: list[_Verdict],
-    blocked_by: str,
-    members: Mapping[UUID, tuple[UUID, ...]],
-    created_at: Mapping[UUID, datetime],
-    retired: list[_Verdict],
-) -> int:
-    """Write deterministic pair proposals set-based (§8.3); returns how many are new.
-
-    One statement computes every pair's blast radius, inserts the proposals,
-    closes the pending proposals of the same pairs created before them (so a
-    slower writer never closes a newer one), and retires every pending
-    proposal of the ``retired`` pairs, whose current verdict no longer
-    qualifies.
-    """
-    ordered = sorted(verdicts, key=lambda v: (v.low.int, v.high.int))
-    review_ids: list[UUID] = []
-    candidates: list[str] = []
-    for verdict in ordered:
-        survivor = min(
-            (verdict.low, verdict.high), key=lambda root: (created_at[root], root.int)
-        )
-        absorbed = verdict.high if survivor == verdict.low else verdict.low
-        review_ids.append(
-            uuid5(
-                NAMESPACE_URL,
-                f"rememberstack:identity-pair:{deployment_id}:{verdict.low}"
-                f":{verdict.high}:{verdict.key_hash}",
-            )
-        )
-        candidates.append(
-            json.dumps(
-                {
-                    "origin": "identity_pair",
-                    "survivor_id": str(survivor),
-                    "absorbed_ids": [str(absorbed)],
-                    "p_same": verdict.answer.p_same,
-                    "served_model": verdict.served_model,
-                    "question_version": IDENTITY_PAIR_QUESTION_VERSION,
-                    "blocked_by": blocked_by,
-                },
-                sort_keys=True,
-            )
-        )
-    return int(
-        connection.execute(
-            _WRITE_PROPOSALS,
-            {
-                "deployment_id": deployment_id,
-                "review_ids": review_ids,
-                "candidates": candidates,
-                "confidences": [v.answer.p_same for v in ordered],
-                "lows": [str(v.low) for v in ordered],
-                "highs": [str(v.high) for v in ordered],
-                "retire_lows": [str(v.low) for v in retired],
-                "retire_highs": [str(v.high) for v in retired],
-                "retire_notes": [
-                    f"retired by identity pair verdict {v.answer.choice}"
-                    f" (p_same={v.answer.p_same:.4f},"
-                    f" p_different={v.answer.p_different:.4f})"
-                    for v in retired
-                ],
-                **_member_set_arrays(
-                    [[*members[v.low], *members[v.high]] for v in ordered]
-                ),
-            },
-        ).scalar_one()
-    )
-
-
-def _write_cannot_links(
-    *, connection: Connection, deployment_id: UUID, verdicts: list[_Verdict]
-) -> int:
-    """Write effective ``pair_different`` cannot-links in one ordered statement."""
-    ordered = sorted(verdicts, key=lambda v: (v.low.int, v.high.int))
-    return connection.execute(
-        _INSERT_PAIR_DIFFERENT,
-        {
-            "deployment_id": deployment_id,
-            "lows": [v.low for v in ordered],
-            "highs": [v.high for v in ordered],
-            "reasons": [
-                f"identity-pair:{IDENTITY_PAIR_QUESTION_VERSION}:{v.served_model}"
-                f":p_different={v.answer.p_different:.4f}"
-                for v in ordered
-            ],
-        },
-    ).rowcount
 
 
 # --- SQL ---------------------------------------------------------------------
@@ -2613,19 +2511,6 @@ _ROOTS_WITH_MEMBERS_SQL = """
 
 _SELECT_ROOTS_WITH_MEMBERS = text(_ROOTS_WITH_MEMBERS_SQL)
 
-_LOCK_ROOTS_WITH_MEMBERS = text(
-    _ROOTS_WITH_MEMBERS_SQL
-    + "    ORDER BY members.root_id, members.entity_id\n    FOR KEY SHARE OF root\n"
-)
-"""The roots a batch write references, locked ``FOR KEY SHARE`` in ascending id order.
-
-The verdict and cannot-link inserts take ``FOR KEY SHARE`` on their entities
-through their foreign keys, pair by pair; taken here first in ascending id
-order, those locks cannot form a cycle with any locker that takes these rows
-in the same order (§12). The refresher's ``FOR NO KEY UPDATE`` is compatible
-with them. The rows read are the §8.1 revalidation.
-"""
-
 _SELECT_CLOSURE_MEMBERS = text(
     """
     WITH RECURSIVE members(root_id, entity_id, path) AS (
@@ -2740,144 +2625,139 @@ withdraws its testimony, and in that gap the claim is still current testimony.
 Archived or forgotten text never reaches Jev.
 """
 
-_SELECT_LINKING_RELATIONS = text(
-    """
-    SELECT subject_entity_id, predicate, object_entity_id, evidence_count,
-           relation_id
-    FROM relations
-    WHERE deployment_id = :deployment_id
-      AND subject_entity_id = ANY(CAST(:member_ids AS uuid[]))
-      AND object_entity_id = ANY(CAST(:member_ids AS uuid[]))
-      AND invalidated_at IS NULL
-      AND (valid_from IS NULL OR valid_from <= now())
-      AND (valid_until IS NULL OR valid_until > now())
-      AND evidence_count > 0
-    """
-)
-"""Current relations between closure members, by the ``relations_current`` rule."""
 
-_UPSERT_VERDICTS = text(
-    """
-    INSERT INTO identity_pair_verdicts (
-      deployment_id, entity_id_low, entity_id_high, low_profile_hash,
-      high_profile_hash, model, served_model, question_version,
-      state_fingerprint, state_hash, choice, p_same, p_different,
-      p_insufficient, confidence, orders_asked, nominated_by, decided_at
-    )
-    SELECT :deployment_id, v.low, v.high, v.low_hash, v.high_hash, :model,
-           v.served_model, :question_version, :state_fingerprint, v.state_hash,
-           v.choice, v.p_same, v.p_different, v.p_insufficient, v.confidence,
-           :orders_asked, string_to_array(v.nominated_by, ','), now()
-    FROM unnest(
-      CAST(:lows AS uuid[]), CAST(:highs AS uuid[]), CAST(:low_hashes AS text[]),
-      CAST(:high_hashes AS text[]), CAST(:served_models AS text[]),
-      CAST(:state_hashes AS text[]), CAST(:choices AS text[]),
-      CAST(:p_same AS double precision[]), CAST(:p_different AS double precision[]),
-      CAST(:p_insufficient AS double precision[]),
-      CAST(:confidences AS double precision[]),
-      CAST(:nominated_by AS text[])
-    ) AS v(low, high, low_hash, high_hash, served_model, state_hash, choice,
-           p_same, p_different, p_insufficient, confidence, nominated_by)
-    ORDER BY v.low, v.high
-    ON CONFLICT (deployment_id, entity_id_low, entity_id_high) DO UPDATE SET
-      low_profile_hash = EXCLUDED.low_profile_hash,
-      high_profile_hash = EXCLUDED.high_profile_hash,
-      model = EXCLUDED.model,
-      served_model = EXCLUDED.served_model,
-      question_version = EXCLUDED.question_version,
-      state_fingerprint = EXCLUDED.state_fingerprint,
-      state_hash = EXCLUDED.state_hash,
-      choice = EXCLUDED.choice,
-      p_same = EXCLUDED.p_same,
-      p_different = EXCLUDED.p_different,
-      p_insufficient = EXCLUDED.p_insufficient,
-      confidence = EXCLUDED.confidence,
-      orders_asked = EXCLUDED.orders_asked,
-      nominated_by = EXCLUDED.nominated_by,
-      decided_at = EXCLUDED.decided_at
-    WHERE identity_pair_verdicts.decided_at = (
-      SELECT seen.observed
-      FROM unnest(
-        CAST(:lows AS uuid[]), CAST(:highs AS uuid[]),
-        CAST(:observed AS timestamptz[])
-      ) AS seen(low, high, observed)
-      WHERE seen.low = EXCLUDED.entity_id_low
-        AND seen.high = EXCLUDED.entity_id_high
-    )
-    RETURNING entity_id_low, entity_id_high
-    """
-)
-"""Fenced upsert: insert an absent pair, or replace the row seen at lookup.
-
-A row another run replaced after the lookup has a different ``decided_at``,
-and a row inserted after a lookup that saw none is compared with NULL; neither
-is touched, and neither pair is returned.
-"""
-
-_INSERT_PAIR_DIFFERENT = text(
-    """
-    INSERT INTO resolution_exclusions (
-      deployment_id, entity_id_low, entity_id_high, reason, created_by,
-      basis, is_effective
-    )
-    SELECT :deployment_id, link.low, link.high, link.reason, 'auto',
-           'pair_different', true
-    FROM unnest(
-      CAST(:lows AS uuid[]), CAST(:highs AS uuid[]), CAST(:reasons AS text[])
-    ) AS link(low, high, reason)
-    ORDER BY link.low, link.high
-    ON CONFLICT (deployment_id, entity_id_low, entity_id_high) DO UPDATE SET
-      reason = EXCLUDED.reason,
-      created_by = EXCLUDED.created_by,
-      basis = EXCLUDED.basis,
-      is_effective = true,
-      source_decision_id = NULL,
-      source_resolver_version = NULL,
-      retired_at = NULL,
-      retired_by_decision_id = NULL
-    WHERE resolution_exclusions.basis <> 'human'
-      AND (NOT resolution_exclusions.is_effective
-           OR resolution_exclusions.basis = 'legacy_binary')
-    """
-)
-"""The resolver's conflict rule: never overwrite an effective or human row (§8.1)."""
-
-
-def _write_proposals_sql() -> str:
+def _apply_verdicts_sql() -> str:
     from rememberstack.spine.identity_merges import BLAST_RADIUS_CTES  # noqa: PLC0415
 
     return (
         "WITH "
         + BLAST_RADIUS_CTES
         + """,
-    proposal AS MATERIALIZED (
-      SELECT p.review_id, p.candidate, p.confidence, p.low, p.high, p.set_number
+    input AS MATERIALIZED (
+      SELECT v.*
       FROM unnest(
-        CAST(:review_ids AS uuid[]), CAST(:candidates AS text[]),
-        CAST(:confidences AS double precision[]), CAST(:lows AS text[]),
-        CAST(:highs AS text[])
-      ) WITH ORDINALITY AS p(review_id, candidate, confidence, low, high, set_number)
+        CAST(:lows AS uuid[]), CAST(:highs AS uuid[]),
+        CAST(:low_hashes AS text[]), CAST(:high_hashes AS text[]),
+        CAST(:observed AS timestamptz[]), CAST(:served_models AS text[]),
+        CAST(:state_hashes AS text[]), CAST(:choices AS text[]),
+        CAST(:p_same AS double precision[]), CAST(:p_different AS double precision[]),
+        CAST(:p_insufficient AS double precision[]),
+        CAST(:confidences AS double precision[]), CAST(:nominated_by AS text[]),
+        CAST(:reasons AS text[]), CAST(:retire_notes AS text[]),
+        CAST(:review_ids AS uuid[]), CAST(:candidates AS text[])
+      ) WITH ORDINALITY AS v(
+        low, high, low_hash, high_hash, observed, served_model, state_hash,
+        choice, p_same, p_different, p_insufficient, confidence, nominated_by,
+        reason, retire_note, review_id, candidate, set_number
+      )
+    ), roots AS MATERIALIZED (
+      -- apply identity pair verdicts: both roots of every pair, in id order
+      SELECT root.entity_id, root.status, root.embedding_text_hash
+      FROM entities root
+      WHERE root.deployment_id = :deployment_id
+        AND root.entity_id = ANY(
+          ARRAY(SELECT low FROM input UNION SELECT high FROM input)
+        )
+      ORDER BY root.entity_id
+      FOR SHARE OF root
+    ), kept AS MATERIALIZED (
+      SELECT input.*
+      FROM input
+      JOIN roots low_root
+        ON low_root.entity_id = input.low
+       AND low_root.status = 'active'
+       AND low_root.embedding_text_hash = input.low_hash
+      JOIN roots high_root
+        ON high_root.entity_id = input.high
+       AND high_root.status = 'active'
+       AND high_root.embedding_text_hash = input.high_hash
+    ), written AS (
+      INSERT INTO identity_pair_verdicts (
+        deployment_id, entity_id_low, entity_id_high, low_profile_hash,
+        high_profile_hash, model, served_model, question_version,
+        state_fingerprint, state_hash, choice, p_same, p_different,
+        p_insufficient, confidence, orders_asked, nominated_by, decided_at
+      )
+      SELECT :deployment_id, kept.low, kept.high, kept.low_hash, kept.high_hash,
+             :model, kept.served_model, :question_version, :state_fingerprint,
+             kept.state_hash, kept.choice, kept.p_same, kept.p_different,
+             kept.p_insufficient, kept.confidence, :orders_asked,
+             string_to_array(kept.nominated_by, ','), now()
+      FROM kept
+      ORDER BY kept.low, kept.high
+      ON CONFLICT (deployment_id, entity_id_low, entity_id_high) DO UPDATE SET
+        low_profile_hash = EXCLUDED.low_profile_hash,
+        high_profile_hash = EXCLUDED.high_profile_hash,
+        model = EXCLUDED.model,
+        served_model = EXCLUDED.served_model,
+        question_version = EXCLUDED.question_version,
+        state_fingerprint = EXCLUDED.state_fingerprint,
+        state_hash = EXCLUDED.state_hash,
+        choice = EXCLUDED.choice,
+        p_same = EXCLUDED.p_same,
+        p_different = EXCLUDED.p_different,
+        p_insufficient = EXCLUDED.p_insufficient,
+        confidence = EXCLUDED.confidence,
+        orders_asked = EXCLUDED.orders_asked,
+        nominated_by = EXCLUDED.nominated_by,
+        decided_at = EXCLUDED.decided_at
+      WHERE identity_pair_verdicts.decided_at = (
+        SELECT seen.observed FROM kept seen
+        WHERE seen.low = EXCLUDED.entity_id_low
+          AND seen.high = EXCLUDED.entity_id_high
+      )
+      RETURNING entity_id_low AS low, entity_id_high AS high, decided_at
+    ), applied AS MATERIALIZED (
+      SELECT kept.*, written.decided_at AS written_at
+      FROM kept
+      JOIN written ON written.low = kept.low AND written.high = kept.high
+    ), links AS (
+      INSERT INTO resolution_exclusions (
+        deployment_id, entity_id_low, entity_id_high, reason, created_by,
+        basis, is_effective
+      )
+      SELECT :deployment_id, applied.low, applied.high, applied.reason, 'auto',
+             'pair_different', true
+      FROM applied
+      WHERE applied.reason IS NOT NULL
+      ORDER BY applied.low, applied.high
+      ON CONFLICT (deployment_id, entity_id_low, entity_id_high) DO UPDATE SET
+        reason = EXCLUDED.reason,
+        created_by = EXCLUDED.created_by,
+        basis = EXCLUDED.basis,
+        is_effective = true,
+        source_decision_id = NULL,
+        source_resolver_version = NULL,
+        retired_at = NULL,
+        retired_by_decision_id = NULL
+      WHERE resolution_exclusions.basis <> 'human'
+        AND (NOT resolution_exclusions.is_effective
+             OR resolution_exclusions.basis = 'legacy_binary')
+      RETURNING entity_id_low
     ), inserted AS (
       INSERT INTO review_queue (
         review_id, deployment_id, item_kind, candidate, blast_radius,
         confidence, expected_impact
       )
-      SELECT proposal.review_id, :deployment_id, 'merge_cluster',
-             CAST(proposal.candidate AS jsonb), coalesce(blast_radius.radius, 0),
-             proposal.confidence,
-             coalesce(blast_radius.radius, 0) * (1.0 - proposal.confidence)
-      FROM proposal
-      LEFT JOIN blast_radius ON blast_radius.set_number = proposal.set_number
-      ORDER BY proposal.review_id
+      SELECT applied.review_id, :deployment_id, 'merge_cluster',
+             CAST(applied.candidate AS jsonb), coalesce(blast_radius.radius, 0),
+             applied.p_same,
+             coalesce(blast_radius.radius, 0) * (1.0 - applied.p_same)
+      FROM applied
+      LEFT JOIN blast_radius ON blast_radius.set_number = applied.set_number
+      WHERE applied.review_id IS NOT NULL
+      ORDER BY applied.review_id
       ON CONFLICT (review_id) DO NOTHING
       RETURNING review_id, created_at
     ), replacement AS (
-      SELECT inserted.review_id AS keep_id, proposal.low, proposal.high,
-             inserted.created_at
+      SELECT inserted.review_id AS keep_id, applied.low::text AS low,
+             applied.high::text AS high, inserted.created_at
       FROM inserted
-      JOIN proposal ON proposal.review_id = inserted.review_id
+      JOIN applied ON applied.review_id = inserted.review_id
     ), older AS (
-      SELECT q.review_id, min(replacement.keep_id::text) AS keep_id
+      SELECT q.review_id,
+             'superseded by identity pair proposal ' || min(replacement.keep_id::text)
+               AS note
       FROM review_queue q
       JOIN replacement
         ON q.review_id <> replacement.keep_id
@@ -2893,28 +2773,24 @@ def _write_proposals_sql() -> str:
         AND q.status = 'pending'
         AND q.candidate ->> 'origin' = 'identity_pair'
       GROUP BY q.review_id
-    ), retire AS MATERIALIZED (
-      SELECT r.low, r.high, r.note
-      FROM unnest(
-        CAST(:retire_lows AS text[]), CAST(:retire_highs AS text[]),
-        CAST(:retire_notes AS text[])
-      ) AS r(low, high, note)
     ), retiring AS (
-      SELECT q.review_id, min(retire.note) AS note
+      SELECT q.review_id, min(applied.retire_note) AS note
       FROM review_queue q
-      JOIN retire
-        ON (q.candidate ->> 'survivor_id' = retire.low
-            AND q.candidate -> 'absorbed_ids' = jsonb_build_array(retire.high))
-        OR (q.candidate ->> 'survivor_id' = retire.high
-            AND q.candidate -> 'absorbed_ids' = jsonb_build_array(retire.low))
+      JOIN applied
+        ON applied.retire_note IS NOT NULL
+       AND (
+         (q.candidate ->> 'survivor_id' = applied.low::text
+          AND q.candidate -> 'absorbed_ids' = jsonb_build_array(applied.high::text))
+         OR (q.candidate ->> 'survivor_id' = applied.high::text
+             AND q.candidate -> 'absorbed_ids' = jsonb_build_array(applied.low::text))
+       )
       WHERE q.deployment_id = :deployment_id
         AND q.item_kind = 'merge_cluster'
         AND q.status = 'pending'
         AND q.candidate ->> 'origin' = 'identity_pair'
       GROUP BY q.review_id
     ), targets AS (
-      SELECT review_id, 'superseded by identity pair proposal ' || keep_id AS note
-      FROM older
+      SELECT review_id, note FROM older
       UNION ALL
       SELECT review_id, note FROM retiring
     ), locked AS (
@@ -2925,27 +2801,44 @@ def _write_proposals_sql() -> str:
       FOR UPDATE OF q
     ), superseded AS (
       UPDATE review_queue q
-      SET status = 'auto_resolved',
-          verdict_note = locked.note,
-          resolved_at = now()
+      SET status = 'auto_resolved', verdict_note = locked.note, resolved_at = now()
       FROM locked
       WHERE q.review_id = locked.review_id
         AND q.status = 'pending'
       RETURNING q.review_id
     )
-    SELECT count(*) FROM inserted
+    SELECT 'pair' AS kind, applied.low, applied.high, applied.written_at
+    FROM applied
+    UNION ALL
+    SELECT 'link', NULL, NULL, NULL FROM links
+    UNION ALL
+    SELECT 'proposal', NULL, NULL, NULL FROM inserted
     """
     )
 
 
-_WRITE_PROPOSALS = text(_write_proposals_sql())
-"""Blast radii, the inserts and the supersession of a batch's proposals (§8.3).
+_APPLY_VERDICTS = text(_apply_verdicts_sql())
+"""Apply a batch's verdicts in one fenced statement (§6, §8.1, §8.3, §12).
 
-The ``superseded`` update runs to completion although nothing reads it, as
-every data-modifying ``WITH`` does. Rows are inserted and locked in review-id
-order. A replayed proposal inserts
-nothing. Only pending proposals of the same pair created before their
-replacement are closed, so a slower writer never closes a newer one.
+1. Lock both roots of every pair ``FOR SHARE``, in ascending id order. This
+   conflicts with the refresher's ``FOR NO KEY UPDATE``, with merges and with
+   forget's entity updates, and not with the ``FOR KEY SHARE`` of foreign-key
+   inserts. Under READ COMMITTED a publication that committed before the lock
+   is read here (its new hash drops the pair); one that comes later waits for
+   this commit and then re-queues the entity.
+2. Keep a pair only while both are active roots with the profile hashes it
+   was asked with.
+3. Upsert the kept verdicts, each only while its row is still the one seen at
+   lookup (``decided_at``) or still absent, in pair order. The returned pairs
+   are the ones written; every consequence follows only those.
+4. For the written pairs: ``pair_different`` cannot-links (never overwriting
+   an effective or human row), in pair order; new proposals in review-id
+   order; and one locked, review-id-ordered update that closes older pending
+   proposals of a newly proposed pair and retires pending proposals of a pair
+   whose verdict no longer qualifies.
+
+Every data-modifying step runs to completion, as each data-modifying ``WITH``
+does; the result names the written pairs, cannot-links and new proposals.
 """
 
 _RESOLVE_MERGED_PAIR_PROPOSALS = text(
@@ -2983,11 +2876,6 @@ _SELECT_PAIR_VERDICT = text(
       AND entity_id_high = :high
     """
 )
-
-_LOCK_IDENTITY_SHARED = text(
-    "SELECT pg_advisory_xact_lock_shared(hashtextextended(:key, 0))"
-)
-"""The identity epoch shared, as the refresher takes it; merges take it exclusively."""
 
 _LOCK_IDENTITY_EXCLUSIVE = text(
     "SELECT pg_advisory_xact_lock(hashtextextended(:key, 0))"
