@@ -147,12 +147,12 @@ In [`Worker._run_claimed`](../../src/rememberstack/workers/base.py#L455-L627):
 
 **What callers can rely on.** Version selection above is the engine's rule. The points below are **caller rules**: replay discipline the engine cannot enforce.
 
-1. **A keyless retry is a no-op only if every earlier attempt has finished and no other write to the lineage committed since.** "Finished" means the attempt can no longer commit: the caller holds its reply, or knows it was refused. A timed-out attempt may still commit later. In this scenario a stale version appears:
+1. **Callers may rely on a keyless retry being a no-op only if every earlier attempt has finished and no other write to the lineage committed since** (serialize writes per lineage through retry resolution). Otherwise its outcome is whatever version selection gives at commit time: it can still answer `created=False` when an intervening commit has the same bytes, and the receipt describes the lineage's latest version, not this request. "Finished" means the attempt can no longer commit: the caller holds its reply, or knows it was refused. A timed-out attempt may still commit later. In this scenario a stale version appears:
    1. Client 1 sends A; its reply is lost, or it answers `503` after commit.
    2. Client 2 (or client 1 itself) commits B.
    3. A's retry, or the delayed first attempt, is compared with B and appends A again.
    A one-shot upload (no `source_kind`/`source_ref`) follows the same rule. Its lineage is derived from the content hash, so in practice only identical bytes reach it, but a caller who explicitly names it (`source_kind=upload`, `source_ref` = the hash) can append to it.
-2. **For writes whose outcome can be ambiguous, choose a `version_key` before the first send** and resend exactly that key with the same bytes and parameters on every retry. Never add a key to a retry of a keyless request: a new key always creates a version. With a key:
+2. **For writes whose outcome can be ambiguous, choose a `version_key` before the first send** and resend exactly that key with **the same bytes** and parameters on every retry. A caller that cannot reproduce the original bytes (for example a file path whose file may have changed) does not replay; it reports the uncertain outcome. A key with different bytes either creates a version under the old key's identity, when the first attempt never committed, or is refused. Never add a key to a retry of a keyless request: a new key always creates a version. With a key:
    - a retry creates the version only if no attempt committed (late arrival after another writer is possible; duplication is not);
    - a retry is a no-op while the committed version is the live latest;
    - otherwise it answers `version_key_conflict`. If the caller kept the key unique to this logical write and the payload unchanged, that means "your write committed as `version_id`".
@@ -173,7 +173,13 @@ The engine streams and classifies the staged key, then registers it. Storage and
 ### 6.3 Clients
 
 - **SDKs.** Both SDKs decode a `409` whose `detail.code` is exactly `version_key_conflict`, whose `detail.version_id` is a valid UUID and whose `detail.version_key` is a non-empty string, into a typed `MemoryApiError` subclass: Python `VersionKeyConflict`, TypeScript `VersionKeyConflict`, carrying `version_id`/`versionId` and `version_key`/`versionKey`. It follows the `RateLimited` pattern. Every other envelope keeps its existing mapping (for example `429` → `RateLimited`, and `409` `effective_period_conflict`, whose `version_id` may name another writer's version, stays generic). Parity tests cover the valid envelope, wrong codes, malformed or missing fields and wrong statuses. `VersionKeyConflict` is added to D141's checked exception table ([typescript_client_design](typescript_client_design.md)). The SDK docs show a retry that replays the captured bytes and original parameters. Re-reading a path that has changed sends different bytes.
-- **MCP.** In both MCP modes, the `agent_action` for every ambiguous `ingest` failure (`object_store_unavailable`, other `5xx`, timeouts) applies §6.1. It says: if the request carried `allow_forgotten=true`, do not resend; ask the user to decide the re-add again. Otherwise, if it carried a `version_key`, resend it unchanged, and read a `version_key_conflict` for that key as "already stored". If it had no key, do not resend automatically and do not add a key; the document's version history shows only what has committed so far, not what may still commit. Report the uncertainty, and resend only after every earlier write to that document has been resolved. Both modes are tested, including the `allow_forgotten` branch. The shipped skill (`skills/remember/SKILL.md`) and the starter guide say the same.
+- **MCP.** In both MCP modes, the `agent_action` for every ambiguous `ingest` failure (`object_store_unavailable`, other `5xx`, timeouts) applies §6.1. It says:
+  - if the request carried `allow_forgotten=true`, do not resend; ask the user to decide the re-add again;
+  - if it carried a `version_key` and its body was inline (`text` or `content_base64`), resend exactly the same call, and read a `version_key_conflict` for that key as "already stored";
+  - if the body was a `path`, the file may have changed since the first attempt, so do not resend; report the uncertain outcome with the path and key;
+  - if it had no key, do not resend automatically and do not add a key. The document's version history shows only what has committed so far, not what may still commit. Report the uncertainty, and resend only after every earlier write to that document has been resolved.
+
+  Both modes are tested, including the `allow_forgotten` branch and a bridge test that changes the file between attempts of a `path` call. The shipped skill (`skills/remember/SKILL.md`) and the starter guide say the same.
 
 ### 6.4 Documentation and tests (same PR as the engine change)
 
@@ -192,6 +198,7 @@ The engine streams and classifies the staged key, then registers it. Storage and
 - (b) the same with a key, where the first attempt's cleanup fails *after* deleting the duplicate: `409` with exactly `code=version_key_conflict`, the key and A's `version_id`; no new version and no new work. The retry recreated the copy under the lineage prefix, and a hard forget removes it;
 - (c) a pre-commit `write_bytes` `503`, then B, then a keyed retry of A: `created=True`, landing after B (documented);
 - (d) a keyless first attempt paused before registration, its retry committed, then B committed, then the first attempt resumed: it appends A (documented; point 1);
+- (e0) in-process `ingest_stored` whose post-commit cleanup deletes the staged key and then fails: the registered version exists, and a retry of the same key raises `FileNotFoundError`;
 - (e) in-process `ingest_stored` with a size mismatch, and with an `erasing` forget forced both at admission and during registration, each with cleanup failing after the key is deleted: the refusal (`StoredObjectRefusedError(raw_object_deleted=False)`, or `ForgetNotCompleteError` with its `forget_id`) is raised, not `ObjectStoreUnavailableError`.
 
 SDK parity tests and MCP tests cover §6.3.
@@ -202,15 +209,15 @@ SDK parity tests and MCP tests cover §6.3.
 
 ## 7. Public documentation updates (same PR as implementation, D66)
 
-*Superseded in part (2026-12-01):* for ingest retry wording, §6.4 is the checklist. The retry clauses in items 2–5 below are historical.
+*Ingest retry wording follows §6.4* (2026-12-01); the items below list only the error-code documentation.
 
 Per D66 (`website/` documents only what ships on `main`), the implementation PR updates these six existing docs pages in the same PR:
 
 1. [`website/src/app/docs/reference/errors/page.mdx`](../../website/src/app/docs/reference/errors/page.mdx) — add `503` `{"code": "object_store_unavailable", "message": "object store temporarily unavailable", "retryable": true}` to *Deployment HTTP statuses* (retry with back-off), note `code` and `retryable` decoding on `MemoryApiError`, and note `object_store_unavailable` in *MCP tool errors*.
-2. [`website/src/app/docs/reference/http-api/page.mdx`](../../website/src/app/docs/reference/http-api/page.mdx) — add `503` `object_store_unavailable` to *Status codes that can come from any route* and cross-reference *Idempotency* for safe client retries (noting a `503` can arrive after commit, in which case a retry still converges and may answer `created=False`).
-3. [`website/src/app/docs/reference/http-api/ingest/page.mdx`](../../website/src/app/docs/reference/http-api/ingest/page.mdx) — add `503` `{"code": "object_store_unavailable", …}` to `POST /ingest` *Errors*, stating that retrying an identical ingest is safe because ingest is idempotent by content, and that a `503` can arrive after commit so a retry may answer `created=False`.
-4. [`website/src/app/docs/reference/python-sdk/page.mdx`](../../website/src/app/docs/reference/python-sdk/page.mdx) — document `object_store_unavailable` under `MemoryApiError.code` / `retryable`, noting that the SDK does not auto-retry writes and that callers may safely retry `ingest` on retryable `503` or network errors (a `503` can arrive after commit, in which case the retry converges with `created=False`).
-5. [`website/src/app/docs/reference/typescript-sdk/page.mdx`](../../website/src/app/docs/reference/typescript-sdk/page.mdx) — matching `MemoryApiError` `code`/`retryable` note and caller-side `ingest` retry safety (including the post-commit `created=False` note).
+2. [`website/src/app/docs/reference/http-api/page.mdx`](../../website/src/app/docs/reference/http-api/page.mdx) — add `503` `object_store_unavailable` to *Status codes that can come from any route*; ingest retry wording per §6.4.
+3. [`website/src/app/docs/reference/http-api/ingest/page.mdx`](../../website/src/app/docs/reference/http-api/ingest/page.mdx) — add `503` `{"code": "object_store_unavailable", …}` to `POST /ingest` *Errors*,; ingest retry wording per §6.4.
+4. [`website/src/app/docs/reference/python-sdk/page.mdx`](../../website/src/app/docs/reference/python-sdk/page.mdx) — document `object_store_unavailable` under `MemoryApiError.code` / `retryable`; ingest retry wording per §6.4.
+5. [`website/src/app/docs/reference/typescript-sdk/page.mdx`](../../website/src/app/docs/reference/typescript-sdk/page.mdx) — matching `MemoryApiError` `code`/`retryable` note; ingest retry wording per §6.4.
 6. [`website/src/app/docs/self-hosting/observability/page.mdx`](../../website/src/app/docs/self-hosting/observability/page.mdx) — add `object_store_unavailable` (`ERROR`, no `exc_info`, metadata-only fields including `provider_status_code`) to the Rule 4 list and boundary table.
 
 ---

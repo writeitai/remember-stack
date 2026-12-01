@@ -9014,12 +9014,12 @@ and component versions are unchanged.
 > failed `POST /ingest` is safe is historical. Replacement: ingest has no request identity;
 > every request (a retry or a delayed earlier attempt) is decided on its own when it commits.
 > Without a `version_key` it is a no-op exactly when the lineage's latest version is live with
-> the same bytes, so a keyless retry is a no-op only if every earlier attempt has finished
-> and no other write committed since. With a key (D140) at most one version per key exists
+> the same bytes, so callers may rely on a keyless retry being a no-op only if every earlier
+> attempt has finished and no other write committed since (serialize per lineage). With a key (D140) at most one version per key exists
 > within a retained `doc_id`, and a retry creates it, is a no-op while it is the live latest,
 > or answers `409` `version_key_conflict` naming the owner. Callers whose writes can end
-> ambiguously choose the key (which needs an explicit source pair) before the first send and
-> never add one on retry. Usual
+> ambiguously choose the key (which needs an explicit source pair) before the first send, never
+> add one on retry, and replay only the original bytes (otherwise report the uncertain outcome). Usual
 > validation applies, a no-op still applies declarations, concurrent writers are not
 > ordered, a forget ends the guarantee, and an `allow_forgotten` re-add is never replayed
 > blindly. A refused ingest records nothing but may leave a redundant copy under the lineage
