@@ -208,7 +208,7 @@ function redactDiagnostic({value, authorization}: {value: string; authorization:
     }
     const json = JSON.stringify(secret).slice(1, -1);
     // Also cover JSON serializers that escape non-ASCII UTF-16 code units.
-    const asciiJson = json.replace(/[\u007f-￿]/g, character =>
+    const asciiJson = json.replace(/[\u007f-\uffff]/g, character =>
       '\\u' + character.charCodeAt(0).toString(16).padStart(4, '0'));
     const escaped = [json, asciiJson];
     // JSON may also escape "/" as "\/".

@@ -83,6 +83,8 @@ forwards metadata only (UMC D107). The engine has no detail switch.
 | Forget profile refresh or K redaction sync fails (`workers/forget.py`) | `forget_profile_refresh_failed` or `forget_redaction_sync_failed`. Fixed message with exception class and forget ID. | ERROR |
 | Recording an authored-page redaction failure also fails (`workers/forget.py`) | `forget_redaction_bookkeeping_failed`. Fixed message with `exception_type` and `forget_id`, without `exc_info`. The record stays pending for the next K sync. | ERROR |
 | K redaction sync or checkout cleanup also fails after a knowledge cycle error (`workers/knowledge_driver.py`) | `knowledge_cycle_redaction_sync_failed` or `knowledge_cycle_checkout_cleanup_failed`. Fixed message with `exception_type` and `deployment_id`, without `exc_info`. The cycle error continues to the caller. | ERROR |
+| Removing a private Git mirror or checkout also fails while another error unwinds (`adapters/selfhost/git.py`) | `k_git_directory_cleanup_failed`. Fixed message with `exception_type`, without `exc_info`. The primary error continues to the caller. | ERROR |
+| Releasing the Plane-K commit lease fails or finds it lost while a cycle error unwinds (`spine/knowledge.py`) | `k_commit_lease_release_failed`. Fixed message with `exception_type` and `deployment_id`, without `exc_info`. The cycle error continues to the caller. | ERROR |
 | Best-effort forget mount invalidation fails (`adapters/selfhost/projection.py`) | `forget_mount_invalidation_failed`. Fixed message with exception class and document ID. | WARNING |
 | MCP tool unexpected failure (`_internal_error`, `surfaces/mcp.py:630`) | `mcp_tool_failed`; same tool error | ERROR |
 | Query sandbox: a failure that becomes a query result, logged once by the executor on the **original cause**, unwrapping `SandboxRejection` and chained causes. That covers database errors in `surfaces/query_sandbox/executor.py:118`, `:837`–`:944` and operational bridge rejections from `bridge.py:369`. The one exemption: the cause is a budget timeout (the existing `budget_exhausted` classifier: `57014`/`25P04` or an admission timeout) **and** the request's deadline had passed **when the error was first observed**. The executor captures that bit at the first catch, before transaction cleanup. If it is unknown, or the deadline had not passed, the failure is logged. Any other cause is logged, even after the deadline. The record has a fixed message, `sqlstate` and `exception_type`, and no `exc_info` (Rule 4) | `query_database_failed` (database cause) or `query_dependency_unavailable` (bridge provider or projection cause); same wire result | ERROR |
@@ -127,7 +129,8 @@ and shows a few lines of setup for each tool:
   records. It reports worker failures from `worker.run` telemetry after the
   ledger transition. Under [D165](object_store_unavailable_design.md#5-worker-classification-srcrememberstackworkersbasepy),
   metadata-only failures yield a synthetic Sentry exception event with the
-  exception class and any safe outage fields as tags. This covers typed storage
+  exception class and any safe outage fields as tags, grouped by a fingerprint
+  of those fields so unrelated failures do not share one issue. This covers typed storage
   outages and failures in corpus publication, corpus reconciliation and forget.
   Operators who want coded logging events can initialise the SDK with its
   logging integration in a custom entrypoint.
