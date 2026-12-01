@@ -1,7 +1,7 @@
 # Transient object-store unavailability (D165)
 
-**Status:** accepted; implemented.
-**Date:** 2026-11-29
+**Status:** accepted; implemented. §6.1 (retry contract amendment, 2026-12-01): proposed.
+**Date:** 2026-11-29; amended 2026-12-01
 **Decision log:** [**D165**](../../decisions.md#d165-classify-transient-object-store-failures-as-objectstoreunavailableerror)
 **Amends:** [Error reporting contract (D158)](error_reporting_contract_design.md), [E0 files & corpus filesystem (§5, §6.5)](e0_files_design.md), [TypeScript client (§4)](typescript_client_design.md)
 
@@ -131,40 +131,69 @@ In [`Worker._run_claimed`](../../src/rememberstack/workers/base.py#L455-L627):
 
 ## 6. Retry semantics for ingest and other HTTP store writes
 
-Clients and sync connectors may safely retry a `POST /ingest` that fails with `503 object_store_unavailable` (with exponential backoff). **A `503` can arrive after the catalog transaction has already committed** — both `UploadIngestor.ingest` (`e0.py:339-343`) and `UploadIngestor.ingest_observed` (`e0.py:611-615`) call `_release_unretained` (`e0.py:646-665`, which runs `purge_objects` when the deployment already keeps those bytes under another raw object key) *after* `record_upload` commits. Retrying `POST /ingest` still converges with no duplicate rows or duplicate pipeline work **as long as no other write to the same document lineage commits between the attempts** (§6.1 states the limit and what concurrent writers do instead), **but because the first attempt may have committed before `_release_unretained` failed, the retry can answer `created=False`**:
+Clients and sync connectors may safely retry a `POST /ingest` that fails with `503 object_store_unavailable` (with exponential backoff). **A `503` can arrive after the catalog transaction has already committed** — both `UploadIngestor.ingest` (`e0.py:339-343`) and `UploadIngestor.ingest_observed` (`e0.py:611-615`) call `_release_unretained` (`e0.py:646-665`, which runs `purge_objects` when the deployment already keeps those bytes under another raw object key) *after* `record_upload` commits. Retrying `POST /ingest` still converges with no duplicate rows or duplicate pipeline work **as long as no other write to the same document lineage commits between the attempts** (§6.1 states the full contract and what concurrent writers do instead), **but because the first attempt may have committed before `_release_unretained` failed, the retry can answer `created=False`**:
 
 1. **Keyless (one-shot) upload (`UploadIngestor.ingest`, [`workers/e0.py:266-344`](../../src/rememberstack/workers/e0.py#L266-L344), D55):** `source_ref = content_hash` (SHA-256 of bytes) and `doc_id` is deterministically derived from `(deployment_id, UPLOAD_SOURCE_KIND, content_hash)`. `write_bytes` uses conditional create (`IfNoneMatch="*"`, [`minio.py:295`](../../src/rememberstack/adapters/selfhost/minio.py#L295)). If the first request landed bytes before failing, the retry gets `409`/`412` → `ObjectAlreadyExistsError`, which `e0.py:315-316` ignores before calling `_register`. Inside `record_upload`, an uncommitted version is created once (`created=True`); an already-committed version (including after a post-commit `_release_unretained` `503`) is a deterministic D55 no-op (`created=False`, zero duplicate rows, zero new pipeline work) and `_release_unretained` completes any remaining duplicate-key cleanup.
 2. **Lineage-addressed ingest (`UploadIngestor.ingest_observed`, [`workers/e0.py:537-616`](../../src/rememberstack/workers/e0.py#L537-L616), D55 — the 2026-11-28 incident path):** `doc_id` is deterministically derived from `(deployment_id, source_kind, source_ref)` and `raw_uri = f"{doc_id}/{content_hash}/original{suffix}"`. `write_bytes` again uses `IfNoneMatch="*"` and ignores `ObjectAlreadyExistsError` (`e0.py:608-609`). Retrying identical bytes against the latest version returns `created=False`; retrying new bytes after a pre-commit `write_bytes` failure creates the version once (`created=True`); retrying after a post-commit `_release_unretained` `503` converges as a no-op with `created=False`.
 3. **Direct-upload registration (`UploadIngestor.ingest_stored`, [`workers/e0.py:346-500`](../../src/rememberstack/workers/e0.py#L346-L500), D147 — in-process library API, not served over HTTP):** Pre-commit storage failures while streaming `iter_bytes` (`e0.py:417-425`) are not refusals and delete nothing, so retrying registration succeeds. **Post-commit caveat:** `_release_unretained` (`e0.py:497-499, 646-665`) runs `purge_objects` (`minio.py:539-590`: `head_object`, `delete_object`, `get_bucket_versioning`, `list_object_versions`, `list_multipart_uploads`) after `record_upload` commits when another raw key is already kept for those bytes. If a transient storage error occurs inside `purge_objects` *after* `delete_object` removed the uploaded key, `ingest_stored` raises `ObjectStoreUnavailableError` for a completed registration, and blindly retrying `ingest_stored` on that deleted key raises `FileNotFoundError` in `iter_bytes`. In-process callers of `ingest_stored` therefore cannot assume every `ObjectStoreUnavailableError` is pre-commit or blindly retryable.
 4. **Other HTTP store mutations:** `PUT /documents/{doc_id}/versions/{version_id}/references` ([`spine/references.py:194-201`](../../src/rememberstack/spine/references.py#L194-L201)) writes content-addressed NDJSON tolerating `ObjectAlreadyExistsError` and replaces the supplied set idempotently. `POST /documents/{doc_id}/archive` and `unarchive` ([`profiles/selfhost.py:2187-2235`](../../src/rememberstack/profiles/selfhost.py#L2187-L2235)) commit the DB transaction and retain durable `publish_corpus` work before synchronous `_publish`, and repeating either call is idempotent.
 
-### 6.1 Limit of the retry guarantee: concurrent writers on one lineage
+### 6.1 What a retry guarantees, and what it does not
 
-*Amendment, 2026-12-01 (post-merge review of PR #693/#695).*
+*Amendment, 2026-12-01, from the post-merge review of PR #693/#695. It replaces the unqualified "retrying is safe" wording in §6 and D165.*
 
-**The limit.** Without a `version_key`, the catalog decides "new version or no-op" by comparing the retried bytes with the lineage's **latest** version ([`document_catalog.py` `record_upload`](../../src/rememberstack/spine/document_catalog.py), D55). A keyless retry therefore cannot tell a replay of an already-committed request from a deliberate revert (A → B → A). If another writer commits to the same lineage between the first attempt and the retry, the retry is compared with that writer's version and creates a new version with the retried bytes.
+**Why a limit is needed.** Without a `version_key`, the catalog decides between "new version" and "no-op" by comparing the bytes with the lineage's **latest** version ([`document_catalog.py` `record_upload`](../../src/rememberstack/spine/document_catalog.py), D55). A keyless retry therefore cannot tell a replay of a committed request from a deliberate revert (A → B → A).
 
-**Concrete scenario.** Client 1 ingests A to lineage L; A commits, then post-commit cleanup (`_release_unretained`) fails and the API answers `503`. While client 1 backs off, client 2 ingests B to L, and B becomes latest. Client 1 retries A without a key: A ≠ B, so the catalog creates version 3 with A's bytes and queues its conversion, and L's latest content is A again — older than B.
+*Scenario.*
+1. Client 1 ingests A to lineage L. A commits.
+2. Post-commit cleanup (`_release_unretained`) fails, and the API answers `503`.
+3. While client 1 backs off, client 2 commits B, and B becomes latest.
+4. Client 1 retries A without a key. A differs from B, so the catalog creates a third version with A's bytes and queues its conversion. L's latest content is now older than B.
 
-**This is not specific to D165.** The same outcome follows whenever a client resends a request whose response it did not receive: a read timeout, a dropped connection, a proxy `502`/`504` after the engine committed. D165 adds one more such case (a `503` after commit); it does not create the race.
+This is not specific to D165. The same thing happens whenever a client resends a request whose response it never received: a read timeout, a dropped connection, or a proxy `502`/`504` after the engine committed. D165 adds one more such case, a `503` after commit.
 
-**The contract (no engine change).** We narrow the documented guarantee rather than add a request-receipt table:
+**The contract.** The engine guarantees **no duplicate version from a replay**. It does **not** order concurrent writers. An attempt that never committed and is retried after another writer's commit lands after that commit, the same as a request that simply arrived late. No compare-and-set ("expected latest version") precondition is added; no current caller needs one.
 
-1. **Keyless ingest is retry-safe for a single writer per lineage.** If no other write to the lineage commits between the attempts, a retry of identical bytes converges (`created=False`, no new version, no new pipeline work). This is the usual connector model: one sync process owns a `source_ref`. A keyless one-shot upload (`UploadIngestor.ingest`, no `source_kind`/`source_ref`) is always retry-safe, because its lineage is derived from the content hash, so every writer to it sends the same bytes.
-2. **Callers with concurrent writers on a lineage pass a `version_key` (D140) when they need replay safety.** The key is the caller-stable request identity the engine already stores in the ingest transaction ([`effective_time.py` `resolve_version_key_on`](../../src/rememberstack/spine/effective_time.py)). A keyed retry either:
-   - is a no-op (`created=False`) while that version is still the lineage's latest; or
-   - is refused with `409` `version_key_conflict`, naming the committed version's `version_id`, after another writer's version became latest. **For a retry, this `409` means "your first attempt committed as `version_id`"**; nothing new is stored and no work is queued. A deliberate revert sends a new key and creates a version.
-3. **Why not a request-receipt table.** A receipt keyed by a caller request id would duplicate `version_key` (one more caller-supplied identity, one more table, a retention policy) and still require callers to send the id. `version_key` already gives an exactly-once answer for keyed writers, and every HTTP client and both SDKs already accept it.
+1. **Keyless retries converge while the version they committed is still the lineage's non-deleted latest.**
+   - When that holds, a retry of identical bytes answers `created=False`, adds no version and queues no work.
+   - It holds when a lineage has one writer, the usual connector model: one sync process owns a `source_ref`.
+   - A keyless one-shot upload (`POST /ingest` without `source_kind`/`source_ref`) gets the same guarantee. Its lineage is derived from the content hash, so in practice only identical bytes reach it. A caller who explicitly names that lineage (`source_kind=upload` with `source_ref` set to the hash) can still append to it.
+2. **A `version_key` (D140) makes replays exactly-once per key.** A key names at most one version of a lineage ([`effective_time.py` `resolve_version_key_on`](../../src/rememberstack/spine/effective_time.py)). Callers with concurrent writers on a lineage use one key per logical ingest, unique across writers, and resend the same bytes and parameters on retry. A keyed retry then gives one of three results:
+   - **the first attempt never committed:** the version is created now (`created=True`). It may land after another writer's version, as above;
+   - **the first attempt committed and is still latest:** a no-op (`created=False`);
+   - **the first attempt committed and another version is now latest** (or the keyed version was deleted): `409` `version_key_conflict`, naming the key's owner `version_id`. On a retry this means "your first attempt committed as `version_id`". Nothing new is stored and no work is queued.
+3. **A no-op retry still applies its declarations.** The D55 no-op covers version creation only. A retried ingest that carries `effective_from`/`effective_until`, names or tags applies them again, as any ingest of the latest bytes does. So a retry can reopen a period that another writer closed between the attempts. Writers that change periods of the same version concurrently must coordinate. This is ordering again, not duplication.
+4. **A refused ingest leaves no unregistered original.**
+   - Today [`UploadIngestor._register`](../../src/rememberstack/workers/e0.py) removes the original it wrote only when the catalog refuses because of a forget (`DocumentForgottenError`, `ForgetNotCompleteError`).
+   - A keyed retry refused with `version_key_conflict` (or with `effective_period_conflict`) after `write_bytes` has run can leave a raw object that no content keeps. Example: the copy that the failed post-commit cleanup was trying to delete. That object would outlive a forget.
+   - **Engine change:** `_register` applies its existing cleanup rule to every catalog refusal: purge `raw_uri` unless a content keeps it. The rule covers `VersionKeyConflictError`, `EffectivePeriodConflictError` and the two forget refusals.
+5. **SDKs expose the conflict's owner.** Both SDKs decode a `409` `version_key_conflict` envelope into a typed `MemoryApiError` subclass (Python `VersionKeyConflict`, TypeScript `VersionKeyConflict`) that carries `code`, `version_id`/`versionId` and `version_key`/`versionKey`, following the `RateLimited` pattern. A retry handler can then recognize "already committed" without parsing text. SDK docs tell callers to keep the original bytes, or the path's content, for the retry.
 
-**Documentation.** The public Idempotency section ([`website/src/app/docs/reference/http-api/page.mdx`](../../website/src/app/docs/reference/http-api/page.mdx)), the `POST /ingest` errors, and the SDK `ingest` notes state this limit next to the "retry is safe" sentences, and say how to read a `version_key_conflict` on a retry.
+**Why not a request-receipt table.** A receipt keyed by a caller request id would add a table and a retention policy and duplicate `version_key`. Callers would still have to send the id. A receipt written at commit also cannot prevent the late-arrival case in point 2. Only caller coordination or a compare-and-set precondition can, and nothing needs that today.
 
-**Tests.** A PostgreSQL test locks the scenario at the catalog: (a) keyless A, then B, then a retry of A creates a third version (documented behavior); (b) keyed A (`k1`), then B, then a retry of A with `k1` raises `VersionKeyConflictError` naming A's `version_id`, with no new version row and no new work item.
+**Documentation (same PR as the engine change).** Replace the unqualified "retry is safe" wording with this contract, and keep each statement next to the sentence it qualifies, in:
+- the HTTP *Idempotency* section and the `503` row ([`http-api/page.mdx`](../../website/src/app/docs/reference/http-api/page.mdx));
+- `POST /ingest` *Errors* ([`ingest/page.mdx`](../../website/src/app/docs/reference/http-api/ingest/page.mdx));
+- the errors reference ([`errors/page.mdx`](../../website/src/app/docs/reference/errors/page.mdx)). Its `version_key_conflict` row must no longer advise "use a new key" for a retry, because a new key appends the stale bytes again;
+- the ingest guide ([`guides/ingest-files/page.mdx`](../../website/src/app/docs/guides/ingest-files/page.mdx));
+- both SDK reference pages.
+
+D147's post-commit caveat for `ingest_stored` is amended in that decision's own entry by the D165 follow-up fix PR.
+
+**Tests.** HTTP-level PostgreSQL tests through `POST /ingest` with injected object-store failures. Each asserts the HTTP result, the lineage's versions and latest, the durable work count, and the raw-object state:
+- (a) a post-commit cleanup `503`, then B, then a keyless retry of A: a third version (documented);
+- (b) the same with a key: `409` naming A's `version_id`, no new version, no new work, and no unregistered raw object left behind;
+- (c) a pre-commit `write_bytes` `503`, then B, then a keyed retry of A: `created=True`, landing after B (documented).
+
+SDK parity tests cover `VersionKeyConflict` decoding.
 
 **Reuse boundary (D56):** No converter, blockizer, chunker, Selection, Claimify, embedding, normalizer, or component version or identity key changes.
 
 ---
 
 ## 7. Public documentation updates (same PR as implementation, D66)
+
+*Qualified by §6.1:* every "retry is safe" statement below holds only within the §6.1 contract (no duplicate version from a replay; no ordering of concurrent writers).
 
 Per D66 (`website/` documents only what ships on `main`), the implementation PR updates these six existing docs pages in the same PR:
 
@@ -195,7 +224,7 @@ Per D66 (`website/` documents only what ships on `main`), the implementation PR 
    - `POST /ingest` (both keyless and `source_kind`/`source_ref`), `PUT /documents/{doc_id}/versions/{version_id}/references`, and `POST /documents/{doc_id}/archive` raising `ObjectStoreUnavailableError` answer HTTP `503` with `{"detail": {"code": "object_store_unavailable", "message": "object store temporarily unavailable", "retryable": true}}`.
    - Assert exactly one `rememberstack` `ERROR` record with `error_code == "object_store_unavailable"`, `exc_info is None`, `exception_type == "ObjectStoreUnavailableError"`, `cause_type`, `operation`, `provider_code`, `provider_status_code`, and a secret/key canary in the chained `ClientError` message absent from both HTTP body and logs (Rule 4).
    - Assert a permanent `ClientError` (e.g. `AccessDenied`) is **not** caught by the 503 handler and still leaves the route unhandled (500).
-   - Assert retrying the identical `POST /ingest` after the 503 succeeds (`200`, `created=True` once when the failure was pre-commit, or `created=False` when the first attempt had already committed or bytes already existed).
+   - Assert retrying the identical `POST /ingest` after the 503 succeeds when no other write to the lineage commits in between (§6.1) (`200`, `created=True` once when the failure was pre-commit, or `created=False` when the first attempt had already committed or bytes already existed).
 3. **SDK & MCP parity (`src/tests/surfaces/test_client_sdk.py`, `src/tests/surfaces/test_remember_mcp.py`, `packages/typescript-client/tests/`):**
    - Python and TypeScript clients decode `503` `object_store_unavailable` envelopes before the `/query/*` and `/readiness` branches (on `POST /ingest` and `/query/*` alike) into `MemoryApiError` with `status_code == 503`, `code == "object_store_unavailable"`, and `retryable` taken from the wire boolean (testing both `true` and `false`), reject the code on non-`503` statuses (e.g. `500` or `400`), and send **exactly one** HTTP request on `POST /ingest` (no automatic write retry).
    - Both HTTP-bridge MCP and in-process `surfaces/mcp.py` (`ingest` and `archive_document`) map `ObjectStoreUnavailableError` to `ToolError(code="object_store_unavailable", status_code=503, retryable=True, ...)`, with in-process MCP logging exactly one D158 `ERROR` record (`error_code="object_store_unavailable"`, `exc_info=None`).

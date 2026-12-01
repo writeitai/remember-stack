@@ -8961,7 +8961,7 @@ is recorded separately as an unchosen proposal with its adoption trigger.
 
 ## D165. Classify transient object-store failures as `ObjectStoreUnavailableError`
 
-**Status:** accepted; implemented. **Date:** 2026-11-29.
+**Status:** accepted; implemented; 2026-12-01 retry-contract amendment proposed. **Date:** 2026-11-29.
 **Extends:** D158 (adds the HTTP and in-process MCP `object_store_unavailable` boundaries).
 **Refines:** D155 / E0 object-store adapter contract.
 
@@ -8997,7 +8997,7 @@ maps it to the same retryable `ToolError`. Workers (`workers/base.py`) keep it r
 `ObjectStoreUnavailableError` to `_dependency_unavailable` so storage outages use `WorkLedger`'s
 staggered dependency backoff (forget sweeps in `workers/forget.py` catch it to record
 `"ObjectStoreUnavailableError"` in public `last_error` and schedule their own retries). Retrying a
-failed `POST /ingest` is safe because keyless and lineage-addressed ingest are idempotent by content
+failed `POST /ingest` is safe (*qualified by the 2026-12-01 amendment below*) because keyless and lineage-addressed ingest are idempotent by content
 (D55) and conditional `write_bytes` tolerates an existing key (`ObjectAlreadyExistsError`); a `503`
 can still arrive after commit (during post-commit `_release_unretained`), in which case the retry
 converges with `created=False` (and in-process `ingest_stored`, not served over HTTP, is not
@@ -9008,15 +9008,16 @@ and component versions are unchanged.
 [Error reporting contract (D158)](plan/designs/error_reporting_contract_design.md) ·
 [E0 files & corpus filesystem](plan/designs/e0_files_design.md)
 
-> **Amended 2026-12-01 (retry guarantee limit).** Keyless ingest is retry-safe only while no
-> other write to the same lineage commits between the attempts: a keyless retry is compared
-> with the latest version and cannot tell a replay from a deliberate revert, so a delayed
-> retry after another writer's commit creates a new version with the retried bytes (as after
-> any lost response, not only a D165 `503`). Callers with concurrent writers on one lineage
-> pass a `version_key` (D140); a keyed retry is a no-op while its version is latest, and
-> otherwise answers `409` `version_key_conflict` naming the version the first attempt
-> committed. No engine change and no request-receipt table.
-> [Design §6.1](plan/designs/object_store_unavailable_design.md#61-limit-of-the-retry-guarantee-concurrent-writers-on-one-lineage)
+> **Amended 2026-12-01 (retry contract; proposed).** The "retrying a failed `POST /ingest` is
+> safe" clause above is qualified: a replay never duplicates a version, but concurrent writers
+> are not ordered. A keyless retry converges only while the version it committed is still the
+> lineage's non-deleted latest (one writer per lineage). Callers with concurrent writers use a
+> `version_key` (D140) per logical ingest; a keyed retry creates the version once, is a no-op
+> while it is latest, and otherwise answers `409` `version_key_conflict` naming the version the
+> first attempt committed. A no-op retry still applies its declarations. Every catalog refusal
+> after `write_bytes` removes an unregistered original, and both SDKs decode
+> `VersionKeyConflict` with the owner `version_id`. No request-receipt table.
+> [Design §6.1](plan/designs/object_store_unavailable_design.md#61-what-a-retry-guarantees-and-what-it-does-not)
 
 ## D166. Periodic identity convergence decided by Jev with a pair decision log
 
