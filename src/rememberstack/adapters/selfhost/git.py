@@ -11,11 +11,14 @@ the writer read, made while the caller holds the K lease.
 
 from collections.abc import Callable
 from collections.abc import Collection
+from collections.abc import Iterator
 from collections.abc import Mapping
 from contextlib import AbstractContextManager
+from contextlib import contextmanager
 import hashlib
 import io
 import json
+import logging
 from pathlib import Path
 from pathlib import PurePosixPath
 import shlex
@@ -47,6 +50,35 @@ _Entry = tuple[str, str]
 
 AcceptedHashes = Callable[[frozenset[UUID]], Mapping[UUID, str | None]]
 """Read under the K lease: each compiled page's accepted content hash."""
+
+
+_logger = logging.getLogger(__name__)
+
+
+@contextmanager
+def _private_directory(*, prefix: str) -> Iterator[Path]:
+    """A temporary directory whose removal never replaces a failure in flight.
+
+    Mirrors can hold forgotten content, so a failed removal is logged with
+    metadata only.
+    """
+    temporary = TemporaryDirectory(prefix=prefix)
+    try:
+        yield Path(temporary.name)
+    except BaseException:
+        try:
+            temporary.cleanup()
+        except Exception as error:  # noqa: BLE001 — preserve the primary failure
+            _logger.error(
+                "Private Git directory cleanup failed.",
+                extra={
+                    "error_code": "k_git_directory_cleanup_failed",
+                    "exception_type": type(error).__name__,
+                },
+            )
+        raise
+    else:
+        temporary.cleanup()
 
 
 class KRepositoryMovedError(RuntimeError):
@@ -184,7 +216,7 @@ class LocalGitRepository:
     ) -> KnowledgeErasure:
         """Rewrite in a private mirror, then publish it under ``lease``."""
         paths = _validated(self._repository, compiled)
-        with TemporaryDirectory(prefix="rememberstack-k-erase-") as temporary:
+        with _private_directory(prefix="rememberstack-k-erase-") as temporary:
             mirror = self._mirror(Path(temporary))
             branch = _git(mirror, "symbolic-ref", "HEAD")
             read = _history_refs(mirror, aliases=self._aliases())
@@ -300,7 +332,7 @@ class LocalGitRepository:
         into the snapshot. Revisions a person wrote at those paths stay.
         Returns the branch head it installed.
         """
-        with TemporaryDirectory(prefix="rememberstack-k-migrate-") as temporary:
+        with _private_directory(prefix="rememberstack-k-migrate-") as temporary:
             mirror = self._mirror(Path(temporary))
             read = _history_refs(mirror, aliases=self._aliases())
             outgoing = {f"{_OUT}head": head}
@@ -435,7 +467,7 @@ class LocalGitRepository:
         """The snapshot commit for ``entries``: the old one if unchanged."""
         if not entries:
             return None
-        with TemporaryDirectory(prefix="rememberstack-k-index-") as temporary:
+        with _private_directory(prefix="rememberstack-k-index-") as temporary:
             index = {"GIT_INDEX_FILE": str(Path(temporary) / "index")}
             _git(
                 repository,

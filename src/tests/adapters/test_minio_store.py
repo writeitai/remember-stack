@@ -1,9 +1,17 @@
 """WP-0.4c contract tests for immutable S3 object storage."""
 
 from collections.abc import Callable
+from collections.abc import Iterator
+from http.server import BaseHTTPRequestHandler
+from http.server import ThreadingHTTPServer
 from io import BytesIO
+from threading import Thread
 from typing import Any
+from unittest.mock import MagicMock
+from unittest.mock import Mock
 
+from botocore.awsrequest import AWSResponse
+from botocore.endpoint import Endpoint
 from botocore.exceptions import ClientError
 from botocore.exceptions import ConnectionClosedError
 from botocore.exceptions import ConnectTimeoutError
@@ -14,8 +22,13 @@ from botocore.exceptions import ProxyConnectionError
 from botocore.exceptions import ReadTimeoutError
 from botocore.exceptions import ResponseStreamingError
 from botocore.exceptions import SSLError
+from pydantic import SecretStr
 import pytest
+from urllib3.exceptions import ProxyError
+from urllib3.exceptions import SSLError as Urllib3SSLError
+from urllib3.response import HTTPResponse
 
+from rememberstack.adapters.selfhost import minio
 from rememberstack.adapters.selfhost import MinIOObjectStore
 from rememberstack.adapters.selfhost.minio import _CreatedUpload
 from rememberstack.adapters.selfhost.minio import _GetObjectOutput
@@ -27,6 +40,7 @@ from rememberstack.adapters.selfhost.minio import _MultipartUpload
 from rememberstack.adapters.selfhost.minio import _PART_SIZE
 from rememberstack.adapters.selfhost.minio import _Upload
 from rememberstack.adapters.selfhost.minio import _UploadedPart
+from rememberstack.adapters.selfhost.minio import MinIOSettings
 from rememberstack.core.object_transfer import current_object_transfer
 from rememberstack.core.object_transfer import object_transfer_scope
 from rememberstack.model import ObjectAlreadyExistsError
@@ -100,7 +114,9 @@ class _MemoryS3:
         """Honor the S3 conditional-create header."""
         identity = (Bucket, Key)
         if IfNoneMatch == "*" and identity in self.objects:
-            raise _client_error(code="PreconditionFailed", operation="PutObject")
+            raise _client_error(
+                code="PreconditionFailed", operation="PutObject", status=412
+            )
         self.objects[identity] = (Body, Metadata)
         return {}
 
@@ -741,10 +757,7 @@ def test_exact_delete_accepts_only_absence_errors(code: str) -> None:
 
 
 def test_s3_requests_have_configured_bounds_and_no_automatic_retries() -> None:
-    from pydantic import SecretStr
-
     from rememberstack.adapters.selfhost.minio import _client
-    from rememberstack.adapters.selfhost.minio import MinIOSettings
 
     client = _client(
         settings=MinIOSettings(
@@ -759,6 +772,527 @@ def test_s3_requests_have_configured_bounds_and_no_automatic_retries() -> None:
     assert (config.connect_timeout, config.read_timeout) == (2, 7)
     assert config.retries["total_max_attempts"] == 1
     client.close()  # type: ignore[attr-defined]
+
+
+def _wire_s3_store() -> MinIOObjectStore:
+    """Use the production S3 client with a synthetic endpoint and credentials."""
+    return MinIOObjectStore(
+        bucket="test-bucket",
+        settings=MinIOSettings(
+            endpoint_url="https://s3.example.invalid",
+            access_key=SecretStr("key"),
+            secret_key=SecretStr("secret"),
+        ),
+    )
+
+
+def _s3_reply(
+    status: int, body: bytes = b"", *, headers: dict[str, str] | None = None
+) -> AWSResponse:
+    return AWSResponse(
+        "https://s3.example.invalid/test-bucket/key",
+        status_code=status,
+        headers={"content-type": "application/xml", **(headers or {})},
+        raw=HTTPResponse(body=BytesIO(body), preload_content=False),
+    )
+
+
+_INITIATED = b"<InitiateMultipartUploadResult><UploadId>fixture-upload</UploadId></InitiateMultipartUploadResult>"
+
+
+@pytest.mark.parametrize(
+    ("status", "code"),
+    [
+        (301, "PermanentRedirect"),
+        (307, "TemporaryRedirect"),
+        (400, "AuthorizationHeaderMalformed"),
+    ],
+)
+@pytest.mark.parametrize(
+    ("operation", "methods", "predecessors", "cleanups", "guards"),
+    [
+        ("PutObject", ["PUT"], 0, 0, 1),
+        ("conditional-put", ["PUT"], 0, 0, 0),
+        ("UploadPart", ["POST", "PUT", "DELETE"], 1, 1, 2),
+        ("CompleteMultipartUpload", ["POST", "PUT", "POST", "DELETE"], 2, 1, 3),
+        ("DeleteObject", ["DELETE"], 0, 0, 0),
+        ("GetObject", ["GET"], 0, 0, 0),
+        ("HeadObject", ["HEAD"], 0, 0, 0),
+        ("ListObjectsV2", ["GET"], 0, 0, 0),
+    ],
+)
+def test_s3_request_sends_once_on_region_redirect(
+    monkeypatch: pytest.MonkeyPatch,
+    status: int,
+    code: str,
+    operation: str,
+    methods: list[str],
+    predecessors: int,
+    cleanups: int,
+    guards: int,
+) -> None:
+    monkeypatch.setattr(minio, "_PART_SIZE", 4)
+    headers = {"x-amz-bucket-region": "us-west-2"}
+    if status == 307:
+        headers["location"] = "https://s3.us-west-2.example.invalid/test-bucket/key"
+    redirect = _s3_reply(
+        status,
+        f"<Error><Code>{code}</Code><Region>us-west-2</Region></Error>".encode(),
+        headers=headers,
+    )
+    multipart = [
+        _s3_reply(200, _INITIATED),
+        _s3_reply(200, headers={"etag": '"opaque-etag"'}),
+    ]
+    send = Mock(
+        side_effect=[
+            *multipart[:predecessors],
+            redirect,
+            *([_s3_reply(204)] if cleanups else []),
+            _s3_reply(200),
+        ]
+    )
+    monkeypatch.setattr(Endpoint, "_send", send)
+    guard = Mock()
+    store = _wire_s3_store()
+    key = ObjectKey("key")
+
+    with pytest.raises(ClientError) as raised:
+        if operation == "conditional-put":
+            store.write_bytes(key=key, content=b"data", storage_class="cold")
+        elif operation in {"PutObject", "UploadPart", "CompleteMultipartUpload"}:
+            store.replace_stream(
+                key=key,
+                chunks=(b"put" if operation == "PutObject" else b"part",),
+                storage_class="hot",
+                before_write=guard,
+            )
+        elif operation == "DeleteObject":
+            store.delete(key=key)
+        elif operation == "GetObject":
+            store.read_bytes(key=key)
+        elif operation == "HeadObject":
+            store.sha256_of(key=key)
+        else:
+            assert operation == "ListObjectsV2"
+            list(store.iter_keys(prefix="key"))
+
+    requests = [call.args[0] for call in send.call_args_list]
+    assert [request.method for request in requests] == methods
+    assert guard.call_count == guards
+    if operation == "conditional-put":
+        assert requests[0].headers["If-None-Match"] == b"*"
+    if cleanups:
+        assert requests[-1].url.endswith("?uploadId=fixture-upload")
+    error = raised.value
+    assert error.operation_name == (
+        "PutObject" if operation == "conditional-put" else operation
+    )
+    assert error.response["Error"]["Code"] == code
+    assert error.response["ResponseMetadata"]["HTTPStatusCode"] == status
+
+
+@pytest.mark.parametrize("context", [{}, {"s3_redirect": []}])
+def test_missing_or_invalid_botocore_redirect_context_fails_closed(
+    context: dict[str, object],
+) -> None:
+    with pytest.raises(RuntimeError, match="expected S3 redirect context"):
+        minio._disable_region_redirect(context=context)
+
+
+@pytest.mark.parametrize("code", ["OperationAborted", "ConditionalRequestConflict"])
+def test_raw_conditional_put_conflict_is_retryable(
+    monkeypatch: pytest.MonkeyPatch, code: str
+) -> None:
+    send = Mock(
+        return_value=_s3_reply(409, f"<Error><Code>{code}</Code></Error>".encode())
+    )
+    monkeypatch.setattr(Endpoint, "_send", send)
+
+    with pytest.raises(ObjectStoreUnavailableError) as raised:
+        _wire_s3_store().write_bytes(
+            key=ObjectKey("key"), content=b"data", storage_class="cold"
+        )
+
+    send.assert_called_once()
+    assert raised.value.operation == "PutObject"
+    assert raised.value.provider_code == code
+    assert raised.value.provider_status_code == 409
+    assert isinstance(raised.value.__cause__, ClientError)
+
+
+@pytest.mark.parametrize(
+    ("code", "expected"),
+    [
+        ("InvalidPart", ClientError),
+        ("EntityTooSmall", ClientError),
+        ("NoSuchUpload", ClientError),
+        ("BadDigest", ClientError),
+        ("InvalidDigest", ClientError),
+        ("XAmzContentChecksumMismatch", ClientError),
+        ("XAmzContentSHA256Mismatch", ClientError),
+        ("KMS.DisabledException", ClientError),
+        ("KMS.InvalidKeyUsageException", ClientError),
+        ("KMS.KMSInvalidStateException", ClientError),
+        ("KMS.NotFoundException", ClientError),
+        ("KMSAccessDeniedException", ClientError),
+        ("KMSKeyDisabledException", ClientError),
+        ("KMSKeyNotFoundException", ClientError),
+        ("InvalidCiphertext", ClientError),
+        ("InvalidEncryptionAlgorithmError", ClientError),
+        ("XMinioEncryptionError", ClientError),
+        ("InvalidHostHeader", ClientError),
+        ("InvalidPayer", ClientError),
+        ("InvalidBucketOwnerAWSAccountID", ClientError),
+        ("IncompleteBody", ClientError),
+        ("MetadataTooLarge", ClientError),
+        ("UnexpectedContent", ClientError),
+        ("RequestTimeTooSkewed", ClientError),
+        ("TagPolicyException", ClientError),
+        ("InternalError", ObjectStoreUnavailableError),
+        ("OperationAborted", ObjectStoreUnavailableError),
+    ],
+)
+def test_embedded_multipart_error_classified_by_code(
+    monkeypatch: pytest.MonkeyPatch, code: str, expected: type[Exception]
+) -> None:
+    monkeypatch.setattr(minio, "_PART_SIZE", 4)
+    send = Mock(
+        side_effect=[
+            _s3_reply(200, _INITIATED),
+            _s3_reply(200, headers={"etag": '"opaque-etag"'}),
+            _s3_reply(
+                200,
+                f"\n<Error><Code>{code}</Code><Message>completion failed</Message></Error>".encode(),
+            ),
+            _s3_reply(204),
+        ]
+    )
+    monkeypatch.setattr(Endpoint, "_send", send)
+
+    with pytest.raises(expected) as raised:
+        _wire_s3_store().replace_stream(
+            key=ObjectKey("key"), chunks=(b"part",), storage_class="hot"
+        )
+
+    error: BaseException | None = raised.value
+    if isinstance(error, ObjectStoreUnavailableError):
+        assert error.operation == "CompleteMultipartUpload"
+        assert error.provider_code == code
+        error = error.__cause__
+    assert isinstance(error, ClientError)
+    assert error.response["Error"]["Code"] == code
+    # botocore's embedded-error handler rewrites the on-wire HTTP 200.
+    assert error.response["ResponseMetadata"]["HTTPStatusCode"] == 500
+    assert [call.args[0].method for call in send.call_args_list] == [
+        "POST",
+        "PUT",
+        "POST",
+        "DELETE",
+    ]
+
+
+@pytest.mark.parametrize(
+    "primary_operation",
+    ["UploadPart", "CompleteMultipartUpload", None],
+    ids=["upload-part", "complete", "source-eof"],
+)
+@pytest.mark.parametrize(
+    "transient_primary", [False, True], ids=["permanent-primary", "transient-primary"]
+)
+def test_failed_multipart_abort_preserves_primary_error(
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    primary_operation: str | None,
+    transient_primary: bool,
+) -> None:
+    filename = "forgotten-filename.md"
+    primary_code, primary_status = (
+        ("SlowDown", 503) if transient_primary else ("BadDigest", 400)
+    )
+    abort_code, abort_status = (
+        ("AccessDenied", 403) if transient_primary else ("SlowDown", 503)
+    )
+    primary_error = (
+        ObjectStoreUnavailableError(
+            operation="GetObject", cause_type="IncompleteReadError"
+        )
+        if transient_primary
+        else ValueError(f"immutable corpus input hash mismatch: {filename}")
+    )
+
+    def chunks() -> Iterator[bytes]:
+        yield b"part"
+        if primary_operation is None:
+            raise primary_error
+
+    monkeypatch.setattr(minio, "_PART_SIZE", 4)
+    failed_response = _s3_reply(
+        primary_status, f"<Error><Code>{primary_code}</Code></Error>".encode()
+    )
+    replies = [
+        _s3_reply(200, _INITIATED),
+        failed_response
+        if primary_operation == "UploadPart"
+        else _s3_reply(200, headers={"etag": '"opaque-etag"'}),
+    ]
+    if primary_operation == "CompleteMultipartUpload":
+        replies.append(failed_response)
+    replies.append(
+        _s3_reply(
+            abort_status,
+            f"<Error><Code>{abort_code}</Code><Message>cannot abort {filename}</Message></Error>".encode(),
+        )
+    )
+    send = Mock(side_effect=replies)
+    monkeypatch.setattr(Endpoint, "_send", send)
+    expected = (
+        type(primary_error)
+        if primary_operation is None
+        else (ObjectStoreUnavailableError if transient_primary else ClientError)
+    )
+
+    with pytest.raises(expected) as raised:
+        _wire_s3_store().replace_stream(
+            key=ObjectKey(filename), chunks=chunks(), storage_class="hot"
+        )
+
+    if primary_operation is None:
+        assert raised.value is primary_error
+    elif isinstance(raised.value, ObjectStoreUnavailableError):
+        assert raised.value.provider_code == primary_code
+        assert raised.value.operation == primary_operation
+    else:
+        assert isinstance(raised.value, ClientError)
+        assert raised.value.response["Error"]["Code"] == primary_code
+    expected_sends = ["POST", "PUT"]
+    if primary_operation == "CompleteMultipartUpload":
+        expected_sends.append("POST")
+    assert [call.args[0].method for call in send.call_args_list] == [
+        *expected_sends,
+        "DELETE",
+    ]
+    (record,) = caplog.records
+    assert record.__dict__["error_code"] == "object_store_multipart_abort_failed"
+    assert record.__dict__["provider_code"] == abort_code
+    assert record.__dict__["provider_status_code"] == abort_status
+    assert record.__dict__["exception_type"] == (
+        "AccessDenied" if transient_primary else "ObjectStoreUnavailableError"
+    )
+    assert record.exc_info is None
+    assert filename not in caplog.text
+
+
+@pytest.mark.parametrize("code", ["NotImplemented", "501"])
+def test_unsupported_abort_failure_keeps_provider_code(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture, code: str
+) -> None:
+    monkeypatch.setattr(minio, "_PART_SIZE", 4)
+    body = b"<Error><Code>NotImplemented</Code></Error>" if code != "501" else b""
+    send = Mock(
+        side_effect=[
+            _s3_reply(200, _INITIATED),
+            _s3_reply(400, b"<Error><Code>BadDigest</Code></Error>"),
+            _s3_reply(501, body),
+        ]
+    )
+    monkeypatch.setattr(Endpoint, "_send", send)
+    with pytest.raises(ClientError) as raised:
+        _wire_s3_store().replace_stream(
+            key=ObjectKey("key"), chunks=(b"part",), storage_class="hot"
+        )
+
+    assert raised.value.response["Error"]["Code"] == "BadDigest"
+    assert send.call_count == 3
+    (record,) = caplog.records
+    assert record.__dict__["error_code"] == "object_store_multipart_abort_failed"
+    assert record.__dict__["provider_code"] == code
+    assert record.__dict__["provider_status_code"] == 501
+    assert record.exc_info is None
+
+
+@pytest.mark.parametrize("failure_point", ["read", "abort", "close"])
+@pytest.mark.parametrize("interrupt", [KeyboardInterrupt, SystemExit])
+def test_interrupted_upload_or_cleanup_propagates(
+    monkeypatch: pytest.MonkeyPatch, failure_point: str, interrupt: type[BaseException]
+) -> None:
+    signal = interrupt()
+    source = MagicMock()
+    source.__iter__.side_effect = lambda: source
+    source.__next__.side_effect = [
+        b"part",
+        signal if failure_point == "read" else OSError("source read failed"),
+    ]
+    if failure_point == "close":
+        source.close.side_effect = signal
+    monkeypatch.setattr(minio, "_PART_SIZE", 4)
+    send = Mock(
+        side_effect=[
+            _s3_reply(200, _INITIATED),
+            _s3_reply(200, headers={"etag": '"opaque-etag"'}),
+            signal if failure_point == "abort" else _s3_reply(204),
+        ]
+    )
+    monkeypatch.setattr(Endpoint, "_send", send)
+    with pytest.raises(interrupt) as raised:
+        _wire_s3_store().replace_stream(
+            key=ObjectKey("key"), chunks=source, storage_class="hot"
+        )
+
+    assert raised.value is signal
+    source.close.assert_called_once_with()
+    assert [call.args[0].method for call in send.call_args_list] == [
+        "POST",
+        "PUT",
+        "DELETE",
+    ]
+
+
+@pytest.mark.parametrize("part_fails", [False, True])
+def test_upload_source_close_error(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture, part_fails: bool
+) -> None:
+    filename = "private-upload-filename.pdf"
+    close_error = OSError(f"could not close {filename}")
+    source = MagicMock()
+    source.__iter__.side_effect = lambda: source
+    source.__next__.side_effect = [b"part", StopIteration]
+    source.close.side_effect = close_error
+    monkeypatch.setattr(minio, "_PART_SIZE", 4)
+    if part_fails:
+        replies = [
+            _s3_reply(503, b"<Error><Code>SlowDown</Code></Error>"),
+            _s3_reply(204),
+        ]
+    else:
+        replies = [
+            _s3_reply(200, headers={"etag": '"opaque-etag"'}),
+            _s3_reply(200, b"<CompleteMultipartUploadResult/>"),
+        ]
+    send = Mock(side_effect=[_s3_reply(200, _INITIATED), *replies])
+    monkeypatch.setattr(Endpoint, "_send", send)
+
+    with pytest.raises(ObjectStoreUnavailableError if part_fails else OSError) as exc:
+        _wire_s3_store().replace_stream(
+            key=ObjectKey(filename), chunks=source, storage_class="hot"
+        )
+
+    source.close.assert_called_once_with()
+    assert [call.args[0].method for call in send.call_args_list] == [
+        "POST",
+        "PUT",
+        "DELETE" if part_fails else "POST",
+    ]
+    if part_fails:
+        assert isinstance(exc.value, ObjectStoreUnavailableError)
+        assert exc.value.operation == "UploadPart"
+        assert exc.value.provider_code == "SlowDown"
+        assert isinstance(exc.value.__cause__, ClientError)
+        (record,) = caplog.records
+        assert record.__dict__["error_code"] == "object_store_stream_close_failed"
+        assert record.__dict__["operation"] == "ReplaceStream"
+        assert record.__dict__["exception_type"] == "OSError"
+        assert record.exc_info is None
+        assert filename not in caplog.text
+    else:
+        assert exc.value is close_error
+        assert not caplog.records
+
+
+@pytest.mark.parametrize("method", ["read_bytes", "iter_bytes"])
+@pytest.mark.parametrize("read_fails", [False, True])
+def test_read_body_close_error(
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    method: str,
+    read_fails: bool,
+) -> None:
+    filename = "private-read-filename.pdf"
+    read_error = ResponseStreamingError(error=OSError(f"could not read {filename}"))
+    close_error = OSError(f"could not close {filename}")
+    body = Mock()
+    body.read.side_effect = read_error if read_fails else [b"data", b""]
+    body.close.side_effect = close_error
+    client = _MemoryS3()
+    monkeypatch.setattr(client, "get_object", lambda **_: {"Body": body})
+    store = MinIOObjectStore(bucket="raw", client=client)
+    key = ObjectKey(filename)
+
+    with pytest.raises(ObjectStoreUnavailableError if read_fails else OSError) as exc:
+        if method == "read_bytes":
+            store.read_bytes(key=key)
+        else:
+            list(store.iter_bytes(key=key, chunk_size=4))
+
+    body.close.assert_called_once_with()
+    if read_fails:
+        assert isinstance(exc.value, ObjectStoreUnavailableError)
+        assert exc.value.operation == "GetObject"
+        assert exc.value.__cause__ is read_error
+        (record,) = caplog.records
+        assert record.__dict__["error_code"] == "object_store_stream_close_failed"
+        assert record.__dict__["operation"] == "GetObject"
+        assert record.__dict__["exception_type"] == "OSError"
+        assert record.exc_info is None
+        assert filename not in caplog.text
+    else:
+        assert exc.value is close_error
+        assert not caplog.records
+
+
+def test_closing_read_iterator_surfaces_its_only_close_error(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    close_error = OSError("could not close the response")
+    body = Mock()
+    body.read.return_value = b"data"
+    body.close.side_effect = close_error
+    client = _MemoryS3()
+    monkeypatch.setattr(client, "get_object", lambda **_: {"Body": body})
+    store = MinIOObjectStore(bucket="raw", client=client)
+    stream = store.iter_bytes(key=ObjectKey("key"), chunk_size=4)
+    assert next(stream) == b"data"
+    with pytest.raises(OSError) as exc:
+        stream.close()  # type: ignore[attr-defined]
+    assert exc.value is close_error
+
+
+@pytest.mark.parametrize("status", [301, 302, 307, 308, 403, 407, 503])
+def test_proxy_connect_refusals_classify_by_status(
+    monkeypatch: pytest.MonkeyPatch, status: int
+) -> None:
+    requests: list[str] = []
+
+    class Proxy(BaseHTTPRequestHandler):
+        def do_CONNECT(self) -> None:
+            requests.append(self.path)
+            self.send_response_only(status)
+            if 300 <= status < 400:
+                self.send_header("Location", "https://proxy.example.invalid/login")
+            self.end_headers()
+
+    # The origin never sees a request. urllib3 and botocore wrap the actual
+    # CONNECT response from this local proxy.
+    with ThreadingHTTPServer(("127.0.0.1", 0), Proxy) as proxy:
+        monkeypatch.setenv("https_proxy", f"http://127.0.0.1:{proxy.server_port}")
+        monkeypatch.setenv("no_proxy", "")
+        server = Thread(target=proxy.serve_forever, kwargs={"poll_interval": 0.01})
+        server.start()
+        try:
+            expected = (
+                ObjectStoreUnavailableError if status == 503 else ProxyConnectionError
+            )
+            with pytest.raises(expected) as raised:
+                _wire_s3_store().write_bytes(
+                    key=ObjectKey("key"), content=b"x", storage_class="cold"
+                )
+        finally:
+            proxy.shutdown()
+            server.join()
+
+    if status == 503:
+        assert isinstance(raised.value.__cause__, ProxyConnectionError)
+    assert requests == ["s3.example.invalid:443"]
 
 
 @pytest.mark.parametrize("field", ["connect_timeout_s", "read_timeout_s"])
@@ -1280,22 +1814,39 @@ def test_transient_writes_issue_one_call_and_abort_failed_multipart() -> None:
     ]
 
 
-@pytest.mark.parametrize(
-    "conflict_code", ["409", "412", "ConditionalRequestConflict", "PreconditionFailed"]
-)
-def test_write_bytes_semantic_conflicts_remain_object_already_exists(
-    conflict_code: str,
+@pytest.mark.parametrize("code", ["412", "PreconditionFailed"])
+def test_conditional_put_precondition_failure_means_object_already_exists(
+    code: str,
 ) -> None:
-    """D165 §1: conditional create conflicts stay ObjectAlreadyExistsError."""
+    """Only a failed existence precondition proves the object occupies the key."""
 
     class ConflictS3(_MemoryS3):
         def put_object(self, **kwargs: Any) -> object:
-            raise _client_error(code=conflict_code, operation="PutObject", status=412)
+            raise _client_error(code=code, operation="PutObject", status=412)
 
     with pytest.raises(ObjectAlreadyExistsError):
         MinIOObjectStore(bucket="raw", client=ConflictS3()).write_bytes(
             key=ObjectKey("a"), content=b"x", storage_class="cold"
         )
+
+
+@pytest.mark.parametrize("code", ["409", "ConditionalRequestConflict"])
+def test_conditional_put_409_is_retryable(code: str) -> None:
+    """A conflicting conditional write gives no evidence that the object exists."""
+    error = _client_error(code=code, operation="PutObject", status=409)
+
+    class ConflictS3(_MemoryS3):
+        def put_object(self, **kwargs: Any) -> object:
+            assert kwargs["IfNoneMatch"] == "*"
+            raise error
+
+    store = MinIOObjectStore(bucket="raw", client=ConflictS3())
+    with pytest.raises(ObjectStoreUnavailableError) as raised:
+        store.write_bytes(key=ObjectKey("a"), content=b"x", storage_class="cold")
+
+    assert raised.value.__cause__ is error
+    assert raised.value.provider_code == code
+    assert raised.value.provider_status_code == 409
 
 
 @pytest.mark.parametrize("absence_code", ["404", "NoSuchKey", "NotFound"])
@@ -1336,6 +1887,10 @@ def test_semantic_absence_paths_stay_unchanged(absence_code: str) -> None:
         _client_error(code="InvalidRequest", status=400, operation="PutObject"),
         _client_error(code="NotImplemented", status=501, operation="PutObject"),
         SSLError(endpoint_url="https://s3.example.invalid", error="bad cert"),
+        ProxyConnectionError(
+            proxy_url="https://proxy.example.invalid",
+            error=ProxyError("unable to connect", Urllib3SSLError("bad proxy cert")),
+        ),
         NoCredentialsError(),
     ],
     ids=[
@@ -1347,6 +1902,7 @@ def test_semantic_absence_paths_stay_unchanged(absence_code: str) -> None:
         "InvalidRequest",
         "NotImplemented501",
         "SSLError",
+        "ProxySSLError",
         "NoCredentialsError",
     ],
 )

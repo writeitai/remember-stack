@@ -12,6 +12,7 @@ from uuid import UUID
 
 from alembic import command
 from alembic.config import Config
+from botocore.exceptions import ClientError
 from pydantic import ValidationError
 import pytest
 from sqlalchemy import create_engine
@@ -26,6 +27,7 @@ from rememberstack.model import ContentDetectionError
 from rememberstack.model import DeploymentBootstrapInput
 from rememberstack.model import DocumentUpload
 from rememberstack.model import ObjectKey
+from rememberstack.model import ObjectStoreUnavailableError
 from rememberstack.model import PipelineStage
 from rememberstack.model import ProcessingLane
 from rememberstack.model import RunResultOutcome
@@ -225,6 +227,70 @@ def test_a_stored_object_meets_the_same_checks_as_an_upload(
         assert connection.execute(
             text("SELECT count(*) FROM content_objects")
         ).one() == (0,)
+
+
+def test_size_refusal_survives_cleanup_failure_after_delete(
+    database_engine: Engine,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    raw = LocalFSObjectStore(root=tmp_path / "raw")
+    ingestor = _ingestor(engine=database_engine, raw=raw)
+    key = _put(raw, "uploads/0123456789abcdef", _BODY)
+    filename = "private-size-refusal.md"
+    purge = raw.purge_objects
+
+    def fail_after_delete(
+        *, keys: tuple[ObjectKey, ...], prefixes: tuple[ObjectKey, ...]
+    ) -> int:
+        assert purge(keys=keys, prefixes=prefixes) == 1
+        provider_error = ClientError(
+            {
+                "Error": {
+                    "Code": "SlowDown",
+                    "Message": f"could not list {key.root} for {filename}",
+                }
+            },
+            "ListMultipartUploads",
+        )
+        raise ObjectStoreUnavailableError(
+            operation="ListMultipartUploads",
+            cause_type="ClientError",
+            provider_code="SlowDown",
+            provider_status_code=503,
+        ) from provider_error
+
+    monkeypatch.setattr(raw, "purge_objects", fail_after_delete)
+    with pytest.raises(StoredObjectRefusedError, match="declared") as caught:
+        ingestor.ingest_stored(
+            deployment_id=_DEPLOYMENT_ID,
+            key=key,
+            size=len(_BODY) + 1,
+            mime="text/markdown",
+            filename=filename,
+        )
+
+    assert caught.value.raw_object_deleted is False
+    assert isinstance(caught.value.refusal, ValueError)
+    assert caught.value.__cause__ is caught.value.refusal
+    with pytest.raises(FileNotFoundError):
+        raw.read_bytes(key=key)
+    with database_engine.connect() as connection:
+        assert (
+            connection.execute(
+                text("SELECT count(*) FROM document_versions")
+            ).scalar_one()
+            == 0
+        )
+    (record,) = caplog.records
+    assert record.__dict__["error_code"] == "stored_upload_cleanup_failed"
+    assert record.__dict__["operation"] == "ListMultipartUploads"
+    assert record.__dict__["provider_code"] == "SlowDown"
+    assert record.__dict__["provider_status_code"] == 503
+    assert record.exc_info is None
+    assert filename not in caplog.text
+    assert key.root not in caplog.text
 
 
 def test_each_content_keeps_exactly_one_raw_object(

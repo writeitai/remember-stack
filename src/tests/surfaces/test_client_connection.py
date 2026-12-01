@@ -414,6 +414,40 @@ def test_moved_deployment_is_re_resolved_and_retried_once(
     assert len(issuer.calls("/api/v1/keys/self/project")) == 2
 
 
+def test_reserved_error_on_421_prevents_signed_read_rediscovery(
+    issuer: FakeIssuer,
+) -> None:
+    _moved(issuer, 421)
+    original = issuer.handle
+
+    def handle(request: httpx.Request) -> httpx.Response:
+        response = original(request)
+        if response.status_code == 421:
+            return httpx.Response(
+                421,
+                json={
+                    "detail": {
+                        "code": "object_store_unavailable",
+                        "message": "offline",
+                        "retryable": True,
+                    }
+                },
+            )
+        return response
+
+    issuer.handle = handle  # type: ignore[method-assign]
+    with Client(api_key=make_key(), transport=issuer.transport()) as client:
+        with pytest.raises(MemoryApiError) as caught:
+            client.list_operations()
+
+    assert caught.value.status_code == 421
+    assert caught.value.detail == "deployment API returned a malformed structured error"
+    assert caught.value.code is None
+    assert caught.value.retryable is None
+    assert [r.url.host for r in issuer.engine_requests()] == ["dp-a.test"]
+    assert len(issuer.calls("/api/v1/keys/self/project")) == 1
+
+
 def _write(client: Client, kind: str) -> None:
     if kind == "ingest":
         client.ingest(content=b"# note", filename="note.md")

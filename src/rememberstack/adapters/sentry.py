@@ -34,6 +34,9 @@ class _Scope(Protocol):
         """Leave an event-local scope."""
         ...
 
+    fingerprint: list[str] | None
+    """The event's grouping key; ``None`` keeps Sentry's default grouping."""
+
     def set_tag(self, key: str, value: str) -> None:
         """Attach one searchable metadata tag."""
         ...
@@ -54,6 +57,29 @@ class _SentrySdk(Protocol):
         """Capture one real exception object."""
         ...
 
+
+_TAGS = (
+    "stage",
+    "lane",
+    "processing_id",
+    "exception_type",
+    "object_store_error_code",
+    "cause_type",
+    "operation",
+    "provider_code",
+    "provider_status_code",
+)
+"""The safe worker attributes attached to a captured failure as tags."""
+
+_GROUPING = (
+    "stage",
+    "exception_type",
+    "cause_type",
+    "operation",
+    "provider_code",
+    "provider_status_code",
+)
+"""What separates metadata-only failures, which share one stackless exception."""
 
 _INITIALIZE_LOCK = Lock()
 _INITIALIZED_SDK: _SentrySdk | None = None
@@ -89,29 +115,56 @@ def initialize_sentry(
 
 
 class SentryTelemetry:
-    """Capture only worker exceptions; ordinary state telemetry stays local."""
+    """Capture worker failures; ordinary state telemetry stays local."""
 
     def __init__(self, *, sdk: _SentrySdk) -> None:
         """Bind the initialized SDK without exposing it to worker code."""
         self._sdk = sdk
 
     def export_event(self, *, event: TelemetryEvent) -> None:
-        """Ignore ordinary events; PostgreSQL and JSON telemetry remain authoritative."""
+        """Report a metadata-only worker failure without capturing its exception."""
+        attributes = {attribute.name: attribute.value for attribute in event.attributes}
+        if event.name == "worker.run" and "exception_type" in attributes:
+            # Every such event carries the same stackless exception, so group
+            # by its safe metadata instead of by the shared stack and message.
+            self._capture(
+                event=event,
+                exception=RuntimeError("Worker item failed."),
+                fingerprint=[
+                    "rememberstack-worker-failure",
+                    *(f"{name}={attributes.get(name)}" for name in _GROUPING),
+                ],
+            )
 
     def export_exception(
         self, *, event: TelemetryEvent, exception: BaseException
     ) -> None:
-        """Capture the exception with only stage, lane, and processing tags."""
+        """Capture the exception with worker routing and safe diagnostic tags."""
+        self._capture(event=event, exception=exception, fingerprint=None)
+
+    def _capture(
+        self,
+        *,
+        event: TelemetryEvent,
+        exception: BaseException,
+        fingerprint: list[str] | None,
+    ) -> None:
         attributes = {attribute.name: attribute.value for attribute in event.attributes}
         try:
             with self._sdk.new_scope() as scope:
-                for name in ("stage", "lane", "processing_id"):
+                for name in _TAGS:
                     value = attributes.get(name)
                     if value is not None:
                         scope.set_tag(name, str(value))
+                if fingerprint is not None:
+                    scope.fingerprint = fingerprint
                 self._sdk.capture_exception(exception)
-        except Exception:  # error-contract: exempt optional telemetry export
-            _logger.warning("optional Sentry exception capture failed", exc_info=True)
+        except Exception as error:  # error-contract: exempt optional telemetry export
+            _logger.warning(
+                "optional Sentry exception capture failed",
+                exc_info="exception_type" not in attributes,
+                extra={"exception_type": type(error).__name__},
+            )
 
 
 def _load_sdk() -> _SentrySdk:

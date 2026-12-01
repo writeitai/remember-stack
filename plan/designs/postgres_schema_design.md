@@ -514,7 +514,7 @@ CREATE TABLE processing_state (
   defer_reason    processing_defer_reason,      -- scheduled | retry_backoff | budget; constrained to the corresponding status below
   attempts        smallint NOT NULL DEFAULT 0, -- handler executions actually begun; delivery attempts and budget parking do not increment it
   max_attempts    smallint NOT NULL DEFAULT 3, -- total handler-attempt limit; starting point = initial + D12's two retries
-  last_error      text,                        -- full traceback + cause chain for the most recent handler failure; failures never disappear
+  last_error      text,                        -- traceback and causes, or content-free D165 metadata for storage outages, corpus work and forget
   payload         jsonb,                       -- open-ended handler input for DLQ inspection/replay; never route, due, retry, budget, or DLQ state
   enqueued_at     timestamptz NOT NULL DEFAULT now(),
   started_at      timestamptz,

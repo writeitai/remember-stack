@@ -209,6 +209,13 @@ forget is no longer `erasing` (until then `409` `forget_not_complete`), and is
 ingested like any new content: the document comes back under a new `doc_id`,
 never the forgotten one.
 
+The engine checks for both refusals before writing bytes and again during
+version registration. If a forget wins the race after the write, the engine
+refuses registration and attempts to remove the unregistered bytes. A failed
+cleanup can leave those bytes in raw object storage. If this was a first
+ingest and the attempted document has no catalog entry, forgetting its ID
+returns `404 document_not_found`. Removing the bytes requires access to raw storage.
+
 The flag applies to that one request and releases, on the forgotten document
 being added back, only what the request matched: these bytes, and this
 `source_kind` and `source_ref` when you send them. Other forgotten versions of
@@ -263,8 +270,8 @@ for it; it will not become ready on its own.
 |---|---|---|
 | `411` | `length_required` | The deployment caps bodies and the request has no `Content-Length`. |
 | `413` | `body_too_large` | The body is over the deployment's cap. |
-| `409` | `{"code": "document_forgotten", "forget_id": …, "forgotten_at": …}` | These bytes, or this `source_kind` and `source_ref`, belong to a document this deployment forgot. Checked before any byte is stored and again when the version is registered. Do not retry; to add the content back on purpose, see [Adding forgotten content back](#adding-forgotten-content-back). |
-| `409` | `{"code": "forget_not_complete", "forget_id": …}` | `allow_forgotten=true`, but the matching forget is still `erasing`. Nothing was stored. Retry after [`GET /forgets/{forget_id}`](#get-forgetsforget_id) shows another status. |
+| `409` | `{"code": "document_forgotten", "forget_id": …, "forgotten_at": …}` | These bytes, or this `source_kind` and `source_ref`, belong to a document this deployment forgot. Version registration was refused. See cleanup and how to add the content back under [Adding forgotten content back](#adding-forgotten-content-back). |
+| `409` | `{"code": "forget_not_complete", "forget_id": …}` | `allow_forgotten=true`, but the matching forget is still `erasing`. Version registration was refused. See [upload cleanup](#adding-forgotten-content-back). Retry after [`GET /forgets/{forget_id}`](#get-forgetsforget_id) shows another status. |
 | `409` | `{"code": "version_key_conflict", "message": …, "version_id": …, "version_key": …}` | The `version_key` already names another version of this document (`version_id`), or names the latest version but the bytes differ. Nothing was stored. |
 | `409` | `{"code": "effective_period_conflict", "message": …, "version_id": …, "effective_from": …}` | Another version of this document (`version_id`) already declares this `effective_from`. Nothing was stored. |
 | `409` | `{"code": "tag_limit_exceeded", "message": …}` | The document would carry more than 64 tags. Nothing was stored. |
@@ -1019,7 +1026,7 @@ the forget completed, so retrying after a timeout is safe.
 
 | Status | `detail` | Cause |
 |---|---|---|
-| `404` | `document_not_found` | No such document. Do not retry. (Forgetting a document again answers `200` with its record, also after the forget completed.) |
+| `404` | `document_not_found` | The ID is unknown to the catalog. A repeat forget answers `200` with its existing record, including after erasure completes. |
 | `422` | validation list | `doc_id` is not a UUID. |
 
 ### Example

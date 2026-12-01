@@ -425,8 +425,8 @@ pip install remember
 This installs the Python client and the `remember` command. It needs
 Python 3.12 or later.
 The current release is
-[v0.22.9](https://github.com/writeitai/remember-stack/releases/tag/v0.22.9)
-([on PyPI](https://pypi.org/project/remember/0.22.9/)).
+[v0.22.10](https://github.com/writeitai/remember-stack/releases/tag/v0.22.10)
+([on PyPI](https://pypi.org/project/remember/0.22.10/)).
 
 ## 3. Point the client at your endpoint
 
@@ -7454,8 +7454,8 @@ Graviton, Ampere) runs them natively, without emulation:
 
 | Image | Used by |
 |---|---|
-| `ghcr.io/writeitai/remember-stack:0.22.9` | The API, the workers and `setup` |
-| `ghcr.io/writeitai/remember-stack-postgres:18-0.22.9` | PostgreSQL |
+| `ghcr.io/writeitai/remember-stack:0.22.10` | The API, the workers and `setup` |
+| `ghcr.io/writeitai/remember-stack-postgres:18-0.22.10` | PostgreSQL |
 
 Compose pulls both from GitHub Container Registry. It builds an image from
 source (`Dockerfile` or `Dockerfile.postgres`) only when the pull fails, or
@@ -7533,8 +7533,13 @@ to it through the S3 API with path-style addressing and SigV4 signing. Immutable
 publication uses complete-object replacement, streaming large files through multipart
 uploads, with digest metadata and paged listings. The project's checks exercise SeaweedFS
 and real MinIO adapter contracts. Another S3-compatible store has to support
-path-style requests, conditional writes and user metadata on objects. Complete-object replacement, multipart streaming and fully paged listings
-are also required for the corpus. A forget reads the bucket's versioning policy;
+path-style requests, conditional writes and user metadata on objects. Reads and
+writes fail if a bucket requires a different region. The engine sends each
+request to the configured endpoint without following region redirects. The
+environment-based launcher uses one signing region for all three buckets
+(`REMEMBERSTACK_MINIO_REGION`, default `us-east-1`). Complete-object
+replacement, multipart streaming and fully paged listings are also required
+for the corpus. A forget reads the bucket's versioning policy;
 when versions are retained, it must list, read and delete every matching object
 version and delete marker. Grant those operations to the purge adapter. A failed
 retained-version purge fails that sweep, which is retried until it succeeds.
@@ -7646,7 +7651,7 @@ that ship in the repository. Check [Requirements](https://remember.dev/docs/self
 ```bash
 git clone https://github.com/writeitai/remember-stack.git
 cd remember-stack
-git checkout v0.22.9
+git checkout v0.22.10
 cp .env.example .env
 printf 'REMEMBERSTACK_POSTGRES_PASSWORD=%s\nREMEMBERSTACK_MINIO_ACCESS_KEY=%s\nREMEMBERSTACK_MINIO_SECRET_KEY=%s\nREMEMBERSTACK_SELFHOST_DEPLOYMENT_ID=%s\n' \
   "$(openssl rand -hex 32)" "$(openssl rand -hex 12)" "$(openssl rand -hex 32)" \
@@ -7658,7 +7663,7 @@ credentials and the deployment id (a random UUID); `.env.example` ships
 none of them, and Compose refuses to start without them.
 
 Checking out a release tag keeps `compose.yaml` in step with the image tag
-it names (`ghcr.io/writeitai/remember-stack:0.22.9`). Each GitHub release
+it names (`ghcr.io/writeitai/remember-stack:0.22.10`). Each GitHub release
 also attaches `compose.yaml` and `.env.example`. GitHub renames the second
 one on download, so it appears as `default.env.example`.
 
@@ -9873,11 +9878,12 @@ docker compose exec -T api \
   remember ops inspect --deployment "$DEPLOYMENT_ID" | python3 -m json.tool
 ```
 
-`dead_letters.groups` shows the stage and error class; each entry in
-`dead_letters.items` has its `processing_id` and `last_error`, the full
-traceback of the last attempt. Fix the cause first: a key, a model id, a
-converter route, a file that is not UTF-8. Then give the item more
-attempts:
+`dead_letters.groups` shows the stage and error class. Each entry in
+`dead_letters.items` has a `processing_id` and `last_error` for the
+last attempt. Object-store outages and failures in corpus publication,
+corpus reconciliation and forget show the exception class and available
+metadata. Other failures show the traceback. After fixing the cause,
+give the item more attempts.
 
 ```bash
 docker compose exec -T api \
@@ -10097,8 +10103,13 @@ docker compose logs --since 1h
   waiting for its control plane's approval), `lease_lost` or `no_work`.
   `lease_lost` means the
   worker took longer than its hold on the item without renewing it, the
-  item was handed back to the queue, and this run's result was discarded. A failure adds an `exception` object with
-  the error type, message and full traceback.
+  item was handed back to the queue, and this run's result was discarded.
+  A failure usually adds an `exception` object with the type, message and
+  traceback. Typed object-store outages and failures in corpus publication,
+  corpus reconciliation and forget instead add `exception_type` and available
+  cause, operation, code and status fields to `attributes`. The persisted
+  diagnostic shown by `remember ops inspect` uses the same safe fields for
+  these failures.
 
 An error message can quote the input that caused it, so treat worker logs
 as containing document text. Log retention and rotation are Docker's; set
@@ -10141,8 +10152,10 @@ Those records (the worker item records, `provider_call_failed`,
 fields — `exception_type` (and for `object_store_unavailable`: `cause_type`,
 `operation`, allowlisted `provider_code` and `provider_status_code`) — and no
 traceback (`exc_info` is omitted); so do the worker's `worker_finalizer_failed`
-and `provider_usage_unrecorded` records. An unexpected MCP tool failure
-(`internal_error`) keeps the exception and its traceback.
+and `provider_usage_unrecorded` records. Forget, archive and multipart abort
+diagnostics also omit provider messages and object keys. Unexpected MCP tool
+failures can include a traceback. Archive and forget tool failures carry only
+the tool name and exception class.
 
 The main places the engine logs:
 
@@ -10154,6 +10167,19 @@ The main places the engine logs:
 | A run finishes after losing its lease | `worker_lease_lost` | WARNING |
 | A model provider call fails on a request (503) | `provider_call_failed` | ERROR |
 | A transient object-store call fails on an HTTP request or in-process MCP write/archive (503; metadata-only fields including `provider_status_code`, no traceback) | `object_store_unavailable` | ERROR |
+| Aborting a failed multipart upload also fails. The original error still reaches the caller. | `object_store_multipart_abort_failed` | ERROR |
+| Closing an upload source or download body also fails. The original error still reaches the caller. | `object_store_stream_close_failed` | ERROR |
+| Cleanup during a failed local write also fails. A fixed message carries `exception_type` and `operation`, without a traceback. | `local_object_cleanup_failed` | ERROR |
+| A corpus publication source fails to close during another error. A fixed message carries `exception_type` and `source_store`, without a traceback. | `corpus_source_close_failed` | ERROR |
+| Refused upload cleanup fails after a direct-upload refusal or a byte-ingest forget race. The refusal still reaches the caller. | `stored_upload_cleanup_failed` | ERROR |
+| Closing the download stream or temporary file for a staged upload also fails. The record carries the exception class without a traceback. The original error still reaches the caller. | `stored_upload_stream_close_failed` / `stored_upload_spool_close_failed` | ERROR |
+| A forget sweep fails and schedules another sweep | `forget_sweep_failed` | ERROR |
+| Forget's profile refresh or K redaction sync fails | `forget_profile_refresh_failed` / `forget_redaction_sync_failed` | ERROR |
+| Recording an authored-page redaction failure also fails. The record stays pending for the next K sync. | `forget_redaction_bookkeeping_failed` | ERROR |
+| A knowledge cycle fails and its redaction check or temporary checkout cleanup also fails. The cycle error still reaches the caller. | `knowledge_cycle_redaction_sync_failed` / `knowledge_cycle_checkout_cleanup_failed` | ERROR |
+| Removing a temporary Git mirror also fails while another error unwinds. The original error still reaches the caller. | `k_git_directory_cleanup_failed` | ERROR |
+| Releasing the knowledge commit lease fails or finds it lost after a cycle error. The cycle error still reaches the caller. | `k_commit_lease_release_failed` | ERROR |
+| Forget's best-effort mount invalidation fails | `forget_mount_invalidation_failed` | WARNING |
 | A live graph query times out or loses its connection (503) | `graph_query_failed` | ERROR |
 | A live graph result no longer matches its rows (503) | `graph_hydration_mismatch` | ERROR |
 | The live graph has no free slot (503) | `graph_capacity_exhausted` | WARNING |
@@ -10185,13 +10211,16 @@ below.
 
 For coded failures, use the Sentry SDK's Python logging integration. The
 built-in reporter configured by `REMEMBERSTACK_SENTRY_DSN` omits
-`error_code` and skips worker-loop logs. See the
-[configuration reference](https://remember.dev/docs/reference/configuration#observability) for
+`error_code` and reports worker failures from telemetry after the ledger transition.
+See the [configuration reference](https://remember.dev/docs/reference/configuration#observability) for
 its settings. The `setup`, `api` and worker
 processes report through the built-in reporter. It keeps the exception type
 and stack frames, replaces the message with `[redacted]`, and drops request
 data, breadcrumbs, frame locals and extras. Worker attempt events include
-`stage` and `processing_id` tags, plus `lane` when available.
+`stage` and `processing_id` tags, plus `lane` when available. Worker failures
+reported as metadata include the original exception class and any safe outage
+fields as tags, and are grouped by their stage and those fields. This covers typed storage
+outages and failures in corpus publication, corpus reconciliation and forget.
 
 Leave `REMEMBERSTACK_SENTRY_DSN` unset and initialise the SDK in a bootstrap module (see [Where the setup runs](#where-the-setup-runs)):
 
@@ -11047,7 +11076,7 @@ space, `memory_v1`, a fixed set of prepared, read-only views and functions.
 The engine validates every statement against the query space before running it.
 
 The machine-readable schema is attached to every GitHub release:
-[openapi.json](https://github.com/writeitai/remember-stack/releases/download/v0.22.9/openapi.json).
+[openapi.json](https://github.com/writeitai/remember-stack/releases/download/v0.22.10/openapi.json).
 
 ## Base URL
 
@@ -11626,6 +11655,13 @@ forget is no longer `erasing` (until then `409` `forget_not_complete`), and is
 ingested like any new content: the document comes back under a new `doc_id`,
 never the forgotten one.
 
+The engine checks for both refusals before writing bytes and again during
+version registration. If a forget wins the race after the write, the engine
+refuses registration and attempts to remove the unregistered bytes. A failed
+cleanup can leave those bytes in raw object storage. If this was a first
+ingest and the attempted document has no catalog entry, forgetting its ID
+returns `404 document_not_found`. Removing the bytes requires access to raw storage.
+
 The flag applies to that one request and releases, on the forgotten document
 being added back, only what the request matched: these bytes, and this
 `source_kind` and `source_ref` when you send them. Other forgotten versions of
@@ -11680,8 +11716,8 @@ for it; it will not become ready on its own.
 |---|---|---|
 | `411` | `length_required` | The deployment caps bodies and the request has no `Content-Length`. |
 | `413` | `body_too_large` | The body is over the deployment's cap. |
-| `409` | `{"code": "document_forgotten", "forget_id": …, "forgotten_at": …}` | These bytes, or this `source_kind` and `source_ref`, belong to a document this deployment forgot. Checked before any byte is stored and again when the version is registered. Do not retry; to add the content back on purpose, see [Adding forgotten content back](#adding-forgotten-content-back). |
-| `409` | `{"code": "forget_not_complete", "forget_id": …}` | `allow_forgotten=true`, but the matching forget is still `erasing`. Nothing was stored. Retry after [`GET /forgets/{forget_id}`](#get-forgetsforget_id) shows another status. |
+| `409` | `{"code": "document_forgotten", "forget_id": …, "forgotten_at": …}` | These bytes, or this `source_kind` and `source_ref`, belong to a document this deployment forgot. Version registration was refused. See cleanup and how to add the content back under [Adding forgotten content back](#adding-forgotten-content-back). |
+| `409` | `{"code": "forget_not_complete", "forget_id": …}` | `allow_forgotten=true`, but the matching forget is still `erasing`. Version registration was refused. See [upload cleanup](#adding-forgotten-content-back). Retry after [`GET /forgets/{forget_id}`](#get-forgetsforget_id) shows another status. |
 | `409` | `{"code": "version_key_conflict", "message": …, "version_id": …, "version_key": …}` | The `version_key` already names another version of this document (`version_id`), or names the latest version but the bytes differ. Nothing was stored. |
 | `409` | `{"code": "effective_period_conflict", "message": …, "version_id": …, "effective_from": …}` | Another version of this document (`version_id`) already declares this `effective_from`. Nothing was stored. |
 | `409` | `{"code": "tag_limit_exceeded", "message": …}` | The document would carry more than 64 tags. Nothing was stored. |
@@ -12416,7 +12452,7 @@ the forget completed, so retrying after a timeout is safe.
 
 | Status | `detail` | Cause |
 |---|---|---|
-| `404` | `document_not_found` | No such document. Do not retry. (Forgetting a document again answers `200` with its record, also after the forget completed.) |
+| `404` | `document_not_found` | The ID is unknown to the catalog. A repeat forget answers `200` with its existing record, including after erasure completes. |
 | `422` | validation list | `doc_id` is not a UUID. |
 
 ### Example
@@ -19909,8 +19945,15 @@ Raised by every memory-client method when a request fails.
 | `retryable`, `request_id` | Optional typed server diagnostics; they do not authorize automatic replay. On HTTP `503` `object_store_unavailable`, `retryable` is decoded from the wire boolean. The SDK does not auto-retry writes, and callers may safely retry `ingest` with back-off on retryable `503` or network errors (a `503` can arrive after commit, in which case the retry converges with `created=False`). |
 | `status_code` | HTTP status. `0` means the request never got an answer (connection refused, timeout, DNS). `200` means the answer did not match the expected shape. |
 | `detail` | The error text from the deployment. |
-| `code` | A machine code, set for HTTP `503` `object_store_unavailable` on any route, for SQL and saved-query routes (for example `parse_error`, `quota_exceeded`, `saved_query_not_found`), for a `429` (`rate_limited` or `concurrency_limited`), and for the tag refusals `unknown_tag`, `conflict` and `tag_limit_exceeded`; otherwise `None`. |
+| `code` | A machine code for a valid `object_store_unavailable` envelope, for SQL and saved-query routes (for example `parse_error`, `quota_exceeded`, `saved_query_not_found`), for admission `429` (`rate_limited` or `concurrency_limited`), and for the tag refusals `unknown_tag`, `conflict` and `tag_limit_exceeded`. |
 | `response` | Not set by the SDK (`None`). |
+
+On any route, `detail.code: "object_store_unavailable"` (or a top-level
+`code` with that value) triggers validation. A valid
+[error envelope](https://remember.dev/docs/reference/errors) uses HTTP `503` and puts the code in
+`detail` with a non-empty `message` and a boolean `retryable`. The SDK preserves
+either boolean and an optional string `request_id` from `detail`. A malformed envelope raises
+`MemoryApiError` with the actual HTTP status and `code=retryable=None`.
 
 `str(error)` reads `API <status_code>: <detail>`.
 
@@ -20408,6 +20451,12 @@ MemoryApiError. InputValidationError and CredentialError are TypeErrors.
 PipelineDeadLettered, TimeoutError, ConnectorNotFoundError and AbortError are
 outside MemoryApiError.
 
+The reserved `object_store_unavailable` code requires HTTP `503` with a
+non-empty `message` and a boolean `retryable` in its
+[error envelope](https://remember.dev/docs/reference/errors). An optional string `request_id`
+appears as `requestId` on MemoryApiError. A malformed envelope raises a
+plain MemoryApiError with the actual status, the response, and no code or retry hint.
+
 The optional `/connectors` routes are not part of the standard exported engine
 profile. They require a deployment composing connector ports; otherwise the
 client propagates that deployment's refusal.
@@ -20487,7 +20536,7 @@ Source: https://remember.dev/docs/reference/cli
 
 Pagination follows the shared [Pagination and truncation](https://remember.dev/docs/reference/http-api#pagination-and-truncation) contract (D154).
 
-This page describes the `remember` CLI (v0.22.9), installed by `pip install remember`.
+This page describes the `remember` CLI (v0.22.10), installed by `pip install remember`.
 
 The `remember` command stores documents, asks the memory questions and
 connects coding agents. It
@@ -22598,9 +22647,17 @@ Branch on the status and the code or string, not on `message`.
 The `remember` Python client raises `remember.MemoryApiError` for all of
 them, with `status_code` (`0` for a network failure), `detail` (the string, or
 the message), `code` (set on `/query/*` routes when the body carries a
-known code at its expected status, and for HTTP `503` `object_store_unavailable`
-on any route), and `retryable` (from the wire boolean on `503`
-`object_store_unavailable`, `/query/*` and `/readiness` errors). A `429` raises its subclass
+known code at its expected status), and `retryable` (a diagnostic on
+`/query/*` and `/readiness` errors). Both SDKs accept the reserved code
+`object_store_unavailable` on any route only with HTTP `503`, a non-empty
+`message`, and a boolean `retryable` in the structured `detail` envelope. Both
+SDKs preserve the wire boolean and an optional string `request_id` from
+`detail`. Both redact the presenting credential from the message and request
+ID, including percent-encoded and JSON-escaped spellings; if the credential can
+still be recovered by URL or JSON decoding, the whole message or request ID is
+replaced with `[redacted]`. A malformed outage
+envelope raises a plain `MemoryApiError` with the actual status and no code or
+retry hint, before host rediscovery or readiness polling. An ordinary admission `429` raises
 `remember.RateLimited`, whose `code` is `rate_limited` or
 `concurrency_limited` and whose `retry_after` holds the `Retry-After`
 seconds. An `unknown_tag` raises its subclass `remember.UnknownTag`, whose
@@ -22621,7 +22678,7 @@ their code in `code`. `wait_for_readiness` raises
 | `403` | `credential is for another deployment` | The credential is valid for a different deployment. | Use the token issued for this deployment, or the right `REMEMBER_API_URL`. |
 | `403` | `credential may not perform this operation` | The credential's scope does not cover the route (for example a `read` credential on `POST /ingest` or `POST /documents/{doc_id}/archive`, or an `ingest` credential on `GET /deployment`). | Use a `write` credential. See [Scopes](https://remember.dev/docs/reference/http-api#scopes). |
 | `404` | `Not Found` | No such route (includes `/connectors*` and `/openapi.json`, which a stock deployment does not serve). | Check the path. |
-| `404` | `document_not_found` | `POST /documents/{doc_id}/archive` or `/unarchive` for a document that does not exist, or a period, reference or section route for a document that does not exist or is forgotten; `POST /documents/{doc_id}/forget` for a document that never existed (forgetting a forgotten document again answers `200` with its record). | Do not retry; check the id with `GET /documents`. |
+| `404` | `document_not_found` | `POST /documents/{doc_id}/archive` or `/unarchive` for a document that does not exist, or a period, reference or section route for a document that does not exist or is forgotten. `POST /documents/{doc_id}/forget` returns this for an unknown catalog ID. A repeat forget answers `200` with its existing record. | Check the ID with `GET /documents`. |
 | `404` | `forget_not_found` | `GET /forgets/{forget_id}` for a forget record that does not exist. | Check the id with `GET /forgets`. |
 | `404` | `version_not_found` | A period or reference route for a version that is not a live version of the document. | Check the `version_id`. |
 | `404` | `chunk_not_found` | `POST /documents/references` with a `chunk_id` that does not exist or whose document is deleted. | Check the id. |
@@ -22630,8 +22687,8 @@ their code in `code`. `wait_for_readiness` raises
 | `404` | `{"code": "saved_query_not_found", …}` | No saved query or version by that name. | Check `GET /query/saved`. |
 | `405` | `Method Not Allowed` | Right path, wrong method. | Check the method. |
 | `409` | `{"code": "layer_unavailable", …}` | A read needs a [processing layer](https://remember.dev/docs/concepts/pipeline#processing-layers) (`layer`) the deployment does not process. | Use a read of a served layer, or ask the operator to switch the layer on. |
-| `409` | `{"code": "document_forgotten", "forget_id": …, "forgotten_at": …}` | `POST /ingest` of bytes or a source identity (`source_kind` + `source_ref`) that belongs to a forgotten document. | Do not retry. To add the content back on purpose, send the ingest again with `allow_forgotten=true`. |
-| `409` | `{"code": "forget_not_complete", "forget_id": …}` | `POST /ingest` with `allow_forgotten=true` while the matching forget is still `erasing`. Nothing was stored. | Retry once `GET /forgets/{forget_id}` no longer shows `erasing`. |
+| `409` | `{"code": "document_forgotten", "forget_id": …, "forgotten_at": …}` | `POST /ingest` refused version registration for bytes or a source identity (`source_kind` + `source_ref`) that belongs to a forgotten document. See [upload cleanup](https://remember.dev/docs/reference/http-api/ingest#adding-forgotten-content-back). | To add the content back on purpose, send the ingest again with `allow_forgotten=true`. |
+| `409` | `{"code": "forget_not_complete", "forget_id": …}` | `POST /ingest` with `allow_forgotten=true` refused version registration while the matching forget is still `erasing`. See [upload cleanup](https://remember.dev/docs/reference/http-api/ingest#adding-forgotten-content-back). | Retry once `GET /forgets/{forget_id}` no longer shows `erasing`. |
 | `409` | `{"code": "version_key_conflict", …}` | `POST /ingest` with a `version_key` that already names another version of the document (`version_id`), or the latest version with other bytes. Nothing was stored. | Use a new key, or none. To put an older edition back in force, declare a period on it. |
 | `409` | `{"code": "effective_period_conflict", …}` | `POST /ingest` or `PUT …/effective-periods` with a start another version of the document already declares (`version_id`). Nothing was changed. | Correct the other version's periods first, or choose another start. |
 | `409` | `{"code": "conflict", "message": …}` | `POST /tags` or `PATCH /tags/{tag_id}` with a name another tag already has, in any letter case. | Use the existing tag, or choose another name. |
@@ -23411,6 +23468,47 @@ published as `rememberstack`.
 
 The engine is pre-1.0. A minor version can change the API; changes that
 need action from you are marked **Action needed**.
+
+## 0.22.10 (December 2026)
+
+**Embedding jobs retry provider error replies.** On the hosted embedding route
+used for hosted chunk splitting (OpenRouter's `qwen/qwen3-embedding-8b` pinned
+to Nebius with fallbacks off and zero data retention), when the provider
+answers with an error and returns neither vectors nor usage, for example a
+request timeout reported inside an otherwise successful response, the job now
+retries within the worker's retry budget. Previously it was dead-lettered on
+its first attempt. Replies that report usage are still accounted for normally,
+and inputs the provider explicitly rejects are still dead-lettered.
+
+**Markdown with Unicode line separators keeps all its text.** A Unicode line
+or paragraph separator (such as U+2028), a form feed or a similar control
+character anywhere in a Markdown document shifted the converter's line
+offsets. The block containing it and the blocks after it could be truncated or
+left out of every embedding input; a table could lose its last row. Markdown
+is now converted with blockizer generation `07c`, which counts lines exactly
+as the Markdown parser does. Documents without these characters convert
+byte-for-byte as before and keep their existing extraction and embedding
+results, so the upgrade starts no reprocessing. Documents already converted
+keep their stored conversion: a document containing these characters stays
+incomplete until you ingest a new version of it. That version reprocesses the
+blocks from the first such character onward: the changed chunks, the claim
+extraction around them and the summaries of affected sections. If a corrected
+block makes a chunk too large for the embedding model and it is split, that
+version reuses no earlier results and is processed in full.
+
+**Action needed (self-hosted): drain before upgrading.** Previous-release
+workers must not handle work written with blockizer `07c`. Pause ingestion,
+let in-flight conversion, structure, chunking and claim work finish, and stop
+every previous-release worker and `setup` run before starting this release's.
+Rolling back after the upgrade has written any `07c` conversion requires
+restoring the database and object store together. See
+[Blockizer 07c cutover](https://remember.dev/docs/self-hosting/upgrades#blockizer-07c-cutover).
+
+**Entity profile refreshes no longer deadlock with fact writes.** A profile
+refresh could deadlock with a concurrent write that recorded facts about
+several of the same entities. PostgreSQL then aborted one side, and the
+retry could repeat model calls. The refresh now takes a row lock that does
+not conflict with those writes.
 
 ## 0.22.3 (November 2026)
 

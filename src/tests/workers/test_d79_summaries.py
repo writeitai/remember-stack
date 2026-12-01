@@ -4,6 +4,7 @@ from pathlib import Path
 from unittest.mock import Mock
 from uuid import UUID
 
+from botocore.exceptions import ClientError
 import pytest
 
 from rememberstack.adapters.selfhost import LocalFSObjectStore
@@ -13,6 +14,7 @@ from rememberstack.core import blockize
 from rememberstack.core import count_tokens
 from rememberstack.core import parse_heading_skeleton
 from rememberstack.model import ObjectKey
+from rememberstack.model import ObjectStoreUnavailableError
 from rememberstack.model import ProviderAccountingError
 from rememberstack.model import RootSummaryPlacementResponse
 from rememberstack.model import SectionSummaryResponse
@@ -466,19 +468,38 @@ def test_parent_cache_key_hashes_rendered_child_titles() -> None:
     assert old_key != renamed_key
 
 
-def test_one_bad_sidecar_entry_does_not_discard_later_cache_values(
-    tmp_path: Path,
-) -> None:
+def test_missing_or_malformed_summary_sidecars_are_cache_misses(tmp_path: Path) -> None:
     class _SidecarCatalog:
         def summary_cache_sidecars(self, *, doc_id: UUID) -> tuple[str, ...]:
             assert doc_id == _DOC
-            return ("cache/pageindex.json",)
+            return (
+                "cache/missing.json",
+                "../outside.json",
+                "",
+                "cache/invalid-json.json",
+                "cache/invalid-encoding.json",
+                "cache/invalid-shape.json",
+                "cache/pageindex.json",
+            )
 
     store = LocalFSObjectStore(root=tmp_path)
     store.write_bytes(
+        key=ObjectKey("cache/invalid-json.json"), content=b"{", storage_class="cold"
+    )
+    store.write_bytes(
+        key=ObjectKey("cache/invalid-encoding.json"),
+        content=b'{"sections":"\xff"}',
+        storage_class="cold",
+    )
+    store.write_bytes(
+        key=ObjectKey("cache/invalid-shape.json"),
+        content=b'{"sections":null}',
+        storage_class="cold",
+    )
+    store.write_bytes(
         key=ObjectKey("cache/pageindex.json"),
         content=(
-            b'{"placement":null,"sections":['
+            b'{"placement":null,"sections":[null,'
             b'{"node_path":"0","summary_cache_key":"bad","summary":"root"},'
             b'{"node_path":"0.0","summary_cache_key":"good","summary":"usable"}]}'
         ),
@@ -494,6 +515,59 @@ def test_one_bad_sidecar_entry_does_not_discard_later_cache_values(
     cache = summarizer._load_cache(doc_id=_DOC)
     assert set(cache) == {"good"}
     assert cache["good"].summary == "usable"
+
+
+@pytest.mark.parametrize(
+    "read_error",
+    [
+        ObjectStoreUnavailableError(
+            operation="GetObject", cause_type="EndpointConnectionError"
+        ),
+        ClientError(
+            {
+                "Error": {"Code": "AccessDenied", "Message": "cache read refused"},
+                "ResponseMetadata": {"HTTPStatusCode": 403},
+            },
+            "GetObject",
+        ),
+    ],
+    ids=["outage", "access-denied"],
+)
+def test_summary_cache_read_failure_propagates_before_paid_calls(
+    read_error: Exception,
+) -> None:
+    catalog = Mock()
+    catalog.summary_cache_sidecars.return_value = ("cache/pageindex.json",)
+    store = Mock()
+    store.read_bytes.side_effect = read_error
+    provider = FakeModelProvider(
+        generate_router=lambda *_: {
+            "summary": "Document summary.",
+            "placement_path": "/proof/",
+        }
+    )
+    summarizer = SectionSummarizer(
+        catalog=catalog,
+        artifact_store=store,
+        model_provider=provider,
+        settings=SummarySettings(model="summary/test"),
+    )
+    markdown = "A document with a summary to reuse."
+    blocks = blockize(document_md=markdown)
+    sections = parse_heading_skeleton(
+        blocks=blocks, title="Cache proof", markdown_chars=len(markdown)
+    )
+    with pytest.raises(type(read_error)) as raised:
+        summarizer.summarize(
+            source=_source(),
+            sections=sections,
+            blocks=blocks,
+            markdown=markdown,
+            meter=NoopCostMeter(),
+        )
+    assert raised.value is read_error
+    assert not provider.generated_requests
+    store.write_bytes.assert_not_called()
 
 
 def test_summary_response_schemas_are_closed_and_provider_compatible() -> None:

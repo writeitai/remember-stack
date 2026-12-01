@@ -11,6 +11,7 @@ from collections.abc import Iterator
 from contextlib import contextmanager
 from hashlib import md5
 import logging
+import re
 from typing import cast
 from typing import NotRequired
 from typing import Protocol
@@ -30,6 +31,8 @@ from pydantic import Field
 from pydantic import SecretStr
 from pydantic_settings import BaseSettings
 from pydantic_settings import SettingsConfigDict
+from urllib3.exceptions import ProxyError
+from urllib3.exceptions import SSLError as Urllib3SSLError
 
 from rememberstack.core.object_keys import matches_object_prefix
 from rememberstack.core.object_keys import validate_object_path
@@ -281,11 +284,11 @@ class MinIOObjectStore:
                     ) from error
                 raise
         body = response["Body"]
-        try:
-            with _translate_transient_errors(operation="GetObject"):
-                content = body.read()
-        finally:
-            body.close()
+        with (
+            _closing_stream(body.close, operation="GetObject"),
+            _translate_transient_errors(operation="GetObject"),
+        ):
+            content = body.read()
         record_object_transfer(bytes_read=len(content))
         return content
 
@@ -309,16 +312,21 @@ class MinIOObjectStore:
                     Metadata=metadata,
                 )
             except ClientError as error:
-                if _error_code(error=error) not in {
-                    "409",
-                    "412",
-                    "ConditionalRequestConflict",
-                    "PreconditionFailed",
-                }:
-                    raise
-                raise ObjectAlreadyExistsError(
-                    f"object key {key.root!r} is already occupied; objects are immutable"
-                ) from error
+                code = _error_code(error=error)
+                status = _http_status_code(error=error)
+                if status == 412 and code in {"412", "PreconditionFailed"}:
+                    raise ObjectAlreadyExistsError(
+                        f"object key {key.root!r} is already occupied; objects are immutable"
+                    ) from error
+                # A concurrent delete can cause a 409 while the key is absent.
+                if status == 409 and code == "409":
+                    raise ObjectStoreUnavailableError(
+                        operation="PutObject",
+                        cause_type=type(error).__name__,
+                        provider_code=code,
+                        provider_status_code=status,
+                    ) from error
+                raise
 
     def storage_class_of(self, *, key: ObjectKey) -> str | None:
         """Return the routing class recorded in object metadata, when present."""
@@ -353,67 +361,64 @@ class MinIOObjectStore:
         parts: list[_CompletedPart] = []
         buffer = bytearray()
         source = iter(chunks)
-        try:
-            for chunk in source:
-                view = memoryview(chunk)
-                while view:
-                    count = min(_PART_SIZE - len(buffer), len(view))
-                    buffer.extend(view[:count])
-                    view = view[count:]
-                    if len(buffer) == _PART_SIZE:
-                        if upload_id is None:
-                            guard()
-                            with _translate_transient_errors(
-                                operation="CreateMultipartUpload"
-                            ):
-                                upload_id = self._client.create_multipart_upload(
-                                    Bucket=self._bucket, Key=name, Metadata=metadata
-                                )["UploadId"]
-                        self._upload_part(
-                            name=name,
-                            upload_id=upload_id,
-                            content=bytes(buffer),
-                            parts=parts,
-                            before_write=guard,
+        with _closing_stream(getattr(source, "close", None), operation="ReplaceStream"):
+            try:
+                for chunk in source:
+                    view = memoryview(chunk)
+                    while view:
+                        count = min(_PART_SIZE - len(buffer), len(view))
+                        buffer.extend(view[:count])
+                        view = view[count:]
+                        if len(buffer) == _PART_SIZE:
+                            if upload_id is None:
+                                guard()
+                                with _translate_transient_errors(
+                                    operation="CreateMultipartUpload"
+                                ):
+                                    upload_id = self._client.create_multipart_upload(
+                                        Bucket=self._bucket, Key=name, Metadata=metadata
+                                    )["UploadId"]
+                            self._upload_part(
+                                name=name,
+                                upload_id=upload_id,
+                                content=bytes(buffer),
+                                parts=parts,
+                                before_write=guard,
+                            )
+                            buffer.clear()
+                if upload_id is None:
+                    content = bytes(buffer)
+                    guard()
+                    record_object_transfer(bytes_written=len(buffer))
+                    with _translate_transient_errors(operation="PutObject"):
+                        self._client.put_object(
+                            Bucket=self._bucket,
+                            Key=name,
+                            Body=content,
+                            Metadata=metadata,
+                            ContentMD5=_content_md5(content),
                         )
-                        buffer.clear()
-            if upload_id is None:
-                content = bytes(buffer)
+                    return
+                if buffer:
+                    self._upload_part(
+                        name=name,
+                        upload_id=upload_id,
+                        content=bytes(buffer),
+                        parts=parts,
+                        before_write=guard,
+                    )
                 guard()
-                record_object_transfer(bytes_written=len(buffer))
-                with _translate_transient_errors(operation="PutObject"):
-                    self._client.put_object(
+                with _translate_transient_errors(operation="CompleteMultipartUpload"):
+                    self._client.complete_multipart_upload(
                         Bucket=self._bucket,
                         Key=name,
-                        Body=content,
-                        Metadata=metadata,
-                        ContentMD5=_content_md5(content),
+                        UploadId=upload_id,
+                        MultipartUpload={"Parts": parts},
                     )
-                return
-            if buffer:
-                self._upload_part(
-                    name=name,
-                    upload_id=upload_id,
-                    content=bytes(buffer),
-                    parts=parts,
-                    before_write=guard,
-                )
-            guard()
-            with _translate_transient_errors(operation="CompleteMultipartUpload"):
-                self._client.complete_multipart_upload(
-                    Bucket=self._bucket,
-                    Key=name,
-                    UploadId=upload_id,
-                    MultipartUpload={"Parts": parts},
-                )
-        except BaseException:
-            if upload_id is not None:
-                self._abort_upload(name=name, upload_id=upload_id)
-            raise
-        finally:
-            close = getattr(source, "close", None)
-            if close is not None:
-                close()
+            except BaseException:
+                if upload_id is not None:
+                    self._abort_failed_upload(name=name, upload_id=upload_id)
+                raise
 
     def _upload_part(
         self,
@@ -672,11 +677,11 @@ class MinIOObjectStore:
                     body = self._client.get_object(
                         Bucket=self._bucket, Key=name, VersionId=item["VersionId"]
                     )["Body"]
-                try:
-                    with _translate_transient_errors(operation="GetObject"):
-                        found = needle in body.read()
-                finally:
-                    body.close()
+                with (
+                    _closing_stream(body.close, operation="GetObject"),
+                    _translate_transient_errors(operation="GetObject"),
+                ):
+                    found = needle in body.read()
                 if found:
                     with _translate_transient_errors(operation="DeleteObject"):
                         self._client.delete_object(
@@ -770,16 +775,18 @@ class MinIOObjectStore:
                     ) from error
                 raise
         body = response["Body"]
-        try:
+        with _closing_stream(body.close, operation="GetObject"):
             while True:
                 with _translate_transient_errors(operation="GetObject"):
                     chunk = body.read(chunk_size)
                 if not chunk:
                     break
                 record_object_transfer(bytes_read=len(chunk))
-                yield chunk
-        finally:
-            body.close()
+                try:
+                    yield chunk
+                except GeneratorExit:
+                    # The consumer closed the iterator before exhausting it.
+                    return
 
     def presign_get(self, *, key: ObjectKey, ttl_s: int) -> str:
         """A SigV4 query-signed ``GET`` URL for one object, valid ``ttl_s`` seconds."""
@@ -831,6 +838,23 @@ class MinIOObjectStore:
                 if _error_code(error=error) != "NoSuchUpload":
                     raise
 
+    def _abort_failed_upload(self, *, name: str, upload_id: str) -> None:
+        """Report a cleanup failure while the original error is unwinding."""
+        try:
+            self._abort_upload(name=name, upload_id=upload_id)
+        except Exception as error:  # noqa: BLE001 — preserve the primary failure
+            code, status = _s3_failure_code_and_status(error)
+            _logger.error(
+                "Multipart upload abort failed.",
+                extra={
+                    "error_code": "object_store_multipart_abort_failed",
+                    "exception_type": type(error).__name__,
+                    "operation": "AbortMultipartUpload",
+                    "provider_code": code,
+                    "provider_status_code": status,
+                },
+            )
+
     def _iter_uploads(self, *, prefix: str) -> Iterator[tuple[str, str]]:
         """Page through abandoned uploads, including several uploads for one key."""
         key_marker = upload_marker = ""
@@ -878,25 +902,34 @@ _PART_SIZE = 8 * 1024 * 1024
 
 def _client(*, settings: MinIOSettings) -> _S3Client:
     """Construct the path-style S3 client the bundled store supports."""
-    return cast(
-        "_S3Client",
-        boto3.client(
-            "s3",
-            endpoint_url=settings.endpoint_url,
-            aws_access_key_id=settings.access_key.get_secret_value(),
-            aws_secret_access_key=settings.secret_key.get_secret_value(),
-            region_name=settings.region,
-            config=Config(
-                signature_version="s3v4",
-                connect_timeout=settings.connect_timeout_s,
-                read_timeout=settings.read_timeout_s,
-                retries={"total_max_attempts": 1},
-                s3={"addressing_style": "path"},
-                max_pool_connections=_MAX_POOL_CONNECTIONS,
-                request_checksum_calculation="when_required",
-            ),
+    client = boto3.client(
+        "s3",
+        endpoint_url=settings.endpoint_url,
+        aws_access_key_id=settings.access_key.get_secret_value(),
+        aws_secret_access_key=settings.secret_key.get_secret_value(),
+        region_name=settings.region,
+        config=Config(
+            signature_version="s3v4",
+            connect_timeout=settings.connect_timeout_s,
+            read_timeout=settings.read_timeout_s,
+            retries={"total_max_attempts": 1},
+            s3={"addressing_style": "path"},
+            max_pool_connections=_MAX_POOL_CONNECTIONS,
+            request_checksum_calculation="when_required",
         ),
     )
+    client.meta.events.register("before-call.s3", _disable_region_redirect)
+    return cast("_S3Client", client)
+
+
+def _disable_region_redirect(*, context: dict[str, object], **_: object) -> None:
+    """Keep requests on the configured endpoint and signing region."""
+    # S3RegionRedirectorv2 in botocore 1.43.53 annotates this context during
+    # parameter build and skips its separate retry handler when the flag is true.
+    redirect = context.get("s3_redirect")
+    if not isinstance(redirect, dict):
+        raise RuntimeError("botocore did not provide the expected S3 redirect context")
+    redirect["redirected"] = True
 
 
 def _validated_key(*, key: ObjectKey) -> str:
@@ -920,15 +953,138 @@ def _http_status_code(*, error: ClientError) -> int | None:
     return raw if isinstance(raw, int) and not isinstance(raw, bool) else None
 
 
+_NOT_IMPLEMENTED_CODES = frozenset({"NotImplemented", "501"})
+
+
 def _not_implemented(*, error: ClientError) -> bool:
     """Whether the provider does not serve this operation at all (HTTP 501)."""
     return (
-        _error_code(error=error) in {"NotImplemented", "501"}
+        _error_code(error=error) in _NOT_IMPLEMENTED_CODES
         or _http_status_code(error=error) == 501
     )
 
 
 _TRANSIENT_HTTP_STATUS_CODES: frozenset[int] = frozenset({408, 429, 500, 502, 503, 504})
+# S3 error codes for bucket, object and multipart operations, including
+# signing and endpoint refusals. https://docs.aws.amazon.com/AmazonS3/latest/developerguide/ErrorResponses.html
+# Includes the bundled SeaweedFS checksum and SSE-KMS spellings:
+# https://github.com/seaweedfs/seaweedfs/blob/4.44/weed/s3api/s3err/s3api_errors.go#L518-L522
+# https://github.com/seaweedfs/seaweedfs/blob/4.44/weed/s3api/s3err/s3api_errors.go#L629-L648
+_PERMANENT_PROVIDER_CODES: frozenset[str] = frozenset(
+    {
+        "AccessDenied",
+        "AccessControlListNotSupported",
+        "AccountProblem",
+        "AllAccessDisabled",
+        "AmbiguousGrantByEmailAddress",
+        "AuthorizationHeaderMalformed",
+        "AuthorizationQueryParametersError",
+        "BadDigest",
+        "BadRequest",
+        "BucketAlreadyExists",
+        "BucketAlreadyOwnedByYou",
+        "CredentialsNotSupported",
+        "EndpointNotFound",
+        "EntityTooLarge",
+        "EntityTooSmall",
+        "ExpiredToken",
+        "IllegalLocationConstraintException",
+        "IncompleteBody",
+        "IncorrectEndpoint",
+        "InvalidAccessKeyId",
+        "InvalidAccessPoint",
+        "InvalidAccessPointAliasError",
+        "InvalidAddressingHeader",
+        "InvalidArgument",
+        "InvalidBucketAclWithObjectOwnership",
+        "InvalidBucketName",
+        "InvalidBucketOwnerAWSAccountID",
+        "InvalidBucketState",
+        "InvalidCiphertext",
+        "InvalidDigest",
+        "InvalidEncryptionAlgorithmError",
+        "InvalidHostHeader",
+        "InvalidHttpMethod",
+        "InvalidLocationConstraint",
+        "InvalidObjectState",
+        "InvalidPart",
+        "InvalidPartOrder",
+        "InvalidPayer",
+        "InvalidRange",
+        "InvalidRequest",
+        "InvalidSecurity",
+        "InvalidSessionException",
+        "InvalidSignature",
+        "InvalidStorageClass",
+        "InvalidTag",
+        "InvalidToken",
+        "InvalidURI",
+        "KMS.AccessDeniedException",
+        "KMS.DisabledException",
+        "KMS.InvalidKeyUsageException",
+        "KMS.KMSInvalidStateException",
+        "KMS.NotFoundException",
+        "KMSAccessDeniedException",
+        "KMSKeyDisabledException",
+        "KMSKeyNotFoundException",
+        "KeyTooLongError",
+        "MalformedACLError",
+        "MalformedXML",
+        "MaxMessageLengthExceeded",
+        "MetadataTooLarge",
+        "MethodNotAllowed",
+        "MissingAuthenticationToken",
+        "MissingContentLength",
+        "MissingRequestBodyError",
+        "MissingSecurityHeader",
+        "NoSuchAccessPoint",
+        "NoSuchBucket",
+        "NoSuchKey",
+        "NoSuchObjectLockConfiguration",
+        "NoSuchPart",
+        "NoSuchUpload",
+        "NoSuchVersion",
+        "NotFound",
+        "NotModified",
+        "NotSignedUp",
+        "ObjectLockConfigurationNotFoundError",
+        "PermanentRedirect",
+        "PermanentRedirectControlError",
+        "PreconditionFailed",
+        "Redirect",
+        "RequestHeaderSectionTooLarge",
+        "RequestTimeTooSkewed",
+        "ServerSideEncryptionConfigurationNotFoundError",
+        "SignatureDoesNotMatch",
+        "TagPolicyException",
+        "TemporaryRedirect",
+        "TokenCodeInvalidError",
+        "TokenRefreshRequired",
+        "TooManyBuckets",
+        "UnauthorizedAccessError",
+        "UnexpectedContent",
+        "UnexpectedIPError",
+        "UnresolvableGrantByEmailAddress",
+        "UnsupportedArgument",
+        "UnsupportedSignature",
+        "XAmzContentChecksumMismatch",
+        "XAmzContentSHA256Mismatch",
+        "XMinioEncryptionError",
+        "301",
+        "304",
+        "307",
+        "400",
+        "401",
+        "403",
+        "404",
+        "405",
+        "407",
+        "411",
+        "412",
+        "413",
+        "416",
+    }
+)
 _TRANSIENT_PROVIDER_CODES: frozenset[str] = frozenset(
     {
         "InternalError",
@@ -942,6 +1098,8 @@ _TRANSIENT_PROVIDER_CODES: frozenset[str] = frozenset(
         "ThrottlingException",
         "TooManyRequestsException",
         "BandwidthLimitExceeded",
+        "ConditionalRequestConflict",
+        "OperationAborted",
         "408",
         "429",
         "500",
@@ -970,6 +1128,10 @@ def _transient_client_error(
     if _not_implemented(error=error):
         return None
     code = _error_code(error=error)
+    # Botocore uses HTTP 500 for an error embedded in a successful response.
+    # Known S3 refusal codes take precedence over that status.
+    if code in _PERMANENT_PROVIDER_CODES:
+        return None
     status = _http_status_code(error=error)
     allowlisted = code if code in _TRANSIENT_PROVIDER_CODES else None
     if (
@@ -984,6 +1146,72 @@ def _transient_client_error(
     return None
 
 
+def _s3_failure_code_and_status(error: BaseException) -> tuple[str | None, int | None]:
+    """Return secondary-failure fields that cannot carry provider text."""
+    if isinstance(error, ObjectStoreUnavailableError):
+        return error.provider_code, error.provider_status_code
+    if isinstance(error, ClientError):
+        raw_code = _error_code(error=error)
+        code = (
+            raw_code
+            if raw_code in _PERMANENT_PROVIDER_CODES
+            or raw_code in _TRANSIENT_PROVIDER_CODES
+            or raw_code in _NOT_IMPLEMENTED_CODES
+            else None
+        )
+        return code, _http_status_code(error=error)
+    return None, None
+
+
+@contextmanager
+def _closing_stream(
+    close: Callable[[], None] | None, *, operation: str
+) -> Iterator[None]:
+    """Close a stream and preserve any failure already unwinding."""
+    if close is None:
+        yield
+        return
+    try:
+        yield
+    except BaseException:
+        try:
+            close()
+        except Exception as error:  # noqa: BLE001 — preserve the primary failure
+            code, status = _s3_failure_code_and_status(error)
+            _logger.error(
+                "Object-store stream close failed.",
+                extra={
+                    "error_code": "object_store_stream_close_failed",
+                    "exception_type": type(error).__name__,
+                    "operation": operation,
+                    "provider_code": code,
+                    "provider_status_code": status,
+                },
+            )
+        raise
+    else:
+        close()
+
+
+def _permanent_proxy_failure(*, error: ProxyConnectionError) -> bool:
+    """Recognize proxy configuration refusals inside botocore's wrapper."""
+    proxy_error = error.kwargs.get("error")
+    if not isinstance(proxy_error, ProxyError):
+        return False
+    reason = proxy_error.original_error
+    if isinstance(reason, Urllib3SSLError):
+        return True
+    if isinstance(reason, OSError):
+        # http.client exposes the CONNECT status only through this OSError text.
+        prefix, _, detail = str(reason).partition(": ")
+        status = detail.partition(" ")[0]
+        return prefix == "Tunnel connection failed" and (
+            re.fullmatch(r"3[0-9]{2}", status) is not None
+            or status in {"400", "401", "403", "404", "405", "407", "501"}
+        )
+    return False
+
+
 @contextmanager
 def _translate_transient_errors(*, operation: str) -> Iterator[None]:
     """Map transient S3/botocore failures to ``ObjectStoreUnavailableError`` (D165)."""
@@ -995,6 +1223,10 @@ def _translate_transient_errors(*, operation: str) -> Iterator[None]:
             raise translated from error
         raise
     except _TRANSIENT_BOTOCORE_ERRORS as error:
+        if isinstance(error, ProxyConnectionError) and _permanent_proxy_failure(
+            error=error
+        ):
+            raise
         raise ObjectStoreUnavailableError(
             operation=operation, cause_type=type(error).__name__
         ) from error

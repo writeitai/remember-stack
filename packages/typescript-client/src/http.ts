@@ -133,10 +133,12 @@ export async function waitShared<T>({ promise, signal }: { promise: Promise<T>; 
 /** Decode response text without returning rounded integers or malformed JSON. */
 export async function responseJson({ response }: { response: Response }): Promise<unknown> {
   try { return parseJson({ text: await response.text(), statusCode: response.status }); }
-  catch (error) {
-    if (error instanceof NumericPrecisionError || error instanceof AbortError || error instanceof RequestTimeoutError) throw error;
-    throw new MemoryApiError({ statusCode: response.status, detail: 'response did not contain valid JSON' });
-  }
+  catch (error) { throw jsonResponseError({error, statusCode: response.status}); }
+}
+
+function jsonResponseError({error, statusCode}: {error: unknown; statusCode: number}): Error {
+  if (error instanceof NumericPrecisionError || error instanceof AbortError || error instanceof RequestTimeoutError) return error;
+  return new MemoryApiError({statusCode, detail: 'response did not contain valid JSON'});
 }
 
 /** Match Python truthiness for optional JSON diagnostic message/code fields. */
@@ -151,15 +153,172 @@ function diagnosticText({value}:{value:unknown}):string {
   if(value===true)return 'True';if(value===false)return 'False';
   return value!==null&&typeof value==='object'?JSON.stringify(value):String(value);
 }
+
+const JSON_ESCAPE = /\\(?:u([0-9A-Fa-f]{4})|(["\\/bfnrt]))/g;
+const JSON_SIMPLE_ESCAPES: Record<string, string> = {
+  '"': '"', '\\': '\\', '/': '/', b: '\b', f: '\f', n: '\n', r: '\r', t: '\t',
+};
+/** Decode JSON string escapes leniently, leaving anything else as it is. */
+function jsonUnescaped(text: string): string {
+  return text.replace(JSON_ESCAPE, (_match, hex: string | undefined, simple: string | undefined) =>
+    hex ? String.fromCharCode(parseInt(hex, 16)) : JSON_SIMPLE_ESCAPES[simple as string] as string);
+}
+/** Decode runs of percent escapes as UTF-8, as Python's unquote does. */
+function percentDecoded(text: string): string {
+  return text.replace(/(?:%[0-9A-Fa-f]{2})+/g, run => new TextDecoder().decode(
+    Uint8Array.from(run.match(/%[0-9A-Fa-f]{2}/g) as string[], escape => parseInt(escape.slice(1), 16))));
+}
+/** The text as written and after up to two rounds of URL or JSON decoding. */
+function decodedViews(text: string): Set<string> {
+  const views = new Set([text]);
+  for (let round = 0; round < 2; round += 1) {
+    for (const view of [...views]) {
+      views.add(percentDecoded(view));
+      views.add(jsonUnescaped(view));
+    }
+  }
+  return views;
+}
+
+/**
+ * Remove the presenting key if it appears in a diagnostic.
+ *
+ * Known spellings of the key are replaced where they appear. If the key can
+ * still be recovered by URL or JSON decoding (an encoding no spelling covers),
+ * the whole text is withheld.
+ */
+function redactDiagnostic({value, authorization}: {value: string; authorization: string}): string {
+  const secrets = [authorization];
+  if (/^bearer /i.test(authorization)) {
+    secrets.push(authorization.slice('Bearer '.length).trim());
+  }
+  const escapeLiteral = (text: string): string => text.replace(/[.*+?^$(){}|[\]\\]/g, '\\$&');
+  const patterns: Array<[pattern: string, length: number]> = [];
+  for (const secret of secrets) {
+    if (!secret) continue;
+    // RFC 3986 percent-encoding (Python's quote(safe='')) and encodeURIComponent.
+    const component = encodeURIComponent(secret);
+    const rfc3986 = component.replace(/[!'()*]/g, character =>
+      '%' + character.charCodeAt(0).toString(16).toUpperCase());
+    for (const encoded of [rfc3986, component]) {
+      // Fold the hex digits in percent escapes, keeping the key case-sensitive.
+      const percentPattern = escapeLiteral(encoded).replace(/%[0-9A-F]{2}/g, escape =>
+        escape.replace(/[A-F]/g, digit => '[' + digit + digit.toLowerCase() + ']'));
+      patterns.push([percentPattern, encoded.length]);
+    }
+    const json = JSON.stringify(secret).slice(1, -1);
+    // Also cover JSON serializers that escape non-ASCII UTF-16 code units.
+    const asciiJson = json.replace(/[\u007f-\uffff]/g, character =>
+      '\\u' + character.charCodeAt(0).toString(16).padStart(4, '0'));
+    const escaped = [json, asciiJson];
+    // JSON may also escape "/" as "\/".
+    escaped.push(...escaped.map(spelling => spelling.replace(/\//g, '\\/')));
+    for (const spelling of [secret, ...escaped]) {
+      patterns.push([escapeLiteral(spelling), spelling.length]);
+    }
+  }
+  if (patterns.length) {
+    // Prefer the full bearer value and longer escaped spellings at each position.
+    patterns.sort((left, right) => right[1] - left[1]);
+    value = value.replace(new RegExp(patterns.map(([pattern]) => pattern).join('|'), 'g'), '[redacted]');
+    const views = decodedViews(value);
+    if (secrets.some(secret => secret && [...views].some(view => view.includes(secret)))) return '[redacted]';
+  }
+  return value.replace(/(https?:\/\/)[^/\s@]+@/g, '$1[redacted]@');
+}
+
+function malformedStructuredError(response: Response): MemoryApiError {
+  return new MemoryApiError({
+    statusCode: response.status, detail: 'deployment API returned a malformed structured error', response,
+  });
+}
+
+/** Inspect the reserved outage code before any route or status fallback. */
+function inspectApiEnvelope({payload, response, authorization}: {
+  payload: unknown; response: Response; authorization: string;
+}) {
+  const statusCode = response.status;
+  const envelope = payload !== null && typeof payload === 'object' && !Array.isArray(payload)
+    ? payload as Record<string, unknown> : undefined;
+  const detail = envelope?.detail;
+  const fields = detail !== null && typeof detail === 'object' && !Array.isArray(detail)
+    ? detail as Record<string, unknown> : undefined;
+  const code = 'object_store_unavailable';
+  if (envelope && (envelope.code === code || fields?.code === code)) {
+    const requestId = fields?.request_id;
+    if (statusCode !== 503 || Object.keys(envelope).length !== 1
+      || fields?.code !== code
+      || Object.keys(fields).length !== (requestId === undefined ? 3 : 4)
+      || typeof fields.message !== 'string' || fields.message.length === 0
+      || typeof fields.retryable !== 'boolean'
+      || (requestId !== undefined && typeof requestId !== 'string')) {
+      throw malformedStructuredError(response);
+    }
+    throw new MemoryApiError({
+      statusCode, detail: redactDiagnostic({value: fields.message, authorization}),
+      code, retryable: fields.retryable, response,
+      requestId: requestId ? redactDiagnostic({value: requestId, authorization}) : requestId,
+    });
+  }
+  return {envelope, fields};
+}
+
+/** Recover only an envelope candidate after strict JSON or precision validation fails. */
+function unparsedEnvelope({text, error}: {text: string; error: unknown}): unknown {
+  if (!text.trimStart().startsWith('{')) return undefined;
+  // Python's JSON parser also accepts NaN and infinities. Leave strings alone
+  // and use null for those tokens when detecting a malformed reserved error.
+  const candidate = error instanceof SyntaxError ? text.replace(
+    /"(?:[^"\\]|\\[\s\S])*"|-?Infinity\b|\bNaN\b/g,
+    token => token.startsWith('"') ? token : 'null',
+  ) : text;
+  try { return JSON.parse(candidate) as unknown; }
+  catch { return undefined; }
+}
+
+async function decodeApiBody({response, authorization}: {response: Response; authorization: string}) {
+  const statusCode = response.status;
+  let text: string;
+  try { text = await response.text(); }
+  catch (error) {
+    if (!response.ok) throw error;
+    throw jsonResponseError({error, statusCode});
+  }
+  let payload: unknown;
+  try { payload = parseJson({text, statusCode}); }
+  catch (error) {
+    // A numeric or depth failure in the reviver must not hide a reserved code.
+    inspectApiEnvelope({payload: unparsedEnvelope({text, error}), response, authorization});
+    if (response.ok) throw jsonResponseError({error, statusCode});
+    if (error instanceof RangeError) throw malformedStructuredError(response);
+    return {text, payload: undefined, envelope: undefined, fields: undefined};
+  }
+  return {text, payload, ...inspectApiEnvelope({payload, response, authorization})};
+}
+
+/** Decode the engine's admission refusal once the reserved error is ruled out. */
+function rateLimited({response, envelope, fields}: {
+  response: Response;
+  envelope: Record<string, unknown> | undefined;
+  fields: Record<string, unknown> | undefined;
+}): RateLimited {
+  const hint = response.headers.get('retry-after');
+  const retryAfter = hint !== null && hint.trim() !== '' && Number.isFinite(Number(hint)) ? Number(hint) : undefined;
+  const code = typeof fields?.code === 'string' ? fields.code : undefined;
+  let detail = typeof envelope?.detail === 'string' ? envelope.detail : 'rate limited';
+  if (fields) {
+    const value = diagnosticValue({value: fields.message}) ? fields.message : code || detail;
+    detail = diagnosticText({value});
+  }
+  return new RateLimited({detail, code, retryAfter});
+}
+
 /** Decode issuer-account errors independently of engine-specific query envelopes. */
 export async function checkedAccountResponse({response, authorization}:{response:Response; authorization:string}):Promise<unknown> {
-  if(response.ok)return responseJson({response});
-  if(response.status===429)return checkedResponse({response,path:''});
-  const text=await response.text();let payload:unknown;
-  try{payload=parseJson({text,statusCode:response.status});}catch{payload=undefined;}
-  const envelope=payload!==null&&typeof payload==='object'&&!Array.isArray(payload)?(payload as Record<string,unknown>).detail:undefined;
-  const fields = envelope !== null && typeof envelope === 'object' && !Array.isArray(envelope)
-    ? envelope as Record<string, unknown> : undefined;
+  const {text, payload, envelope: body, fields} = await decodeApiBody({response, authorization});
+  if (response.ok) return payload;
+  if (response.status === 429) throw rateLimited({response, envelope: body, fields});
+  const envelope = body?.detail;
   const code = typeof fields?.code === 'string' ? fields.code
     : response.status === 403 && envelope === 'owner_only' ? envelope : undefined;
   let detail = text;
@@ -169,13 +328,7 @@ export async function checkedAccountResponse({response, authorization}:{response
   } else if (envelope != null) {
     detail = diagnosticText({value: envelope});
   }
-  /** Remove the presenting key if the provider echoed it in a diagnostic. */
-  const redact = (value: string): string => {
-    for (const secret of [authorization, authorization.slice('Bearer '.length)]) {
-      if (secret) value = value.replaceAll(secret, '[redacted]').replaceAll(encodeURIComponent(secret), '[redacted]');
-    }
-    return value.replace(/(https?:\/\/)[^/\s@]+@/g, '$1[redacted]@');
-  };
+  const redact = (value: string): string => redactDiagnostic({value, authorization});
   if (response.status === 403 && code === 'agent_permission_disabled') {
     throw new AgentPermissionDisabled({
       detail: redact(detail),
@@ -187,22 +340,12 @@ export async function checkedAccountResponse({response, authorization}:{response
 }
 
 /** Decode exact public errors at their bound status, without generic retry policy. */
-export async function checkedResponse({ response, path }: { response: Response; path: string }): Promise<unknown> {
-  if (response.ok) return responseJson({ response });
-  const text = await response.text();
-  let payload: unknown;
-  try { payload = parseJson({ text, statusCode: response.status }); } catch { payload = undefined; }
-  const envelope = payload !== null && typeof payload === 'object' && !Array.isArray(payload)
-    ? payload as Record<string, unknown> : undefined;
-  const detailObject = envelope?.detail !== null && typeof envelope?.detail === 'object' && !Array.isArray(envelope.detail)
-    ? envelope.detail as Record<string, unknown> : undefined;
-  if (response.status === 429) {
-    const hint = response.headers.get('retry-after');
-    const retryAfter = hint !== null && hint.trim() !== '' && Number.isFinite(Number(hint)) ? Number(hint) : undefined;
-    const code = typeof detailObject?.code === 'string' ? detailObject.code : undefined;
-    const detail = detailObject ? diagnosticText({value:diagnosticValue({value:detailObject.message})?detailObject.message:code||'rate limited'}) : typeof envelope?.detail==='string'?envelope.detail:'rate limited';
-    throw new RateLimited({ detail, code, retryAfter });
-  }
+export async function checkedResponse({response, path, authorization = ''}: {
+  response: Response; path: string; authorization?: string;
+}): Promise<unknown> {
+  const {text, payload, envelope, fields: detailObject} = await decodeApiBody({response, authorization});
+  if (response.ok) return payload;
+  if (response.status === 429) throw rateLimited({response, envelope, fields: detailObject});
   let detail = text;
   let code: string | undefined;
   const readinessFailure = path === '/readiness' && response.status >= 500 && response.status < 600;
@@ -211,18 +354,7 @@ export async function checkedResponse({ response, path }: { response: Response; 
   if (envelope && 'detail' in envelope) {
     if (Object.keys(envelope).length !== 1) detail = 'deployment API returned a malformed error envelope';
     else if (detailObject) {
-      if (
-        response.status === 503
-        && detailObject.code === 'object_store_unavailable'
-        && typeof detailObject.message === 'string'
-        && detailObject.message.length > 0
-        && typeof detailObject.retryable === 'boolean'
-      ) {
-        // D165: decode 503 object_store_unavailable before /query/* and /readiness, keeping wire retryable.
-        code = 'object_store_unavailable';
-        detail = detailObject.message;
-        retryable = detailObject.retryable;
-      } else if (path.startsWith('/query/')) {
+      if (path.startsWith('/query/')) {
         const keys = Object.keys(detailObject);
         const valid = keys.includes('code') && keys.includes('message') && keys.every(key => ['code','message','retryable','request_id'].includes(key))
           && typeof detailObject.code === 'string' && typeof detailObject.message === 'string' && detailObject.message.length > 0
@@ -262,12 +394,20 @@ export function readRoute({ method, path }: { method: string; path: string }): b
   return constants.readRoutes.some(route => route.method === method.toUpperCase() && new RegExp(route.pattern).test(path));
 }
 
-/** Only 421 or a 404 without an engine envelope indicates apparent movement. */
-export async function looksMoved({ response }: { response: Response }): Promise<boolean> {
-  if (response.status === 421) return true;
-  if (response.status !== 404) return false;
-  try {
-    const payload = await response.clone().json() as unknown;
-    return !(payload !== null && typeof payload === 'object' && !Array.isArray(payload) && 'detail' in payload);
-  } catch { return true; }
+/** Check for a misdirected response after validating the reserved error. */
+export async function looksMoved({ response, authorization }: {
+  response: Response; authorization: string;
+}): Promise<boolean> {
+  if (response.status !== 421 && response.status !== 404) return false;
+  let text: string;
+  try { text = await response.clone().text(); }
+  catch { return true; }
+  let payload: unknown;
+  try { payload = JSON.parse(text) as unknown; }
+  catch (error) {
+    inspectApiEnvelope({payload: unparsedEnvelope({text, error}), response, authorization});
+    return true;
+  }
+  const {envelope} = inspectApiEnvelope({payload, response, authorization});
+  return response.status === 421 || !(envelope && 'detail' in envelope);
 }

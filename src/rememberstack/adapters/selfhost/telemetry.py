@@ -64,8 +64,11 @@ class FanoutTelemetry:
         for sink in self._sinks[1:]:
             try:
                 sink.export_event(event=event)
-            except Exception:  # error-contract: exempt optional telemetry export
-                _logger.warning("optional telemetry event export failed", exc_info=True)
+            except Exception as error:  # error-contract: exempt optional sink
+                _logger.warning(
+                    "optional telemetry event export failed",
+                    extra={"exception_type": type(error).__name__},
+                )
 
     def export_exception(
         self, *, event: TelemetryEvent, exception: BaseException

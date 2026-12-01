@@ -57,6 +57,7 @@ from rememberstack.model import DeploymentBuildInfo
 from rememberstack.model import DocumentArchive
 from rememberstack.model import DocumentUnarchive
 from rememberstack.model import EmbeddingRequest
+from rememberstack.model import ObjectStoreUnavailableError
 from rememberstack.model import PipelineStage
 from rememberstack.ports.auth import AuthPerimeterPort
 from rememberstack.ports.model_provider import ModelProviderPort
@@ -2314,12 +2315,33 @@ class _SelfHostDocumentArchive:
         The transaction retained ordinary retry work, so a failure here leaves
         nothing stranded.
         """
-        if not self._publisher.publish_corpus(
-            deployment_id=deployment_id, doc_id=doc_id
-        ):
-            raise RuntimeError(
+        try:
+            published = self._publisher.publish_corpus(
+                deployment_id=deployment_id, doc_id=doc_id
+            )
+        except ObjectStoreUnavailableError as error:  # error-contract: raised later
+            # The in-process caller may log this traceback.
+            failure = ObjectStoreUnavailableError(
+                operation=error.operation,
+                cause_type=error.cause_type,
+                provider_code=error.provider_code,
+                provider_status_code=error.provider_status_code,
+            )
+        except Exception as error:  # error-contract: raised later
+            # The server logs uncaught failures. A provider message or corpus
+            # integrity error can include the document's filename.
+            failure = RuntimeError(
+                "Corpus publication failed during archive or unarchive."
+            )
+            failure.add_note(type(error).__name__)
+        else:
+            if published:
+                return
+            failure = RuntimeError(
                 "document changed during corpus publication; retry work retained"
             )
+        # Raise outside the catch so the ASGI stack cannot re-chain the original.
+        raise failure
 
 
 class _BuildInfo:

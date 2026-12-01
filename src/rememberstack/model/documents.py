@@ -262,9 +262,9 @@ class StoredObjectRefusedError(ValueError):
 
     ``refusal`` is the original refusal (a size mismatch, a content-type or
     metering refusal, a forgotten identity). ``raw_object_deleted`` is
-    ``True`` when the engine deleted the object because no content keeps
-    it, and ``False`` when the key is some content's raw object, which is
-    never deleted.
+    ``True`` when cleanup confirmed the staged object is gone. It is
+    ``False`` when a content owns the key or cleanup failed before deletion
+    could be confirmed.
     """
 
     def __init__(self, *, refusal: Exception, raw_object_deleted: bool) -> None:

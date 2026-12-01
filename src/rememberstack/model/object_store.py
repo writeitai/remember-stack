@@ -40,9 +40,9 @@ class ObjectStoreUnavailableError(Exception):
     """A transient S3-compatible object-store failure (D165).
 
     Direct subclass of ``Exception`` with a fixed, content-free message
-    (D158 Rule 4) and closed-allowlist diagnostic attributes. Always raised
-    with ``from error`` so ``__cause__`` preserves the underlying provider
-    or transport exception for local/operator inspection.
+    (D158 Rule 4) and closed-allowlist diagnostic attributes. The adapter
+    chains the provider or transport exception for local debugging. The
+    in-process archive capability suppresses that chain at its boundary.
     """
 
     code: ClassVar[str] = "object_store_unavailable"
@@ -60,3 +60,30 @@ class ObjectStoreUnavailableError(Exception):
         self.cause_type = cause_type
         self.provider_code = provider_code
         self.provider_status_code = provider_status_code
+
+
+def object_store_outage_metadata(error: BaseException) -> dict[str, str | int]:
+    """Find safe outage fields even when a secondary error interrupted cleanup."""
+    pending = [error]
+    seen: set[int] = set()
+    while pending:
+        cause = pending.pop()
+        if id(cause) in seen:
+            continue
+        seen.add(id(cause))
+        if isinstance(cause, ObjectStoreUnavailableError):
+            fields: dict[str, str | int] = {
+                "object_store_error_code": cause.code,
+                "cause_type": cause.cause_type,
+                "operation": cause.operation,
+            }
+            if cause.provider_code is not None:
+                fields["provider_code"] = cause.provider_code
+            if cause.provider_status_code is not None:
+                fields["provider_status_code"] = cause.provider_status_code
+            return fields
+        if cause.__context__ is not None:
+            pending.append(cause.__context__)
+        if cause.__cause__ is not None:
+            pending.append(cause.__cause__)
+    return {}

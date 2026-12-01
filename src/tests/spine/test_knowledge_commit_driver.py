@@ -5,6 +5,7 @@ from collections.abc import Mapping
 from collections.abc import Sequence
 from decimal import Decimal
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from threading import Barrier
 from threading import Lock
 from uuid import UUID
@@ -17,6 +18,8 @@ import pytest
 from sqlalchemy import create_engine
 from sqlalchemy import text
 from sqlalchemy.engine import Engine
+from sqlalchemy.exc import DBAPIError
+from sqlalchemy.pool import NullPool
 
 from rememberstack.adapters.selfhost import LocalGitRepository
 from rememberstack.adapters.selfhost.git import KRepositoryMovedError
@@ -24,6 +27,7 @@ from rememberstack.core import knowledge_content_hash
 from rememberstack.core import KnowledgeAuthoredDeclarationError
 from rememberstack.core import KnowledgePageValidationError
 from rememberstack.model import DeploymentBootstrapInput
+from rememberstack.model import Forget
 from rememberstack.model import KnowledgeArtifactCreate
 from rememberstack.model import KnowledgeCommitCycleResult
 from rememberstack.model import KnowledgeCompilationWrite
@@ -40,11 +44,13 @@ from rememberstack.model import KRevision
 from rememberstack.ports import KGitRemotePort
 from rememberstack.spine import DeploymentBootstrapper
 from rememberstack.spine import ForgetCatalog
+from rememberstack.spine import knowledge as knowledge_module
 from rememberstack.spine import KnowledgeCommitBusyError
 from rememberstack.spine import KnowledgeCompilationError
 from rememberstack.spine import KnowledgeControlPlane
 from rememberstack.spine.settings import load_database_settings
 from rememberstack.workers import ForgetKnowledgeEraser
+from rememberstack.workers import knowledge_driver
 from rememberstack.workers import KnowledgeAuthoredSynchronizer
 from rememberstack.workers import KnowledgeCommitDriver
 from rememberstack.workers import KnowledgeCommitSettings
@@ -330,6 +336,46 @@ def test_cycle_compiles_dependencies_and_publishes_once(graph: _CompileGraph) ->
     assert [request.artifact.artifact_id for request in compiler.requests] == list(
         graph.artifact_ids
     )
+
+
+@pytest.mark.parametrize("cycle_fails", [False, True])
+def test_checkout_cleanup_keeps_any_cycle_error(
+    graph: _CompileGraph,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    cycle_fails: bool,
+) -> None:
+    remote = _GitRemote(files=graph.old_files)
+    remote.fail_publish = cycle_fails
+    cleanup_error = PermissionError("could not unlink private-checkout-canary.md")
+
+    class FailingCheckoutCleanup(TemporaryDirectory):
+        def cleanup(self) -> None:
+            super().cleanup()
+            raise cleanup_error
+
+    monkeypatch.setattr(knowledge_driver, "TemporaryDirectory", FailingCheckoutCleanup)
+
+    if not cycle_fails:
+        with pytest.raises(PermissionError) as raised:
+            _run(graph=graph, remote=remote, compiler=_Compiler())
+        assert raised.value is cleanup_error
+        return
+
+    with pytest.raises(RuntimeError, match="simulated git push failure") as raised:
+        _run(graph=graph, remote=remote, compiler=_Compiler())
+
+    assert raised.value.__context__ is None
+    (record,) = [
+        record
+        for record in caplog.records
+        if record.__dict__.get("error_code")
+        == "knowledge_cycle_checkout_cleanup_failed"
+    ]
+    assert record.__dict__["exception_type"] == "PermissionError"
+    assert record.__dict__["deployment_id"] == str(_DEPLOYMENT_ID)
+    assert record.exc_info is None
+    assert "private-checkout-canary.md" not in caplog.text
 
 
 def test_disjoint_sibling_writers_run_in_one_bounded_parallel_wave(
@@ -705,6 +751,70 @@ def test_second_driver_cannot_enter_deployment_commit_cycle(
         with pytest.raises(KnowledgeCommitBusyError):
             with competing.commit_lease(deployment_id=_DEPLOYMENT_ID):
                 pytest.fail("competing driver unexpectedly acquired the commit lease")
+
+
+def test_a_lost_commit_lease_does_not_replace_the_cycle_error(
+    graph: _CompileGraph,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """A release that finds the lease lost is logged; the cycle error propagates."""
+    cycle_error = RuntimeError("simulated cycle failure")
+    # Release the lock, but report it as already lost (NOT is never constant-folded).
+    monkeypatch.setattr(
+        knowledge_module,
+        "_RELEASE_COMMIT_LEASE",
+        text(
+            "SELECT NOT pg_advisory_unlock(hashtextextended('k-commit:'"
+            " || CAST(:deployment_id AS text), 0))"
+        ),
+    )
+
+    with (
+        pytest.raises(RuntimeError) as raised,
+        graph.control.commit_lease(deployment_id=_DEPLOYMENT_ID),
+    ):
+        raise cycle_error
+
+    assert raised.value is cycle_error
+    (record,) = [
+        record
+        for record in caplog.records
+        if record.__dict__.get("error_code") == "k_commit_lease_release_failed"
+    ]
+    assert record.__dict__["exception_type"] == "KnowledgeCompilationError"
+    assert record.__dict__["deployment_id"] == str(_DEPLOYMENT_ID)
+    assert record.exc_info is None
+    with pytest.raises(KnowledgeCompilationError, match="lease was lost"):
+        with graph.control.commit_lease(deployment_id=_DEPLOYMENT_ID):
+            pass
+
+
+@pytest.mark.parametrize("cycle_fails", [False, True])
+def test_a_failed_lease_release_never_leaves_the_lock_held(
+    graph: _CompileGraph, monkeypatch: pytest.MonkeyPatch, cycle_fails: bool
+) -> None:
+    """A release that errors before unlocking drops its session, lock included."""
+    with monkeypatch.context() as patch:
+        patch.setattr(knowledge_module, "_RELEASE_COMMIT_LEASE", text("SELECT 1/0"))
+        with pytest.raises(RuntimeError if cycle_fails else DBAPIError):
+            with graph.control.commit_lease(deployment_id=_DEPLOYMENT_ID):
+                if cycle_fails:
+                    raise RuntimeError("simulated cycle failure")
+    # Without the invalidation the pooled session would still hold the lock,
+    # which only another session can see (advisory locks are re-entrant).
+    other = create_engine(graph.engine.url, poolclass=NullPool)
+    try:
+        with other.connect() as connection:
+            assert connection.execute(
+                text(
+                    "SELECT pg_try_advisory_lock(hashtextextended('k-commit:'"
+                    " || CAST(:d AS text), 0))"
+                ),
+                {"d": _DEPLOYMENT_ID},
+            ).scalar_one()
+    finally:
+        other.dispose()
 
 
 def test_driver_quarantines_direct_body_drift_before_compilation(
@@ -1192,6 +1302,58 @@ def test_a_waiting_page_holds_up_neither_redaction_nor_compilation(
             {"p": second},
         ).scalar_one()
     assert graph.control.authored_review_state(artifact_id=second_id).redaction_required
+
+
+def test_redaction_bookkeeping_failure_keeps_the_authored_cycle_error(
+    graph: _CompileGraph,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    authored = "private-agreement-canary.md"
+    repository = _truth(root=tmp_path, files=graph.old_files)
+    outside = tmp_path / "outside.md"
+    outside.write_text("# Outside checkout\n", encoding="utf-8")
+    (repository / authored).symlink_to(outside)
+    _commit(repository=repository, message="invalid authored path")
+    forget_id = _waiting_forget(
+        graph=graph, doc_id=uuid4(), fact_id=uuid4(), path=authored
+    )
+    redactions = _redactions(graph, repository)
+    record_error = RuntimeError("could not update the forget record")
+
+    def fail_erase(**_: object) -> None:
+        raise OSError(f"history rewrite failed for {authored}")
+
+    def fail_record(self: ForgetCatalog, *, forget: Forget, code: str) -> None:
+        assert forget.forget_id == forget_id
+        assert code == "OSError"
+        raise record_error
+
+    monkeypatch.setattr(redactions, "erase", fail_erase)
+    monkeypatch.setattr(ForgetCatalog, "record_error", fail_record)
+    with pytest.raises(KnowledgeCompilationError, match=authored) as primary:
+        _run(
+            graph=graph,
+            remote=_local(repository),
+            compiler=_Compiler(),
+            redactions=redactions,
+        )
+
+    assert primary.value.__context__ is None
+    assert _forget_state(graph=graph, forget_id=forget_id) == (
+        "waiting_for_redaction",
+        [authored],
+    )
+    (secondary,) = [
+        record
+        for record in caplog.records
+        if record.__dict__.get("error_code") == "forget_redaction_bookkeeping_failed"
+    ]
+    assert secondary.__dict__["exception_type"] == "RuntimeError"
+    assert secondary.__dict__["forget_id"] == str(forget_id)
+    assert secondary.exc_info is None
+    assert authored not in caplog.text
 
 
 def _log_count(repository: Path, path: str) -> int:

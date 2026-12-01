@@ -41,8 +41,8 @@ Graviton, Ampere) runs them natively, without emulation:
 
 | Image | Used by |
 |---|---|
-| `ghcr.io/writeitai/remember-stack:0.22.9` | The API, the workers and `setup` |
-| `ghcr.io/writeitai/remember-stack-postgres:18-0.22.9` | PostgreSQL |
+| `ghcr.io/writeitai/remember-stack:0.22.10` | The API, the workers and `setup` |
+| `ghcr.io/writeitai/remember-stack-postgres:18-0.22.10` | PostgreSQL |
 
 Compose pulls both from GitHub Container Registry. It builds an image from
 source (`Dockerfile` or `Dockerfile.postgres`) only when the pull fails, or
@@ -120,8 +120,13 @@ to it through the S3 API with path-style addressing and SigV4 signing. Immutable
 publication uses complete-object replacement, streaming large files through multipart
 uploads, with digest metadata and paged listings. The project's checks exercise SeaweedFS
 and real MinIO adapter contracts. Another S3-compatible store has to support
-path-style requests, conditional writes and user metadata on objects. Complete-object replacement, multipart streaming and fully paged listings
-are also required for the corpus. A forget reads the bucket's versioning policy;
+path-style requests, conditional writes and user metadata on objects. Reads and
+writes fail if a bucket requires a different region. The engine sends each
+request to the configured endpoint without following region redirects. The
+environment-based launcher uses one signing region for all three buckets
+(`REMEMBERSTACK_MINIO_REGION`, default `us-east-1`). Complete-object
+replacement, multipart streaming and fully paged listings are also required
+for the corpus. A forget reads the bucket's versioning policy;
 when versions are retained, it must list, read and delete every matching object
 version and delete marker. Grant those operations to the purge adapter. A failed
 retained-version purge fails that sweep, which is retried until it succeeds.

@@ -3,7 +3,7 @@
 The ledger is the sole work-truth (D12/D67): enqueue is idempotent on the
 (deployment, target, stage, component version) key; claiming uses SKIP LOCKED
 over the (deployment, stage, lane) route; attempts count handler executions that
-actually began; failures keep their full traceback; the DLQ is
+actually began; failures keep the runner's diagnostic; the DLQ is
 status='dead_letter' rows; billed calls copy their attribution from the locked
 running row and callers can never supply it.
 """
@@ -776,7 +776,7 @@ class WorkLedger:
         retryable: bool,
         dependency_unavailable: bool = False,
     ) -> datetime | None:
-        """Record a failed attempt with its full traceback; never bury it (core value 6).
+        """Record a failed attempt with the runner's diagnostic (core value 6).
 
         A retryable failure with attempts remaining schedules a retry backoff
         (status failed, defer_reason retry_backoff, not_before in the future) and

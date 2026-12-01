@@ -195,6 +195,19 @@ covers:
   different forget that shared the bytes keeps its guard. Syncs never set the flag. Erasure law concerns what is stored now; storing
   the data again later is a new, deliberate decision, which the flag makes explicit.
 
+**Refused writes under another lineage.** A forget can land between the guard's
+preflight and registration checks. If immediate deletion fails, a copy can remain
+outside the forgotten document's prefix. Giving the sweep the other lineage's
+prefix risks deleting that lineage's converted Markdown and media. Giving it the
+exact key still races a deliberate re-add that registers the same key. Recording
+either locator can also fail while the storage outage is in progress. E0 keeps
+immediate deletion, preserves the guard refusal and logs safe metadata on cleanup
+failure. The attempted lineage's own forget covers its prefix if the lineage
+is registered. If a refused first ingest rolls back the catalog entry, the
+copy is orphaned under an unused raw-store prefix. A forget for that ID returns
+`404 document_not_found` while the catalog entry is absent, so cleanup requires
+access to the raw store.
+
 ### 3.7 Authored knowledge pages
 
 D46 splits knowledge pages into compiled pages (the engine writes them from facts and

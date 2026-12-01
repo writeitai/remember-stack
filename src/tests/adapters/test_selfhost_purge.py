@@ -2,6 +2,8 @@
 
 from pathlib import Path
 
+import pytest
+
 from rememberstack.adapters.selfhost import LocalFSObjectStore
 from rememberstack.adapters.selfhost import SelfHostProjectionPurger
 from rememberstack.model import ObjectKey
@@ -23,7 +25,7 @@ def test_local_object_purge_is_exact_prefix_aware_and_idempotent(
 
 
 def test_local_suffix_erasure_repeats_and_reports_what_it_removed(
-    tmp_path: Path,
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
 ) -> None:
     """D159 §3.3 step 3: suffix folders, listing navigation, then nothing left."""
     store = LocalFSObjectStore(root=tmp_path / "corpus")
@@ -35,7 +37,7 @@ def test_local_suffix_erasure_repeats_and_reports_what_it_removed(
     class _Sessions:
         def invalidate(self, *, paths: tuple[str, ...], **_: object) -> None:
             invalidated.append(paths)
-            raise RuntimeError("an offline session never holds a forget open")
+            raise RuntimeError(f"unable to invalidate {paths!r}")
 
     adapter = SelfHostProjectionPurger(
         publisher=publisher, object_purger=store, caches=_Sessions()
@@ -63,3 +65,11 @@ def test_local_suffix_erasure_repeats_and_reports_what_it_removed(
         assert not adapter.erase_document(
             deployment_id=forgotten.deployment_id, doc_id=forgotten.doc_id
         )
+    assert forgotten.path not in caplog.text
+    records = [
+        record
+        for record in caplog.records
+        if getattr(record, "error_code", None) == "forget_mount_invalidation_failed"
+    ]
+    assert records
+    assert all(record.exc_info is None for record in records)

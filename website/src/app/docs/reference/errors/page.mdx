@@ -36,9 +36,17 @@ Branch on the status and the code or string, not on `message`.
 The `remember` Python client raises `remember.MemoryApiError` for all of
 them, with `status_code` (`0` for a network failure), `detail` (the string, or
 the message), `code` (set on `/query/*` routes when the body carries a
-known code at its expected status, and for HTTP `503` `object_store_unavailable`
-on any route), and `retryable` (from the wire boolean on `503`
-`object_store_unavailable`, `/query/*` and `/readiness` errors). A `429` raises its subclass
+known code at its expected status), and `retryable` (a diagnostic on
+`/query/*` and `/readiness` errors). Both SDKs accept the reserved code
+`object_store_unavailable` on any route only with HTTP `503`, a non-empty
+`message`, and a boolean `retryable` in the structured `detail` envelope. Both
+SDKs preserve the wire boolean and an optional string `request_id` from
+`detail`. Both redact the presenting credential from the message and request
+ID, including percent-encoded and JSON-escaped spellings; if the credential can
+still be recovered by URL or JSON decoding, the whole message or request ID is
+replaced with `[redacted]`. A malformed outage
+envelope raises a plain `MemoryApiError` with the actual status and no code or
+retry hint, before host rediscovery or readiness polling. An ordinary admission `429` raises
 `remember.RateLimited`, whose `code` is `rate_limited` or
 `concurrency_limited` and whose `retry_after` holds the `Retry-After`
 seconds. An `unknown_tag` raises its subclass `remember.UnknownTag`, whose
@@ -59,7 +67,7 @@ their code in `code`. `wait_for_readiness` raises
 | `403` | `credential is for another deployment` | The credential is valid for a different deployment. | Use the token issued for this deployment, or the right `REMEMBER_API_URL`. |
 | `403` | `credential may not perform this operation` | The credential's scope does not cover the route (for example a `read` credential on `POST /ingest` or `POST /documents/{doc_id}/archive`, or an `ingest` credential on `GET /deployment`). | Use a `write` credential. See [Scopes](/docs/reference/http-api#scopes). |
 | `404` | `Not Found` | No such route (includes `/connectors*` and `/openapi.json`, which a stock deployment does not serve). | Check the path. |
-| `404` | `document_not_found` | `POST /documents/{doc_id}/archive` or `/unarchive` for a document that does not exist, or a period, reference or section route for a document that does not exist or is forgotten; `POST /documents/{doc_id}/forget` for a document that never existed (forgetting a forgotten document again answers `200` with its record). | Do not retry; check the id with `GET /documents`. |
+| `404` | `document_not_found` | `POST /documents/{doc_id}/archive` or `/unarchive` for a document that does not exist, or a period, reference or section route for a document that does not exist or is forgotten. `POST /documents/{doc_id}/forget` returns this for an unknown catalog ID. A repeat forget answers `200` with its existing record. | Check the ID with `GET /documents`. |
 | `404` | `forget_not_found` | `GET /forgets/{forget_id}` for a forget record that does not exist. | Check the id with `GET /forgets`. |
 | `404` | `version_not_found` | A period or reference route for a version that is not a live version of the document. | Check the `version_id`. |
 | `404` | `chunk_not_found` | `POST /documents/references` with a `chunk_id` that does not exist or whose document is deleted. | Check the id. |
@@ -68,8 +76,8 @@ their code in `code`. `wait_for_readiness` raises
 | `404` | `{"code": "saved_query_not_found", …}` | No saved query or version by that name. | Check `GET /query/saved`. |
 | `405` | `Method Not Allowed` | Right path, wrong method. | Check the method. |
 | `409` | `{"code": "layer_unavailable", …}` | A read needs a [processing layer](/docs/concepts/pipeline#processing-layers) (`layer`) the deployment does not process. | Use a read of a served layer, or ask the operator to switch the layer on. |
-| `409` | `{"code": "document_forgotten", "forget_id": …, "forgotten_at": …}` | `POST /ingest` of bytes or a source identity (`source_kind` + `source_ref`) that belongs to a forgotten document. | Do not retry. To add the content back on purpose, send the ingest again with `allow_forgotten=true`. |
-| `409` | `{"code": "forget_not_complete", "forget_id": …}` | `POST /ingest` with `allow_forgotten=true` while the matching forget is still `erasing`. Nothing was stored. | Retry once `GET /forgets/{forget_id}` no longer shows `erasing`. |
+| `409` | `{"code": "document_forgotten", "forget_id": …, "forgotten_at": …}` | `POST /ingest` refused version registration for bytes or a source identity (`source_kind` + `source_ref`) that belongs to a forgotten document. See [upload cleanup](/docs/reference/http-api/ingest#adding-forgotten-content-back). | To add the content back on purpose, send the ingest again with `allow_forgotten=true`. |
+| `409` | `{"code": "forget_not_complete", "forget_id": …}` | `POST /ingest` with `allow_forgotten=true` refused version registration while the matching forget is still `erasing`. See [upload cleanup](/docs/reference/http-api/ingest#adding-forgotten-content-back). | Retry once `GET /forgets/{forget_id}` no longer shows `erasing`. |
 | `409` | `{"code": "version_key_conflict", …}` | `POST /ingest` with a `version_key` that already names another version of the document (`version_id`), or the latest version with other bytes. Nothing was stored. | Use a new key, or none. To put an older edition back in force, declare a period on it. |
 | `409` | `{"code": "effective_period_conflict", …}` | `POST /ingest` or `PUT …/effective-periods` with a start another version of the document already declares (`version_id`). Nothing was changed. | Correct the other version's periods first, or choose another start. |
 | `409` | `{"code": "conflict", "message": …}` | `POST /tags` or `PATCH /tags/{tag_id}` with a name another tag already has, in any letter case. | Use the existing tag, or choose another name. |

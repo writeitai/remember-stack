@@ -7829,6 +7829,11 @@ fact child).
 > D74's per-document corpus erasure/replay uses the separately durable manifest store.
 > No hosted scheduler or correctness authority is added to this repository.
 
+> **Amended by [D165](#d165-classify-transient-object-store-failures-as-objectstoreunavailableerror) (2026-12-01).**
+> Direct-upload copies and refused objects are deleted through durable discard items, never in
+> the request, and the per-key serialization of registration and discard is no longer required
+> (marked inline below).
+
 **Status:** accepted (owner direction 2026-11-06, relaunch plan phase 2 item c). Merged
 as D144 in #531 and renumbered the same day to avoid colliding with decisions being written
 in parallel. D144 is unused; D145 is the claim-lease decision, D146 the stage-class worker
@@ -7951,17 +7956,32 @@ deployment's values into another's work.
      first one recorded, and only that one is purged by hard forget; so when identical
      bytes are already stored under another key, that version answers and every ingest
      path (`ingest`, `ingest_observed`, `ingest_stored`) deletes the copy it wrote or was
-     given. Callers never delete registered objects. A refusal (declared size, content type,
+     given (*amended by [D165](#d165-classify-transient-object-store-failures-as-objectstoreunavailableerror),
+     2026-12-01: through a durable discard item committed with the registration and deleted by a
+     worker, never in the request; a refused object also gets an item, and `raw_object_deleted`
+     means that item was committed*). Callers never delete registered objects. A refusal (declared size, content type,
      managed metering, a forgotten identity, invalid metadata) raises
      `StoredObjectRefusedError(refusal, raw_object_deleted)`: the engine deletes the refused
-     object unless a content keeps the key as its raw object (only the engine knows; a
-     refused re-registration of a registered key keeps it), so refused uploads do not stay
-     in storage unbilled. Storage and database failures delete nothing, so a retry can
-     succeed. `UploadIngestor.discard_unregistered(deployment_id, key) -> bool` applies the
+     object (*by a D165 discard item, 2026-12-01; `raw_object_deleted` means the item was
+     committed*) unless a content keeps the key as its raw object.
+     **Staged-key guarantee amended 2026-12-01 by
+     [D165](#d165-classify-transient-object-store-failures-as-objectstoreunavailableerror).**
+     Storage and database failures while streaming and classifying the staged object,
+     before refusal cleanup or commit, leave the key intact for retry. A refusal or
+     `ForgetNotCompleteError` for a forget still erasing triggers staged-key cleanup
+     and stays the raised error if cleanup fails. `ForgetNotCompleteError` keeps its
+     forget ID. A refusal's `raw_object_deleted=False` means deletion was unconfirmed
+     or a content keeps the key. A failure during post-commit cleanup can happen after
+     the staged key has been deleted. Registration has completed, and its receipt or
+     registered version is authoritative.
+     `UploadIngestor.discard_unregistered(deployment_id, key) -> bool` applies the
      same rule on its own, for a host sweeping uploads that were abandoned before
      registration (unregistered bytes would escape hard forget): it deletes the object
      unless a content keeps the key and returns whether it did. The caller serializes
-     registration and discard per key. The declared size must
+     registration and discard per key (*superseded by D165, 2026-12-01: `discard_unregistered`
+     records a discard item, and a discarded key is never made the kept object, so no
+     serialization is needed; `ingest_stored` of a discarded key is refused unless its content is
+     already kept under another key*). The declared size must
      match, and the uploader chooses the storage class (D51 routing is not applied). A
      metered deployment measures the version in the convert stage, as for every ingest
      path (D150); registration itself measures nothing.
@@ -8736,6 +8756,14 @@ existing `REMEMBERSTACK_SENTRY_DSN` adapter stays unchanged), PostHog (a
 short handler calling its SDK) or OpenTelemetry (its logging handler or
 zero-code agent). The engine docs show each in a few lines.
 
+**D165 amendment (2026-12-01).** The Sentry adapter clause above predates
+metadata-only worker events. The built-in `REMEMBERSTACK_SENTRY_DSN` adapter
+now reports those failures from `worker.run` telemetry with the original
+exception class and available safe outage fields as tags. This covers typed
+storage outages and corpus publication, corpus reconciliation and forget
+failures. The raise-or-log contract and operator control of delivery apply
+to these failures. [D165](#d165-classify-transient-object-store-failures-as-objectstoreunavailableerror)
+
 One CI rule checks that every `except` catching a failure class raises,
 logs at ERROR with a code, or carries an explicit `# error-contract:`
 comment.
@@ -8781,11 +8809,10 @@ no deprecation).
   ingest. A connector that sees a source deletion archives.
 - **Forget** — "this should not be here". One transaction hides the document (the tombstone
   every engine read already filters, so its passages and claims vanish at once) and records the
-  forget; copies published elsewhere go with the first sweep. A background job then sweeps everything
-  derived from it, keyed only by its IDs and hashes, from PostgreSQL, object storage, the
-  corpus filesystem and the knowledge plane, waits a quiet period, and sweeps again until a
-  sweep finds nothing. Authored pages and sidecars that still cite the document are the one
-  thing that waits, for their owner's edit.
+  forget. A background job uses the document's IDs and hashes to find and remove copies
+  from PostgreSQL, object storage, the corpus filesystem and the knowledge plane. It waits
+  a quiet period and sweeps again until it finds nothing. Authored pages and sidecars that
+  still cite the document wait for their owner's edit.
 
 Forget adds no lock, barrier, admission gate or startup step beyond the lineage row lock ingest
 already takes; nothing else waits for it. Its record is one content-free PostgreSQL row, which
@@ -8798,9 +8825,9 @@ record.
 deployment-wide outage per forget, a refusal while authored pages cite the document, a replay of
 every forget on every start, a separate store whose loss stops the deployment, and a permanent
 ingest guard. A first replacement fenced one document with per-writer locks; review showed each
-lock could miss a writer or be held too long. Hiding first and sweeping until clean is correct
-regardless of timing, because reads never show a hidden document and a repeatable sweep removes
-whatever is written late.
+lock could miss a writer or be held too long. Hiding first keeps the document out of reads.
+Repeating the sweep removes late writes it can locate from the document's IDs and hashes,
+provided writers stop within the quiet period.
 
 **Consequences.** Compiled K pages become a replaceable snapshot with no Git history (a
 one-time migration strips their legacy history), so forget rewrites history only for authored
@@ -8808,9 +8835,14 @@ pages. Forget records are immutable; a flagged re-add records the guard entries 
 gets a fresh document ID. The D141 TypeScript parity inventory still lists `delete_document`
 until the code PR regenerates it; this decision is authoritative meanwhile.
 
-**Stated limits.** PostgreSQL erasure is logical; K erasure follows citations; client caches
-(FUSE tools, remember.dev clients) clear on their own expiry; a worker that keeps writing longer
-than the quiet period without its lease is outside the guarantee.
+**Stated limits.** PostgreSQL erasure is logical. K erasure follows citations. Client caches
+(FUSE tools, remember.dev clients) clear on their own expiry. A worker that keeps writing longer
+than the quiet period without its lease is outside the guarantee. If cleanup fails after the
+forget guard refuses a first ingest, bytes can remain under an unregistered object prefix
+outside the sweep for the original forget. Forgetting the attempted document ID returns
+`404 document_not_found` while it has no catalog entry. Removing those bytes requires access
+to raw storage.
+[Full erasure limits](plan/designs/archive_and_forget_design.md#39-stated-limits).
 
 **Supersedes.** D135 (public delete removed; its cascade, episode identity and late-work
 retirement survive as archive's cascade). D74 (manifest port and store, global barrier and
@@ -9032,7 +9064,9 @@ is recorded separately as an unchosen proposal with its adoption trigger.
 
 ## D165. Classify transient object-store failures as `ObjectStoreUnavailableError`
 
-**Status:** accepted; implemented. **Date:** 2026-11-29.
+**Status:** accepted; implemented. **Date:** 2026-11-29. **Amended 2026-12-01** (accepted; not yet
+implemented): the ingest-retry clause below (a `503` after the commit) is replaced by the note at the
+end of this entry; the rest stays binding.
 **Extends:** D158 (adds the HTTP and in-process MCP `object_store_unavailable` boundaries).
 **Refines:** D155 / E0 object-store adapter contract.
 
@@ -9048,7 +9082,7 @@ including HTTP-200 `CompleteMultipartUpload` XML errors) and transient botocore 
 exceptions (`EndpointConnectionError`, `ConnectTimeoutError`, `ProxyConnectionError`,
 `ReadTimeoutError`, `ConnectionClosedError`, `ResponseStreamingError`, `IncompleteReadError`,
 explicitly excluding `SSLError`) across all network S3 calls and `StreamingBody.read()` to
-`ObjectStoreUnavailableError`. Existing semantic paths (`409`/`412` → `ObjectAlreadyExistsError`,
+`ObjectStoreUnavailableError`. Existing semantic paths (`412 PreconditionFailed` → `ObjectAlreadyExistsError`,
 `404`/absence → `FileNotFoundError`/`None`/`False`/no-op, `501`/`NotImplemented` →
 `provider_managed`/`False` on upload/version listing and raw `ClientError` elsewhere) and permanent
 failures (`AccessDenied`, `NoSuchBucket`, `BadDigest`, `SSLError`, credentials, `before_write`
@@ -9061,23 +9095,68 @@ connection pool and avoid duplicate or mid-stream retry layers while relying on 
 HTTP callers for retries. HTTP (`surfaces/http_api.py`) handles `ObjectStoreUnavailableError` with
 HTTP `503` and `{"detail": {"code": "object_store_unavailable", "message": "object store temporarily unavailable", "retryable": true}}`,
 logged once at `ERROR` (`error_code="object_store_unavailable"`, `exc_info=None`, metadata-only
-`extra` per D158 Rules 1 and 4); Python and TypeScript SDKs decode `object_store_unavailable` first
-(before `/query/*` and `/readiness`), at HTTP `503` only and taking `retryable` from the wire
-value, without enabling automatic write retries; in-process MCP (`surfaces/mcp.py`) logs once and
+`extra` per D158 Rules 1 and 4). Python and TypeScript SDKs decode `object_store_unavailable` first
+on all routes, requiring HTTP `503` and taking the boolean `retryable` from the wire.
+In-process MCP (`surfaces/mcp.py`) logs once and
 maps it to the same retryable `ToolError`. Workers (`workers/base.py`) keep it retryable and add
 `ObjectStoreUnavailableError` to `_dependency_unavailable` so storage outages use `WorkLedger`'s
 staggered dependency backoff (forget sweeps in `workers/forget.py` catch it to record
 `"ObjectStoreUnavailableError"` in public `last_error` and schedule their own retries). Retrying a
-failed `POST /ingest` is safe because keyless and lineage-addressed ingest are idempotent by content
+failed `POST /ingest` is safe (*superseded 2026-12-01, see the note below*) because keyless and lineage-addressed ingest are idempotent by content
 (D55) and conditional `write_bytes` tolerates an existing key (`ObjectAlreadyExistsError`); a `503`
 can still arrive after commit (during post-commit `_release_unretained`), in which case the retry
 converges with `created=False` (and in-process `ingest_stored`, not served over HTTP, is not
 blindly retryable if `_release_unretained` fails after deleting an unretained key). D56 reuse keys
 and component versions are unchanged.
 
+**2026-12-01 refinements.** The configured S3 client disables region redirects as well
+as retries. Known permanent provider codes, including the S3 KMS key errors,
+take precedence over HTTP status on embedded multipart errors. The conditional conflict
+codes `ConditionalRequestConflict` and `OperationAborted` are retryable. If abort or
+stream close also fails, it logs only cleanup metadata and the primary error reaches
+the caller. The worker ledger and telemetry record metadata for typed object-store
+outages, corpus publication and reconciliation failures, and forget failures.
+Both SDKs validate the reserved envelope before host discovery and route fallbacks.
+Section-summary cache outages use worker backoff before paid calls. Conditional PUT
+`409` is retryable before registration. Proxy authentication and configuration
+errors stay permanent. D147 defines when the staged upload will survive a failure
+and which refusal callers receive if cleanup fails.
+
+SeaweedFS's checksum and KMS refusal codes and CONNECT redirects follow the same
+permanent-error rules. Local corpus writes and staged-upload registration preserve
+the primary failure when closing or removing temporary files also fails. In-process
+archive and unarchive preserve the outage type and diagnostic fields while suppressing
+the provider traceback. K redaction checks run outside the cycle's exception context
+and log a secondary failure using metadata. Both SDKs redact credentials from outage
+request IDs and stop readiness polling on deeply malformed outage envelopes. The Sentry
+adapter reports metadata-only worker failures using safe tags as described in the D158
+amendment.
+
+A failed immediate cleanup preserves the forget refusal and can leave an unregistered
+copy under the attempted lineage's prefix. [D159 stated limits](plan/designs/archive_and_forget_design.md#39-stated-limits)
+
 [Design](plan/designs/object_store_unavailable_design.md) ·
 [Error reporting contract (D158)](plan/designs/error_reporting_contract_design.md) ·
 [E0 files & corpus filesystem](plan/designs/e0_files_design.md)
+
+> **Amended 2026-12-01: no `503` after the commit; durable discard.** No object-store call follows
+> the transaction that registers a version; E0 deletes nothing in the request, and a committed
+> ingest answers its receipt. A byte ingest writes the original only when no live raw object is kept for
+> the content. An object that registration finds redundant, or that a refusal leaves behind (at
+> registration, or an `ingest_stored` refusal before it), gets a new `discard_object` work-ledger
+> item committed in the transaction that decided it; the worker purges the key with dependency
+> backoff and no practical attempt cap, then clears the key from the item. Under a
+> transaction-scoped advisory lock on the key, an item is recorded only for a key no content keeps,
+> and a key with an item is never made a kept object: a byte ingest then writes a fresh key, and
+> `ingest_stored` of such a key is refused unless its content is kept elsewhere. Forget sweeps purge
+> the exact keys of unfinished items holding the record's content hashes (or an unknown hash, from
+> `discard_unregistered`) or lying under the document's prefix, then mark them succeeded with their
+> keys cleared, so refused uploads leave no forgotten bytes. Caller contract: a `503`
+> `object_store_unavailable` from an ingest means no version was committed (at most a discard item)
+> and a retry is safe; when the
+> commit outcome is unknown, a D140 `version_key` gives exactly-once (D140 unchanged). Stated limit:
+> an ingest that fails before its commit and is never retried leaves its original unregistered.
+> [Design §6](plan/designs/object_store_unavailable_design.md#6-ingest-after-a-commit-refused-originals-and-retries)
 
 ## D166. Periodic identity convergence decided by Jev with a pair decision log
 

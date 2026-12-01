@@ -4,8 +4,14 @@ from dataclasses import dataclass
 from dataclasses import field
 from datetime import datetime
 from datetime import timezone
+from pathlib import Path
+import traceback
 from typing import cast
+from unittest.mock import Mock
 from uuid import UUID
+
+from botocore.exceptions import ClientError
+import pytest
 
 from rememberstack.adapters.testing import NoopCostMeter
 from rememberstack.adapters.testing import RecordingProfileRefresher
@@ -15,11 +21,13 @@ from rememberstack.model import Forget
 from rememberstack.model import ForgetStatus
 from rememberstack.model import KnowledgeErasure
 from rememberstack.model import ObjectKey
+from rememberstack.model import ObjectStoreUnavailableError
 from rememberstack.model import PipelineStage
 from rememberstack.model import ProcessingTarget
 from rememberstack.spine import ForgetCatalog
 from rememberstack.spine.forget import SweepFindings
 from rememberstack.workers import ForgetHandler
+from rememberstack.workers import ForgetKnowledgeEraser
 from rememberstack.workers import ForgetService
 
 _DEPLOYMENT_ID = UUID("59100000-0000-0000-0000-000000000001")
@@ -28,6 +36,7 @@ _FORGET_ID = UUID("59100000-0000-0000-0000-000000000003")
 _COMPILED_ID = UUID("59100000-0000-0000-0000-000000000004")
 _SHARED_HASH = "c" * 64
 _OWN_HASH = "d" * 64
+_FORGOTTEN_FILENAME_CANARY = "forgotten-customer-agreement.pdf"
 _FORGET = Forget(
     forget_id=_FORGET_ID,
     deployment_id=_DEPLOYMENT_ID,
@@ -291,6 +300,128 @@ def test_a_failed_sweep_is_retried_with_backoff_and_no_attempt_cap() -> None:
     second = _run(rig, retry)
     assert second is not None and second["failures"] == 0
     assert _run(rig, second) is None
+
+
+@pytest.mark.parametrize("transient", [False, True], ids=["permanent", "transient"])
+@pytest.mark.parametrize("record_fails", [False, True])
+def test_forget_sweep_failure_logs_no_provider_message(
+    caplog: pytest.LogCaptureFixture,
+    monkeypatch: pytest.MonkeyPatch,
+    transient: bool,
+    record_fails: bool,
+) -> None:
+    class _FailingObjects(_Objects):
+        def purge_objects(self, **_: object) -> int:
+            code, status = ("SlowDown", 503) if transient else ("AccessDenied", 403)
+            cause = ClientError(
+                {
+                    "Error": {
+                        "Code": code,
+                        "Message": f"delete failed for {_FORGOTTEN_FILENAME_CANARY}",
+                    },
+                    "ResponseMetadata": {"HTTPStatusCode": status},
+                },
+                "DeleteObject",
+            )
+            if transient:
+                raise ObjectStoreUnavailableError(
+                    operation="DeleteObject",
+                    cause_type="ClientError",
+                    provider_code=code,
+                    provider_status_code=status,
+                ) from cause
+            raise cause
+
+    rig = _Rig(catalog=_Catalog(removed=[False]), objects=_FailingObjects(removed=[]))
+    error_type = "ObjectStoreUnavailableError" if transient else "ClientError"
+    if record_fails:
+        record_error = rig.catalog.record_error
+
+        def fail_record(*, forget: Forget, code: str) -> None:
+            record_error(forget=forget, code=code)
+            raise RuntimeError("could not update the forget record")
+
+        monkeypatch.setattr(rig.catalog, "record_error", fail_record)
+        with pytest.raises(RuntimeError, match="could not update") as raised:
+            _run(rig, _FIRST)
+        assert raised.value.__context__ is None
+        captured = traceback.TracebackException.from_exception(
+            raised.value, capture_locals=True
+        )
+        assert _FORGOTTEN_FILENAME_CANARY not in "".join(captured.format())
+    else:
+        retry = _run(rig, _FIRST)
+        assert retry is not None and retry["failures"] == 1
+    assert rig.catalog.errors == [error_type]
+    (record,) = caplog.records
+    assert record.__dict__["error_code"] == "forget_sweep_failed"
+    assert record.__dict__["exception_type"] == error_type
+    assert record.__dict__["forget_id"] == str(_FORGET_ID)
+    assert record.__dict__["doc_id"] == str(_DOC_ID)
+    assert record.__dict__["sweep"] == 1
+    if transient:
+        assert record.__dict__["operation"] == "DeleteObject"
+        assert record.__dict__["provider_code"] == "SlowDown"
+        assert record.__dict__["provider_status_code"] == 503
+    assert record.exc_info is None
+    assert _FORGOTTEN_FILENAME_CANARY not in caplog.text
+
+
+def test_redaction_bookkeeping_failure_keeps_the_record_pending(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    filename = "notes/forgotten-customer-agreement.md"
+    forget = _FORGET.model_copy(
+        update={
+            "status": ForgetStatus.WAITING_FOR_REDACTION,
+            "blocking_k_paths": (filename,),
+        }
+    )
+    catalog = Mock(spec=ForgetCatalog)
+    catalog.waiting.return_value = (forget,)
+    catalog.needles.return_value = ()
+    catalog.record_error.side_effect = RuntimeError(
+        "could not update the forget record"
+    )
+    repository = Mock()
+    repository.erase.side_effect = OSError(f"could not rewrite history for {filename}")
+    control_plane = Mock()
+    control_plane.artifact_path_states.return_value = ()
+    eraser = ForgetKnowledgeEraser(
+        catalog=catalog, control_plane=control_plane, repository=repository
+    )
+    try:
+        eraser.sync_redactions(deployment_id=_DEPLOYMENT_ID, worktree=tmp_path)
+    except Exception as error:
+        captured = traceback.TracebackException.from_exception(
+            error, capture_locals=True
+        )
+        # The test frame holds the canary in its own locals.
+        captured.stack = traceback.StackSummary.from_list(captured.stack[1:])
+        assert filename not in "".join(captured.format())
+        raise
+
+    catalog.record_error.assert_called_once_with(forget=forget, code="OSError")
+    catalog.redaction_progress.assert_not_called()
+    assert [
+        (record.__dict__["error_code"], record.__dict__["exception_type"])
+        for record in caplog.records
+    ] == [
+        ("forget_redaction_sync_failed", "OSError"),
+        ("forget_redaction_bookkeeping_failed", "RuntimeError"),
+    ]
+    for record in caplog.records:
+        assert record.__dict__["forget_id"] == str(_FORGET_ID)
+        assert record.exc_info is None
+    assert filename not in caplog.text
+
+    repository.erase.side_effect = None
+    repository.erase.return_value = KnowledgeErasure(removed=True)
+    catalog.redaction_progress.return_value = ForgetStatus.COMPLETE
+    eraser.sync_redactions(deployment_id=_DEPLOYMENT_ID, worktree=tmp_path)
+    catalog.redaction_progress.assert_called_once_with(
+        forget=forget, blocking_k_paths=()
+    )
 
 
 def test_a_sweep_row_has_no_practical_attempt_cap() -> None:
