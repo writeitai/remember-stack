@@ -67,6 +67,23 @@ def test_the_discard_migration_refuses_collisions_and_rebuilds_invalid_indexes(
     foreign = _index_state(engine, _RAW_URI_INDEX)
     assert foreign is not None
 
+    # So does a same-named index on processing_state without our predicate.
+    with engine.connect().execution_options(isolation_level="AUTOCOMMIT") as conn:
+        conn.exec_driver_sql(f"DROP INDEX public.{_RAW_URI_INDEX}")
+        # The failed run already built the real one (each step commits).
+        conn.exec_driver_sql("DROP INDEX IF EXISTS public.ix_procstate_discard_pending")
+        conn.exec_driver_sql(
+            "CREATE INDEX ix_procstate_discard_pending"
+            " ON public.processing_state (deployment_id, content_hash)"
+        )
+    with pytest.raises(RuntimeError, match="collides with another object"):
+        command.upgrade(config=config, revision="p9_62_0083")
+    with engine.connect().execution_options(isolation_level="AUTOCOMMIT") as conn:
+        conn.exec_driver_sql("DROP INDEX public.ix_procstate_discard_pending")
+        conn.exec_driver_sql(
+            f"CREATE INDEX {_RAW_URI_INDEX} ON public.content_objects (deployment_id)"
+        )
+
     # An interrupted build of our own index (left invalid) is rebuilt.
     with engine.connect().execution_options(isolation_level="AUTOCOMMIT") as conn:
         conn.exec_driver_sql(f"DROP INDEX public.{_RAW_URI_INDEX}")

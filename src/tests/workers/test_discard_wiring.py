@@ -145,3 +145,43 @@ def test_a_non_outage_discard_failure_keeps_only_its_class() -> None:
     assert ledger.error.startswith("PermissionError")
     assert "secret-plan" not in ledger.error
     assert "Traceback" not in ledger.error
+
+
+class _KeptCatalog:
+    def __init__(self) -> None:
+        self.cleared: list[UUID] = []
+
+    def raw_object_registered(self, *, deployment_id: UUID, key: str) -> bool:
+        return True
+
+    def clear_discard_key(self, *, processing_id: UUID) -> None:
+        self.cleared.append(processing_id)
+
+
+def test_a_kept_key_is_never_deleted_and_is_reported_without_the_key(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """A previous release may keep a discarded key during a rolling upgrade."""
+    catalog = _KeptCatalog()
+    store = MagicMock()
+    handler = DiscardObjectHandler(catalog=cast(Any, catalog), raw_store=store)
+    work = ClaimedWork(
+        processing_id=uuid4(),
+        deployment_id=UUID(int=1),
+        target_kind=ProcessingTarget.RAW_OBJECT,
+        target_id=uuid4(),
+        stage=PipelineStage.DISCARD_OBJECT,
+        component_version="discard-v1/x",
+        content_hash="",
+        lane=None,
+        attempt=1,
+        payload={"key": f"{_OWNER}/{_HASH}/original.privateextension"},
+    )
+    with caplog.at_level("ERROR", logger="rememberstack"):
+        handler.handle(work=work, meter=MagicMock())
+    store.purge_objects.assert_not_called()
+    assert catalog.cleared == [work.processing_id]
+    (record,) = caplog.records
+    assert record.__dict__["error_code"] == "discard_object_key_kept"
+    assert record.__dict__["processing_id"] == str(work.processing_id)
+    assert "privateextension" not in caplog.text
