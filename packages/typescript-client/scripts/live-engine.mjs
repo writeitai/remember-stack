@@ -23,7 +23,7 @@ class RecordingAgent extends Agent {
   addRequest(request,options){observed.push({method:request.method,path:request.path.split('?')[0]});super.addRequest(request,options);}
 }
 const agent=new RecordingAgent({keepAlive:true});
-const client=Client.fromEnv({agents:{http:agent},apiKey:'test-compatibility-key',baseUrl:'http://127.0.0.1:8000',timeoutMs:30000});
+const client=Client.fromEnv({agents:{http:agent},apiKey:'test-compatibility-key',baseUrl:process.env.RS_ENGINE_URL,timeoutMs:30000});
 /** Match the exact route template and HTTP method in the composed profile. */
 function served({request}) {
   return Object.entries(profile.paths).some(([path,methods])=>new RegExp('^'+path.replace(/[.*+?^${}()|[\]\\]/g,'\\$&').replace(/\\\{[^}]+\\\}/g,'[^/]+')+'$').test(request.path)&&methods[request.method.toLowerCase()]);

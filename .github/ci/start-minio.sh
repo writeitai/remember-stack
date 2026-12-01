@@ -3,6 +3,10 @@
 # images are no longer public; build a tiny image from the verified release asset.
 set -euo pipefail
 
+# shellcheck source=.github/ci/docker-scope.sh
+source "$(dirname "${BASH_SOURCE[0]}")/docker-scope.sh"
+name="${RS_DOCKER_JOB}-minio"
+image="${RS_DOCKER_JOB}:minio"
 release=RELEASE.2025-09-07T16-13-09Z
 case "$(docker info --format '{{.Architecture}}')" in
   aarch64|arm64) arch=arm64 ;;
@@ -32,11 +36,13 @@ FROM scratch
 COPY minio /minio
 ENTRYPOINT ["/minio"]
 EOF
-docker build --tag rememberstack-minio-test "$build_dir"
-docker run --detach --name rememberstack-minio-test \
-  --publish 127.0.0.1:59000:9000 \
+docker build --tag "$image" "$build_dir"
+docker run --detach --name "$name" "${rs_docker_labels[@]}" \
+  --publish 127.0.0.1::9000 \
   --env MINIO_ROOT_USER=rememberstack \
   --env MINIO_ROOT_PASSWORD=rememberstack_test \
-  --env MINIO_BROWSER=off rememberstack-minio-test server /data
+  --env MINIO_BROWSER=off "$image" server /data
+endpoint="http://$(docker port "$name" 9000/tcp)"
 curl --fail --silent --show-error --retry 30 --retry-all-errors --retry-delay 1 \
-  --max-time 3 http://127.0.0.1:59000/minio/health/live
+  --max-time 3 "$endpoint/minio/health/live"
+echo "REMEMBERSTACK_TEST_MINIO_ENDPOINT_URL=$endpoint" >> "$GITHUB_ENV"
