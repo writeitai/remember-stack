@@ -19,6 +19,7 @@ from sqlalchemy import create_engine
 from sqlalchemy import text
 from sqlalchemy.engine import Engine
 from sqlalchemy.exc import DBAPIError
+from sqlalchemy.pool import NullPool
 
 from rememberstack.adapters.selfhost import LocalGitRepository
 from rememberstack.adapters.selfhost.git import KRepositoryMovedError
@@ -800,9 +801,20 @@ def test_a_failed_lease_release_never_leaves_the_lock_held(
             with graph.control.commit_lease(deployment_id=_DEPLOYMENT_ID):
                 if cycle_fails:
                     raise RuntimeError("simulated cycle failure")
-    # Without the invalidation the pooled session would still hold the lock.
-    with graph.control.commit_lease(deployment_id=_DEPLOYMENT_ID):
-        pass
+    # Without the invalidation the pooled session would still hold the lock,
+    # which only another session can see (advisory locks are re-entrant).
+    other = create_engine(graph.engine.url, poolclass=NullPool)
+    try:
+        with other.connect() as connection:
+            assert connection.execute(
+                text(
+                    "SELECT pg_try_advisory_lock(hashtextextended('k-commit:'"
+                    " || CAST(:d AS text), 0))"
+                ),
+                {"d": _DEPLOYMENT_ID},
+            ).scalar_one()
+    finally:
+        other.dispose()
 
 
 def test_driver_quarantines_direct_body_drift_before_compilation(
