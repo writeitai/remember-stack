@@ -225,9 +225,8 @@ for path in sorted(root.rglob("*")):
 print(f"{len(pending)} new versions")
 ```
 
-Run it again after editing one note and only that note produces a new
-version if the others still match their live latest versions. Unchanged
-files return `created=False`.
+On a later run, files that match their live latest versions return
+`created=False`. The loop adds the new versions to `pending`.
 
 Then wait for the new versions. A readiness check takes at most 1,000
 versions, so wait in batches. A bulk load takes longer than the default

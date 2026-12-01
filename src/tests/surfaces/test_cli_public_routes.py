@@ -394,45 +394,71 @@ def test_invalid_reference_reports_the_line_without_writing(
 
 
 @pytest.mark.parametrize(
-    ("command", "method", "status", "inspection", "rereads_file"),
+    ("command", "method", "status", "guidance", "rereads_file"),
     [
-        (["ingest", "INPUT_FILE"], "ingest", 503, "version history", True),
+        (
+            ["ingest", "INPUT_FILE"],
+            "ingest",
+            503,
+            ("version history", "Do not add a version key to a retry."),
+            True,
+        ),
+        (
+            [
+                "ingest",
+                "INPUT_FILE",
+                "--source-kind",
+                "notes",
+                "--source-ref",
+                "a",
+                "--version-key",
+                "k1",
+            ],
+            "ingest",
+            503,
+            (
+                "version history",
+                "reuse the same --version-key, original bytes and parameters",
+                "keep tag bindings stable through registration",
+            ),
+            True,
+        ),
         (
             ["ingest", "INPUT_FILE", "--allow-forgotten"],
             "ingest",
             0,
-            "Decide afresh",
+            ("Decide afresh",),
             True,
         ),
         (
             ["documents", "archive", _DOC],
             "archive_document",
             504,
-            "current archive state",
+            ("current archive state",),
             False,
         ),
         (
             ["documents", "unarchive", _DOC],
             "unarchive_document",
             0,
-            "current archive state",
+            ("current archive state",),
             False,
         ),
         (
             ["documents", "set-references", _DOC, _VERSION, "INPUT_FILE"],
             "set_references",
             502,
-            "reference generations",
+            ("reference generations",),
             True,
         ),
     ],
-    ids=["ingest", "re-add", "archive", "unarchive", "set-references"],
+    ids=["ingest", "keyed-ingest", "re-add", "archive", "unarchive", "set-references"],
 )
 def test_cli_unknown_write_reports_what_to_check_before_rerunning(
     command: list[str],
     method: str,
     status: int,
-    inspection: str,
+    guidance: tuple[str, ...],
     rereads_file: bool,
     client: MagicMock,
     tmp_path: Path,
@@ -454,7 +480,9 @@ def test_cli_unknown_write_reports_what_to_check_before_rerunning(
     assert output.out == ""
     assert error["status_code"] == status and error["retryable"] is True
     action = error["agent_action"]
-    assert "unknown" in action and inspection in action and "back-off" not in action
+    assert "unknown" in action and "back-off" not in action
+    for phrase in guidance:
+        assert phrase in action
     assert ("reads the file again" in action) is rereads_file
     sdk_call.assert_called_once()
 

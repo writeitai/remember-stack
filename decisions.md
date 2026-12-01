@@ -8961,9 +8961,9 @@ is recorded separately as an unchosen proposal with its adoption trigger.
 
 ## D165. Classify transient object-store failures as `ObjectStoreUnavailableError`
 
-**Status:** accepted; implemented. **Date:** 2026-11-29. **Amended 2026-12-01 (accepted; implemented):** the
-"retrying `POST /ingest` is safe" clause below is replaced by the retry contract in the note at the
-end of this entry.
+**Status:** Original decision accepted and implemented. **Date:** 2026-11-29.
+**Amended 2026-12-01 (accepted).** The retry contract and its implementation status are in the
+note at the end of this entry.
 **Extends:** D158 (adds the HTTP and in-process MCP `object_store_unavailable` boundaries).
 **Refines:** D155 / E0 object-store adapter contract.
 
@@ -9010,9 +9010,15 @@ and component versions are unchanged.
 [Error reporting contract (D158)](plan/designs/error_reporting_contract_design.md) ·
 [E0 files & corpus filesystem](plan/designs/e0_files_design.md)
 
-> **Amended 2026-12-01 (retry contract, accepted; implemented).** The clause above saying that retrying a
-> failed `POST /ingest` is safe is historical. Replacement: ingest has no request identity;
-> every request (a retry or a delayed earlier attempt) is decided on its own when it commits.
+> **Amended 2026-12-01 (retry contract, accepted).** PR #704 implements §6.1 and §6.3 and delivers
+> §6.4 except acceptance test (e). PR #702 delivers the two §6.2 `ingest_stored` cleanup-error
+> fixes and test (e). Both PRs must merge for §6 to be fully implemented.
+> [PR #704](https://github.com/writeitai/remember-stack/pull/704) ·
+> [PR #702](https://github.com/writeitai/remember-stack/pull/702)
+>
+> This retry contract supersedes the earlier guidance for a failed `POST /ingest`.
+> Ingest has no request identity.
+> Every request (a retry or a delayed earlier attempt) is decided on its own when it commits.
 > Without a `version_key` it is a no-op exactly when the lineage's latest version is live with
 > the same bytes, so callers may rely on a keyless retry being a no-op only if every earlier
 > attempt has finished and no other write committed since. Every caller rule assumes serialized
@@ -9029,10 +9035,10 @@ and component versions are unchanged.
 > prefix, which a D159 forget of that document purges. Open residuals: forgetting another
 > document holding the same bytes does not reach it, and a refused first ingest of a new lineage
 > leaves it under a `doc_id` that cannot be forgotten (`404`). `ingest_stored` refusals and `forget_not_complete`
-> stay the raised error when their cleanup fails (implemented with D147's wording in #702). The SDKs decode `VersionKeyConflict` strictly, and
+> stay the raised error when their cleanup fails. The SDKs decode `VersionKeyConflict` strictly, and
 > every client hint (SDK docs, MCP ingest/archive/unarchive, CLI) stops recommending blind
 > replays of writes with unknown outcomes. There is no request-receipt table.
-> [Design §6](plan/designs/object_store_unavailable_design.md#61-what-an-ingest-retry-guarantees-and-what-it-does-not)
+> [Design §6](plan/designs/object_store_unavailable_design.md#6-retry-semantics-for-ingest-and-other-http-store-writes)
 
 ## D166. Periodic identity convergence decided by Jev with a pair decision log
 

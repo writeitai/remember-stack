@@ -1,6 +1,13 @@
 # Transient object-store unavailability (D165)
 
-**Status:** accepted; implemented. §6 (retry contract amendment, 2026-12-01): accepted; implemented.
+**Status:** The original object-store error contract is accepted and implemented.
+The §6 retry amendment is accepted. PR #704 implements §6.1 and §6.3 and
+delivers §6.4 except acceptance test (e). PR #702 delivers the two §6.2
+`ingest_stored` cleanup-error fixes and test (e). Both PRs must merge for §6
+to be fully implemented.
+[PR #704](https://github.com/writeitai/remember-stack/pull/704) ·
+[PR #702](https://github.com/writeitai/remember-stack/pull/702)
+
 **Date:** 2026-11-29; amended 2026-12-01
 **Decision log:** [**D165**](../../decisions.md#d165-classify-transient-object-store-failures-as-objectstoreunavailableerror)
 **Amends:** [Error reporting contract (D158)](error_reporting_contract_design.md), [E0 files & corpus filesystem (§2, §5, §6.5)](e0_files_design.md), [TypeScript client (§4)](typescript_client_design.md), [Document tags (§3.3)](document_tags_design.md), [Effective time (§2)](effective_time_and_section_references_design.md)
@@ -174,7 +181,7 @@ In [`Worker._run_claimed`](../../src/rememberstack/workers/base.py#L455-L627):
 
 The staged key is only an object locator; registration then follows §6.1's version selection like any keyless ingest of those bytes (a writer that commits other bytes to the same lineage in between makes a later registration of these bytes a new version). The engine streams and classifies the staged key, then registers it. Storage and database failures during streaming and classification delete nothing, so a retry of the same key can succeed. Three paths try to delete the key. A retry after them is refused (a refusal is final), or finds the key unreadable (`FileNotFoundError`) when the delete happened. When the cleanup failed before the delete, the key is still readable:
 
-- **A refusal** (size, type, invalid metadata, forgotten identity) tries to delete the refused key (the cleanup can fail before or after the delete), unless a content keeps it as its raw object (a refused re-registration of a registered key leaves it readable), and raises `StoredObjectRefusedError`. **Engine change:** when that cleanup fails, the refusal stays the raised error (`raw_object_deleted=False`), and the cleanup failure is logged as metadata. Before, `ObjectStoreUnavailableError` replaced the refusal. This is the same primary-error rule as the multipart-abort fix. Both engine changes and D147's wording are implemented in the D165 follow-up fix PR (#702). `raw_object_deleted=False` therefore means "deletion not confirmed": the key may be gone or still present. A cleanup that failed before deleting leaves the key in place, so the caller can still read it; a refused key is not retried either way. A host sweep with `discard_unregistered` (absence succeeds) finishes the cleanup.
+- **A refusal** (size, type, invalid metadata, forgotten identity) tries to delete the refused key (the cleanup can fail before or after the delete), unless a content keeps it as its raw object (a refused re-registration of a registered key leaves it readable), and raises `StoredObjectRefusedError`. **Engine change:** when that cleanup fails, the refusal stays the raised error (`raw_object_deleted=False`), and the cleanup failure is logged as metadata. Before, `ObjectStoreUnavailableError` replaced the refusal. This is the same primary-error rule as the multipart-abort fix. `raw_object_deleted=False` therefore means "deletion not confirmed": the key may be gone or still present. A cleanup that failed before deleting leaves the key in place, so the caller can still read it; a refused key is not retried either way. A host sweep with `discard_unregistered` (absence succeeds) finishes the cleanup.
 - **`forget_not_complete` while the forget is `erasing`** tries to delete the staged key (again, the cleanup can fail before or after the delete). Two handlers in [`e0.py` `ingest_stored`](../../src/rememberstack/workers/e0.py) do this: one at admission, one when registration meets a forget that started meanwhile. **Engine change:** `ForgetNotCompleteError`, with its `forget_id`, stays the raised error when that cleanup fails.
 - **Post-commit cleanup** (`_release_unretained`): the registration completed and the registered version is authoritative. A retry of the same key raises `FileNotFoundError` only if the cleanup had already deleted the key. If the cleanup failed before deleting, the retry reads the key and converges by version selection.
 

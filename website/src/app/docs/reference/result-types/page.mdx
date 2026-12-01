@@ -621,7 +621,7 @@ Returned by `POST /ingest`.
 | `doc_id` | UUID | The document. |
 | `version_id` | UUID | The version; pass it to `POST /readiness`. |
 | `content_hash` | string | SHA-256 of the bytes, hex. |
-| `created` | boolean | `true` for a new version; `false` when the bytes matched the latest version and nothing new was stored. |
+| `created` | boolean | `true` for a new version. `false` when ingest returns the existing live latest version. See [Retrying ingest](/docs/reference/http-api/ingest#retrying-ingest). |
 | `mime` | string, nullable | The MIME type recorded for these bytes, which conversion uses. Set by the first upload of the bytes, unless that type had no converter route and a later upload sent one that has. |
 | `title` | string, nullable | The document's title, set by its first ingest. |
 | `versioning_mode` | `snapshot` \| `living`, nullable | The document's versioning mode, set by its first ingest. |

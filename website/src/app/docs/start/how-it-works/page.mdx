@@ -36,8 +36,10 @@ edit of the same file becomes a new version of the same document rather than
 an unrelated one. `source_modified_at` tells RememberStack when the source
 said what it says.
 
-Sending the same bytes again stores nothing new and returns `created: false`.
-See [Documents, versions and sources](/docs/concepts/documents-and-sources).
+This keyless ingest returns the existing version with `created: false`
+when the bytes match the document's live latest version. See [Documents,
+versions and sources](/docs/concepts/documents-and-sources) and
+[Retrying ingest](/docs/reference/http-api/ingest#retrying-ingest).
 
 ## 2. RememberStack reads it
 

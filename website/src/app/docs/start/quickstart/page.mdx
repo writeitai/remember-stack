@@ -131,8 +131,10 @@ print(version.version_id, version.created)
 
 The client sends `.md` files as `text/markdown`, whatever Python you run.
 
-`created` is `True` the first time. Send the same bytes again and it is
-`False`: nothing new is stored<Cloud> and nothing is charged</Cloud>.
+`created` is `True` when the call creates a version. If you send the same
+bytes again while they match the document's live latest version, this call
+returns that version with `created=False`. See
+[Retrying ingest](/docs/reference/http-api/ingest#retrying-ingest).
 
 ## 5. Wait until it is processed
 

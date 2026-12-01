@@ -254,10 +254,16 @@ def _unknown_write_action(args: argparse.Namespace) -> str | None:
                 "The ingest outcome is unknown. Check the document's version history."
                 " Decide afresh whether to re-add the document. Rerunning reads the file again."
             )
+        retry_hint = (
+            "If you rerun, reuse the same --version-key, original bytes and parameters,"
+            " and keep tag bindings stable through registration."
+            if args.version_key is not None
+            else "Do not add a version key to a retry."
+        )
         return (
             "The ingest outcome is unknown. Check the document's version history"
             " before deciding whether to rerun. An earlier attempt may still commit."
-            " Rerunning reads the file again. Do not add a version key to a retry."
+            f" Rerunning reads the file again. {retry_hint}"
         )
     if args.command == "documents":
         if args.documents_command in {"archive", "unarchive"}:

@@ -29,7 +29,7 @@ at a time, with some stages running in parallel:
 
 | Stage | What it does | Uses a model |
 |---|---|---|
-| `ingest` | Stores the bytes once per content hash and records a new version, or returns the existing one if the bytes are unchanged. Runs inside the API call. | No |
+| `ingest` | Stores the original bytes and registers a version inside the API call. Without a version key, it returns the existing version if the bytes match the live latest version. See [Retrying ingest](/docs/reference/http-api/ingest#retrying-ingest). | No |
 | `convert` | Turns the file into Markdown text (`document.md`) and a grid of blocks. Text and office formats convert without a model; images are read with OCR and described by a vision model. | For images, and for OCR routes you configure |
 | `structure` | Finds the document's sections from its headings, gives each a role, and writes short section summaries used only for orientation. | Yes (roles and summaries) |
 | `chunk` | Cuts the text into chunks: non-overlapping runs of whole blocks. | No |

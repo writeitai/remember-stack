@@ -249,16 +249,19 @@ Sources:
   [C3] 2026-06-02-kickoff: "We go live with the new billing system in June."
 ```
 
-Edit a note and run `load` again: only that note becomes a new version and
-only it is waited on.
+Edit a note and run `load` again. If its bytes differ from the live latest
+version, the loader creates and waits for a new version of that note.
 
 ## How it works
 
 **Loading.** Each note is keyed by `source_kind="meeting-notes"` and its
 file name, and dated by the meeting date in its name
-(`source_modified_at`). Re-running the loader is safe: unchanged files
-return `created=False` and are skipped; changed files become new versions
-of the same document. The client sends `.md` files as `text/markdown`.
+(`source_modified_at`). This keyless load returns `created=False` for files
+whose bytes match their live latest version. The loader waits only for the
+versions it creates. If a write's outcome is unknown, check the version
+history before rerunning. See [Retrying ingest](/docs/reference/http-api/ingest#retrying-ingest).
+
+The client sends `.md` files as `text/markdown`.
 `wait_for_readiness` checks every 15 seconds and stops at once if a stage
 dead-letters; its timeout is raised from the 30-minute default to an hour
 because a batch of notes takes longer than one document.

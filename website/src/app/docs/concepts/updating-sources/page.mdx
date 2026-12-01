@@ -141,16 +141,16 @@ See [Time](/docs/concepts/time#when-a-version-is-in-force) and
 
 ## Unchanged bytes and `source_version_ref`
 
-Sending bytes identical to the document's latest version creates nothing
-(`created=false`), in both modes, unless you also send a `version_key` the
-document has not used yet: a new key always makes a new version. See
-[Documents, versions and sources](/docs/concepts/documents-and-sources#re-ingesting-the-same-bytes-createdfalse).
+In both modes, a keyless ingest returns the existing version with
+`created=false` if the bytes match the live latest version. The live latest
+version's own key with the same bytes gives the same result. A new key
+always creates a version. See [Retrying ingest](/docs/reference/http-api/ingest#retrying-ingest).
 
 `source_version_ref` is an optional revision marker from the source system:
 an ETag, a Drive revision ID, a commit SHA. RememberStack stores it on the
-version. When a sync sees a new revision marker but identical bytes, the
-existing version's marker advances, so the sync does not fetch that revision
-again. The version's `source_modified_at` does not change.
+version. When ingest returns the existing version, a new revision marker
+advances that version's marker so the sync can skip the revision on its
+next run. The version keeps its original `source_modified_at`.
 
 ## Archiving a document
 

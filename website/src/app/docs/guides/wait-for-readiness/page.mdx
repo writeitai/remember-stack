@@ -183,8 +183,10 @@ On remember.dev, report the `version_id` and the last `stages` list to
 
 </Cloud>
 
-Re-sending the same bytes does not restart a failed version: identical
-bytes are a no-op.
+If a keyless ingest matches the live latest version's bytes, it returns
+that version with `created=False`. Check readiness with its existing
+`version_id`. For dead-lettered work, follow the recovery steps above. See
+[Retrying ingest](/docs/reference/http-api/ingest#retrying-ingest).
 
 ## Over HTTP
 

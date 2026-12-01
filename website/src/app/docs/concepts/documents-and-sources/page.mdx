@@ -90,9 +90,13 @@ document.
 ### Ingesting without a source
 
 You can leave out both values. RememberStack then treats the upload as a
-one-shot file: `source_kind` becomes `upload` and `source_ref` becomes the
-content hash, so the document's identity *is* its bytes. Sending the same
-bytes again is a no-op; sending edited bytes creates an unrelated document.
+one-shot file. `source_kind` becomes `upload` and `source_ref` becomes the
+content hash. Sending the same bytes again returns `created=false` only if
+they match the document's live latest version. A caller can use `upload` and
+the original hash as an explicit source pair to append different bytes.
+Uploading the original bytes again after that creates another version.
+Without an explicit source pair, edited bytes have a different hash and
+create a separate document. See [Retrying ingest](/docs/reference/http-api/ingest#retrying-ingest).
 
 Use this only for files that will never change. For anything an agent will
 write to again (notes, a running log, a spec), give a source so that later
@@ -118,9 +122,9 @@ against the document's date.
 If you leave it out, `asserted_at` is empty and relative dates can be
 resolved only against a date written inside the document itself.
 
-`source_modified_at` is fixed once the version exists. Re-sending identical
-bytes with a different timestamp does not change it, because the claims were
-already extracted against the original value.
+`source_modified_at` is fixed once the version exists. If ingest returns an
+existing version, it keeps that version's original timestamp because the
+claims were extracted against it.
 
 ### Unchanged passages keep their date
 
@@ -171,9 +175,8 @@ can also arrive after its retry. Serialize all writes to the document until
 earlier attempts can no longer commit. A replay also needs the same tag
 bindings through registration. See [Retrying ingest](/docs/reference/http-api/ingest#retrying-ingest).
 
-If you pass a new `source_version_ref` with unchanged bytes, the version's
-revision marker advances so a sync process does not fetch the same revision
-forever. Nothing else about the version changes.
+When ingest returns the existing version, a new `source_version_ref`
+advances its revision marker so a sync process can skip that revision.
 
 Bytes that match an **older** version (the file was changed and then changed
 back) create a new version. The document moves forward; it never silently

@@ -289,8 +289,10 @@ edit of the same file becomes a new version of the same document rather than
 an unrelated one. `source_modified_at` tells RememberStack when the source
 said what it says.
 
-Sending the same bytes again stores nothing new and returns `created: false`.
-See [Documents, versions and sources](https://remember.dev/docs/concepts/documents-and-sources).
+This keyless ingest returns the existing version with `created: false`
+when the bytes match the document's live latest version. See [Documents,
+versions and sources](https://remember.dev/docs/concepts/documents-and-sources) and
+[Retrying ingest](https://remember.dev/docs/reference/http-api/ingest#retrying-ingest).
 
 ## 2. RememberStack reads it
 
@@ -465,8 +467,10 @@ print(version.version_id, version.created)
 
 The client sends `.md` files as `text/markdown`, whatever Python you run.
 
-`created` is `True` the first time. Send the same bytes again and it is
-`False`: nothing new is stored.
+`created` is `True` when the call creates a version. If you send the same
+bytes again while they match the document's live latest version, this call
+returns that version with `created=False`. See
+[Retrying ingest](https://remember.dev/docs/reference/http-api/ingest#retrying-ingest).
 
 ## 5. Wait until it is processed
 
@@ -784,9 +788,13 @@ document.
 ### Ingesting without a source
 
 You can leave out both values. RememberStack then treats the upload as a
-one-shot file: `source_kind` becomes `upload` and `source_ref` becomes the
-content hash, so the document's identity *is* its bytes. Sending the same
-bytes again is a no-op; sending edited bytes creates an unrelated document.
+one-shot file. `source_kind` becomes `upload` and `source_ref` becomes the
+content hash. Sending the same bytes again returns `created=false` only if
+they match the document's live latest version. A caller can use `upload` and
+the original hash as an explicit source pair to append different bytes.
+Uploading the original bytes again after that creates another version.
+Without an explicit source pair, edited bytes have a different hash and
+create a separate document. See [Retrying ingest](https://remember.dev/docs/reference/http-api/ingest#retrying-ingest).
 
 Use this only for files that will never change. For anything an agent will
 write to again (notes, a running log, a spec), give a source so that later
@@ -812,9 +820,9 @@ against the document's date.
 If you leave it out, `asserted_at` is empty and relative dates can be
 resolved only against a date written inside the document itself.
 
-`source_modified_at` is fixed once the version exists. Re-sending identical
-bytes with a different timestamp does not change it, because the claims were
-already extracted against the original value.
+`source_modified_at` is fixed once the version exists. If ingest returns an
+existing version, it keeps that version's original timestamp because the
+claims were extracted against it.
 
 ### Unchanged passages keep their date
 
@@ -865,9 +873,8 @@ can also arrive after its retry. Serialize all writes to the document until
 earlier attempts can no longer commit. A replay also needs the same tag
 bindings through registration. See [Retrying ingest](https://remember.dev/docs/reference/http-api/ingest#retrying-ingest).
 
-If you pass a new `source_version_ref` with unchanged bytes, the version's
-revision marker advances so a sync process does not fetch the same revision
-forever. Nothing else about the version changes.
+When ingest returns the existing version, a new `source_version_ref`
+advances its revision marker so a sync process can skip that revision.
 
 Bytes that match an **older** version (the file was changed and then changed
 back) create a new version. The document moves forward; it never silently
@@ -1228,10 +1235,10 @@ the engine cannot tell which one is the document, so it resolves them all.
 
 A new version with a different file name is extracted again, because the file
 name is one of the inputs that decides whether a new version can reuse earlier
-claims. Sending the same bytes under a new name creates no new version; the
-new name is recorded for the existing version, and its claims stay as they
-are. Claims are immutable, so a later rename never rewrites claims that name
-the old file.
+claims. For a keyless ingest whose bytes match the live latest version, the
+engine records the new name on that version and keeps its claims. Claims
+are immutable, so a later rename never rewrites claims that name the old
+file. See [Retrying ingest](https://remember.dev/docs/reference/http-api/ingest#retrying-ingest).
 
 ### 3. The grounding gate: no text without a source
 
@@ -2449,16 +2456,16 @@ See [Time](https://remember.dev/docs/concepts/time#when-a-version-is-in-force) a
 
 ## Unchanged bytes and `source_version_ref`
 
-Sending bytes identical to the document's latest version creates nothing
-(`created=false`), in both modes, unless you also send a `version_key` the
-document has not used yet: a new key always makes a new version. See
-[Documents, versions and sources](https://remember.dev/docs/concepts/documents-and-sources#re-ingesting-the-same-bytes-createdfalse).
+In both modes, a keyless ingest returns the existing version with
+`created=false` if the bytes match the live latest version. The live latest
+version's own key with the same bytes gives the same result. A new key
+always creates a version. See [Retrying ingest](https://remember.dev/docs/reference/http-api/ingest#retrying-ingest).
 
 `source_version_ref` is an optional revision marker from the source system:
 an ETag, a Drive revision ID, a commit SHA. RememberStack stores it on the
-version. When a sync sees a new revision marker but identical bytes, the
-existing version's marker advances, so the sync does not fetch that revision
-again. The version's `source_modified_at` does not change.
+version. When ingest returns the existing version, a new revision marker
+advances that version's marker so the sync can skip the revision on its
+next run. The version keeps its original `source_modified_at`.
 
 ## Archiving a document
 
@@ -2506,7 +2513,7 @@ at a time, with some stages running in parallel:
 
 | Stage | What it does | Uses a model |
 |---|---|---|
-| `ingest` | Stores the bytes once per content hash and records a new version, or returns the existing one if the bytes are unchanged. Runs inside the API call. | No |
+| `ingest` | Stores the original bytes and registers a version inside the API call. Without a version key, it returns the existing version if the bytes match the live latest version. See [Retrying ingest](https://remember.dev/docs/reference/http-api/ingest#retrying-ingest). | No |
 | `convert` | Turns the file into Markdown text (`document.md`) and a grid of blocks. Text and office formats convert without a model; images are read with OCR and described by a vision model. | For images, and for OCR routes you configure |
 | `structure` | Finds the document's sections from its headings, gives each a role, and writes short section summaries used only for orientation. | Yes (roles and summaries) |
 | `chunk` | Cuts the text into chunks: non-overlapping runs of whole blocks. | No |
@@ -3625,10 +3632,13 @@ sent without dates looks as if everything was said today.
 
 **Name every source.** Give each document a stable `source_kind` and
 `source_ref`, such as `drive` and the file's ID, or `file` and its path.
-Re-running the import is then safe: unchanged documents return
-`created=False` and cost nothing, and changed ones become new versions of
-the same document. See [Name the
+Without a version key, an import returns `created=False` when the bytes
+match the document's live latest version. Other bytes create a version under
+the same source pair. See [Name the
 source](https://remember.dev/docs/guides/ingest-files#name-the-source-source_kind-and-source_ref).
+
+After a write with an unknown outcome, check the version history before
+rerunning the import. See [Retrying ingest](https://remember.dev/docs/reference/http-api/ingest#retrying-ingest).
 
 **One document per real source.** One file, one page, one meeting, one
 conversation. Do not merge a whole folder into one document, and do not
@@ -4099,9 +4109,8 @@ for path in sorted(root.rglob("*")):
 print(f"{len(pending)} new versions")
 ```
 
-Run it again after editing one note and only that note produces a new
-version if the others still match their live latest versions. Unchanged
-files return `created=False`.
+On a later run, files that match their live latest versions return
+`created=False`. The loop adds the new versions to `pending`.
 
 Then wait for the new versions. A readiness check takes at most 1,000
 versions, so wait in batches. A bulk load takes longer than the default
@@ -4439,18 +4448,20 @@ v2 = client.ingest(
 print(v2.doc_id, v2.version_id, v2.created)
 ```
 
-What happens:
+The example sends each version without a `version_key`.
 
 - **Changed bytes** create a new version of the same document: the same
   `doc_id`, a new `version_id`, `created=True`. Wait on the new
   `version_id` before you query ([Wait until a document is
   queryable](https://remember.dev/docs/guides/wait-for-readiness)).
-- **Identical bytes** (the file's latest version already has this content
-  hash) store nothing and return the existing version with
-  `created=False`. Nothing is reprocessed.
+- **Bytes matching the live latest version** return that version with
+  `created=False`.
 - **Bytes equal to an older version** (you reverted an edit) are a new
   observation and become a new version. The document moves forward; it
   never silently falls back to an old version.
+
+If the reply is lost, check the version history before deciding whether to
+send the file again. See [Retrying ingest](https://remember.dev/docs/reference/http-api/ingest#retrying-ingest).
 
 Only the edited passages are extracted again. Passages whose text and
 neighbours did not change reuse the claims they already had.
@@ -4533,13 +4544,13 @@ source](https://remember.dev/docs/concepts/updating-sources#two-different-proble
   timezone-aware `datetime` in Python or an ISO 8601 timestamp with an explicit
   offset in the CLI. RememberStack converts it to UTC. Claims get that instant
   as `asserted_at`. Send the source's own modification time, not the time you
-  uploaded. It is fixed once the version exists; re-sending identical bytes
-  with a different `source_modified_at` does not change it.
+  uploaded. A version keeps its original `source_modified_at` when ingest
+  returns it with `created=False`.
 - `source_version_ref` is your label for the upstream revision: a git
   commit, a Drive revision ID, an ETag. It is stored with the version.
-  When you re-send identical bytes with a new `source_version_ref`, no
-  version is created but the stored label moves to the new value, so a
-  sync job can remember how far it got.
+  If a keyless ingest matches the live latest version's bytes, a new
+  `source_version_ref` updates that version's stored label so the sync job
+  can remember how far it got.
 
 ## A sync loop for a folder of specs
 
@@ -4568,8 +4579,10 @@ if new_versions:
     client.wait_for_readiness(new_versions)
 ```
 
-Run it on a schedule. Unchanged files are no-ops; edited files become new
-versions; the loop waits only for what changed.
+Run it on a schedule. The loop waits only for the versions it creates.
+Files whose bytes match their live latest version at registration return
+`created=False`. If a write's outcome is unknown, check the version history
+before rerunning. See [Retrying ingest](https://remember.dev/docs/reference/http-api/ingest#retrying-ingest).
 
 ## Removing a file
 
@@ -4626,11 +4639,12 @@ ledger.write_text(json.dumps(archived_here))
 
 Archiving takes the document's claims out of the evidence and closes the
 facts only it supported; the document and its claims stay as history. Run
-this pass after the sync loop. A file that came back edited has already
-returned as a new version, which brings its document back. A file that came
-back unchanged is a no-op for the sync loop and its document stays archived,
-so the pass unarchives it if the pass archived it: its claims count again, and the facts the archive
-closed reopen when they have support again. See
+this pass after the sync loop. A new version of a returning file brings
+its document back. If a returning file still matches its live latest
+version, ingest returns that version and leaves the document archived.
+The pass unarchives the returning file's document if it archived it. Its
+claims count again, and the facts the archive closed reopen when they have
+support again. See
 [Archiving a document](https://remember.dev/docs/concepts/documents-and-sources#archiving-a-document).
 
 To remove only some passages of a living document, send a version without
@@ -5144,8 +5158,10 @@ The check reads state; it never starts or speeds up work.
 - On a self-hosted deployment, the operator can inspect and replay
   dead-lettered work. See [Operating the pipeline](https://remember.dev/docs/self-hosting/operating).
 
-Re-sending the same bytes does not restart a failed version: identical
-bytes are a no-op.
+If a keyless ingest matches the live latest version's bytes, it returns
+that version with `created=False`. Check readiness with its existing
+`version_id`. For dead-lettered work, follow the recovery steps above. See
+[Retrying ingest](https://remember.dev/docs/reference/http-api/ingest#retrying-ingest).
 
 ## Over HTTP
 
@@ -7326,16 +7342,19 @@ Sources:
   [C3] 2026-06-02-kickoff: "We go live with the new billing system in June."
 ```
 
-Edit a note and run `load` again: only that note becomes a new version and
-only it is waited on.
+Edit a note and run `load` again. If its bytes differ from the live latest
+version, the loader creates and waits for a new version of that note.
 
 ## How it works
 
 **Loading.** Each note is keyed by `source_kind="meeting-notes"` and its
 file name, and dated by the meeting date in its name
-(`source_modified_at`). Re-running the loader is safe: unchanged files
-return `created=False` and are skipped; changed files become new versions
-of the same document. The client sends `.md` files as `text/markdown`.
+(`source_modified_at`). This keyless load returns `created=False` for files
+whose bytes match their live latest version. The loader waits only for the
+versions it creates. If a write's outcome is unknown, check the version
+history before rerunning. See [Retrying ingest](https://remember.dev/docs/reference/http-api/ingest#retrying-ingest).
+
+The client sends `.md` files as `text/markdown`.
 `wait_for_readiness` checks every 15 seconds and stops at once if a stage
 dead-letters; its timeout is raised from the 30-minute default to an hour
 because a batch of notes takes longer than one document.
@@ -16226,7 +16245,7 @@ Returned by `POST /ingest`.
 | `doc_id` | UUID | The document. |
 | `version_id` | UUID | The version; pass it to `POST /readiness`. |
 | `content_hash` | string | SHA-256 of the bytes, hex. |
-| `created` | boolean | `true` for a new version; `false` when the bytes matched the latest version and nothing new was stored. |
+| `created` | boolean | `true` for a new version. `false` when ingest returns the existing live latest version. See [Retrying ingest](https://remember.dev/docs/reference/http-api/ingest#retrying-ingest). |
 | `mime` | string, nullable | The MIME type recorded for these bytes, which conversion uses. Set by the first upload of the bytes, unless that type had no converter route and a later upload sent one that has. |
 | `title` | string, nullable | The document's title, set by its first ingest. |
 | `versioning_mode` | `snapshot` \| `living`, nullable | The document's versioning mode, set by its first ingest. |
@@ -21568,7 +21587,7 @@ Give exactly one body: `text`, `content_base64` or `path`.
 | `versioning_mode` | `"snapshot"` or `"living"` | no | Default `"snapshot"`. `"living"` needs `source_kind`/`source_ref`. |
 | `source_modified_at` | string | no | ISO 8601 timestamp with `Z` or a numeric UTC offset. Needs `source_kind`/`source_ref`. |
 | `source_version_ref` | string | no | 1–512 characters. Needs `source_kind`/`source_ref`. |
-| `version_key` | string | no | 1–512 characters. A permanent name for this version, unique within the document. A new key always creates a version; an existing key is refused unless it re-sends the latest version's bytes. Needs `source_kind`/`source_ref`. |
+| `version_key` | string | no | 1–512 characters. A permanent name for this version, unique within the document. A new key always creates a version. Reusing an existing key succeeds only if the key owns the live latest version and the bytes match. Needs `source_kind`/`source_ref`. See [Retrying ingest](https://remember.dev/docs/reference/http-api/ingest#retrying-ingest). |
 | `effective_from` | string | no | Inclusive start of the period this version's text is in force, with a UTC offset. Needs `source_kind`/`source_ref` and `versioning_mode` `"snapshot"`. |
 | `effective_until` | string | no | Exclusive end of that period with a UTC offset, later than `effective_from`. Without it the period lasts until the next declared start. |
 | `tags` | array of strings | no | At most 64, no repeats, each 1–128 characters after Unicode NFC. Registered tags, by name (any letter case) or `tag_id`, to add to the document. Ingest never removes a tag. An unregistered tag refuses the whole call with `unknown_tag` before anything is stored. See [`list_tags`](#list_tags). |

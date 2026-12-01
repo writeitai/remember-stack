@@ -53,10 +53,13 @@ sent without dates looks as if everything was said today.
 
 **Name every source.** Give each document a stable `source_kind` and
 `source_ref`, such as `drive` and the file's ID, or `file` and its path.
-Re-running the import is then safe: unchanged documents return
-`created=False` and cost nothing, and changed ones become new versions of
-the same document. See [Name the
+Without a version key, an import returns `created=False` when the bytes
+match the document's live latest version. Other bytes create a version under
+the same source pair. See [Name the
 source](/docs/guides/ingest-files#name-the-source-source_kind-and-source_ref).
+
+After a write with an unknown outcome, check the version history before
+rerunning the import. See [Retrying ingest](/docs/reference/http-api/ingest#retrying-ingest).
 
 **One document per real source.** One file, one page, one meeting, one
 conversation. Do not merge a whole folder into one document, and do not
@@ -306,11 +309,14 @@ remember.dev charges for processing the files it reads: a PDF by its
 pages, every other read file (Markdown, text, Office files, HTML and the
 rest) by the characters of its reading after whitespace is normalised. A
 file that takes the card route (a raster image such as PNG or JPEG, audio,
-video or an archive) pays only for its storage. Everything you store is charged as stored data. A document that fails to process is not
-charged, and re-sending identical bytes is free, so re-running an import
-costs only what is new. Check your balance and set a monthly cap before a
-large import; see [Pricing and credits](/docs/cloud/pricing) and [Spend
-caps and auto top-up](/docs/cloud/spend-controls).
+video or an archive) pays only for its storage. Everything you store is
+charged as stored data. If a version fails to process, its processing hold
+is released. A keyless import that matches the live latest version's bytes
+adds no new version to charge for. See [Retrying ingest](/docs/reference/http-api/ingest#retrying-ingest).
+
+Check your balance and set a monthly cap before a large import. See
+[Pricing and credits](/docs/cloud/pricing) and [Spend caps and auto
+top-up](/docs/cloud/spend-controls).
 
 </Cloud>
 

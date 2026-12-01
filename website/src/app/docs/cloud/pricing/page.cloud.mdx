@@ -129,9 +129,10 @@ When the balance reaches zero or a cap is reached, reads stop; see
 - **Access.** API keys, MCP connections, account tools, and team members.
 - **Failed processing.** If a document version fails, the hold for it is
   released in full.
-- **Sending the same content again.** Re-ingesting a document whose content
-  has not changed does not create a new version, so there is nothing to
-  process and nothing to charge.
+- **Sending the same content again.** A keyless ingest that matches the live
+  latest version's bytes returns that version with `created: false`. There
+  is no new version to charge for. See
+  [Retrying ingest](/docs/reference/http-api/ingest#retrying-ingest).
 - **How the work is done.** Model tokens, retries, processing time and the
   number of claims or relations produced are remember.dev's costs, not
   meters. Reads are the one charge based on a provider's cost, because a

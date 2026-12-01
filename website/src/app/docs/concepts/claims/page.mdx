@@ -145,10 +145,10 @@ the engine cannot tell which one is the document, so it resolves them all.
 
 A new version with a different file name is extracted again, because the file
 name is one of the inputs that decides whether a new version can reuse earlier
-claims. Sending the same bytes under a new name creates no new version; the
-new name is recorded for the existing version, and its claims stay as they
-are. Claims are immutable, so a later rename never rewrites claims that name
-the old file.
+claims. For a keyless ingest whose bytes match the live latest version, the
+engine records the new name on that version and keeps its claims. Claims
+are immutable, so a later rename never rewrites claims that name the old
+file. See [Retrying ingest](/docs/reference/http-api/ingest#retrying-ingest).
 
 ### 3. The grounding gate: no text without a source
 
