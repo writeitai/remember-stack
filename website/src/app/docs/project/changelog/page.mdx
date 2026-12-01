@@ -24,6 +24,34 @@ release. What it serves is on
 
 </Cloud>
 
+## 0.22.10 (December 2026)
+
+**Embedding jobs retry provider error replies.** When the hosted embedding
+provider answers with an error and returns neither vectors nor usage, for
+example a request timeout reported inside an otherwise successful response,
+the job now retries within the worker's retry budget. Previously it was
+dead-lettered on its first attempt. Replies that report usage are still
+accounted for normally, and inputs the provider explicitly rejects are still
+dead-lettered.
+
+**Markdown tables keep their last row.** A table cell containing a Unicode
+line or paragraph separator (such as U+2028) or a similar control character
+could shift the converter's line offsets, leaving the table's last row out of
+every embedding input. Markdown is now converted with blockizer generation
+`07c`, which counts lines exactly as the Markdown parser does. Documents
+without these characters convert byte-for-byte as before and keep their
+existing extraction and embedding results, so the upgrade starts no
+reprocessing. Where the fix changes a block, only the affected chunks and
+their neighbours are reprocessed, when the document's next version is
+ingested. Documents already converted keep their stored conversion until
+their next version or until they are converted again.
+
+**Entity profile refreshes no longer deadlock with fact writes.** A profile
+refresh could deadlock with a concurrent write that recorded facts about
+several of the same entities. PostgreSQL then aborted one side, and the
+retry could repeat model calls. The refresh now takes a row lock that does
+not conflict with those writes.
+
 ## 0.22.3 (November 2026)
 
 **Spend accounting keeps the API responsive.** Spend reservation, commit and
