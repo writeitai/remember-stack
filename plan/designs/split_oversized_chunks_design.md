@@ -123,12 +123,12 @@ already loaded. An inexact receiver uses its own version date even when a
 corrected donor matches its identity. An exact receiver with the same identity
 can still inherit.
 
-A legacy donor's date must also be established by an exact legacy window of
-the same identity. A window establishes its date when its stored
-`text_origin_at` equals its own version's date (`source_modified_at`, or
-`published_at` when absent). A retained window from a deleted or split version
-can establish an inherited date. The donor itself must pass the version-wide
-reuse gate and belong to a non-deleted version.
+A legacy donor's date must also be established by a row of the same identity
+whose `text_origin_at` equals its own version's date (`source_modified_at`, or
+`published_at` when absent). A corrected `07c` row establishes that date from
+its saved metadata. A legacy row must also pass the window check. A retained
+row from a deleted or split version can establish a date. The donor itself
+must pass the version-wide reuse gate and belong to a non-deleted version.
 
 The previous release could give a truncated January occurrence's date to exact
 February text under `07b`. If February first reaches CHUNK after the cutover,
@@ -137,6 +137,11 @@ the previous release, its window counts as evidence of February's wording and
 the January date still needs an exact January occurrence. An exact January
 duplicate can establish that date even alongside the truncated occurrence.
 Corrected donors follow the normal date and reuse checks.
+
+If an exact February `07b` window inherited its date from a January `07c`
+occurrence, unchanged March text can still inherit January after January is
+soft-deleted. The retained January row establishes the date, and February's
+window supplies the eligible donor.
 
 For a dated job whose pending grid has no split, a read-only query finds the
 legacy donor windows worth checking for the identities eligible to inherit.
@@ -204,7 +209,9 @@ the matching pre-cutover PostgreSQL and object-store backups, then repeat the
 cutover and resubmit work received after the backup. Normal retries replay
 committed outputs with their saved spans and claims. After any `07c`
 representation has been written, rolling back to the previous release requires
-the same paired restore, including for unsplit grids.
+the same paired restore, including for unsplit grids. In Compose deployments,
+stop the upgraded stack, then select the previous release's Compose file and
+images for the restore and restart.
 
 Keep the chunker version and work keys. Retries hand off saved grids as-is.
 When CONVERT retries or resumes after admission parking across the offset
@@ -286,9 +293,12 @@ with U+2028 at EOF and a truncated same-section neighbour. Test a saved `07b`
 receiver against a truncated legacy donor and a truncated `07b` receiver
 against an exact `07c` donor. Keep a date established
 by an exact duplicate and reject a date inherited only from a truncated window in
-a three-version lineage. Verify that a corrected donor wins a date tie without
-reading legacy artifacts. Delete that donor between preflight and the lineage lock
-and check that the fallback is validated outside the lock before the grid commits.
+a three-version lineage. Soft-delete a `07c` origin after an exact `07b`
+window inherits its date. Verify that a third version keeps the date through
+the `07b` donor using only the `07c` row metadata as proof. Verify that a
+corrected donor wins a date tie without reading legacy artifacts. Delete that
+donor between preflight and the lineage lock and check that the fallback is
+validated outside the lock before the grid commits.
 Delete a second corrected donor during that validation and verify that CHUNK
 reschedules without inserting a grid. The next attempt keeps the verified
 legacy dates, paid outputs and claim IDs.

@@ -550,10 +550,11 @@ reuse_identity_hash)`.
    same-section neighbour runs must have the same spans and hashes in the saved
    grid and the corrected parse of that representation. This applies to saved
    legacy conversions reaching CHUNK for the first time.
-   A legacy donor's date also requires an exact legacy occurrence of that identity
-   whose stored `text_origin_at` equals its own version date. This evidence can
-   come from a retained row of a deleted or split version. The donor itself must
-   satisfy the eligibility rules above.
+   A legacy donor's date also requires a row of the same identity whose stored
+   `text_origin_at` equals its own version date, on a corrected grid or a legacy
+   grid with an exact window. This evidence can come from a retained row of a
+   deleted or split version. The donor itself must satisfy the eligibility
+   rules above.
    If `d` is unknown there is no eligible match;
 3. with eligible matches, the new chunk's `text_origin_at` is the smallest of their
    `text_origin_at` (ties prefer `07c`, then `version_no` and `ordinal`). Otherwise `text_origin_at = d`
@@ -563,10 +564,9 @@ reuse_identity_hash)`.
 
 `text_origin_at` is **recorded once and immutable**, like the `asserted_at` it feeds. It is
 extraction input: replay (D7) uses the recorded value and never recomputes it. Deleting the
-origin version later does not change it on descendant chunks or on reused claims — those
-claims were already stamped with it and D135 retires testimony, not timestamps. Chunks created
-*after* a deletion never draw from deleted versions (step 2), so reuse never draws on retired
-testimony (D55's refinement).
+origin version later leaves it intact on descendant chunks and on reused claims. Chunks
+created after a deletion can inherit the date through an eligible donor (step 2). Reuse
+draws its testimony from non-deleted versions (D55's refinement).
 
 A toolchain change that changes the reuse identity starts a new origin date.
 [D162](split_oversized_chunks_design.md#text-origin-across-the-offset-correction)

@@ -587,8 +587,8 @@ def _text_origin_matches_on(
     return matches, unchecked
 
 
-# A retained legacy row can establish a date even if its version is no longer
-# eligible to donate.
+# A retained row can establish a date even if its version is no longer eligible
+# to donate.
 _TEXT_ORIGIN_CANDIDATES = f"""
     SELECT c.chunk_id, c.reuse_identity_hash, c.text_origin_at, v.version_no,
            c.ordinal, c.representation_id, c.section_id, c.chunker_version,
@@ -644,8 +644,8 @@ _SELECT_LEGACY_ORIGIN_WINDOWS = text(
     """
 )
 
-# An exact legacy donor can carry an inherited date only when an exact row
-# recorded that date as its own. NULL exactness marks a window worth checking
+# A legacy donor needs an exact window and a date established by a corrected
+# row or an exact legacy row. NULL legacy exactness marks a window worth checking
 # if it could win the ranking or establish the winner's date.
 _SELECT_TEXT_ORIGIN_MATCHES = text(
     f"""
@@ -658,9 +658,10 @@ _SELECT_TEXT_ORIGIN_MATCHES = text(
           USING (chunk_id)
     ),
     legacy_dates AS (
-        SELECT reuse_identity_hash, text_origin_at, coalesce(bool_or(exact), false) AS proven
+        SELECT reuse_identity_hash, text_origin_at,
+               coalesce(bool_or(NOT legacy OR exact), false) AS proven
         FROM checked
-        WHERE legacy AND establishes_origin AND exact IS DISTINCT FROM false
+        WHERE establishes_origin AND (NOT legacy OR exact IS DISTINCT FROM false)
         GROUP BY reuse_identity_hash, text_origin_at
     )
     SELECT DISTINCT ON (reuse_identity_hash)

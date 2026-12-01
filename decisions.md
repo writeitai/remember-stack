@@ -7354,8 +7354,9 @@ tests cover born-digital, scanned and mixed PDFs without a text-layer escape.
 > [D162](#d162-split-oversized-chunks-before-embedding) amends text-origin eligibility in
 > item 5. Both versions must pass the split-version gate. The offset correction allows
 > `07c` to share the `07b` identity seed. Both legacy donors and legacy receivers must
-> have exact windows. A legacy donor's date requires an exact occurrence of that
-> identity stamped with its own version date.
+> have exact windows. A legacy donor's date requires an occurrence of the same
+> identity stamped with its own version date, on a corrected grid or a legacy
+> grid with an exact window.
 > The existing identity, date and lineage checks still apply.
 
 > **D142 refinement (2026-10-21, proposed).** "Scoping is a predicate inside the ranked
@@ -8899,14 +8900,16 @@ spans. CONVERT retries replay committed readings with their recorded grids.
 eligible for saved-grid replay. Compare legacy target and consumed same-section
 neighbour blocks on both sides of any date transfer against a corrected parse
 of each representation's saved Markdown. An inexact legacy receiver takes its
-own date. An exact legacy donor's date requires an exact window of that identity with
-`text_origin_at` equal to its own version's source modification or publication
-date. Corrected donors win date ties. Validate artifacts outside the lineage
-lock and recheck eligibility under it. If the leading legacy match still
-needs validation, release the lock for one more validation pass. If the final
-check still needs validation, retry CHUNK under the existing attempt limit
-before saving a grid. Replay uses saved dates. Reuse follows the per-stage keys
-and the split-version gate.
+own date. An exact legacy donor's date requires a row of the same identity
+whose `text_origin_at` equals its own version date. A corrected row establishes
+the date from its saved metadata. A legacy row must also pass the window check.
+A retained row can establish the date even when its version is ineligible to
+donate. Corrected donors win date ties.
+Validate artifacts outside the lineage lock and recheck eligibility under it.
+If the leading legacy match still needs validation, release the lock for one
+more validation pass. If the final check still needs validation, retry CHUNK
+under the existing attempt limit before saving a grid. Replay uses saved dates.
+Reuse follows the per-stage keys and the split-version gate.
 
 **Worker cutover.** For every `07c` cutover, pause ingestion and drain
 in-flight work and handoffs. Stop work claims by retiring previous-release
@@ -8927,7 +8930,8 @@ If an old worker or backfill runner is found with `07c` work queued, retire it
 and resume untouched work on the new release. If an old process may have handled
 the `07c` work, restore the pre-cutover database and object store and repeat the
 cutover. The same restore is required to roll back to the previous release after
-any `07c` writes. Follow the
+any `07c` writes. For Compose rollback, use the previous release's Compose
+file and images to restore and restart. Follow the
 [rollout procedure](plan/designs/split_oversized_chunks_design.md#4-rollout).
 
 [Design](plan/designs/split_oversized_chunks_design.md) ·

@@ -838,10 +838,12 @@ saved before text origin tracking have no date to pass on.
 Across the Markdown offset fix, a passage on an older block grid can pass
 on its date if every block in the passage and its immediate same-section
 neighbors has the same span and block hash as in the corrected parse of
-that reading. An exact older occurrence with the same reuse identity must
-also have recorded that date as its own version's date (`source_modified_at`,
-or `published_at` when absent). That occurrence can establish the date even
-if another matching occurrence was truncated.
+that reading. To establish the date, a matching occurrence on the corrected
+grid or an older grid that passes the same check must have recorded the date
+as its own version's date (`source_modified_at`, or `published_at` when
+absent). A retained occurrence can establish the date even if its version was
+soft-deleted or another matching occurrence was truncated. The donor itself
+must belong to a non-deleted version.
 
 The engine applies the same span and hash check to a saved older conversion
 when it first reaches chunking after the upgrade. A passage uses its own
@@ -10541,8 +10543,13 @@ handled it, restore the database and object store together from
 [the pre-cutover backup](#back-up).
 Repeat the cutover and resubmit work received since the backup from its sources.
 Normal retries replay committed outputs, including their recorded spans and
-claims. To roll back to the previous release after any `07c` representations
-have been written, use the same paired restore, even for unsplit grids.
+claims.
+
+To roll back after writing any `07c` representations, including unsplit ones,
+stop the upgraded stack with `docker compose down --remove-orphans`. Check
+out the previous release's tag and use its `compose.yaml` and image tags
+throughout the [paired restore](#a-cold-backup-of-the-volumes), including when
+you run `docker compose up`.
 
 ### Hosted chunk splitting cutover
 
@@ -10688,7 +10695,8 @@ docker compose start
 Keep the `backup/` directory and your `.env` together: a restore needs the
 same deployment id and the same database and object-store credentials.
 
-To restore, put the volumes back with the same `.env`:
+To restore, put the volumes back with the same `.env`. Run the following
+commands with the Compose file and images for the release you intend to start.
 
 ```bash
 docker compose down

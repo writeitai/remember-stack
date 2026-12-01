@@ -20,6 +20,7 @@ from sqlalchemy import text
 from rememberstack.core import blocks_from_sidecar
 from rememberstack.core.blockizer import BLOCKIZER_VERSION_07
 from rememberstack.core.blockizer import BLOCKIZER_VERSION_07B
+from rememberstack.core.blockizer import BLOCKIZER_VERSION_07C
 from rememberstack.model import DocumentUpload
 from rememberstack.model import IngestedVersion
 from rememberstack.model import ObjectKey
@@ -350,6 +351,81 @@ def test_saved_legacy_conversion_checks_both_sides_of_date_inheritance(
         assert _asserted_at(rig=rig, chunk_id=receiver["chunk_id"], minted=True) == {
             _FEB_2024
         }
+
+
+def test_saved_legacy_donor_keeps_date_established_by_deleted_corrected_version(
+    rig: _ReuseRig, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    january = (
+        "# Shipping\n\nWe ship tomorrow.\n\n# Returns\n\nWe accept returns for 14 days."
+    )
+    first = _observe(rig=rig, content=january, modified_at=_JAN_2024)
+    rig.drain()
+    january_chunk, _ = _chunks(rig=rig, version_id=first.version_id)
+    january_source = rig.chunk_catalog.chunk_source(
+        representation_id=january_chunk["representation_id"]
+    )
+    assert january_source.blockizer_version == BLOCKIZER_VERSION_07C
+
+    with monkeypatch.context() as legacy:
+        _use_legacy_blockizer(legacy)
+        second = _observe(
+            rig=rig,
+            content=january.replace("14 days", "21 days"),
+            modified_at=_FEB_2024,
+        )
+        assert (
+            _run_stage(rig=rig, stage=PipelineStage.CONVERT)
+            is RunResultOutcome.SUCCEEDED
+        )
+    rig.drain()
+    february_chunk, _ = _chunks(rig=rig, version_id=second.version_id)
+    february_source = rig.chunk_catalog.chunk_source(
+        representation_id=february_chunk["representation_id"]
+    )
+    assert february_source.blockizer_version == BLOCKIZER_VERSION_07B
+    assert (
+        february_chunk["text_origin_at"] == january_chunk["text_origin_at"] == _JAN_2024
+    )
+    assert february_chunk["reuse_identity_hash"] == january_chunk["reuse_identity_hash"]
+
+    with rig.engine.begin() as connection:
+        connection.execute(
+            text(
+                "UPDATE document_versions SET deleted_at = now() WHERE version_id = :v"
+            ),
+            {"v": first.version_id},
+        )
+
+    read_bytes = Mock(wraps=rig.artifact_store.read_bytes)
+    monkeypatch.setattr(rig.artifact_store, "read_bytes", read_bytes)
+    before_calls = len(rig.calls)
+    before_embeddings = len(rig.provider.embedded_texts)
+    third = _observe(
+        rig=rig, content=january.replace("14 days", "28 days"), modified_at=_MAR_2026
+    )
+    rig.drain()
+
+    unchanged, edited = _chunks(rig=rig, version_id=third.version_id)
+    assert unchanged["reuse_identity_hash"] == february_chunk["reuse_identity_hash"]
+    assert unchanged["text_origin_at"] == _JAN_2024
+    assert unchanged["extraction_input_hash"] == february_chunk["extraction_input_hash"]
+    assert edited["text_origin_at"] == _MAR_2026
+    reads = {call.kwargs["key"].root for call in read_bytes.call_args_list}
+    assert {february_source.markdown_uri, february_source.blocks_uri} <= reads
+    assert reads.isdisjoint({january_source.markdown_uri, january_source.blocks_uri})
+    assert [response_type for response_type, _ in rig.calls[before_calls:]] == [
+        "SelectionResponse",
+        "ClaimifyResponse",
+    ]
+    assert len(rig.provider.embedded_texts) == before_embeddings + 1
+    prior_claims = rig.claim_catalog.claims_for_chunks(
+        chunk_ids=(february_chunk["chunk_id"],)
+    )
+    reused_claims = rig.claim_catalog.claims_for_chunks(
+        chunk_ids=(unchanged["chunk_id"],)
+    )
+    assert prior_claims and reused_claims == prior_claims
 
 
 @pytest.mark.parametrize("tombstone", (False, True))

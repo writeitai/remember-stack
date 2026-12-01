@@ -68,6 +68,14 @@ own version's date. This accepts the duplicate's January date and rejects the
 January date carried by February alone, even if the truncated row was erased.
 Existing assignments are immutable.
 
+A saved February `07b` conversion can inherit January from an exact `07c`
+occurrence. After January is soft-deleted, February is the only eligible donor
+for unchanged March text. Looking for proof only on legacy grids discards the
+verified January date and can repeat Selection and Claimify. The retained `07c`
+row establishes January from its grid generation and own-version date in
+PostgreSQL. The February window still needs its own span and hash comparison
+before it can donate that date.
+
 A new seed would discard dates for ordinary documents. Rejecting any legacy
 document with a Python-only separator would discard dates even when the spans
 agree, as when U+2028 is the last character in the document. Comparing only the
@@ -154,7 +162,9 @@ been queued and outgoing processes left it untouched, the new release can
 finish it. If those processes may have persisted inconsistent spans or
 extraction results, normal replay keeps those results. Restoring the
 pre-cutover database and object store together restores both the ledger
-and the artifacts needed to run the handoff again.
+and the artifacts needed to run the handoff again. For rollback, the previous
+release's Compose file and images must start the restored stack. Restarting
+workers from the upgraded checkout can create `07c` representations again.
 
 The frozen BEAM manifest includes the recorded blockizer generation in its
 hash. Using the live generation as an admission check prevents replay as soon
