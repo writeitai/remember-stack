@@ -10027,6 +10027,8 @@ The main places the engine logs:
 | Forget's profile refresh or K redaction sync fails | `forget_profile_refresh_failed` / `forget_redaction_sync_failed` | ERROR |
 | Recording an authored-page redaction failure also fails. The record stays pending for the next K sync. | `forget_redaction_bookkeeping_failed` | ERROR |
 | A knowledge cycle fails and its redaction check or temporary checkout cleanup also fails. The cycle error still reaches the caller. | `knowledge_cycle_redaction_sync_failed` / `knowledge_cycle_checkout_cleanup_failed` | ERROR |
+| Removing a temporary Git mirror also fails while another error unwinds. The original error still reaches the caller. | `k_git_directory_cleanup_failed` | ERROR |
+| Releasing the knowledge commit lease fails or finds it lost after a cycle error. The cycle error still reaches the caller. | `k_commit_lease_release_failed` | ERROR |
 | Forget's best-effort mount invalidation fails | `forget_mount_invalidation_failed` | WARNING |
 | A live graph query times out or loses its connection (503) | `graph_query_failed` | ERROR |
 | A live graph result no longer matches its rows (503) | `graph_hydration_mismatch` | ERROR |
@@ -10067,8 +10069,8 @@ and stack frames, replaces the message with `[redacted]`, and drops request
 data, breadcrumbs, frame locals and extras. Worker attempt events include
 `stage` and `processing_id` tags, plus `lane` when available. Worker failures
 reported as metadata include the original exception class and any safe outage
-fields as tags. This covers typed storage outages and failures in corpus
-publication, corpus reconciliation and forget.
+fields as tags, and are grouped by those fields. This covers typed storage
+outages and failures in corpus publication, corpus reconciliation and forget.
 
 Leave `REMEMBERSTACK_SENTRY_DSN` unset and initialise the SDK in a bootstrap module (see [Where the setup runs](#where-the-setup-runs)):
 

@@ -113,8 +113,10 @@ decoding success or rate limits, or applying route-specific handling such as
 `message`, a boolean `retryable`, and an optional string `request_id`. A valid
 envelope produces `MemoryApiError` with the retry hint, including `false`, and any
 request ID. Both clients redact credentials from the message and request ID before exposing
-them on the exception. This covers literal, percent-encoded and JSON-escaped credentials.
-The hex digits in percent escapes match regardless of case. An invalid envelope, including a
+them on the exception. This covers literal, percent-encoded (RFC 3986 and `encodeURIComponent`)
+and JSON-escaped credentials, including JSON's `\/`. The hex digits in percent escapes match
+regardless of case. If a credential can still be recovered from the redacted text by up to two
+rounds of URL or JSON decoding, the whole message or request ID is replaced with `[redacted]`. An invalid envelope, including a
 code at the top level or a numeric token such as `NaN` where the boolean belongs, produces a plain
 `MemoryApiError` with the actual HTTP status, a fixed malformed-error diagnostic,
 and no code or retry hint.
@@ -149,7 +151,8 @@ In [the worker runner](../../src/rememberstack/workers/base.py):
   variables without picking up the original provider exception. K checks authored
   redactions outside the cycle's exception context. A failure to record a redaction
   error logs metadata and leaves the record pending for the next sync. The driver
-  preserves a cycle error if redaction sync or checkout cleanup also fails.
+  preserves a cycle error if redaction sync, checkout cleanup, Git mirror removal or the
+  Plane-K lease release also fails.
   Other worker failures retain their traceback for `remember ops inspect`.
 
 ---

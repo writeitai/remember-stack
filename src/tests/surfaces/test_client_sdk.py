@@ -1024,13 +1024,16 @@ def test_reserved_outage_error_redacts_echoed_credentials_from_diagnostics(
     assert tool_error.request_id == fixture["safe_request_id"]
 
 
-@pytest.mark.parametrize("case", range(5))
 def test_reserved_outage_error_withholds_keys_recoverable_by_decoding(
-    object_store_outage_canary: dict[str, Any], case: int
+    object_store_outage_canary: dict[str, Any],
 ) -> None:
     """A key echoed in any URL or JSON encoding is never recoverable (shared fixture)."""
     fixture = object_store_outage_canary
-    canary = fixture["decoded_canaries"][case]
+    for canary in fixture["decoded_canaries"]:
+        _assert_withheld(fixture=fixture, canary=canary)
+
+
+def _assert_withheld(*, fixture: dict[str, Any], canary: dict[str, str]) -> None:
     response = {"detail": {**fixture["response"]["detail"], **canary}}
     response["detail"].pop("safe_request_id")
 
