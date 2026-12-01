@@ -183,7 +183,10 @@ PostgreSQL already reports about in-flight transactions:
 - **Writer order.** A writer upserts its request rows (which gives its transaction a
   transaction id, because it wrote) *before* it enqueues the slot row.
 - **Final check.** After its last batch, a run executes two read-only statements, in
-  this order, in one read-committed transaction (so the second has a newer snapshot):
+  this order, in one transaction that sets `READ COMMITTED` explicitly, whatever the
+  engine's default isolation (so the second statement always has a newer snapshot;
+  under `REPEATABLE READ` both would share the first statement's snapshot, taken
+  before W's commit, while the lock read could come after it):
   (a) whether any **writing transaction is in flight** on the instance, read from
   `pg_locks` as a granted `transactionid` lock held by another backend — every
   transaction that has written holds the lock on its own transaction id until its
@@ -227,8 +230,9 @@ in flight and nothing is enqueued.
 
 Reading `pg_locks` acquires no lock, so the rule adds no wait and no deadlock edge
 (§12). The one
-non-proof residual is operational: a run whose handler dead-letters does not perform its
-final check. The rows stay durable, `remember ops inspect` shows them, and the next
+non-proof residual is operational: a run whose handler dead-letters (for example on a
+provider accounting error, §7.3) does not perform its final check. The rows stay
+durable, `remember ops inspect` shows them, and the next
 profile change, merge, unmerge or deployment setup enqueues a slot.
 
 The stage belongs to the `llm` worker class (D146) and runs only when the facts layer
@@ -237,8 +241,8 @@ is enabled (D143).
 ### 4.2 One run
 
 A run repeats the following batch loop until the set is empty, the run budget
-(`run_budget_s`, starting 900 s — half the hosted 1,800 s task limit) is spent, or a
-provider-availability failure occurs:
+(`run_budget_s`, starting 900 s — half the hosted 1,800 s task limit, measured from the
+run's start) is spent, or a provider-availability failure occurs:
 
 1. **Take a batch.** Read up to `batch_entities` (starting 256) **due** requests
    (`parked_at IS NULL AND retry_after <= now()`), oldest `requested_at` first, through
@@ -257,12 +261,23 @@ provider-availability failure occurs:
 4. **Look up cached verdicts** for all nominated pairs in one statement and keep the
    pairs whose verdict key differs (§6).
 5. **Build states** for those pairs in a fixed number of set-based statements (§7.1)
-   and **ask Jev** concurrently (`jev_concurrency`, starting 8).
-6. **Write verdicts** (one upsert statement) and **cannot-links** (one insert
-   statement) for this batch, each with its input ordered by `(entity_id_low,
-   entity_id_high)` so overlapping runs lock these rows in one order.
+   and **ask Jev** incrementally: at most `jev_concurrency` (starting 8) calls are in
+   flight, and a new pair is submitted only while the run budget lasts and no
+   availability failure or accounting error (§7.3) has been seen. Calls already in
+   flight are collected and their answers written as usual. A pair never submitted
+   gets no verdict and no failure: its sources keep their requests, without backoff,
+   for the next run. A single Jev call is bounded by the adapter's own timeout and
+   retries, so a run overruns its budget by at most one round of in-flight calls,
+   which leaves the rest of the hosted task limit for the writes, completion and the
+   final check.
+6. **Write the batch's outcomes in one transaction**: it first locks every entity the
+   writes reference (§12), re-reads both roots of each pair (§8.1), then upserts the
+   verdicts (one statement), inserts the cannot-links (one statement) and, with
+   auto-merge off, writes the review proposals set-based (§8.3). Each statement orders
+   its input by `(entity_id_low, entity_id_high)` or by review id, so overlapping runs
+   lock these rows in one order.
 7. **Collect** this batch's merge-worthy `same` pairs (§8.1) into the run's candidate
-   set; with auto-merge off, write their review proposals (§8.3) now.
+   set when auto-merge is on.
 
 After the batch loop, the **merge phase** applies the run's candidate set under §8.2:
 merges are chosen over the whole run, not per batch, so the star rule holds even when
@@ -303,8 +318,9 @@ consolidation items, oldest first (§8.5.2–8.5.3), then due requested reversal
 unmerged merges (§8.5.4), then performs the §4.1 final check.
 
 If any Jev call fails with a provider-availability error after the adapter's bounded
-retries, the run finishes the current batch's writes and stops opening new batches;
-the next slot retries.
+retries, the run submits no further call, finishes the current batch's writes and
+stops opening new batches; the next slot retries. The same happens when the run
+budget runs out while asking.
 
 ### 4.3 Failures: backoff, parking and release
 
@@ -353,7 +369,10 @@ Nomination is recall-oriented, cheap and indexed. It never decides.
    `hnsw.iterative_scan = 'strict_order'` (the D142 nomination pattern) and `LIMIT
    vector_candidates + 1` (starting 5 + 1). The source entity itself and the
    `vector_min_similarity` floor (starting 0.80) are applied **outside** the limit, so a
-   root with few close neighbours never drives the index scan to its tuple ceiling. This
+   root with few close neighbours never drives the index scan to its tuple ceiling.
+   Because the source is removed outside the limit, ties (several identical vectors)
+   can leave `vector_candidates + 1` surviving rows; the survivors are therefore capped
+   at `vector_candidates` per source, nearest first, then by entity id. This
    catches duplicates whose names do not resemble each other, such as a nickname.
 3. **Filter.** Drop the root itself, candidates in the same closure, candidates
    without a current published profile, and pairs with an **effective cannot-link**
@@ -383,10 +402,10 @@ CREATE TABLE identity_pair_verdicts (
   state_fingerprint  text NOT NULL,   -- hash of the state-building settings (§7.1)
   state_hash         text NOT NULL,   -- SHA-256 of the canonical JSON state sent (§8.1 re-check)
   choice             text NOT NULL CHECK (choice IN ('same','different','insufficient')),
-  p_same             real NOT NULL,
-  p_different        real NOT NULL,
-  p_insufficient     real NOT NULL,
-  confidence         real NOT NULL,
+  p_same             double precision NOT NULL,  -- the precision thresholds compare at
+  p_different        double precision NOT NULL,
+  p_insufficient     double precision NOT NULL,
+  confidence         double precision NOT NULL,
   orders_asked       smallint NOT NULL DEFAULT 1 CHECK (orders_asked IN (1, 2)), -- §7.2 order rule
   nominated_by       text[] NOT NULL, -- subset of {'spelling','vector'}
   decided_at         timestamptz NOT NULL DEFAULT now(),
@@ -409,9 +428,11 @@ COMMENT ON TABLE identity_pair_verdicts IS
   storage is bounded by the number of nominated pairs, not by how often a pair was
   re-asked. Consequential verdicts are copied into their durable records: the merge
   event's evidence, the cannot-link row, or the review proposal.
-- **Thresholds are not in the key.** Probabilities are stored, and thresholds are
-  applied when a verdict is used. Changing a threshold re-applies to cached verdicts
-  without any provider call (via the generation reseed, §9).
+- **Thresholds are not in the key.** Probabilities are stored as `double precision`,
+  the precision a fresh answer is compared at, so a cached answer qualifies exactly
+  when the fresh one did; thresholds are applied when a verdict is used. Changing a
+  threshold re-applies to cached verdicts without any provider call (via the
+  generation reseed, §9).
 - **The model in the key is the configured id.** With the default alias `jev-latest`,
   a provider-side model upgrade does not re-ask unchanged pairs; `served_model` records
   what actually answered. Pinning a dated model id, or changing it, re-keys every pair
@@ -449,10 +470,15 @@ deterministic order. "A" is the low entity id, "B" the high one.
 - `sources`: for each of the first `sources_per_entity` (starting 3) salient facts, its
   first current supporting claim by `claim_id` (an index-ordered `LIMIT 1` per fact on
   the evidence tables), with the document title and the claim's text-origin date. Only
-  claims that are current testimony and eligible under D153 are used, so archived or
-  forgotten text never reaches Jev.
+  claims that are current testimony and eligible under D153 are used, and the claim's
+  document must itself be neither archived nor deleted: an archive commits its mark on
+  the document before the sync finalizer withdraws the testimony, and in that gap the
+  claim is still current. Archived or forgotten text therefore never reaches Jev.
 - `facts_linking_a_and_b`: up to 3 current relations whose subject is in one closure
-  and object in the other, by evidence count. A relation between two records is strong
+  and object in the other, by evidence count. "Current" is the rule of
+  `relations_current`: not invalidated, `valid_from` unknown or not after now, and
+  `valid_until` unknown or after now, so an ended or future relation never takes a
+  slot from a current one. A relation between two records is strong
   evidence that they are two things.
 - Every string is truncated to `max_chars_per_text` (starting 400).
 
@@ -512,9 +538,20 @@ against these thresholds and would be cached under the Jev model key. A Jev outa
 simply leaves rows queued under §4.3 until Jev returns. There is no generative
 fallback. Each call is
 metered on the run's work-attempt meter with `tier = "identity_pair_jev"` and
-`call_key = "identity_pair:{low}:{high}:{verdict_key_hash[:16]}"`; calls made by the
+`call_key = "identity_pair:{low}:{high}:{verdict_key_hash[:16]}:{state_hash[:16]}:{order}"`,
+where `order` is `ab` (canonical) or `ba` (swapped, §7.2). The ledger keeps one receipt
+per call key and attempt, so the key names each actual invocation: a pair re-asked in
+the same attempt because its state changed (§8.1) has a new state hash, and both orders
+are distinct. A run never invokes the same call key twice; a pair whose call failed on
+a state is not asked again on that state in the same run. Calls made by the
 operations command (§10) go to the operational surface-cost ledger, like setup
 backfill.
+
+A provider accounting error (a paid answer whose usage is missing) is not a backoff:
+the run stops submitting, writes the answers already received, and lets the error reach
+the worker boundary, which records the attempt as non-retryable, as for every other
+stage. Nothing re-arms the paid call automatically; the requests stay for the next
+slot that some other change enqueues.
 
 ## 8. Applying verdicts
 
@@ -534,7 +571,17 @@ higher-ranked. Before a *cached* verdict merges, proposes or writes a cannot-lin
 job rebuilds that pair's state and compares its hash with `state_hash`; on a mismatch it
 asks Jev again and acts on the new answer. A verdict asked in the same run already
 matches. Pairs whose verdict leads to no action are never rebuilt, so the check costs
-SQL only for the few pairs about to change something.
+SQL only for the few pairs about to change something. The merge transaction repeats
+the check (§8.2 step 2), because a merge can run long after its batch.
+
+**Revalidate before writing.** A profile can be republished while Jev answers. The
+transaction that writes a batch's verdicts, cannot-links and proposals therefore
+re-reads both entities of every pair, after taking their `FOR KEY SHARE` locks (§12),
+and requires both to be active roots whose `embedding_text_hash` values equal the
+verdict's. A pair that fails writes nothing — no verdict row, no cannot-link, no
+proposal — and counts as not reached, so its sources keep their requests and the next
+run decides the new profile. (The publication also bumped the changed entity's own
+request.) A permanent cannot-link is thus never written from a stale answer.
 
 Automatic `pair_different` cannot-links use the resolver's existing conflict rule: an
 effective or human row is never overwritten; an ineffective legacy row may be
@@ -596,7 +643,10 @@ The merge phase works on the run's merge-worthy pairs with these rules:
    documents. The guard counts the distinct documents (lineages) with current mentions
    resolved into each root's closure, read from the per-document membership rows every
    resolution decision upserts (D102's `document_entity_bindings`, through an index on
-   `(deployment_id, entity_id, doc_id)`, counting no further than the cap plus one). The
+   `(deployment_id, entity_id, doc_id)`). Each closure member reads at most the cap
+   plus one distinct documents in that index's order (a per-member `LIMIT`), and the
+   union is deduplicated and capped again, so a large closure stops early instead of
+   reading every membership row while the identity epoch is held. The
    table is hash-partitioned, so the index is built online the way `p9_60_0081` builds
    one: an `ON ONLY` parent, `CREATE INDEX CONCURRENTLY` on each partition, then
    `ATTACH PARTITION`, resumable and refusing offline `--sql` mode.
@@ -627,9 +677,14 @@ Each merge is one transaction:
 2. Re-read both entities `ORDER BY entity_id FOR NO KEY UPDATE` (a merge rewrites `status` and `merged_into`, not a key column, so foreign-key inserts that hold `FOR KEY SHARE` on either entity are not blocked and cannot deadlock with it; see the `entities` row lock in [bounded profile convergence](bounded_profile_convergence_design.md)); require both active roots,
    both `embedding_text_hash` values equal to the verdict's, and no effective
    cannot-link between any member of one closure and any member of the other (§5 step
-   3). A changed root or hash skips the pair: whatever changed it already re-queued the
-   entity. Recompute both guards; a guard that now refuses routes the pair to a review
-   proposal (§8.3) instead of dropping it.
+   3). Then require that the pair's `identity_pair_verdicts` row still carries this
+   verdict's key columns and `state_hash` with a merge-worthy answer (an overlapping run
+   may have replaced it), and rebuild the pair's state with the same code path as the
+   batch and require the same `state_hash` (an alias, source claim or linking relation
+   may have changed since the answer while both profile hashes stayed equal). Any
+   mismatch skips the pair; it stays not reached, its sources keep their requests, and
+   the next run asks again on the current state. Recompute both guards; a guard that
+   now refuses routes the pair to a review proposal (§8.3) instead of dropping it.
 3. Call the existing `apply_merge` (survivor = the older root by `created_at`, then id;
    `decided_by = 'auto'`; `trigger_lemmas = '{}'`; `evidence = {"basis":
    "identity_pair_verdict", "question_version", "model", "served_model", "p_same",
@@ -664,8 +719,12 @@ guard or closure guard — the job writes one `review_queue` row:
   "hub_guard" | "closure_guard"}`; `confidence = p_same`; `blast_radius` = the combined
   D24 measure summed over **both closures' members** (`apply_merge` leaves each member's
   `mention_count` on its own row); `expected_impact = blast_radius × (1 − p_same)`.
-- Any older pending proposal for the same pair is marked `auto_resolved` with a note
-  naming the replacement.
+- Any pending proposal for the same pair created *before* the new one is marked
+  `auto_resolved` with a note naming the replacement. A slower writer therefore never
+  closes a newer pending proposal.
+- A batch writes its proposals set-based, in the outcome transaction of §4.2 step 6:
+  one blast-radius statement for all pairs, one insert and one supersession update,
+  each ordered by review id.
 
 Human review therefore remains only where it adds value: in deployments that choose a
 human gate, where proposals are now Jev-filtered rather than cosine groups, and for
@@ -1001,7 +1060,10 @@ Operations (`remember ops`, D159 pattern):
 
 - `remember ops converge-identities --deployment ID [--until-settled]
   [--retry-parked] [--max-wait-s N]` runs the same run loop in-process (ignoring
-  `retry_after`, so a settle does not sleep through backoff). `--retry-parked` first
+  `retry_after`, so a settle does not sleep through backoff). While the deployment's
+  stored facts-layer configuration is off it refuses before releasing or taking any
+  request (non-zero exit, `identity_convergence_held`), the same check the work ledger
+  applies before claiming a slot. `--retry-parked` first
   releases parked rows. With `--until-settled` it repeats until the deployment is
   **settled**, meaning all of:
   1. no request and no open consolidation item remains, parked or not;
@@ -1095,9 +1157,10 @@ merges per run, cannot-links per run, share of `insufficient`, and review propos
 
 ## 12. Locking, idempotency and privacy
 
-- **Locks.** D166 adds **no new lock**. Reads are plain snapshot reads, and nothing is
-  held while Jev runs. The wake-up rule (§4.1) reads in-flight transaction-id locks from `pg_locks`
-  instead of locking. It uses only existing locks:
+- **Locks.** D166 adds **no new lock** beyond the ordered row locks of the next
+  paragraph. Reads are plain snapshot reads, and nothing is held while Jev runs. The
+  wake-up rule (§4.1) reads in-flight transaction-id locks from `pg_locks` instead of
+  locking. It uses only existing locks:
   - The identity-epoch exclusive lock inside a merge transaction and unmerge's first
     transaction, shared with `apply_merge` and review verdicts.
   - `application_block` for consolidation applies (after a merge the two sides share one
@@ -1105,7 +1168,21 @@ merges per run, cannot-links per run, share of `insufficient`, and review propos
     reversals, identity-epoch shared plus the `:obs:` locks of every touched root in
     ascending key order (§8.5.4), the same order the profile refresher uses.
   The `{deployment}:cluster` and `{deployment}:cluster:{lemma}` locks are removed.
-- **No deadlock edge.** The only new rows locked by several kinds of transaction are
+- **Entity locks in one global order.** Inserting a row with a foreign key to
+  `entities` takes `FOR KEY SHARE` on the referenced entity. Sorting a batch's pairs does
+  not sort those locks: inserting verdicts for `(A, D)` then `(B, C)`, with
+  `A < B < C < D`, holds `D` before waiting for `C`, while a profile refresher that
+  locked `C` `FOR UPDATE` waits for `D` — a cycle. So every job transaction that inserts
+  rows referencing `entities` (verdict upserts and `pair_different` cannot-links, with
+  the batch's proposals in the same transaction) first locks **all** involved entity
+  rows in one statement, `SELECT … WHERE entity_id = ANY(:ids) ORDER BY entity_id FOR
+  KEY SHARE`. The refresher takes its `FOR UPDATE` in ascending `entity_id` order too,
+  so both acquire entity locks in one global order and cannot form a cycle; the later
+  foreign-key checks find the locks already held. The merge transaction locks its two
+  entities `FOR UPDATE` in the same order under the identity-epoch exclusive lock,
+  which no refresher holds concurrently.
+- **No deadlock edge.** Entity rows are locked only in the one global ascending order
+  above. Apart from them, the only new rows locked by several kinds of transaction are
   `identity_check_requests` rows. They cannot take part in a cycle, for three reasons.
   - Every transaction locks them in exactly one statement, in `entity_id` order. The
     refresher batch locks them once, a merge and an unmerge lock at most two, a seeding
@@ -1222,7 +1299,10 @@ selection, and the star rule's choice and fallback order; hub and closure guard 
    immediate next slot, not the backoff slot. A seeding
    page, a refresher batch, a merge and two overlapping runs' completion deletes and
    backoff updates, all over overlapping entities, complete without `40P01` (the locking
-   CTE orders rows whatever plan is chosen).
+   CTE orders rows whatever plan is chosen). With `A < B < C < D`, a transaction holding
+   `C` `FOR UPDATE` and then requesting `D` finishes alongside a batch write of the
+   pairs `(A, D)` and `(B, C)`. The final check re-arms on an engine whose default is
+   `REPEATABLE READ` when the writer commits between its two statements.
 2. A publication between batch read and completion bumps `request_seq`; the guarded
    delete leaves the row, and the next run checks the new profile.
 3. Spelling and vector nomination both surface candidates (including a nickname pair
@@ -1235,7 +1315,10 @@ selection, and the star rule's choice and fallback order; hub and closure guard 
 4. A cached verdict with an equal key causes zero Jev calls; a changed profile hash,
    model, question version or state fingerprint causes exactly one call per pair. A
    cached `same` whose state changed without a profile-hash change (a new linking
-   relation or alias) is re-asked before it can merge.
+   relation or alias) is re-asked before it can merge, and one whose state changes
+   between its batch and the merge transaction is skipped and re-asked by the next run.
+   A profile republished while Jev answers writes no verdict, cannot-link or proposal
+   and keeps both requests. Probabilities round-trip exactly at both thresholds.
 5. `different` above threshold writes an effective `pair_different` row and the pair is
    never nominated again; an automatic write never overwrites a `human` row, and a human
    write upgrades an automatic row to `human`.
@@ -1255,14 +1338,18 @@ selection, and the star rule's choice and fallback order; hub and closure guard 
    and a multi-document root with a single-document fragment, merge automatically;
    auto-merge disabled produces proposals only; a guard that starts refusing between
    verdict and merge transaction produces a proposal, not a silent skip; a replayed run
-   inserts nothing new; a newer verdict supersedes the older pending proposal.
+   inserts nothing new; a newer verdict supersedes the older pending proposal, and a
+   slower write never closes a newer one.
 8. A profile hash that changes between verdict and merge transaction skips the merge.
 9. A failing survivor refresh after a merge is healed by the next run.
 10. Jev failure keeps the request with `failed_attempts` incremented and `retry_after`
     pushed out; healthy requests behind it are processed; after `max_attempts` it parks,
     no further slot is enqueued for it, and a profile change or `--retry-parked`
     releases it; an availability failure stops the run early; nothing is merged or
-    excluded on failure; the job never calls the D126 availability backup.
+    excluded on failure; the job never calls the D126 availability backup. No call is
+    submitted after the run budget, and unasked pairs keep their requests without
+    backoff. Every invocation has its own ledger receipt within one work attempt, and an
+    accounting error dead-letters the slot after the received answers are written.
 11. `not_merge` and unmerge write `human` cannot-links; the job does not re-merge an
     unmerged pair.
 12. Setup reseeds on a generation change, retires non-`identity_pair` pending
@@ -1326,8 +1413,10 @@ selection, and the star rule's choice and fallback order; hub and closure guard 
 / 1,133 profiled entities, 4,128 lemmas, neighbourhoods mean 7.9 / max 76) and a
 recording System One fake: (a) re-processing a 609-entity document with no profile
 change makes zero Jev calls and zero convergence statements; (b) with every profile
-changed, the job's SQL statement count per 256-entity batch stays constant (≤ 20 plus
-merge transactions) and pairs asked ≤ 15 per changed root; (c) consolidation of one
+changed through real publications and auto-merge off, so batches write verdicts,
+cannot-links and proposals, the job's SQL statement count per 256-entity batch stays
+constant (≤ 20 plus merge transactions) and pairs asked ≤ 15 per changed root; the
+fixture's entity, lemma and neighbourhood counts are asserted through the real gather; (c) consolidation of one
 merge makes at most one call per incoming fact.
 
 **Replay qualification (retained stores).** On private clones of the ten retained

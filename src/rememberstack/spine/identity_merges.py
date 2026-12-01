@@ -442,33 +442,44 @@ _SELECT_ENTITY_ROOT_AND_STATUS = text(
 )
 
 
-BLAST_RADIUS = text(
+BLAST_RADIUS_MANY = text(
     """
-    WITH selected AS (
-      SELECT entity_id, mention_count
-      FROM entities
-      WHERE deployment_id = :deployment_id
-        AND entity_id = ANY(:entity_ids)
+    WITH members AS MATERIALIZED (
+      SELECT DISTINCT m.set_number, m.entity_id
+      FROM unnest(CAST(:set_numbers AS integer[]), CAST(:member_ids AS uuid[]))
+           AS m(set_number, entity_id)
+    ), ids AS MATERIALIZED (
+      SELECT DISTINCT entity_id FROM members
     ), adjacency AS (
       SELECT endpoint_id, count(*)::int AS degree
       FROM (
         SELECT subject_entity_id AS endpoint_id
         FROM rememberstack_graph_internal.relations_current
         WHERE deployment_id = :deployment_id
-          AND subject_entity_id = ANY(:entity_ids)
+          AND subject_entity_id = ANY(ARRAY(SELECT entity_id FROM ids))
         UNION ALL
         SELECT object_entity_id AS endpoint_id
         FROM rememberstack_graph_internal.relations_current
         WHERE deployment_id = :deployment_id
-          AND object_entity_id = ANY(:entity_ids)
+          AND object_entity_id = ANY(ARRAY(SELECT entity_id FROM ids))
       ) AS endpoints
       GROUP BY endpoint_id
     )
-    SELECT coalesce(sum(selected.mention_count + coalesce(adjacency.degree, 0)), 0)::int
-    FROM selected
-    LEFT JOIN adjacency ON adjacency.endpoint_id = selected.entity_id
+    SELECT members.set_number,
+           coalesce(sum(entity.mention_count + coalesce(adjacency.degree, 0)), 0)::int
+    FROM members
+    JOIN entities entity
+      ON entity.deployment_id = :deployment_id
+     AND entity.entity_id = members.entity_id
+    LEFT JOIN adjacency ON adjacency.endpoint_id = members.entity_id
+    GROUP BY members.set_number
     """
 )
+"""The D24 blast radius (mentions plus current degree) of several entity sets.
+
+Each numbered set is summed over its distinct entities; a set none of whose
+entities exist is absent from the result (radius 0).
+"""
 
 
 _SNAPSHOT_MEMBERSHIP = text(

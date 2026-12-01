@@ -690,12 +690,26 @@ def _run_ops(args: argparse.Namespace) -> int:
             print(json.dumps({"reapplied": [str(item) for item in reapplied]}))
             return 0
         if args.ops_command == "converge-identities":
-            settled = operations.converge_identities(
-                deployment_id=args.deployment,
-                until_settled=args.until_settled,
-                retry_parked=args.retry_parked,
-                max_wait_s=args.max_wait_s,
+            from rememberstack.spine.identity_convergence import (
+                IdentityConvergenceHeldError,
             )
+
+            try:
+                settled = operations.converge_identities(
+                    deployment_id=args.deployment,
+                    until_settled=args.until_settled,
+                    retry_parked=args.retry_parked,
+                    max_wait_s=args.max_wait_s,
+                )
+            except IdentityConvergenceHeldError as error:
+                raise failure(
+                    code="identity_convergence_held",
+                    detail=str(error),
+                    action=(
+                        "Identity convergence runs only while the facts layer is on;"
+                        " enable it with REMEMBERSTACK_SELFHOST_FACTS_LAYER=true."
+                    ),
+                ) from error
             print(json.dumps(settled.as_dict(), sort_keys=True))
             return settled.exit_code
         if args.ops_command == "replay":

@@ -92,8 +92,10 @@ docker compose exec -T api \
   remember ops converge-identities --deployment "$DEPLOYMENT_ID" --until-settled
 ```
 
-The command runs in the container, takes checks that are still waiting out a
-retry, and prints one JSON report: `runs`, `checks`, `completed`, `healed`
+The command runs in the container and refuses to start (exit 1,
+`identity_convergence_held`) while the facts layer is off, the same rule the
+worker follows. It takes checks that are still waiting out a retry, and prints
+one JSON report: `runs`, `checks`, `completed`, `healed`
 (missing profiles it published), `pairs` (`nominated`, `cached`, `asked`),
 `verdicts` (`merge_worthy`, `different`, `no_action`), `merges`,
 `cannot_links`, `proposals`, `failed`, `parked`, `jev_calls`, `cost_usd`,

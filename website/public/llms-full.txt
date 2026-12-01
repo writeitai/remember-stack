@@ -1609,8 +1609,11 @@ them one pair at a time:
    sentences, and any facts that link the two records.
 4. **Remember the verdict.** Verdicts are stored per pair together with both
    profiles' content hashes, the model and the question version. A pair is
-   asked again only when one of those changes, so an unchanged pair costs
-   nothing however often the job runs.
+   asked again when one of those changes. A stored verdict that would act (a
+   confident `same` or `different`) is also asked again when what Jev saw
+   for the pair has changed since, for example a new alias or a new fact
+   linking the two, even though neither profile changed. An unchanged pair
+   costs nothing however often the job runs.
 5. **Act conservatively.** A confident `different` (probability at least
    0.90) records a permanent "not the same" link, and the pair is never
    proposed again. A confident `same` (at least 0.95) becomes a merge
@@ -1632,7 +1635,8 @@ yet consolidated: duplicate facts from both sides would stay visible under the
 survivor.
 
 **What it costs.** The job runs only when something is queued, and only while
-the facts layer is on. Each newly nominated pair costs one Jev call; an
+the facts layer is on. Each newly nominated pair costs one Jev call, or two
+with `REMEMBERSTACK_IDENTITY_ASK_BOTH_ORDERS` (one per record order); an
 unchanged pair costs none. In practice the calls follow the profiles that
 change: one ingested document that adds facts about 50 entities asks at most
 15 questions for each of them the first time, and only the questions whose
@@ -9334,8 +9338,10 @@ docker compose exec -T api \
   remember ops converge-identities --deployment "$DEPLOYMENT_ID" --until-settled
 ```
 
-The command runs in the container, takes checks that are still waiting out a
-retry, and prints one JSON report: `runs`, `checks`, `completed`, `healed`
+The command runs in the container and refuses to start (exit 1,
+`identity_convergence_held`) while the facts layer is off, the same rule the
+worker follows. It takes checks that are still waiting out a retry, and prints
+one JSON report: `runs`, `checks`, `completed`, `healed`
 (missing profiles it published), `pairs` (`nominated`, `cached`, `asked`),
 `verdicts` (`merge_worthy`, `different`, `no_action`), `merges`,
 `cannot_links`, `proposals`, `failed`, `parked`, `jev_calls`, `cost_usd`,
@@ -22390,7 +22396,7 @@ layer is on. Every number is a starting point.
 | Variable | Default | Type | Purpose |
 |---|---|---|---|
 | `REMEMBERSTACK_IDENTITY_AUTO_MERGE_ENABLED` | `false` | bool | Apply confident `same` verdicts as merges. Off: they become review proposals and no stored identity changes. Merged entities' facts are not consolidated in this release. |
-| `REMEMBERSTACK_IDENTITY_ASK_BOTH_ORDERS` | `false` | bool | Ask each pair in both record orders and keep only an answer both agree on. Changing it asks every pair again once. |
+| `REMEMBERSTACK_IDENTITY_ASK_BOTH_ORDERS` | `false` | bool | Ask each pair in both record orders and keep only an answer both agree on. Each pair then takes two Jev calls instead of one. Changing it asks each pair again when it is next checked. |
 | `REMEMBERSTACK_IDENTITY_MERGE_THRESHOLD` | `0.95` | float 0–1 | Smallest probability of `same` that merges or proposes a merge. |
 | `REMEMBERSTACK_IDENTITY_DIFFERENT_THRESHOLD` | `0.90` | float 0–1 | Smallest probability of `different` that records a permanent "not the same" link. |
 | `REMEMBERSTACK_IDENTITY_HUB_DOCUMENT_CAP` | `3` | int ≥ 1 | An automatic merge is refused, and proposed instead, when both entities are mentioned in more than this many documents. |
@@ -22403,15 +22409,18 @@ layer is on. Every number is a starting point.
 | `REMEMBERSTACK_IDENTITY_MAX_CHARS_PER_TEXT` | `400` | int ≥ 1 | Longest text shown to Jev; longer text is cut. |
 | `REMEMBERSTACK_IDENTITY_INTERVAL_S` | `60` | float > 0 | Seconds between runs while work is queued. |
 | `REMEMBERSTACK_IDENTITY_BATCH_ENTITIES` | `256` | int ≥ 1 | Queued entities checked per batch. |
-| `REMEMBERSTACK_IDENTITY_RUN_BUDGET_S` | `900` | float > 0 | A run opens no new batch after this many seconds. |
+| `REMEMBERSTACK_IDENTITY_RUN_BUDGET_S` | `900` | float > 0 | A run opens no new batch and starts no new Jev call after this many seconds; pairs it did not ask wait for the next run. |
 | `REMEMBERSTACK_IDENTITY_JEV_CONCURRENCY` | `8` | int ≥ 1 | Jev calls in flight per run. |
 | `REMEMBERSTACK_IDENTITY_MAX_ATTEMPTS` | `8` | int ≥ 1 | Failed checks before a queued entity is parked. |
 | `REMEMBERSTACK_IDENTITY_MAX_BACKOFF_S` | `21600` | float > 0 | Longest wait before retrying a failed check; the wait starts at the interval and doubles. |
 
-Changing the aliases, sources, text length or the order setting, the Jev
-model or the question version asks every nominated pair again once. Changing
-a threshold, a guard or `AUTO_MERGE_ENABLED` asks nothing again, but in this
-release it is applied only to pairs checked after the change.
+Setting changes reach a pair when it is next checked, that is when one of
+its two entities' profiles next changes; this release does not re-check every
+pair when a setting changes. Changing the aliases, sources, text length or the
+order setting, the Jev model or the question version asks a pair again at that
+check. Changing a threshold, a guard or `AUTO_MERGE_ENABLED` asks nothing
+again: the stored probabilities are judged against the new values at that
+check.
 
 ## Operations
 

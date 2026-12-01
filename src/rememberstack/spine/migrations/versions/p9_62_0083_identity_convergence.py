@@ -9,6 +9,7 @@ block (PostgreSQL cannot use a new label in the transaction that adds it).
 from collections.abc import Sequence
 
 from alembic import op
+from sqlalchemy import text
 
 from rememberstack.spine.migrations._helpers import apply_ddl
 
@@ -55,10 +56,10 @@ CREATE TABLE identity_pair_verdicts (
   state_fingerprint  text NOT NULL,                    -- Hash of the state-building limits, the order rule and the renderer version.
   state_hash         text NOT NULL,                    -- SHA-256 of the canonical state sent, re-checked before a cached verdict acts.
   choice             text NOT NULL CHECK (choice IN ('same','different','insufficient')), -- The option Jev chose (both orders combined when both were asked).
-  p_same             real NOT NULL,                    -- Probability Jev gave to same.
-  p_different        real NOT NULL,                    -- Probability Jev gave to different.
-  p_insufficient     real NOT NULL,                    -- Probability Jev gave to insufficient.
-  confidence         real NOT NULL,                    -- Confidence Jev reported for its choice.
+  p_same             double precision NOT NULL,        -- Probability Jev gave to same, at the precision thresholds compare.
+  p_different        double precision NOT NULL,        -- Probability Jev gave to different.
+  p_insufficient     double precision NOT NULL,        -- Probability Jev gave to insufficient.
+  confidence         double precision NOT NULL,        -- Confidence Jev reported for its choice.
   orders_asked       smallint NOT NULL DEFAULT 1 CHECK (orders_asked IN (1, 2)), -- 2 when both entity orders were asked and combined conservatively.
   nominated_by       text[] NOT NULL,                  -- Which nominators proposed the pair: spelling, vector or both.
   decided_at         timestamptz NOT NULL DEFAULT now(), -- When this verdict was written.
@@ -88,8 +89,34 @@ def upgrade() -> None:
     apply_ddl(sql=_DDL)
 
 
+_PERSISTED_IDENTITY_DATA = """
+SELECT EXISTS (
+         SELECT 1 FROM processing_state
+         WHERE stage::text = 'converge_identities'
+            OR target_kind::text = 'identity_convergence'
+       )
+    OR EXISTS (SELECT 1 FROM identity_check_requests)
+    OR EXISTS (SELECT 1 FROM identity_pair_verdicts)
+    OR EXISTS (SELECT 1 FROM identity_convergence_generations)
+"""
+
+
 def downgrade() -> None:
-    """Drop the tables and sequence; enum labels cannot be removed in place."""
+    """Drop the tables and sequence; refused once identity work was recorded.
+
+    The previous release reads every ``processing_state`` stage into its
+    closed ``PipelineStage`` enum, so a ``converge_identities`` slot row,
+    even a succeeded one, would break its operations report; requests and
+    verdicts cannot be re-derived without paid calls. An empty deployment
+    downgrades cleanly. Enum labels cannot be removed in place.
+    """
+    if op.get_bind().execute(text(_PERSISTED_IDENTITY_DATA)).scalar_one():
+        raise RuntimeError(
+            "D166 downgrade refuses a store with identity convergence work:"
+            " converge_identities processing rows, identity check requests,"
+            " pair verdicts or a seeded generation exist, and the previous"
+            " release cannot read them"
+        )
     op.execute("DROP TABLE IF EXISTS identity_convergence_generations")
     op.execute("DROP TABLE IF EXISTS identity_pair_verdicts")
     op.execute("DROP TABLE IF EXISTS identity_check_requests")

@@ -294,7 +294,7 @@ layer is on. Every number is a starting point.
 | Variable | Default | Type | Purpose |
 |---|---|---|---|
 | `REMEMBERSTACK_IDENTITY_AUTO_MERGE_ENABLED` | `false` | bool | Apply confident `same` verdicts as merges. Off: they become review proposals and no stored identity changes. Merged entities' facts are not consolidated in this release. |
-| `REMEMBERSTACK_IDENTITY_ASK_BOTH_ORDERS` | `false` | bool | Ask each pair in both record orders and keep only an answer both agree on. Changing it asks every pair again once. |
+| `REMEMBERSTACK_IDENTITY_ASK_BOTH_ORDERS` | `false` | bool | Ask each pair in both record orders and keep only an answer both agree on. Each pair then takes two Jev calls instead of one. Changing it asks each pair again when it is next checked. |
 | `REMEMBERSTACK_IDENTITY_MERGE_THRESHOLD` | `0.95` | float 0–1 | Smallest probability of `same` that merges or proposes a merge. |
 | `REMEMBERSTACK_IDENTITY_DIFFERENT_THRESHOLD` | `0.90` | float 0–1 | Smallest probability of `different` that records a permanent "not the same" link. |
 | `REMEMBERSTACK_IDENTITY_HUB_DOCUMENT_CAP` | `3` | int ≥ 1 | An automatic merge is refused, and proposed instead, when both entities are mentioned in more than this many documents. |
@@ -307,15 +307,18 @@ layer is on. Every number is a starting point.
 | `REMEMBERSTACK_IDENTITY_MAX_CHARS_PER_TEXT` | `400` | int ≥ 1 | Longest text shown to Jev; longer text is cut. |
 | `REMEMBERSTACK_IDENTITY_INTERVAL_S` | `60` | float > 0 | Seconds between runs while work is queued. |
 | `REMEMBERSTACK_IDENTITY_BATCH_ENTITIES` | `256` | int ≥ 1 | Queued entities checked per batch. |
-| `REMEMBERSTACK_IDENTITY_RUN_BUDGET_S` | `900` | float > 0 | A run opens no new batch after this many seconds. |
+| `REMEMBERSTACK_IDENTITY_RUN_BUDGET_S` | `900` | float > 0 | A run opens no new batch and starts no new Jev call after this many seconds; pairs it did not ask wait for the next run. |
 | `REMEMBERSTACK_IDENTITY_JEV_CONCURRENCY` | `8` | int ≥ 1 | Jev calls in flight per run. |
 | `REMEMBERSTACK_IDENTITY_MAX_ATTEMPTS` | `8` | int ≥ 1 | Failed checks before a queued entity is parked. |
 | `REMEMBERSTACK_IDENTITY_MAX_BACKOFF_S` | `21600` | float > 0 | Longest wait before retrying a failed check; the wait starts at the interval and doubles. |
 
-Changing the aliases, sources, text length or the order setting, the Jev
-model or the question version asks every nominated pair again once. Changing
-a threshold, a guard or `AUTO_MERGE_ENABLED` asks nothing again, but in this
-release it is applied only to pairs checked after the change.
+Setting changes reach a pair when it is next checked, that is when one of
+its two entities' profiles next changes; this release does not re-check every
+pair when a setting changes. Changing the aliases, sources, text length or the
+order setting, the Jev model or the question version asks a pair again at that
+check. Changing a threshold, a guard or `AUTO_MERGE_ENABLED` asks nothing
+again: the stored probabilities are judged against the new values at that
+check.
 
 ## Operations
 

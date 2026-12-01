@@ -113,8 +113,11 @@ them one pair at a time:
    sentences, and any facts that link the two records.
 4. **Remember the verdict.** Verdicts are stored per pair together with both
    profiles' content hashes, the model and the question version. A pair is
-   asked again only when one of those changes, so an unchanged pair costs
-   nothing however often the job runs.
+   asked again when one of those changes. A stored verdict that would act (a
+   confident `same` or `different`) is also asked again when what Jev saw
+   for the pair has changed since, for example a new alias or a new fact
+   linking the two, even though neither profile changed. An unchanged pair
+   costs nothing however often the job runs.
 5. **Act conservatively.** A confident `different` (probability at least
    0.90) records a permanent "not the same" link, and the pair is never
    proposed again. A confident `same` (at least 0.95) becomes a merge
@@ -138,7 +141,8 @@ survivor.
 </Callout>
 
 **What it costs.** The job runs only when something is queued, and only while
-the facts layer is on. Each newly nominated pair costs one Jev call; an
+the facts layer is on. Each newly nominated pair costs one Jev call, or two
+with `REMEMBERSTACK_IDENTITY_ASK_BOTH_ORDERS` (one per record order); an
 unchanged pair costs none. In practice the calls follow the profiles that
 change: one ingested document that adds facts about 50 entities asks at most
 15 questions for each of them the first time, and only the questions whose

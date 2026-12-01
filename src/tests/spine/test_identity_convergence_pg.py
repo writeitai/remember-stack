@@ -16,6 +16,7 @@ from decimal import Decimal
 import hashlib
 from pathlib import Path
 import random
+import time
 from typing import Any
 from uuid import NAMESPACE_URL
 from uuid import UUID
@@ -49,12 +50,18 @@ from rememberstack.spine import EntityProfileRefresher
 from rememberstack.spine import ReviewQueue
 from rememberstack.spine.identity_convergence import _BACK_OFF_REQUESTS
 from rememberstack.spine.identity_convergence import _COMPLETE_REQUESTS
+from rememberstack.spine.identity_convergence import _load_roots
+from rememberstack.spine.identity_convergence import _Pair
+from rememberstack.spine.identity_convergence import _RunState
 from rememberstack.spine.identity_convergence import _SET_HNSW_STRICT_ORDER
 from rememberstack.spine.identity_convergence import _VECTOR_NEIGHBOURS
+from rememberstack.spine.identity_convergence import _Verdict
 from rememberstack.spine.identity_convergence import enqueue_identity_slot_on
 from rememberstack.spine.identity_convergence import IdentityConvergence
 from rememberstack.spine.identity_convergence import IdentityConvergenceSettings
+from rememberstack.spine.identity_convergence import IdentityRunReport
 from rememberstack.spine.identity_convergence import next_slot
+from rememberstack.spine.identity_convergence import PairAnswer
 from rememberstack.spine.identity_convergence import request_identity_checks_on
 from rememberstack.spine.identity_merges import GATHER_NEIGHBORHOOD_MANY
 from rememberstack.spine.identity_merges import SET_SIMILARITY_THRESHOLD
@@ -580,8 +587,10 @@ def test_state_is_capped_and_truncated_as_specified(database_engine: Engine) -> 
 
 def test_sources_show_only_current_eligible_claims(database_engine: Engine) -> None:
     """§7.1: a fact's source is its first current, eligible supporting claim by
-    claim_id. Archived testimony and a forgotten (hidden) document never reach
-    Jev, even when their claim ids sort first."""
+    claim_id. Archived testimony, a document whose archive mark is committed
+    while its claims are still current testimony (the sync finalizer has not
+    withdrawn them yet) and a forgotten (hidden) document never reach Jev,
+    even when their claim ids sort first."""
     world = _World(database_engine)
     caroline = world.entity("Caroline", facts=("Caroline attends a support group",))
     other = world.entity("Caroline", key="caroline-2", facts=("Caroline paints",))
@@ -594,8 +603,9 @@ def test_sources_show_only_current_eligible_claims(database_engine: Engine) -> N
         ).scalar_one()
     claims = (
         (UUID(int=1), "Archived: Caroline said it in an archived chat", "archived"),
-        (UUID(int=2), "Forgotten: Caroline said it in a forgotten chat", "forgotten"),
-        (UUID(int=3), "Caroline went to the support group yesterday", "live"),
+        (UUID(int=2), "Marked: Caroline said it in a chat being archived", "marked"),
+        (UUID(int=3), "Forgotten: Caroline said it in a forgotten chat", "forgotten"),
+        (UUID(int=4), "Caroline went to the support group yesterday", "live"),
     )
     with database_engine.begin() as connection:
         for claim_id, claim_text, kind in claims:
@@ -638,6 +648,15 @@ def test_sources_show_only_current_eligible_claims(database_engine: Engine) -> N
                     text("UPDATE documents SET deleted_at = now() WHERE doc_id = :doc"),
                     {"doc": doc_id},
                 )
+            if kind == "marked":
+                # the archive mark is committed; the claim is still current
+                connection.execute(
+                    text(
+                        "UPDATE documents SET archived_at = now(),"
+                        " archived_by = 'source' WHERE doc_id = :doc"
+                    ),
+                    {"doc": doc_id},
+                )
     world.publish(caroline, other)
     world.run()
     assert world.jev.calls, "the pair was asked"
@@ -658,6 +677,7 @@ def test_sources_show_only_current_eligible_claims(database_engine: Engine) -> N
         ]
     serialized = repr([call.state for call in world.jev.calls])
     assert "Archived:" not in serialized
+    assert "Marked:" not in serialized
     assert "Forgotten:" not in serialized
 
 
@@ -815,12 +835,24 @@ def test_in_flight_writer_wins_over_an_unrelated_backoff(
 def test_concurrent_request_writers_completions_and_backoffs_never_deadlock(
     database_engine: Engine,
 ) -> None:
-    """Overlapping seeding pages, completions and backoffs lock rows in one order."""
+    """Overlapping seeding pages, completions and backoffs, real refresher batch
+    commits and real identity runs (verdict writes and merge transactions over
+    the same entities) lock rows in one order: no ``40P01``."""
     world = _World(database_engine)
-    ids = [world.entity(f"Person {index:02d}") for index in range(40)]
-    rng = random.Random(166)
+
+    class _AllSame(_Script):
+        def __call__(self, state: Mapping[str, Any]) -> ScriptedAnswer:
+            return _answer("same", 0.98)
+
+    world.script = _AllSame()
+    world.jev = RecordingSystemOne(script=world.script)
+    ids = [
+        world.entity(f"Person {index:02d}", aliases=("Person",)) for index in range(40)
+    ]
+    world.publish()
 
     def writer(round_no: int) -> None:
+        rng = random.Random(166 + round_no)
         sample = rng.sample(ids, 25)
         with database_engine.begin() as connection:
             request_identity_checks_on(
@@ -850,8 +882,122 @@ def test_concurrent_request_writers_completions_and_backoffs_never_deadlock(
         with database_engine.begin() as connection:
             connection.execute(statement, params)
 
+    def publisher(round_no: int) -> None:
+        sample = random.Random(1660 + round_no).sample(ids, 12)
+        with database_engine.begin() as connection:
+            # new facts reference their subjects in ascending id order, like
+            # every writer that holds several entity locks at once (§12)
+            for entity_id in sorted(sample, key=lambda value: value.int):
+                connection.execute(
+                    text(
+                        "INSERT INTO observations (observation_id, deployment_id,"
+                        " subject_entity_id, statement, evidence_count,"
+                        " normalizer_version) VALUES (:o, :d, :e, :s, 2, 'd166')"
+                    ),
+                    {
+                        "o": uuid4(),
+                        "d": _DEPLOYMENT,
+                        "e": entity_id,
+                        "s": f"Person fact {round_no}",
+                    },
+                )
+        try:
+            world.refresher().refresh_many(
+                deployment_id=_DEPLOYMENT, entity_ids=tuple(sample)
+            )
+        except ProfileRefreshContendedError:  # a refresh may lose its retries
+            pass
+
+    def converge(round_no: int) -> None:
+        del round_no
+        world.run(ignore_retry_after=True)
+
+    tasks: list[tuple[Any, int]] = [(writer, n) for n in range(60)]
+    tasks += [(publisher, n) for n in range(12)]
+    tasks += [(converge, n) for n in range(6)]
+    random.Random(166).shuffle(tasks)
     with ThreadPoolExecutor(max_workers=6) as pool:
-        list(pool.map(writer, range(60)))  # any 40P01 would raise here
+        # any 40P01 raises here
+        list(pool.map(lambda task: task[0](task[1]), tasks))
+    assert world.merges(), "real merge transactions ran concurrently"
+
+
+def test_batch_writes_take_entity_locks_in_the_refreshers_order(
+    database_engine: Engine,
+) -> None:
+    """§12 lock order: with ids A < B < C < D, another transaction holds C
+    ``FOR UPDATE`` (as a refresher batch does); the job's write for the pairs
+    (A, D) and (B, C) then waits on C holding only A and B, so the other
+    transaction's request for D ``FOR UPDATE`` is granted and both finish.
+    Inserting (A, D) first would have held D through its foreign key: 40P01."""
+    world = _World(database_engine, auto_merge_enabled=False)
+    a, b, c, d = sorted(
+        (world.entity(f"Person {index}") for index in range(4)),
+        key=lambda value: value.int,
+    )
+    world.publish()
+    job = world.job()
+    with database_engine.connect() as connection:
+        roots = _load_roots(
+            connection=connection,
+            deployment_id=_DEPLOYMENT,
+            root_ids=[a, b, c, d],
+            embedding_model=_EMBED_MODEL,
+        )
+    verdicts = [
+        _Verdict(
+            low=low,
+            high=high,
+            low_profile_hash=str(roots[low].profile_hash),
+            high_profile_hash=str(roots[high].profile_hash),
+            served_model="typesafe/jev-test",
+            key_hash="k" * 64,
+            state_hash="s" * 64,
+            answer=PairAnswer(
+                choice="different",
+                p_same=0.02,
+                p_different=0.95,
+                p_insufficient=0.03,
+                confidence=0.95,
+            ),
+        )
+        for low, high in ((a, d), (b, c))
+    ]
+    pairs = {
+        (v.low, v.high): _Pair(low=v.low, high=v.high, nominated_by={"spelling"})
+        for v in verdicts
+    }
+    state = _RunState(report=IdentityRunReport(), meter=NoopCostMeter(), deadline=0.0)
+    with database_engine.connect() as holder:
+        holder.execute(text("SET lock_timeout = '20s'"))
+        holder.execute(
+            text("SELECT 1 FROM entities WHERE entity_id = :e FOR UPDATE"), {"e": c}
+        )
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            written = pool.submit(
+                job._write_outcomes,  # pyright: ignore[reportPrivateUsage]
+                deployment_id=_DEPLOYMENT,
+                verdicts=verdicts,
+                asked=frozenset(pairs),
+                outcomes={key: "different" for key in pairs},
+                roots=roots,
+                pairs=pairs,
+                state=state,
+            )
+            _wait_for_a_lock_wait(database_engine)
+            holder.execute(
+                text("SELECT 1 FROM entities WHERE entity_id = :e FOR UPDATE"), {"e": d}
+            )
+            holder.commit()
+            assert written.result(timeout=60) == frozenset(pairs)
+    assert state.report.cannot_links == 2
+    with database_engine.connect() as connection:
+        assert (
+            connection.execute(
+                text("SELECT count(*) FROM identity_pair_verdicts")
+            ).scalar_one()
+            == 2
+        )
 
 
 # --- 2. sequence guard -------------------------------------------------------
@@ -1414,7 +1560,7 @@ def test_survivor_refresh_failing_before_its_own_clear_is_still_healed(
 
 def test_jev_failure_backs_off_parks_and_is_released(database_engine: Engine) -> None:
     """A failing request backs off and parks; healthy work proceeds; release works."""
-    world = _World(database_engine, max_attempts=2)
+    world = _World(database_engine, max_attempts=2, max_backoff_s=1.5 * _HOUR)
     caroline = world.entity("Caroline")
     world.entity("Carolina")
     nate = world.entity("Nate")
@@ -1432,10 +1578,14 @@ def test_jev_failure_backs_off_parks_and_is_released(database_engine: Engine) ->
         return original(state)
 
     world.jev = RecordingSystemOne(script=failing)
+    before = world.db_now()
     world.run(ignore_retry_after=True)
+    after = world.db_now()
     requests = world.requests()
     assert requests[caroline]["failed_attempts"] == 1
-    assert requests[caroline]["retry_after"] > world.db_now()
+    # first failure: one interval
+    hour = timedelta(seconds=_HOUR)
+    assert before + hour <= requests[caroline]["retry_after"] <= after + hour
     assert requests[caroline]["last_error_code"] == "identity_jev_invalid_response"
     assert world.root_of(world.ids["Nathan"]) == nate  # healthy work proceeded
     with database_engine.connect() as connection:
@@ -1445,8 +1595,14 @@ def test_jev_failure_backs_off_parks_and_is_released(database_engine: Engine) ->
             ).scalar_one()
             == 0
         )
+    before = world.db_now()
     world.run(ignore_retry_after=True)
-    assert world.requests()[caroline]["parked_at"] is not None
+    after = world.db_now()
+    parked = world.requests()[caroline]
+    assert parked["parked_at"] is not None
+    # second failure: two intervals, capped at max_backoff_s (1.5 intervals)
+    capped = timedelta(seconds=1.5 * _HOUR)
+    assert before + capped <= parked["retry_after"] <= after + capped
     world.clear_slots()
     assert world.job().final_check(deployment_id=_DEPLOYMENT) is None  # parked: idle
     # A profile change releases the parked request.
@@ -1529,10 +1685,30 @@ def test_availability_failure_stops_the_run_early(database_engine: Engine) -> No
 def test_profile_refresh_issues_no_gather_attestation_or_cluster_statement(
     database_engine: Engine,
 ) -> None:
-    """Stage refreshes publish profiles and queue requests, nothing else."""
+    """§15 item 13: the stages compose the base refresher (proved by
+    ``test_stages_compose_the_base_refresher_and_no_convergence``); its
+    ``refresh_for_facts`` path, which ``adjudicate_supersession`` and
+    ``label_relation`` call with their changed facts, publishes profiles and
+    queues requests and issues no gather, attestation or clustering SQL."""
     world = _World(database_engine)
-    world.entity("Caroline")
-    world.entity("Carolina")
+    caroline = world.entity("Caroline")
+    carolina = world.entity("Carolina")
+    relation_id = uuid4()
+    with database_engine.begin() as connection:
+        connection.execute(
+            text(
+                "INSERT INTO relations (relation_id, deployment_id,"
+                " subject_entity_id, predicate, object_entity_id, evidence_count,"
+                " normalizer_version) VALUES (:r, :d, :s, 'works_for', :o, 2, 'd166')"
+            ),
+            {"r": relation_id, "d": _DEPLOYMENT, "s": caroline, "o": carolina},
+        )
+        observation_id = connection.execute(
+            text(
+                "SELECT observation_id FROM observations WHERE subject_entity_id = :e"
+            ),
+            {"e": caroline},
+        ).scalar_one()
     statements: list[str] = []
 
     def record(conn: Any, cursor: Any, statement: str, *args: Any) -> None:
@@ -1541,15 +1717,26 @@ def test_profile_refresh_issues_no_gather_attestation_or_cluster_statement(
 
     event.listen(database_engine, "before_cursor_execute", record)
     try:
-        world.publish()
+        results = world.refresher().refresh_for_facts(
+            deployment_id=_DEPLOYMENT,
+            relation_ids=(relation_id,),
+            observation_ids=(observation_id,),
+            call_key="label_relation",
+        )
     finally:
         event.remove(database_engine, "before_cursor_execute", record)
+    assert {result.entity_id for result in results if result.updated} == {
+        caroline,
+        carolina,
+    }
     joined = "\n".join(statements)
     assert "daitch_mokotoff" not in joined
     assert "similarity(" not in joined
     assert ":cluster" not in joined
     assert "pg_try_advisory" not in joined
+    assert "identity_pair_verdicts" not in joined
     assert "INSERT INTO identity_check_requests" in joined
+    assert set(world.requests()) == {caroline, carolina}
 
 
 # --- 19. scheduling ----------------------------------------------------------------
@@ -1626,60 +1813,174 @@ def test_both_orders_disagreeing_yield_insufficient(database_engine: Engine) -> 
 # --- measured-shape load test ---------------------------------------------------------
 
 
+_SHAPE_CLUSTERS = (76,) + (8,) * 145 + (4,) * 32
+"""Referent groups of the measured shape: one 76-entity hub, 145 of 8, 32 of 4."""
+
+_SHAPE_LEMMAS = {76: 76, 8: 2666, 4: 1386}
+"""Distinct lemmas per group size: 4,128 in all, so the mean neighbourhood a
+lemma gathers is (76·76 + 8·2,666 + 4·1,386) / 4,128 = 7.9 roots, max 76."""
+
+
+def _shape_stems() -> list[str]:
+    """One stem per group with a unique Daitch–Mokotoff code and no shared trigrams.
+
+    Six consonants from distinct sound classes (t=3, s=4, k=5, m=6, p=7, l=8,
+    r=9) under a coprime stride, each followed by a varied vowel, so a group's
+    spellings match each other phonetically and no other group's.
+    """
+    consonants, vowels = "tskmplr", "aeiou"
+    stems: list[str] = []
+    for group in range(len(_SHAPE_CLUSTERS)):
+        value = ((group + 1) * 19477) % (7**6)
+        vowel = ((group + 1) * 3137) % (5**6)
+        chars: list[str] = []
+        for _ in range(6):
+            chars.append(consonants[value % 7])
+            value //= 7
+            chars.append(vowels[vowel % 5])
+            vowel //= 5
+        stems.append("".join(chars))
+    return stems
+
+
 def _seed_measured_shape(engine: Engine) -> tuple[list[UUID], list[UUID]]:
-    """1,364 active / 1,133 profiled entities, 4,128 lemmas, small neighbourhoods."""
-    rng = random.Random(1664)
-    active = [uuid5(NAMESPACE_URL, f"d166-load-{index}") for index in range(1364)]
-    profiled = active[:1133]
-    syllables = ("ka", "ro", "li", "ne", "ma", "ta", "si", "do", "vu", "pe", "zo", "gi")
-    with engine.begin() as connection:
-        for index, entity_id in enumerate(active):
-            family = index // 8
-            base = "".join(syllables[(family * 7 + k * 5) % 12] for k in range(4))
-            name = f"{base}{family:03d} {syllables[index % 12]}"
-            connection.execute(
-                text(
-                    "INSERT INTO entities (entity_id, deployment_id, canonical_name,"
-                    " normalized_name) VALUES (:e, :d, :n, lower(:n))"
-                ),
-                {"e": entity_id, "d": _DEPLOYMENT, "n": name},
+    """The hosted shape: 1,364 active / 1,133 profiled entities, 4,128 lemmas,
+    lemma neighbourhoods of mean 7.9 and max 76 roots (asserted by
+    :func:`_assert_measured_shape`)."""
+    stems = _shape_stems()
+    active: list[UUID] = []
+    group_of: list[int] = []
+    for group, size in enumerate(_SHAPE_CLUSTERS):
+        for _ in range(size):
+            active.append(uuid5(NAMESPACE_URL, f"d166-load-{len(active)}"))
+            group_of.append(group)
+    # every 76- and 4-group member is profiled; 929 of the 1,160 8-group
+    # members are, the last 231 stay without facts (and so without a profile)
+    unprofiled = set(range(76 + 929, 76 + 145 * 8))
+    profiled = [
+        entity for index, entity in enumerate(active) if index not in unprofiled
+    ]
+    entity_rows: list[dict[str, object]] = []
+    alias_rows: list[dict[str, object]] = []
+    observation_rows: list[dict[str, object]] = []
+    for index, entity_id in enumerate(active):
+        name = f"{stems[group_of[index]]} a{index:04d}"
+        entity_rows.append({"e": entity_id, "d": _DEPLOYMENT, "n": name})
+        alias_rows.append({"a": uuid4(), "d": _DEPLOYMENT, "e": entity_id, "t": name})
+        if index not in unprofiled:
+            observation_rows.append(
+                {
+                    "o": uuid4(),
+                    "d": _DEPLOYMENT,
+                    "e": entity_id,
+                    "s": f"{name} appears in session {index % 19}",
+                }
             )
-            spellings = {name.lower(), f"{base}{family:03d}", f"{name.lower()}s"}
-            while len(spellings) < (4 if index % 3 else 2):
-                spellings.add(f"{base}{family:03d}{rng.randint(0, 99)}")
-            for spelling in sorted(spellings):
-                connection.execute(
-                    text(
-                        "INSERT INTO aliases (alias_id, deployment_id, entity_id,"
-                        " alias_text, normalized_lemma, provenance)"
-                        " VALUES (:a, :d, :e, :t, :t, 'source')"
-                    ),
-                    {"a": uuid4(), "d": _DEPLOYMENT, "e": entity_id, "t": spelling},
-                )
-            if index < 1133:
-                connection.execute(
-                    text(
-                        "INSERT INTO observations (observation_id, deployment_id,"
-                        " subject_entity_id, statement, evidence_count,"
-                        " normalizer_version) VALUES (:o, :d, :e, :s, 1, 'd166')"
-                    ),
-                    {
-                        "o": uuid4(),
-                        "d": _DEPLOYMENT,
-                        "e": entity_id,
-                        "s": f"{name} appears in session {index % 19}",
-                    },
-                )
-        connection.execute(text("ANALYZE entities"))
-        connection.execute(text("ANALYZE aliases"))
+    for size, total in _SHAPE_LEMMAS.items():
+        owners = [
+            index
+            for index, entity_id in enumerate(active)
+            if _SHAPE_CLUSTERS[group_of[index]] == size and index not in unprofiled
+        ]
+        names = sum(
+            1
+            for index in range(len(active))
+            if _SHAPE_CLUSTERS[group_of[index]] == size
+        )
+        for extra in range(total - names):
+            index = owners[extra % len(owners)]
+            spelling = f"{stems[group_of[index]]} b{size}{extra:04d}"
+            alias_rows.append(
+                {"a": uuid4(), "d": _DEPLOYMENT, "e": active[index], "t": spelling}
+            )
+    with engine.begin() as connection:
+        connection.execute(
+            text(
+                "INSERT INTO entities (entity_id, deployment_id, canonical_name,"
+                " normalized_name) VALUES (:e, :d, :n, :n)"
+            ),
+            entity_rows,
+        )
+        connection.execute(
+            text(
+                "INSERT INTO aliases (alias_id, deployment_id, entity_id,"
+                " alias_text, normalized_lemma, provenance)"
+                " VALUES (:a, :d, :e, :t, :t, 'source')"
+            ),
+            alias_rows,
+        )
+        connection.execute(
+            text(
+                "INSERT INTO observations (observation_id, deployment_id,"
+                " subject_entity_id, statement, evidence_count,"
+                " normalizer_version) VALUES (:o, :d, :e, :s, 1, 'd166')"
+            ),
+            observation_rows,
+        )
+    with engine.connect().execution_options(isolation_level="AUTOCOMMIT") as connection:
+        connection.exec_driver_sql("ANALYZE entities, aliases, observations")
     return active, profiled
 
 
+def _assert_measured_shape(engine: Engine, *, active: list[UUID]) -> None:
+    """The fixture has the shape it claims, measured through the real gather."""
+    with engine.begin() as connection:
+        lemmas = list(
+            connection.execute(
+                text(
+                    "SELECT DISTINCT normalized_lemma FROM aliases"
+                    " WHERE deployment_id = :d ORDER BY 1"
+                ),
+                {"d": _DEPLOYMENT},
+            ).scalars()
+        )
+        statuses = connection.execute(
+            text(
+                "SELECT count(*) FILTER (WHERE status = 'active'),"
+                " count(*) FILTER (WHERE embedding_text_hash IS NOT NULL)"
+                " FROM entities WHERE deployment_id = :d"
+            ),
+            {"d": _DEPLOYMENT},
+        ).one()
+        connection.execute(SET_SIMILARITY_THRESHOLD)
+        sizes: dict[str, int] = {}
+        for lemma, _root, _similarity in connection.execute(
+            GATHER_NEIGHBORHOOD_MANY, {"deployment_id": _DEPLOYMENT, "lemmas": lemmas}
+        ):
+            sizes[str(lemma)] = sizes.get(str(lemma), 0) + 1
+    assert len(active) == 1364
+    assert tuple(statuses) == (1364, 1133)
+    assert len(lemmas) == 4128
+    assert len(sizes) == 4128  # every lemma gathers at least its own root
+    assert max(sizes.values()) == 76
+    assert round(sum(sizes.values()) / len(sizes), 1) == 7.9
+
+
+class _MixedScript(_Script):
+    """A fixed third of pairs are ``same``, a third ``different``, the rest
+    ``insufficient``, by a hash of the two names."""
+
+    def __call__(self, state: Mapping[str, Any]) -> ScriptedAnswer:
+        names = sorted((state["entity_a"]["names"][0], state["entity_b"]["names"][0]))
+        bucket = hashlib.sha256("|".join(names).encode("utf-8")).digest()[0] % 3
+        if bucket == 0:
+            return _answer("same", 0.97)
+        if bucket == 1:
+            return _answer("different", 0.95)
+        return _answer("insufficient", 0.8)
+
+
 def test_measured_shape_load(database_engine: Engine) -> None:
-    """(a) an unchanged document makes no identity work; (b) constant SQL per batch."""
+    """(a) An unchanged document makes no identity work; (b) with every profile
+    changed through real publications and auto-merge off (the default), each
+    256-entity batch writes verdicts, cannot-links and proposals in a constant
+    number of statements."""
     active, profiled = _seed_measured_shape(database_engine)
-    world = _World(database_engine)
+    world = _World(database_engine, auto_merge_enabled=False)
+    world.script = _MixedScript()
+    world.jev = RecordingSystemOne(script=world.script)
     world.publish(*profiled)
+    _assert_measured_shape(database_engine, active=active)
     with database_engine.begin() as connection:
         connection.execute(text("DELETE FROM identity_check_requests"))
         connection.execute(text("DELETE FROM processing_state"))
@@ -1704,14 +2005,20 @@ def test_measured_shape_load(database_engine: Engine) -> None:
     assert report.checks == 0 and world.jev.calls == []
     assert world.slots() == []
 
-    # (b) every profile changed: constant statements per batch, <= 15 pairs per root.
+    # (b) every profile changes through a real publication, which queues it.
     with database_engine.begin() as connection:
-        request_identity_checks_on(
-            connection=connection,
-            deployment_id=_DEPLOYMENT,
-            entity_ids=profiled,
-            interval_s=_HOUR,
+        connection.execute(
+            text(
+                "INSERT INTO observations (observation_id, deployment_id,"
+                " subject_entity_id, statement, evidence_count, normalizer_version)"
+                " SELECT gen_random_uuid(), :d, entity_id,"
+                " canonical_name || ' moved to a new city', 3, 'd166'"
+                " FROM entities WHERE entity_id = ANY(:ids)"
+            ),
+            {"d": _DEPLOYMENT, "ids": profiled},
         )
+    world.publish(*profiled)
+    assert len(world.requests()) == len(profiled)
     statements.clear()
     event.listen(database_engine, "before_cursor_execute", record)
     try:
@@ -1720,23 +2027,33 @@ def test_measured_shape_load(database_engine: Engine) -> None:
         event.remove(database_engine, "before_cursor_execute", record)
     assert report.checks == len(profiled)
     assert report.pairs_asked <= 15 * len(profiled)
-    batches: list[int] = []
+    assert report.merges == 0 and world.merges() == []
+    assert report.proposals > 0 and report.cannot_links > 0
+    batches: list[list[str]] = []
     for statement in statements:
         if (
             "FROM identity_check_requests" in statement
             and "ORDER BY requested_at" in statement
         ):
-            batches.append(0)
+            batches.append([])
         elif batches:
-            batches[-1] += 1
+            batches[-1].append(statement)
     full_batches = batches[:-1]  # the last take finds nothing
     assert len(full_batches) == -(-len(profiled) // 256)
-    assert max(full_batches) <= 20, full_batches
-    assert len(set(active)) == 1364
+    counts = [len(batch) for batch in full_batches]
+    assert max(counts) <= 20, counts
+    for batch in full_batches:
+        # every batch wrote proposals set-based: one blast radius, one insert,
+        # one supersession update
+        assert sum("INSERT INTO review_queue" in st for st in batch) == 1
+        assert sum("UPDATE review_queue" in st for st in batch) == 1
+        assert sum("relations_current" in st for st in batch) == 1
+    assert world.requests() == {}
 
 
 def test_nomination_plans_use_the_indexes(database_engine: Engine) -> None:
-    """EXPLAIN: GIN and HNSW indexes, no sequential scan on aliases or entities."""
+    """EXPLAIN on a representative batch: both GIN indexes and HNSW, no
+    sequential scan on aliases or entities."""
     _, profiled = _seed_measured_shape(database_engine)
     world = _World(database_engine)
     world.publish(*profiled)
@@ -1749,11 +2066,12 @@ def test_nomination_plans_use_the_indexes(database_engine: Engine) -> None:
             for row in connection.execute(
                 text(
                     "SELECT DISTINCT normalized_lemma FROM aliases"
-                    " WHERE entity_id = ANY(:ids) ORDER BY 1 LIMIT 3"
+                    " WHERE entity_id = ANY(:ids) ORDER BY 1"
                 ),
                 {"ids": sources},
             )
         ]
+        assert len(lemmas) > 500  # every spelling of a full batch
         connection.execute(SET_SIMILARITY_THRESHOLD)
         gather_plan = connection.execute(
             text("EXPLAIN (FORMAT JSON) " + str(GATHER_NEIGHBORHOOD_MANY)),
@@ -1813,3 +2131,742 @@ def test_timestamps_are_utc(database_engine: Engine) -> None:
     (slot,) = world.slots()
     assert slot.timestamp() % _HOUR == 0
     assert slot - world.db_now() <= timedelta(seconds=_HOUR)
+
+
+# --- review round: revalidation, deadlines, metering, isolation ------------------
+
+
+def _wait_for_a_lock_wait(engine: Engine) -> None:
+    """Return once some backend waits for a lock (no timing assumption)."""
+    limit = time.monotonic() + 30.0
+    while time.monotonic() < limit:
+        with engine.connect() as connection:
+            if connection.execute(
+                text("SELECT EXISTS (SELECT 1 FROM pg_locks WHERE NOT granted)")
+            ).scalar_one():
+                return
+        time.sleep(0.02)
+    raise AssertionError("no backend started waiting for a lock")
+
+
+def _add_observation(engine: Engine, entity_id: UUID, statement: str) -> None:
+    with engine.begin() as connection:
+        connection.execute(
+            text(
+                "INSERT INTO observations (observation_id, deployment_id,"
+                " subject_entity_id, statement, evidence_count, normalizer_version)"
+                " VALUES (:o, :d, :e, :s, 4, 'd166')"
+            ),
+            {"o": uuid4(), "d": _DEPLOYMENT, "e": entity_id, "s": statement},
+        )
+
+
+def _count(engine: Engine, sql: str) -> int:
+    with engine.connect() as connection:
+        return int(connection.execute(text(sql)).scalar_one())
+
+
+@pytest.mark.parametrize("choice", ["different", "same"])
+def test_profile_republished_while_jev_answers_writes_no_outcome(
+    database_engine: Engine, choice: str
+) -> None:
+    """§8.1: a profile republished while Jev answers makes the answer stale. The
+    batch write re-reads both roots under its lock and writes no verdict, no
+    cannot-link and no proposal; both requests stay, with no backoff, and the
+    next run decides the new profile."""
+    world = _World(database_engine, auto_merge_enabled=False)
+    caroline = world.entity("Caroline")
+    carolina = world.entity("Carolina")
+    world.publish()
+    world.script.set("Caroline", "Carolina", _answer(choice, 0.97))
+    republished: list[bool] = []
+
+    def republish(left: str, right: str) -> None:
+        del left, right
+        if not republished:
+            republished.append(True)
+            _add_observation(database_engine, caroline, "Caroline paints landscapes")
+            world.publish(caroline)
+
+    world.script.side_effect = republish
+    world.run()
+    assert republished
+    assert _count(database_engine, "SELECT count(*) FROM identity_pair_verdicts") == 0
+    assert _count(database_engine, "SELECT count(*) FROM resolution_exclusions") == 0
+    assert world.proposals() == []
+    requests = world.requests()
+    assert {caroline, carolina} <= set(requests)
+    assert all(row["failed_attempts"] == 0 for row in requests.values())
+    world.script.side_effect = None
+    world.run()
+    assert _count(database_engine, "SELECT count(*) FROM identity_pair_verdicts") == 1
+    if choice == "different":
+        assert (
+            _count(database_engine, "SELECT count(*) FROM resolution_exclusions") == 1
+        )
+    else:
+        assert len(world.proposals()) == 1
+    assert world.requests() == {}
+
+
+def test_a_slower_proposal_never_closes_a_newer_pending_one(
+    database_engine: Engine,
+) -> None:
+    """§8.3: a new proposal closes only older pending proposals of its pair."""
+    world = _World(database_engine, auto_merge_enabled=False)
+    caroline = world.entity("Caroline")
+    carolina = world.entity("Carolina")
+    world.publish()
+    world.script.set("Caroline", "Carolina", _answer("same", 0.99))
+    low, high = sorted((caroline, carolina), key=lambda value: value.int)
+    older, newer = uuid4(), uuid4()
+    with database_engine.begin() as connection:
+        for review_id, offset in ((older, "-1 hour"), (newer, "1 hour")):
+            connection.execute(
+                text(
+                    "INSERT INTO review_queue (review_id, deployment_id, item_kind,"
+                    " candidate, blast_radius, confidence, expected_impact,"
+                    " created_at) VALUES (:r, :d, 'merge_cluster', CAST(:c AS jsonb),"
+                    " 1, 0.97, 0.03, now() + CAST(:o AS interval))"
+                ),
+                {
+                    "r": review_id,
+                    "d": _DEPLOYMENT,
+                    "o": offset,
+                    "c": (
+                        f'{{"origin": "identity_pair", "survivor_id": "{low}",'
+                        f' "absorbed_ids": ["{high}"], "p_same": 0.97,'
+                        ' "blocked_by": "auto_merge_disabled"}'
+                    ),
+                },
+            )
+    world.run()
+    pending = {row["review_id"] for row in world.proposals()}
+    assert newer in pending  # written later than this run's proposal: kept
+    assert older not in pending
+    assert len(pending) == 2
+    (closed,) = world.proposals(status="auto_resolved")
+    assert closed["review_id"] == older
+
+
+def test_a_state_change_between_batch_and_merge_skips_and_reasks(
+    database_engine: Engine,
+) -> None:
+    """§8.2 step 2: a linking relation added after the answer, with both profile
+    hashes unchanged, fails the merge transaction's state check: no merge, the
+    requests stay, and the next run asks again on the new state."""
+    world = _World(database_engine)
+    caroline = world.entity("Caroline")
+    carolina = world.entity("Carolina")
+    world.publish()
+    world.script.set("Caroline", "Carolina", _answer("same", 0.99))
+    linked: list[bool] = []
+
+    def link(left: str, right: str) -> None:
+        del left, right
+        if not linked:
+            linked.append(True)
+            with database_engine.begin() as connection:
+                connection.execute(
+                    text(
+                        "INSERT INTO relations (relation_id, deployment_id,"
+                        " subject_entity_id, predicate, object_entity_id,"
+                        " evidence_count, normalizer_version)"
+                        " VALUES (:r, :d, :s, 'works_for', :o, 1, 'd166')"
+                    ),
+                    {"r": uuid4(), "d": _DEPLOYMENT, "s": caroline, "o": carolina},
+                )
+
+    world.script.side_effect = link
+    world.run()
+    assert world.merges() == []
+    requests = world.requests()
+    assert {caroline, carolina} <= set(requests)
+    assert all(row["failed_attempts"] == 0 for row in requests.values())
+    calls = len(world.jev.calls)
+    world.script.side_effect = None
+    world.run()
+    assert len(world.jev.calls) == calls + 1  # the cached same was re-asked
+    assert world.jev.calls[-1].state["facts_linking_a_and_b"]
+    assert len(world.merges()) == 1
+
+
+class _Clock:
+    """A monotonic clock the Jev double advances."""
+
+    def __init__(self) -> None:
+        self.now = 0.0
+
+    def monotonic(self) -> float:
+        return self.now
+
+
+def test_jev_asking_stops_at_the_run_deadline(
+    database_engine: Engine, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """§4.2: no call is submitted after the run budget; unasked pairs keep their
+    requests without failure or backoff, and the next run asks only them."""
+    from rememberstack.spine import identity_convergence as module
+
+    clock = _Clock()
+    monkeypatch.setattr(module, "time", clock)
+    world = _World(
+        database_engine, auto_merge_enabled=False, jev_concurrency=1, run_budget_s=25.0
+    )
+    fragments = [world.entity(f"Caroline {n}", aliases=("Caroline",)) for n in range(4)]
+    world.publish()
+
+    def tick(left: str, right: str) -> None:
+        del left, right
+        clock.now += 10.0  # every answer takes ten seconds
+
+    world.script.side_effect = tick
+    report = world.run()
+    assert report.stopped_early is True
+    assert len(world.jev.calls) == 3  # at 0, 10 and 20 s; none at 30 s
+    assert report.pairs_asked == 3
+    assert _count(database_engine, "SELECT count(*) FROM identity_pair_verdicts") == 3
+    with database_engine.connect() as connection:
+        asked = {
+            frozenset((UUID(str(low)), UUID(str(high))))
+            for low, high in connection.execute(
+                text("SELECT entity_id_low, entity_id_high FROM identity_pair_verdicts")
+            )
+        }
+    unasked = {
+        frozenset((x, y)) for x in fragments for y in fragments if x != y
+    } - asked
+    assert len(unasked) == 3
+    requests = world.requests()
+    assert {node for pair in unasked for node in pair} <= set(requests)
+    assert all(row["failed_attempts"] == 0 for row in requests.values())
+    assert all(row["retry_after"] <= world.db_now() for row in requests.values())
+    clock.now = 0.0
+    world.script.side_effect = None
+    world.run()
+    assert len(world.jev.calls) == 6
+    assert _count(database_engine, "SELECT count(*) FROM identity_pair_verdicts") == 6
+    assert world.requests() == {}
+
+
+def _claimable_slot(engine: Engine) -> None:
+    """Enqueue the current cadence slot, so the ledger can claim it now."""
+    with engine.begin() as connection:
+        now = connection.execute(text("SELECT clock_timestamp()")).scalar_one()
+        enqueue_identity_slot_on(
+            connection=connection,
+            deployment_id=_DEPLOYMENT,
+            interval_s=_HOUR,
+            slot=next_slot(now_epoch_s=now.timestamp(), interval_s=_HOUR) - 1,
+        )
+
+
+def _worker_run(world: _World) -> Any:
+    from rememberstack.model import PipelineStage
+    from rememberstack.spine import WorkLedger
+    from rememberstack.spine import WorkLedgerSettings
+    from rememberstack.workers import ConvergeIdentitiesHandler
+    from rememberstack.workers import HandlerRegistry
+    from rememberstack.workers import Worker
+
+    registry = HandlerRegistry()
+    job = world.job()
+    registry.register(
+        stage=PipelineStage.CONVERGE_IDENTITIES,
+        handler=ConvergeIdentitiesHandler(build=lambda: job),
+    )
+    ledger = WorkLedger(engine=world.engine, settings=WorkLedgerSettings())
+    return Worker(ledger=ledger, registry=registry).run_one(
+        deployment_id=_DEPLOYMENT, stage=PipelineStage.CONVERGE_IDENTITIES, lane=None
+    )
+
+
+def test_every_jev_invocation_has_its_own_ledger_receipt(
+    database_engine: Engine,
+) -> None:
+    """§7.3: within one work attempt a pair re-asked on a changed state, under
+    the same verdict key, and both orders of a pair are distinct receipts on
+    the real work ledger; none is silently deduplicated."""
+    world = _World(database_engine, batch_entities=1, ask_both_orders=True)
+    caroline = world.entity("Caroline")
+    world.publish(caroline)
+    carolina = world.entity("Carolina")
+    world.publish(carolina)
+    world.script.set("Caroline", "Carolina", _answer("same", 0.99))
+    aliased: list[bool] = []
+
+    def alias(left: str, right: str) -> None:
+        del left, right
+        if not aliased:  # batch 1 answered; the state changes before batch 2
+            aliased.append(True)
+            with database_engine.begin() as connection:
+                connection.execute(
+                    text(
+                        "INSERT INTO aliases (alias_id, deployment_id, entity_id,"
+                        " alias_text, normalized_lemma, provenance)"
+                        " VALUES (:a, :d, :e, 'Carrie', 'carrie', 'source')"
+                    ),
+                    {"a": uuid4(), "d": _DEPLOYMENT, "e": caroline},
+                )
+
+    world.script.side_effect = alias
+    world.clear_slots()
+    _claimable_slot(database_engine)
+    result = _worker_run(world)
+    assert str(result.outcome) == "succeeded", result
+    assert len(world.jev.calls) == 4  # two orders, asked in two batches
+    with database_engine.connect() as connection:
+        keys = list(
+            connection.execute(
+                text(
+                    "SELECT call_key FROM cost_ledger WHERE processing_id = :p"
+                    " AND tier = 'identity_pair_jev'"
+                ),
+                {"p": result.processing_id},
+            ).scalars()
+        )
+    assert len(keys) == 4 and len(set(keys)) == 4
+    assert sorted(key.rsplit(":", 1)[1] for key in keys) == ["ab", "ab", "ba", "ba"]
+    assert len({key.split(":")[3] for key in keys}) == 1  # one verdict key
+    assert len({key.split(":")[4] for key in keys}) == 2  # two states
+
+
+def test_an_accounting_error_propagates_after_writing_received_answers(
+    database_engine: Engine,
+) -> None:
+    """§7.3: a paid answer without accounting is not turned into backoff: the
+    answers already received are written, then the error reaches the worker
+    boundary, which dead-letters the slot as non-retryable."""
+    from rememberstack.model import ProviderAccountingError
+
+    world = _World(database_engine, auto_merge_enabled=False, jev_concurrency=8)
+    world.entity("Caroline")
+    world.entity("Carolina")
+    nate = world.entity("Nate")
+    nathan = world.entity("Nathan")
+    world.publish()
+    world.script.set("Caroline", "Carolina", _answer("different", 0.95))
+    world.script.set("Nate", "Nathan", ProviderAccountingError("usage missing"))
+    world.clear_slots()
+    _claimable_slot(database_engine)
+    result = _worker_run(world)
+    assert str(result.outcome) == "dead_lettered", result
+    with database_engine.connect() as connection:
+        status = connection.execute(
+            text("SELECT status::text FROM processing_state WHERE processing_id = :p"),
+            {"p": result.processing_id},
+        ).scalar_one()
+        receipts = connection.execute(
+            text("SELECT count(*) FROM cost_ledger WHERE processing_id = :p"),
+            {"p": result.processing_id},
+        ).scalar_one()
+    assert status == "dead_letter"
+    assert receipts == 1  # the answered call; the unaccounted one has no usage
+    assert _count(database_engine, "SELECT count(*) FROM identity_pair_verdicts") == 1
+    assert _count(database_engine, "SELECT count(*) FROM resolution_exclusions") == 1
+    requests = world.requests()
+    for entity_id in (nate, nathan):
+        assert requests[entity_id]["failed_attempts"] == 0
+        assert requests[entity_id]["last_error_code"] is None
+
+
+def test_final_check_reads_a_newer_snapshot_under_a_repeatable_read_engine(
+    database_engine: Engine, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """§4.1: the final check runs at READ COMMITTED whatever the engine says.
+
+    The in-flight statement takes its snapshot, then (held at a gate) reads
+    ``pg_locks`` only after the writer committed and released its lock. Only
+    a newer snapshot for the second statement then sees the request.
+    """
+    from rememberstack.spine import identity_convergence as module
+
+    world = _World(database_engine)
+    caroline = world.entity("Caroline")
+    world.publish()
+    world.run()
+    world.clear_slots()
+    with database_engine.begin() as connection:
+        connection.execute(text("DELETE FROM identity_check_requests"))
+    gate = 166_007
+    monkeypatch.setattr(
+        module,
+        "_WRITERS_IN_FLIGHT",
+        text(
+            "SELECT EXISTS ("
+            " SELECT 1 FROM pg_locks WHERE locktype = 'transactionid'"
+            " AND mode = 'ExclusiveLock' AND granted"
+            " AND pid IS DISTINCT FROM pg_backend_pid())"
+            f" FROM (SELECT pg_advisory_xact_lock_shared({gate})) AS gate"
+        ),
+    )
+    repeatable = create_engine(database_engine.url, isolation_level="REPEATABLE READ")
+    job = IdentityConvergence(
+        engine=repeatable,
+        systemone=world.jev,
+        model="jev-latest",
+        profile_refresher=world.refresher(),
+        embedding_model=_EMBED_MODEL,
+        settings=world.settings,
+    )
+    try:
+        with database_engine.connect() as holder:
+            holder.execute(text(f"SELECT pg_advisory_lock({gate})"))
+            holder.commit()
+            with database_engine.connect() as writer:
+                writer.execute(
+                    text(
+                        "INSERT INTO identity_check_requests (deployment_id, entity_id)"
+                        " VALUES (:d, :e)"
+                    ),
+                    {"d": _DEPLOYMENT, "e": caroline},
+                )
+                with ThreadPoolExecutor(max_workers=1) as pool:
+                    enqueued = pool.submit(job.final_check, deployment_id=_DEPLOYMENT)
+                    _wait_for_a_lock_wait(database_engine)
+                    writer.commit()
+                    holder.execute(text(f"SELECT pg_advisory_unlock({gate})"))
+                    holder.commit()
+                    slot = enqueued.result(timeout=60)
+    finally:
+        repeatable.dispose()
+    now = world.db_now()
+    assert slot == datetime.fromtimestamp(
+        next_slot(now_epoch_s=now.timestamp(), interval_s=_HOUR) * _HOUR, tz=now.tzinfo
+    )
+    assert world.slots() == [slot]
+
+
+def test_vector_nomination_caps_tied_neighbours(database_engine: Engine) -> None:
+    """§5 step 2: with more than k + 1 identical vectors each source keeps k."""
+    shared = _unit(key="", basis=(1.0, 0.0))
+    names = ("Ash", "Birch", "Cedar", "Elm", "Fir", "Hazel", "Larch", "Oak")
+    world = _World(
+        database_engine,
+        vectors={name: shared for name in names},
+        name_candidates=0,
+        vector_candidates=2,
+    )
+    sources = tuple(world.entity(name) for name in names)
+    world.publish()
+    job = world.job()
+    for source in sources:
+        _, pairs = job._nominate(  # pyright: ignore[reportPrivateUsage]
+            deployment_id=_DEPLOYMENT, sources=(source,)
+        )
+        assert len(pairs) == 2, source
+        assert all(pair.nominated_by == {"vector"} for pair in pairs.values())
+
+
+def test_linking_facts_are_only_current_relations(database_engine: Engine) -> None:
+    """§7.1: ended and future relations never displace a current linking fact."""
+    world = _World(database_engine)
+    caroline = world.entity("Caroline")
+    carolina = world.entity("Carolina")
+    with database_engine.begin() as connection:
+        for predicate, valid_from, valid_until, precision, count in (
+            (
+                "works_for",
+                "now() - interval '2 years'",
+                "now() - interval '1 year'",
+                "instant",
+                9,
+            ),
+            (
+                "founded",
+                "now() + interval '1 year'",
+                "now() + interval '2 years'",
+                "instant",
+                8,
+            ),
+            ("member_of", "now() - interval '1 year'", "NULL", "open", 7),
+            ("related_to", "NULL", "NULL", "unknown", 1),
+        ):
+            windowed = precision != "unknown"
+            connection.execute(
+                text(
+                    "INSERT INTO relations (relation_id, deployment_id,"
+                    " subject_entity_id, predicate, object_entity_id, evidence_count,"
+                    " valid_from, valid_until, valid_precision, window_claim_ids,"
+                    " normalizer_version)"
+                    f" VALUES (:r, :d, :s, :p, :o, :c, {valid_from}, {valid_until},"
+                    " CAST(:precision AS claim_valid_precision),"
+                    f" {'ARRAY[gen_random_uuid()]' if windowed else 'ARRAY[]::uuid[]'},"
+                    " 'd166')"
+                ),
+                {
+                    "r": uuid4(),
+                    "d": _DEPLOYMENT,
+                    "s": caroline,
+                    "o": carolina,
+                    "p": predicate,
+                    "c": count,
+                    "precision": precision,
+                },
+            )
+    world.publish()
+    world.run()
+    (call,) = world.jev.calls
+    linking = call.state["facts_linking_a_and_b"]
+    assert len(linking) == 2
+    assert any("is a member of" in fact for fact in linking)
+    assert any("is related to" in fact for fact in linking)
+    assert not any("works for" in fact or "founded" in fact for fact in linking)
+
+
+def test_hub_count_stops_early_per_member(database_engine: Engine) -> None:
+    """§8.2 rule 3: each member reads at most cap + 1 documents in index order."""
+    from rememberstack.spine.identity_convergence import _COUNT_CLOSURE_DOCUMENTS
+
+    world = _World(database_engine)
+    members = [world.entity(f"Melanie {n}") for n in range(4)]
+    for member in members:
+        world.bind_documents(member, 120)
+    with database_engine.begin() as connection:
+        connection.execute(text("ANALYZE document_entity_bindings"))
+        params = {"deployment_id": _DEPLOYMENT, "member_ids": members, "limit": 4}
+        assert connection.execute(_COUNT_CLOSURE_DOCUMENTS, params).scalar_one() == 4
+        plan = connection.execute(
+            text("EXPLAIN (ANALYZE, FORMAT JSON) " + str(_COUNT_CLOSURE_DOCUMENTS)),
+            params,
+        ).scalar_one()
+
+    def nodes(node: Any, depth: int = 0) -> list[tuple[int, dict[str, Any]]]:
+        found = [(depth, node)]
+        for child in node.get("Plans", ()):
+            found.extend(nodes(child, depth + 1))
+        return found
+
+    flat = nodes(plan[0]["Plan"])
+    scans = [
+        node
+        for _, node in flat
+        if str(node.get("Index Name", "")).startswith(
+            "ix_document_entity_bindings_entity"
+        )
+    ]
+    assert scans, [(node["Node Type"], node.get("Index Name")) for _, node in flat]
+    limits = [node for _, node in flat if node["Node Type"] == "Limit"]
+    # the outer cap and one per-member limit, executed once per member
+    assert any(
+        node.get("Actual Loops", 1) >= 1 and node["Actual Rows"] <= 4 for node in limits
+    )
+    per_member = [node for node in limits if node.get("Actual Loops", 1) > 1]
+    assert per_member, limits
+    read = sum(node["Actual Rows"] * node.get("Actual Loops", 1) for node in scans)
+    assert read < 4 * 120 / 2, read  # far fewer than every membership row
+
+
+def test_gather_matches_a_per_lemma_oracle(database_engine: Engine) -> None:
+    """D164's indexed gather, projected to (lemma, root, best similarity), equals
+    a straightforward per-lemma query, under a session threshold of 0.8."""
+    from rememberstack.spine.identity_merges import GATHER_NEIGHBORHOOD_MANY
+
+    world = _World(database_engine)
+    spellings = {
+        "anchor": "abcdefghij",
+        "near": "abcdefxxxx",
+        "low": "abcxxxxxxx",
+        "exact_a": "abcdefghijkl",
+        "exact_b": "abcdefmnopqr",  # similarity exactly 0.3 with exact_a
+        "schmidt": "schmidt",
+        "shmit": "shmit",  # phonetic-only match for schmidt
+        "katherine": "katherine",
+        "catherine": "catherine",
+        "cafe": "café",
+        "short": "al",
+    }
+    ids = {label: world.entity(text_, key=label) for label, text_ in spellings.items()}
+    # multi-hop redirect: leaf -> mid -> root
+    root = world.entity("Root Target", key="root")
+    mid = world.entity("Mid Alias", key="mid", aliases=("leaf token",))
+    leaf = world.entity("Leaf Token", key="leaf")  # its own spelling: leaf token
+    world.merge_member(root, mid)
+    world.merge_member(mid, leaf)
+    # a redirect ending at a retired terminal, and a redirect cycle
+    retired = world.entity("Leaf Token Retired", key="retired", aliases=("leaf token",))
+    dead_end = world.entity("Leaf Token Gone", key="gone", aliases=("leaf token",))
+    cycle_a = world.entity("Leaf Token Cycle A", key="cycle-a", aliases=("leaf token",))
+    cycle_b = world.entity("Leaf Token Cycle B", key="cycle-b", aliases=("leaf token",))
+    with database_engine.begin() as connection:
+        connection.execute(
+            text("UPDATE entities SET status = 'retired' WHERE entity_id = :e"),
+            {"e": retired},
+        )
+        for member, target in (
+            (dead_end, retired),
+            (cycle_a, cycle_b),
+            (cycle_b, cycle_a),
+        ):
+            connection.execute(
+                text(
+                    "UPDATE entities SET status = 'merged', merged_into = :t"
+                    " WHERE entity_id = :e"
+                ),
+                {"e": member, "t": target},
+            )
+        checks = connection.execute(
+            text(
+                "SELECT similarity('abcdefghijkl', 'abcdefmnopqr') = 0.3::real,"
+                " daitch_mokotoff('abcdefghijkl') && daitch_mokotoff('abcdefmnopqr'),"
+                " similarity('schmidt', 'shmit') < 0.3,"
+                " daitch_mokotoff('schmidt') && daitch_mokotoff('shmit')"
+            )
+        ).one()
+    assert tuple(checks) == (True, False, True, True)
+    lemmas: list[str | None] = [
+        *sorted(set(spellings.values())),
+        "abcdexxxxx",
+        "leaf token",
+        "",
+        "   ",
+        None,
+    ]
+    oracle_sql = text(
+        """
+        WITH RECURSIVE matched AS (
+          SELECT entity_id, similarity(normalized_lemma, :lemma) AS similarity
+          FROM aliases
+          WHERE deployment_id = :deployment_id
+            AND (similarity(normalized_lemma, :lemma) >= 0.3
+                 OR daitch_mokotoff(normalized_lemma) && daitch_mokotoff(:lemma))
+        ), up(origin_id, entity_id, status, merged_into, path) AS (
+          SELECT e.entity_id, e.entity_id, e.status, e.merged_into, ARRAY[e.entity_id]
+          FROM entities e
+          WHERE e.deployment_id = :deployment_id
+            AND e.entity_id IN (SELECT entity_id FROM matched)
+          UNION ALL
+          SELECT up.origin_id, p.entity_id, p.status, p.merged_into,
+                 up.path || p.entity_id
+          FROM up JOIN entities p
+            ON p.deployment_id = :deployment_id AND p.entity_id = up.merged_into
+          WHERE up.status = 'merged' AND NOT p.entity_id = ANY(up.path)
+        )
+        SELECT up.entity_id, max(matched.similarity)
+        FROM matched
+        JOIN entities origin
+          ON origin.deployment_id = :deployment_id
+         AND origin.entity_id = matched.entity_id
+         AND origin.status IN ('active', 'merged')
+        JOIN up ON up.origin_id = matched.entity_id AND up.status = 'active'
+        GROUP BY up.entity_id
+        """
+    )
+    with database_engine.connect() as connection:
+        connection.execute(text("SET pg_trgm.similarity_threshold = 0.8"))
+        connection.commit()
+        oracle = {
+            (lemma, UUID(str(root_id)), float(similarity))
+            for lemma in lemmas
+            if lemma is not None
+            for root_id, similarity in connection.execute(
+                oracle_sql, {"deployment_id": _DEPLOYMENT, "lemma": lemma}
+            )
+        }
+        connection.commit()
+        with connection.begin():
+            connection.execute(SET_SIMILARITY_THRESHOLD)
+            gathered = {
+                (str(lemma), UUID(str(root_id)), float(similarity))
+                for lemma, root_id, similarity in connection.execute(
+                    GATHER_NEIGHBORHOOD_MANY,
+                    {"deployment_id": _DEPLOYMENT, "lemmas": lemmas},
+                )
+            }
+        threshold = connection.execute(
+            text("SHOW pg_trgm.similarity_threshold")
+        ).scalar_one()
+        connection.execute(text("RESET pg_trgm.similarity_threshold"))
+        connection.commit()
+    assert float(threshold) == pytest.approx(0.8)  # the pin was transaction-local
+    assert gathered == oracle
+    by_lemma: dict[str, set[UUID]] = {}
+    for lemma, root_id, _ in gathered:
+        by_lemma.setdefault(lemma, set()).add(root_id)
+    assert {ids["exact_a"], ids["exact_b"]} <= by_lemma["abcdefghijkl"]
+    assert ids["shmit"] in by_lemma["schmidt"]
+    assert by_lemma["leaf token"] == {root}  # retired terminal and cycle excluded
+    assert "" not in by_lemma and "   " not in by_lemma
+    with database_engine.begin() as connection:
+        connection.execute(text("ANALYZE aliases"))
+
+
+def test_probabilities_round_trip_at_the_thresholds(database_engine: Engine) -> None:
+    """§6: stored probabilities compare exactly as the fresh answer did."""
+    world = _World(
+        database_engine,
+        auto_merge_enabled=False,
+        merge_threshold=0.95000000005,
+        different_threshold=0.90000000005,
+    )
+    caroline = world.entity("Caroline")
+    world.entity("Carolina")
+    nate = world.entity("Nate")
+    world.entity("Nathan")
+    world.publish()
+    world.script.set("Caroline", "Carolina", _answer("same", 0.9500000001))
+    world.script.set("Nate", "Nathan", _answer("different", 0.9000000001))
+    first = world.run()
+    assert (first.merge_worthy, first.different) == (1, 1)
+    with database_engine.connect() as connection:
+        stored = {
+            str(choice): (float(p_same), float(p_different))
+            for choice, p_same, p_different in connection.execute(
+                text("SELECT choice, p_same, p_different FROM identity_pair_verdicts")
+            )
+        }
+    assert stored["same"][0] == 0.9500000001
+    assert stored["different"][1] == 0.9000000001
+    calls = len(world.jev.calls)
+    with database_engine.begin() as connection:
+        request_identity_checks_on(
+            connection=connection,
+            deployment_id=_DEPLOYMENT,
+            entity_ids=(caroline, nate),
+            interval_s=_HOUR,
+        )
+    again = world.run()
+    assert len(world.jev.calls) == calls  # cached
+    assert again.merge_worthy == 1  # the reloaded p_same still qualifies
+
+
+def test_settle_refuses_while_the_stored_facts_layer_is_off(
+    database_engine: Engine,
+) -> None:
+    """§10: the command reads the same stored configuration the ledger claim does."""
+    from rememberstack.spine.identity_convergence import converge_identities
+    from rememberstack.spine.identity_convergence import IdentityConvergenceHeldError
+
+    world = _World(database_engine)
+    caroline = world.entity("Caroline")
+    world.publish()
+    with database_engine.begin() as connection:
+        connection.execute(
+            text(
+                "INSERT INTO deployment_processing_layers (deployment_id,"
+                " claims_enabled, facts_enabled, changed_at)"
+                " VALUES (:d, true, false, now())"
+            ),
+            {"d": _DEPLOYMENT},
+        )
+        connection.execute(text("UPDATE identity_check_requests SET parked_at = now()"))
+    try:
+        with pytest.raises(IdentityConvergenceHeldError, match="facts layer"):
+            converge_identities(
+                convergence=world.job(),
+                deployment_id=_DEPLOYMENT,
+                meter=NoopCostMeter(),
+                until_settled=True,
+                retry_parked=True,
+                max_wait_s=60.0,
+            )
+        assert world.requests()[caroline]["parked_at"] is not None  # not released
+        assert world.jev.calls == []
+    finally:
+        with database_engine.begin() as connection:
+            connection.execute(
+                text(
+                    "DELETE FROM deployment_processing_layers WHERE deployment_id = :d"
+                ),
+                {"d": _DEPLOYMENT},
+            )

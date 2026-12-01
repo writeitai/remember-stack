@@ -2510,3 +2510,105 @@ def test_d166_hub_guard_index_builds_online_resumes_and_refuses_offline_sql() ->
     finally:
         engine.dispose()
     assert _head_revision(database_url=database_url) == "p9_63_0084"
+
+
+def test_d166_downgrade_refuses_persisted_identity_work() -> None:
+    """An empty store rolls back to p9_61_0082; recorded identity work refuses.
+
+    The previous release reads every processing stage into its closed enum, so
+    even a succeeded ``converge_identities`` slot would break it, and requests
+    or verdicts cannot be re-derived without paid calls.
+    """
+    database_url = _database_url()
+    config = _alembic_config(database_url=database_url)
+    reset_database(config=config)
+    command.upgrade(config=config, revision="head")
+    command.downgrade(config=config, revision="p9_61_0082")
+    assert _head_revision(database_url=database_url) == "p9_61_0082"
+    command.upgrade(config=config, revision="head")
+    engine = create_engine(database_url)
+    deployment_id = uuid4()
+    rows = {
+        "slot": (
+            "INSERT INTO processing_state (processing_id, deployment_id,"
+            " target_kind, target_id, stage, lane, component_version, content_hash,"
+            " status) VALUES (:id, :d, 'identity_convergence', :id,"
+            " 'converge_identities', NULL, 'v', 'v', 'succeeded')"
+        ),
+        "request": (
+            "INSERT INTO identity_check_requests (deployment_id, entity_id)"
+            " VALUES (:d, :id)"
+        ),
+        "generation": (
+            "INSERT INTO identity_convergence_generations (deployment_id,"
+            " generation, seeded_at) VALUES (:d, 'g', now())"
+        ),
+        "verdict": (
+            "INSERT INTO identity_pair_verdicts (deployment_id, entity_id_low,"
+            " entity_id_high, low_profile_hash, high_profile_hash, model,"
+            " served_model, question_version, state_fingerprint, state_hash,"
+            " choice, p_same, p_different, p_insufficient, confidence,"
+            " nominated_by) VALUES (:d, :low, :high, 'h', 'h', 'jev-latest',"
+            " 'jev', 'q', 'f', 's', 'insufficient', 0.1, 0.1, 0.8, 0.8,"
+            " ARRAY['spelling'])"
+        ),
+    }
+    low, high = sorted((uuid4(), uuid4()), key=lambda value: value.int)
+    try:
+        with engine.begin() as connection:
+            connection.execute(
+                text(
+                    "INSERT INTO deployments (deployment_id, slug, name, raw_bucket,"
+                    " artifacts_bucket, corpusfs_bucket) VALUES"
+                    " (:d, 'd166-downgrade', 'D166 downgrade', 'mem://raw',"
+                    " 'mem://artifacts', 'mem://corpusfs')"
+                ),
+                {"d": deployment_id},
+            )
+            for entity_id in (low, high):
+                connection.execute(
+                    text(
+                        "INSERT INTO entities (entity_id, deployment_id,"
+                        " canonical_name, normalized_name)"
+                        " VALUES (:e, :d, 'Caroline', 'caroline')"
+                    ),
+                    {"e": entity_id, "d": deployment_id},
+                )
+        for label, statement in rows.items():
+            with engine.begin() as connection:
+                connection.execute(
+                    text(statement),
+                    {"d": deployment_id, "id": uuid4(), "low": low, "high": high},
+                )
+            with pytest.raises(RuntimeError, match="D166 downgrade refuses"):
+                command.downgrade(config=config, revision="p9_61_0082")
+            # each revision commits on its own: the index revision rolled back,
+            # the identity revision refused and kept its tables and rows
+            assert _head_revision(database_url=database_url) == "p9_62_0083", label
+            with engine.connect() as connection:
+                assert (
+                    connection.execute(
+                        text(
+                            "SELECT (SELECT count(*) FROM processing_state)"
+                            " + (SELECT count(*) FROM identity_check_requests)"
+                            " + (SELECT count(*) FROM identity_convergence_generations)"
+                            " + (SELECT count(*) FROM identity_pair_verdicts)"
+                        )
+                    ).scalar_one()
+                    == 1
+                ), label
+            with engine.begin() as connection:
+                for table in (
+                    "processing_state",
+                    "identity_check_requests",
+                    "identity_convergence_generations",
+                    "identity_pair_verdicts",
+                ):
+                    connection.execute(text(f"DELETE FROM {table}"))
+        command.downgrade(config=config, revision="p9_61_0082")
+        assert _head_revision(database_url=database_url) == "p9_61_0082"
+    finally:
+        engine.dispose()
+        reset_database(config=config)
+        command.upgrade(config=config, revision="head")
+    assert _head_revision(database_url=database_url) == "p9_63_0084"

@@ -11,7 +11,6 @@ import pytest
 from rememberstack.adapters.testing import identity_answer
 from rememberstack.model import ProviderInvalidResponseError
 from rememberstack.spine.identity_convergence import apply_star_rule
-from rememberstack.spine.identity_convergence import backoff_seconds
 from rememberstack.spine.identity_convergence import backoff_slot
 from rememberstack.spine.identity_convergence import canonical_pair
 from rememberstack.spine.identity_convergence import closure_guard_refuses
@@ -377,16 +376,6 @@ def test_slots_never_wake_before_the_earliest_retry() -> None:
     assert backoff_slot(now_epoch_s=100.0, interval_s=60.0, retry_after_s=300.0) == 5
     # a retry inside the next slot still waits for the next slot's start
     assert backoff_slot(now_epoch_s=100.0, interval_s=60.0, retry_after_s=110.0) == 2
-    assert (
-        backoff_seconds(failed_attempts=1, interval_s=60.0, max_backoff_s=21_600) == 60
-    )
-    assert (
-        backoff_seconds(failed_attempts=3, interval_s=60.0, max_backoff_s=21_600) == 240
-    )
-    assert (
-        backoff_seconds(failed_attempts=20, interval_s=60.0, max_backoff_s=21_600)
-        == 21_600
-    )
 
 
 def test_slot_targets_coalesce_within_an_interval() -> None:
@@ -417,10 +406,21 @@ def test_identity_readiness_bindings_are_a_fixed_target() -> None:
 class _StubConvergence:
     """Scripted runs and backlogs for the settle loop."""
 
-    def __init__(self, *, runs: list[dict[str, int]], backlogs: list[tuple[int, int]]):
+    def __init__(
+        self,
+        *,
+        runs: list[dict[str, int]],
+        backlogs: list[tuple[int, int]],
+        held: bool = False,
+    ):
         self._runs = runs
         self._backlogs = backlogs
+        self._held = held
         self.released = 0
+
+    def held(self, *, deployment_id: UUID) -> bool:
+        del deployment_id
+        return self._held
 
     def release_parked(self, *, deployment_id: UUID) -> int:
         del deployment_id
@@ -501,3 +501,13 @@ def test_settle_stops_on_parked_rows_and_on_no_progress() -> None:
         retry_parked=False,
     )
     assert single.exit_code == 0 and not single.settled
+
+
+def test_settle_refuses_while_the_facts_layer_is_off() -> None:
+    """The command applies the worker's facts-layer hold before touching requests."""
+    from rememberstack.spine.identity_convergence import IdentityConvergenceHeldError
+
+    stub = _StubConvergence(runs=[], backlogs=[], held=True)
+    with pytest.raises(IdentityConvergenceHeldError, match="facts layer"):
+        _settle(stub, until_settled=True, retry_parked=True)
+    assert stub.released == 0  # nothing released, no run taken

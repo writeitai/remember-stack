@@ -1,7 +1,8 @@
 """PostgreSQL proofs for D164 batched profile refresh (moved from the D164 suite).
 
-The batched refresher survives D166 unchanged; these tests keep its commit,
-fail-closed and contention behaviour covered.
+The batched refresher survives D166 unchanged; these tests keep its exact
+equivalence with the single-entity prepare/commit path, and its commit,
+fail-closed and contention behaviour, covered.
 """
 
 from __future__ import annotations
@@ -33,15 +34,19 @@ from rememberstack.model import DeploymentBootstrapInput
 from rememberstack.model import EmbeddingRequest
 from rememberstack.model import EmbeddingResponse
 from rememberstack.model import ProviderCallUsage
+from rememberstack.ports.cost_meter import CostMeterPort
 from rememberstack.ports.p1_index import ENTITY_INPUT_POLICY
 from rememberstack.ports.p1_index import P1_VECTOR_DIMENSIONS
 from rememberstack.ports.profile_refresher import ProfileRefreshContendedError
 from rememberstack.spine import DeploymentBootstrapper
 from rememberstack.spine import EntityProfileRefresher
 from rememberstack.spine import profile_refresher as refresher_module
+from rememberstack.spine.profile_refresher import _PreparedProfile
 from rememberstack.spine.profile_refresher import _vector_literal
 from rememberstack.spine.profile_refresher import PROFILE_EMBED_BATCH_SIZE
 from rememberstack.spine.profile_refresher import PROFILE_REFRESH_MAX_ATTEMPTS
+from rememberstack.spine.profile_refresher import profile_refresh_targets
+from rememberstack.spine.profile_refresher import ProfileRefreshResult
 from rememberstack.spine.settings import load_database_settings
 from tests.database_reset import reset_database
 
@@ -166,6 +171,105 @@ class _CostLedgerMeter:
                     "outcome": outcome,
                 },
             )
+
+
+class _SingleEntityRefresher(EntityProfileRefresher):
+    """The single-entity prepare/commit loop, batched only at the provider.
+
+    Each target is prepared and committed in its own transaction through the
+    refresher's single-entity path; only the embedding requests are grouped
+    exactly as D164 groups them. D164's ``refresh_many`` must equal this in
+    embedding texts, batch composition, call keys, results and stored rows.
+    """
+
+    def refresh_many(
+        self,
+        *,
+        deployment_id: UUID,
+        entity_ids: tuple[UUID, ...],
+        meter: CostMeterPort | None = None,
+        call_key: str = "refresh_profile",
+    ) -> tuple[ProfileRefreshResult, ...]:
+        with self._engine.connect() as connection:
+            targets = profile_refresh_targets(
+                connection=connection,
+                deployment_id=deployment_id,
+                entity_ids=entity_ids,
+            )
+        completed: dict[UUID, ProfileRefreshResult] = {}
+        pending = targets
+        for attempt in range(1, PROFILE_REFRESH_MAX_ATTEMPTS + 1):
+            prepared: list[tuple[UUID, _PreparedProfile]] = []
+            for entity_id in pending:
+                candidate = self._prepare(
+                    deployment_id=deployment_id, entity_id=entity_id
+                )
+                if isinstance(candidate, ProfileRefreshResult):
+                    completed[entity_id] = candidate
+                else:
+                    prepared.append((entity_id, candidate))
+            retry: list[UUID] = []
+            for start in range(0, len(prepared), PROFILE_EMBED_BATCH_SIZE):
+                batch = prepared[start : start + PROFILE_EMBED_BATCH_SIZE]
+                response = self._model_provider.embed(
+                    request=EmbeddingRequest(
+                        model=self._embedding_model,
+                        texts=tuple(item.profile_input for _, item in batch),
+                        dimensions=P1_VECTOR_DIMENSIONS,
+                    )
+                )
+                if meter is not None:
+                    meter.record(
+                        call_key=f"{call_key}:batch:{batch[0][0]}:optimistic:{attempt}",
+                        tier="profile_embed",
+                        usage=response.usage,
+                    )
+                for (entity_id, candidate), vector in zip(
+                    batch, response.vectors, strict=True
+                ):
+                    result = self._commit_if_current(
+                        deployment_id=deployment_id,
+                        entity_id=entity_id,
+                        prepared=candidate,
+                        vector_literal=_vector_literal(vector),
+                    )
+                    if result is None:
+                        retry.append(entity_id)
+                    else:
+                        completed[entity_id] = result
+            if not retry:
+                return tuple(completed[entity_id] for entity_id in targets)
+            pending = tuple(retry)
+        raise ProfileRefreshContendedError("oracle refresh did not settle")
+
+
+def _snapshot_profiles(engine: Engine) -> dict[str, object]:
+    """Every stored profile column and the identity checks the commits queued."""
+    with engine.connect() as connection:
+        entities = [
+            dict(row)
+            for row in connection.execute(
+                text(
+                    "SELECT entity_id, status::text AS status, merged_into,"
+                    " profile_summary, embedding::text AS embedding,"
+                    " embedding_model, embedding_input_policy_version,"
+                    " embedding_text_hash FROM entities WHERE deployment_id = :d"
+                    " ORDER BY entity_id"
+                ),
+                {"d": _DEPLOYMENT_ID},
+            ).mappings()
+        ]
+        requested = sorted(
+            str(entity_id)
+            for entity_id in connection.execute(
+                text(
+                    "SELECT entity_id FROM identity_check_requests"
+                    " WHERE deployment_id = :d"
+                ),
+                {"d": _DEPLOYMENT_ID},
+            ).scalars()
+        )
+    return {"entities": entities, "identity_check_requests": requested}
 
 
 @pytest.fixture(scope="module")
@@ -340,52 +444,74 @@ def _seed_refresher_equivalence_fixture(engine: Engine) -> tuple[UUID, ...]:
     return tuple(entity_ids)
 
 
-def test_profile_refresher_batched_call_keys_and_drift_retry(
+def test_profile_refresher_batched_equivalence_and_call_keys(
     database_engine: Engine,
 ) -> None:
-    """refresh_many batches, retries a drifted target, and keeps call keys unique."""
-    entity_ids = _seed_refresher_equivalence_fixture(database_engine)
-    pid = _seed_processing_row(database_engine)
-    meter = _CostLedgerMeter(
-        engine=database_engine, deployment_id=_DEPLOYMENT_ID, processing_id=pid
-    )
-    mutated = False
-    drift_target = sorted(entity_ids, key=str)[20]
+    """D164 ``refresh_many`` equals the single-entity path exactly: embedding
+    texts, batch composition, call keys, results and stored rows, including a
+    target that drifts during the first embedding and is retried."""
 
-    def _on_embed(call_no: int, request: EmbeddingRequest) -> None:
-        nonlocal mutated
-        del request
-        if call_no == 1 and not mutated:
-            mutated = True
-            with database_engine.begin() as conn:
-                conn.execute(
-                    text(
-                        "INSERT INTO observations (observation_id, deployment_id,"
-                        " subject_entity_id, statement, evidence_count,"
-                        " normalizer_version) VALUES (:oid, :d, :e,"
-                        " 'Concurrent drift fact', 99, 'd164-eq')"
-                    ),
-                    {
-                        "oid": _deterministic_uuid("ref-drift-obs"),
-                        "d": _DEPLOYMENT_ID,
-                        "e": drift_target,
-                    },
-                )
+    def run(refresher_type: type[EntityProfileRefresher]) -> dict[str, Any]:
+        entity_ids = _seed_refresher_equivalence_fixture(database_engine)
+        pid = _seed_processing_row(database_engine)
+        meter = _CostLedgerMeter(
+            engine=database_engine, deployment_id=_DEPLOYMENT_ID, processing_id=pid
+        )
+        mutated = False
+        drift_target = sorted(entity_ids, key=str)[20]
 
-    provider = _RecordingHashProvider(on_embed=_on_embed)
-    results = EntityProfileRefresher(
-        engine=database_engine, model_provider=provider, embedding_model=_EMBED_MODEL
-    ).refresh_many(
-        deployment_id=_DEPLOYMENT_ID,
-        entity_ids=entity_ids,
-        meter=meter,
-        call_key="refresh_eq",
-    )
-    assert len(provider.requests) >= 3  # 2 batches on attempt 1 + 1 retry batch
-    assert len(set(meter.call_keys)) == len(meter.call_keys)
-    by_id = {result.entity_id: result for result in results}
+        def _on_embed(call_no: int, request: EmbeddingRequest) -> None:
+            nonlocal mutated
+            del request
+            if call_no == 1 and not mutated:
+                mutated = True
+                with database_engine.begin() as conn:
+                    conn.execute(
+                        text(
+                            "INSERT INTO observations (observation_id, deployment_id,"
+                            " subject_entity_id, statement, evidence_count,"
+                            " normalizer_version) VALUES (:oid, :d, :e,"
+                            " 'Concurrent drift fact', 99, 'd164-eq')"
+                        ),
+                        {
+                            "oid": _deterministic_uuid("ref-drift-obs"),
+                            "d": _DEPLOYMENT_ID,
+                            "e": drift_target,
+                        },
+                    )
+
+        provider = _RecordingHashProvider(on_embed=_on_embed)
+        results = refresher_type(
+            engine=database_engine,
+            model_provider=provider,
+            embedding_model=_EMBED_MODEL,
+        ).refresh_many(
+            deployment_id=_DEPLOYMENT_ID,
+            entity_ids=entity_ids,
+            meter=meter,
+            call_key="refresh_eq",
+        )
+        return {
+            "entity_ids": entity_ids,
+            "drift_target": drift_target,
+            "results": results,
+            "batches": [request.texts for request in provider.requests],
+            "call_keys": list(meter.call_keys),
+            "state": _snapshot_profiles(database_engine),
+        }
+
+    oracle = run(_SingleEntityRefresher)
+    batched = run(EntityProfileRefresher)
+    assert len(batched["batches"]) >= 3  # 2 batches on attempt 1 + 1 retry batch
+    assert batched["batches"] == oracle["batches"]
+    assert batched["call_keys"] == oracle["call_keys"]
+    assert len(set(batched["call_keys"])) == len(batched["call_keys"])
+    assert batched["results"] == oracle["results"]
+    assert batched["state"] == oracle["state"]
+    by_id = {result.entity_id: result for result in batched["results"]}
+    entity_ids = batched["entity_ids"]
     assert set(entity_ids) <= set(by_id)
-    assert by_id[drift_target].updated is True
+    assert by_id[batched["drift_target"]].updated is True
     assert by_id[entity_ids[0]].updated is False  # pre-populated, already current
     assert by_id[entity_ids[131]].has_evidence is False  # empty: cleared
     assert by_id[entity_ids[134]].has_evidence is False  # retired: cleared

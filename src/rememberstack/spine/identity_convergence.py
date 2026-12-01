@@ -22,16 +22,22 @@ the "merge late" half of the engine's identity model:
    ``different`` records a permanent cannot-link. Anything else waits for a
    profile to change.
 
-Nothing here takes a lock beyond the identity-epoch lock a merge already
-takes, and no lock is held while Jev runs. A lost wake-up is prevented by the
-run's final check, which reads in-flight writers from their transaction-id
-locks in ``pg_locks`` before reading the work sets with a newer snapshot (§4.1).
+No lock is held while Jev runs. A merge takes the identity-epoch lock it
+already took before D166; every transaction that writes rows referencing
+``entities`` first takes ``FOR KEY SHARE`` on all involved entity rows in
+ascending id order, the order the profile refresher locks them in (§12). A
+lost wake-up is prevented by the run's final check, which reads in-flight
+writers from their transaction-id locks in ``pg_locks`` before reading the
+work sets with a newer snapshot (§4.1).
 """
 
 from collections.abc import Callable
 from collections.abc import Iterable
 from collections.abc import Mapping
+from concurrent.futures import FIRST_COMPLETED
+from concurrent.futures import Future
 from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import wait
 from dataclasses import dataclass
 from dataclasses import field
 from datetime import datetime
@@ -51,8 +57,6 @@ from uuid import uuid5
 from pydantic import Field
 from pydantic_settings import BaseSettings
 from pydantic_settings import SettingsConfigDict
-from sqlalchemy import bindparam
-from sqlalchemy import JSON
 from sqlalchemy import text
 from sqlalchemy.engine import Connection
 from sqlalchemy.engine import Engine
@@ -264,13 +268,6 @@ def backoff_slot(*, now_epoch_s: float, interval_s: float, retry_after_s: float)
     """
     next_start = next_slot(now_epoch_s=now_epoch_s, interval_s=interval_s) * interval_s
     return math.ceil(max(next_start, retry_after_s) / interval_s)
-
-
-def backoff_seconds(
-    *, failed_attempts: int, interval_s: float, max_backoff_s: float
-) -> float:
-    """Capped exponential backoff after the given number of failures (§4.3)."""
-    return min(interval_s * 2 ** max(failed_attempts - 1, 0), max_backoff_s)
 
 
 # --- pure decision helpers (§6, §7, §8) -------------------------------------
@@ -657,7 +654,11 @@ class _Pair:
 
 @dataclass(frozen=True)
 class _Verdict:
-    """A verdict usable now: cached with an equal key or asked in this run."""
+    """A verdict usable now: cached with an equal key or asked in this run.
+
+    ``state_hash`` is the hash of the state the answer was given on; the
+    merge transaction requires the pair's current state to hash the same.
+    """
 
     low: UUID
     high: UUID
@@ -665,15 +666,23 @@ class _Verdict:
     high_profile_hash: str
     served_model: str
     key_hash: str
+    state_hash: str
     answer: PairAnswer
 
 
 @dataclass
 class _RunState:
-    """Mutable run-wide bookkeeping."""
+    """Mutable run-wide bookkeeping.
+
+    ``deadline`` is the monotonic time the run budget ends; ``invoked`` holds
+    the meter call keys of every Jev call made in this run, so one call key is
+    never invoked twice within one work attempt.
+    """
 
     report: IdentityRunReport
     meter: CostMeterPort
+    deadline: float
+    invoked: set[str] = field(default_factory=set)
     taken: set[UUID] = field(default_factory=set)
     seqs: dict[UUID, int] = field(default_factory=dict)
     complete_now: set[UUID] = field(default_factory=set)
@@ -729,11 +738,17 @@ class IdentityConvergence:
 
         ``ignore_retry_after`` takes backing-off requests too (the operations
         settle does not sleep through backoff); parked requests are never taken.
+        A ``ProviderAccountingError`` propagates after the answers already
+        received are written: the worker boundary records it as non-retryable,
+        and nothing re-arms the paid call automatically (§7.3).
         """
-        state = _RunState(report=IdentityRunReport(runs=1), meter=meter)
-        deadline = time.monotonic() + self._settings.run_budget_s
+        state = _RunState(
+            report=IdentityRunReport(runs=1),
+            meter=meter,
+            deadline=time.monotonic() + self._settings.run_budget_s,
+        )
         stop = False
-        while not stop and time.monotonic() < deadline:
+        while not stop and time.monotonic() < state.deadline:
             batch = self._take_batch(
                 deployment_id=deployment_id,
                 taken=state.taken,
@@ -916,7 +931,8 @@ class IdentityConvergence:
                     by_source[source][root_id] = (similarity, {"spelling"})
             if settings.vector_candidates > 0:
                 connection.execute(_SET_HNSW_STRICT_ORDER)
-                for source_id, candidate_id, _similarity in connection.execute(
+                nearest: dict[UUID, list[tuple[float, int, UUID]]] = {}
+                for source_id, candidate_id, similarity in connection.execute(
                     _VECTOR_NEIGHBOURS,
                     {
                         "deployment_id": deployment_id,
@@ -927,15 +943,20 @@ class IdentityConvergence:
                         "floor": settings.vector_min_similarity,
                     },
                 ):
-                    source = UUID(str(source_id))
                     candidate = UUID(str(candidate_id))
-                    if candidate == source:
-                        continue
-                    entry = by_source[source].get(candidate)
-                    if entry is None:
-                        by_source[source][candidate] = (0.0, {"vector"})
-                    else:
-                        entry[1].add("vector")
+                    nearest.setdefault(UUID(str(source_id)), []).append(
+                        (-float(similarity), candidate.int, candidate)
+                    )
+                # The source and the floor are filtered outside the index
+                # limit, so with ties more than ``vector_candidates`` rows can
+                # survive: keep the nearest, then the lowest id (§5 step 2).
+                for source, found in nearest.items():
+                    for _, _, candidate in sorted(found)[: settings.vector_candidates]:
+                        entry = by_source[source].get(candidate)
+                        if entry is None:
+                            by_source[source][candidate] = (0.0, {"vector"})
+                        else:
+                            entry[1].add("vector")
             involved = sorted(
                 set(sources) | {c for found in by_source.values() for c in found},
                 key=lambda value: value.int,
@@ -986,9 +1007,16 @@ class IdentityConvergence:
         state: _RunState,
         meter: CostMeterPort,
     ) -> bool:
-        """Cached lookup, state re-check, Jev, verdict and cannot-link writes."""
+        """Cached lookup, state re-check, Jev, then one revalidated write (§4.2).
+
+        Returns True when the run must stop opening batches: the run budget
+        ran out while asking or Jev is unavailable.
+        """
         settings = self._settings
         keys = sorted(pairs, key=lambda key: (key[0].int, key[1].int))
+        usable: dict[tuple[UUID, UUID], _Verdict] = {}
+        cached_actionable: list[tuple[UUID, UUID]] = []
+        to_ask: list[tuple[UUID, UUID]] = []
         with self._engine.connect() as connection:
             cached_rows = {
                 (UUID(str(row["entity_id_low"])), UUID(str(row["entity_id_high"]))): row
@@ -1001,143 +1029,199 @@ class IdentityConvergence:
                     },
                 ).mappings()
             }
-        usable: dict[tuple[UUID, UUID], _Verdict] = {}
-        cached_actionable: dict[tuple[UUID, UUID], str] = {}
-        to_ask: list[tuple[UUID, UUID]] = []
-        for key in keys:
-            low_hash = str(roots[key[0]].profile_hash)
-            high_hash = str(roots[key[1]].profile_hash)
-            row = cached_rows.get(key)
-            if (
-                row is not None
-                and row["low_profile_hash"] == low_hash
-                and row["high_profile_hash"] == high_hash
-                and row["model"] == self._model
-                and row["question_version"] == IDENTITY_PAIR_QUESTION_VERSION
-                and row["state_fingerprint"] == self._fingerprint
-            ):
-                answer = PairAnswer(
-                    choice=str(row["choice"]),
-                    p_same=float(row["p_same"]),
-                    p_different=float(row["p_different"]),
-                    p_insufficient=float(row["p_insufficient"]),
-                    confidence=float(row["confidence"]),
-                )
-                usable[key] = _Verdict(
-                    low=key[0],
-                    high=key[1],
-                    low_profile_hash=low_hash,
-                    high_profile_hash=high_hash,
-                    served_model=str(row["served_model"]),
-                    key_hash=self._key_hash(key=key, roots=roots),
-                    answer=answer,
-                )
-                outcome = verdict_outcome(
-                    choice=answer.choice,
-                    p_same=answer.p_same,
-                    p_different=answer.p_different,
-                    settings=settings,
-                )
-                if outcome != "no_action":
-                    cached_actionable[key] = str(row["state_hash"])
-            else:
-                to_ask.append(key)
-        state.report.pairs_cached += len(keys) - len(to_ask)
-        need_state = sorted(
-            set(to_ask) | set(cached_actionable),
-            key=lambda key: (key[0].int, key[1].int),
-        )
-        states = (
-            self._build_states(
-                deployment_id=deployment_id, roots=roots, keys=need_state
+            for key in keys:
+                low_hash = str(roots[key[0]].profile_hash)
+                high_hash = str(roots[key[1]].profile_hash)
+                row = cached_rows.get(key)
+                if (
+                    row is not None
+                    and row["low_profile_hash"] == low_hash
+                    and row["high_profile_hash"] == high_hash
+                    and row["model"] == self._model
+                    and row["question_version"] == IDENTITY_PAIR_QUESTION_VERSION
+                    and row["state_fingerprint"] == self._fingerprint
+                ):
+                    answer = _stored_answer(row=row)
+                    usable[key] = _Verdict(
+                        low=key[0],
+                        high=key[1],
+                        low_profile_hash=low_hash,
+                        high_profile_hash=high_hash,
+                        served_model=str(row["served_model"]),
+                        key_hash=self._key_hash(key=key, roots=roots),
+                        state_hash=str(row["state_hash"]),
+                        answer=answer,
+                    )
+                    if self._outcome(answer=answer) != "no_action":
+                        cached_actionable.append(key)
+                else:
+                    to_ask.append(key)
+            need_state = sorted(
+                {*to_ask, *cached_actionable}, key=lambda key: (key[0].int, key[1].int)
             )
-            if need_state
-            else {}
-        )
-        for key, stored_hash in cached_actionable.items():
-            if state_hash(state=states[key]) != stored_hash:
+            states = (
+                self._build_states(
+                    connection=connection,
+                    deployment_id=deployment_id,
+                    roots=roots,
+                    keys=need_state,
+                )
+                if need_state
+                else {}
+            )
+        for key in cached_actionable:
+            if state_hash(state=states[key]) != usable[key].state_hash:
                 usable.pop(key)
                 to_ask.append(key)
-                state.report.pairs_cached -= 1
-        state.report.pairs_asked += len(to_ask)
-        asked, failures, unavailable = self._ask(
-            keys=to_ask, roots=roots, states=states, meter=meter, state=state
+        state.report.pairs_cached += len(usable)
+        asked, failures, stop, accounting_error = self._ask(
+            keys=sorted(to_ask, key=lambda key: (key[0].int, key[1].int)),
+            roots=roots,
+            states=states,
+            meter=meter,
+            state=state,
         )
         usable.update(asked)
         for key, code in failures.items():
             for source in pairs[key].sources:
                 state.failed.setdefault(source, code)
-        if asked:
-            with self._engine.begin() as connection:
-                _write_verdicts(
-                    connection=connection,
-                    deployment_id=deployment_id,
-                    verdicts=[
-                        asked[key]
-                        for key in sorted(asked, key=lambda k: (k[0].int, k[1].int))
-                    ],
-                    pairs=pairs,
-                    model=self._model,
-                    fingerprint=self._fingerprint,
-                    states=states,
-                    orders_asked=2 if settings.ask_both_orders else 1,
-                )
-        cannot_links: list[_Verdict] = []
-        proposals: list[_Verdict] = []
+        outcomes: dict[tuple[UUID, UUID], Outcome] = {
+            key: self._outcome(answer=verdict.answer) for key, verdict in usable.items()
+        }
+        writes = [
+            usable[key]
+            for key in keys
+            if key in usable
+            and (
+                key in asked
+                or outcomes[key] == "different"
+                or (outcomes[key] == "merge_worthy" and not settings.auto_merge_enabled)
+            )
+        ]
+        current = (
+            self._write_outcomes(
+                deployment_id=deployment_id,
+                verdicts=writes,
+                asked=frozenset(asked),
+                outcomes=outcomes,
+                roots=roots,
+                pairs=pairs,
+                state=state,
+            )
+            if writes
+            else frozenset()
+        )
+        written = {(verdict.low, verdict.high) for verdict in writes}
         for key in keys:
             verdict = usable.get(key)
-            if verdict is None:
-                # No usable verdict (the Jev call failed): an earlier batch's
+            if verdict is None or (key in written and key not in current):
+                # No usable verdict (the call failed or was never made) or one
+                # whose roots changed while Jev answered: an earlier batch's
                 # merge-worthy verdict no longer stands, and the pair has not
                 # reached an outcome in this run, so no source of it -- this
                 # batch's or an earlier batch's -- may complete its request.
                 state.candidates.pop(key, None)
                 state.unreached.add(key)
                 continue
-            outcome = verdict_outcome(
-                choice=verdict.answer.choice,
-                p_same=verdict.answer.p_same,
-                p_different=verdict.answer.p_different,
-                settings=settings,
-            )
+            outcome = outcomes[key]
             if outcome != "merge_worthy":
                 state.candidates.pop(key, None)
             if outcome == "merge_worthy":
                 state.report.merge_worthy += 1
                 if settings.auto_merge_enabled:
                     state.candidates[key] = verdict
-                else:
-                    proposals.append(verdict)
             elif outcome == "different":
                 state.report.different += 1
-                cannot_links.append(verdict)
             else:
                 state.report.no_action += 1
-        if cannot_links:
-            with self._engine.begin() as connection:
+        if accounting_error is not None:
+            raise accounting_error
+        return stop
+
+    def _outcome(self, *, answer: PairAnswer) -> Outcome:
+        return verdict_outcome(
+            choice=answer.choice,
+            p_same=answer.p_same,
+            p_different=answer.p_different,
+            settings=self._settings,
+        )
+
+    def _write_outcomes(
+        self,
+        *,
+        deployment_id: UUID,
+        verdicts: list[_Verdict],
+        asked: frozenset[tuple[UUID, UUID]],
+        outcomes: Mapping[tuple[UUID, UUID], Outcome],
+        roots: Mapping[UUID, _Root],
+        pairs: Mapping[tuple[UUID, UUID], _Pair],
+        state: _RunState,
+    ) -> frozenset[tuple[UUID, UUID]]:
+        """Write a batch's verdicts, cannot-links and proposals in one transaction.
+
+        It first takes ``FOR KEY SHARE`` on every involved entity in one
+        ascending statement (§12), so the foreign-key locks the inserts take
+        later are already held, in the refresher's lock order. Under that lock
+        it re-reads both roots of each pair: a verdict whose roots are no
+        longer both active, or whose profile hashes changed while Jev
+        answered, writes nothing (§8.1). Returns the pairs that were current.
+        """
+        entity_ids = sorted(
+            {node for verdict in verdicts for node in (verdict.low, verdict.high)},
+            key=lambda value: value.int,
+        )
+        with self._engine.begin() as connection:
+            live = {
+                UUID(str(entity_id)): profile_hash
+                for entity_id, status, profile_hash in connection.execute(
+                    _KEY_SHARE_ENTITIES,
+                    {"deployment_id": deployment_id, "entity_ids": entity_ids},
+                )
+                if status == "active"
+            }
+            current = [
+                verdict
+                for verdict in verdicts
+                if live.get(verdict.low) == verdict.low_profile_hash
+                and live.get(verdict.high) == verdict.high_profile_hash
+            ]
+            fresh = [v for v in current if (v.low, v.high) in asked]
+            if fresh:
+                _write_verdicts(
+                    connection=connection,
+                    deployment_id=deployment_id,
+                    verdicts=fresh,
+                    pairs=pairs,
+                    model=self._model,
+                    fingerprint=self._fingerprint,
+                    orders_asked=2 if self._settings.ask_both_orders else 1,
+                )
+            cannot_links = [
+                v for v in current if outcomes[(v.low, v.high)] == "different"
+            ]
+            if cannot_links:
                 state.report.cannot_links += _write_cannot_links(
                     connection=connection,
                     deployment_id=deployment_id,
                     verdicts=cannot_links,
                 )
-        for verdict in proposals:
-            with self._engine.begin() as connection:
-                if self._write_proposal(
+            proposals = [
+                v
+                for v in current
+                if outcomes[(v.low, v.high)] == "merge_worthy"
+                and not self._settings.auto_merge_enabled
+            ]
+            if proposals:
+                involved = {node for v in proposals for node in (v.low, v.high)}
+                state.report.proposals += _write_proposals(
                     connection=connection,
                     deployment_id=deployment_id,
-                    verdict=verdict,
+                    verdicts=proposals,
                     blocked_by="auto_merge_disabled",
-                    members={
-                        root: roots[root].members
-                        for root in (verdict.low, verdict.high)
-                    },
-                    created_at={
-                        root: roots[root].created_at
-                        for root in (verdict.low, verdict.high)
-                    },
-                ):
-                    state.report.proposals += 1
-        return unavailable
+                    members={root: roots[root].members for root in involved},
+                    created_at={root: roots[root].created_at for root in involved},
+                )
+        return frozenset((verdict.low, verdict.high) for verdict in current)
 
     def _key_hash(self, *, key: tuple[UUID, UUID], roots: Mapping[UUID, _Root]) -> str:
         return verdict_key_hash(
@@ -1158,98 +1242,158 @@ class IdentityConvergence:
         states: Mapping[tuple[UUID, UUID], dict[str, object]],
         meter: CostMeterPort,
         state: _RunState,
-    ) -> tuple[dict[tuple[UUID, UUID], _Verdict], dict[tuple[UUID, UUID], str], bool]:
-        """Ask Jev concurrently; meter, validate and combine on this thread."""
-        if not keys:
-            return {}, {}, False
+    ) -> tuple[
+        dict[tuple[UUID, UUID], _Verdict],
+        dict[tuple[UUID, UUID], str],
+        bool,
+        ProviderAccountingError | None,
+    ]:
+        """Ask Jev incrementally; meter, validate and combine on this thread (§4.2).
+
+        At most ``jev_concurrency`` calls are in flight. No new pair is
+        submitted once the run budget is spent, after an availability failure
+        or after an accounting error; calls already in flight are collected.
+        Pairs never submitted are left without a verdict and without a
+        failure, so their sources keep their requests for the next run.
+        Returns the verdicts, the failure code per failed pair, whether the
+        run must stop, and an accounting error to raise after the writes.
+        """
+        orders = ("ab", "ba") if self._settings.ask_both_orders else ("ab",)
+        width = len(orders)
+        limit = self._settings.jev_concurrency
         questions = identity_question()
-        calls: list[tuple[tuple[UUID, UUID], int, dict[str, object]]] = []
+        queue: list[tuple[tuple[UUID, UUID], str, str, tuple[str, ...]]] = []
         for key in keys:
-            canonical = states[key]
-            calls.append((key, 0, canonical))
-            if self._settings.ask_both_orders:
-                calls.append((key, 1, _swap_state(canonical)))
-
-        def evaluate(
-            call_state: dict[str, object],
-        ) -> tuple[Mapping[str, Any], ProviderCallUsage] | Exception:
-            try:
-                return self._systemone.evaluate(
-                    model=self._model, state=call_state, questions=questions
-                )
-            except Exception as error:  # error-contract: raised later on this thread
-                return error
-
-        with ThreadPoolExecutor(max_workers=self._settings.jev_concurrency) as pool:
-            outcomes = list(pool.map(lambda call: evaluate(call[2]), calls))
-        answers: dict[tuple[UUID, UUID], list[tuple[PairAnswer, str]]] = {}
-        failures: dict[tuple[UUID, UUID], str] = {}
-        unavailable = False
-        for (key, order, _), outcome in zip(calls, outcomes, strict=True):
             key_hash = self._key_hash(key=key, roots=roots)
-            call_key = f"identity_pair:{key[0]}:{key[1]}:{key_hash[:16]}" + (
-                ":swapped" if order else ""
+            pair_state_hash = state_hash(state=states[key])
+            call_keys = tuple(
+                f"identity_pair:{key[0]}:{key[1]}:{key_hash[:16]}"
+                f":{pair_state_hash[:16]}:{order}"
+                for order in orders
             )
-            if isinstance(outcome, Exception):
-                usage = getattr(outcome, "usage", None)
-                if isinstance(usage, ProviderCallUsage):
-                    meter.record(
-                        call_key=call_key,
-                        tier=JEV_TIER,
-                        usage=usage,
-                        outcome="provider_error",
-                    )
+            if call_keys[0] in state.invoked:
+                continue  # asked on this exact state earlier in the run, and failed
+            queue.append((key, key_hash, pair_state_hash, call_keys))
+        answers: dict[tuple[UUID, UUID], dict[int, tuple[PairAnswer, str]]] = {}
+        failures: dict[tuple[UUID, UUID], str] = {}
+        stop = False
+        accounting_error: ProviderAccountingError | None = None
+        pending: dict[
+            Future[tuple[Mapping[str, Any], ProviderCallUsage] | Exception],
+            tuple[tuple[UUID, UUID], int, str],
+        ] = {}
+        position = 0
+        with ThreadPoolExecutor(max_workers=limit) as pool:
+            while True:
+                while (
+                    not stop
+                    and accounting_error is None
+                    and position < len(queue)
+                    and (not pending or len(pending) + width <= limit)
+                ):
+                    if time.monotonic() >= state.deadline:
+                        stop = True
+                        break
+                    key, _, _, call_keys = queue[position]
+                    position += 1
+                    state.invoked.update(call_keys)
+                    state.report.pairs_asked += 1
+                    for index, order in enumerate(orders):
+                        call_state = (
+                            states[key] if order == "ab" else _swap_state(states[key])
+                        )
+                        future = pool.submit(
+                            self._evaluate, state=call_state, questions=questions
+                        )
+                        pending[future] = (key, index, call_keys[index])
+                if not pending:
+                    break
+                done, _ = wait(pending, return_when=FIRST_COMPLETED)
+                for future in sorted(
+                    done,
+                    key=lambda item: (
+                        pending[item][0][0].int,
+                        pending[item][0][1].int,
+                        pending[item][1],
+                    ),
+                ):
+                    key, index, call_key = pending.pop(future)
+                    outcome = future.result()
+                    if isinstance(outcome, Exception):
+                        usage = getattr(outcome, "usage", None)
+                        if isinstance(usage, ProviderCallUsage):
+                            meter.record(
+                                call_key=call_key,
+                                tier=JEV_TIER,
+                                usage=usage,
+                                outcome="provider_error",
+                            )
+                            state.report.jev_calls += 1
+                            state.report.cost_usd += float(usage.cost_usd)
+                        if isinstance(outcome, ProviderAccountingError):
+                            accounting_error = accounting_error or outcome
+                        elif isinstance(outcome, ProviderInvalidResponseError):
+                            failures[key] = "identity_jev_invalid_response"
+                        elif isinstance(outcome, ProviderCallError):
+                            failures[key] = "identity_jev_unavailable"
+                            stop = True
+                        else:
+                            raise outcome
+                        continue
+                    raw_answers, usage = outcome
+                    meter.record(call_key=call_key, tier=JEV_TIER, usage=usage)
                     state.report.jev_calls += 1
                     state.report.cost_usd += float(usage.cost_usd)
-                if isinstance(outcome, ProviderInvalidResponseError):
-                    failures[key] = "identity_jev_invalid_response"
-                elif isinstance(outcome, ProviderAccountingError):
-                    failures[key] = "identity_jev_accounting_error"
-                elif isinstance(outcome, ProviderCallError):
-                    failures[key] = "identity_jev_unavailable"
-                    unavailable = True
-                else:
-                    raise outcome
-                continue
-            raw_answers, usage = outcome
-            meter.record(call_key=call_key, tier=JEV_TIER, usage=usage)
-            state.report.jev_calls += 1
-            state.report.cost_usd += float(usage.cost_usd)
-            try:
-                parsed = validate_answer(answers=raw_answers)
-            except ProviderInvalidResponseError:  # error-contract: expected backoff
-                failures[key] = "identity_jev_invalid_response"
-                continue
-            answers.setdefault(key, []).append((parsed, usage.model_name))
+                    try:
+                        parsed = validate_answer(answers=raw_answers)
+                    except ProviderInvalidResponseError:  # error-contract: expected
+                        failures[key] = "identity_jev_invalid_response"
+                        continue
+                    answers.setdefault(key, {})[index] = (parsed, usage.model_name)
         verdicts: dict[tuple[UUID, UUID], _Verdict] = {}
-        expected = 2 if self._settings.ask_both_orders else 1
-        for key in keys:
-            if key in failures or len(answers.get(key, ())) != expected:
-                failures.setdefault(key, "identity_jev_invalid_response")
-                continue
-            parsed_answers = answers[key]
-            answer = parsed_answers[0][0]
-            if expected == 2:
-                answer = combine_orders(first=answer, second=parsed_answers[1][0])
+        for key, key_hash, pair_state_hash, _ in queue:
+            found = answers.get(key, {})
+            if key in failures or len(found) != width:
+                continue  # failed, never submitted, or cut short by an accounting error
+            answer = found[0][0]
+            if width == 2:
+                answer = combine_orders(first=answer, second=found[1][0])
             verdicts[key] = _Verdict(
                 low=key[0],
                 high=key[1],
                 low_profile_hash=str(roots[key[0]].profile_hash),
                 high_profile_hash=str(roots[key[1]].profile_hash),
-                served_model=parsed_answers[0][1],
-                key_hash=self._key_hash(key=key, roots=roots),
+                served_model=found[0][1],
+                key_hash=key_hash,
+                state_hash=pair_state_hash,
                 answer=answer,
             )
-        return verdicts, failures, unavailable
+        return verdicts, failures, stop, accounting_error
+
+    def _evaluate(
+        self, *, state: dict[str, object], questions: Mapping[str, object]
+    ) -> tuple[Mapping[str, Any], ProviderCallUsage] | Exception:
+        """One Jev call on a worker thread; errors are returned, not raised."""
+        try:
+            return self._systemone.evaluate(
+                model=self._model, state=state, questions=questions
+            )
+        except Exception as error:  # error-contract: raised later on the run thread
+            return error
 
     def _build_states(
         self,
         *,
+        connection: Connection,
         deployment_id: UUID,
         roots: Mapping[UUID, _Root],
         keys: list[tuple[UUID, UUID]],
     ) -> dict[tuple[UUID, UUID], dict[str, object]]:
-        """Build every pair's canonical state in a fixed number of statements."""
+        """Build every pair's canonical state in a fixed number of statements.
+
+        The merge transaction calls this too, on its open connection, to
+        confirm that the state a ``same`` was given on is still the state.
+        """
         from rememberstack.spine.profile_refresher import (  # noqa: PLC0415
             load_salient_fact_rows_many,
         )
@@ -1260,37 +1404,36 @@ class IdentityConvergence:
         member_root = {
             member: root_id for root_id in root_ids for member in roots[root_id].members
         }
-        with self._engine.connect() as connection:
-            alias_rows = connection.execute(
-                _SELECT_CLOSURE_ALIASES,
-                {"deployment_id": deployment_id, "member_ids": list(member_root)},
+        alias_rows = connection.execute(
+            _SELECT_CLOSURE_ALIASES,
+            {"deployment_id": deployment_id, "member_ids": list(member_root)},
+        ).all()
+        salient = load_salient_fact_rows_many(
+            connection=connection,
+            deployment_id=deployment_id,
+            entity_ids=tuple(root_ids),
+        )
+        source_facts = [
+            (fact.kind, fact.fact_id)
+            for root_id in root_ids
+            for fact in salient.get(root_id, ())[: settings.sources_per_entity]
+        ]
+        source_rows = (
+            connection.execute(
+                _SELECT_FACT_SOURCES,
+                {
+                    "deployment_id": deployment_id,
+                    "kinds": [kind for kind, _ in source_facts],
+                    "fact_ids": [fact_id for _, fact_id in source_facts],
+                },
             ).all()
-            salient = load_salient_fact_rows_many(
-                connection=connection,
-                deployment_id=deployment_id,
-                entity_ids=tuple(root_ids),
-            )
-            source_facts = [
-                (fact.kind, fact.fact_id)
-                for root_id in root_ids
-                for fact in salient.get(root_id, ())[: settings.sources_per_entity]
-            ]
-            source_rows = (
-                connection.execute(
-                    _SELECT_FACT_SOURCES,
-                    {
-                        "deployment_id": deployment_id,
-                        "kinds": [kind for kind, _ in source_facts],
-                        "fact_ids": [fact_id for _, fact_id in source_facts],
-                    },
-                ).all()
-                if source_facts
-                else []
-            )
-            linking_rows = connection.execute(
-                _SELECT_LINKING_RELATIONS,
-                {"deployment_id": deployment_id, "member_ids": list(member_root)},
-            ).all()
+            if source_facts
+            else []
+        )
+        linking_rows = connection.execute(
+            _SELECT_LINKING_RELATIONS,
+            {"deployment_id": deployment_id, "member_ids": list(member_root)},
+        ).all()
         names: dict[UUID, list[str]] = {
             root_id: [roots[root_id].canonical_name] for root_id in root_ids
         }
@@ -1389,7 +1532,15 @@ class IdentityConvergence:
     def _merge_pair(
         self, *, deployment_id: UUID, verdict: _Verdict, anchor: UUID, state: _RunState
     ) -> StarStatus:
-        """One merge transaction (§8.2): re-check, guard, merge, queue, refresh."""
+        """One merge transaction (§8.2): re-check, guard, merge, queue, refresh.
+
+        Under the identity-epoch exclusive lock it re-reads both roots, the
+        cannot-links, the pair's stored verdict and the pair's current state:
+        the verdict row must still carry this verdict's key, state hash and a
+        merge-worthy answer, and the state rebuilt now must hash the same as
+        the state that answer was given on. Any change skips the pair, which
+        keeps its sources' requests for a fresh decision.
+        """
         from rememberstack.spine.identity_merges import apply_merge  # noqa: PLC0415
         from rememberstack.spine.profile_refresher import (  # noqa: PLC0415
             profile_refresh_targets,
@@ -1433,6 +1584,10 @@ class IdentityConvergence:
                 member_root=member_root,
             ):
                 return "excluded"
+            if not self._verdict_still_stands(
+                connection=connection, deployment_id=deployment_id, verdict=verdict
+            ):
+                return "skipped"
             survivor = min(
                 (verdict.low, verdict.high),
                 key=lambda root: (rows[root]["created_at"], root.int),
@@ -1445,15 +1600,14 @@ class IdentityConvergence:
                 absorbed_members=members[absorbed],
             )
             if blocked_by is not None:
-                if self._write_proposal(
+                state.report.proposals += _write_proposals(
                     connection=connection,
                     deployment_id=deployment_id,
-                    verdict=verdict,
+                    verdicts=[verdict],
                     blocked_by=blocked_by,
                     members=members,
                     created_at={root: rows[root]["created_at"] for root in rows},
-                ):
-                    state.report.proposals += 1
+                )
                 return "refused"
             try:
                 merge_id = apply_merge(
@@ -1472,11 +1626,11 @@ class IdentityConvergence:
                         "high_profile_hash": verdict.high_profile_hash,
                         "state_fingerprint": self._fingerprint,
                     },
-                    blast_radius=_blast_radius(
+                    blast_radius=_blast_radii(
                         connection=connection,
                         deployment_id=deployment_id,
-                        member_ids=[*members[survivor], *members[absorbed]],
-                    ),
+                        member_sets=[[*members[survivor], *members[absorbed]]],
+                    )[0],
                     decided_by="auto",
                 )
             except MergeApplicationError:
@@ -1490,12 +1644,11 @@ class IdentityConvergence:
                 interval_s=self._settings.interval_s,
             )
             connection.execute(
-                _RESOLVE_PAIR_PROPOSALS,
+                _RESOLVE_MERGED_PAIR_PROPOSALS,
                 {
                     "deployment_id": deployment_id,
                     "low": str(verdict.low),
                     "high": str(verdict.high),
-                    "keep_id": None,
                     "note": f"merged by identity convergence: merge event {merge_id}",
                 },
             )
@@ -1554,82 +1707,52 @@ class IdentityConvergence:
             return "closure_guard"
         return None
 
-    def _write_proposal(
-        self,
-        *,
-        connection: Connection,
-        deployment_id: UUID,
-        verdict: _Verdict,
-        blocked_by: str,
-        members: Mapping[UUID, tuple[UUID, ...]] | None = None,
-        created_at: Mapping[UUID, datetime] | None = None,
+    def _verdict_still_stands(
+        self, *, connection: Connection, deployment_id: UUID, verdict: _Verdict
     ) -> bool:
-        """Write one deterministic pair proposal (§8.3); True when it is new."""
-        if members is None:
-            members = _closure_members(
-                connection=connection,
-                deployment_id=deployment_id,
-                root_ids=[verdict.low, verdict.high],
+        """Whether the stored verdict and the pair's state are still this answer's.
+
+        Runs inside the merge transaction, after the roots are locked: an
+        overlapping run may have replaced the verdict row, and an alias,
+        source claim or linking relation may have changed the state without
+        changing either profile hash (§8.2 step 2).
+        """
+        row = (
+            connection.execute(
+                _SELECT_PAIR_VERDICT,
+                {
+                    "deployment_id": deployment_id,
+                    "low": verdict.low,
+                    "high": verdict.high,
+                },
             )
-        if created_at is None:
-            created_at = {
-                UUID(str(entity_id)): created
-                for entity_id, created in connection.execute(
-                    _SELECT_CREATED_AT,
-                    {
-                        "deployment_id": deployment_id,
-                        "entity_ids": [verdict.low, verdict.high],
-                    },
-                )
-            }
-        survivor = min(
-            (verdict.low, verdict.high), key=lambda root: (created_at[root], root.int)
+            .mappings()
+            .first()
         )
-        absorbed = verdict.high if survivor == verdict.low else verdict.low
-        blast = _blast_radius(
+        if (
+            row is None
+            or row["low_profile_hash"] != verdict.low_profile_hash
+            or row["high_profile_hash"] != verdict.high_profile_hash
+            or row["model"] != self._model
+            or row["question_version"] != IDENTITY_PAIR_QUESTION_VERSION
+            or row["state_fingerprint"] != self._fingerprint
+            or row["state_hash"] != verdict.state_hash
+            or self._outcome(answer=_stored_answer(row=row)) != "merge_worthy"
+        ):
+            return False
+        roots = _load_roots(
             connection=connection,
             deployment_id=deployment_id,
-            member_ids=[*members.get(verdict.low, ()), *members.get(verdict.high, ())],
+            root_ids=[verdict.low, verdict.high],
+            embedding_model=self._embedding_model,
         )
-        review_id = uuid5(
-            NAMESPACE_URL,
-            f"rememberstack:identity-pair:{deployment_id}:{verdict.low}:{verdict.high}"
-            f":{verdict.key_hash}",
+        if set(roots) != {verdict.low, verdict.high}:
+            return False
+        key = (verdict.low, verdict.high)
+        current = self._build_states(
+            connection=connection, deployment_id=deployment_id, roots=roots, keys=[key]
         )
-        inserted = (
-            connection.execute(
-                _INSERT_PROPOSAL,
-                {
-                    "review_id": review_id,
-                    "deployment_id": deployment_id,
-                    "candidate": {
-                        "origin": "identity_pair",
-                        "survivor_id": str(survivor),
-                        "absorbed_ids": [str(absorbed)],
-                        "p_same": verdict.answer.p_same,
-                        "served_model": verdict.served_model,
-                        "question_version": IDENTITY_PAIR_QUESTION_VERSION,
-                        "blocked_by": blocked_by,
-                    },
-                    "blast_radius": blast,
-                    "confidence": verdict.answer.p_same,
-                    "expected_impact": blast * (1.0 - verdict.answer.p_same),
-                },
-            ).rowcount
-            == 1
-        )
-        if inserted:
-            connection.execute(
-                _RESOLVE_PAIR_PROPOSALS,
-                {
-                    "deployment_id": deployment_id,
-                    "low": str(verdict.low),
-                    "high": str(verdict.high),
-                    "keep_id": review_id,
-                    "note": f"superseded by identity pair proposal {review_id}",
-                },
-            )
-        return inserted
+        return state_hash(state=current[key]) == verdict.state_hash
 
     # -- completion, backoff, scheduling (§4.2, §4.3, §4.1) -------------------
 
@@ -1703,32 +1826,38 @@ class IdentityConvergence:
         ``pg_snapshot_xip`` is not used (design §4.1): a snapshot only lists
         in-progress transaction ids below its ``xmax``, so a lone writer whose
         id is the newest assigned would be missing from it.
+
+        The transaction runs at ``READ COMMITTED`` whatever the engine's
+        default, so the second statement always takes a newer snapshot than
+        the first; under ``REPEATABLE READ`` both would share one snapshot.
         """
         interval = self._settings.interval_s
-        with self._engine.begin() as connection:
-            in_flight = bool(connection.execute(_WRITERS_IN_FLIGHT).scalar_one())
-            row = (
-                connection.execute(_FINAL_CHECK, {"deployment_id": deployment_id})
-                .mappings()
-                .one()
-            )
-            now = row["now"].timestamp()
-            if row["due"] or in_flight:
-                slot = next_slot(now_epoch_s=now, interval_s=interval)
-            elif row["backoff_until"] is not None:
-                slot = backoff_slot(
-                    now_epoch_s=now,
-                    interval_s=interval,
-                    retry_after_s=row["backoff_until"].timestamp(),
+        with self._engine.connect() as connection:
+            connection.execution_options(isolation_level="READ COMMITTED")
+            with connection.begin():
+                in_flight = bool(connection.execute(_WRITERS_IN_FLIGHT).scalar_one())
+                row = (
+                    connection.execute(_FINAL_CHECK, {"deployment_id": deployment_id})
+                    .mappings()
+                    .one()
                 )
-            else:
-                return None
-            return enqueue_identity_slot_on(
-                connection=connection,
-                deployment_id=deployment_id,
-                interval_s=interval,
-                slot=slot,
-            )
+                now = row["now"].timestamp()
+                if row["due"] or in_flight:
+                    slot = next_slot(now_epoch_s=now, interval_s=interval)
+                elif row["backoff_until"] is not None:
+                    slot = backoff_slot(
+                        now_epoch_s=now,
+                        interval_s=interval,
+                        retry_after_s=row["backoff_until"].timestamp(),
+                    )
+                else:
+                    return None
+                return enqueue_identity_slot_on(
+                    connection=connection,
+                    deployment_id=deployment_id,
+                    interval_s=interval,
+                    slot=slot,
+                )
 
     def release_parked(self, *, deployment_id: UUID) -> int:
         """``--retry-parked``: release every parked request (§4.3)."""
@@ -1747,6 +1876,25 @@ class IdentityConvergence:
     def backlog(self, *, deployment_id: UUID) -> IdentityBacklog:
         """Request-set size, due and parked counts and the oldest request."""
         return identity_backlog(engine=self._engine, deployment_id=deployment_id)
+
+    def held(self, *, deployment_id: UUID) -> bool:
+        """Whether the stored facts-layer configuration holds the job (§10).
+
+        The same check the work ledger applies before claiming a
+        ``converge_identities`` slot.
+        """
+        from rememberstack.spine.processing_layers import (  # noqa: PLC0415
+            hold_window_reviews_on,
+        )
+
+        with self._engine.connect() as connection:
+            return hold_window_reviews_on(
+                connection=connection, deployment_id=deployment_id
+            )
+
+
+class IdentityConvergenceHeldError(Exception):
+    """Identity convergence does not run while the facts layer is disabled."""
 
 
 def identity_backlog(*, engine: Engine, deployment_id: UUID) -> IdentityBacklog:
@@ -1812,7 +1960,16 @@ def converge_identities(
     release). With ``until_settled`` the command stops unsettled when only
     parked requests remain, when a run makes no progress while unparked
     requests remain, or after ``max_wait_s`` seconds.
+
+    Raises :class:`IdentityConvergenceHeldError`, before releasing or taking
+    any request, while the deployment's facts layer is disabled: the worker
+    never claims a slot then, and the command applies the same rule.
     """
+    if convergence.held(deployment_id=deployment_id):
+        raise IdentityConvergenceHeldError(
+            f"identity convergence is held: the facts layer of deployment"
+            f" {deployment_id} is disabled"
+        )
     released = (
         convergence.release_parked(deployment_id=deployment_id) if retry_parked else 0
     )
@@ -1951,20 +2108,41 @@ def _excluded_root_pairs(
     return excluded
 
 
-def _blast_radius(
-    *, connection: Connection, deployment_id: UUID, member_ids: list[UUID]
-) -> int:
-    from rememberstack.spine.identity_merges import BLAST_RADIUS  # noqa: PLC0415
+def _stored_answer(*, row: RowMapping) -> PairAnswer:
+    """The answer a ``identity_pair_verdicts`` row records."""
+    return PairAnswer(
+        choice=str(row["choice"]),
+        p_same=float(row["p_same"]),
+        p_different=float(row["p_different"]),
+        p_insufficient=float(row["p_insufficient"]),
+        confidence=float(row["confidence"]),
+    )
 
-    return int(
-        connection.execute(
-            BLAST_RADIUS,
+
+def _blast_radii(
+    *, connection: Connection, deployment_id: UUID, member_sets: list[list[UUID]]
+) -> list[int]:
+    """The D24 blast radius of each member set, in one statement."""
+    from rememberstack.spine.identity_merges import BLAST_RADIUS_MANY  # noqa: PLC0415
+
+    set_numbers: list[int] = []
+    member_ids: list[UUID] = []
+    for number, members in enumerate(member_sets):
+        for member in sorted(set(members), key=lambda value: value.int):
+            set_numbers.append(number)
+            member_ids.append(member)
+    radii = {
+        int(number): int(radius)
+        for number, radius in connection.execute(
+            BLAST_RADIUS_MANY,
             {
                 "deployment_id": deployment_id,
-                "entity_ids": sorted(set(member_ids), key=str),
+                "set_numbers": set_numbers,
+                "member_ids": member_ids,
             },
-        ).scalar_one()
-    )
+        )
+    }
+    return [radii.get(number, 0) for number in range(len(member_sets))]
 
 
 def _write_verdicts(
@@ -1975,29 +2153,27 @@ def _write_verdicts(
     pairs: Mapping[tuple[UUID, UUID], _Pair],
     model: str,
     fingerprint: str,
-    states: Mapping[tuple[UUID, UUID], Mapping[str, object]],
     orders_asked: int,
 ) -> None:
     """Upsert the latest verdict per pair in one ordered statement (§6)."""
+    ordered = sorted(verdicts, key=lambda v: (v.low.int, v.high.int))
     connection.execute(
         _UPSERT_VERDICTS,
         {
             "deployment_id": deployment_id,
-            "lows": [v.low for v in verdicts],
-            "highs": [v.high for v in verdicts],
-            "low_hashes": [v.low_profile_hash for v in verdicts],
-            "high_hashes": [v.high_profile_hash for v in verdicts],
-            "served_models": [v.served_model for v in verdicts],
-            "state_hashes": [
-                state_hash(state=states[(v.low, v.high)]) for v in verdicts
-            ],
-            "choices": [v.answer.choice for v in verdicts],
-            "p_same": [v.answer.p_same for v in verdicts],
-            "p_different": [v.answer.p_different for v in verdicts],
-            "p_insufficient": [v.answer.p_insufficient for v in verdicts],
-            "confidences": [v.answer.confidence for v in verdicts],
+            "lows": [v.low for v in ordered],
+            "highs": [v.high for v in ordered],
+            "low_hashes": [v.low_profile_hash for v in ordered],
+            "high_hashes": [v.high_profile_hash for v in ordered],
+            "served_models": [v.served_model for v in ordered],
+            "state_hashes": [v.state_hash for v in ordered],
+            "choices": [v.answer.choice for v in ordered],
+            "p_same": [v.answer.p_same for v in ordered],
+            "p_different": [v.answer.p_different for v in ordered],
+            "p_insufficient": [v.answer.p_insufficient for v in ordered],
+            "confidences": [v.answer.confidence for v in ordered],
             "nominated_by": [
-                ",".join(sorted(pairs[(v.low, v.high)].nominated_by)) for v in verdicts
+                ",".join(sorted(pairs[(v.low, v.high)].nominated_by)) for v in ordered
             ],
             "model": model,
             "question_version": IDENTITY_PAIR_QUESTION_VERSION,
@@ -2005,6 +2181,91 @@ def _write_verdicts(
             "orders_asked": orders_asked,
         },
     )
+
+
+def _write_proposals(
+    *,
+    connection: Connection,
+    deployment_id: UUID,
+    verdicts: list[_Verdict],
+    blocked_by: str,
+    members: Mapping[UUID, tuple[UUID, ...]],
+    created_at: Mapping[UUID, datetime],
+) -> int:
+    """Write deterministic pair proposals set-based (§8.3); returns how many are new.
+
+    One blast-radius statement for every pair, one insert and one
+    supersession update: a new proposal closes only pending proposals of the
+    same pair created before it, so a slower writer never closes a newer one.
+    """
+    ordered = sorted(verdicts, key=lambda v: (v.low.int, v.high.int))
+    radii = _blast_radii(
+        connection=connection,
+        deployment_id=deployment_id,
+        member_sets=[[*members[v.low], *members[v.high]] for v in ordered],
+    )
+    review_ids: list[UUID] = []
+    candidates: list[str] = []
+    for verdict in ordered:
+        survivor = min(
+            (verdict.low, verdict.high), key=lambda root: (created_at[root], root.int)
+        )
+        absorbed = verdict.high if survivor == verdict.low else verdict.low
+        review_ids.append(
+            uuid5(
+                NAMESPACE_URL,
+                f"rememberstack:identity-pair:{deployment_id}:{verdict.low}"
+                f":{verdict.high}:{verdict.key_hash}",
+            )
+        )
+        candidates.append(
+            json.dumps(
+                {
+                    "origin": "identity_pair",
+                    "survivor_id": str(survivor),
+                    "absorbed_ids": [str(absorbed)],
+                    "p_same": verdict.answer.p_same,
+                    "served_model": verdict.served_model,
+                    "question_version": IDENTITY_PAIR_QUESTION_VERSION,
+                    "blocked_by": blocked_by,
+                },
+                sort_keys=True,
+            )
+        )
+    inserted = {
+        UUID(str(review_id)): created
+        for review_id, created in connection.execute(
+            _INSERT_PROPOSALS,
+            {
+                "deployment_id": deployment_id,
+                "review_ids": review_ids,
+                "candidates": candidates,
+                "blast_radii": radii,
+                "confidences": [v.answer.p_same for v in ordered],
+                "expected_impacts": [
+                    blast * (1.0 - v.answer.p_same)
+                    for blast, v in zip(radii, ordered, strict=True)
+                ],
+            },
+        )
+    }
+    if inserted:
+        kept = [
+            (review_id, verdict)
+            for review_id, verdict in zip(review_ids, ordered, strict=True)
+            if review_id in inserted
+        ]
+        connection.execute(
+            _SUPERSEDE_PAIR_PROPOSALS,
+            {
+                "deployment_id": deployment_id,
+                "keep_ids": [review_id for review_id, _ in kept],
+                "lows": [str(verdict.low) for _, verdict in kept],
+                "highs": [str(verdict.high) for _, verdict in kept],
+                "created_ats": [inserted[review_id] for review_id, _ in kept],
+            },
+        )
+    return len(inserted)
 
 
 def _write_cannot_links(
@@ -2250,9 +2511,11 @@ _SELECT_FACT_SOURCES = text(
         ON claim.deployment_id = :deployment_id
        AND claim.claim_id = support.claim_id
        AND claim.doc_id = support.doc_id
-      LEFT JOIN documents document
+      JOIN documents document
         ON document.deployment_id = :deployment_id
        AND document.doc_id = claim.doc_id
+       AND document.archived_at IS NULL
+       AND document.deleted_at IS NULL
       ORDER BY support.claim_id
       LIMIT 1
     ) AS source
@@ -2260,8 +2523,10 @@ _SELECT_FACT_SOURCES = text(
 )
 """First current, eligible supporting claim of each fact by ``claim_id`` (§7.1).
 
-``memory_v1.claims_live`` holds only current testimony of live documents, so
-archived or forgotten text never reaches Jev.
+``memory_v1.claims_live`` holds only current testimony of live documents. The
+document itself must also be unarchived and undeleted: an archive mark
+commits before the sync finalizer withdraws its testimony, and in that gap the
+claim is still current testimony. Archived or forgotten text never reaches Jev.
 """
 
 _SELECT_LINKING_RELATIONS = text(
@@ -2273,9 +2538,12 @@ _SELECT_LINKING_RELATIONS = text(
       AND subject_entity_id = ANY(CAST(:member_ids AS uuid[]))
       AND object_entity_id = ANY(CAST(:member_ids AS uuid[]))
       AND invalidated_at IS NULL
+      AND (valid_from IS NULL OR valid_from <= now())
+      AND (valid_until IS NULL OR valid_until > now())
       AND evidence_count > 0
     """
 )
+"""Current relations between closure members, by the ``relations_current`` rule."""
 
 _UPSERT_VERDICTS = text(
     """
@@ -2293,8 +2561,9 @@ _UPSERT_VERDICTS = text(
       CAST(:lows AS uuid[]), CAST(:highs AS uuid[]), CAST(:low_hashes AS text[]),
       CAST(:high_hashes AS text[]), CAST(:served_models AS text[]),
       CAST(:state_hashes AS text[]), CAST(:choices AS text[]),
-      CAST(:p_same AS real[]), CAST(:p_different AS real[]),
-      CAST(:p_insufficient AS real[]), CAST(:confidences AS real[]),
+      CAST(:p_same AS double precision[]), CAST(:p_different AS double precision[]),
+      CAST(:p_insufficient AS double precision[]),
+      CAST(:confidences AS double precision[]),
       CAST(:nominated_by AS text[])
     ) AS v(low, high, low_hash, high_hash, served_model, state_hash, choice,
            p_same, p_different, p_insufficient, confidence, nominated_by)
@@ -2346,45 +2615,126 @@ _INSERT_PAIR_DIFFERENT = text(
 )
 """The resolver's conflict rule: never overwrite an effective or human row (§8.1)."""
 
-_INSERT_PROPOSAL = text(
+_INSERT_PROPOSALS = text(
     """
     INSERT INTO review_queue (
       review_id, deployment_id, item_kind, candidate, blast_radius,
       confidence, expected_impact
-    ) VALUES (
-      :review_id, :deployment_id, 'merge_cluster', :candidate, :blast_radius,
-      :confidence, :expected_impact
     )
+    SELECT p.review_id, :deployment_id, 'merge_cluster', CAST(p.candidate AS jsonb),
+           p.blast_radius, p.confidence, p.expected_impact
+    FROM unnest(
+      CAST(:review_ids AS uuid[]), CAST(:candidates AS text[]),
+      CAST(:blast_radii AS integer[]), CAST(:confidences AS real[]),
+      CAST(:expected_impacts AS real[])
+    ) AS p(review_id, candidate, blast_radius, confidence, expected_impact)
+    ORDER BY p.review_id
     ON CONFLICT (review_id) DO NOTHING
+    RETURNING review_id, created_at
     """
-).bindparams(bindparam("candidate", type_=JSON))
+)
+"""Insert a batch's pair proposals; a replayed proposal inserts nothing (§8.3)."""
 
-_RESOLVE_PAIR_PROPOSALS = text(
+_SUPERSEDE_PAIR_PROPOSALS = text(
     """
-    UPDATE review_queue
+    WITH replacement AS (
+      SELECT r.keep_id, r.low, r.high, r.created_at
+      FROM unnest(
+        CAST(:keep_ids AS uuid[]), CAST(:lows AS text[]), CAST(:highs AS text[]),
+        CAST(:created_ats AS timestamptz[])
+      ) AS r(keep_id, low, high, created_at)
+    ), locked AS (
+      SELECT q.review_id, min(replacement.keep_id::text) AS keep_id
+      FROM review_queue q
+      JOIN replacement
+        ON q.review_id <> replacement.keep_id
+       AND q.created_at < replacement.created_at
+       AND (
+         (q.candidate ->> 'survivor_id' = replacement.low
+          AND q.candidate -> 'absorbed_ids' = jsonb_build_array(replacement.high))
+         OR (q.candidate ->> 'survivor_id' = replacement.high
+             AND q.candidate -> 'absorbed_ids' = jsonb_build_array(replacement.low))
+       )
+      WHERE q.deployment_id = :deployment_id
+        AND q.item_kind = 'merge_cluster'
+        AND q.status = 'pending'
+        AND q.candidate ->> 'origin' = 'identity_pair'
+      GROUP BY q.review_id
+    ), ordered AS (
+      SELECT q.review_id, locked.keep_id
+      FROM review_queue q
+      JOIN locked ON locked.review_id = q.review_id
+      ORDER BY q.review_id
+      FOR UPDATE OF q
+    )
+    UPDATE review_queue q
+    SET status = 'auto_resolved',
+        verdict_note = 'superseded by identity pair proposal ' || ordered.keep_id,
+        resolved_at = now()
+    FROM ordered
+    WHERE q.review_id = ordered.review_id
+      AND q.status = 'pending'
+    """
+)
+"""Close older pending proposals of the same pairs, locking them in id order.
+
+Only proposals created before their replacement are closed, so a slower
+writer never closes a newer pending proposal of the pair.
+"""
+
+_RESOLVE_MERGED_PAIR_PROPOSALS = text(
+    """
+    WITH locked AS (
+      SELECT q.review_id
+      FROM review_queue q
+      WHERE q.deployment_id = :deployment_id
+        AND q.item_kind = 'merge_cluster'
+        AND q.status = 'pending'
+        AND q.candidate ->> 'origin' = 'identity_pair'
+        AND (
+          (q.candidate ->> 'survivor_id' = :low
+           AND q.candidate -> 'absorbed_ids' = jsonb_build_array(CAST(:high AS text)))
+          OR (q.candidate ->> 'survivor_id' = :high
+              AND q.candidate -> 'absorbed_ids' = jsonb_build_array(CAST(:low AS text)))
+        )
+      ORDER BY q.review_id
+      FOR UPDATE OF q
+    )
+    UPDATE review_queue q
     SET status = 'auto_resolved', verdict_note = :note, resolved_at = now()
+    FROM locked
+    WHERE q.review_id = locked.review_id
+    """
+)
+"""After a merge, every pending proposal of the merged pair is moot (§8.2 step 4)."""
+
+_SELECT_PAIR_VERDICT = text(
+    """
+    SELECT *
+    FROM identity_pair_verdicts
     WHERE deployment_id = :deployment_id
-      AND item_kind = 'merge_cluster'
-      AND status = 'pending'
-      AND review_id IS DISTINCT FROM CAST(:keep_id AS uuid)
-      AND candidate ->> 'origin' = 'identity_pair'
-      AND (
-        (candidate ->> 'survivor_id' = :low
-         AND candidate -> 'absorbed_ids' = jsonb_build_array(CAST(:high AS text)))
-        OR (candidate ->> 'survivor_id' = :high
-            AND candidate -> 'absorbed_ids' = jsonb_build_array(CAST(:low AS text)))
-      )
+      AND entity_id_low = :low
+      AND entity_id_high = :high
     """
 )
 
-_SELECT_CREATED_AT = text(
+_KEY_SHARE_ENTITIES = text(
     """
-    SELECT entity_id, created_at
+    SELECT entity_id, status::text AS status, embedding_text_hash
     FROM entities
     WHERE deployment_id = :deployment_id
       AND entity_id = ANY(CAST(:entity_ids AS uuid[]))
+    ORDER BY entity_id
+    FOR KEY SHARE
     """
 )
+"""Lock every entity a batch write references, in the refresher's order (§12).
+
+The verdict and cannot-link inserts take ``FOR KEY SHARE`` on their entities
+through their foreign keys, pair by pair; taken here first in ascending id
+order, those locks can never interleave with the refresher's ascending
+``FOR UPDATE`` into a cycle. The rows read are the §8.1 revalidation.
+"""
 
 _LOCK_IDENTITY_EXCLUSIVE = text(
     "SELECT pg_advisory_xact_lock(hashtextextended(:key, 0))"
@@ -2405,15 +2755,26 @@ _COUNT_CLOSURE_DOCUMENTS = text(
     """
     SELECT count(*)
     FROM (
-      SELECT DISTINCT binding.doc_id
-      FROM document_entity_bindings binding
-      WHERE binding.deployment_id = :deployment_id
-        AND binding.entity_id = ANY(CAST(:member_ids AS uuid[]))
+      SELECT DISTINCT per_member.doc_id
+      FROM unnest(CAST(:member_ids AS uuid[])) AS member(entity_id)
+      CROSS JOIN LATERAL (
+        SELECT DISTINCT binding.doc_id
+        FROM document_entity_bindings binding
+        WHERE binding.deployment_id = :deployment_id
+          AND binding.entity_id = member.entity_id
+        ORDER BY binding.doc_id
+        LIMIT :limit
+      ) AS per_member
       LIMIT :limit
     ) AS documents
     """
 )
-"""Distinct documents mentioning a closure, counted no further than the cap + 1."""
+"""Distinct documents mentioning a closure, counted no further than the cap + 1.
+
+Each member reads at most ``cap + 1`` distinct documents in
+``ix_document_entity_bindings_entity`` order, so a large closure stops early
+instead of reading every membership row; the union is then capped again.
+"""
 
 _COMPLETE_REQUESTS = text(
     """

@@ -105,3 +105,32 @@ def test_ops_resume_no_route_uses_configured_routes_and_prints_released_ids(
     ]
     assert json.loads(capsys.readouterr().out) == {"released": [str(_DEPLOYMENT_ID)]}
     assert engine.disposed
+
+
+def test_ops_converge_identities_refuses_while_the_facts_layer_is_off(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """D166 §10: the command exits 1 with a clear code when facts are disabled."""
+    from rememberstack.profiles.selfhost_operations import SelfHostOperations
+    from rememberstack.spine.identity_convergence import IdentityConvergenceHeldError
+
+    engine = _Engine()
+    monkeypatch.setenv("REMEMBERSTACK_INTERNAL_OPS", "1")
+    monkeypatch.setattr(settings_module, "load_database_settings", lambda: _Settings())
+    monkeypatch.setattr(sqlalchemy, "create_engine", lambda _url: engine)
+
+    def held(_self: SelfHostOperations, **_: object) -> None:
+        raise IdentityConvergenceHeldError(
+            "identity convergence is held: the facts layer is disabled"
+        )
+
+    monkeypatch.setattr(SelfHostOperations, "converge_identities", held)
+    result = cli_main(
+        ["ops", "converge-identities", "--deployment", str(_DEPLOYMENT_ID)]
+    )
+    assert result == 1
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    assert "facts layer is disabled" in captured.err
+    assert "REMEMBERSTACK_SELFHOST_FACTS_LAYER=true" in captured.err
+    assert engine.disposed
