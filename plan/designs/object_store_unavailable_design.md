@@ -141,7 +141,8 @@ durably, and the caller contract is §6.1.
 ### 6.1 What a caller can rely on
 
 - **A `503` `object_store_unavailable` from an ingest means nothing was committed; retrying is safe.**
-  No object-store call follows the transaction that registers the version (§6.2). After that
+  No object-store call follows the transaction that registers the version (§6.2); at most a discard
+  item for an unneeded object (§6.3) was committed before the failed call. After that
   commit the request answers with the committed receipt (`IngestedVersion`).
 - **When the caller cannot know whether the commit happened** (timeout, dropped connection, lost
   answer, another `5xx`), a lineage ingest (`source_kind`/`source_ref`) is exactly-once only with a
