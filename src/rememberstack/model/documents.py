@@ -261,10 +261,11 @@ class StoredObjectRefusedError(ValueError):
     """``ingest_stored`` refused an object and says whether it deleted it (D147).
 
     ``refusal`` is the original refusal (a size mismatch, a content-type or
-    metering refusal, a forgotten identity). ``raw_object_deleted`` is
-    ``True`` when cleanup confirmed the staged object is gone. It is
-    ``False`` when a content owns the key or cleanup failed before deletion
-    could be confirmed.
+    metering refusal, a forgotten identity, a discarded key).
+    ``raw_object_deleted`` is ``True`` when the engine committed a D165
+    discard item for the staged object, which the work ledger deletes however
+    long the store is unavailable. It is ``False`` when a content keeps the
+    key as its raw object.
     """
 
     def __init__(self, *, refusal: Exception, raw_object_deleted: bool) -> None:
@@ -272,6 +273,29 @@ class StoredObjectRefusedError(ValueError):
         super().__init__(str(refusal))
         self.refusal = refusal
         self.raw_object_deleted = raw_object_deleted
+
+
+class RawKeyDiscardedError(Exception):
+    """Registration would keep a raw key that has a D165 discard item.
+
+    A discarded key is never made a content's kept object, because its item
+    may delete the object at any time. Byte ingest writes the key's successor
+    instead; a direct upload is refused.
+    """
+
+    def __init__(self, *, key: str) -> None:
+        """Record the discarded key."""
+        super().__init__("this raw object was discarded; store it under a new key")
+        self.key = key
+
+
+class OriginalNotWrittenError(Exception):
+    """Registration must keep the request's key, but the request wrote nothing.
+
+    Byte ingest skips the write when its content already keeps an object; a
+    forget that retired the content meanwhile leaves nothing kept, so the
+    ingest writes its original and registers again.
+    """
 
 
 class EffectivePeriodConflictError(Exception):

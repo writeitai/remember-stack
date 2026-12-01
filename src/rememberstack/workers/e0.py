@@ -102,12 +102,14 @@ from rememberstack.model import ModelRequest
 from rememberstack.model import NonRetryableHandlerError
 from rememberstack.model import ObjectAlreadyExistsError
 from rememberstack.model import ObjectKey
+from rememberstack.model import OriginalNotWrittenError
 from rememberstack.model import PipelineStage
 from rememberstack.model import ProcessingLane
 from rememberstack.model import ProviderAccountingError
 from rememberstack.model import ProviderCallError
 from rememberstack.model import ProviderCallUsage
 from rememberstack.model import ProviderInvalidResponseError
+from rememberstack.model import RawKeyDiscardedError
 from rememberstack.model import RepresentationRecord
 from rememberstack.model import RoleClassificationResponse
 from rememberstack.model import SectionTreeRecord
@@ -124,7 +126,6 @@ from rememberstack.model import UploadRecord
 from rememberstack.model.metering import CostClass
 from rememberstack.model.metering import ManagedMeasurementDraft
 from rememberstack.model.metering import ManagedMeterScope
-from rememberstack.model.object_store import object_store_outage_metadata
 from rememberstack.model.occurrence_provenance import (
     parse_persisted_conversion_manifest,
 )
@@ -133,7 +134,7 @@ from rememberstack.ports.model_provider import ModelProviderPort
 from rememberstack.ports.object_store import ObjectStorePort
 from rememberstack.ports.object_store import PresignedReadPort
 from rememberstack.ports.object_store import StreamingReadPort
-from rememberstack.ports.purge import ObjectPurgePort
+from rememberstack.spine.discards import UNKNOWN_CONTENT_HASH
 from rememberstack.spine.document_catalog import DocumentCatalog
 from rememberstack.workers.base import AdmissionPendingError
 from rememberstack.workers.base import HandlerOutcome
@@ -206,6 +207,16 @@ disjoint from the engine's own keys (``<doc_id>/…``, ``forgotten/…``)."""
 _STORED_REFUSALS: Final = (ValueError, DocumentForgottenError)
 """What refuses a stored object for good (size, content type,
 metadata, a forgotten identity); anything else may succeed on retry."""
+
+_REGISTRATION_ATTEMPTS: Final = 3
+"""Registrations of one byte ingest: a retired content or a newly discarded key
+each make the next one start over; both are races, so a few settle it."""
+
+
+def _original_key(*, doc_id: UUID, content_hash: str, upload: DocumentUpload) -> str:
+    """The key a byte ingest's original is written to unless it was discarded."""
+    suffix = PurePosixPath(upload.filename).suffix
+    return f"{doc_id}/{content_hash}/original{suffix}"
 
 
 class IngestAdmission(Protocol):
@@ -303,19 +314,7 @@ class UploadIngestor:
             source_ref=content_hash,
         )
         self._check_tags(deployment_id=deployment_id, doc_id=doc_id, upload=upload)
-        suffix = PurePosixPath(upload.filename).suffix
-        raw_uri = f"{doc_id}/{content_hash}/original{suffix}"
-        try:
-            self._raw_store.write_bytes(
-                key=ObjectKey(raw_uri),
-                content=upload.content,
-                # D51: media a harness reads stays hot; text originals
-                # kept only for audit go cold — routed at the write
-                storage_class=storage_class_for(mime=upload.mime),
-            )
-        except ObjectAlreadyExistsError:
-            pass  # identical bytes already landed — ingest retries are no-ops
-        ingested = self._register(
+        return self._store_and_register(
             record=UploadRecord(
                 deployment_id=deployment_id,
                 doc_id=doc_id,
@@ -326,7 +325,9 @@ class UploadIngestor:
                 content_hash=content_hash,
                 mime=upload.mime,
                 byte_size=len(upload.content),
-                raw_uri=raw_uri,
+                raw_uri=_original_key(
+                    doc_id=doc_id, content_hash=content_hash, upload=upload
+                ),
                 ingested_by=ingested_by,
                 file_name=upload.filename,
                 declared_title=upload.title,
@@ -337,12 +338,6 @@ class UploadIngestor:
             lane=lane,
             upload=upload,
         )
-        self._release_unretained(
-            deployment_id=deployment_id,
-            content_hash=content_hash,
-            key=ObjectKey(raw_uri),
-        )
-        return ingested
 
     def ingest_stored(
         self,
@@ -368,24 +363,23 @@ class UploadIngestor:
         bytes. **The raw object stays at ``key``**: the engine neither copies
         nor moves it, and records ``key`` as the version's raw object. If the
         deployment already holds identical bytes under another key, that
-        version answers, keeps its own raw object, and the engine deletes the
-        object at ``key`` (only the kept object is ever purged by a forget).
-        A repeated registration of the same key changes nothing. Callers
-        never delete registered objects; a forget removes them.
+        version answers, keeps its own raw object, and the registration
+        commits a D165 discard item that deletes the object at ``key`` (only
+        the kept object is ever purged by a forget). A repeated registration
+        of the same key changes nothing. Callers never delete registered
+        objects; a forget removes them. Nothing here deletes: once the
+        registration commits, its receipt is the answer.
 
         A refusal (declared size, content type, a forgotten document's bytes
-        (:class:`DocumentForgottenError`), invalid metadata) raises
-        :class:`StoredObjectRefusedError`
-        carrying the original refusal even if its cleanup fails. The engine
-        deletes the refused object unless a content keeps ``key`` as its raw
-        object. ``raw_object_deleted=False`` means deletion was unconfirmed
-        or a content still owns the key. Storage or database failures while
-        streaming and classifying the staged object, before refusal cleanup
-        or commit, leave the key intact for retry. :meth:`discard_unregistered`
-        removes an abandoned upload and can finish unconfirmed cleanup. After
-        a post-commit cleanup failure, the registration has completed and the
-        staged key may be gone. The caller must serialize registration and
-        discard of the same key.
+        (:class:`DocumentForgottenError`), invalid metadata, a key discarded
+        earlier) raises :class:`StoredObjectRefusedError` carrying the
+        original refusal, after committing a discard item for the object
+        unless a content keeps ``key`` (``raw_object_deleted`` says which).
+        If that item cannot be committed, the database failure is raised
+        instead, and repeating the call repeats the refusal. Storage or
+        database failures while streaming, classifying or registering leave
+        the key intact for retry. :meth:`discard_unregistered` removes an
+        abandoned upload.
 
         ``key`` must be ``uploads/<id>`` with an opaque ``id`` of 16–128
         characters from ``[A-Za-z0-9_-]``: a forget purges a version's raw
@@ -398,20 +392,16 @@ class UploadIngestor:
 
         ``allow_forgotten`` adds back a forgotten document's bytes for this
         call only (D159 §3.6). While the matching forget is still erasing it
-        raises :class:`ForgetNotCompleteError` with its forget ID, even if
-        cleanup fails. Cleanup deletes the staged object unless a content
+        raises :class:`ForgetNotCompleteError` with its forget ID, after
+        committing a discard item for the staged object unless a content
         keeps ``key``. Upload again to retry after erasure.
         """
         if _STORED_KEY.fullmatch(key.root) is None:
             raise ValueError(
                 "a stored object's key must be uploads/<16-128 of [A-Za-z0-9_-]>"
             )
-        if not isinstance(self._raw_store, StreamingReadPort) or not isinstance(
-            self._raw_store, ObjectPurgePort
-        ):
-            # Streaming reads the object; purging removes it again when the
-            # content already keeps another raw object.
-            raise TypeError("registration needs a raw store that streams and purges")
+        if not isinstance(self._raw_store, StreamingReadPort):
+            raise TypeError("registration needs a raw store that streams")
         digest = hashlib.sha256()
         spool = tempfile.TemporaryFile()
         try:
@@ -466,10 +456,15 @@ class UploadIngestor:
                         )
             except _STORED_REFUSALS as refusal:
                 raise self._refused(
-                    deployment_id=deployment_id, key=key, refusal=refusal
+                    deployment_id=deployment_id,
+                    key=key,
+                    content_hash=content_hash,
+                    refusal=refusal,
                 ) from refusal
             except ForgetNotCompleteError:
-                self._discard_refused_upload(deployment_id=deployment_id, key=key)
+                self._catalog.record_discard(
+                    deployment_id=deployment_id, key=key.root, content_hash=content_hash
+                )
                 raise
         except BaseException:
             try:
@@ -494,7 +489,7 @@ class UploadIngestor:
         if exceeds_reading_limit(mime=detected, byte_size=received):
             routable = routable | {detected}
         try:
-            ingested = self._catalog.record_upload(
+            return self._catalog.record_upload(
                 record=UploadRecord(
                     deployment_id=deployment_id,
                     doc_id=doc_id,
@@ -517,82 +512,56 @@ class UploadIngestor:
                 metered=self._meter_scope is not None,
                 routable_mimes=routable,
             )
-        except _STORED_REFUSALS as refusal:
-            raise self._refused(
-                deployment_id=deployment_id, key=key, refusal=refusal
+        except RawKeyDiscardedError as refusal:
+            # A discarded key is never kept; registration committed a new
+            # discard item for the object before raising.
+            raise StoredObjectRefusedError(
+                refusal=refusal, raw_object_deleted=True
             ) from refusal
-        except ForgetNotCompleteError:
-            self._discard_refused_upload(deployment_id=deployment_id, key=key)
-            raise
-        self._release_unretained(
-            deployment_id=deployment_id, content_hash=content_hash, key=key
-        )
-        return ingested
+        except DocumentForgottenError as refusal:
+            # Registration committed the discard item unless a content keeps
+            # the key.
+            raise StoredObjectRefusedError(
+                refusal=refusal,
+                raw_object_deleted=not self._catalog.raw_object_registered(
+                    deployment_id=deployment_id, key=key.root
+                ),
+            ) from refusal
 
     def _refused(
-        self, *, deployment_id: UUID, key: ObjectKey, refusal: Exception
+        self,
+        *,
+        deployment_id: UUID,
+        key: ObjectKey,
+        content_hash: str,
+        refusal: Exception,
     ) -> StoredObjectRefusedError:
-        """Delete a refused stored object unless a content keeps its key."""
-        deleted = self._discard_refused_upload(deployment_id=deployment_id, key=key)
-        return StoredObjectRefusedError(refusal=refusal, raw_object_deleted=deleted)
-
-    def _discard_refused_upload(self, *, deployment_id: UUID, key: ObjectKey) -> bool:
-        """Attempt cleanup and preserve the original refusal if it fails."""
-        if not isinstance(self._raw_store, ObjectPurgePort):
-            return False
-        try:
-            return self._purge_unregistered(
-                deployment_id=deployment_id, key=key, purger=self._raw_store
-            )
-        except Exception as error:  # noqa: BLE001 — the refusal remains primary
-            metadata = object_store_outage_metadata(error)
-            logger.error(
-                "Refused upload cleanup failed.",
-                extra={
-                    "error_code": "stored_upload_cleanup_failed",
-                    "exception_type": type(error).__name__,
-                    "cause_type": metadata.get("cause_type"),
-                    "operation": metadata.get("operation"),
-                    "provider_code": metadata.get("provider_code"),
-                    "provider_status_code": metadata.get("provider_status_code"),
-                },
-            )
-            return False
+        """Commit a discard item for a refused object unless a content keeps it."""
+        recorded = self._catalog.record_discard(
+            deployment_id=deployment_id, key=key.root, content_hash=content_hash
+        )
+        return StoredObjectRefusedError(refusal=refusal, raw_object_deleted=recorded)
 
     def discard_unregistered(self, *, deployment_id: UUID, key: ObjectKey) -> bool:
-        """Delete a directly uploaded object that no content keeps (D147).
+        """Discard a directly uploaded object that no content keeps (D147, D165).
 
         For objects that never became a version: an upload whose registration
         was never completed or retried, swept after it is abandoned, since
         unregistered bytes would escape a forget. Returns ``False`` and
         keeps the object when a content keeps ``key`` as its raw object;
-        otherwise deletes it (absence succeeds) and returns ``True``.
-        :meth:`ingest_stored` uses the same rule for an object it refuses.
+        otherwise commits a discard item, which the work ledger completes
+        however long the store is unavailable, and returns ``True``. The
+        key is never registered afterwards: :meth:`ingest_stored` of it is
+        refused. Discard and registration of one key need no serialization.
         ``key`` must be in the ``uploads/`` namespace.
-
-        The check and the delete are not one transaction: the caller must not
-        run this while an :meth:`ingest_stored` of the same key is in flight
-        (serialize per key).
         """
         if _STORED_KEY.fullmatch(key.root) is None:
             raise ValueError(
                 "a stored object's key must be uploads/<16-128 of [A-Za-z0-9_-]>"
             )
-        if not isinstance(self._raw_store, ObjectPurgePort):
-            raise TypeError("discarding needs a raw store that purges")
-        return self._purge_unregistered(
-            deployment_id=deployment_id, key=key, purger=self._raw_store
+        return self._catalog.record_discard(
+            deployment_id=deployment_id, key=key.root, content_hash=UNKNOWN_CONTENT_HASH
         )
-
-    def _purge_unregistered(
-        self, *, deployment_id: UUID, key: ObjectKey, purger: ObjectPurgePort
-    ) -> bool:
-        if self._catalog.raw_object_registered(
-            deployment_id=deployment_id, key=key.root
-        ):
-            return False
-        purger.purge_objects(keys=(key,), prefixes=())
-        return True
 
     def ingest_observed(
         self,
@@ -630,8 +599,6 @@ class UploadIngestor:
             deployment_id=deployment_id, source_kind=source_kind, source_ref=source_ref
         )
         self._check_tags(deployment_id=deployment_id, doc_id=doc_id, upload=upload)
-        suffix = PurePosixPath(upload.filename).suffix
-        raw_uri = f"{doc_id}/{content_hash}/original{suffix}"
         record = UploadRecord(
             deployment_id=deployment_id,
             doc_id=doc_id,
@@ -642,7 +609,9 @@ class UploadIngestor:
             content_hash=content_hash,
             mime=upload.mime,
             byte_size=len(upload.content),
-            raw_uri=raw_uri,
+            raw_uri=_original_key(
+                doc_id=doc_id, content_hash=content_hash, upload=upload
+            ),
             versioning_mode=versioning_mode,
             source_modified_at=source_modified_at,
             source_version_ref=source_version_ref,
@@ -657,67 +626,63 @@ class UploadIngestor:
             tags=upload.tags,
             allow_forgotten=upload.allow_forgotten,
         )
-        try:
-            self._raw_store.write_bytes(
-                key=ObjectKey(raw_uri),
-                content=upload.content,
-                # D51: media a harness reads stays hot; text originals
-                # kept only for audit go cold — routed at the write
-                storage_class=storage_class_for(mime=upload.mime),
-            )
-        except ObjectAlreadyExistsError:
-            pass
-        ingested = self._register(record=record, lane=lane, upload=upload)
-        self._release_unretained(
-            deployment_id=deployment_id,
-            content_hash=content_hash,
-            key=ObjectKey(raw_uri),
-        )
-        return ingested
+        return self._store_and_register(record=record, lane=lane, upload=upload)
 
-    def _register(
+    def _store_and_register(
         self, *, record: UploadRecord, lane: ProcessingLane, upload: DocumentUpload
     ) -> IngestedVersion:
-        """Register a written original; a forget that won the race keeps nothing.
+        """Write the original only if needed, then register it (D165 §6.2).
 
-        The re-ingest guard runs again under the lineage row lock. When it
-        refuses, attempt to remove the original unless some content already
-        keeps that key (D159 §3.6).
+        No object is written when the content already keeps one: an unchanged
+        re-ingest touches no store. Otherwise the original goes to its key,
+        created conditionally, so a retry after a failure before the commit
+        reuses the same object, or to a fresh key when that one was discarded
+        (a discarded key is never kept). The
+        catalog decides the rest in one transaction, including the discard
+        item of a redundant or refused object; nothing here deletes.
+        Registration starts over when a forget retired the content after the
+        lookup (the original must be written) or when the key was discarded
+        meanwhile (a fresh key is used).
         """
-        try:
-            return self._catalog.record_upload(
-                record=record,
-                convert_component_version=E0_CONVERT_VERSION,
-                lane=lane,
-                metered=self._meter_scope is not None,
-                routable_mimes=self._routable_for(upload=upload),
+        base = record.raw_uri
+        for _ in range(_REGISTRATION_ATTEMPTS):
+            kept = self._catalog.raw_object_key(
+                deployment_id=record.deployment_id, content_hash=record.content_hash
             )
-        except (DocumentForgottenError, ForgetNotCompleteError):
-            self._discard_refused_upload(
-                deployment_id=record.deployment_id, key=ObjectKey(record.raw_uri)
-            )
-            raise
+            key = base if kept is not None else self._undiscarded_key(record=record)
+            if kept is None:
+                try:
+                    self._raw_store.write_bytes(
+                        key=ObjectKey(key),
+                        content=upload.content,
+                        # D51: media a harness reads stays hot; text originals
+                        # kept only for audit go cold — routed at the write
+                        storage_class=storage_class_for(mime=upload.mime),
+                    )
+                except ObjectAlreadyExistsError:
+                    pass  # an earlier attempt stored these bytes at this key
+            try:
+                return self._catalog.record_upload(
+                    record=record.model_copy(update={"raw_uri": key}),
+                    convert_component_version=E0_CONVERT_VERSION,
+                    lane=lane,
+                    metered=self._meter_scope is not None,
+                    routable_mimes=self._routable_for(upload=upload),
+                    original_written=kept is None,
+                )
+            except (OriginalNotWrittenError, RawKeyDiscardedError):
+                continue
+        raise RuntimeError("the original's registration did not settle; retry")
 
-    def _release_unretained(
-        self, *, deployment_id: UUID, content_hash: str, key: ObjectKey
-    ) -> None:
-        """Remove a raw object this ingest wrote or was given but does not keep.
-
-        Each content keeps one raw object, the first one recorded, and only
-        that one is purged by a forget. A copy written under another key
-        (an earlier version of these bytes arrived through another entry
-        point, file name or upload key) would outlive a forget, so it is
-        removed as soon as the record shows it is not the kept one.
-        """
-        kept = self._catalog.raw_object_key(
-            deployment_id=deployment_id, content_hash=content_hash
-        )
-        if (
-            kept is not None
-            and kept != key.root
-            and isinstance(self._raw_store, ObjectPurgePort)
+    def _undiscarded_key(self, *, record: UploadRecord) -> str:
+        """The original's key, or a fresh one when that key was discarded (§6.3)."""
+        if not self._catalog.discarded_keys(
+            deployment_id=record.deployment_id, keys=(record.raw_uri,)
         ):
-            self._raw_store.purge_objects(keys=(key,), prefixes=())
+            return record.raw_uri
+        owner, content_hash, name = record.raw_uri.split("/")
+        # Under the lineage's prefix, so the lineage's forget sweeps it.
+        return f"{owner}/{content_hash}/{uuid4().hex}/{name}"
 
     def _check_tags(
         self, *, deployment_id: UUID, doc_id: UUID, upload: DocumentUpload

@@ -7,6 +7,7 @@ deduplication. The raw object stays at the client's key.
 """
 
 from collections.abc import Iterator
+import hashlib
 from pathlib import Path
 from uuid import UUID
 
@@ -30,6 +31,7 @@ from rememberstack.model import ObjectKey
 from rememberstack.model import ObjectStoreUnavailableError
 from rememberstack.model import PipelineStage
 from rememberstack.model import ProcessingLane
+from rememberstack.model import RawKeyDiscardedError
 from rememberstack.model import RunResultOutcome
 from rememberstack.model import StoredObjectRefusedError
 from rememberstack.spine import DeploymentBootstrapper
@@ -43,6 +45,8 @@ from rememberstack.workers import HandlerRegistry
 from rememberstack.workers import UploadIngestor
 from rememberstack.workers import Worker
 from tests.database_reset import reset_database
+from tests.discards import discard_items
+from tests.discards import run_discards
 
 _ROOT = Path(__file__).resolve().parents[3]
 _DEPLOYMENT_ID = UUID("d1470000-0000-0000-0000-0000000000a1")
@@ -229,39 +233,37 @@ def test_a_stored_object_meets_the_same_checks_as_an_upload(
         ).one() == (0,)
 
 
-def test_size_refusal_survives_cleanup_failure_after_delete(
+def test_a_refusal_commits_a_discard_the_ledger_finishes_through_an_outage(
     database_engine: Engine,
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     caplog: pytest.LogCaptureFixture,
 ) -> None:
+    """D165: the request deletes nothing; its discard item survives an outage."""
     raw = LocalFSObjectStore(root=tmp_path / "raw")
     ingestor = _ingestor(engine=database_engine, raw=raw)
     key = _put(raw, "uploads/0123456789abcdef", _BODY)
     filename = "private-size-refusal.md"
     purge = raw.purge_objects
 
-    def fail_after_delete(
-        *, keys: tuple[ObjectKey, ...], prefixes: tuple[ObjectKey, ...]
-    ) -> int:
-        assert purge(keys=keys, prefixes=prefixes) == 1
+    def outage(**_: object) -> int:
         provider_error = ClientError(
             {
                 "Error": {
                     "Code": "SlowDown",
-                    "Message": f"could not list {key.root} for {filename}",
+                    "Message": f"could not delete {key.root} for {filename}",
                 }
             },
-            "ListMultipartUploads",
+            "DeleteObject",
         )
         raise ObjectStoreUnavailableError(
-            operation="ListMultipartUploads",
+            operation="DeleteObject",
             cause_type="ClientError",
             provider_code="SlowDown",
             provider_status_code=503,
         ) from provider_error
 
-    monkeypatch.setattr(raw, "purge_objects", fail_after_delete)
+    monkeypatch.setattr(raw, "purge_objects", outage)
     with pytest.raises(StoredObjectRefusedError, match="declared") as caught:
         ingestor.ingest_stored(
             deployment_id=_DEPLOYMENT_ID,
@@ -271,11 +273,36 @@ def test_size_refusal_survives_cleanup_failure_after_delete(
             filename=filename,
         )
 
-    assert caught.value.raw_object_deleted is False
+    assert caught.value.raw_object_deleted is True
     assert isinstance(caught.value.refusal, ValueError)
-    assert caught.value.__cause__ is caught.value.refusal
+    assert raw.read_bytes(key=key) == _BODY
+    content_hash = hashlib.sha256(_BODY).hexdigest()
+    assert discard_items(engine=database_engine) == [
+        ("pending", content_hash, key.root)
+    ]
+    # The outage reaches the ledger, which backs the item off; its error text
+    # is metadata only.
+    assert run_discards(
+        engine=database_engine, raw_store=raw, deployment_id=_DEPLOYMENT_ID
+    ) == [RunResultOutcome.RETRY_SCHEDULED]
+    with database_engine.begin() as connection:
+        last_error = connection.execute(
+            text(
+                "UPDATE processing_state SET not_before = now()"
+                " WHERE stage = 'discard_object' RETURNING last_error"
+            )
+        ).scalar_one()
+    assert "ObjectStoreUnavailableError" in last_error
+    assert filename not in last_error
+    assert key.root not in last_error
+    assert filename not in caplog.text
+    monkeypatch.setattr(raw, "purge_objects", purge)
+    assert run_discards(
+        engine=database_engine, raw_store=raw, deployment_id=_DEPLOYMENT_ID
+    ) == [RunResultOutcome.SUCCEEDED]
     with pytest.raises(FileNotFoundError):
         raw.read_bytes(key=key)
+    assert discard_items(engine=database_engine) == [("succeeded", content_hash, None)]
     with database_engine.connect() as connection:
         assert (
             connection.execute(
@@ -283,14 +310,6 @@ def test_size_refusal_survives_cleanup_failure_after_delete(
             ).scalar_one()
             == 0
         )
-    (record,) = caplog.records
-    assert record.__dict__["error_code"] == "stored_upload_cleanup_failed"
-    assert record.__dict__["operation"] == "ListMultipartUploads"
-    assert record.__dict__["provider_code"] == "SlowDown"
-    assert record.__dict__["provider_status_code"] == 503
-    assert record.exc_info is None
-    assert filename not in caplog.text
-    assert key.root not in caplog.text
 
 
 def test_each_content_keeps_exactly_one_raw_object(
@@ -323,13 +342,18 @@ def test_each_content_keeps_exactly_one_raw_object(
     assert stored_keys() == {first.root}
     second = _put(raw, "uploads/bbbbbbbbbbbbbbbb", _BODY)
     register(second)  # identical bytes under another key: that copy goes
+    assert stored_keys() == {first.root, second.root}
+    run_discards(engine=database_engine, raw_store=raw, deployment_id=_DEPLOYMENT_ID)
     assert stored_keys() == {first.root}
-    # The ordinary entry point writes its own copy first, then removes it.
+    # The ordinary entry point writes nothing for content already kept.
     ingestor.ingest(
         deployment_id=_DEPLOYMENT_ID,
         upload=DocumentUpload(filename="notes.md", mime="text/markdown", content=_BODY),
     )
     assert stored_keys() == {first.root}
+    assert [status for status, _, _ in discard_items(engine=database_engine)] == [
+        "succeeded"
+    ]
     with database_engine.connect() as connection:
         assert connection.execute(
             text("SELECT raw_uri FROM content_objects")
@@ -521,6 +545,23 @@ def test_a_refused_object_is_deleted_unless_a_content_keeps_it(
         )
     assert isinstance(failure.value.refusal, ContentDetectionError)
     assert failure.value.raw_object_deleted is True
+    run_discards(engine=database_engine, raw_store=raw, deployment_id=_DEPLOYMENT_ID)
+    with pytest.raises(FileNotFoundError):
+        raw.read_bytes(key=refused)
+    # A discarded key is never kept: bytes landing there again are refused
+    # and discarded again, even though the first item already finished.
+    _put(raw, refused.root, _BODY)
+    with pytest.raises(StoredObjectRefusedError) as again:
+        ingestor.ingest_stored(
+            deployment_id=_DEPLOYMENT_ID,
+            key=refused,
+            size=len(_BODY),
+            mime="text/markdown",
+            filename="notes.md",
+        )
+    assert isinstance(again.value.refusal, RawKeyDiscardedError)
+    assert again.value.raw_object_deleted is True
+    run_discards(engine=database_engine, raw_store=raw, deployment_id=_DEPLOYMENT_ID)
     with pytest.raises(FileNotFoundError):
         raw.read_bytes(key=refused)
 
@@ -554,6 +595,7 @@ def test_a_refused_object_is_deleted_unless_a_content_keeps_it(
         ingestor.discard_unregistered(deployment_id=_DEPLOYMENT_ID, key=abandoned)
         is True
     )
+    run_discards(engine=database_engine, raw_store=raw, deployment_id=_DEPLOYMENT_ID)
     with pytest.raises(FileNotFoundError):
         raw.read_bytes(key=abandoned)
     assert (

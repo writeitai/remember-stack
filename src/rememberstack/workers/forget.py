@@ -438,6 +438,16 @@ class ForgetHandler:
         for purger in self._object_purgers:
             removed = purger.purge_objects(keys=keys, prefixes=prefixes, keep=live)
             found |= removed > 0
+        if findings.discards:
+            # D165: a key with a discard item is never a kept object, so its
+            # bytes go now, whatever the item's own retries are waiting for;
+            # then the items keep no key (no forgotten ID or file extension).
+            discarded = tuple(key for _, key in findings.discards)
+            for purger in self._object_purgers:
+                found |= purger.purge_objects(keys=discarded, prefixes=()) > 0
+            self._catalog.finish_discards(
+                processing_ids=tuple(item for item, _ in findings.discards)
+            )
         if findings.fixture_keys:
             # Deployment-wide K plan transcripts: purged, never counted.
             for purger in self._object_purgers:

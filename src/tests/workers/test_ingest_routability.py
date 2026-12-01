@@ -14,11 +14,13 @@ from collections.abc import Callable
 from collections.abc import Collection
 from collections.abc import Iterator
 import errno
+import hashlib
 import io
 import mmap
 from pathlib import Path
 import sys
 import tempfile
+from typing import Any
 from typing import cast
 from unittest.mock import MagicMock
 from unittest.mock import Mock
@@ -253,8 +255,13 @@ class _RecordingCatalog:
         self.metered: bool | None = None
 
     def raw_object_key(self, *, deployment_id: object, content_hash: str) -> None:
-        """No content is kept here, so no written copy is ever released."""
+        """No content is kept here, so every ingest writes its original."""
         _ = deployment_id, content_hash
+
+    def discarded_keys(self, *, deployment_id: object, keys: object) -> frozenset[str]:
+        """No key was ever discarded here."""
+        _ = deployment_id, keys
+        return frozenset()
 
     def record_upload(
         self,
@@ -264,9 +271,10 @@ class _RecordingCatalog:
         lane: ProcessingLane = ProcessingLane.STEADY,
         metered: bool = False,
         routable_mimes: Collection[str] | None = None,
+        original_written: bool = True,
     ) -> IngestedVersion:
         """Record the scheduling decision and return a fixed receipt."""
-        _ = convert_component_version, lane
+        _ = convert_component_version, lane, original_written
         self.calls += 1
         self.metered = metered
         self.recorded_mime = record.mime
@@ -1027,10 +1035,10 @@ def test_stored_upload_closes_download_when_the_spool_write_fails(
     assert provider_message not in caplog.text
 
 
-def test_stored_upload_cleanup_failure_follows_registration(
+def test_a_committed_duplicate_upload_answers_without_any_object_call(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """The staged key can be gone by the time post-commit cleanup fails."""
+    """D165: no delete follows the commit, so an outage cannot fail it."""
     store = LocalFSObjectStore(root=tmp_path)
     staged = ObjectKey("uploads/0123456789abcdef")
     kept = ObjectKey("uploads/abcdef0123456789")
@@ -1039,19 +1047,13 @@ def test_stored_upload_cleanup_failure_follows_registration(
 
     catalog = _RecordingCatalog()
     monkeypatch.setattr(catalog, "raw_object_key", lambda **_: kept.root)
-    outage = ObjectStoreUnavailableError(
-        operation="ListMultipartUploads", cause_type="EndpointConnectionError"
-    )
-    purge = store.purge_objects
 
-    def fail_after_delete(
-        *, keys: tuple[ObjectKey, ...], prefixes: tuple[ObjectKey, ...]
-    ) -> int:
-        assert catalog.calls == 1
-        purge(keys=keys, prefixes=prefixes)
-        raise outage
+    def outage(**_: object) -> int:
+        raise ObjectStoreUnavailableError(
+            operation="DeleteObject", cause_type="EndpointConnectionError"
+        )
 
-    monkeypatch.setattr(store, "purge_objects", fail_after_delete)
+    monkeypatch.setattr(store, "purge_objects", outage)
     ingestor = UploadIngestor(
         catalog=cast(DocumentCatalog, catalog),
         raw_store=store,
@@ -1059,15 +1061,60 @@ def test_stored_upload_cleanup_failure_follows_registration(
         routable_mimes=frozenset(_ROUTES),
     )
 
-    with pytest.raises(ObjectStoreUnavailableError) as raised:
-        ingestor.ingest_stored(
+    receipt = ingestor.ingest_stored(
+        deployment_id=_DEPLOYMENT_ID,
+        key=staged,
+        size=5,
+        mime="text/plain",
+        filename="note.txt",
+    )
+
+    assert receipt.content_hash == hashlib.sha256(b"hello").hexdigest()
+    assert catalog.calls == 1
+    # The catalog's discard item deletes the staged copy, not the request.
+    assert store.read_bytes(key=staged) == b"hello"
+
+
+@pytest.mark.parametrize("observed", [False, True])
+def test_bytes_already_kept_are_registered_without_a_write(
+    observed: bool, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """D165: an unchanged re-ingest makes no object call at all."""
+    catalog = _RecordingCatalog()
+    written: list[bool] = []
+
+    def record_upload(**kwargs: Any) -> IngestedVersion:
+        written.append(kwargs.pop("original_written"))
+        return _RecordingCatalog.record_upload(catalog, **kwargs)
+
+    monkeypatch.setattr(catalog, "raw_object_key", lambda **_: "elsewhere/original")
+    monkeypatch.setattr(catalog, "record_upload", record_upload)
+
+    class _NoWrites(_CountingStore):
+        def write_bytes(
+            self, *, key: ObjectKey, content: bytes, storage_class: str
+        ) -> None:
+            raise AssertionError(f"unexpected write of {key.root}")
+
+    ingestor = UploadIngestor(
+        catalog=cast(DocumentCatalog, catalog),
+        raw_store=_NoWrites(),
+        admission=_AllowingAdmission(),
+        routable_mimes=frozenset(_ROUTES),
+    )
+    upload = DocumentUpload(filename="note.txt", mime="text/plain", content=b"hello")
+    if observed:
+        ingestor.ingest_observed(
             deployment_id=_DEPLOYMENT_ID,
-            key=staged,
-            size=5,
-            mime="text/plain",
-            filename="note.txt",
+            source_kind="drive",
+            source_ref="file-1",
+            upload=upload,
+            versioning_mode="snapshot",
+            source_modified_at=None,
+            source_version_ref=None,
+            sync_cycle_id=None,
         )
-    assert raised.value is outage
-    with pytest.raises(FileNotFoundError):
-        store.read_bytes(key=staged)
-    assert store.read_bytes(key=kept) == b"hello"
+    else:
+        ingestor.ingest(deployment_id=_DEPLOYMENT_ID, upload=upload)
+
+    assert written == [False]

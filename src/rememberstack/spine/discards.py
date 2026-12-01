@@ -1,0 +1,200 @@
+"""D165 discard items: durable deletion of raw objects no content keeps.
+
+E0 never deletes in a request. An object that registration finds redundant,
+or that a refusal leaves behind, gets a ``discard_object`` work-ledger item in
+the transaction that decided it, and the work ledger retries its deletion
+with dependency backoff for as long as the store is unavailable.
+
+**A discarded key is never reused.** Recording an item and making a key a
+content's kept object both run under one transaction-scoped advisory lock on
+the key. An item is recorded only while no content keeps the key, and a
+registration never makes a key that has an item (in any status) the kept
+object. Whichever transaction locks second sees the other's committed result,
+so once an item exists its key is never kept again, and neither the handler
+nor a forget sweep can delete an original a registration relies on.
+"""
+
+from typing import Final
+from uuid import UUID
+from uuid import uuid4
+from uuid import uuid5
+
+from sqlalchemy import text
+from sqlalchemy.engine import Connection
+
+from rememberstack.model import EnqueueWork
+from rememberstack.model import PipelineStage
+from rememberstack.model import ProcessingTarget
+from rememberstack.spine.work_ledger import enqueue_on
+
+DISCARD_COMPONENT_VERSION: Final = "discard-v1"
+"""Every item's component version starts with this, followed by a fresh ID."""
+
+DISCARD_MAX_ATTEMPTS: Final = 32_767
+"""No practical attempt cap: an outage delays a discard but never drops it."""
+
+UNKNOWN_CONTENT_HASH: Final = ""
+"""The content hash of an item recorded without reading the object."""
+
+_DISCARD_NAMESPACE: Final = UUID("d1650000-0000-4000-8000-00000000d15c")
+
+
+def discard_target_id(*, deployment_id: UUID, key: str) -> UUID:
+    """The work-ledger target of every discard item for one key."""
+    return uuid5(_DISCARD_NAMESPACE, f"{deployment_id}:{key}")
+
+
+def lock_raw_key_on(*, connection: Connection, deployment_id: UUID, key: str) -> None:
+    """Serialize recording a discard and keeping ``key``, until this transaction ends."""
+    connection.execute(_LOCK_KEY, {"deployment_id": deployment_id, "key": key})
+
+
+def key_discarded_on(*, connection: Connection, deployment_id: UUID, key: str) -> bool:
+    """Whether any discard item, in any status, names ``key``."""
+    return bool(
+        connection.execute(
+            _DISCARDED,
+            {
+                "deployment_id": deployment_id,
+                "target_id": discard_target_id(deployment_id=deployment_id, key=key),
+            },
+        ).scalar_one()
+    )
+
+
+def raw_key_kept_on(*, connection: Connection, deployment_id: UUID, key: str) -> bool:
+    """Whether any content (retired ones included) records ``key`` as its object."""
+    return bool(
+        connection.execute(
+            _KEPT, {"deployment_id": deployment_id, "key": key}
+        ).scalar_one()
+    )
+
+
+def record_discard_on(
+    *, connection: Connection, deployment_id: UUID, key: str, content_hash: str
+) -> bool:
+    """Record a new discard item for ``key`` unless a content keeps it.
+
+    Returns whether an item was recorded. The caller's transaction commits
+    it; the item is woken when it does.
+    """
+    lock_raw_key_on(connection=connection, deployment_id=deployment_id, key=key)
+    if raw_key_kept_on(connection=connection, deployment_id=deployment_id, key=key):
+        return False
+    enqueue_on(
+        connection=connection,
+        work=EnqueueWork(
+            deployment_id=deployment_id,
+            target_kind=ProcessingTarget.RAW_OBJECT,
+            target_id=discard_target_id(deployment_id=deployment_id, key=key),
+            stage=PipelineStage.DISCARD_OBJECT,
+            # Each recording is a new item: a key discarded again after an
+            # earlier item finished is deleted again.
+            component_version=f"{DISCARD_COMPONENT_VERSION}/{uuid4().hex}",
+            content_hash=content_hash,
+            lane=None,
+            payload={"key": key},
+            max_attempts=DISCARD_MAX_ATTEMPTS,
+        ),
+    )
+    return True
+
+
+def pending_discards_on(
+    *,
+    connection: Connection,
+    deployment_id: UUID,
+    content_hashes: tuple[str, ...],
+    doc_id: UUID,
+) -> tuple[tuple[UUID, str], ...]:
+    """Unfinished items a forget purges: ``(processing_id, key)`` pairs.
+
+    An item counts when its content hash is one of ``content_hashes`` or
+    unknown, or when its key lies under the document's prefix (a refused
+    draft of other bytes). An item whose key was already cleared has
+    nothing left to delete.
+    """
+    return tuple(
+        (row["processing_id"], str(row["key"]))
+        for row in connection.execute(
+            _PENDING,
+            {
+                "deployment_id": deployment_id,
+                "hashes": [*content_hashes, UNKNOWN_CONTENT_HASH],
+                "prefix": f"{doc_id}/",
+            },
+        ).mappings()
+        if row["key"]
+    )
+
+
+def finish_discards_on(
+    *, connection: Connection, processing_ids: tuple[UUID, ...]
+) -> None:
+    """Mark items a forget purged succeeded, with their keys cleared."""
+    connection.execute(_FINISH, {"processing_ids": list(processing_ids)})
+
+
+def clear_discard_key_on(*, connection: Connection, processing_id: UUID) -> None:
+    """Drop the key from a finished item, so the ledger keeps no file extension."""
+    connection.execute(_CLEAR_KEY, {"processing_id": processing_id})
+
+
+_LOCK_KEY = text(
+    """
+    SELECT pg_advisory_xact_lock(
+        hashtextextended(
+            'raw-key:' || CAST(:deployment_id AS text) || ':' || :key, 0
+        )
+    )
+    """
+)
+
+_DISCARDED = text(
+    """
+    SELECT EXISTS (
+        SELECT 1 FROM processing_state
+        WHERE target_kind = 'raw_object' AND target_id = :target_id
+          AND deployment_id = :deployment_id AND stage = 'discard_object'
+    )
+    """
+)
+
+_KEPT = text(
+    """
+    SELECT EXISTS (
+        SELECT 1 FROM content_objects
+        WHERE deployment_id = :deployment_id AND raw_uri = :key
+    )
+    """
+)
+
+_PENDING = text(
+    """
+    SELECT processing_id, payload->>'key' AS key FROM processing_state
+    WHERE deployment_id = :deployment_id AND stage = 'discard_object'
+      AND status <> 'succeeded'
+      AND (content_hash = ANY(CAST(:hashes AS text[]))
+           OR starts_with(payload->>'key', :prefix))
+    ORDER BY processing_id
+    """
+)
+
+_FINISH = text(
+    """
+    UPDATE processing_state
+    SET status = 'succeeded', finished_at = COALESCE(finished_at, now()),
+        payload = '{}'::jsonb, last_error = NULL, defer_reason = NULL,
+        lease_until = NULL
+    WHERE processing_id = ANY(CAST(:processing_ids AS uuid[]))
+      AND stage = 'discard_object' AND status <> 'succeeded'
+    """
+)
+
+_CLEAR_KEY = text(
+    """
+    UPDATE processing_state SET payload = '{}'::jsonb
+    WHERE processing_id = :processing_id AND stage = 'discard_object'
+    """
+)
