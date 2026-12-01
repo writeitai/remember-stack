@@ -187,7 +187,7 @@ function decodedViews(text: string): Set<string> {
  * still be recovered by URL or JSON decoding (an encoding no spelling covers),
  * the whole text is withheld.
  */
-function redactDiagnostic({value, authorization}: {value: string; authorization: string}): string {
+export function redactDiagnostic({value, authorization}: {value: string; authorization: string}): string {
   const secrets = [authorization];
   if (/^bearer /i.test(authorization)) {
     secrets.push(authorization.slice('Bearer '.length).trim());
