@@ -9026,7 +9026,8 @@ and component versions are unchanged.
 > prefix, which a D159 forget of that document purges (forgetting another document holding
 > the same bytes does not; open residual). `ingest_stored` refusals and `forget_not_complete`
 > stay the raised error when their cleanup fails (implemented with D147's wording in #702). The SDKs decode `VersionKeyConflict` strictly, and
-> the MCP retry hint changes accordingly. There is no request-receipt table.
+> every client hint (SDK docs, MCP ingest/archive/unarchive, CLI) stops recommending blind
+> replays of writes with unknown outcomes. There is no request-receipt table.
 > [Design §6](plan/designs/object_store_unavailable_design.md#61-what-an-ingest-retry-guarantees-and-what-it-does-not)
 
 ## D166. Periodic identity convergence decided by Jev with a pair decision log
