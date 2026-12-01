@@ -43,6 +43,7 @@ class PipelineStage(StrEnum):
     REVIEW_FACT_WINDOWS = "review_fact_windows"  # appended by D140 WP-ET.7
     PUBLISH_CORPUS = "publish_corpus"
     RECONCILE_CORPUS = "reconcile_corpus"
+    DISCARD_OBJECT = "discard_object"  # D165 durable discard
 
 
 class ProcessingLane(StrEnum):

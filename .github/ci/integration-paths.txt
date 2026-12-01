@@ -108,3 +108,4 @@ src/tests/spine/test_d163_eligibility_pg.py
 src/tests/spine/test_d163_migrations_pg.py
 src/tests/spine/test_d164_convergence_pg.py
 src/tests/spine/test_d164_migrations_pg.py
+src/tests/spine/test_d165_migration_pg.py

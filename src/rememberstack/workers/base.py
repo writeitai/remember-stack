@@ -109,6 +109,7 @@ def _failure_metadata(
     metadata = object_store_outage_metadata(exception)
     if metadata or stage in {
         PipelineStage.FORGET,
+        PipelineStage.DISCARD_OBJECT,
         PipelineStage.PUBLISH_CORPUS,
         PipelineStage.RECONCILE_CORPUS,
     }:

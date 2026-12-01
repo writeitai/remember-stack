@@ -30,6 +30,7 @@ class ProcessingTarget(StrEnum):
     KNOWLEDGE_DISPATCH = "knowledge_dispatch"
     CORPUS_PUBLICATION = "corpus_publication"
     FORGET = "forget"
+    RAW_OBJECT = "raw_object"
 
 
 class ProcessingStatus(StrEnum):

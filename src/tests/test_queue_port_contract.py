@@ -47,6 +47,7 @@ _PIPELINE_STAGE_VALUES = (
     "review_fact_windows",
     "publish_corpus",
     "reconcile_corpus",
+    "discard_object",
 )
 
 

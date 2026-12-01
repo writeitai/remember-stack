@@ -211,7 +211,13 @@ success, so a sweep can be interrupted and run again at any point.
 2. **Objects.** Delete every object (and every retained object version) under the document's
    prefix that no surviving version references (this also catches an original an ingest wrote
    but never registered), and the retired originals kept on the record or collected as opaque
-   locators. An original another lineage still uses is never touched.
+   locators. An original another lineage still uses is never touched. Also purge the exact keys of
+   unfinished D165 discard items (unregistered copies E0 found redundant or refused) whose content
+   hash is one of the record's or unknown, or whose key is under the document's prefix, read afresh
+   in each sweep and never written to the record; such a key is never a kept object, removing its
+   bytes is not residue (every sweep, the last included, purges them afresh), and the purged items
+   are marked succeeded with their keys cleared
+   ([D165 §6.4](object_store_unavailable_design.md#64-forget)).
 3. **Corpus filesystem (D155).** Delete the folders carrying the document's suffix and
    regenerate the navigation files that listed it (`_index.md` up the tree, root `llms.txt`)
    from the database, including retained object versions, then check that no navigation file
@@ -242,8 +248,8 @@ job simply waits and sweeps again.
 Writers help but are not relied on: revoked work is skipped, every handler checks that its
 attempt is still current before each write, and shared publishers (corpus repair, label and
 profile jobs, K compilation) revalidate the inputs they rendered from at publication and skip a
-hidden document. Whatever such a writer slips through under the document's keys is found by the
-next sweep; bytes a refused ingest leaves outside them are a stated limit (§3.9). A sweep "finds something"
+hidden document. Whatever slips through is found by the next sweep, and bytes a refused ingest
+leaves outside the document's keys carry a D165 discard item the sweep also purges. A sweep "finds something"
 only when it removes forgotten residue; an ordinary rebuild of a clean page or label is not
 residue.
 
@@ -301,12 +307,11 @@ progress and paths for the authored-redaction wait. It is the only forget state.
 
 Every ingest path (`ingest`, `ingest_observed`, `ingest_stored`, connectors) checks the forget
 records for the request's source identity or content hash, before writing any bytes and again
-at registration under the lineage row lock.
-
-A direct upload has a staged key before either check. Byte ingest writes its original
-between the checks. If the applicable guard refuses an upload, E0 tries to purge its
-object and protects any registered original. On a cleanup failure E0 logs a fixed
-message and safe metadata. The caller still receives the guard's refusal and forget ID.
+at registration under the lineage row lock. When a check refuses an ingest that already has
+an object (a byte ingest's written original, or a direct upload at either check), the refusal commits a D165
+discard item for that object before it is raised, and the work ledger deletes the object however
+long the store is unavailable ([D165 §6.2](object_store_unavailable_design.md#62-what-an-ingest-writes)).
+The refusal and its forget ID reach the caller; E0 deletes nothing in the request.
 [D147](../../decisions.md#d147-a-deployments-engine-is-built-from-explicit-settings-and-can-run-beside-others-in-one-process)
 
 - **Default:** a match is refused with 409 `document_forgotten` (`forget_id`, `forgotten_at`).
@@ -369,15 +374,11 @@ backups.
   forgets it again (`forget-reapply` re-applies only records the database still has).
 - **A shared raw original** keeps the key it was first stored under, which can include the
   forgotten document's ID and file extension.
-- **Unregistered bytes from a refused upload.** If immediate cleanup after a forget
-  guard refusal fails, a copy can remain under the attempted lineage's object prefix.
-  When the lineages have different prefixes, the copy is outside the causing forget's
-  sweep. If the attempted lineage is registered, forgetting it sweeps the copy with
-  that lineage's objects. A refused first ingest can leave a copy under an unused
-  raw-store prefix. While the lineage has no catalog entry, forgetting its ID
-  returns `404 document_not_found` and cleanup requires access to the raw store.
-  A refused direct upload can likewise remain at its opaque `uploads/<id>` key. Its
-  caller can remove it with `UploadIngestor.discard_unregistered`.
+- **An ingest that failed before its commit and was never retried** can leave its
+  original unregistered (D165 §6.5): under its lineage's prefix, which that lineage's
+  forget sweeps, or under the prefix of a lineage that was never registered, which only
+  raw-store access can clean up. A refused ingest leaves nothing behind: its object gets
+  a D165 discard item, which every sweep of a matching forget purges.
 
 ### 3.10 Surfaces and errors
 
