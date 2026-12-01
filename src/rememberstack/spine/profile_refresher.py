@@ -267,7 +267,7 @@ class EntityProfileRefresher:
             _acquire_profile_locks_batch(connection=connection, keys=obs_keys)
             entity_rows = (
                 connection.execute(
-                    _SELECT_ENTITIES_FOR_UPDATE,
+                    _SELECT_ENTITIES_FOR_NO_KEY_UPDATE,
                     {"deployment_id": deployment_id, "entity_ids": list(ordered_ids)},
                 )
                 .mappings()
@@ -380,7 +380,7 @@ class EntityProfileRefresher:
             _acquire_profile_locks_batch(connection=connection, keys=obs_keys)
             entity_rows = (
                 connection.execute(
-                    _SELECT_ENTITIES_FOR_UPDATE,
+                    _SELECT_ENTITIES_FOR_NO_KEY_UPDATE,
                     {"deployment_id": deployment_id, "entity_ids": list(entity_ids)},
                 )
                 .mappings()
@@ -721,8 +721,8 @@ def attest_profile_entities_batch(
     nonblocking mode (``wait_for_locks=False``), any slot touching an
     unacquired ``:obs:`` lock defers independently while uncontended slots
     proceed. Surviving entities always take waiting ``ORDER BY entity_id FOR
-    UPDATE`` row locks so transient mention-count bumps never trigger spurious
-    deferrals.
+    NO KEY UPDATE`` row locks so transient mention-count bumps never trigger
+    spurious deferrals.
     """
     all_entity_ids = tuple(
         sorted({eid for ids in slot_entity_ids.values() for eid in ids}, key=str)
@@ -779,7 +779,7 @@ def attest_profile_entities_batch(
         )
     entity_rows = (
         connection.execute(
-            _SELECT_ENTITIES_FOR_UPDATE,
+            _SELECT_ENTITIES_FOR_NO_KEY_UPDATE,
             {"deployment_id": deployment_id, "entity_ids": list(u_ok)},
         )
         .mappings()
@@ -906,7 +906,7 @@ def _locked_profile_state(
         )
     entity = (
         connection.execute(
-            _SELECT_ENTITY_FOR_UPDATE,
+            _SELECT_ENTITY_FOR_NO_KEY_UPDATE,
             {"deployment_id": deployment_id, "entity_id": entity_id},
         )
         .mappings()
@@ -1138,9 +1138,15 @@ _SELECT_ENTITY = text(
     """
 )
 
-_SELECT_ENTITY_FOR_UPDATE = text(str(_SELECT_ENTITY) + " FOR UPDATE")
+# The refresher rewrites only profile columns, never a key column, so it takes
+# FOR NO KEY UPDATE: it still serializes with other entity-row writers (refresh,
+# mention counts, merges), but it does not conflict with the FOR KEY SHARE lock
+# that every insert of a row with a foreign key to ``entities`` takes. A FOR
+# UPDATE lock here deadlocked with writers that insert such rows for several
+# entities in one transaction in arbitrary order.
+_SELECT_ENTITY_FOR_NO_KEY_UPDATE = text(str(_SELECT_ENTITY) + " FOR NO KEY UPDATE")
 
-_SELECT_ENTITIES_FOR_UPDATE = text(
+_SELECT_ENTITIES_FOR_NO_KEY_UPDATE = text(
     """
     SELECT entity_id, canonical_name, status::text AS status, profile_summary,
            embedding IS NOT NULL AS has_embedding, embedding_model,
@@ -1149,7 +1155,7 @@ _SELECT_ENTITIES_FOR_UPDATE = text(
     WHERE deployment_id = :deployment_id
       AND entity_id = ANY(CAST(:entity_ids AS uuid[]))
     ORDER BY entity_id
-    FOR UPDATE
+    FOR NO KEY UPDATE
     """
 )
 

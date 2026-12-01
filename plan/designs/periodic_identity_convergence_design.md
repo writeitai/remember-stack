@@ -617,7 +617,7 @@ The merge phase works on the run's merge-worthy pairs with these rules:
 Each merge is one transaction:
 
 1. Take `{deployment}:identity-epoch` exclusive (as `apply_merge` already does).
-2. Re-read both entities `ORDER BY entity_id FOR UPDATE`; require both active roots,
+2. Re-read both entities `ORDER BY entity_id FOR NO KEY UPDATE` (a merge rewrites `status` and `merged_into`, not a key column, so foreign-key inserts that hold `FOR KEY SHARE` on either entity are not blocked and cannot deadlock with it; see the `entities` row lock in [bounded profile convergence](bounded_profile_convergence_design.md)); require both active roots,
    both `embedding_text_hash` values equal to the verdict's, and no effective
    cannot-link between any member of one closure and any member of the other (§5 step
    3). A changed root or hash skips the pair: whatever changed it already re-queued the

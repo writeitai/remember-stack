@@ -105,7 +105,7 @@ class _CommitMismatchConnection:
         if "pg_advisory_xact_lock(hashtextextended(lock_key" in sql:
             self.lock_keys_batches.append(list(cast(list[str], params["keys"])))
             return _Result()
-        if "FOR UPDATE" in sql:
+        if "FOR NO KEY UPDATE" in sql:
             return _Result(mappings=self._rows)
         if "UPDATE entities SET" in sql and "RETURNING entities.entity_id" in sql:
             # Drop the second entity from RETURNING to trigger mismatch guard.
@@ -376,7 +376,7 @@ def test_recluster_entities_preserves_sql_slot_order_and_pre_sorts_cluster_keys(
 
 
 def test_recluster_entities_auto_merge_lock_order() -> None:
-    """Auto-merge acquires cluster -> identity-epoch -> sorted :obs: -> entities FOR UPDATE."""
+    """Auto-merge acquires cluster -> identity-epoch -> sorted :obs: -> entities FOR NO KEY UPDATE."""
     e_root = UUID("d1640000-0000-0000-0000-000000000050")
     e_member = UUID("d1640000-0000-0000-0000-000000000010")
     e_other = UUID("d1640000-0000-0000-0000-000000000030")
@@ -426,10 +426,10 @@ def test_recluster_entities_auto_merge_lock_order() -> None:
                 return _Result(
                     rows=[(e_root, e_root), (e_root, e_member), (e_other, e_other)]
                 )
-            if "FOR UPDATE" in sql:
+            if "FOR NO KEY UPDATE" in sql:
                 lock_events.append(
                     (
-                        "entities_for_update",
+                        "entities_for_no_key_update",
                         list(cast(list[UUID], params["entity_ids"])),
                     )
                 )
@@ -468,7 +468,7 @@ def test_recluster_entities_auto_merge_lock_order() -> None:
                 ]
             ),
         ),
-        ("entities_for_update", sorted([e_root, e_other], key=str)),
+        ("entities_for_no_key_update", sorted([e_root, e_other], key=str)),
     ]
 
 

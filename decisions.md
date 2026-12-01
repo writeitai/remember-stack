@@ -8915,13 +8915,23 @@ inputs.
 > withdrawn). Still binding: batched profile refresh, the indexed gather SQL (now used to
 > nominate D166 candidate pairs) and the `*_v2` salience indexes.
 
+> **Lock-strength correction (2026-12-01).** The refresher's ordered `entities` row
+> lock is `FOR NO KEY UPDATE`, not `FOR UPDATE`, and so is the D166 merge
+> re-read. Both rewrite only non-key columns. `FOR UPDATE` conflicted with the
+> `FOR KEY SHARE` that every foreign-key insert referencing `entities` takes,
+> so a writer inserting such rows for several entities in arbitrary order (the
+> normalize stage's fact-application and context-binding inserts) could
+> deadlock with a refresh. The weaker mode still serializes all `entities`
+> row writers. No migration, generation or reuse key changes. See the
+> [lock table](plan/designs/bounded_profile_convergence_design.md).
+
 **Status:** accepted; implemented. **Date:** 2026-11-28.
 **Refines:** D99's profile-refresh and neighborhood-convergence execution.
 
 Run `EntityProfileRefresher.refresh_many` per optimistic attempt by first executing batched
 64-entity prepare transactions across all pending targets (using batched closures, pre-sorted
 `text[]` `{dep}:obs:{member}` advisory locks under the chunk-wide 15 s `statement_timeout`,
-waiting `entities ORDER BY entity_id FOR UPDATE`, `_load_salient_facts_many`, and batched
+waiting `entities ORDER BY entity_id FOR NO KEY UPDATE` (corrected from `FOR UPDATE`, see the note above), `_load_salient_facts_many`, and batched
 fail-closed clears; continuing remaining chunks on a lock timeout before raising) so every
 stale target is fail-closed cleared before the first provider call. Then embed, revalidate,
 and commit per dense 64-text batch with byte-identical `EmbeddingRequest.texts` batches and
