@@ -41,9 +41,10 @@ known code at its expected status), and `retryable` (a diagnostic on
 `object_store_unavailable` on any route only with HTTP `503`, a non-empty
 `message`, and a boolean `retryable` in the structured `detail` envelope. Both
 SDKs preserve the wire boolean and an optional string `request_id` from
-`detail`. A malformed outage envelope raises a plain
-`MemoryApiError` with the actual status and no code or retry hint, before
-host rediscovery or readiness polling. An ordinary admission `429` raises
+`detail`. Both redact the presenting credential from the message and request
+ID, including percent-encoded and JSON-escaped spellings. A malformed outage
+envelope raises a plain `MemoryApiError` with the actual status and no code or
+retry hint, before host rediscovery or readiness polling. An ordinary admission `429` raises
 `remember.RateLimited`, whose `code` is `rate_limited` or
 `concurrency_limited` and whose `retry_after` holds the `Retry-After`
 seconds. An `unknown_tag` raises its subclass `remember.UnknownTag`, whose

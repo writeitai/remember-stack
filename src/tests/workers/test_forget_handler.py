@@ -367,14 +367,14 @@ def test_forget_sweep_failure_logs_no_provider_message(
     assert _FORGOTTEN_FILENAME_CANARY not in caplog.text
 
 
-def test_failed_redaction_error_record_does_not_chain_filename(
+def test_redaction_bookkeeping_failure_keeps_the_record_pending(
     tmp_path: Path, caplog: pytest.LogCaptureFixture
 ) -> None:
-    filename = "forgotten-customer-agreement.pdf"
+    filename = "notes/forgotten-customer-agreement.md"
     forget = _FORGET.model_copy(
         update={
             "status": ForgetStatus.WAITING_FOR_REDACTION,
-            "blocking_k_paths": ("redacted.md",),
+            "blocking_k_paths": (filename,),
         }
     )
     catalog = Mock(spec=ForgetCatalog)
@@ -390,17 +390,38 @@ def test_failed_redaction_error_record_does_not_chain_filename(
     eraser = ForgetKnowledgeEraser(
         catalog=catalog, control_plane=control_plane, repository=repository
     )
-    with pytest.raises(RuntimeError, match="could not update") as raised:
+    try:
         eraser.sync_redactions(deployment_id=_DEPLOYMENT_ID, worktree=tmp_path)
+    except Exception as error:
+        captured = traceback.TracebackException.from_exception(
+            error, capture_locals=True
+        )
+        # The test frame holds the canary in its own locals.
+        captured.stack = traceback.StackSummary.from_list(captured.stack[1:])
+        assert filename not in "".join(captured.format())
+        raise
 
     catalog.record_error.assert_called_once_with(forget=forget, code="OSError")
-    assert raised.value.__context__ is None
-    assert filename not in "".join(traceback.format_exception(raised.value))
-    (record,) = caplog.records
-    assert record.__dict__["error_code"] == "forget_redaction_sync_failed"
-    assert record.__dict__["exception_type"] == "OSError"
-    assert record.exc_info is None
+    catalog.redaction_progress.assert_not_called()
+    assert [
+        (record.__dict__["error_code"], record.__dict__["exception_type"])
+        for record in caplog.records
+    ] == [
+        ("forget_redaction_sync_failed", "OSError"),
+        ("forget_redaction_bookkeeping_failed", "RuntimeError"),
+    ]
+    for record in caplog.records:
+        assert record.__dict__["forget_id"] == str(_FORGET_ID)
+        assert record.exc_info is None
     assert filename not in caplog.text
+
+    repository.erase.side_effect = None
+    repository.erase.return_value = KnowledgeErasure(removed=True)
+    catalog.redaction_progress.return_value = ForgetStatus.COMPLETE
+    eraser.sync_redactions(deployment_id=_DEPLOYMENT_ID, worktree=tmp_path)
+    catalog.redaction_progress.assert_called_once_with(
+        forget=forget, blocking_k_paths=()
+    )
 
 
 def test_a_sweep_row_has_no_practical_attempt_cap() -> None:

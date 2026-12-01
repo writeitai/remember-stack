@@ -1069,6 +1069,7 @@ _PERMANENT_PROVIDER_CODES: frozenset[str] = frozenset(
         "UnsupportedSignature",
         "XAmzContentChecksumMismatch",
         "XAmzContentSHA256Mismatch",
+        "XMinioEncryptionError",
         "301",
         "304",
         "307",

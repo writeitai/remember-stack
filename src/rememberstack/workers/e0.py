@@ -418,12 +418,27 @@ class UploadIngestor:
             received = 0
             # Storage failures while streaming are not refusals: they raise
             # unchanged and delete nothing, so a retry can succeed.
-            for chunk in self._raw_store.iter_bytes(
-                key=key, chunk_size=_STORED_CHUNK_BYTES
-            ):
-                digest.update(chunk)
-                spool.write(chunk)
-                received += len(chunk)
+            chunks = self._raw_store.iter_bytes(key=key, chunk_size=_STORED_CHUNK_BYTES)
+            try:
+                for chunk in chunks:
+                    digest.update(chunk)
+                    spool.write(chunk)
+                    received += len(chunk)
+            except BaseException:
+                # Close a partially consumed stream while we can handle close errors.
+                try:
+                    close = getattr(chunks, "close", None)
+                    if close is not None:
+                        close()
+                except Exception as error:  # noqa: BLE001 — preserve the primary failure
+                    logger.error(
+                        "Staged upload stream close failed.",
+                        extra={
+                            "error_code": "stored_upload_stream_close_failed",
+                            "exception_type": type(error).__name__,
+                        },
+                    )
+                raise
             content_hash = digest.hexdigest()
             try:
                 if received != size:

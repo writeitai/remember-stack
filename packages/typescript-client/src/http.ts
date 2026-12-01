@@ -156,12 +156,33 @@ function diagnosticText({value}:{value:unknown}):string {
 
 /** Remove the presenting key if it appears in a diagnostic. */
 function redactDiagnostic({value, authorization}: {value: string; authorization: string}): string {
-  for (const secret of [authorization, authorization.slice('Bearer '.length)]) {
+  const secrets = [authorization];
+  if (/^bearer /i.test(authorization)) {
+    secrets.push(authorization.slice('Bearer '.length).trim());
+  }
+  const escapeLiteral = (text: string): string => text.replace(/[.*+?^$(){}|[\]\\]/g, '\\$&');
+  const patterns: Array<[pattern: string, length: number]> = [];
+  for (const secret of secrets) {
     if (!secret) continue;
     // Python's quote(safe='') leaves only RFC 3986 unreserved characters.
     const encoded = encodeURIComponent(secret).replace(/[!'()*]/g, character =>
       '%' + character.charCodeAt(0).toString(16).toUpperCase());
-    value = value.replaceAll(secret, '[redacted]').replaceAll(encoded, '[redacted]');
+    // Fold the hex digits in percent escapes, keeping the key case-sensitive.
+    const percentPattern = escapeLiteral(encoded).replace(/%[0-9A-F]{2}/g, escape =>
+      escape.replace(/[A-F]/g, digit => '[' + digit + digit.toLowerCase() + ']'));
+    patterns.push([percentPattern, encoded.length]);
+    const json = JSON.stringify(secret).slice(1, -1);
+    // Also cover JSON serializers that escape non-ASCII UTF-16 code units.
+    const asciiJson = json.replace(/[\u007f-\uffff]/g, character =>
+      '\\u' + character.charCodeAt(0).toString(16).padStart(4, '0'));
+    for (const spelling of [secret, json, asciiJson]) {
+      patterns.push([escapeLiteral(spelling), spelling.length]);
+    }
+  }
+  if (patterns.length) {
+    // Prefer the full bearer value and longer escaped spellings at each position.
+    patterns.sort((left, right) => right[1] - left[1]);
+    value = value.replace(new RegExp(patterns.map(([pattern]) => pattern).join('|'), 'g'), '[redacted]');
   }
   return value.replace(/(https?:\/\/)[^/\s@]+@/g, '$1[redacted]@');
 }

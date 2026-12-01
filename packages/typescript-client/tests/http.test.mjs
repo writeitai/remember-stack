@@ -424,7 +424,7 @@ test('reserved object-store errors are validated before route fallbacks', async 
   }
 });
 
-test('reserved outage errors redact echoed credentials from request IDs', async () => {
+test('reserved outage errors redact echoed credentials from diagnostics', async () => {
   const fixture = outageFixture;
   const engine = await server({handler: ({response}) => json({response, status: fixture.status_code, value: fixture.response})});
   const client = new Client({apiKey: fixture.api_key, baseUrl: engine.url});
@@ -432,8 +432,11 @@ test('reserved outage errors redact echoed credentials from request IDs', async 
     await assert.rejects(client.ingest({content: new Uint8Array([1]), filename: 'note.md'}), error => {
       assert.equal(error.constructor, MemoryApiError);
       assert.equal(error.code, fixture.response.detail.code);
+      assert.equal(error.detail, fixture.safe_message);
       assert.equal(error.requestId, fixture.safe_request_id);
-      assert.equal(mapError({error}).asDict().error.request_id, fixture.safe_request_id);
+      const toolError = mapError({error}).asDict().error;
+      assert.equal(toolError.detail, fixture.safe_message);
+      assert.equal(toolError.request_id, fixture.safe_request_id);
       return true;
     });
     assert.equal(engine.requests.length, 1);

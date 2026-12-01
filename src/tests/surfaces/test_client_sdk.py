@@ -997,7 +997,7 @@ def test_reserved_object_store_error_decodes_before_route_fallbacks(
     )
 
 
-def test_reserved_outage_error_redacts_echoed_credentials_from_request_id(
+def test_reserved_outage_error_redacts_echoed_credentials_from_diagnostics(
     object_store_outage_canary: dict[str, Any],
 ) -> None:
     fixture = object_store_outage_canary
@@ -1017,8 +1017,11 @@ def test_reserved_outage_error_redacts_echoed_credentials_from_request_id(
         client.ingest(content=b"hello", filename="note.md")
 
     assert caught.value.code == _OUTAGE_DETAIL["code"]
+    assert caught.value.detail == fixture["safe_message"]
     assert caught.value.request_id == fixture["safe_request_id"]
-    assert map_error(caught.value).request_id == fixture["safe_request_id"]
+    tool_error = map_error(caught.value)
+    assert tool_error.detail == fixture["safe_message"]
+    assert tool_error.request_id == fixture["safe_request_id"]
 
 
 def test_readiness_wait_stops_on_reserved_error_with_oversized_integer() -> None:

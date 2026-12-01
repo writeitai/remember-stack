@@ -8787,11 +8787,10 @@ no deprecation).
   ingest. A connector that sees a source deletion archives.
 - **Forget** — "this should not be here". One transaction hides the document (the tombstone
   every engine read already filters, so its passages and claims vanish at once) and records the
-  forget; copies published elsewhere go with the first sweep. A background job then sweeps everything
-  derived from it, keyed only by its IDs and hashes, from PostgreSQL, object storage, the
-  corpus filesystem and the knowledge plane, waits a quiet period, and sweeps again until a
-  sweep finds nothing. Authored pages and sidecars that still cite the document are the one
-  thing that waits, for their owner's edit.
+  forget. A background job uses the document's IDs and hashes to find and remove copies
+  from PostgreSQL, object storage, the corpus filesystem and the knowledge plane. It waits
+  a quiet period and sweeps again until it finds nothing. Authored pages and sidecars that
+  still cite the document wait for their owner's edit.
 
 Forget adds no lock, barrier, admission gate or startup step beyond the lineage row lock ingest
 already takes; nothing else waits for it. Its record is one content-free PostgreSQL row, which
@@ -8804,9 +8803,9 @@ record.
 deployment-wide outage per forget, a refusal while authored pages cite the document, a replay of
 every forget on every start, a separate store whose loss stops the deployment, and a permanent
 ingest guard. A first replacement fenced one document with per-writer locks; review showed each
-lock could miss a writer or be held too long. Hiding first and sweeping until clean is correct
-regardless of timing, because reads never show a hidden document and a repeatable sweep removes
-whatever is written late.
+lock could miss a writer or be held too long. Hiding first keeps the document out of reads.
+Repeating the sweep removes late writes it can locate from the document's IDs and hashes,
+provided writers stop within the quiet period.
 
 **Consequences.** Compiled K pages become a replaceable snapshot with no Git history (a
 one-time migration strips their legacy history), so forget rewrites history only for authored
@@ -8814,9 +8813,14 @@ pages. Forget records are immutable; a flagged re-add records the guard entries 
 gets a fresh document ID. The D141 TypeScript parity inventory still lists `delete_document`
 until the code PR regenerates it; this decision is authoritative meanwhile.
 
-**Stated limits.** PostgreSQL erasure is logical; K erasure follows citations; client caches
-(FUSE tools, remember.dev clients) clear on their own expiry; a worker that keeps writing longer
-than the quiet period without its lease is outside the guarantee.
+**Stated limits.** PostgreSQL erasure is logical. K erasure follows citations. Client caches
+(FUSE tools, remember.dev clients) clear on their own expiry. A worker that keeps writing longer
+than the quiet period without its lease is outside the guarantee. If cleanup fails after the
+forget guard refuses a first ingest, bytes can remain under an unregistered object prefix
+outside the sweep for the original forget. Forgetting the attempted document ID returns
+`404 document_not_found` while it has no catalog entry. Removing those bytes requires access
+to raw storage.
+[Full erasure limits](plan/designs/archive_and_forget_design.md#39-stated-limits).
 
 **Supersedes.** D135 (public delete removed; its cascade, episode identity and late-work
 retirement survive as archive's cascade). D74 (manifest port and store, global barrier and

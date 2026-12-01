@@ -940,6 +940,7 @@ def test_raw_conditional_put_conflict_is_retryable(
         ("KMSKeyNotFoundException", ClientError),
         ("InvalidCiphertext", ClientError),
         ("InvalidEncryptionAlgorithmError", ClientError),
+        ("XMinioEncryptionError", ClientError),
         ("InvalidHostHeader", ClientError),
         ("InvalidPayer", ClientError),
         ("InvalidBucketOwnerAWSAccountID", ClientError),

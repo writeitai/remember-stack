@@ -212,7 +212,9 @@ never the forgotten one.
 The engine checks for both refusals before writing bytes and again during
 version registration. If a forget wins the race after the write, the engine
 refuses registration and attempts to remove the unregistered bytes. A failed
-cleanup can leave those bytes in raw object storage.
+cleanup can leave those bytes in raw object storage. If this was a first
+ingest and the attempted document has no catalog entry, forgetting its ID
+returns `404 document_not_found`. Removing the bytes requires access to raw storage.
 
 The flag applies to that one request and releases, on the forgotten document
 being added back, only what the request matched: these bytes, and this

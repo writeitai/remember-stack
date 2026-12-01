@@ -10023,10 +10023,11 @@ The main places the engine logs:
 | Cleanup during a failed local write also fails. A fixed message carries `exception_type` and `operation`, without a traceback. | `local_object_cleanup_failed` | ERROR |
 | A corpus publication source fails to close during another error. A fixed message carries `exception_type` and `source_store`, without a traceback. | `corpus_source_close_failed` | ERROR |
 | Refused upload cleanup fails after a direct-upload refusal or a byte-ingest forget race. The refusal still reaches the caller. | `stored_upload_cleanup_failed` | ERROR |
-| Closing the temporary file for a staged upload also fails. The record carries the exception class without a traceback. The original error still reaches the caller. | `stored_upload_spool_close_failed` | ERROR |
+| Closing the download stream or temporary file for a staged upload also fails. The record carries the exception class without a traceback. The original error still reaches the caller. | `stored_upload_stream_close_failed` / `stored_upload_spool_close_failed` | ERROR |
 | A forget sweep fails and schedules another sweep | `forget_sweep_failed` | ERROR |
 | Forget's profile refresh or K redaction sync fails | `forget_profile_refresh_failed` / `forget_redaction_sync_failed` | ERROR |
-| A knowledge cycle fails and its redaction check also fails. The cycle error still reaches the caller. | `knowledge_cycle_redaction_sync_failed` | ERROR |
+| Recording an authored-page redaction failure also fails. The record stays pending for the next K sync. | `forget_redaction_bookkeeping_failed` | ERROR |
+| A knowledge cycle fails and its redaction check or temporary checkout cleanup also fails. The cycle error still reaches the caller. | `knowledge_cycle_redaction_sync_failed` / `knowledge_cycle_checkout_cleanup_failed` | ERROR |
 | Forget's best-effort mount invalidation fails | `forget_mount_invalidation_failed` | WARNING |
 | A live graph query times out or loses its connection (503) | `graph_query_failed` | ERROR |
 | A live graph result no longer matches its rows (503) | `graph_hydration_mismatch` | ERROR |
@@ -11465,7 +11466,9 @@ never the forgotten one.
 The engine checks for both refusals before writing bytes and again during
 version registration. If a forget wins the race after the write, the engine
 refuses registration and attempts to remove the unregistered bytes. A failed
-cleanup can leave those bytes in raw object storage.
+cleanup can leave those bytes in raw object storage. If this was a first
+ingest and the attempted document has no catalog entry, forgetting its ID
+returns `404 document_not_found`. Removing the bytes requires access to raw storage.
 
 The flag applies to that one request and releases, on the forgotten document
 being added back, only what the request matched: these bytes, and this
@@ -22419,9 +22422,10 @@ known code at its expected status), and `retryable` (a diagnostic on
 `object_store_unavailable` on any route only with HTTP `503`, a non-empty
 `message`, and a boolean `retryable` in the structured `detail` envelope. Both
 SDKs preserve the wire boolean and an optional string `request_id` from
-`detail`. A malformed outage envelope raises a plain
-`MemoryApiError` with the actual status and no code or retry hint, before
-host rediscovery or readiness polling. An ordinary admission `429` raises
+`detail`. Both redact the presenting credential from the message and request
+ID, including percent-encoded and JSON-escaped spellings. A malformed outage
+envelope raises a plain `MemoryApiError` with the actual status and no code or
+retry hint, before host rediscovery or readiness polling. An ordinary admission `429` raises
 `remember.RateLimited`, whose `code` is `rate_limited` or
 `concurrency_limited` and whose `retry_after` holds the `Retry-After`
 seconds. An `unknown_tag` raises its subclass `remember.UnknownTag`, whose

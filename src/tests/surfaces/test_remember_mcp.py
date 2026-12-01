@@ -1164,7 +1164,7 @@ def test_http_mcp_maps_object_store_unavailable_503_to_retryable_tool_error(
     assert error == {
         "code": "object_store_unavailable",
         "status_code": 503,
-        "detail": "object store temporarily unavailable",
+        "detail": fixture["safe_message"],
         "retryable": True,
         "request_id": fixture["safe_request_id"],
         "agent_action": (

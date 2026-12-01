@@ -153,8 +153,9 @@ class KnowledgeCommitDriver:
         The sync step (pull, authored pages, the forget redaction check) runs
         whether or not the facts layer compiles anything.
         """
-        with TemporaryDirectory(prefix="rememberstack-k-cycle-") as temporary:
-            worktree = Path(temporary)
+        temporary = TemporaryDirectory(prefix="rememberstack-k-cycle-")
+        try:
+            worktree = Path(temporary.name)
             failure: BaseException | None = None
             result: KnowledgeCommitCycleResult | None = None
             try:
@@ -187,7 +188,22 @@ class KnowledgeCommitDriver:
             if failure is not None:
                 raise failure
             assert result is not None
-            return result
+        except BaseException:
+            try:
+                temporary.cleanup()
+            except Exception as error:  # noqa: BLE001 — preserve the primary failure
+                _logger.error(
+                    "Knowledge cycle checkout cleanup failed.",
+                    extra={
+                        "error_code": "knowledge_cycle_checkout_cleanup_failed",
+                        "exception_type": type(error).__name__,
+                        "deployment_id": str(deployment_id),
+                    },
+                )
+            raise
+        else:
+            temporary.cleanup()
+        return result
 
     def _cycle(
         self,

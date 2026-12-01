@@ -136,12 +136,12 @@ class ForgetKnowledgeEraser:
         again only when one of its listed files no longer names the document;
         then that path's history is rewritten and the record completes once
         nothing cites the document. While a page is still listed its
-        redaction flag stays raised, even if an edit kept the citation. A
-        redaction failure is kept on the record for the next K sync.
+        redaction flag stays raised, even if an edit kept the citation. On
+        failure the record stays pending for the next K sync.
         """
         for forget in self._catalog.waiting(deployment_id=deployment_id):
-            needles = self._catalog.needles(forget=forget)
             try:
+                needles = self._catalog.needles(forget=forget)
                 if all(
                     _cites(worktree=worktree, git_path=path, needles=needles)
                     for path in forget.blocking_k_paths
@@ -158,7 +158,6 @@ class ForgetKnowledgeEraser:
                 exception_type = type(error).__name__
             else:
                 continue
-            # A failure recording the error must not chain a forgotten path.
             _logger.error(
                 "Forget redaction sync failed.",
                 extra={
@@ -167,7 +166,17 @@ class ForgetKnowledgeEraser:
                     "forget_id": str(forget.forget_id),
                 },
             )
-            self._catalog.record_error(forget=forget, code=exception_type)
+            try:
+                self._catalog.record_error(forget=forget, code=exception_type)
+            except Exception as error:  # noqa: BLE001 — keep authored paths in this boundary
+                _logger.error(
+                    "Could not record forget redaction failure.",
+                    extra={
+                        "error_code": "forget_redaction_bookkeeping_failed",
+                        "exception_type": type(error).__name__,
+                        "forget_id": str(forget.forget_id),
+                    },
+                )
 
 
 def compiled_paths(

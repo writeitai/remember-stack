@@ -24,9 +24,24 @@ def redact_diagnostic(text: str, *, secrets: tuple[str, ...] = ()) -> str:
         scheme, _, token = value.partition(" ")
         if scheme.lower() == "bearer" and token.strip():
             candidates.add(token.strip())
-    for value in sorted(candidates, key=len, reverse=True):
-        for spelling in {value, quote(value, safe=""), json.dumps(value)[1:-1]}:
-            text = text.replace(spelling, "[redacted]")
+    patterns: list[tuple[str, int]] = []
+    for value in candidates:
+        encoded = quote(value, safe="")
+        # Fold the hex digits in percent escapes, keeping the key case-sensitive.
+        percent_pattern = re.sub(
+            r"%[0-9A-F]{2}", lambda escape: f"(?i:{escape[0]})", re.escape(encoded)
+        )
+        patterns.append((percent_pattern, len(encoded)))
+        for spelling in (
+            value,
+            json.dumps(value, ensure_ascii=False)[1:-1],
+            json.dumps(value, ensure_ascii=True)[1:-1],
+        ):
+            patterns.append((re.escape(spelling), len(spelling)))
+    if patterns:
+        # Prefer the full bearer value and longer escaped spellings at each position.
+        patterns.sort(key=lambda spelling: spelling[1], reverse=True)
+        text = re.sub("|".join(pattern for pattern, _ in patterns), "[redacted]", text)
     return re.sub(r"(https?://)[^/\s@]+@", r"\1[redacted]@", text)
 
 

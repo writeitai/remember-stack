@@ -5,9 +5,9 @@ from collections.abc import Mapping
 from collections.abc import Sequence
 from decimal import Decimal
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from threading import Barrier
 from threading import Lock
-import traceback
 from uuid import UUID
 from uuid import uuid4
 
@@ -47,6 +47,7 @@ from rememberstack.spine import KnowledgeCompilationError
 from rememberstack.spine import KnowledgeControlPlane
 from rememberstack.spine.settings import load_database_settings
 from rememberstack.workers import ForgetKnowledgeEraser
+from rememberstack.workers import knowledge_driver
 from rememberstack.workers import KnowledgeAuthoredSynchronizer
 from rememberstack.workers import KnowledgeCommitDriver
 from rememberstack.workers import KnowledgeCommitSettings
@@ -332,6 +333,46 @@ def test_cycle_compiles_dependencies_and_publishes_once(graph: _CompileGraph) ->
     assert [request.artifact.artifact_id for request in compiler.requests] == list(
         graph.artifact_ids
     )
+
+
+@pytest.mark.parametrize("cycle_fails", [False, True])
+def test_checkout_cleanup_keeps_any_cycle_error(
+    graph: _CompileGraph,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    cycle_fails: bool,
+) -> None:
+    remote = _GitRemote(files=graph.old_files)
+    remote.fail_publish = cycle_fails
+    cleanup_error = PermissionError("could not unlink private-checkout-canary.md")
+
+    class FailingCheckoutCleanup(TemporaryDirectory):
+        def cleanup(self) -> None:
+            super().cleanup()
+            raise cleanup_error
+
+    monkeypatch.setattr(knowledge_driver, "TemporaryDirectory", FailingCheckoutCleanup)
+
+    if not cycle_fails:
+        with pytest.raises(PermissionError) as raised:
+            _run(graph=graph, remote=remote, compiler=_Compiler())
+        assert raised.value is cleanup_error
+        return
+
+    with pytest.raises(RuntimeError, match="simulated git push failure") as raised:
+        _run(graph=graph, remote=remote, compiler=_Compiler())
+
+    assert raised.value.__context__ is None
+    (record,) = [
+        record
+        for record in caplog.records
+        if record.__dict__.get("error_code")
+        == "knowledge_cycle_checkout_cleanup_failed"
+    ]
+    assert record.__dict__["exception_type"] == "PermissionError"
+    assert record.__dict__["deployment_id"] == str(_DEPLOYMENT_ID)
+    assert record.exc_info is None
+    assert "private-checkout-canary.md" not in caplog.text
 
 
 def test_disjoint_sibling_writers_run_in_one_bounded_parallel_wave(
@@ -1233,15 +1274,17 @@ def test_redaction_bookkeeping_failure_keeps_the_authored_cycle_error(
         )
 
     assert primary.value.__context__ is None
-    assert record_error.__context__ is None and record_error.__traceback__ is not None
-    assert authored not in "".join(traceback.format_exception(record_error))
+    assert _forget_state(graph=graph, forget_id=forget_id) == (
+        "waiting_for_redaction",
+        [authored],
+    )
     (secondary,) = [
         record
         for record in caplog.records
-        if record.__dict__.get("error_code") == "knowledge_cycle_redaction_sync_failed"
+        if record.__dict__.get("error_code") == "forget_redaction_bookkeeping_failed"
     ]
     assert secondary.__dict__["exception_type"] == "RuntimeError"
-    assert secondary.__dict__["deployment_id"] == str(_DEPLOYMENT_ID)
+    assert secondary.__dict__["forget_id"] == str(forget_id)
     assert secondary.exc_info is None
     assert authored not in caplog.text
 

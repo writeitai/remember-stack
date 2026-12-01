@@ -13,9 +13,11 @@ resuming really releases it — are proved against PostgreSQL in
 from collections.abc import Callable
 from collections.abc import Collection
 from collections.abc import Iterator
+import errno
 import io
 import mmap
 from pathlib import Path
+import sys
 import tempfile
 from typing import cast
 from unittest.mock import MagicMock
@@ -978,6 +980,51 @@ def test_stored_upload_spool_close_does_not_replace_a_read_outage(
     assert record.__dict__["exception_type"] == "OSError"
     assert record.exc_info is None
     assert filename not in caplog.text
+
+
+def test_stored_upload_closes_download_when_the_spool_write_fails(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    disk_full = OSError(errno.ENOSPC, "spool is full")
+    spool = Mock(spec_set=["write", "close"])
+    spool.write.side_effect = disk_full
+    monkeypatch.setattr(tempfile, "TemporaryFile", lambda: spool)
+    provider_message = "could not close private-upload-canary.txt"
+    body = Mock(spec_set=["read", "close"])
+    body.read.return_value = b"partial"
+    body.close.side_effect = OSError(provider_message)
+    s3 = Mock(spec_set=["get_object"])
+    s3.get_object.return_value = {"Body": body}
+    unraisable = Mock()
+    monkeypatch.setattr(sys, "unraisablehook", unraisable)
+    catalog = _RecordingCatalog()
+    ingestor = UploadIngestor(
+        catalog=cast(DocumentCatalog, catalog),
+        raw_store=MinIOObjectStore(bucket="raw", client=s3),
+        admission=_AllowingAdmission(),
+        routable_mimes=frozenset(_ROUTES),
+    )
+
+    with pytest.raises(OSError) as raised:
+        ingestor.ingest_stored(
+            deployment_id=_DEPLOYMENT_ID,
+            key=ObjectKey("uploads/0123456789abcdef"),
+            size=7,
+            mime="text/plain",
+            filename="note.txt",
+        )
+
+    assert raised.value is disk_full
+    assert raised.value.__context__ is None
+    spool.close.assert_called_once()
+    body.close.assert_called_once()
+    unraisable.assert_not_called()
+    assert catalog.calls == 0
+    (record,) = caplog.records
+    assert record.__dict__["error_code"] == "stored_upload_stream_close_failed"
+    assert record.__dict__["exception_type"] == "OSError"
+    assert record.exc_info is None
+    assert provider_message not in caplog.text
 
 
 def test_stored_upload_cleanup_failure_follows_registration(
