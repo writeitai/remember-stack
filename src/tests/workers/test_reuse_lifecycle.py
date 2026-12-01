@@ -19,6 +19,7 @@ import re
 from typing import Any
 from typing import cast
 from unittest.mock import MagicMock
+from unittest.mock import patch
 from uuid import UUID
 from uuid import uuid4
 
@@ -37,10 +38,12 @@ from rememberstack.adapters import PostgresP1Index
 from rememberstack.adapters.selfhost import LocalFSObjectStore
 from rememberstack.adapters.testing import FakeModelProvider
 from rememberstack.adapters.testing import NoopCostMeter
+from rememberstack.core import BLOCKIZER_VERSION
 from rememberstack.core import chunker_version
 from rememberstack.core import ChunkerParams
 from rememberstack.core import ConversionRouter
 from rememberstack.core import MarkdownPassthroughConverter
+from rememberstack.core.blockizer import BLOCKIZER_VERSION_07B
 from rememberstack.core.embedding_input_policy import embedding_text_hash
 from rememberstack.model import ClaimedWork
 from rememberstack.model import ConversionResult
@@ -66,6 +69,7 @@ from rememberstack.spine.tags import TagCatalog
 from rememberstack.workers import ChunkHandler
 from rememberstack.workers import ConvertHandler
 from rememberstack.workers import DocumentArchiver
+from rememberstack.workers import e0
 from rememberstack.workers import E0_STRUCTURE_VERSION
 from rememberstack.workers import E1_EMBED_VERSION
 from rememberstack.workers import E1Settings
@@ -727,20 +731,27 @@ def _observe_mode(
 
 
 def _edit_trace(
-    rig: _ReuseRig, *, dated: bool, archived: bool = False
+    rig: _ReuseRig,
+    *,
+    dated: bool,
+    archived: bool = False,
+    first_blockizer_version: str = BLOCKIZER_VERSION,
 ) -> dict[str, Any]:
     """Ingest v1 and the one-paragraph v2; return per-chunk reuse evidence.
 
     ``archived`` archives the lineage between the two (D159): the changed
     version must then cost exactly what the same live edit costs.
     """
-    first = _observe_mode(
-        rig,
-        content=_sectioned(edited=False),
-        dated=dated,
-        at=datetime(2024, 1, 10, tzinfo=UTC),
-    )
-    rig.drain()
+    # This corpus has only Markdown line endings. Old and new conversions
+    # produce identical grids, so the version stamped by E0 is the only change.
+    with patch.object(e0, "BLOCKIZER_VERSION", first_blockizer_version):
+        first = _observe_mode(
+            rig,
+            content=_sectioned(edited=False),
+            dated=dated,
+            at=datetime(2024, 1, 10, tzinfo=UTC),
+        )
+        rig.drain()
     if archived:
         DocumentArchiver(
             engine=rig.engine, profile_refresher=MagicMock()
@@ -762,7 +773,7 @@ def _edit_trace(
         " c.ordinal AS ordinal, s.embedding::text AS vector,"
         " s.embedding_text_hash AS text_hash, c.claimify_input_hash AS claimify,"
         " c.reuse_identity_hash AS reuse_identity, c.text_origin_at AS text_origin,"
-        " s.search_text AS search_text"
+        " s.search_text AS search_text, r.blockizer_version AS blockizer_version"
     )
     with rig.engine.connect() as connection:
 
@@ -774,6 +785,8 @@ def _edit_trace(
                         f"SELECT {columns} FROM chunks c JOIN chunk_search s"
                         "   ON s.deployment_id = c.deployment_id"
                         "  AND s.chunk_id = c.chunk_id"
+                        " JOIN document_representations r"
+                        "   ON r.representation_id = c.representation_id"
                         " WHERE c.version_id = :v ORDER BY c.ordinal"
                     ),
                     {"v": version_id},
@@ -1035,6 +1048,45 @@ def test_one_paragraph_edit_reuses_every_chunk_outside_its_neighbourhood(
             assert claims and claims == trace["v1_claims"][row["extraction"]]
             reused_claims += 1
     assert reused_claims > 0, "Claimify reuse reattaches v1 claim ids"
+
+
+def test_blockizer_upgrade_preserves_paid_reuse_for_a_grid_identical_document(
+    rig: _ReuseRig,
+) -> None:
+    control = _edit_trace(rig, dated=True)
+    _fresh_deployment(engine=rig.engine)
+    upgraded = _edit_trace(
+        rig, dated=True, first_blockizer_version=BLOCKIZER_VERSION_07B
+    )
+
+    assert {row["blockizer_version"] for row in upgraded["v1"]} == {
+        BLOCKIZER_VERSION_07B
+    }
+    assert {row["blockizer_version"] for row in upgraded["v2"]} == {BLOCKIZER_VERSION}
+    for key in ("selection_v2", "embeds_v2"):
+        assert upgraded[key] == control[key] > 0
+    assert len(upgraded["claimify_called"]) == len(control["claimify_called"]) > 0
+    for before, after in zip(control["v2"], upgraded["v2"], strict=True):
+        for key in (
+            "reuse_identity",
+            "text_origin",
+            "extraction",
+            "claimify",
+            "text_hash",
+        ):
+            assert before[key] == after[key]
+
+    reused = [
+        row
+        for row in upgraded["v2"]
+        if row["chunk_id"] not in upgraded["claimify_changed"]
+    ]
+    assert reused
+    for row in reused:
+        assert (
+            upgraded["v2_claims"][row["chunk_id"]]
+            == upgraded["v1_claims"][row["extraction"]]
+        )
 
 
 def test_repacking_same_version_reuses_vectors_and_chains_fresh_embedding_work(

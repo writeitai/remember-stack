@@ -22,3 +22,30 @@ block hashes. A gate keyed by version covers intact siblings across representati
 legacy keys for eligible pairs. Locking the lineage orders reuse with split grid insertion.
 Writing copied vectors and stamps together prevents replay from recovering an interrupted
 copy after the gate closes. [Copy and stamp](../../src/rememberstack/workers/e1.py#L569-L572) · [Same-chunk replay](../../src/rememberstack/workers/e1.py#L319-L336).
+
+## Post-merge review
+
+An OpenRouter HTTP 200 envelope with an ID, error code 408 and no data or usage
+reached embedding usage validation. The worker immediately dead-lettered the
+resulting accounting error. The shared OpenRouter capacity classifier handles
+explicit capacity errors within a call. It leaves 408 to the worker. Chat also
+has generation-usage recovery by ID. Embeddings validate inline usage, so the
+error-only envelope needs to raise a provider call error before that validation.
+
+The blockizer used Python's `splitlines()` to translate token line numbers into
+offsets. In the locked markdown-it-py 4.2.0, `rules_core/normalize.py` converts
+LF, CRLF and CR to LF, and `rules_block/state_block.py` counts LF. A U+2028 in a
+cell moved the old end offset onto an earlier row. The split reassembled that
+shortened span exactly. Translating only the parser's line endings leaves all
+other text inside its block, including a table's last row without a newline.
+
+A plain generation bump would change every D140 text-origin lookup. The next
+distinctly dated version would then use its own date for unchanged text,
+changing Selection and Claimify keys. Vectors already require matching chunk
+content and rendered embedding text, and section summaries hash their rendered
+inputs. Retaining the 07b seed in the 07c text-origin key keeps the existing
+content and provenance checks. They see changed block hashes where the fix
+changes normalized block text. Absolute offsets can move with edits, so adding
+them to the paid keys would also discard reuse for untouched text. Rebuilding an
+older sidecar with 07c would use new slices with old section and chunk rows.
+Reading it under its stored generation keeps those coordinates consistent.

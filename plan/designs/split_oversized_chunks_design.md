@@ -36,7 +36,10 @@ D133 gap labels. Unlabelled gaps are eligible. Keep whitespace labels, attaching
 to the first piece and separator whitespace to the preceding piece. For size cuts, prefer block
 seams, recorded turn/page/table-row seams, sentence, line, whitespace, then Unicode scalars.
 Markdown table rows end at LF, CRLF or CR. Unicode line separators inside a cell
-count as cell text.
+count as cell text. Blockizer `07c` uses the same line endings to map parser tokens to
+original character offsets, so a table's last row reaches the embedding input even when
+the document ends without a newline. Existing representations use their stored grid.
+[Block offsets and storage](e1_chunks_design.md#2-blocks-and-the-blockizer-d57).
 In the first legal tier, cut nearest the midpoint, breaking ties earlier. Keep CRLF together
 and nonblank text on both sides. Repeat until each piece fits and their exact bytes reassemble.
 
@@ -98,6 +101,18 @@ Missing results for a split version run fresh under existing skip rules. New chu
 version take its `source_modified_at` or `published_at` (`NULL` if undated). Eligible pairs
 keep keys, ranking and remapping.
 
+`07c` shares the `07b` blockizer value in the text-origin hash. Both generations use the
+same block text normalization. A plain version bump in that hash would give unchanged
+chunks a new origin date on the next dated version and repeat paid Selection and Claimify.
+Matching chunk and same-section neighbour hashes, header facts and converter origins
+can therefore inherit the same date across this correction. When an offset repair changes
+the normalized text of a block, the chunk and its same-section neighbours receive the
+applicable new text-origin and Selection keys. Claimify's key also sees those changes in
+its preceding-eight-chunk window. Vectors still match chunk content and exact rendered
+embedding text under the same policy and model. Section summaries match their rendered
+blocks, child lines and prompt configuration. If the repair creates a split row, the
+version-wide gate applies to vectors, Selection, Claimify and origin inheritance.
+
 ## 4. Rollout
 
 Add `span_kind` and its partial index online under [D160](packaging_distribution_design.md#61-migration-compatibility). Pause STRUCTURE claims and let legacy
@@ -124,7 +139,10 @@ layer takes precedence over other input rejections. Record chunk ID, rendered ha
 and binding.
 
 Capacity errors, including error-only HTTP 200 envelopes with a request ID, take bounded
-retries. Outages and unusable responses use the existing retry budget. Keep committed
+retries. Other hosted error envelopes without vectors or usage use the worker retry
+budget, including an HTTP 200 envelope with an ID and error code 408. When an error
+envelope reports usage, normal accounting still applies. Outages and unusable responses
+use the existing retry budget. Keep committed
 batches and the saved grid. Use existing ledger operations and D159 unarchive.
 
 A keyless D55 ingest is a no-op if its bytes match the highest-numbered version and that

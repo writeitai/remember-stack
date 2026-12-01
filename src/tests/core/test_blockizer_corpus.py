@@ -1,17 +1,22 @@
 """The blockizer golden corpus: locked hashes per BLOCKIZER_VERSION (WP-0.7, D57)."""
 
 import hashlib
+from itertools import accumulate
 import json
 from pathlib import Path
 from uuid import UUID
 
 from markdown_it import __version__ as markdown_it_version
+from markdown_it import MarkdownIt
+import pytest
 
 from rememberstack.core import block_hash
 from rememberstack.core import blockize
 from rememberstack.core import BLOCKIZER_VERSION
+from rememberstack.core import blocks_from_sidecar
 from rememberstack.core import ChunkerParams
 from rememberstack.core import pack_blocks
+from rememberstack.core.blockizer import BLOCKIZER_VERSION_07B
 from rememberstack.model import SectionSpan
 
 _CORPUS = Path(__file__).resolve().parents[1] / "blockizer_corpus"
@@ -124,6 +129,92 @@ def test_crlf_and_lf_documents_hash_identically() -> None:
     assert [b.block_hash for b in lf_blocks] == [b.block_hash for b in crlf_blocks]
     for block in crlf_blocks:
         assert not crlf[block.char_start : block.char_end].endswith("\r")
+
+
+@pytest.mark.parametrize("line_end", ("\n", "\r\n", "\r"))
+@pytest.mark.parametrize("terminated", (False, True))
+@pytest.mark.parametrize(
+    "separator",
+    ("\u2028", "\u2029", "\x85", "\v", "\f", "\x1c", "\x1d", "\x1e", "\r\n", "\r"),
+)
+def test_block_spans_follow_parser_line_maps(
+    line_end: str, terminated: bool, separator: str
+) -> None:
+    # Construct the original lines before parsing so the expected offsets do
+    # not depend on the blockizer's line-splitting code.
+    paragraph = ("Words before" + separator, "words after." + line_end)
+    cell = ("| Value" + separator, "continues |" + line_end)
+    is_line_end = separator in ("\r\n", "\r")
+    lines = (
+        "# Title" + line_end,
+        line_end,
+        *(paragraph if is_line_end else ("".join(paragraph),)),
+        line_end,
+        "| Column |" + line_end,
+        "| --- |" + line_end,
+        *(cell if is_line_end else ("".join(cell),)),
+        "| LAST ROW |" + (line_end if terminated else ""),
+    )
+    source = "".join(lines)
+    offsets = tuple(accumulate(map(len, lines), initial=0))
+    maps = [
+        token.map
+        for token in MarkdownIt("commonmark").enable("table").parse(source)
+        if token.type in {"heading_open", "paragraph_open", "table_open"}
+    ]
+    assert maps == [
+        [0, 1],
+        [2, 4 if is_line_end else 3],
+        [5 if is_line_end else 4, len(lines)],
+    ]
+
+    cursor = 0
+    for line_map, block in zip(maps, blockize(document_md=source), strict=True):
+        assert line_map is not None
+        first, stop = line_map
+        raw = "".join(lines[first:stop]).rstrip("\r\n")
+        assert (block.char_start, block.char_end) == (
+            offsets[first],
+            offsets[first] + len(raw),
+        )
+        assert cursor <= block.char_start
+        assert source[cursor : block.char_start].strip("\r\n") == ""
+        assert source[block.char_start : block.char_end] == raw
+        cursor = block.char_end
+    assert source[cursor:] == (line_end if terminated else "")
+
+
+def test_legacy_sidecars_keep_the_offsets_their_sections_reference() -> None:
+    source = "# Heading\n\nFirst\u2028second\n"
+    heading, corrected = blockize(document_md=source)
+    assert source[corrected.char_start : corrected.char_end] == "First\u2028second"
+    legacy_text = "First\u2028"
+    truncated = corrected.model_copy(
+        update={
+            "char_end": corrected.char_start + len(legacy_text),
+            "block_hash": block_hash(raw=legacy_text),
+        }
+    )
+    old_grid = (heading, truncated)
+    assert (
+        blocks_from_sidecar(
+            blocks_doc={
+                "blockizer_version": BLOCKIZER_VERSION_07B,
+                "blocks": [block.model_dump(mode="json") for block in old_grid],
+            },
+            document_md="",
+        )
+        == old_grid
+    )
+    assert (
+        blocks_from_sidecar(
+            blocks_doc={
+                "blockizer_version": "blockizer-2026.07:markdown-it-py-4:gfm-tables"
+            },
+            document_md=source,
+        )
+        == old_grid
+    )
 
 
 def test_nested_list_items_stay_inside_their_parent_block() -> None:

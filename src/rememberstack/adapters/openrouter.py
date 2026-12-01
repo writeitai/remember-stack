@@ -1151,7 +1151,9 @@ class OpenRouterModelProvider:
                     raise ProviderEmbeddingInputRejected(
                         code=rejection, status_code=response.status_code
                     )
-                if body is not None and (body.get("data") or "error" not in body):
+                if body is not None and (
+                    body.get("data") or not isinstance(body.get("error"), dict)
+                ):
                     return body
             retry_after = _in_flight_budget_retry_after(response=response)
             if retry_after is not None and attempt < _IN_FLIGHT_BUDGET_RETRIES:
@@ -1187,6 +1189,15 @@ class OpenRouterModelProvider:
                     status_code=response.status_code,
                 )
             if body is not None:
+                # The hosted error envelope has no vectors. Keep any reported
+                # usage on the usual accounting path. An error-only reply,
+                # even with a request ID, can be retried by the worker.
+                if body.get("usage") is None:
+                    raise OpenRouterProviderError(
+                        f"OpenRouter {path} returned {response.status_code}: "
+                        "provider error without embedding data",
+                        status_code=response.status_code,
+                    )
                 return body
             return _success_body(response=response, path=path, provider_host=None)
         raise AssertionError("bounded OpenRouter POST retry loop did not return")

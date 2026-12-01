@@ -496,6 +496,8 @@ The hash columns are nullable at the schema level. Sections created before D140 
 by a maintenance job that recomputes, from each representation's stored `blocks.json` and the
 section's block range (no model, no reprocessing): both hashes, **and the section key** — the
 key is a pure function of the stored heading block text, so parsing it again is deterministic.
+The backfill reads each grid in its recorded blockizer generation, so the hashes match
+the section offsets already stored for that representation.
 The backfill updates only `section_key` and the hashes; stored titles, spans and derived
 records are untouched. A section whose hashes are still `NULL` has not been indexed yet:
 readers treat it as unknown (`changed = null`, and `section_history` reports `not_indexed`, not
@@ -530,7 +532,8 @@ The version's own date remains on the version for everything else.
 
 **Reuse identity.** Each chunk also stores `reuse_identity_hash` — the date-free identity:
 own block hashes, neighbour block hashes, the header facts other than dates (title, file name,
-source kind, language, the extraction-eligibility policy marker), `blockizer_version`,
+source kind, language, the extraction-eligibility policy marker), the blockizer reuse
+generation (`07c` shares the `07b` value under [D162](split_oversized_chunks_design.md#3-version-wide-reuse-gate)),
 `structurer_version`, `extractor_version`, and canonical converter-origin hashes
 of the target and consumed same-section neighbors. Coordinates are relative to
 each window; absolute document offsets are excluded. Indexed on `(deployment_id, doc_id,

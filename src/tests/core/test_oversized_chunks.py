@@ -12,6 +12,7 @@ from rememberstack.core import pack_blocks
 from rememberstack.core.embedding_input_policy import EmbeddingInputRender
 from rememberstack.core.embedding_input_policy import H_MAX
 from rememberstack.core.embedding_input_policy import LocationFacts
+from rememberstack.core.embedding_input_policy import normalize_body
 from rememberstack.core.embedding_input_policy import render_embedding_input
 from rememberstack.core.extraction_eligibility import block_eligibility
 from rememberstack.core.hosted_embedding_ceiling import hosted_embedding_fits
@@ -167,43 +168,81 @@ def test_split_tiers_keep_crlf_and_attach_separator_to_left() -> None:
     assert _size_cut(text="🙂🙃🙂🙃", block_seams=(), recorded_seams=()) == 2
 
 
-@pytest.mark.parametrize("row_end", ("\n", "\r\n", "\r"))
-def test_table_row_seam_ignores_in_cell_unicode_line_separator(row_end: str) -> None:
+@pytest.mark.parametrize(
+    "separator", ("\u2028", "\u2029", "\x85", "\v", "\f", "\r\n", "\r")
+)
+def test_real_block_grid_covers_paragraph_and_oversized_table(separator: str) -> None:
+    row_end = separator if separator in ("\r\n", "\r") else "\n"
+    paragraph = f"A paragraph{separator}with a continuation."
     header = f"| Data |{row_end}| --- |{row_end}"
     first_row = "| " + "🙂界" * 5_000 + " |" + row_end
-    second_row = "| " + "🙂界" * 500 + "\u2028" + "🙂界" * 500 + " |" + row_end
-    body = header + first_row + second_row + "| " + "🙂界" * 5_000 + " |"
-    block = _block(0, 0, len(body)).model_copy(update={"type": BlockType.TABLE})
-    section = SectionSpan(
-        section_id=_SECTION, node_path="0", role="body", block_start=0, block_end=0
+    cell_prefix = "| " + "🙂界" * 500 + separator
+    second_row = cell_prefix + "🙂界" * 500 + " |" + row_end
+    tail = "| " + "🙂界" * 5_000 + " |" + row_end + "| LAST ROW |"
+    table = header + first_row + second_row + tail
+    lead = paragraph + row_end * 2
+    body = lead + table  # A final row without a line ending is still in the table.
+    blocks = blockize(document_md=body)
+    assert tuple(block.type for block in blocks) == (
+        BlockType.PARAGRAPH,
+        BlockType.TABLE,
+    )
+    paragraph_section = SectionSpan(
+        section_id=_SECTION, node_path="0", role="body", block_start=0, block_end=1
+    )
+    table_section = SectionSpan(
+        section_id=UUID(int=5), node_path="0.1", role="body", block_start=1, block_end=1
     )
     packed = pack_blocks(
-        blocks=(block,), sections=(section,), document_md=body, params=ChunkerParams()
+        blocks=blocks,
+        sections=(paragraph_section, table_section),
+        document_md=body,
+        params=ChunkerParams(),
     )
 
-    def fits(chunk: PackedChunk, count: int) -> bool:
-        return (
-            hosted_embedding_tokens(
-                _render(body[chunk.char_start : chunk.char_end], count)
-            )
-            <= HOSTED_EMBEDDING_TOKEN_CEILING
+    def render(chunk: PackedChunk, count: int) -> EmbeddingInputRender:
+        return render_embedding_input(
+            facts=_FACTS.model_copy(update={"chunk_count": count}),
+            body=body[chunk.char_start : chunk.char_end],
         )
 
-    assert not fits(packed[0], len(packed))
-    left, right = split_oversized_chunks(
+    def fits(chunk: PackedChunk, count: int) -> bool:
+        return hosted_embedding_fits(render(chunk, count))
+
+    assert fits(packed[0], len(packed)) and not fits(packed[1], len(packed))
+    prose, left, right = split_oversized_chunks(
         packed=packed,
-        oversized=frozenset({0}),
-        blocks=(block,),
-        eligibility=(True,),
+        oversized=frozenset({1}),
+        blocks=blocks,
+        eligibility=(True, True),
         document_md=body,
         ranges=(),
         source_map=(),
         fits=fits,
     )
-    assert left.char_start == 0
-    assert left.char_end == right.char_start == len(header + first_row)
+    assert (prose.char_start, prose.char_end) == (0, len(paragraph))
+    assert left.char_start == len(lead)
+    # A CR/LF sequence in the would-be cell starts a new parser row. The
+    # other separators remain cell text and cannot win as table-row seams.
+    cut = lead + header + first_row
+    if separator == row_end:
+        cut += cell_prefix
+    assert left.char_end == right.char_start == len(cut)
     assert right.char_end == len(body)
-    assert fits(left, 2) and fits(right, 2)
+    assert (
+        body[left.char_start : left.char_end] + body[right.char_start : right.char_end]
+        == table
+    )
+
+    prose_input, first_input, last_input = (
+        render(chunk, 3) for chunk in (prose, left, right)
+    )
+    assert prose_input.body == normalize_body(paragraph)
+    assert " ".join((first_input.body, last_input.body)) == normalize_body(table)
+    assert "| LAST ROW |" in last_input.embedding_text
+    assert all(
+        hosted_embedding_fits(item) for item in (prose_input, first_input, last_input)
+    )
 
 
 def _block(ordinal: int, start: int, end: int) -> Block:

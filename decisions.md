@@ -2017,6 +2017,10 @@ speaker labels, model family). D57–D58 formalize the chunking-strategy design 
 
 ## D57. The block substrate — a deterministic blockizer owns identity; sections snap to the block grid
 
+> [D162](#d162-split-oversized-chunks-before-embedding) supersedes the blanket
+> blockizer-bump reuse rule below for `07b` → `07c`. Versioned block grids and
+> section snapping remain binding.
+
 **Decision.** Between conversion and everything else sits one deterministic layer: the
 **blockizer** (ours, versioned `blockizer_version`) derives the document's **block sequence**
 (paragraph-grain structural atoms: paragraphs, headings, list items, atomic tables, code
@@ -8872,6 +8876,13 @@ saved grids and work keys. Typed terminal failures apply to that binding. An imm
 split row excludes its entire version from both sides of E1/E2 reuse and D140 date
 inheritance. Require offline equality for requests, full E1 rows and persisted extraction
 outputs on frozen LoCoMo Full-v45 and BEAM.
+
+**Follow-up.** Error-only hosted replies such as a timeout with a request ID use the
+worker's retry budget after capacity and explicit input checks. Blockizer `07c` uses
+the parser's LF, CRLF and CR boundaries to recover exact source spans. Older
+representations keep their recorded grids. `07c` uses the `07b` seed for D140 text
+origin so unchanged inputs inherit their date across the upgrade. Changed inputs
+use the existing per-stage keys and the split-version reuse gate.
 
 [Design](plan/designs/split_oversized_chunks_design.md) ·
 [Analysis](plan/analysis/split_oversized_chunks_analysis.md) ·

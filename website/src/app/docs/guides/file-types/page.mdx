@@ -12,6 +12,10 @@ anything else happens, so what a deployment accepts depends on which
 formats it can turn into Markdown.<Cloud> That differs between remember.dev and a
 self-hosted deployment.</Cloud>
 
+Markdown table rows end at LF, CRLF or CR. A Unicode line separator such as
+U+2028 inside a cell stays part of that cell's text, including when a large
+table is split into searchable passages.
+
 ## At a glance
 
 On a self-hosted deployment:

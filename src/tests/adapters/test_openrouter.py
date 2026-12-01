@@ -3188,6 +3188,63 @@ def test_d162_upstream_size_rejection_takes_precedence(
 
 
 @pytest.mark.parametrize(
+    "reports_usage", (False, True), ids=("error-only", "with-usage")
+)
+def test_d162_embedding_timeout_is_a_retryable_provider_error(
+    reports_usage: bool,
+) -> None:
+    provider = OpenRouterModelProvider(
+        settings=OpenRouterSettings(
+            api_key="offline", embedding_provider="nebius/bf16", zdr=True
+        )
+    )
+    request = EmbeddingRequest(
+        model="qwen/qwen3-embedding-8b", texts=("D80 text",), hosted_passage=True
+    )
+    submitted: list[bytes] = []
+
+    def respond(wire_request: httpx.Request) -> httpx.Response:
+        submitted.append(wire_request.content)
+        if len(submitted) == 1:
+            envelope: dict[str, object] = {
+                "id": "embed-timeout",
+                "error": {"code": 408},
+            }
+            if reports_usage:
+                envelope.update(
+                    model=request.model, usage={"prompt_tokens": 4, "cost": "0.01"}
+                )
+            return httpx.Response(200, json=envelope)
+        return httpx.Response(
+            200,
+            json={
+                "model": request.model,
+                "data": [{"index": 0, "embedding": [1.0, 0.5]}],
+                "usage": {"prompt_tokens": 4, "cost": 0},
+            },
+        )
+
+    provider._client.close()
+    with httpx.Client(
+        base_url="https://openrouter.ai/api/v1", transport=httpx.MockTransport(respond)
+    ) as client:
+        provider._client = client
+        with pytest.raises(OpenRouterProviderError) as failed:
+            provider.embed(request=request)
+        if reports_usage:
+            assert failed.value.usage is not None
+            assert failed.value.usage.cost_usd == Decimal("0.01")
+        else:
+            assert failed.value.usage is None
+            assert "without embedding data" in str(failed.value)
+        assert not failed.value.retryable_unbilled
+        assert len(submitted) == 1  # The worker owns the next attempt.
+        assert provider.embed(request=request).vectors == ((1.0, 0.5),)
+
+    assert len(submitted) == 2 and submitted[0] == submitted[1]
+
+
+@pytest.mark.parametrize(
     ("status", "error"),
     [
         (429, {"code": 429, "message": "rate limit"}),
