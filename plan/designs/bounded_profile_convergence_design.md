@@ -29,8 +29,8 @@ D164 fixes those root causes directly inside `EntityProfileRefresher` and `Entit
    - Acquire `{deployment_id}:identity-epoch` shared via `_acquire_profile_lock`.
    - Load the union of redirect-closure member IDs for all entities in the chunk in one recursive query (`_SELECT_PROFILE_MEMBER_IDS_MANY`).
    - Build exact `{deployment_id}:obs:{member_id}` lock key strings in Python for every distinct closure member, sort them in strict ascending string order, and acquire them in one SQL statement (`_LOCK_KEYS_BATCH`: `SELECT pg_advisory_xact_lock(hashtextextended(lock_key, 0)) FROM unnest(CAST(:keys AS text[])) AS k(lock_key)`; `FunctionScan` emits rows in array order and `pg_advisory_xact_lock` is `VOLATILE` and `PARALLEL UNSAFE`, guaranteeing sequential acquisition in exact array order with byte-identical key strings to `_LOCK_ENTITY`).
-   - **Lock-wait budget and contention handling:** The existing `statement_timeout = '15s'` covers the entire chunk's `_LOCK_KEYS_BATCH` statement (15 s total across the chunk rather than 15 s per individual lock). This is accepted deliberately: it preserves the exact SQLSTATE `57014` → `ProfileRefreshContendedError` translation on the fixed advisory-lock statements (D99/D157) without introducing `lock_timeout` (`55P03`) side effects on later `FOR UPDATE` reads, and caps worst-case wait at 15 s per chunk instead of up to 64 × 15 s. If any prepare chunk raises `ProfileRefreshContendedError` on a lock timeout, record the first error, **continue preparing all remaining chunks** so every uncontended chunk still commits its fail-closed clears, and raise that `ProfileRefreshContendedError` once the prepare pass finishes (without calling the embedder).
-   - Lock and read all `entities` rows in the chunk in one statement with `ORDER BY entity_id FOR UPDATE`.
+   - **Lock-wait budget and contention handling:** The existing `statement_timeout = '15s'` covers the entire chunk's `_LOCK_KEYS_BATCH` statement (15 s total across the chunk rather than 15 s per individual lock). This is accepted deliberately: it preserves the exact SQLSTATE `57014` → `ProfileRefreshContendedError` translation on the fixed advisory-lock statements (D99/D157) without introducing `lock_timeout` (`55P03`) side effects on later `FOR NO KEY UPDATE` reads, and caps worst-case wait at 15 s per chunk instead of up to 64 × 15 s. If any prepare chunk raises `ProfileRefreshContendedError` on a lock timeout, record the first error, **continue preparing all remaining chunks** so every uncontended chunk still commits its fail-closed clears, and raise that `ProfileRefreshContendedError` once the prepare pass finishes (without calling the embedder).
+   - Lock and read all `entities` rows in the chunk in one statement with `ORDER BY entity_id FOR NO KEY UPDATE` (lock strength: see the `entities` row in the lock table below).
    - Load salient facts for all `active`/`merged` rows in one call to the existing [`_load_salient_facts_many`](../../src/rememberstack/spine/profile_refresher.py#L666-L712) (deduplicating input IDs).
    - Classify each entity identically to `_prepare`: missing, inactive/empty (clear), already current (no-op), or stale/missing vector (clear and append `(entity_id, _PreparedProfile)` to `prepared`).
    - Execute one batched `_CLEAR_PROFILE_MANY` (`WHERE entity_id = ANY(...) AND num_nonnulls(...) > 0 RETURNING entity_id`) for all empty/inactive and stale rows in this chunk before committing (omitted when no row needs clearing; `RETURNING entity_id` gives exact `updated=(entity_id in cleared_ids)` for empty/inactive rows, matching `_terminal_profile_result`).
@@ -38,7 +38,7 @@ D164 fixes those root causes directly inside `EntityProfileRefresher` and `Entit
 2. **Unlocked embedding + batched commit per 64-text batch:**
    Pack the collected `prepared` list into dense batches of **`PROFILE_EMBED_BATCH_SIZE` (64)** — producing **byte-identical** `EmbeddingRequest.texts` batches and `call_key = f"{call_key}:batch:{batch[0][0]}:optimistic:{attempt}"` values as pre-D164 [`refresh_many`](../../src/rememberstack/spine/profile_refresher.py#L261-L277) (preserving `cost_ledger` uniqueness on `(deployment_id, processing_id, attempt, call_key)`, D67). For each batch:
    - Embed the batch (≤ 64 texts) outside any transaction and meter with that exact `call_key`.
-   - **Batched revalidation and commit (`_commit_batch_if_current`, one transaction):** Reacquire timeouts (`15s`), `identity-epoch` shared, closures, pre-sorted `text[]` `:obs:` locks (`_LOCK_KEYS_BATCH`), `entities ... ORDER BY entity_id FOR UPDATE`, and `_load_salient_facts_many`. Classify every entity in the batch identically to [`_commit_if_current`](../../src/rememberstack/spine/profile_refresher.py#L170-L231):
+   - **Batched revalidation and commit (`_commit_batch_if_current`, one transaction):** Reacquire timeouts (`15s`), `identity-epoch` shared, closures, pre-sorted `text[]` `:obs:` locks (`_LOCK_KEYS_BATCH`), `entities ... ORDER BY entity_id FOR NO KEY UPDATE`, and `_load_salient_facts_many`. Classify every entity in the batch identically to [`_commit_if_current`](../../src/rememberstack/spine/profile_refresher.py#L170-L231):
      - *Missing, inactive, or empty facts:* clear any non-null profile columns in one `_CLEAR_PROFILE_MANY ... RETURNING entity_id` (recording `updated=(entity_id in cleared_ids)`, `has_evidence=False`, `input_hash=None`, `salient_facts=()`).
      - *Drifted `input_hash`:* collect `entity_id` into `retry` (discarding the stale vector).
      - *Already current at commit time* (`_profile_is_current(...) == True`, e.g., populated by a concurrent refresher while locks were released): **skip** writing the row and record `ProfileRefreshResult(entity_id=..., updated=False, has_evidence=True, input_hash=current.input_hash, salient_facts=facts)` (matching [`profile_refresher.py:196-208`](../../src/rememberstack/spine/profile_refresher.py#L196-L208)).
@@ -77,9 +77,29 @@ records changed active entities for the job.
 
 | Lock | Mode & order | What it still protects |
 |---|---|---|
-| `{dep}:identity-epoch` | 1st. Exclusive (`unmerge`, `apply_merge`, including D166 merges) / shared (refresh, `application_block`, `resolver`) | Freezes `entities.status` and `merged_into` redirect topology across closure reads and mutations. |
+| `{dep}:identity-epoch` | 1st. Exclusive (`unmerge`, `apply_merge`, including D166 merges) / shared (refresh, `application_block`, `resolver`) | Freezes the redirect topology that merges, unmerges and review verdicts change (`entities.status` and `merged_into`) across closure reads and mutations. Forget's retirement of exclusive entities (`status='retired'`, `merged_into=NULL`) takes no identity-epoch lock; it serializes with a refresh only through the `entities` row lock, and a refresh that read the closure earlier revalidates against the locked rows. |
 | `{dep}:obs:{member_id}` | 2nd. Pre-sorted `text[]` of exact Python-built keys in strict ascending string order (blocking `_LOCK_KEYS_BATCH`, 15 s chunk-wide `statement_timeout` → `57014` → `ProfileRefreshContendedError`) | Serializes fact/profile mutations per closure member; identical global total order prevents advisory-lock cycles. |
-| `entities` row lock | 3rd. Waiting `ORDER BY entity_id FOR UPDATE` in refresh | Serializes against [`enqueue_fact_projection_repair`](../../src/rememberstack/spine/apply_fact_decision.py#L498-L517) clearing a relation's `object` profile under `:obs:{subject_root}` and waits cleanly through [`_BUMP_MENTION_COUNT`](../../src/rememberstack/spine/resolver.py#L1574-L1576); ascending PK order prevents row-lock deadlocks. |
+| `entities` row lock | 3rd. Waiting `ORDER BY entity_id FOR NO KEY UPDATE` in refresh (strength explained below the table) | Serializes against [`enqueue_fact_projection_repair`](../../src/rememberstack/spine/apply_fact_decision.py#L498-L517) clearing a relation's `object` profile under `:obs:{subject_root}` and waits cleanly through [`_BUMP_MENTION_COUNT`](../../src/rememberstack/spine/resolver.py#L1574-L1576); ascending PK order prevents row-lock cycles among lockers that also take these rows in ascending order (refreshers, single-row updates); it does not order other multi-row `UPDATE`s, such as forget's bulk entity updates, which still conflict with it and lock in plan order. |
+
+**Why `FOR NO KEY UPDATE` and not `FOR UPDATE` (2026-12-01).** The refresher
+rewrites only profile columns, never a key column, so the weaker row lock is
+enough to serialize it with every other `entities` writer: each `UPDATE` of a
+non-key column takes the same mode implicitly, and two holders of it conflict.
+What it no longer blocks is `FOR KEY SHARE`, the lock PostgreSQL takes on the
+referenced `entities` row whenever a row with a foreign key to `entities` is
+inserted (relations, observations, fact applications, D123 context bindings,
+D166 verdicts and cannot-links, document bindings). With `FOR UPDATE`, a writer
+that inserted such rows for several entities in one transaction, in an order
+unrelated to `entity_id`, could deadlock with the refresher. Example: the
+normalize stage stages a fact application for subject B and then a context
+binding for A, holding no `:obs:` lock; a refresher of {A, B} locks A and waits
+for B; the stage's insert for A then waits for the refresher, and PostgreSQL
+aborts one of them (`40P01`). `FOR KEY SHARE` and `FOR NO KEY UPDATE` are
+compatible, so that cycle cannot form. The change removes only that
+foreign-key conflict. Ascending `entity_id` order still prevents cycles among
+lockers that take these rows in the same order; multi-row `UPDATE`s that lock
+in plan order (forget's bulk entity updates) conflict with the refresher as
+before and are not changed here.
 
 The `{dep}:cluster` and `{dep}:cluster:{lemma}` locks D164 used for neighborhood passes are removed by D166.
 

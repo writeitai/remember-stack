@@ -2,6 +2,8 @@
 
 from collections.abc import Iterator
 from pathlib import Path
+import threading
+import time
 from uuid import UUID
 from uuid import uuid4
 
@@ -11,6 +13,7 @@ from pydantic import ValidationError
 import pytest
 from sqlalchemy import create_engine
 from sqlalchemy import text
+from sqlalchemy.engine import Connection
 from sqlalchemy.engine import Engine
 from sqlalchemy.exc import OperationalError
 
@@ -24,6 +27,7 @@ from rememberstack.spine import DeploymentBootstrapper
 from rememberstack.spine import EntityProfileRefresher
 from rememberstack.spine.profile_refresher import _acquire_profile_lock
 from rememberstack.spine.profile_refresher import _locked_profile_state
+from rememberstack.spine.profile_refresher import _SELECT_ENTITIES_FOR_NO_KEY_UPDATE
 from rememberstack.spine.profile_refresher import profile_refresh_targets
 from rememberstack.spine.settings import load_database_settings
 from tests.database_reset import reset_database
@@ -673,3 +677,145 @@ def test_non_lock_statement_timeout_remains_database_failure(
                 ),
                 key="negative-timeout-proof",
             )
+
+
+_INSERT_OBSERVATION = text(
+    "INSERT INTO observations (observation_id, deployment_id, subject_entity_id,"
+    " statement, evidence_count, normalizer_version) VALUES (:observation,"
+    " :deployment, :entity, :statement, 1, 'profile-test')"
+)
+
+
+def _insert_observation(
+    *, connection: Connection, entity_id: UUID, statement: str
+) -> None:
+    """Insert one fact row whose foreign key takes FOR KEY SHARE on the entity."""
+    connection.execute(
+        _INSERT_OBSERVATION,
+        {
+            "observation": uuid4(),
+            "deployment": _DEPLOYMENT_ID,
+            "entity": entity_id,
+            "statement": statement,
+        },
+    )
+
+
+def test_entity_row_lock_is_compatible_with_foreign_key_inserts(
+    database_engine: Engine,
+) -> None:
+    """The refresher's ordered entity lock neither waits for nor blocks FK inserts.
+
+    A fact-row insert takes FOR KEY SHARE on the referenced entity. FOR UPDATE
+    would wait for it (and block the next insert); FOR NO KEY UPDATE must not.
+    """
+    with database_engine.begin() as writer:
+        _insert_observation(
+            connection=writer, entity_id=_SECOND_ENTITY, statement="Jan lives in Brno"
+        )
+        with database_engine.begin() as refresher:
+            refresher.execute(text("SET LOCAL lock_timeout = '500ms'"))
+            locked = refresher.execute(
+                _SELECT_ENTITIES_FOR_NO_KEY_UPDATE,
+                {
+                    "deployment_id": _DEPLOYMENT_ID,
+                    "entity_ids": [_FIRST_ENTITY, _SECOND_ENTITY],
+                },
+            ).all()
+            assert len(locked) == 2
+            with database_engine.begin() as second_writer:
+                second_writer.execute(text("SET LOCAL lock_timeout = '500ms'"))
+                _insert_observation(
+                    connection=second_writer,
+                    entity_id=_FIRST_ENTITY,
+                    statement="Jan lives in Prague",
+                )
+
+
+def test_refresh_does_not_deadlock_with_a_multi_entity_fact_writer(
+    database_engine: Engine,
+) -> None:
+    """Reproduce the D166 fixture shape against the real refresher.
+
+    Both entities have committed evidence, so the refresh runs its prepare and
+    commit transactions, including the profile UPDATEs. The writer inserts a
+    fact row for the higher entity id, the refresher then locks both entities
+    in ascending order, and the writer inserts a fact row for the lower id
+    before committing. With a FOR UPDATE entity lock the refresher holds the
+    lower row while waiting for the higher one, the writer waits for the lower
+    one, and PostgreSQL aborts one side with 40P01.
+    """
+    assert _FIRST_ENTITY < _SECOND_ENTITY
+    with database_engine.begin() as seed:
+        _insert_observation(
+            connection=seed, entity_id=_FIRST_ENTITY, statement="Jan plays chess"
+        )
+        _insert_observation(
+            connection=seed, entity_id=_SECOND_ENTITY, statement="Jan rides a bike"
+        )
+    refresher = EntityProfileRefresher(
+        engine=database_engine,
+        model_provider=FakeModelProvider(),
+        embedding_model="profile-embed-test",
+    )
+    errors: list[BaseException] = []
+    results: list[tuple[bool, ...]] = []
+
+    def refresh() -> None:
+        try:
+            refreshed = refresher.refresh_many(
+                deployment_id=_DEPLOYMENT_ID, entity_ids=(_FIRST_ENTITY, _SECOND_ENTITY)
+            )
+            results.append(tuple(result.updated for result in refreshed))
+        except BaseException as error:  # noqa: BLE001 - reported by the assertion
+            errors.append(error)
+
+    thread = threading.Thread(target=refresh)
+    try:
+        with database_engine.begin() as writer:
+            writer_pid = writer.execute(text("SELECT pg_backend_pid()")).scalar_one()
+            _insert_observation(
+                connection=writer,
+                entity_id=_SECOND_ENTITY,
+                statement="Jan lives in Brno",
+            )
+            thread.start()
+            # Proceed once the refresher has either finished or is blocked by
+            # this writer; anything else within the deadline fails the proof.
+            deadline = time.monotonic() + 15.0
+            blocked_by_writer = False
+            with database_engine.connect() as monitor:
+                while thread.is_alive():
+                    blocked_by_writer = bool(
+                        monitor.execute(
+                            text(
+                                "SELECT EXISTS (SELECT 1 FROM pg_stat_activity"
+                                " WHERE datname = current_database()"
+                                " AND :writer = ANY(pg_blocking_pids(pid)))"
+                            ),
+                            {"writer": writer_pid},
+                        ).scalar_one()
+                    )
+                    monitor.commit()
+                    if blocked_by_writer:
+                        break
+                    assert time.monotonic() < deadline, (
+                        "refresher neither ran nor waited"
+                    )
+                    time.sleep(0.05)
+            try:
+                _insert_observation(
+                    connection=writer,
+                    entity_id=_FIRST_ENTITY,
+                    statement="Jan lives in Prague",
+                )
+            except BaseException as error:  # noqa: BLE001 - reported by the assertion
+                errors.append(error)
+                raise
+    finally:
+        if thread.ident is not None:
+            thread.join(timeout=30.0)
+    assert not thread.is_alive()
+    assert errors == []
+    assert not blocked_by_writer
+    assert results == [(True, True)]
