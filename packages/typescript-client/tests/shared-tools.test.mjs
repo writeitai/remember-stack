@@ -28,6 +28,7 @@ for(const scenario of fixture.tools)test(`${scenario.name}: source validator ${s
 for(const scenario of fixture.errorMappings)test(`source error mapping ${scenario.tool?.toolName ?? ''} ${scenario.options.statusCode}/${scenario.options.code??scenario.options.detail}`,()=>{
   const options=Object.fromEntries(Object.entries(scenario.options).filter(([,value])=>value!==null));
   if(scenario.class==='layer_unavailable')return assert.deepEqual(layerUnavailable(options).asDict(),scenario.result);
-  const error=scenario.class==='TimeoutError'?new TimeoutError():scenario.class==='RateLimited'?new RateLimited(options):scenario.class==='LayerUnavailable'?new LayerUnavailable(options):new MemoryApiError(options);
+  const constructors = {TimeoutError, RateLimited, LayerUnavailable, RuntimeError: Error, MemoryApiError};
+  const error = new constructors[scenario.class](scenario.class === 'RuntimeError' ? options.detail : options);
   assert.deepEqual(mapError({error,...scenario.tool}).asDict(),scenario.result);
 });

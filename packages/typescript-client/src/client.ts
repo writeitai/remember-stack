@@ -131,7 +131,7 @@ export class MemoryClient {
           const changed=await this.#route.reResolve({signal:activeSignal,previousUrl:target!.url});
           if(read&&changed) {await response.body?.cancel();continue;}
         }
-        return checkedResponse({response,path});
+        return checkedResponse({response,path,authorization:requestHeaders.Authorization});
       }
       throw new Error('unreachable request state');
     }});

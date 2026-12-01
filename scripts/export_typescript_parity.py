@@ -45,6 +45,7 @@ from remember.mcp_tools import validate_arguments
 from remember.query_sandbox.errors import SandboxRejection
 from remember.query_sandbox.result import QueryResult
 from remember.query_sandbox.result import ResultLimits
+from rememberstack.model.documents import VersionKeyConflictError
 
 ROOT = Path(__file__).resolve().parents[1]
 TARGET = ROOT / "packages/typescript-client/tests/fixtures/python-methods.json"
@@ -1353,24 +1354,21 @@ def failure_fixtures() -> list[dict[str, Any]]:
                 "variant": "object-store-unavailable",
             }
         )
-    conflict = {
-        "code": "version_key_conflict",
-        "message": "version key 'edition-a' is already used by another observation",
-        "version_id": ID,
-        "version_key": "edition-a",
-    }
-    url_key = "https://edition@archive.example/v1"
+
+    def conflict_detail(version_key: str) -> dict[str, str]:
+        error = VersionKeyConflictError(version_key=version_key, version_id=UUID(ID))
+        return {
+            "code": error.code,
+            "message": str(error),
+            "version_id": str(error.version_id),
+            "version_key": error.version_key,
+        }
+
+    conflict = conflict_detail("edition-a")
+    url_key = "https://editor:fixture-secret@archive.example/v1"
     for variant, status, detail in [
         ("valid", 409, conflict),
-        (
-            "url-key",
-            409,
-            {
-                **conflict,
-                "version_key": url_key,
-                "message": "version key is already used by another observation",
-            },
-        ),
+        ("url-key", 409, conflict_detail(url_key)),
         (
             "no-message",
             409,
@@ -2073,6 +2071,21 @@ def error_mapping_fixtures() -> list[dict[str, Any]]:
                     "code": code,
                     "retryable": False,
                 },
+                "tool": {"toolName": tool_name, "arguments": arguments},
+                "class": type(error).__name__,
+                "result": map_error(
+                    error, tool_name=tool_name, arguments=arguments
+                ).as_dict(),
+            }
+        )
+    for tool_name, arguments in [
+        ("ingest", {"text": "note", "version_key": "edition-a"}),
+        ("resolve_entity", {"name": "fixture"}),
+    ]:
+        error = RuntimeError("fixture internal failure")
+        cases.append(
+            {
+                "options": {"detail": str(error)},
                 "tool": {"toolName": tool_name, "arguments": arguments},
                 "class": type(error).__name__,
                 "result": map_error(

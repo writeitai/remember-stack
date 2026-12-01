@@ -418,8 +418,11 @@ def test_invalid_reference_reports_the_line_without_writing(
             503,
             (
                 "version history",
-                "reuse the same --version-key, original bytes and parameters",
-                "keep tag bindings stable through registration",
+                "Confirm the same doc_id has been retained since the first attempt,"
+                " serialize every write to the document until earlier attempts can no"
+                " longer commit, and keep tag bindings stable through registration."
+                " Only then, if you rerun, reuse the same --version-key, original bytes"
+                " and parameters.",
             ),
             True,
         ),
@@ -434,14 +437,14 @@ def test_invalid_reference_reports_the_line_without_writing(
             ["documents", "archive", _DOC],
             "archive_document",
             504,
-            ("current archive state",),
+            ("current archive state", "remember documents list --include-archived"),
             False,
         ),
         (
             ["documents", "unarchive", _DOC],
             "unarchive_document",
             0,
-            ("current archive state",),
+            ("current archive state", "remember documents list --include-archived"),
             False,
         ),
         (

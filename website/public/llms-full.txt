@@ -20672,11 +20672,12 @@ connection and project settings, then rerun the command.
 
 If the upload attempt returns a `5xx`, times out or loses its reply, check
 the document's version history before deciding whether to rerun. Rerunning
-reads `FILE` again. Keep the original version key and parameters if you can
-establish the original bytes, the same retained document and stable tag
-bindings through registration. Serialize all writes until earlier attempts
-can no longer commit. Leave a keyless request keyless. For `--allow-forgotten`,
-decide afresh whether to re-add it. See [Retrying ingest](https://remember.dev/docs/reference/http-api/ingest#retrying-ingest).
+reads `FILE` again. For a keyed rerun, confirm the same `doc_id` has been
+retained since the first attempt. Serialize writes to that document until
+earlier attempts can no longer commit and keep tag bindings stable through
+registration. If you rerun, use the original key, bytes and parameters.
+Leave a keyless request keyless. For `--allow-forgotten`, decide afresh
+whether to re-add it. See [Retrying ingest](https://remember.dev/docs/reference/http-api/ingest#retrying-ingest).
 
 | Flag | Default | Meaning |
 |---|---|---|
@@ -20840,9 +20841,11 @@ support again. A document that is not archived prints zero counts. See
 Both need a `write` credential. For a document that does not exist, both
 print `error: API 404: document_not_found` and exit with status 1.
 
-If the outcome is unknown, check the current archive state with
-`remember documents search --doc-id DOC_ID --include-archived` before deciding
-whether to rerun. Another caller may have changed the state in between.
+If the outcome is unknown, run `remember documents list --include-archived`.
+Follow `next_cursor` with `--cursor` until you find the `doc_id`, then read
+its `archived_at`. The inventory includes documents whose only edition takes
+effect in the future. If no row matches, the archive state is unknown.
+Another caller may have changed the state before you read it.
 
 ```bash
 remember documents archive a1f3e0b4-1c2d-5e6f-8a9b-0c1d2e3f4a5b
@@ -21590,8 +21593,13 @@ Give exactly one body: `text`, `content_base64` or `path`.
 | `version_key` | string | no | 1–512 characters. A permanent name for this version, unique within the document. A new key always creates a version. Reusing an existing key succeeds only if the key owns the live latest version and the bytes match. Needs `source_kind`/`source_ref`. See [Retrying ingest](https://remember.dev/docs/reference/http-api/ingest#retrying-ingest). |
 | `effective_from` | string | no | Inclusive start of the period this version's text is in force, with a UTC offset. Needs `source_kind`/`source_ref` and `versioning_mode` `"snapshot"`. |
 | `effective_until` | string | no | Exclusive end of that period with a UTC offset, later than `effective_from`. Without it the period lasts until the next declared start. |
-| `tags` | array of strings | no | At most 64, no repeats, each 1–128 characters after Unicode NFC. Registered tags, by name (any letter case) or `tag_id`, to add to the document. Ingest never removes a tag. An unregistered tag refuses the whole call with `unknown_tag` before anything is stored. See [`list_tags`](#list_tags). |
+| `tags` | array of strings | no | At most 64, no repeats, each 1–128 characters after Unicode NFC. Registered tags, by name (any letter case) or `tag_id`, to add to the document. Ingest never removes a tag. See [`list_tags`](#list_tags). |
 | `allow_forgotten` | boolean | no | Default `false`. Add back content of a [forgotten](#forget_document) document. Without it such content is refused with `document_forgotten`; with it, it is refused with `forget_not_complete` while that forget is still erasing, and otherwise comes back under a new `doc_id`. The tool description tells the agent to set it only after the user confirms. |
+
+Ingest checks tag selectors before writing the original and resolves them
+again at registration. An unknown tag at either check returns `unknown_tag`.
+If someone deletes a tag between the checks, the original can remain in
+storage without a registered version.
 
 `ingest` is at tool version 4; the `allow_forgotten` argument raised it from 3.
 Unknown keys are refused. What a key and a period do:
@@ -21607,11 +21615,7 @@ Success result:
   "version_id": "…",
   "content_hash": "…",
   "created": true,
-  "mime": "text/markdown",
-  "title": "…",
-  "versioning_mode": "snapshot",
   "parked": null,
-  "version_key": null,
   "pipeline": {
     "status": "accepted_not_ready",
     "next_tool": "pipeline_readiness",
@@ -22108,7 +22112,7 @@ them. Every tool returns the same JSON:
 | `engine_unavailable` | the 5xx status | yes | A `5xx` from the deployment or bridge. For reads, retry 3–5 times with back-off (2 s to 30 s), then report an outage. For writes, follow `agent_action`. |
 | `archive_publication_failed` | 500 | yes | The in-process archive state change committed and corpus publication failed. Follow `agent_action` and check the current archive state. |
 | `local_backend_error` | `null` | no | The deployment's answer did not match the expected shape. |
-| `internal_error` | `null` | no | An unexpected failure in the server. |
+| `internal_error` | `null` | no | An unexpected failure in the server. For `ingest`, follow `agent_action` because the write may have committed. |
 
 ### Write outcomes
 
@@ -22116,8 +22120,9 @@ A `5xx`, timeout or dropped connection leaves the outcome unknown. A
 gateway `502` or `504` can arrive while the engine is still processing the
 request. The bridge applies write guidance to recognized tool errors inside
 HTTP `200` and to streams that close before returning a result or error.
-`ingest` reports the uncertainty in `agent_action` and gives guidance from
-the original arguments.
+An `internal_error` from `ingest` can also occur after commit, for example
+if the server cannot delete a redundant original. `ingest` reports the
+uncertainty in `agent_action` and gives guidance from the original arguments.
 
 1. If the call used `allow_forgotten=true` or the agent cannot establish that
    the same `doc_id` has been retained, the user must decide again.
@@ -22133,9 +22138,13 @@ the original arguments.
 4. If there was no key, do not add one or resend automatically. Version
    history shows commits so far. Ask the user whether to resend.
 
-For `archive_document` and `unarchive_document`, read the current archive
-state with `search_documents` and `include_archived: true`, then report it.
-Another caller can have changed that state. See [Retrying ingest](https://remember.dev/docs/reference/http-api/ingest#retrying-ingest).
+For `archive_document` and `unarchive_document`, read `archived_at` for the
+`doc_id` in the [document inventory](https://remember.dev/docs/reference/http-api/ingest#get-documents)
+with `include_archived=true` if available. If you only have MCP, call
+`search_documents` with that ID in `doc_ids` and `include_archived: true`.
+Report the current archive state if you find the document. If the lookup
+returns no match, report uncertainty. Search can omit a document whose only
+edition takes effect in the future. Another caller can have changed the state.
 
 ## Configuration that `remember setup` writes
 

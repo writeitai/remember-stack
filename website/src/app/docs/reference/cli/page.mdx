@@ -219,11 +219,12 @@ connection and project settings, then rerun the command.
 
 If the upload attempt returns a `5xx`, times out or loses its reply, check
 the document's version history before deciding whether to rerun. Rerunning
-reads `FILE` again. Keep the original version key and parameters if you can
-establish the original bytes, the same retained document and stable tag
-bindings through registration. Serialize all writes until earlier attempts
-can no longer commit. Leave a keyless request keyless. For `--allow-forgotten`,
-decide afresh whether to re-add it. See [Retrying ingest](/docs/reference/http-api/ingest#retrying-ingest).
+reads `FILE` again. For a keyed rerun, confirm the same `doc_id` has been
+retained since the first attempt. Serialize writes to that document until
+earlier attempts can no longer commit and keep tag bindings stable through
+registration. If you rerun, use the original key, bytes and parameters.
+Leave a keyless request keyless. For `--allow-forgotten`, decide afresh
+whether to re-add it. See [Retrying ingest](/docs/reference/http-api/ingest#retrying-ingest).
 
 | Flag | Default | Meaning |
 |---|---|---|
@@ -387,9 +388,11 @@ support again. A document that is not archived prints zero counts. See
 Both need a `write` credential. For a document that does not exist, both
 print `error: API 404: document_not_found` and exit with status 1.
 
-If the outcome is unknown, check the current archive state with
-`remember documents search --doc-id DOC_ID --include-archived` before deciding
-whether to rerun. Another caller may have changed the state in between.
+If the outcome is unknown, run `remember documents list --include-archived`.
+Follow `next_cursor` with `--cursor` until you find the `doc_id`, then read
+its `archived_at`. The inventory includes documents whose only edition takes
+effect in the future. If no row matches, the archive state is unknown.
+Another caller may have changed the state before you read it.
 
 ```bash
 remember documents archive a1f3e0b4-1c2d-5e6f-8a9b-0c1d2e3f4a5b

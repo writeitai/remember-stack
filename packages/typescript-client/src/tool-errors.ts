@@ -40,6 +40,9 @@ export function mapError({error, toolName, arguments: args = {}}: {
 }): ToolError {
   const mapped = mapFailure({error});
   const status = mapped.status_code;
+  if (toolName === 'ingest' && status === null && mapped.code === 'internal_error') {
+    return new ToolError({...mapped, agent_action: unknownIngestAction({args})});
+  }
   if (status !== 0 && (status === null || status < 500 || status >= 600)) return mapped;
   if (toolName === 'ingest') {
     return new ToolError({...mapped, agent_action: unknownIngestAction({args})});
@@ -48,8 +51,11 @@ export function mapError({error, toolName, arguments: args = {}}: {
     return new ToolError({...mapped, agent_action:
       'Tell the user the archive state change has an unknown outcome.' +
       ' Do not resend. Another caller may have changed the archive state.' +
-      ' Read its current state with search_documents (include_archived=true)' +
-      ' and report it to the user.'});
+      ' Read archived_at for the doc_id in the document inventory' +
+      ' (GET /documents?include_archived=true) if available. Otherwise,' +
+      ' call search_documents with that doc_id in doc_ids and include_archived=true.' +
+      ' Report the current state if found. If there is no match, report' +
+      ' that the current archive state is unknown.'});
   }
   return mapped;
 }

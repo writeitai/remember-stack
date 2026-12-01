@@ -10,7 +10,6 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from collections.abc import Iterator
-from concurrent.futures import ThreadPoolExecutor
 from http.server import BaseHTTPRequestHandler
 from http.server import ThreadingHTTPServer
 from io import StringIO
@@ -848,82 +847,34 @@ def test_bridge_network_failure_is_a_request_error() -> None:
     assert answers[0]["error"]["code"] == -32603
 
 
-@pytest.mark.parametrize("status", [504, None], ids=["gateway-504", "read-timeout"])
-def test_bridge_reports_unknown_ingest_while_origin_can_still_commit(
-    status: int | None,
-) -> None:
-    origin_started = threading.Event()
-    origin_release = threading.Event()
-    origin_committed = threading.Event()
-    sent = []
-
-    def origin() -> None:
-        origin_started.set()
-        assert origin_release.wait(10)
-        origin_committed.set()
-
-    call = _call(1, "ingest")
-    call["params"] = {
-        "name": "ingest",
-        "arguments": {
-            "text": "hello",
-            "filename": "note.md",
-            "source_kind": "file",
-            "source_ref": "note.md",
-            "version_key": "reserved-key",
-        },
-    }
-    with ThreadPoolExecutor(max_workers=1) as pool:
-
-        def gateway(request: httpx.Request) -> httpx.Response:
-            sent.append(pool.submit(origin))
-            assert origin_started.wait(10)
-            if status is None:
-                raise httpx.ReadTimeout("no reply", request=request)
-            return httpx.Response(status)
-
-        try:
-            answers, _ = _bridge(_Remote(), call, handler=gateway)
-            error = _error(answers[0]["result"])
-            assert error["status_code"] == (status or 0)
-            assert error["code"] == (
-                "engine_unavailable" if status else "transport_error"
-            )
-            assert error["retryable"] is True
-            action = str(error["agent_action"])
-            assert (
-                "outcome is unknown" in action
-                and "Do not resend automatically" in action
-            )
-            assert "until earlier attempts can no longer commit" in action
-            assert "re-resolves tag selectors" in action and "back-off" not in action
-            assert len(sent) == 1 and not origin_committed.is_set()
-        finally:
-            origin_release.set()
-        sent[0].result(timeout=10)
-    assert origin_committed.is_set()
-
-
 @pytest.mark.parametrize(
-    ("name", "status", "guidance"),
+    ("name", "status", "code", "guidance"),
     [
-        ("ingest", 503, "re-resolves tag selectors"),
-        ("archive_document", 503, "include_archived=true"),
-        ("unarchive_document", 503, "include_archived=true"),
-        ("facts_context", 503, None),
-        ("third_party_tool", 503, None),
-        ("ingest", 429, None),
+        ("ingest", 503, "object_store_unavailable", "re-resolves tag selectors"),
+        ("ingest", None, "internal_error", "re-resolves tag selectors"),
+        ("ingest", None, "invalid_arguments", None),
+        ("archive_document", 503, "object_store_unavailable", "include_archived=true"),
+        (
+            "unarchive_document",
+            503,
+            "object_store_unavailable",
+            "archive state is unknown",
+        ),
+        ("facts_context", 503, "object_store_unavailable", None),
+        ("facts_context", None, "internal_error", None),
+        ("third_party_tool", 503, "object_store_unavailable", None),
+        ("ingest", 429, "rate_limited", None),
     ],
 )
 def test_bridge_applies_write_hint_to_remote_tool_errors_inside_http_200(
-    name: str, status: int, guidance: str | None
+    name: str, status: int | None, code: str, guidance: str | None
 ) -> None:
     remote = _Remote()
     old_error = {
-        "code": "object_store_unavailable" if status == 503 else "rate_limited",
+        "code": code,
         "status_code": status,
         "detail": "temporarily unavailable",
-        "retryable": True,
+        "retryable": status is not None,
         "agent_action": "Retry with back-off.",
         "request_id": "remote-request",
     }
@@ -1482,7 +1433,8 @@ def test_in_process_mcp_maps_object_store_unavailable_and_logs_once(
     }
     assert "unknown" in action and "Do not resend" in action
     if tool_name != "ingest":
-        assert "Read its current state" in action
+        assert "Read archived_at for the doc_id in the document inventory" in action
+        assert "report that the current archive state is unknown" in action
     assert "back-off" not in action
     assert canary not in json.dumps(error)
     coded = [

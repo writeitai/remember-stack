@@ -443,13 +443,16 @@ def _with_write_outcome_action(
     except json.JSONDecodeError:
         return answer
     error = envelope.get("error") if isinstance(envelope, dict) else None
-    if not isinstance(error, dict) or not isinstance(error.get("code"), str):
+    if not isinstance(error, dict) or "status_code" not in error:
         return answer
-    status = error.get("status_code")
-    if type(status) is not int:
+    code = error.get("code")
+    status = error["status_code"]
+    if not isinstance(code, str) or (status is not None and type(status) is not int):
         return answer
     name, arguments = call
-    action = write_outcome_action(status, tool_name=name, arguments=arguments)
+    action = write_outcome_action(
+        status, code=code, tool_name=name, arguments=arguments
+    )
     if action is None or error.get("agent_action") == action:
         return answer
     text = json.dumps({**envelope, "error": {**error, "agent_action": action}})

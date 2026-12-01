@@ -152,6 +152,18 @@ function diagnosticText({value}:{value:unknown}):string {
   if(value===true)return 'True';if(value===false)return 'False';
   return value!==null&&typeof value==='object'?JSON.stringify(value):String(value);
 }
+
+/** Remove echoed authorization and URL userinfo from diagnostic text. */
+function redactDiagnostic(value: string, authorization = ''): string {
+  const token = /^Bearer (.*)$/i.exec(authorization)?.[1]?.trim();
+  for (const secret of [authorization, token]) {
+    if (!secret) continue;
+    const spellings = new Set([secret, encodeURIComponent(secret), JSON.stringify(secret).slice(1, -1)]);
+    for (const spelling of spellings) value = value.replaceAll(spelling, '[redacted]');
+  }
+  return value.replace(/(https?:\/\/)[^/\s@]+@/g, '$1[redacted]@');
+}
+
 /** Decode issuer-account errors independently of engine-specific query envelopes. */
 export async function checkedAccountResponse({response, authorization}:{response:Response; authorization:string}):Promise<unknown> {
   if(response.ok)return responseJson({response});
@@ -170,13 +182,7 @@ export async function checkedAccountResponse({response, authorization}:{response
   } else if (envelope != null) {
     detail = diagnosticText({value: envelope});
   }
-  /** Remove the presenting key if the provider echoed it in a diagnostic. */
-  const redact = (value: string): string => {
-    for (const secret of [authorization, authorization.slice('Bearer '.length)]) {
-      if (secret) value = value.replaceAll(secret, '[redacted]').replaceAll(encodeURIComponent(secret), '[redacted]');
-    }
-    return value.replace(/(https?:\/\/)[^/\s@]+@/g, '$1[redacted]@');
-  };
+  const redact = (value: string): string => redactDiagnostic(value, authorization);
   if (response.status === 403 && code === 'agent_permission_disabled') {
     throw new AgentPermissionDisabled({
       detail: redact(detail),
@@ -188,7 +194,11 @@ export async function checkedAccountResponse({response, authorization}:{response
 }
 
 /** Decode exact public errors at their bound status, without generic retry policy. */
-export async function checkedResponse({ response, path }: { response: Response; path: string }): Promise<unknown> {
+export async function checkedResponse({ response, path, authorization }: {
+  response: Response;
+  path: string;
+  authorization?: string;
+}): Promise<unknown> {
   if (response.ok) return responseJson({ response });
   const text = await response.text();
   let payload: unknown;
@@ -234,7 +244,10 @@ export async function checkedResponse({ response, path }: { response: Response; 
       ) {
         const { message, version_id, version_key } = detailObject;
         throw new VersionKeyConflict({
-          detail: typeof message === 'string' && message ? message : 'version_key_conflict',
+          detail: redactDiagnostic(
+            typeof message === 'string' && message ? message : 'version_key_conflict',
+            authorization,
+          ),
           versionId: version_id.toLowerCase(),
           versionKey: version_key,
         });

@@ -160,7 +160,7 @@ def map_error(
     """Map a failure and give write-specific guidance when the tool is known."""
     mapped = _map_error(error)
     action = write_outcome_action(
-        mapped.status_code, tool_name=tool_name, arguments=arguments
+        mapped.status_code, code=mapped.code, tool_name=tool_name, arguments=arguments
     )
     return replace(mapped, agent_action=action) if action is not None else mapped
 
@@ -168,10 +168,18 @@ def map_error(
 def write_outcome_action(
     status_code: int | None,
     *,
+    code: str,
     tool_name: str | None,
     arguments: Mapping[str, object] | None = None,
 ) -> str | None:
     """Give write-specific guidance after a transport or server failure."""
+    # In-process ingest can fail while cleaning up the original after commit.
+    if (
+        tool_name == INGEST_TOOL_NAME
+        and status_code is None
+        and code == "internal_error"
+    ):
+        return _unknown_ingest_action(arguments or {})
     if not write_outcome_unknown(status_code):
         return None
     if tool_name == INGEST_TOOL_NAME:
@@ -180,8 +188,11 @@ def write_outcome_action(
         return (
             "Tell the user the archive state change has an unknown outcome."
             " Do not resend. Another caller may have changed the archive state."
-            " Read its current state with search_documents (include_archived=true)"
-            " and report it to the user."
+            " Read archived_at for the doc_id in the document inventory"
+            " (GET /documents?include_archived=true) if available. Otherwise,"
+            " call search_documents with that doc_id in doc_ids and include_archived=true."
+            " Report the current state if found. If there is no match, report"
+            " that the current archive state is unknown."
         )
     return None
 

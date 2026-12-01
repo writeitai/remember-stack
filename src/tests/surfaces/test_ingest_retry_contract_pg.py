@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from collections.abc import Iterator
+from concurrent.futures import Future
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
 from functools import partial
@@ -18,6 +19,7 @@ from uuid import UUID
 
 from alembic import command
 from alembic.config import Config
+from botocore.exceptions import ClientError
 from fastapi.testclient import TestClient
 import httpx
 from pydantic import ValidationError
@@ -30,6 +32,7 @@ from remember import Client
 from remember import MemoryApiError
 from remember import VersionKeyConflict
 from remember.mcp_bridge import McpBridge
+from remember.models import DocumentSearchFilters
 from remember.models import IngestedVersion
 from remember.models import TagCreate
 from rememberstack.adapters import OpenRouterSettings
@@ -49,6 +52,8 @@ from rememberstack.profiles.selfhost import _SelfHostDocumentArchive
 from rememberstack.profiles.selfhost_forget import SelfHostForgetRequests
 from rememberstack.spine import DeploymentBootstrapper
 from rememberstack.spine import DocumentCatalog
+from rememberstack.spine import DocumentInventory
+from rememberstack.spine import DocumentSearch
 from rememberstack.spine import ForgetCatalog
 from rememberstack.spine import WorkLedger
 from rememberstack.spine import WorkLedgerSettings
@@ -127,6 +132,14 @@ class _RawStore(LocalFSObjectStore):
         keep: tuple[ObjectKey, ...] = (),
     ) -> int:
         failure, self.fail_purge = self.fail_purge, None
+        if failure == "access-denied":
+            raise ClientError(
+                error_response={
+                    "Error": {"Code": "AccessDenied", "Message": "Access Denied"},
+                    "ResponseMetadata": {"HTTPStatusCode": 403},
+                },
+                operation_name="DeleteObject",
+            )
         if failure == "before-delete":
             raise _outage("DeleteObject")
         removed = super().purge_objects(
@@ -171,6 +184,8 @@ class _Rig:
                 engine=cast(QueryEngine, object()),
                 deployment_id=_DEPLOYMENT,
                 ingest=self.ingestor,
+                documents=DocumentInventory(engine=engine),
+                document_search=DocumentSearch(engine=engine),
                 tags=self.tags,
                 effective_time=EffectiveTimeCatalog(engine=engine),
                 forget=SelfHostForgetRequests(engine=engine),
@@ -695,6 +710,8 @@ def _call_tool(
     arguments: dict[str, object],
     *,
     archive: _SelfHostDocumentArchive | None = None,
+    gateway: Callable[[httpx.Request, Callable[[], httpx.Response]], httpx.Response]
+    | None = None,
 ) -> dict[str, object]:
     """Call the composed MCP server directly or through the real stdio bridge."""
     server = OperationMcpServer(
@@ -711,14 +728,18 @@ def _call_tool(
         def remote(request: httpx.Request) -> httpx.Response:
             message = json.loads(request.content)
             calls.append(message)
-            return httpx.Response(
-                200,
-                json={
-                    "jsonrpc": "2.0",
-                    "id": message["id"],
-                    "result": server.call_tool(**message["params"]),
-                },
-            )
+
+            def origin() -> httpx.Response:
+                return httpx.Response(
+                    200,
+                    json={
+                        "jsonrpc": "2.0",
+                        "id": message["id"],
+                        "result": server.call_tool(**message["params"]),
+                    },
+                )
+
+            return origin() if gateway is None else gateway(request, origin)
 
         output = StringIO()
         bridge = McpBridge(
@@ -739,6 +760,116 @@ def _call_tool(
     assert result["isError"] is True
     content = cast(list[dict[str, str]], result["content"])
     return json.loads(content[0]["text"])["error"]
+
+
+@pytest.mark.parametrize("status", [504, None], ids=["gateway-504", "read-timeout"])
+def test_bridge_reports_unknown_ingest_while_origin_can_still_commit(
+    rig: _Rig, status: int | None
+) -> None:
+    doc = rig.doc_id("Y")
+    started, release = _pause_after_write(rig)
+    sent: list[Future[httpx.Response]] = []
+    with ThreadPoolExecutor(max_workers=1) as pool:
+
+        def gateway(
+            request: httpx.Request, origin: Callable[[], httpx.Response]
+        ) -> httpx.Response:
+            sent.append(pool.submit(origin))
+            assert started.wait(30), "origin did not reach raw storage"
+            if status is None:
+                raise httpx.ReadTimeout("no reply", request=request)
+            return httpx.Response(status)
+
+        try:
+            error = _call_tool(
+                rig,
+                "bridge",
+                "ingest",
+                {
+                    "text": _A.decode(),
+                    "filename": "policy.md",
+                    "source_kind": _KIND,
+                    "source_ref": "Y",
+                    "version_key": "edition-a",
+                },
+                gateway=gateway,
+            )
+            assert error["status_code"] == (status or 0)
+            assert error["code"] == (
+                "engine_unavailable" if status else "transport_error"
+            )
+            assert error["retryable"] is True
+            action = str(error["agent_action"])
+            assert (
+                "outcome is unknown" in action
+                and "Do not resend automatically" in action
+            )
+            assert "until earlier attempts can no longer commit" in action
+            assert "re-resolves tag selectors" in action and "back-off" not in action
+            assert len(sent) == 1 and not sent[0].done()
+            assert rig.versions(doc) == []
+            assert rig.work_count() == 0
+            assert rig.objects() == {_key(doc, _A): _A}
+        finally:
+            release.set()
+        reply = sent[0].result(timeout=30)
+
+    assert reply.status_code == 200
+    result = reply.json()["result"]
+    assert result["isError"] is False
+    receipt = json.loads(result["content"][0]["text"])
+    assert receipt["deployment_id"] == str(_DEPLOYMENT)
+    assert receipt["doc_id"] == str(doc)
+    assert receipt["created"] is True
+    assert receipt["content_hash"] == _hash(_A)
+    version_id = UUID(receipt["version_id"])
+    assert rig.versions(doc) == [(version_id, _hash(_A), "edition-a")]
+    with rig.engine.connect() as connection:
+        work = connection.execute(
+            text(
+                "SELECT target_id, stage, status FROM processing_state"
+                " WHERE deployment_id = :deployment_id"
+            ),
+            {"deployment_id": _DEPLOYMENT},
+        ).one()
+    assert tuple(work) == (version_id, "convert", "pending")
+    assert rig.objects() == {_key(doc, _A): _A}
+
+
+@pytest.mark.parametrize("mode", ["in-process", "bridge"])
+def test_mcp_ingest_reports_unknown_outcome_after_internal_cleanup_failure(
+    rig: _Rig, mode: str
+) -> None:
+    rig.ingest("X", _A)
+    x, y = rig.doc_id("X"), rig.doc_id("Y")
+    rig.raw.fail_purge = "access-denied"
+    error = _call_tool(
+        rig,
+        mode,
+        "ingest",
+        {
+            "text": _A.decode(),
+            "filename": "policy.md",
+            "source_kind": _KIND,
+            "source_ref": "Y",
+            "version_key": "edition-a",
+        },
+    )
+
+    action = str(error.pop("agent_action"))
+    assert error == {
+        "code": "internal_error",
+        "status_code": None,
+        "detail": "Unexpected internal failure; the server logged the details.",
+        "retryable": False,
+    }
+    assert "ingest outcome is unknown" in action
+    assert "Do not resend automatically" in action
+    assert "until earlier attempts can no longer commit" in action
+    [(_, content_hash, version_key)] = rig.versions(y)
+    assert (content_hash, version_key) == (_hash(_A), "edition-a")
+    assert rig.work_count() == 2
+    assert rig.objects() == {_key(x, _A): _A, _key(y, _A): _A}
 
 
 @pytest.mark.parametrize("mode", ["in-process", "bridge"])
@@ -857,7 +988,7 @@ def test_keyed_mcp_ingest_reports_that_replay_can_undo_metadata_changes(
 def test_mcp_archive_unknown_outcome_with_intervening_unarchive(
     rig: _Rig, mode: str
 ) -> None:
-    rig.ingest("Y", _A)
+    rig.ingest("Y", _A, effective_from="2099-01-01T00:00:00Z")
     doc = rig.doc_id("Y")
     publisher = rig.profile.corpus_publisher()
 
@@ -875,16 +1006,22 @@ def test_mcp_archive_unknown_outcome_with_intervening_unarchive(
         error = _call_tool(
             rig, mode, "archive_document", {"doc_id": str(doc)}, archive=port
         )
-    with rig.engine.connect() as connection:
-        archived_at = text("SELECT archived_at FROM documents WHERE doc_id = :doc")
-        assert connection.execute(archived_at, {"doc": doc}).scalar_one() is not None
+    sdk = Client(client=rig.http)
+    assert not sdk.list_documents().documents
+    [archived] = sdk.list_documents(include_archived=True).documents
+    assert archived.doc_id == doc and archived.archived_at is not None
+    assert not sdk.search_documents(
+        filters=DocumentSearchFilters(doc_ids=(doc,), include_archived=True)
+    ).documents
     port.unarchive_document(deployment_id=_DEPLOYMENT, doc_id=doc)
-    with rig.engine.connect() as connection:
-        assert connection.execute(archived_at, {"doc": doc}).scalar_one() is None
+    [unarchived] = sdk.list_documents(include_archived=True).documents
+    assert unarchived.doc_id == doc and unarchived.archived_at is None
     action = str(error["agent_action"])
     assert error["code"] == "object_store_unavailable"
     assert "unknown outcome" in action and "Do not resend" in action
-    assert "include_archived=true" in action and "report it to the user" in action
+    assert "GET /documents?include_archived=true" in action
+    assert "doc_id in doc_ids and include_archived=true" in action
+    assert "report that the current archive state is unknown" in action
 
 
 @pytest.mark.parametrize("name", ["archive_document", "unarchive_document"])
@@ -926,7 +1063,8 @@ def test_in_process_mcp_archive_reports_post_commit_publication_failure(
     assert (error["code"], error["status_code"]) == ("archive_publication_failed", 500)
     action = str(error["agent_action"])
     assert "unknown outcome" in action and "Do not resend" in action
-    assert "include_archived=true" in action and "report it to the user" in action
+    assert "include_archived=true" in action
+    assert "report that the current archive state is unknown" in action
     assert canary not in str(error) and canary not in caplog.text
     records = [
         record

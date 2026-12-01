@@ -255,8 +255,11 @@ def _unknown_write_action(args: argparse.Namespace) -> str | None:
                 " Decide afresh whether to re-add the document. Rerunning reads the file again."
             )
         retry_hint = (
-            "If you rerun, reuse the same --version-key, original bytes and parameters,"
-            " and keep tag bindings stable through registration."
+            "Confirm the same doc_id has been retained since the first attempt,"
+            " serialize every write to the document until earlier attempts can no"
+            " longer commit, and keep tag bindings stable through registration."
+            " Only then, if you rerun, reuse the same --version-key, original bytes"
+            " and parameters."
             if args.version_key is not None
             else "Do not add a version key to a retry."
         )
@@ -268,8 +271,10 @@ def _unknown_write_action(args: argparse.Namespace) -> str | None:
     if args.command == "documents":
         if args.documents_command in {"archive", "unarchive"}:
             return (
-                "The archive state change has an unknown outcome. Check the document's"
-                " current archive state before deciding whether to rerun. Another caller may have changed it."
+                "The archive state change has an unknown outcome. Check the current"
+                " archive state with `remember documents list --include-archived`."
+                " Page to the document's doc_id and read archived_at before deciding"
+                " whether to rerun. Another caller may have changed it."
             )
         if args.documents_command == "set-references":
             return (
