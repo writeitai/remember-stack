@@ -1,6 +1,6 @@
 # Transient object-store unavailability (D165)
 
-**Status:** accepted; implemented. §6 amended 2026-12-01 (accepted; not yet implemented).
+**Status:** accepted; implemented. §6 amended and implemented 2026-12-01.
 **Date:** 2026-11-29
 **Decision log:** [**D165**](../../decisions.md#d165-classify-transient-object-store-failures-as-objectstoreunavailableerror)
 **Amends:** [Error reporting contract (D158)](error_reporting_contract_design.md), [E0 files & corpus filesystem (§2, §5, §6.5)](e0_files_design.md), [TypeScript client (§4)](typescript_client_design.md), [Archive and forget (D159 §3.3, §3.6)](archive_and_forget_design.md), [D147 direct-upload registration](../../decisions.md#d147-a-deployments-engine-is-built-from-explicit-settings-and-can-run-beside-others-in-one-process)
@@ -141,8 +141,8 @@ In [the worker runner](../../src/rememberstack/workers/base.py):
   terminal failures log `worker_item_failed` at `ERROR`, with the exception class.
   For a direct or chained `ObjectStoreUnavailableError`, the ledger's
   `processing_state.last_error` and the `worker.run` telemetry event carry
-  the class and available outage metadata. Corpus publication, corpus reconciliation
-  and forget also use metadata for other failures because their error messages can
+  the class and available outage metadata. Corpus publication, corpus reconciliation,
+  forget and D165 discard items (§6.3) also use metadata for other failures because their error messages can
   quote keys. The worker and forget handlers extract that metadata while catching
   the original error and release the exception before bookkeeping. A traceback
   from a failed ledger, queue or telemetry write can therefore capture local

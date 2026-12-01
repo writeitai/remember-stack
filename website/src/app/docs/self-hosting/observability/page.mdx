@@ -103,7 +103,6 @@ The main places the engine logs:
 | Closing an upload source or download body also fails. The original error still reaches the caller. | `object_store_stream_close_failed` | ERROR |
 | Cleanup during a failed local write also fails. A fixed message carries `exception_type` and `operation`, without a traceback. | `local_object_cleanup_failed` | ERROR |
 | A corpus publication source fails to close during another error. A fixed message carries `exception_type` and `source_store`, without a traceback. | `corpus_source_close_failed` | ERROR |
-| Refused upload cleanup fails after a direct-upload refusal or a byte-ingest forget race. The refusal still reaches the caller. | `stored_upload_cleanup_failed` | ERROR |
 | Closing the download stream or temporary file for a staged upload also fails. The record carries the exception class without a traceback. The original error still reaches the caller. | `stored_upload_stream_close_failed` / `stored_upload_spool_close_failed` | ERROR |
 | A forget sweep fails and schedules another sweep | `forget_sweep_failed` | ERROR |
 | Forget's profile refresh or K redaction sync fails | `forget_profile_refresh_failed` / `forget_redaction_sync_failed` | ERROR |

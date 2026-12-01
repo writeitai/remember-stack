@@ -390,9 +390,10 @@ optional retryable/requestId diagnostics (including HTTP `503`
 `object_store_unavailable` on any route, decoded with `code: 'object_store_unavailable'`
 and `retryable` from the wire boolean). RateLimited also has retryAfter in
 seconds. Hints are carried for callers; the client does not interpret them as
-permission to retry writes. Callers may safely retry `ingest` with back-off on
-retryable `503` or network errors (a `503` can arrive after commit, in which case
-the retry converges with `created: false`). ProjectResolutionError, StoredKeyRefused,
+permission to retry writes. Callers may safely retry `ingest` with back-off after
+an `object_store_unavailable` `503`: nothing was committed. After a network error
+the outcome is unknown; a `versionKey` makes a retry of a sourced ingest
+exactly-once. ProjectResolutionError, StoredKeyRefused,
 AccountApiUnavailable, IssuerError, NumericPrecisionError and RequestTimeoutError
 extend MemoryApiError, as does LayerUnavailable (status 409, code
 `layer_unavailable`, with the missing `layer`), and UnknownTag (code
