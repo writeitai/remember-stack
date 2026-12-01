@@ -62,6 +62,7 @@ from rememberstack.spine.document_metadata import observe_names_on
 from rememberstack.spine.document_metadata import record_ingest_metadata_on
 from rememberstack.spine.document_metadata import refresh_family_on
 from rememberstack.spine.effective_time import declare_at_ingest_on
+from rememberstack.spine.effective_time import period_holder_on
 from rememberstack.spine.effective_time import resolve_version_key_on
 from rememberstack.spine.forget import guard_forgotten_on
 from rememberstack.spine.forget import release_forgotten_on
@@ -509,8 +510,9 @@ class DocumentCatalog:
         """Refuse before any write what registration would refuse (D165 §6.2).
 
         Reads only: the D140 version-key ownership and, for a declared period,
-        the lineage's versioning mode. A request refused here writes nothing,
-        so resending it writes nothing either; registration checks again.
+        the lineage's versioning mode and whether another version holds that
+        start. A request refused here writes nothing, so resending it writes
+        nothing either; registration checks again.
         """
         if record.version_key is None and record.effective_from is None:
             return
@@ -537,23 +539,46 @@ class DocumentCatalog:
                     "effective periods require a snapshot lineage;"
                     f" {lineage['doc_id']} is {lineage['versioning_mode']}"
                 )
+            latest = (
+                connection.execute(
+                    _SELECT_LATEST_VERSION,
+                    {
+                        "deployment_id": record.deployment_id,
+                        "doc_id": lineage["doc_id"],
+                    },
+                )
+                .mappings()
+                .one_or_none()
+            )
             if record.version_key is not None:
-                resolve_version_key_on(
+                created = resolve_version_key_on(
                     connection=connection,
                     deployment_id=record.deployment_id,
                     doc_id=lineage["doc_id"],
                     version_key=record.version_key,
                     content_hash=record.content_hash,
-                    latest=connection.execute(
-                        _SELECT_LATEST_VERSION,
-                        {
-                            "deployment_id": record.deployment_id,
-                            "doc_id": lineage["doc_id"],
-                        },
-                    )
-                    .mappings()
-                    .one_or_none(),
+                    latest=latest,
                 )
+            else:
+                created = (
+                    latest is None
+                    or latest["content_hash"] != record.content_hash
+                    or latest["deleted_at"] is not None
+                )
+            if record.effective_from is not None:
+                holder = period_holder_on(
+                    connection=connection,
+                    deployment_id=record.deployment_id,
+                    doc_id=lineage["doc_id"],
+                    effective_from=record.effective_from,
+                )
+                # Only the version this request lands on may hold the start.
+                if holder is not None and (
+                    created or latest is None or holder != latest["version_id"]
+                ):
+                    raise EffectivePeriodConflictError(
+                        effective_from=record.effective_from, version_id=holder
+                    )
 
     def check_tags(
         self, *, deployment_id: UUID, doc_id: UUID, tags: Sequence[str]

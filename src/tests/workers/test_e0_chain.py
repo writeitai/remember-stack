@@ -7,6 +7,8 @@ currency flip). Proven against real PostgreSQL and a local-FS object store.
 
 from collections.abc import Callable
 from collections.abc import Iterator
+from datetime import datetime
+from datetime import UTC
 from decimal import Decimal
 import hashlib
 import json
@@ -39,6 +41,7 @@ from rememberstack.model import DeploymentBootstrapInput
 from rememberstack.model import DerivationRange
 from rememberstack.model import DerivedAsset
 from rememberstack.model import DocumentUpload
+from rememberstack.model import EffectivePeriodConflictError
 from rememberstack.model import IngestedVersion
 from rememberstack.model import ManifestComponent
 from rememberstack.model import ObjectKey
@@ -2423,3 +2426,44 @@ def test_a_refused_original_is_discarded_and_its_key_never_kept(
     with pytest.raises(FileNotFoundError):
         raw.read_bytes(key=refused_key)
     assert raw.read_bytes(key=ObjectKey(kept)) == second_body
+
+
+def test_a_period_conflict_is_refused_before_the_write(
+    database_engine: Engine, tmp_path: Path
+) -> None:
+    """D165 §6.2: a resent request holding another version's start writes nothing."""
+    raw = LocalFSObjectStore(root=tmp_path / "raw-period")
+    ingestor = UploadIngestor(
+        catalog=DocumentCatalog(engine=database_engine),
+        raw_store=raw,
+        admission=ForgetCatalog(engine=database_engine),
+        routable_mimes=frozenset({"text/markdown"}),
+    )
+    start = datetime(2026, 1, 1, tzinfo=UTC)
+
+    def observe(body: bytes) -> IngestedVersion:
+        return ingestor.ingest_observed(
+            deployment_id=_DEPLOYMENT_ID,
+            source_kind="drive",
+            source_ref="doc-period",
+            upload=DocumentUpload(
+                filename="policy.md",
+                mime="text/markdown",
+                content=body,
+                effective_from=start,
+            ),
+            versioning_mode="snapshot",
+            source_modified_at=None,
+            source_version_ref=None,
+            sync_cycle_id=None,
+        )
+
+    first = observe(b"# Policy\n\nFirst text.\n")
+    keys = list(raw.iter_keys(prefix=""))
+    assert observe(b"# Policy\n\nFirst text.\n").created is False  # same holder
+    for _ in range(2):
+        with pytest.raises(EffectivePeriodConflictError) as refused:
+            observe(b"# Policy\n\nSecond text.\n")
+        assert refused.value.version_id == first.version_id
+    assert list(raw.iter_keys(prefix="")) == keys
+    assert discard_items(engine=database_engine) == []

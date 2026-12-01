@@ -107,22 +107,30 @@ def pending_discards_on(
     deployment_id: UUID,
     content_hashes: tuple[str, ...],
     doc_id: UUID,
-) -> tuple[tuple[UUID, str], ...]:
-    """Unfinished items a forget purges: ``(processing_id, key)`` pairs.
+) -> tuple[tuple[UUID, str, bool], ...]:
+    """Unfinished items a forget purges: ``(processing_id, key, residue)``.
 
-    An item counts when its content hash is one of ``content_hashes`` or
+    An item is purged when its content hash is one of ``content_hashes`` or
     unknown, or when its key lies under the document's prefix (a refused
-    draft of other bytes). An item whose key was already cleared has
-    nothing left to delete.
+    draft of other bytes). Its bytes count as the forget's residue unless
+    its hash is unknown and its key lies elsewhere: an abandoned upload says
+    nothing about a late writer of this document. An item whose key was
+    already cleared has nothing left to delete.
     """
+    prefix = f"{doc_id}/"
     return tuple(
-        (row["processing_id"], str(row["key"]))
+        (
+            row["processing_id"],
+            str(row["key"]),
+            row["content_hash"] != UNKNOWN_CONTENT_HASH
+            or str(row["key"]).startswith(prefix),
+        )
         for row in connection.execute(
             _PENDING,
             {
                 "deployment_id": deployment_id,
                 "hashes": [*content_hashes, UNKNOWN_CONTENT_HASH],
-                "prefix": f"{doc_id}/",
+                "prefix": prefix,
             },
         ).mappings()
         if row["key"]
@@ -172,7 +180,7 @@ _KEPT = text(
 
 _PENDING = text(
     """
-    SELECT processing_id, payload->>'key' AS key FROM processing_state
+    SELECT processing_id, payload->>'key' AS key, content_hash FROM processing_state
     WHERE deployment_id = :deployment_id AND stage = 'discard_object'
       AND status <> 'succeeded'
       AND (content_hash = ANY(CAST(:hashes AS text[]))
