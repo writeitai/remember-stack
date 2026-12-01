@@ -58,10 +58,15 @@ slice ending at the separator. In February, `We ship  tomorrow` has the same
 normalized text, span length and origin labels. A February `07b` occurrence
 can inherit January's date despite having an exact span of its own. Rejecting
 January alone lets March's `07c` occurrence still anchor “tomorrow” to January.
-An inexact matching legacy occurrence invalidates legacy dates for that identity,
-including dates that may have passed through a retained tombstoned occurrence.
-If the inexact occurrence has been removed, there is no record linking the
-date to that window. Existing dates are immutable.
+Rejecting every legacy date for an identity with an inexact window also loses
+valid dates. A January edition can have two Shipping sections with matching
+legacy identities. One carries the exact wording `We ship  tomorrow` and the
+other ends in the truncated conditional. A February edit elsewhere preserves
+the first section's Selection key only if the exact January occurrence can
+establish that date. Check each date for an exact occurrence stamped with its
+own version's date. This accepts the duplicate's January date and rejects the
+January date carried by February alone, even if the truncated row was erased.
+Existing assignments are immutable.
 
 A new seed would discard dates for ordinary documents. Rejecting any legacy
 document with a Python-only separator would discard dates even when the spans
@@ -80,8 +85,19 @@ if legacy dates sort ahead of the corrected date and the comparison was evicted
 or the worker restarted. Persisting compatibility would require durable
 per-window metadata and lifecycle handling. Two read-only artifact fetches per
 uncached representation keep the schema free of that state. A fresh database
-statement under the lineage lock checks donor eligibility again and treats
-unseen legacy candidates as inexact for the job.
+statement under the lineage lock checks donor eligibility again. A corrected
+donor can win preflight and be deleted before the lock, exposing a legacy
+fallback that preflight skipped. Releasing the lock for one more validation pass
+preserves reuse in that race. The final locked check requires completed
+validation so repeated changes cannot keep a job in preflight indefinitely.
+
+The schema migration is additive. The worker handoff needs a coordinated cutover
+because the previous release re-blockizes an unrecognized `07c` sidecar with
+legacy offsets. It places the Terms heading in `Lead\u2028\n# Terms {#terms}\n`
+at the legacy grid's empty span `[5, 5)`. A corrected chunk or section-entry
+reader uses the heading's actual range `[6, 22)`. This can happen even after
+split writes have already been enabled. The cutover uses the deployment's
+existing stop and start controls to keep one grid per representation.
 
 `error: "upstream timeout"` carries the same failure signal as an error
 object with no data or usage. `error: null` can accompany a successful

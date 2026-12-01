@@ -12,6 +12,20 @@ stage, how many attempts, and what went wrong last. Workers claim these
 rows, retry failures, and set aside work that keeps failing. This page shows
 how to see that state and act on it.
 
+## Upgrading E0 and E1 workers
+
+Moving to blockizer `07c` is a deliberate D160 rolling-upgrade exception for
+E0/E1 workers and section-entry readers. Pause new `STRUCTURE` claims, then
+retire every previous-release `STRUCTURE` and `CHUNK` worker and every
+previous-release reader serving section history or resolved document references
+before starting this release's workers and readers. This applies even to
+deployments that already enabled hosted chunk splitting.
+
+Previous-release processes can rebuild a `07c` block grid with legacy offsets.
+If the releases overlap, affected documents can have inconsistent section and
+chunk spans until re-conversion. Follow the
+[E0 and E1 cutover steps](/docs/self-hosting/upgrades#e0-and-e1-worker-cutover).
+
 ## Running operator commands
 
 The operator commands are part of the `remember` CLI, under

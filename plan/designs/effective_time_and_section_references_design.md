@@ -548,8 +548,10 @@ reuse_identity_hash)`.
    For a `07c` receiver, inspect the [legacy windows](split_oversized_chunks_design.md#text-origin-across-the-offset-correction).
    The target block run and its immediate same-section neighbour runs must have the
    same spans and hashes in the saved grid and the corrected parse of that representation.
-   If any retained matching legacy window is inexact, reject every legacy date for that
-   identity. An exact window may have inherited the date of the inexact occurrence.
+   A legacy donor's date also requires an exact legacy occurrence of that identity
+   whose stored `text_origin_at` equals its own version date. This evidence can
+   come from a retained row of a deleted or split version. The donor itself must
+   satisfy the eligibility rules above.
    If `d` is unknown there is no eligible match;
 3. with eligible matches, the new chunk's `text_origin_at` is the smallest of their
    `text_origin_at` (ties prefer `07c`, then `version_no` and `ordinal`). Otherwise `text_origin_at = d`
@@ -566,9 +568,8 @@ A toolchain change that changes the reuse identity starts a new origin date.
 [D162](split_oversized_chunks_design.md#text-origin-across-the-offset-correction)
 keeps the `07b` seed in the `07c` identity so exact `07b` windows can preserve
 their dates. The `07` seed defines a separate origin generation. Saved-grid replay
-still uses the recorded `07` or `07b` coordinates. Legacy assignments remain as
-recorded. If an inexact legacy occurrence's rows are removed, the lookup cannot
-detect or correct dates inherited from it.
+still uses the recorded `07` or `07b` coordinates and the original date assignment.
+A legacy date has no proof if the only retained rows inherited it.
 
 **Why this is correct.** An inherited date can preserve a Selection key and keep relative expressions anchored to a date no
 later than the version's own — the date of the earliest known version, among those not dated

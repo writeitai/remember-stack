@@ -334,11 +334,11 @@ Both versions must pass the [D162 reuse gate](split_oversized_chunks_design.md#3
   block hashes, non-date header facts, consumed converter-origin hashes,
   blockizer reuse generation and the structurer/extractor versions, indexed per
   lineage. Under [D162](split_oversized_chunks_design.md#text-origin-across-the-offset-correction),
-  `07c` shares the `07b` seed. A single inexact legacy window disqualifies legacy dates
-  for that identity. The comparison covers the target and its same-section neighbours.
+  `07c` shares the `07b` seed. A legacy donor's target and same-section neighbour windows
+  must be exact, and an exact legacy occurrence of that identity must establish the
+  date by recording its own version date.
   Without an eligible donor, use this version's `source_modified_at` or `published_at`.
-  Origins are immutable and replay uses the recorded date. If an inexact source window's
-  rows have been removed, the check cannot trace a date inherited from it. The E2 header
+  Origins are immutable and replay uses the recorded date. The E2 header
   shows the same value and fresh claims take it as `asserted_at`, so relative dates
   in unchanged text stay resolved against the time the text was written, and a dated new
   version reuses its unchanged chunks (with the version's own date in the key, nearly every

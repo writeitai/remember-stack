@@ -76,7 +76,7 @@ For D140, also check the receiver's final grid awaiting insert.
 
 | Reused product | Existing lookup |
 |---|---|
-| E1 vectors | [`ChunkCatalog.replay_or_copy_embeddings`](../../src/rememberstack/spine/chunk_catalog.py#L346) |
+| E1 vectors | [`ChunkCatalog.replay_or_copy_embeddings`](../../src/rememberstack/spine/chunk_catalog.py#L357) |
 | E2 Selection | [`SelectionCatalog.prior`](../../src/rememberstack/spine/selection_catalog.py#L102-L138) |
 | E2 Claimify | [`ClaimCatalog.prior_extracted_chunk`](../../src/rememberstack/spine/claim_catalog.py#L62-L100) |
 | D140 dates | [`ChunkCatalog.save_grid`](../../src/rememberstack/spine/chunk_catalog.py#L92) |
@@ -116,23 +116,31 @@ own `document.md`. These are the chunks whose hashes enter `reuse_identity_hash`
 The comparison allows a separator elsewhere in the document and a U+2028 at EOF
 that leaves the spans unchanged.
 
-An inexact legacy window rules out all legacy donors for that identity. For example,
-a truncated January occurrence of “We ship tomorrow” can give its date to exact
-February text under `07b`. March would still anchor “tomorrow” to January if it
-accepted February alone. Check all retained legacy rows for the identity with an
-origin on or before the receiver's date, including rows of deleted or split versions
-that could have passed on their dates while eligible. Deleted or split versions
-remain ineligible to donate. Corrected donors follow the normal date and reuse checks.
+A legacy donor must be exact and its date must be established by an exact legacy
+window of the same identity. A window establishes its date when its stored
+`text_origin_at` equals its own version's date (`source_modified_at`, or
+`published_at` when absent). A retained window from a deleted or split version
+can establish an inherited date. The donor itself must pass the version-wide
+reuse gate and belong to a non-deleted version.
+
+For example, a truncated January occurrence of “We ship tomorrow” can give its
+date to exact February text under `07b`. The February window alone cannot
+establish January for a March receiver. If an exact January duplicate established
+that date, the receiver can keep it even alongside the truncated occurrence.
+Corrected donors follow the normal date and reuse checks.
 
 For a dated `07c` job whose pending grid has no split, a read-only query finds the
 legacy windows worth checking. It skips an identity when an eligible `07c` donor
 already has the earliest date. In a tie, prefer `07c` before version number and
 ordinal. Release the database connection before reading `document.md` and
-`blocks.json`. Read each distinct representation at most once per job and retain
-the immutable block comparisons in a bounded in-process cache. Under the exclusive
-lock, recheck both versions' split eligibility and donor deletion, and reject
-legacy dates for any identity with a legacy candidate that was absent from the
-preflight. This covers a concurrent previous-release worker during a rolling upgrade.
+`blocks.json`. Group windows by representation and cache the immutable block
+comparisons in a bounded in-process cache. Under the exclusive lock, recheck both
+versions' split eligibility and donor deletion. The leading legacy donor or the
+window that establishes its date may still need checking, for example if the
+corrected donor that won preflight was deleted. End the transaction and validate
+the newly needed windows outside the lock, then retry the locked step once. The
+final pass considers only eligible corrected donors and exact legacy donors
+with established dates from completed checks.
 
 When an identity loses its legacy donors, use the earliest eligible corrected
 donor or the receiving version's own date. An identity that needs a fresh date
@@ -145,19 +153,31 @@ same policy and model. Section summaries match their rendered blocks, child line
 and prompt configuration. If the repair produces a split row, apply the version-wide
 gate to vectors, Selection, Claimify and origin inheritance.
 
-Origins already assigned between legacy versions remain immutable. When the rows
-of an inexact legacy occurrence have been removed, its effect on an inherited
-date cannot be detected or corrected by this check.
+Replay uses the date saved with the chunk. A legacy date with only inherited
+occurrences is rejected even if the original inexact rows have been removed.
 
 ## 4. Rollout
 
-Add `span_kind` and its partial index online under [D160](packaging_distribution_design.md#61-migration-compatibility). Pause STRUCTURE claims and let legacy
-E1 attempts and handoffs settle. Retire outgoing CHUNK, EMBED_CHUNK, Selection, Claimify and both
-section-entry readers before enabling split writes and fit checks together. Keep the chunker
-version and work keys. Retries hand off saved grids as-is. When CONVERT retries or resumes
-after admission parking across the offset correction, reuse the committed `07`, `07b` or
-`07c` representation for the same document version, route and converter version.
-Fresh conversions write `07c`.
+Add `span_kind` and its partial index online. This release is a deliberate
+[D160](packaging_distribution_design.md#61-migration-compatibility) exception
+for E0/E1 workers and section-entry readers. A previous-release STRUCTURE or
+CHUNK worker, or a previous-release reader serving section history or resolved
+document references, re-blockizes an unrecognized `07c` sidecar with legacy
+offsets. If these processes overlap with this release, affected documents can
+have inconsistent section and chunk spans until re-conversion. This cutover
+also applies to deployments that already enabled splitting.
+
+1. Pause new STRUCTURE claims and let in-flight work and handoffs settle.
+2. Retire every previous-release STRUCTURE and CHUNK worker and both section-entry
+   readers. When enabling splitting, also retire previous-release EMBED_CHUNK,
+   Selection and Claimify workers.
+3. Start this release's workers and readers, then resume claims. When enabling
+   splitting, start split writes and embedding fit checks together.
+
+Keep the chunker version and work keys. Retries hand off saved grids as-is.
+When CONVERT retries or resumes after admission parking across the offset
+correction, reuse the committed `07`, `07b` or `07c` representation for the same
+document version, route and converter version. Fresh conversions write `07c`.
 
 The online migration connection uses `READ COMMITTED` before Alembic reads the
 revision. The column downgrade checks for split rows in a fresh statement after
@@ -229,11 +249,13 @@ pending split dates and claim IDs. Retain ordinary-edit D56 and D122 coverage.
 Race first writes for one grid. Rehearse above-cap replay, CHUNK retry after insertion and
 EMBED_CHUNK backoff. Verify that a CONVERT retry with a committed legacy grid makes no
 converter call and that fresh conversions write `07c`. Exercise exact legacy windows
-with U+2028 at EOF, a truncated same-section neighbour, and a three-version lineage
-where an exact legacy window has already inherited a truncated window's date. Verify
-that legacy artifact reads run outside the lineage lock and that a concurrently added
-legacy candidate blocks legacy donation without another artifact read. Verify that a
-corrected donor wins a date tie without consulting legacy artifacts.
+with U+2028 at EOF and a truncated same-section neighbour. Keep a date established
+by an exact duplicate and reject a date inherited only from a truncated window in
+a three-version lineage. Verify that a corrected donor wins a date tie without
+reading legacy artifacts. Delete that donor between preflight and the lineage lock
+and check that the fallback is validated outside the lock before the grid commits.
+Verify that an unchecked duplicate that ranks below the verified donor leaves
+its date usable.
 Test typed failures, retries and D55/D140 no-ops and successors, including a deleted latest version.
 
 ## Follow-ups (not part of D162)

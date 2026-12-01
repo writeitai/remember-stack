@@ -91,8 +91,10 @@ documents again. Keep your source files for this reason. See
     slug and name as they are.
 
 4. **Stop the old processes**, so no old worker runs against a database
-   that is being migrated. When upgrading to hosted chunk splitting, follow
-   the [pipeline cutover](#hosted-chunk-splitting-cutover) before this step.
+   that is being migrated. When moving to blockizer `07c`, follow the
+   [E0 and E1 worker cutover](#e0-and-e1-worker-cutover). When enabling
+   hosted chunk splitting, also follow the
+   [splitting cutover](#hosted-chunk-splitting-cutover).
 
     ```bash
     docker compose down --remove-orphans
@@ -123,21 +125,33 @@ documents again. Keep your source files for this reason. See
     `build_revision` in `/deployment` names the source commit of the image
     now serving.
 
+### E0 and E1 worker cutover
+
+The release that writes blockizer `07c` is a deliberate exception to
+D160 rolling compatibility for E0/E1 workers and section-entry readers.
+The cutover applies even if your deployment already uses hosted chunk splitting.
+Previous-release processes can rebuild the `07c` block grid with legacy offsets.
+If the releases overlap, affected documents can have inconsistent section and
+chunk spans until you re-convert them.
+
+1. Pause new `STRUCTURE` claims and let in-flight work and its handoffs finish.
+   In Compose, pause ingest submissions and drain the ingestion queue before
+   stopping the old services. The `worker-llm` service runs both `STRUCTURE`
+   and `CHUNK`.
+2. Retire every previous-release `STRUCTURE` and `CHUNK` worker and every
+   previous-release reader serving section history or resolved document
+   references, including API processes serving those reads.
+3. After migration, start this release's workers and readers, then resume ingestion.
+
 ### Hosted chunk splitting cutover
 
-This applies when passage embeddings use OpenRouter's `qwen/qwen3-embedding-8b`
-pinned to `nebius/bf16` with fallbacks off and zero data retention enabled.
-Pause new `STRUCTURE` claims and let in-flight work finish. Let the outgoing
-`CHUNK` and `EMBED_CHUNK` attempts finish and hand off their saved results.
-Compose runs these stages in one `worker-llm` service. For Compose, pause
-ingest submissions and let the existing ingestion queue drain before stopping
-the old services.
-
-Retire the old `CHUNK`, `EMBED_CHUNK`, Selection (`EXTRACT_CLAIMS`), and
-Claimify (`GROUND_CLAIMS`) workers, along with readers serving section history
-and resolved document references. Start the new workers and readers together
-after migration, then resume ingestion. The new workers enable split writes
-and embedding fit checks together and continue to use saved chunk grids.
+When first enabling hosted chunk splitting, also finish outgoing
+`EMBED_CHUNK`, Selection (`EXTRACT_CLAIMS`) and Claimify (`GROUND_CLAIMS`)
+work and retire those workers before starting the new ones. The new workers
+enable split writes and embedding fit checks together and continue to use
+saved chunk grids. This applies when passage embeddings use OpenRouter's
+`qwen/qwen3-embedding-8b` pinned to `nebius/bf16` with fallbacks off and zero
+data retention enabled.
 
 The downgrade waits for an exclusive lock, then checks for split chunks,
 including any committed during the wait. If it finds a split, rolling back

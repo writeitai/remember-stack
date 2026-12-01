@@ -7353,8 +7353,8 @@ tests cover born-digital, scanned and mixed PDFs without a text-layer escape.
 
 > [D162](#d162-split-oversized-chunks-before-embedding) amends text-origin eligibility in
 > item 5. Both versions must pass the split-version gate. The offset correction allows
-> `07c` to share the `07b` identity seed. An inexact legacy target-and-neighbour window
-> disqualifies legacy dates for the identity.
+> `07c` to share the `07b` identity seed. An exact legacy donor's date requires an exact
+> occurrence of that identity stamped with its own version date.
 > The existing identity, date and lineage checks still apply.
 
 > **D142 refinement (2026-10-21, proposed).** "Scoping is a predicate inside the ranked
@@ -8824,6 +8824,10 @@ barrier, restore replay and stop-and-remount clauses.
 
 ## D160. Keep the previous release working through migrations
 
+> [D162's worker cutover](plan/designs/split_oversized_chunks_design.md#4-rollout)
+> is a deliberate exception for E0/E1 workers and section-entry readers. The
+> `span_kind` migration is additive.
+
 **Decision (2026-11-26, binding on merge).** A release's migrations must
 preserve the reads and writes of the previous release while it runs. Add
 first. Remove or rename an object in a later release once the running code
@@ -8889,13 +8893,23 @@ Blockizer `07c` uses the parser's LF, CRLF and CR boundaries to recover exact so
 spans. CONVERT retries replay committed readings with their recorded grids.
 `07c` shares the `07b` seed for text origin. `07` has its own seed and remains
 eligible for saved-grid replay. Compare legacy target and consumed same-section
-neighbour blocks against a corrected parse of the saved Markdown. One inexact
-matching window rules out legacy dates for its identity because the date can
-have passed to later exact windows. Validate artifacts before locking the lineage,
-then recheck current eligibility and reject unchecked legacy candidates.
-Corrected donors win date ties. Past assignments remain immutable. A removed
-inexact occurrence leaves no row with which to detect its effect on inherited
-dates. Reuse follows the per-stage keys and the split-version gate.
+neighbour blocks against a corrected parse of the saved Markdown. An exact
+legacy donor's date requires an exact legacy window of that identity with
+`text_origin_at` equal to its own version's source modification or publication
+date. Corrected donors win date ties. Validate artifacts outside the lineage
+lock and recheck eligibility under it. If the leading legacy match still
+needs validation, release the lock for one more validation pass and resolve
+only checked legacy dates on the final pass. Replay uses saved dates. Reuse
+follows the per-stage keys and the split-version gate.
+
+**Worker cutover.** This release is a deliberate D160 exception for E0/E1
+workers and section-entry readers, including deployments that already enabled
+splitting. Pause new STRUCTURE claims, retire every previous-release STRUCTURE
+and CHUNK worker and all section-entry readers, then start this release's
+workers and readers. Older processes re-blockize `07c` sidecars with legacy
+offsets, so overlapping releases can leave affected documents with inconsistent
+section and chunk spans until re-conversion. Follow the
+[rollout procedure](plan/designs/split_oversized_chunks_design.md#4-rollout).
 
 [Design](plan/designs/split_oversized_chunks_design.md) ·
 [Analysis](plan/analysis/split_oversized_chunks_analysis.md) ·
