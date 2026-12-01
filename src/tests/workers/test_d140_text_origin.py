@@ -20,6 +20,7 @@ from rememberstack.adapters.testing import NoopCostMeter
 from rememberstack.core import blockize
 from rememberstack.core import BLOCKIZER_VERSION
 from rememberstack.core import ChunkerParams
+from rememberstack.core.blockizer import BLOCKIZER_VERSION_07B
 from rememberstack.core.source_passages import build_passage_catalog
 from rememberstack.core.text_origin import earliest_eligible_match
 from rememberstack.core.text_origin import resolve_text_origin
@@ -219,6 +220,19 @@ def test_toolchain_bump_is_a_reuse_boundary() -> None:
     )
 
 
+def test_blockizer_offset_fix_keeps_the_07b_origin_seed() -> None:
+    """The versioned offsets can change while matching chunk inputs inherit dates."""
+    packed = _packed(hashes=("a", "b", "c"))
+    legacy = _identity(
+        source=_source(blockizer_version=BLOCKIZER_VERSION_07B), packed=packed
+    )
+    assert _identity(source=_source(), packed=packed) == legacy
+    assert (
+        _identity(source=_source(), packed=_packed(hashes=("a", "corrected", "c")))
+        != legacy
+    )
+
+
 # -- the eligibility rule -----------------------------------------------------
 
 
@@ -351,7 +365,9 @@ class _ChunkCatalog:
         has_split: bool,
         build_records,
         chunker_version: str,
+        load_legacy_block_exactness: object,
     ) -> None:
+        del load_legacy_block_exactness
         version_date = source.source_modified_at or source.published_at
         matches = (
             self.text_origin_matches(

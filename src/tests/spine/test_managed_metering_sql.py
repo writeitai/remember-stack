@@ -26,6 +26,7 @@ from rememberstack.adapters.selfhost import LocalFSObjectStore
 from rememberstack.core import ConversionRouter
 from rememberstack.core import Converter
 from rememberstack.core import MarkdownPassthroughConverter
+from rememberstack.core.blockizer import BLOCKIZER_VERSION_07B
 from rememberstack.core.metering import normalized_character_count
 from rememberstack.model import ConversionResult
 from rememberstack.model import DeploymentBootstrapInput
@@ -51,6 +52,7 @@ from rememberstack.spine.managed_metering import MeterDrainResult
 from rememberstack.spine.readiness import PipelineReadinessCatalog
 from rememberstack.spine.settings import load_database_settings
 from rememberstack.workers import ConvertHandler
+from rememberstack.workers import e0
 from rememberstack.workers import HandlerRegistry
 from rememberstack.workers import UploadIngestor
 from rememberstack.workers import Worker
@@ -552,6 +554,33 @@ def test_text_is_read_measured_and_parked_until_both_holds_exist(
     assert again.created is False
     assert rig.meter.drain_once() == MeterDrainResult()
     assert len(rig.receipts.measurements) == 2
+
+
+def test_approval_resumes_the_saved_legacy_conversion(
+    database_engine: Engine, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    rig = _rig(
+        engine=database_engine,
+        tmp_path=tmp_path,
+        routes={"text/plain": MarkdownPassthroughConverter()},
+    )
+    version_id = rig.upload(name="legacy.txt", mime="text/plain", content=b"hello")
+    with monkeypatch.context() as legacy:
+        legacy.setattr(e0, "BLOCKIZER_VERSION", BLOCKIZER_VERSION_07B)
+        assert rig.convert() is RunResultOutcome.ADMISSION_PARKED
+    assert _convert_row(engine=database_engine, version_id=version_id)["attempts"] == 0
+
+    assert rig.meter.drain_once().measurements_accepted == 1
+    assert rig.convert() is RunResultOutcome.SUCCEEDED
+    assert _structure_count(engine=database_engine, version_id=version_id) == 1
+    with database_engine.connect() as connection:
+        saved = connection.execute(
+            text(
+                "SELECT blockizer_version FROM document_representations WHERE version_id = :id"
+            ),
+            {"id": version_id},
+        ).scalar_one()
+    assert saved == BLOCKIZER_VERSION_07B
 
 
 def test_a_pdf_is_counted_before_ocr_and_ocr_waits_for_approval(

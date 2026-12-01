@@ -833,8 +833,21 @@ passages take 2024 and are read afresh; nothing already stamped is re-dated.
 Passages of forgotten versions are never drawn on, and the date is recorded
 once and never changes. `chunks_live.text_origin_at` in the
 [query space](https://remember.dev/docs/reference/query-space#chunks_live) shows it. Passages
-written by an earlier release have no recorded origin, so the first new
-version of each document after an upgrade is read in full once.
+saved before text origin tracking have no date to pass on.
+
+Across the Markdown offset fix, a passage on an older block grid can pass
+on its date if every block in the passage and its immediate same-section
+neighbors has the same span and block hash as in the corrected parse of
+that reading. To establish the date, a matching occurrence on the corrected
+grid or an older grid that passes the same check must have recorded the date
+as its own version's date (`source_modified_at`, or `published_at` when
+absent). A retained occurrence can establish the date even if its version was
+soft-deleted or another matching occurrence was truncated. The donor itself
+must belong to a non-deleted version.
+
+The engine applies the same span and hash check to a saved older conversion
+when it first reaches chunking after the upgrade. A passage uses its own
+version's date if its saved window fails the check or if no donor qualifies.
 
 ## Re-ingesting the same bytes: `created=false`
 
@@ -3499,6 +3512,12 @@ Source: https://remember.dev/docs/guides/file-types
 RememberStack reads text. Every document is turned into Markdown before
 anything else happens, so what a deployment accepts depends on which
 formats it can turn into Markdown.
+
+For conversions using blockizer `07c`, Markdown table spans follow LF, CRLF
+or CR row endings. A Unicode line separator such as U+2028 inside a cell
+stays part of that cell's text, including when a large table is split into
+searchable passages. Saved readings keep their original block grid when
+chunked after an upgrade.
 
 ## At a glance
 
@@ -9218,6 +9237,32 @@ stage, how many attempts, and what went wrong last. Workers claim these
 rows, retry failures, and set aside work that keeps failing. This page shows
 how to see that state and act on it.
 
+## Upgrading to blockizer 07c
+
+Previous-release `STRUCTURE`, `CHUNK`, Selection (`EXTRACT_CLAIMS`) and
+Claimify (`GROUND_CLAIMS`) workers and the section-index backfill
+(`SectionIndexBackfill`, run by `setup`) rebuild unrecognized `07c` sidecars
+with legacy offsets. A previous-release `CONVERT` worker can miss a committed
+`07c` reading on retry.
+
+Pause ingestion and let in-flight work and handoffs finish. Pause work claims
+by retiring the previous-release workers for all five stages. Finish or stop
+all previous-release `setup` and standalone `SectionIndexBackfill` runners
+before starting the new workers. This applies even if your deployment already
+uses hosted chunk splitting.
+
+If a previous-release worker or backfill runner is still running when `07c`
+work is queued, pause ingestion and work claims and retire it. Resume
+untouched work on the new release. If an old process may have handled the
+work, restore the pre-cutover database and object store together and repeat
+the upgrade.
+[Blockizer cutover and rollback steps](https://remember.dev/docs/self-hosting/upgrades#blockizer-07c-cutover).
+
+When first enabling hosted chunk splitting, also drain and retire
+previous-release `EMBED_CHUNK` workers and retire previous-release readers
+serving section history or resolved document references before split writes.
+[Hosted chunk splitting cutover](https://remember.dev/docs/self-hosting/upgrades#hosted-chunk-splitting-cutover).
+
 ## Running operator commands
 
 The operator commands are part of the `remember` CLI, under
@@ -9274,10 +9319,10 @@ entries (default 20).
 
 When a stage fails on an item:
 
-- A **retryable** failure, such as a provider timeout or a `5xx`, is retried
-  after a back-off: 2 seconds after the first failure, doubling each time,
-  never more than 60 seconds
+- A **retryable** failure normally waits 2 seconds after the first failure,
+  doubling each time up to 60 seconds
   (`REMEMBERSTACK_WORK_RETRY_BACKOFF_BASE_S`, `REMEMBERSTACK_WORK_RETRY_BACKOFF_MAX_S`).
+  Dependency outages such as provider timeouts use a longer, staggered delay.
 - An item gets **3 attempts** in total: the first try and two retries.
 - A **non-retryable** failure, such as a file that cannot be converted,
   goes straight to the dead letters.
@@ -9297,8 +9342,14 @@ With Qwen3-Embedding-8B pinned to OpenRouter's `nebius/bf16` route with zero
 data retention and fallbacks off, new chunk grids split passages that exceed
 16,384 model tokens. Adding the same sole host to the provider order also
 activates these checks. Error-only HTTP 200 capacity responses can retry even
-when they carry a request ID. An input above the ceiling or an explicit size code from
-OpenRouter or its upstream provider dead-letters as `embedding.input_too_large`.
+when they carry a request ID. If the reply carries an inner `402` with
+`in_flight_budget_exhausted`, the adapter uses its bounded credit-reservation
+retry and honors `Retry-After` within that bound. Other HTTP 200 replies that
+report an error without vectors or usage use the stage's retry budget. A timeout code of
+`408` inside the reply uses dependency backoff and appears in `last_error`.
+Without a valid inner HTTP status, the error is reported as status `200`.
+An input above the ceiling or an explicit size code from OpenRouter or its
+upstream provider dead-letters as `embedding.input_too_large`.
 The size code takes precedence over a wrapper's generic rejection or capacity status.
 Other explicit per-input rejections dead-letter as `embedding.input_rejected`,
 including an upstream `invalid_embedding_input` wrapped in HTTP 502.
@@ -10429,8 +10480,10 @@ documents again. Keep your source files for this reason. See
     slug and name as they are.
 
 4. **Stop the old processes**, so no old worker runs against a database
-   that is being migrated. When upgrading to hosted chunk splitting, follow
-   the [pipeline cutover](#hosted-chunk-splitting-cutover) before this step.
+   that is being migrated. When moving to blockizer `07c`, follow the
+   [blockizer cutover](#blockizer-07c-cutover). When enabling
+   hosted chunk splitting, also follow the
+   [splitting cutover](#hosted-chunk-splitting-cutover).
 
     ```bash
     docker compose down --remove-orphans
@@ -10461,21 +10514,59 @@ documents again. Keep your source files for this reason. See
     `build_revision` in `/deployment` names the source commit of the image
     now serving.
 
+### Blockizer 07c cutover
+
+The release that writes blockizer `07c` is a deliberate exception to
+D160 rolling compatibility even when your deployment already uses hosted
+chunk splitting. Previous-release `STRUCTURE`, `CHUNK`, Selection
+(`EXTRACT_CLAIMS`) and Claimify (`GROUND_CLAIMS`) workers and the
+section-index backfill (`SectionIndexBackfill`, run by `setup`) rebuild
+unrecognized `07c` sidecars with legacy offsets. This can produce inconsistent
+section and chunk spans or incomplete source passages for extraction. A
+previous-release `CONVERT` worker can miss a committed `07c` reading on retry
+and run the conversion again.
+
+1. Pause ingest submissions and let in-flight work and its handoffs finish
+   for all five stages on the previous release. Keep the new workers stopped
+   during this drain.
+2. Pause work claims by retiring all previous-release workers for those
+   stages. In Compose, `worker-convert` runs `CONVERT` and `worker-llm` runs
+   the other four stages. Finish or stop every previous-release `setup` or
+   standalone `SectionIndexBackfill` runner and keep them stopped.
+3. If you are also [enabling hosted chunk splitting](#hosted-chunk-splitting-cutover),
+   complete that cutover before starting the new workers. Run this release's
+   `setup` and start its workers, then resume work claims and ingestion.
+
+If you find a previous-release worker or backfill runner after `07c` work is
+queued, pause ingestion and work claims and retire the old process. If you
+can verify that the previous release left the `07c` work untouched, finish
+the cutover and let the new workers run the queue. If an old process may have
+handled it, restore the database and object store together from
+[the pre-cutover backup](#back-up).
+Repeat the cutover and resubmit work received since the backup from its sources.
+Normal retries replay committed outputs, including their recorded spans and
+claims.
+
+To roll back after writing any `07c` representations, including unsplit ones,
+stop the upgraded stack with `docker compose down --remove-orphans`. Check
+out the previous release's tag and use its `compose.yaml` and image tags
+throughout the [paired restore](#a-cold-backup-of-the-volumes), including when
+you run `docker compose up`.
+
 ### Hosted chunk splitting cutover
 
-This applies when passage embeddings use OpenRouter's `qwen/qwen3-embedding-8b`
-pinned to `nebius/bf16` with fallbacks off and zero data retention enabled.
-Pause new `STRUCTURE` claims and let in-flight work finish. Let the outgoing
-`CHUNK` and `EMBED_CHUNK` attempts finish and hand off their saved results.
-Compose runs these stages in one `worker-llm` service. For Compose, pause
-ingest submissions and let the existing ingestion queue drain before stopping
-the old services.
+When first enabling hosted chunk splitting, also drain `EMBED_CHUNK` work
+and retire previous-release workers for that stage before starting the new
+workers. Retire previous-release readers serving section history or resolved
+document references, including API processes serving those reads, before the
+first split writes. These readers use PostgreSQL to find the chunk containing
+the section's start. Older queries match only by block ordinal, which several
+pieces of a split block can share.
 
-Retire the old `CHUNK`, `EMBED_CHUNK`, Selection (`EXTRACT_CLAIMS`), and
-Claimify (`GROUND_CLAIMS`) workers, along with readers serving section history
-and resolved document references. Start the new workers and readers together
-after migration, then resume ingestion. The new workers enable split writes
-and embedding fit checks together and continue to use saved chunk grids.
+The new workers enable split writes and embedding fit checks together and
+continue to use saved chunk grids. This applies when passage embeddings use
+OpenRouter's `qwen/qwen3-embedding-8b` pinned to `nebius/bf16` with fallbacks off
+and zero data retention enabled.
 
 The downgrade waits for an exclusive lock, then checks for split chunks,
 including any committed during the wait. If it finds a split, rolling back
@@ -10606,7 +10697,8 @@ docker compose start
 Keep the `backup/` directory and your `.env` together: a restore needs the
 same deployment id and the same database and object-store credentials.
 
-To restore, put the volumes back with the same `.env`:
+To restore, put the volumes back with the same `.env`. Run the following
+commands with the Compose file and images for the release you intend to start.
 
 ```bash
 docker compose down

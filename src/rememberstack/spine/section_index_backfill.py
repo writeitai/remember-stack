@@ -19,9 +19,9 @@ from sqlalchemy import text
 from sqlalchemy.engine import Engine
 from sqlalchemy.engine import RowMapping
 
-from rememberstack.core import BLOCKIZER_VERSION
 from rememberstack.core import blocks_from_sidecar
 from rememberstack.core import reindexed_sections
+from rememberstack.core.blockizer import can_load_stored_blocks
 from rememberstack.model import Block
 from rememberstack.model import ObjectKey
 from rememberstack.model import SnappedSection
@@ -148,12 +148,12 @@ class SectionIndexBackfill:
             return result.rowcount
 
     def _blocks(self, *, blocks_uri: str, markdown_uri: str) -> tuple[Block, ...]:
-        """The representation's block grid, re-derived only from a stale sidecar."""
+        """Read the grid backing the section rows, fetching Markdown if needed."""
         blocks_doc = json.loads(
             self._artifact_store.read_bytes(key=ObjectKey(blocks_uri))
         )
         markdown = ""
-        if blocks_doc.get("blockizer_version") != BLOCKIZER_VERSION:
+        if not can_load_stored_blocks(blocks_doc=blocks_doc):
             markdown = self._artifact_store.read_bytes(
                 key=ObjectKey(markdown_uri)
             ).decode("utf-8")

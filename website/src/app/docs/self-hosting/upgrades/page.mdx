@@ -91,8 +91,10 @@ documents again. Keep your source files for this reason. See
     slug and name as they are.
 
 4. **Stop the old processes**, so no old worker runs against a database
-   that is being migrated. When upgrading to hosted chunk splitting, follow
-   the [pipeline cutover](#hosted-chunk-splitting-cutover) before this step.
+   that is being migrated. When moving to blockizer `07c`, follow the
+   [blockizer cutover](#blockizer-07c-cutover). When enabling
+   hosted chunk splitting, also follow the
+   [splitting cutover](#hosted-chunk-splitting-cutover).
 
     ```bash
     docker compose down --remove-orphans
@@ -123,21 +125,59 @@ documents again. Keep your source files for this reason. See
     `build_revision` in `/deployment` names the source commit of the image
     now serving.
 
+### Blockizer 07c cutover
+
+The release that writes blockizer `07c` is a deliberate exception to
+D160 rolling compatibility even when your deployment already uses hosted
+chunk splitting. Previous-release `STRUCTURE`, `CHUNK`, Selection
+(`EXTRACT_CLAIMS`) and Claimify (`GROUND_CLAIMS`) workers and the
+section-index backfill (`SectionIndexBackfill`, run by `setup`) rebuild
+unrecognized `07c` sidecars with legacy offsets. This can produce inconsistent
+section and chunk spans or incomplete source passages for extraction. A
+previous-release `CONVERT` worker can miss a committed `07c` reading on retry
+and run the conversion again.
+
+1. Pause ingest submissions and let in-flight work and its handoffs finish
+   for all five stages on the previous release. Keep the new workers stopped
+   during this drain.
+2. Pause work claims by retiring all previous-release workers for those
+   stages. In Compose, `worker-convert` runs `CONVERT` and `worker-llm` runs
+   the other four stages. Finish or stop every previous-release `setup` or
+   standalone `SectionIndexBackfill` runner and keep them stopped.
+3. If you are also [enabling hosted chunk splitting](#hosted-chunk-splitting-cutover),
+   complete that cutover before starting the new workers. Run this release's
+   `setup` and start its workers, then resume work claims and ingestion.
+
+If you find a previous-release worker or backfill runner after `07c` work is
+queued, pause ingestion and work claims and retire the old process. If you
+can verify that the previous release left the `07c` work untouched, finish
+the cutover and let the new workers run the queue. If an old process may have
+handled it, restore the database and object store together from
+[the pre-cutover backup](#back-up).
+Repeat the cutover and resubmit work received since the backup from its sources.
+Normal retries replay committed outputs, including their recorded spans and
+claims.
+
+To roll back after writing any `07c` representations, including unsplit ones,
+stop the upgraded stack with `docker compose down --remove-orphans`. Check
+out the previous release's tag and use its `compose.yaml` and image tags
+throughout the [paired restore](#a-cold-backup-of-the-volumes), including when
+you run `docker compose up`.
+
 ### Hosted chunk splitting cutover
 
-This applies when passage embeddings use OpenRouter's `qwen/qwen3-embedding-8b`
-pinned to `nebius/bf16` with fallbacks off and zero data retention enabled.
-Pause new `STRUCTURE` claims and let in-flight work finish. Let the outgoing
-`CHUNK` and `EMBED_CHUNK` attempts finish and hand off their saved results.
-Compose runs these stages in one `worker-llm` service. For Compose, pause
-ingest submissions and let the existing ingestion queue drain before stopping
-the old services.
+When first enabling hosted chunk splitting, also drain `EMBED_CHUNK` work
+and retire previous-release workers for that stage before starting the new
+workers. Retire previous-release readers serving section history or resolved
+document references, including API processes serving those reads, before the
+first split writes. These readers use PostgreSQL to find the chunk containing
+the section's start. Older queries match only by block ordinal, which several
+pieces of a split block can share.
 
-Retire the old `CHUNK`, `EMBED_CHUNK`, Selection (`EXTRACT_CLAIMS`), and
-Claimify (`GROUND_CLAIMS`) workers, along with readers serving section history
-and resolved document references. Start the new workers and readers together
-after migration, then resume ingestion. The new workers enable split writes
-and embedding fit checks together and continue to use saved chunk grids.
+The new workers enable split writes and embedding fit checks together and
+continue to use saved chunk grids. This applies when passage embeddings use
+OpenRouter's `qwen/qwen3-embedding-8b` pinned to `nebius/bf16` with fallbacks off
+and zero data retention enabled.
 
 The downgrade waits for an exclusive lock, then checks for split chunks,
 including any committed during the wait. If it finds a split, rolling back
@@ -268,7 +308,8 @@ docker compose start
 Keep the `backup/` directory and your `.env` together: a restore needs the
 same deployment id and the same database and object-store credentials.
 
-To restore, put the volumes back with the same `.env`:
+To restore, put the volumes back with the same `.env`. Run the following
+commands with the Compose file and images for the release you intend to start.
 
 ```bash
 docker compose down

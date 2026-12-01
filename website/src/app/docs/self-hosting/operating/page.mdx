@@ -12,6 +12,32 @@ stage, how many attempts, and what went wrong last. Workers claim these
 rows, retry failures, and set aside work that keeps failing. This page shows
 how to see that state and act on it.
 
+## Upgrading to blockizer 07c
+
+Previous-release `STRUCTURE`, `CHUNK`, Selection (`EXTRACT_CLAIMS`) and
+Claimify (`GROUND_CLAIMS`) workers and the section-index backfill
+(`SectionIndexBackfill`, run by `setup`) rebuild unrecognized `07c` sidecars
+with legacy offsets. A previous-release `CONVERT` worker can miss a committed
+`07c` reading on retry.
+
+Pause ingestion and let in-flight work and handoffs finish. Pause work claims
+by retiring the previous-release workers for all five stages. Finish or stop
+all previous-release `setup` and standalone `SectionIndexBackfill` runners
+before starting the new workers. This applies even if your deployment already
+uses hosted chunk splitting.
+
+If a previous-release worker or backfill runner is still running when `07c`
+work is queued, pause ingestion and work claims and retire it. Resume
+untouched work on the new release. If an old process may have handled the
+work, restore the pre-cutover database and object store together and repeat
+the upgrade.
+[Blockizer cutover and rollback steps](/docs/self-hosting/upgrades#blockizer-07c-cutover).
+
+When first enabling hosted chunk splitting, also drain and retire
+previous-release `EMBED_CHUNK` workers and retire previous-release readers
+serving section history or resolved document references before split writes.
+[Hosted chunk splitting cutover](/docs/self-hosting/upgrades#hosted-chunk-splitting-cutover).
+
 ## Running operator commands
 
 The operator commands are part of the `remember` CLI, under
@@ -68,10 +94,10 @@ entries (default 20).
 
 When a stage fails on an item:
 
-- A **retryable** failure, such as a provider timeout or a `5xx`, is retried
-  after a back-off: 2 seconds after the first failure, doubling each time,
-  never more than 60 seconds
+- A **retryable** failure normally waits 2 seconds after the first failure,
+  doubling each time up to 60 seconds
   (`REMEMBERSTACK_WORK_RETRY_BACKOFF_BASE_S`, `REMEMBERSTACK_WORK_RETRY_BACKOFF_MAX_S`).
+  Dependency outages such as provider timeouts use a longer, staggered delay.
 - An item gets **3 attempts** in total: the first try and two retries.
 - A **non-retryable** failure, such as a file that cannot be converted,
   goes straight to the dead letters.
@@ -91,8 +117,14 @@ With Qwen3-Embedding-8B pinned to OpenRouter's `nebius/bf16` route with zero
 data retention and fallbacks off, new chunk grids split passages that exceed
 16,384 model tokens. Adding the same sole host to the provider order also
 activates these checks. Error-only HTTP 200 capacity responses can retry even
-when they carry a request ID. An input above the ceiling or an explicit size code from
-OpenRouter or its upstream provider dead-letters as `embedding.input_too_large`.
+when they carry a request ID. If the reply carries an inner `402` with
+`in_flight_budget_exhausted`, the adapter uses its bounded credit-reservation
+retry and honors `Retry-After` within that bound. Other HTTP 200 replies that
+report an error without vectors or usage use the stage's retry budget. A timeout code of
+`408` inside the reply uses dependency backoff and appears in `last_error`.
+Without a valid inner HTTP status, the error is reported as status `200`.
+An input above the ceiling or an explicit size code from OpenRouter or its
+upstream provider dead-letters as `embedding.input_too_large`.
 The size code takes precedence over a wrapper's generic rejection or capacity status.
 Other explicit per-input rejections dead-letter as `embedding.input_rejected`,
 including an upstream `invalid_embedding_input` wrapped in HTTP 502.
