@@ -46,6 +46,8 @@ from tests.workers.test_corpus_reader_export_pg import _seed
 from tests.workers.test_corpus_reader_export_pg import corpus as corpus
 from tests.workers.test_corpus_reader_export_pg import engine as engine
 
+_ARCHIVE_FILENAME_CANARY = "archived-customer-agreement.pdf"
+
 
 @pytest.fixture
 def active(
@@ -287,6 +289,7 @@ def _assert_safe_archive_outage(
     assert error.provider_code == "SlowDown"
     assert error.provider_status_code == 503
     assert error.__cause__ is None
+    assert error.__context__ is None
     assert filename not in "".join(traceback.format_exception(error))
 
 
@@ -300,7 +303,7 @@ def test_archive_failure_reports_failure_and_retains_durable_retry(
 ) -> None:
     profile, source, store = active
     profile.run_projection(plane="p3")
-    filename = "archived-customer-agreement.pdf"
+    filename = _ARCHIVE_FILENAME_CANARY
 
     def fail(**kwargs: Any) -> None:
         if failure == "provider-delete":
@@ -387,24 +390,38 @@ def test_archive_failure_reports_failure_and_retains_durable_retry(
 @pytest.mark.parametrize(
     "failure_point", ["ledger", "notify", "telemetry", "lease-lost"]
 )
+@pytest.mark.parametrize("transient", [False, True], ids=["permanent", "transient"])
 def test_corpus_delete_failure_stays_out_of_bookkeeping_tracebacks(
     active,
     engine: Engine,
     monkeypatch: pytest.MonkeyPatch,
     caplog: pytest.LogCaptureFixture,
     failure_point: str,
+    transient: bool,
 ) -> None:
     profile, source, store = active
     profile.run_projection(plane="p3")
-    filename = "archived-customer-agreement.pdf"
 
     def fail_delete(**_: object) -> None:
-        raise _provider_outage(operation="DeleteObject", filename=filename)
+        if transient:
+            raise _provider_outage(
+                operation="DeleteObject", filename=_ARCHIVE_FILENAME_CANARY
+            )
+        raise ClientError(
+            {
+                "Error": {
+                    "Code": "AccessDenied",
+                    "Message": f"could not delete {_ARCHIVE_FILENAME_CANARY}",
+                },
+                "ResponseMetadata": {"HTTPStatusCode": 403},
+            },
+            "DeleteObject",
+        )
 
     monkeypatch.setattr(store, "delete", fail_delete)
     archive = profile.api_deployment().archive
     assert archive is not None
-    with pytest.raises(ObjectStoreUnavailableError):
+    with pytest.raises(ObjectStoreUnavailableError if transient else RuntimeError):
         archive.archive_document(
             deployment_id=source.deployment_id, doc_id=source.doc_id
         )
@@ -416,7 +433,9 @@ def test_corpus_delete_failure_stays_out_of_bookkeeping_tracebacks(
             raise WorkNotRunningError("the reaper took the claim back")
 
         optional_sink = Mock()
-        optional_sink.export_event.side_effect = OSError(f"sink failed for {filename}")
+        optional_sink.export_event.side_effect = OSError(
+            f"sink failed for {_ARCHIVE_FILENAME_CANARY}"
+        )
         monkeypatch.setattr(WorkLedger, "fail", lose_lease)
         monkeypatch.setattr(profile, "_error_telemetry", optional_sink)
         result = profile.run_task(processing_id=processing_id)
@@ -446,8 +465,11 @@ def test_corpus_delete_failure_stays_out_of_bookkeeping_tracebacks(
 
         assert raised.value is failure
         assert raised.value.__context__ is None
-        assert filename not in "".join(traceback.format_exception(raised.value))
-    assert filename not in caplog.text
+        captured = traceback.TracebackException.from_exception(
+            raised.value, capture_locals=True
+        )
+        assert _ARCHIVE_FILENAME_CANARY not in "".join(captured.format())
+    assert _ARCHIVE_FILENAME_CANARY not in caplog.text
 
 
 @pytest.mark.parametrize("unlink_fails", [False, True])

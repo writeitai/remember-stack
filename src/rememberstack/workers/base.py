@@ -7,6 +7,7 @@ backoff or dead-lettered.
 """
 
 from collections.abc import Callable
+from dataclasses import dataclass
 from datetime import datetime
 from datetime import UTC
 import json
@@ -120,15 +121,30 @@ def _failure_metadata(
     return metadata
 
 
-def _failure_diagnostic(*, exception: Exception, metadata: dict[str, str | int]) -> str:
+@dataclass(frozen=True)
+class _HandlerFailure:
+    """Keep only safe metadata for failures that can expose stored content."""
+
+    exception_type: str
+    retryable: bool
+    dependency_unavailable: bool
+    metadata: dict[str, str | int]
+    exception: Exception | None
+    usage: ProviderCallUsage | None
+
+
+def _failure_diagnostic(*, failure: _HandlerFailure) -> str:
     """Keep the ledger's exception-class prefix for ops inspection and grouping."""
-    if not metadata:
-        return "".join(traceback.format_exception(exception))
-    exception_type = metadata["exception_type"]
+    if failure.exception is not None:
+        return "".join(traceback.format_exception(failure.exception))
     fields = {
-        name: value for name, value in metadata.items() if name != "exception_type"
+        name: value
+        for name, value in failure.metadata.items()
+        if name != "exception_type"
     }
-    return f"{exception_type}: {json.dumps(fields)}" if fields else str(exception_type)
+    if fields:
+        return f"{failure.exception_type}: {json.dumps(fields)}"
+    return failure.exception_type
 
 
 class NoRouteHandlerError(Exception):
@@ -488,24 +504,45 @@ class Worker:
     def _run_claimed(self, *, claimed: ClaimedWork, started_ns: int) -> RunResult:
         handler = self._registry.handler_for(stage=claimed.stage)
         meter = _LedgerCostMeter(ledger=self._ledger, work=claimed)
+        failure: _HandlerFailure | AdmissionPendingError | NoRouteHandlerError
         try:
             with _LeaseRenewal(ledger=self._ledger, work=claimed):
                 outcome = handler.handle(work=claimed, meter=meter)
-        except Exception as error:  # error-contract: exempt _fail_claimed
+        except (AdmissionPendingError, NoRouteHandlerError) as error:
             failure = error
+        except Exception as error:  # error-contract: exempt _fail_claimed
+            metadata = _failure_metadata(stage=claimed.stage, exception=error)
+            retryable = not isinstance(
+                error, (NonRetryableHandlerError, ProviderAccountingError)
+            )
+            failure = _HandlerFailure(
+                exception_type=type(error).__name__,
+                retryable=retryable,
+                dependency_unavailable=retryable
+                and _dependency_unavailable(exception=error),
+                metadata=metadata,
+                exception=None if metadata else error,
+                usage=error.usage
+                if metadata and retryable and isinstance(error, ProviderCallError)
+                else None,
+            )
         else:
             return self._complete_claimed(
                 claimed=claimed, outcome=outcome, started_ns=started_ns
             )
 
-        # A ledger, queue or telemetry failure must not chain the handler's
-        # exception, which can contain provider messages or document content.
+        # A bookkeeping traceback can capture frame locals as well as chained
+        # exceptions. Protected failures carry only metadata past this point.
+        if isinstance(failure, (AdmissionPendingError, NoRouteHandlerError)):
+            return self._park_claimed(
+                claimed=claimed, started_ns=started_ns, exception=failure
+            )
         return self._fail_claimed(
             handler=handler,
             claimed=claimed,
             started_ns=started_ns,
             meter=meter,
-            exception=failure,
+            failure=failure,
         )
 
     def _park_claimed(
@@ -550,48 +587,41 @@ class Worker:
         claimed: ClaimedWork,
         started_ns: int,
         meter: CostMeterPort,
-        exception: Exception,
+        failure: _HandlerFailure,
     ) -> RunResult:
-        if isinstance(exception, (AdmissionPendingError, NoRouteHandlerError)):
-            return self._park_claimed(
-                claimed=claimed, started_ns=started_ns, exception=exception
+        if failure.retryable:
+            self._record_failed_provider_usage(
+                meter=meter, exception=failure.exception, usage=failure.usage
             )
-
-        retryable = not isinstance(
-            exception, (NonRetryableHandlerError, ProviderAccountingError)
-        )
-        if retryable:
-            self._record_failed_provider_usage(meter=meter, exception=exception)
-        metadata = _failure_metadata(stage=claimed.stage, exception=exception)
-        diagnostic = _failure_diagnostic(exception=exception, metadata=metadata)
+        diagnostic = _failure_diagnostic(failure=failure)
         try:
             retry_at = self._ledger.fail(
                 processing_id=claimed.processing_id,
                 attempt=claimed.attempt,
                 error=diagnostic,
-                retryable=retryable,
-                dependency_unavailable=retryable
-                and _dependency_unavailable(exception=exception),
+                retryable=failure.retryable,
+                dependency_unavailable=failure.dependency_unavailable,
             )
         except WorkNotRunningError:
             # The reaper owns the outcome and logs its own ERROR if it
             # dead-letters the item.
             return self._lease_lost(
-                claimed=claimed, started_ns=started_ns, failure=exception
+                claimed=claimed,
+                started_ns=started_ns,
+                exception_type=failure.exception_type,
             )
 
         # D158: retries log a WARNING. The terminal transition is the item's
         # one ERROR. Provider text can quote the document.
-        exception_type = type(exception).__name__
         if retry_at is None:
             outcome = RunResultOutcome.DEAD_LETTERED
             _logger.error(
                 "worker item failed with no retry left"
-                if retryable
+                if failure.retryable
                 else "non-retryable worker item failure",
                 extra={
                     "error_code": "worker_item_failed",
-                    "exception_type": exception_type,
+                    "exception_type": failure.exception_type,
                     "processing_id": str(claimed.processing_id),
                     "stage": claimed.stage.value,
                     "attempt": claimed.attempt,
@@ -600,7 +630,9 @@ class Worker:
             self._finalize_terminal_failure(
                 handler=handler,
                 claimed=claimed,
-                error=diagnostic if metadata else str(exception),
+                error=(
+                    diagnostic if failure.exception is None else str(failure.exception)
+                ),
             )
         else:
             outcome = RunResultOutcome.RETRY_SCHEDULED
@@ -608,7 +640,7 @@ class Worker:
                 "retryable worker item failure",
                 extra={
                     "error_code": "worker_item_retry",
-                    "exception_type": exception_type,
+                    "exception_type": failure.exception_type,
                     "processing_id": str(claimed.processing_id),
                     "stage": claimed.stage.value,
                     "attempt": claimed.attempt,
@@ -634,8 +666,7 @@ class Worker:
                 outcome=outcome,
                 started_ns=started_ns,
             ),
-            exception=exception,
-            metadata=metadata,
+            failure=failure,
         )
         return RunResult(processing_id=claimed.processing_id, outcome=outcome)
 
@@ -770,18 +801,22 @@ class Worker:
         return expired
 
     def _lease_lost(
-        self, *, claimed: ClaimedWork, started_ns: int, failure: Exception | None = None
+        self,
+        *,
+        claimed: ClaimedWork,
+        started_ns: int,
+        exception_type: str | None = None,
     ) -> RunResult:
         """The attempt's claim was taken back while it ran; record nothing.
 
-        ``failure`` is the handler's exception when the attempt failed: the
-        reaper owns the item's outcome, so it stays a WARNING here.
+        The reaper owns the item's outcome, so the handler's result only
+        produces a WARNING here.
         """
         _logger.warning(
             "attempt finished after losing its lease; its result is discarded",
             extra={
                 "error_code": "worker_lease_lost",
-                "exception_type": None if failure is None else type(failure).__name__,
+                "exception_type": exception_type,
                 "processing_id": str(claimed.processing_id),
                 "stage": claimed.stage.value,
                 "attempt": claimed.attempt,
@@ -824,23 +859,29 @@ class Worker:
 
     @staticmethod
     def _record_failed_provider_usage(
-        *, meter: CostMeterPort, exception: Exception
+        *,
+        meter: CostMeterPort,
+        exception: Exception | None,
+        usage: ProviderCallUsage | None = None,
     ) -> None:
         """Meter a billable call whose response failed after usage was parsed."""
-        if not isinstance(exception, ProviderCallError) or exception.usage is None:
+        if isinstance(exception, ProviderCallError):
+            usage = exception.usage
+        if usage is None:
             return
         try:
             meter.record(
                 call_key="provider_failure",
                 tier="failed_response",
-                usage=exception.usage,
+                usage=usage,
                 outcome="provider_error",
             )
         except Exception as accounting_exception:  # pragma: no cover - DB outage path
-            exception.add_note(
-                "failed to persist usage from the failed provider response:"
-                f" {accounting_exception}"
-            )
+            if exception is not None:
+                exception.add_note(
+                    "failed to persist usage from the failed provider response:"
+                    f" {accounting_exception}"
+                )
             # Accounting errors may carry provider content (D158).
             _logger.error(
                 "failed to meter a usage-bearing provider exception",
@@ -856,19 +897,15 @@ class Worker:
             self._telemetry.export_event(event=event)
 
     def _export_failure(
-        self,
-        *,
-        event: TelemetryEvent,
-        exception: BaseException,
-        metadata: dict[str, str | int],
+        self, *, event: TelemetryEvent, failure: _HandlerFailure
     ) -> None:
         """Export metadata alone for failures whose exception can carry content."""
         if self._telemetry is None:
             return
-        if metadata:
+        if failure.exception is None:
             attributes = tuple(
                 TelemetryAttribute(name=name, value=value)
-                for name, value in metadata.items()
+                for name, value in failure.metadata.items()
             )
             self._telemetry.export_event(
                 event=event.model_copy(
@@ -876,7 +913,7 @@ class Worker:
                 )
             )
         else:
-            self._telemetry.export_exception(event=event, exception=exception)
+            self._telemetry.export_exception(event=event, exception=failure.exception)
 
 
 def _worker_event(

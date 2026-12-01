@@ -25,6 +25,7 @@ Every network S3 call and every `StreamingBody.read()` call in `MinIOObjectStore
    - Authentication and permissions, such as `AccessDenied`, `InvalidAccessKeyId`, `SignatureDoesNotMatch`, `ExpiredToken`, `AccountProblem`, and `AllAccessDisabled`.
    - Endpoint or region configuration, such as `AuthorizationHeaderMalformed`, `PermanentRedirect`, `IncorrectEndpoint`, and `IllegalLocationConstraintException`.
    - Bucket, key, size, request, and integrity errors, such as `NoSuchBucket`, `NoSuchKey`, `InvalidArgument`, `InvalidRequest`, `MalformedXML`, `BadDigest`, `InvalidDigest`, `EntityTooLarge`, `KeyTooLongError`, `MethodNotAllowed`, and `InvalidBucketName`.
+     MinIO's `XAmzContentChecksumMismatch` and `XAmzContentSHA256Mismatch` are also permanent. [MinIO error definitions](https://github.com/minio/minio/blob/master/cmd/api-errors.go#L1264-L1274)
    - Encryption key and configuration refusals, such as `KMS.DisabledException`, `KMS.InvalidKeyUsageException`, `KMS.KMSInvalidStateException`, `KMS.NotFoundException`, and `InvalidEncryptionAlgorithmError`. [S3 error codes](https://docs.aws.amazon.com/AmazonS3/latest/developerguide/ErrorResponses.html)
      The bundled SeaweedFS also emits `KMSKeyNotFoundException`, `KMSAccessDeniedException`, `KMSKeyDisabledException`, and `InvalidCiphertext`. [SeaweedFS 4.44 error codes](https://github.com/seaweedfs/seaweedfs/blob/4.44/weed/s3api/s3err/s3api_errors.go#L629-L648)
    - Multipart completion errors such as `InvalidPart`, `InvalidPartOrder`, `NoSuchUpload`, and `EntityTooSmall`. The provider can start a completion response with HTTP `200` and send an XML error in the body. Botocore 1.43.53 reports the embedded error as a `ClientError` with HTTP `500`. The named code determines whether the caller can retry. [S3 CompleteMultipartUpload](https://docs.aws.amazon.com/AmazonS3/latest/API/API_CompleteMultipartUpload.html)
@@ -44,7 +45,7 @@ Define `ObjectStoreUnavailableError` in [`src/rememberstack/model/object_store.p
 Contract:
 - **Base class:** Direct subclass of `Exception` (`class ObjectStoreUnavailableError(Exception):`), like `ObjectAlreadyExistsError` and `ObjectKeyEscapesRootError` — **never** `OSError`, `ConnectionError`, `TimeoutError`, `ValueError`, or `RuntimeError`. A wrong base would hijack MCP `map_error` (`(ConnectionError, TimeoutError)` → `transport_error`, `ValueError` → `invalid_arguments`), match existing `except OSError` handlers in converters and clients, trigger `e0._STORED_REFUSALS` (`(ValueError, DocumentForgottenError)`), or pull the class into `test_error_contract.FAILURE_CLASSES` subclass expansion.
 - **Fixed message (D158 Rule 4):** `"object store temporarily unavailable"`. Never interpolate `str(error)`, bucket names, object keys, endpoint URLs, or provider response bodies.
-- **Chained cause:** The adapter raises with `raise ObjectStoreUnavailableError(...) from error` so Python's `__cause__` preserves the provider or transport exception for local debugging. Workers persist and export the metadata below. In-process archive and unarchive raise a new error of the same type with those fields and suppress the provider traceback.
+- **Chained cause:** The adapter raises with `raise ObjectStoreUnavailableError(...) from error` so Python's `__cause__` preserves the provider or transport exception for local debugging. Workers persist and export the metadata below. In-process archive and unarchive carry those fields into a new error of the same type and raise it after leaving the provider exception's catch block.
 - **Content-free diagnostic attributes (D158 Rule 4):**
   - `code: ClassVar[str] = "object_store_unavailable"` (stable D158 Rule 3 literal).
   - `operation: str` — fixed S3 operation literal (e.g. `"PutObject"`, `"GetObject"`, `"HeadObject"`, `"ListObjectsV2"`, `"UploadPart"`, `"CompleteMultipartUpload"`, `"DeleteObject"`).
@@ -112,8 +113,9 @@ decoding success or rate limits, or applying route-specific handling such as
 envelope produces `MemoryApiError` with the retry hint, including `false`, and any
 request ID. Both clients redact credentials in the message and request ID before exposing
 them on the exception. An invalid envelope, including a code at the top level
-or a number where the boolean belongs, produces a plain `MemoryApiError` with the
-actual HTTP status, a fixed malformed-error diagnostic, and no code or retry hint.
+or a numeric token such as `NaN` where the boolean belongs, produces a plain
+`MemoryApiError` with the actual HTTP status, a fixed malformed-error diagnostic,
+and no code or retry hint.
 This keeps a malformed outage from refreshing host discovery or triggering readiness
 polling.
 
@@ -139,12 +141,13 @@ In [the worker runner](../../src/rememberstack/workers/base.py):
   `processing_state.last_error` and the `worker.run` telemetry event carry
   the class and available outage metadata. Corpus publication, corpus reconciliation
   and forget also use metadata for other failures because their error messages can
-  quote keys. The worker and forget handlers leave the original exception context
-  before recording failures, so a failed ledger, queue or telemetry write cannot
-  inherit a filename from the original error. K checks authored redactions outside
-  the cycle's exception context and reports a second failure with metadata while
-  preserving the cycle error. Other worker failures retain their traceback for
-  `remember ops inspect`.
+  quote keys. The worker and forget handlers extract that metadata while catching
+  the original error and release the exception before bookkeeping. A traceback
+  from a failed ledger, queue or telemetry write can therefore capture local
+  variables without picking up the original provider exception. K checks authored
+  redactions outside the cycle's exception context and reports a second failure
+  with metadata while preserving the cycle error. Other worker failures retain
+  their traceback for `remember ops inspect`.
 
 ---
 

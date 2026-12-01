@@ -1,15 +1,24 @@
 {
-  "api_key": "fixture-outage+key",
+  "api_key": "fixture-outage+key!*'()",
   "status_code": 503,
   "response": {
     "detail": {
       "code": "object_store_unavailable",
       "message": "object store temporarily unavailable",
       "retryable": true,
-      "request_id": "edge: Bearer fixture-outage+key / fixture-outage%2Bkey"
+      "request_id": "edge: Bearer fixture-outage+key!*'() / fixture-outage%2Bkey%21%2A%27%28%29 / Bearer%20fixture-outage%2Bkey%21%2A%27%28%29"
     }
   },
-  "safe_request_id": "edge: [redacted] / [redacted]",
+  "safe_request_id": "edge: [redacted] / [redacted] / [redacted]",
+  "gateway_502": {
+    "status_code": 502,
+    "body": "<html>Bad gateway</html>"
+  },
+  "nonfinite_readiness": {
+    "status_code": 502,
+    "body": "{\"detail\":{\"code\":\"object_store_unavailable\",\"message\":\"offline\",\"retryable\":NaN}}",
+    "expected_detail": "deployment API returned a malformed structured error"
+  },
   "deep_readiness": {
     "status_code": 502,
     "body_prefix": "{\"detail\":{\"code\":\"object_store_unavailable\",\"message\":\"offline\",\"retryable\":",

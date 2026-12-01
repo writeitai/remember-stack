@@ -202,7 +202,11 @@ prefix risks deleting that lineage's converted Markdown and media. Giving it the
 exact key still races a deliberate re-add that registers the same key. Recording
 either locator can also fail while the storage outage is in progress. E0 keeps
 immediate deletion, preserves the guard refusal and logs safe metadata on cleanup
-failure. The attempted lineage's own forget covers its prefix.
+failure. The attempted lineage's own forget covers its prefix if the lineage
+is registered. If a refused first ingest rolls back the catalog entry, the
+copy is orphaned under an unused raw-store prefix. A forget for that ID returns
+`404 document_not_found` while the catalog entry is absent, so cleanup requires
+access to the raw store.
 
 ### 3.7 Authored knowledge pages
 

@@ -1067,6 +1067,7 @@ _PERMANENT_PROVIDER_CODES: frozenset[str] = frozenset(
         "UnresolvableGrantByEmailAddress",
         "UnsupportedArgument",
         "UnsupportedSignature",
+        "XAmzContentChecksumMismatch",
         "XAmzContentSHA256Mismatch",
         "301",
         "304",

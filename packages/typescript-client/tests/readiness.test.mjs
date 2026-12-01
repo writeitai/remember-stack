@@ -5,6 +5,7 @@ import { test } from 'node:test';
 import { AbortError, MemoryApiError, MemoryClient, RequestTimeoutError, TimeoutError } from '../dist/index.js';
 
 const versionId = '10000000-0000-0000-0000-000000000001';
+const outageFixture = JSON.parse(readFileSync(new URL('./fixtures/object-store-outage.json', import.meta.url)));
 
 function report({ ready }) {
   return Response.json({
@@ -26,6 +27,9 @@ async function advance(t, milliseconds) {
 const transientFailures = {
   '524': () => new Response('<html>Origin timeout</html>', { status: 524 }),
   '502': () => new Response(null, { status: 502 }),
+  'an HTML gateway 502': () => new Response(outageFixture.gateway_502.body, {
+    status: outageFixture.gateway_502.status_code,
+  }),
   '504': () => new Response(null, { status: 504 }),
   'object store outage with a request ID': () => Response.json({ detail: {
     code: 'object_store_unavailable',
@@ -145,34 +149,38 @@ for (const status of [401, 503]) {
   });
 }
 
-test('readiness wait stops on a deeply malformed outage', async () => {
-  const { deep_readiness: fixture } = JSON.parse(readFileSync(new URL('./fixtures/object-store-outage.json', import.meta.url)));
-  const depth = fixture.array_depth;
-  const body = fixture.body_prefix + '['.repeat(depth) + 'true' + ']'.repeat(depth) + '}}';
-  let calls = 0;
-  const client = new MemoryClient({ client: { request: async ({ path }) => {
-    assert.equal(path, '/readiness');
-    calls++;
-    return new Response(body, { status: fixture.status_code });
-  } } });
-  try {
-    await assert.rejects(
-      client.waitForReadiness({ versionIds: [versionId], timeoutMs: 500 }),
-      error => {
-        assert.equal(error.constructor, MemoryApiError);
-        assert.equal(error.statusCode, fixture.status_code);
-        assert.equal(error.detail, fixture.expected_detail);
-        assert.equal(error.code, undefined);
-        assert.equal(error.retryable, undefined);
-        assert.equal(error.requestId, undefined);
-        return true;
-      },
-    );
-    assert.equal(calls, 1);
-  } finally {
-    client.close();
-  }
-});
+const deep = outageFixture.deep_readiness;
+for (const [name, fixture, body] of [
+  ['nested beyond the parser limit', deep,
+    deep.body_prefix + '['.repeat(deep.array_depth) + 'true' + ']'.repeat(deep.array_depth) + '}}'],
+  ['with a non-JSON number', outageFixture.nonfinite_readiness, outageFixture.nonfinite_readiness.body],
+]) {
+  test(`readiness wait stops on a malformed outage ${name}`, async () => {
+    let calls = 0;
+    const client = new MemoryClient({ client: { request: async ({ path }) => {
+      assert.equal(path, '/readiness');
+      calls++;
+      return new Response(body, { status: fixture.status_code });
+    } } });
+    try {
+      await assert.rejects(
+        client.waitForReadiness({ versionIds: [versionId], timeoutMs: 500 }),
+        error => {
+          assert.equal(error.constructor, MemoryApiError);
+          assert.equal(error.statusCode, fixture.status_code);
+          assert.equal(error.detail, fixture.expected_detail);
+          assert.equal(error.code, undefined);
+          assert.equal(error.retryable, undefined);
+          assert.equal(error.requestId, undefined);
+          return true;
+        },
+      );
+      assert.equal(calls, 1);
+    } finally {
+      client.close();
+    }
+  });
+}
 
 test('readiness wait stops immediately on an invalid engine URL', async () => {
   const client = new MemoryClient({ apiKey: 'synthetic', baseUrl: 'not-a-url' });

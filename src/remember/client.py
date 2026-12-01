@@ -2269,6 +2269,8 @@ def _response_json(response: httpx.Response, *, method: str, path: str) -> objec
     """Parse JSON and validate the reserved outage code before route decoding."""
     try:
         try:
+            # The decoder accepts NaN and infinities. Envelope validation
+            # rejects those values in the reserved error's typed fields.
             body = response.json()
         except ValueError as error:
             if type(error) is ValueError:

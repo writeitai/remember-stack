@@ -16,6 +16,7 @@ import httpx
 import pytest
 
 from remember.cli import main as cli_main
+from remember.mcp_tools import map_error
 from rememberstack.client import CapabilityReadiness
 from rememberstack.client import ConnectorCreate
 from rememberstack.client import ConnectorDescriptor
@@ -1017,6 +1018,7 @@ def test_reserved_outage_error_redacts_echoed_credentials_from_request_id(
 
     assert caught.value.code == _OUTAGE_DETAIL["code"]
     assert caught.value.request_id == fixture["safe_request_id"]
+    assert map_error(caught.value).request_id == fixture["safe_request_id"]
 
 
 def test_readiness_wait_stops_on_reserved_error_with_oversized_integer() -> None:

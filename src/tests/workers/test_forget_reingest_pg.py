@@ -36,6 +36,7 @@ from rememberstack.adapters.selfhost import LocalFSObjectStore
 from rememberstack.adapters.testing import FakeModelProvider
 from rememberstack.model import DeploymentBootstrapInput
 from rememberstack.model import DocumentForgottenError
+from rememberstack.model import DocumentNotFoundError
 from rememberstack.model import DocumentUpload
 from rememberstack.model import ForgetNotCompleteError
 from rememberstack.model import ForgetStatus
@@ -590,6 +591,11 @@ def test_byte_ingest_keeps_the_forget_refusal_when_purge_fails(
         rig.settle()
         with pytest.raises(FileNotFoundError):
             rig.raw.read_bytes(key=written_key)
+    else:
+        attempted_doc_id = UUID(written_key.root.split("/", 1)[0])
+        with pytest.raises(DocumentNotFoundError):
+            rig.forget(attempted_doc_id)
+        assert rig.raw.read_bytes(key=written_key) == _A
 
 
 @pytest.mark.parametrize("forget_at_registration", [False, True])

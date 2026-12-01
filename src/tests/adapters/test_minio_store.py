@@ -929,6 +929,7 @@ def test_raw_conditional_put_conflict_is_retryable(
         ("NoSuchUpload", ClientError),
         ("BadDigest", ClientError),
         ("InvalidDigest", ClientError),
+        ("XAmzContentChecksumMismatch", ClientError),
         ("XAmzContentSHA256Mismatch", ClientError),
         ("KMS.DisabledException", ClientError),
         ("KMS.InvalidKeyUsageException", ClientError),

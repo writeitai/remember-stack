@@ -157,9 +157,19 @@ function diagnosticText({value}:{value:unknown}):string {
 /** Remove the presenting key if it appears in a diagnostic. */
 function redactDiagnostic({value, authorization}: {value: string; authorization: string}): string {
   for (const secret of [authorization, authorization.slice('Bearer '.length)]) {
-    if (secret) value = value.replaceAll(secret, '[redacted]').replaceAll(encodeURIComponent(secret), '[redacted]');
+    if (!secret) continue;
+    // Python's quote(safe='') leaves only RFC 3986 unreserved characters.
+    const encoded = encodeURIComponent(secret).replace(/[!'()*]/g, character =>
+      '%' + character.charCodeAt(0).toString(16).toUpperCase());
+    value = value.replaceAll(secret, '[redacted]').replaceAll(encoded, '[redacted]');
   }
   return value.replace(/(https?:\/\/)[^/\s@]+@/g, '$1[redacted]@');
+}
+
+function malformedStructuredError(response: Response): MemoryApiError {
+  return new MemoryApiError({
+    statusCode: response.status, detail: 'deployment API returned a malformed structured error', response,
+  });
 }
 
 /** Inspect the reserved outage code before any route or status fallback. */
@@ -181,9 +191,7 @@ function inspectApiEnvelope({payload, response, authorization}: {
       || typeof fields.message !== 'string' || fields.message.length === 0
       || typeof fields.retryable !== 'boolean'
       || (requestId !== undefined && typeof requestId !== 'string')) {
-      throw new MemoryApiError({
-        statusCode, detail: 'deployment API returned a malformed structured error', response,
-      });
+      throw malformedStructuredError(response);
     }
     throw new MemoryApiError({
       statusCode, detail: redactDiagnostic({value: fields.message, authorization}),
@@ -192,6 +200,19 @@ function inspectApiEnvelope({payload, response, authorization}: {
     });
   }
   return {envelope, fields};
+}
+
+/** Recover only an envelope candidate after strict JSON or precision validation fails. */
+function unparsedEnvelope({text, error}: {text: string; error: unknown}): unknown {
+  if (!text.trimStart().startsWith('{')) return undefined;
+  // Python's JSON parser also accepts NaN and infinities. Leave strings alone
+  // and use null for those tokens when detecting a malformed reserved error.
+  const candidate = error instanceof SyntaxError ? text.replace(
+    /"(?:[^"\\]|\\[\s\S])*"|-?Infinity\b|\bNaN\b/g,
+    token => token.startsWith('"') ? token : 'null',
+  ) : text;
+  try { return JSON.parse(candidate) as unknown; }
+  catch { return undefined; }
 }
 
 async function decodeApiBody({response, authorization}: {response: Response; authorization: string}) {
@@ -203,20 +224,15 @@ async function decodeApiBody({response, authorization}: {response: Response; aut
     throw jsonResponseError({error, statusCode});
   }
   let payload: unknown;
-  // The precision reviver can exhaust the stack on a deeply nested field.
-  // Validate the reserved error with a plain parse before invoking it.
-  try { payload = JSON.parse(text) as unknown; }
-  catch (error) {
-    if (response.ok) throw jsonResponseError({error, statusCode});
-    return {text};
-  }
-  const {envelope, fields} = inspectApiEnvelope({payload, response, authorization});
   try { payload = parseJson({text, statusCode}); }
   catch (error) {
+    // A numeric or depth failure in the reviver must not hide a reserved code.
+    inspectApiEnvelope({payload: unparsedEnvelope({text, error}), response, authorization});
     if (response.ok) throw jsonResponseError({error, statusCode});
-    return {text};
+    if (error instanceof RangeError) throw malformedStructuredError(response);
+    return {text, payload: undefined, envelope: undefined, fields: undefined};
   }
-  return {text, payload, envelope, fields};
+  return {text, payload, ...inspectApiEnvelope({payload, response, authorization})};
 }
 
 /** Decode the engine's admission refusal once the reserved error is ruled out. */
@@ -322,10 +338,15 @@ export async function looksMoved({ response, authorization }: {
   response: Response; authorization: string;
 }): Promise<boolean> {
   if (response.status !== 421 && response.status !== 404) return false;
+  let text: string;
+  try { text = await response.clone().text(); }
+  catch { return true; }
   let payload: unknown;
-  try {
-    payload = await response.clone().json() as unknown;
-  } catch { return true; }
+  try { payload = JSON.parse(text) as unknown; }
+  catch (error) {
+    inspectApiEnvelope({payload: unparsedEnvelope({text, error}), response, authorization});
+    return true;
+  }
   const {envelope} = inspectApiEnvelope({payload, response, authorization});
   return response.status === 421 || !(envelope && 'detail' in envelope);
 }

@@ -2237,14 +2237,14 @@ class _SelfHostDocumentArchive:
             published = self._publisher.publish_corpus(
                 deployment_id=deployment_id, doc_id=doc_id
             )
-        except ObjectStoreUnavailableError as error:
+        except ObjectStoreUnavailableError as error:  # error-contract: raised later
             # The in-process caller may log this traceback.
-            raise ObjectStoreUnavailableError(
+            failure = ObjectStoreUnavailableError(
                 operation=error.operation,
                 cause_type=error.cause_type,
                 provider_code=error.provider_code,
                 provider_status_code=error.provider_status_code,
-            ) from None
+            )
         except Exception as error:  # error-contract: raised later
             # The server logs uncaught failures. A provider message or corpus
             # integrity error can include the document's filename.

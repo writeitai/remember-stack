@@ -5,8 +5,9 @@ import {createServer} from 'node:http';
 import {readFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
-import {Client,MemoryClient,MemoryApiError,RequestTimeoutError,AbortError,TimeoutError,PipelineDeadLettered,InputValidationError,RateLimited,LayerUnavailable,NumericPrecisionError,clearHostCache,clearMetadataCache} from '../dist/index.js';
+import {Client,MemoryClient,MemoryApiError,RequestTimeoutError,AbortError,TimeoutError,PipelineDeadLettered,InputValidationError,RateLimited,LayerUnavailable,NumericPrecisionError,clearHostCache,clearMetadataCache,mapError} from '../dist/index.js';
 const fixtures=JSON.parse(readFileSync(new URL('./fixtures/python-methods.json',import.meta.url))).responses;
+const outageFixture = JSON.parse(readFileSync(new URL('./fixtures/object-store-outage.json', import.meta.url)));
 const id='10000000-0000-0000-0000-000000000001';
 process.env.REMEMBER_CONFIG_DIR=join(tmpdir(),`remember-http-fixture-${process.pid}`);
 for(const name of ['REMEMBER_API_URL','REMEMBER_API_KEY','REMEMBER_PROJECT','REMEMBER_ISSUER'])delete process.env[name];
@@ -37,6 +38,10 @@ async function moving({firstOutcome='421',successfulValue=fixtures.ingest,firstB
     if(firstOutcome==='network')request.socket.destroy();
     else if(firstOutcome==='timeout')return;
     else if(firstOutcome==='engine-404')json({response,value:{detail:'not found'},status:404});
+    else if (typeof firstBody === 'string') {
+      response.writeHead(Number(firstOutcome), {'content-type': 'application/json'});
+      response.end(firstBody);
+    }
     else json({response,value:firstBody,status:Number(firstOutcome)});
   }});
   let issuer;
@@ -84,27 +89,25 @@ test('engine-shaped 404 and timeout never refresh or replay',async()=>{
 });
 
 test('a reserved error on 421 prevents signed read rediscovery', async () => {
-  const setup = await moving({
-    firstOutcome: '421',
-    successfulValue: [],
-    firstBody: {detail: {code: 'object_store_unavailable', message: 'offline', retryable: true}},
-  });
-  const client = new Client({apiKey: setup.key});
-  try {
-    await assert.rejects(client.listOperations(), error => {
-      assert.equal(error.constructor, MemoryApiError);
-      assert.equal(error.statusCode, 421);
-      assert.equal(error.detail, 'deployment API returned a malformed structured error');
-      assert.equal(error.code, undefined);
-      assert.equal(error.retryable, undefined);
-      return true;
-    });
-    assert.equal(setup.first.requests.length, 1);
-    assert.equal(setup.next.requests.length, 0);
-    assert.equal(setup.issuer.requests.filter(r => r.url.startsWith('/project')).length, 1);
-  } finally {
-    client.close();
-    await setup.close();
+  for (const firstBody of [outageFixture.response, outageFixture.nonfinite_readiness.body]) {
+    const setup = await moving({firstOutcome: '421', successfulValue: [], firstBody});
+    const client = new Client({apiKey: setup.key});
+    try {
+      await assert.rejects(client.listOperations(), error => {
+        assert.equal(error.constructor, MemoryApiError);
+        assert.equal(error.statusCode, 421);
+        assert.equal(error.detail, outageFixture.nonfinite_readiness.expected_detail);
+        assert.equal(error.code, undefined);
+        assert.equal(error.retryable, undefined);
+        return true;
+      });
+      assert.equal(setup.first.requests.length, 1);
+      assert.equal(setup.next.requests.length, 0);
+      assert.equal(setup.issuer.requests.filter(r => r.url.startsWith('/project')).length, 1);
+    } finally {
+      client.close();
+      await setup.close();
+    }
   }
 });
 
@@ -422,7 +425,7 @@ test('reserved object-store errors are validated before route fallbacks', async 
 });
 
 test('reserved outage errors redact echoed credentials from request IDs', async () => {
-  const fixture = JSON.parse(readFileSync(new URL('./fixtures/object-store-outage.json', import.meta.url)));
+  const fixture = outageFixture;
   const engine = await server({handler: ({response}) => json({response, status: fixture.status_code, value: fixture.response})});
   const client = new Client({apiKey: fixture.api_key, baseUrl: engine.url});
   try {
@@ -430,6 +433,7 @@ test('reserved outage errors redact echoed credentials from request IDs', async 
       assert.equal(error.constructor, MemoryApiError);
       assert.equal(error.code, fixture.response.detail.code);
       assert.equal(error.requestId, fixture.safe_request_id);
+      assert.equal(mapError({error}).asDict().error.request_id, fixture.safe_request_id);
       return true;
     });
     assert.equal(engine.requests.length, 1);

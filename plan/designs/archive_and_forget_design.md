@@ -371,7 +371,10 @@ backups.
 - **Unregistered bytes from a refused upload.** If immediate cleanup after a forget
   guard refusal fails, a copy can remain under the attempted lineage's object prefix.
   When the lineages have different prefixes, the copy is outside the causing forget's
-  sweep. Forgetting the attempted lineage removes the copy with that lineage's objects.
+  sweep. If the attempted lineage is registered, forgetting it sweeps the copy with
+  that lineage's objects. A refused first ingest can leave a copy under an unused
+  raw-store prefix. While the lineage has no catalog entry, forgetting its ID
+  returns `404 document_not_found` and cleanup requires access to the raw store.
   A refused direct upload can likewise remain at its opaque `uploads/<id>` key. Its
   caller can remove it with `UploadIngestor.discard_unregistered`.
 

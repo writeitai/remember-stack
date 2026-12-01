@@ -36,6 +36,7 @@ _FORGET_ID = UUID("59100000-0000-0000-0000-000000000003")
 _COMPILED_ID = UUID("59100000-0000-0000-0000-000000000004")
 _SHARED_HASH = "c" * 64
 _OWN_HASH = "d" * 64
+_FORGOTTEN_FILENAME_CANARY = "forgotten-customer-agreement.pdf"
 _FORGET = Forget(
     forget_id=_FORGET_ID,
     deployment_id=_DEPLOYMENT_ID,
@@ -309,14 +310,15 @@ def test_forget_sweep_failure_logs_no_provider_message(
     transient: bool,
     record_fails: bool,
 ) -> None:
-    filename = "forgotten-customer-agreement.pdf"
-
     class _FailingObjects(_Objects):
         def purge_objects(self, **_: object) -> int:
             code, status = ("SlowDown", 503) if transient else ("AccessDenied", 403)
             cause = ClientError(
                 {
-                    "Error": {"Code": code, "Message": f"delete failed for {filename}"},
+                    "Error": {
+                        "Code": code,
+                        "Message": f"delete failed for {_FORGOTTEN_FILENAME_CANARY}",
+                    },
                     "ResponseMetadata": {"HTTPStatusCode": status},
                 },
                 "DeleteObject",
@@ -343,7 +345,10 @@ def test_forget_sweep_failure_logs_no_provider_message(
         with pytest.raises(RuntimeError, match="could not update") as raised:
             _run(rig, _FIRST)
         assert raised.value.__context__ is None
-        assert filename not in "".join(traceback.format_exception(raised.value))
+        captured = traceback.TracebackException.from_exception(
+            raised.value, capture_locals=True
+        )
+        assert _FORGOTTEN_FILENAME_CANARY not in "".join(captured.format())
     else:
         retry = _run(rig, _FIRST)
         assert retry is not None and retry["failures"] == 1
@@ -359,7 +364,7 @@ def test_forget_sweep_failure_logs_no_provider_message(
         assert record.__dict__["provider_code"] == "SlowDown"
         assert record.__dict__["provider_status_code"] == 503
     assert record.exc_info is None
-    assert filename not in caplog.text
+    assert _FORGOTTEN_FILENAME_CANARY not in caplog.text
 
 
 def test_failed_redaction_error_record_does_not_chain_filename(
