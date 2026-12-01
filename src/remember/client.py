@@ -1688,7 +1688,11 @@ class MemoryClient:
                 raise _transport_failure(
                     error, authorization=authorization or ""
                 ) from error
-            if attempt == 1 and _looks_moved(response) and self._route.key_routed:
+            if (
+                attempt == 1
+                and self._route.key_routed
+                and _looks_moved(response, method=method, path=path)
+            ):
                 changed = self._route.re_resolve(previous_url=base)
                 if read and changed:
                     response.close()
@@ -1717,8 +1721,9 @@ class MemoryClient:
             headers=headers,
             deadline=deadline,
         )
+        body = _response_json(response, method=method, path=path)
         if response.status_code == 429:
-            raise _rate_limited(response)
+            raise _rate_limited(response, body=body)
         if not response.is_success:
             secrets = (response.request.headers.get("Authorization", ""),)
             detail = f"Deployment answered HTTP {response.status_code}."
@@ -1732,27 +1737,10 @@ class MemoryClient:
                 else None
             )
             request_id: str | None = None
-            try:
-                body = response.json()
-            except ValueError:
-                body = None
             if isinstance(body, dict) and set(body) == {"detail"}:
                 public_detail = body["detail"]
                 if isinstance(public_detail, dict):
-                    if (
-                        response.status_code == 503
-                        and public_detail.get("code") == "object_store_unavailable"
-                        and isinstance(public_detail.get("message"), str)
-                        and bool(public_detail["message"])
-                        and isinstance(public_detail.get("retryable"), bool)
-                    ):
-                        # D165: decode transient object-store 503 before /query/*
-                        # and /readiness so any route gets the typed code and wire
-                        # retryable flag without rejecting /query/* envelopes.
-                        code = "object_store_unavailable"
-                        detail = public_detail["message"]
-                        retryable = public_detail["retryable"]
-                    elif path.startswith("/query/"):
+                    if path.startswith("/query/"):
                         structured = _structured_query_error(
                             detail=public_detail, status_code=response.status_code
                         )
@@ -1823,13 +1811,7 @@ class MemoryClient:
                 if request_id
                 else None,
             )
-        try:
-            return response.json()
-        except ValueError as error:
-            raise MemoryApiError(
-                status_code=response.status_code,
-                detail=f"{method} {path} returned invalid JSON",
-            ) from error
+        return body
 
 
 def _documents_argument(
@@ -2197,17 +2179,14 @@ class AccountApi:
             raise _transport_failure(
                 error, authorization=request.headers["Authorization"]
             ) from error
+        body = _response_json(response, method=method, path=path)
+        if response.is_success:
+            return body
         if response.status_code == 429:
-            raise _rate_limited(response)
-        if not response.is_success:
-            raise _account_error(response, authorization=headers["Authorization"])
-        try:
-            return response.json()
-        except ValueError as error:
-            raise MemoryApiError(
-                status_code=response.status_code,
-                detail=f"{method} {path} returned invalid JSON",
-            ) from error
+            raise _rate_limited(response, body=body)
+        raise _account_error(
+            response, body=body, authorization=headers["Authorization"]
+        )
 
     def _base_url(self) -> str:
         connection = self._connection
@@ -2263,17 +2242,14 @@ def _project_idempotency_key(value: str | None) -> str:
     return value
 
 
-def _looks_moved(response: httpx.Response) -> bool:
-    """``421``, or a ``404`` whose body is not the engine's error envelope."""
-    if response.status_code == 421:
-        return True
-    if response.status_code != 404:
+def _looks_moved(response: httpx.Response, *, method: str, path: str) -> bool:
+    """Check for a misdirected response after validating the reserved error."""
+    if response.status_code not in {404, 421}:
         return False
-    try:
-        body = response.json()
-    except ValueError:
-        return True
-    return not (isinstance(body, dict) and "detail" in body)
+    body = _response_json(response, method=method, path=path)
+    return response.status_code == 421 or not (
+        isinstance(body, dict) and "detail" in body
+    )
 
 
 def _transport_failure(error: httpx.HTTPError, *, authorization: str) -> MemoryApiError:
@@ -2289,14 +2265,83 @@ def _transport_failure(error: httpx.HTTPError, *, authorization: str) -> MemoryA
     )
 
 
-def _rate_limited(response: httpx.Response) -> RateLimited:
+def _response_json(response: httpx.Response, *, method: str, path: str) -> object:
+    """Parse JSON and validate the reserved outage code before route decoding."""
+    try:
+        try:
+            # The decoder accepts NaN and infinities. Envelope validation
+            # rejects those values in the reserved error's typed fields.
+            body = response.json()
+        except ValueError as error:
+            if type(error) is ValueError:
+                # Inspect the envelope when an integer exceeded Python's
+                # conversion limit, before applying an HTTP status fallback.
+                body = response.json(parse_int=lambda _: None)
+                _check_object_store_error(response, body=body)
+            raise
+    except RecursionError:
+        # A parser depth failure must stop readiness polling even on a 5xx.
+        raise MemoryApiError(
+            status_code=response.status_code,
+            detail=(
+                f"{method} {path} returned invalid JSON"
+                if response.is_success
+                else "deployment API returned a malformed structured error"
+            ),
+        ) from None
+    except ValueError as error:
+        if response.is_success:
+            raise MemoryApiError(
+                status_code=response.status_code,
+                detail=f"{method} {path} returned invalid JSON",
+            ) from error
+        return None
+    _check_object_store_error(response, body=body)
+    return body
+
+
+def _check_object_store_error(response: httpx.Response, *, body: object) -> None:
+    """Raise for any response carrying the reserved object-store outage code."""
+    if not isinstance(body, dict):
+        return
+    detail = body.get("detail")
+    code = "object_store_unavailable"
+    fields = detail if isinstance(detail, dict) else {}
+    if fields.get("code") != code and body.get("code") != code:
+        return
+    message = fields.get("message")
+    retryable = fields.get("retryable")
+    request_id = fields.get("request_id")
+    if (
+        response.status_code != 503
+        or set(body) != {"detail"}
+        or fields.get("code") != code
+        or fields.keys() - {"code", "message", "retryable", "request_id"}
+        or not isinstance(message, str)
+        or not message
+        or not isinstance(retryable, bool)
+        or ("request_id" in fields and not isinstance(request_id, str))
+    ):
+        raise MemoryApiError(
+            status_code=response.status_code,
+            detail="deployment API returned a malformed structured error",
+        )
+    secrets = (response.request.headers.get("Authorization", ""),)
+    raise MemoryApiError(
+        status_code=503,
+        detail=redact_diagnostic(message, secrets=secrets),
+        code=code,
+        retryable=retryable,
+        request_id=redact_diagnostic(request_id, secrets=secrets)
+        if request_id
+        else request_id,
+    )
+
+
+def _rate_limited(response: httpx.Response, *, body: object) -> RateLimited:
     """The typed ``429``: admission code, message, and ``Retry-After``."""
     code: str | None = None
     detail = "rate limited"
-    try:
-        body = response.json()
-    except ValueError:
-        body = None
     envelope = body.get("detail") if isinstance(body, dict) else None
     if isinstance(envelope, dict):
         if isinstance(envelope.get("code"), str):
@@ -2312,12 +2357,10 @@ def _rate_limited(response: httpx.Response) -> RateLimited:
     )
 
 
-def _account_error(response: httpx.Response, *, authorization: str) -> MemoryApiError:
+def _account_error(
+    response: httpx.Response, *, body: object, authorization: str
+) -> MemoryApiError:
     """Keep the issuer's code and any owner instructions, with credentials redacted."""
-    try:
-        body = response.json()
-    except ValueError:
-        body = None
     envelope = body.get("detail") if isinstance(body, dict) else None
     fields = envelope if isinstance(envelope, dict) else {}
     secrets = (authorization,)

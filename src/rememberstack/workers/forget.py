@@ -30,6 +30,7 @@ from rememberstack.model import KnowledgeErasure
 from rememberstack.model import KnowledgePageKind
 from rememberstack.model import NonRetryableHandlerError
 from rememberstack.model import ObjectKey
+from rememberstack.model.object_store import object_store_outage_metadata
 from rememberstack.ports import KGitPurgePort
 from rememberstack.ports import ObjectPurgePort
 from rememberstack.ports import ProjectionPurgePort
@@ -135,13 +136,12 @@ class ForgetKnowledgeEraser:
         again only when one of its listed files no longer names the document;
         then that path's history is rewritten and the record completes once
         nothing cites the document. While a page is still listed its
-        redaction flag stays raised, even if an edit kept the citation. A
-        failure is kept on the record and the next K sync looks again; it
-        never fails the K cycle.
+        redaction flag stays raised, even if an edit kept the citation. On
+        failure the record stays pending for the next K sync.
         """
         for forget in self._catalog.waiting(deployment_id=deployment_id):
-            needles = self._catalog.needles(forget=forget)
             try:
+                needles = self._catalog.needles(forget=forget)
                 if all(
                     _cites(worktree=worktree, git_path=path, needles=needles)
                     for path in forget.blocking_k_paths
@@ -154,13 +154,29 @@ class ForgetKnowledgeEraser:
                 )
                 if status is ForgetStatus.WAITING_FOR_REDACTION:
                     self.flag(forget=forget, paths=erasure.blocking_paths)
-            except Exception as error:  # noqa: BLE001 — the next K sync looks again
-                _logger.exception(
-                    "forget.redaction_sync_failed forget_id=%s",
-                    forget.forget_id,
-                    extra={"error_code": "forget_redaction_sync_failed"},
+            except Exception as error:  # error-contract: exempt logged below
+                exception_type = type(error).__name__
+            else:
+                continue
+            _logger.error(
+                "Forget redaction sync failed.",
+                extra={
+                    "error_code": "forget_redaction_sync_failed",
+                    "exception_type": exception_type,
+                    "forget_id": str(forget.forget_id),
+                },
+            )
+            try:
+                self._catalog.record_error(forget=forget, code=exception_type)
+            except Exception as error:  # noqa: BLE001 — keep authored paths in this boundary
+                _logger.error(
+                    "Could not record forget redaction failure.",
+                    extra={
+                        "error_code": "forget_redaction_bookkeeping_failed",
+                        "exception_type": type(error).__name__,
+                        "forget_id": str(forget.forget_id),
+                    },
                 )
-                self._catalog.record_error(forget=forget, code=type(error).__name__)
 
 
 def compiled_paths(
@@ -335,22 +351,35 @@ class ForgetHandler:
                     # The one wait: authored pages. The K sync finishes it.
                     self._knowledge.flag(forget=forget, paths=blocking)
                 return HandlerOutcome()
-        except Exception as error:  # noqa: BLE001 — retried with backoff, never capped
-            _logger.exception(
-                "forget.sweep_failed forget_id=%s sweep=%s",
-                forget.forget_id,
-                payload.sweep,
-                extra={"error_code": "forget_sweep_failed"},
-            )
-            self._catalog.record_error(forget=forget, code=type(error).__name__)
+        except Exception as error:  # error-contract: exempt logged below
+            metadata = object_store_outage_metadata(error)
+            exception_type = type(error).__name__
+        else:
+            # Residue found, or the first sweep: look again after a quiet period.
             return HandlerOutcome(
                 follow_up=(
-                    self._retry(deployment_id=work.deployment_id, payload=payload),
+                    self._next(deployment_id=work.deployment_id, payload=payload),
                 )
             )
-        # Residue found, or the first sweep: look again after a quiet period.
+        # Provider errors and erasure verification can echo forgotten keys.
+        _logger.error(
+            "Forget sweep failed.",
+            extra={
+                "error_code": "forget_sweep_failed",
+                "exception_type": exception_type,
+                "deployment_id": str(forget.deployment_id),
+                "doc_id": str(forget.doc_id),
+                "forget_id": str(forget.forget_id),
+                "sweep": payload.sweep,
+                "cause_type": metadata.get("cause_type"),
+                "operation": metadata.get("operation"),
+                "provider_code": metadata.get("provider_code"),
+                "provider_status_code": metadata.get("provider_status_code"),
+            },
+        )
+        self._catalog.record_error(forget=forget, code=exception_type)
         return HandlerOutcome(
-            follow_up=(self._next(deployment_id=work.deployment_id, payload=payload),)
+            follow_up=(self._retry(deployment_id=work.deployment_id, payload=payload),)
         )
 
     def sweep(
@@ -374,11 +403,14 @@ class ForgetHandler:
                     meter=meter,
                     call_key=f"profile:forget:{forget.forget_id}:{payload.sweep}",
                 )
-            except Exception:  # noqa: BLE001 — cleared profiles stay cleared
-                _logger.exception(
-                    "forget.profile_refresh_failed forget_id=%s",
-                    forget.forget_id,
-                    extra={"error_code": "forget_profile_refresh_failed"},
+            except Exception as error:  # noqa: BLE001 — cleared profiles stay cleared
+                _logger.error(
+                    "Profile refresh after forget failed.",
+                    extra={
+                        "error_code": "forget_profile_refresh_failed",
+                        "exception_type": type(error).__name__,
+                        "forget_id": str(forget.forget_id),
+                    },
                 )
         # Everything under the document's prefix and every collected original
         # key, except an original another lineage still uses: it keeps the

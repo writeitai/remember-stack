@@ -279,11 +279,12 @@ docker compose exec -T api \
   remember ops inspect --deployment "$DEPLOYMENT_ID" | python3 -m json.tool
 ```
 
-`dead_letters.groups` shows the stage and error class; each entry in
-`dead_letters.items` has its `processing_id` and `last_error`, the full
-traceback of the last attempt. Fix the cause first: a key, a model id, a
-converter route, a file that is not UTF-8. Then give the item more
-attempts:
+`dead_letters.groups` shows the stage and error class. Each entry in
+`dead_letters.items` has a `processing_id` and `last_error` for the
+last attempt. Object-store outages and failures in corpus publication,
+corpus reconciliation and forget show the exception class and available
+metadata. Other failures show the traceback. After fixing the cause,
+give the item more attempts.
 
 ```bash
 docker compose exec -T api \

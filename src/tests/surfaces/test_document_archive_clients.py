@@ -14,8 +14,10 @@ from datetime import UTC
 import json
 from pathlib import Path
 from typing import cast
+from unittest.mock import Mock
 from uuid import UUID
 
+from botocore.exceptions import ClientError
 from fastapi.testclient import TestClient
 import httpx
 import pytest
@@ -32,6 +34,7 @@ from remember.mcp_tools import ARCHIVE_TOOL_NAMES
 from remember.mcp_tools import memory_tools
 from remember.mcp_tools import OPERATION_TOOL_NAMES
 from remember.mcp_tools import tool
+from remember.mcp_tools._memory import handle_archive_tool
 from rememberstack.model import DocumentNotFoundError
 from rememberstack.model import DocumentSummary
 from rememberstack.model import DocumentVersionSummary
@@ -251,6 +254,27 @@ def test_archive_tools_are_writes_but_not_destructive() -> None:
             "destructiveHint": False,
         }
     assert "delete_document" not in [item.name for item in memory_tools()]
+
+
+def test_mcp_archive_logs_permanent_provider_failure_without_filename(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    filename = "confidential-agreement.pdf"
+    backend = Mock()
+    backend.archive_document.side_effect = ClientError(
+        {"Error": {"Code": "AccessDenied", "Message": f"access denied: {filename}"}},
+        "DeleteObject",
+    )
+    result = handle_archive_tool(
+        name="archive_document", arguments={"doc_id": str(_DOC)}, backend=backend
+    )
+
+    assert _payload(result)["code"] == "internal_error"
+    (record,) = caplog.records
+    assert record.__dict__["error_code"] == "mcp_tool_failed"
+    assert record.__dict__["exception_type"] == "ClientError"
+    assert record.exc_info is None
+    assert filename not in caplog.text
 
 
 def test_remember_mcp_archives_and_maps_absence(

@@ -106,11 +106,18 @@ class _MemoryLedger:
         return processing_id == _PROCESSING_ID and attempt == 1
 
     def fail(
-        self, *, processing_id: UUID, attempt: int, error: str, retryable: bool
+        self,
+        *,
+        processing_id: UUID,
+        attempt: int,
+        error: str,
+        retryable: bool,
+        dependency_unavailable: bool = False,
     ) -> datetime | None:
         assert processing_id == _PROCESSING_ID
         assert attempt == 1
         assert retryable is False
+        assert dependency_unavailable is False
         self.rows[0]["status"] = "dead_letter"
         self.rows[0]["last_error"] = error
         return None

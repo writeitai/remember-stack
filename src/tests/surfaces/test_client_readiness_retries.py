@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Sequence
 from types import SimpleNamespace
+from typing import Any
 
 import httpx
 import pytest
@@ -78,11 +79,22 @@ def _report(*, ready: bool) -> httpx.Response:
         httpx.Response(524, text="<html>Origin timeout</html>"),
         httpx.Response(502),
         httpx.Response(504),
+        httpx.Response(
+            503,
+            json={
+                "detail": {
+                    "code": "object_store_unavailable",
+                    "message": "object store temporarily unavailable",
+                    "retryable": True,
+                    "request_id": "fixture-request",
+                }
+            },
+        ),
         httpx.ReadError("connection reset"),
         httpx.RemoteProtocolError("server disconnected without sending a response"),
         httpx.ReadTimeout("request timed out"),
     ],
-    ids=["524", "502", "504", "reset", "disconnect", "timeout"],
+    ids=["524", "502", "504", "object-store", "reset", "disconnect", "timeout"],
 )
 def test_wait_recovers_from_transient_failure(
     failure: httpx.Response | httpx.HTTPError, sleeps: list[float]
@@ -92,6 +104,37 @@ def test_wait_recovers_from_transient_failure(
         assert client.wait_for_readiness([_VERSION], poll_interval=3).ready
     assert len(requests) == 2
     assert sleeps == [3]
+
+
+def test_wait_recovers_from_html_gateway_502(
+    object_store_outage_canary: dict[str, Any], sleeps: list[float]
+) -> None:
+    fixture = object_store_outage_canary["gateway_502"]
+    reply = httpx.Response(fixture["status_code"], content=fixture["body"])
+    client, requests = _client([reply, _report(ready=True)])
+    with client:
+        assert client.wait_for_readiness([_VERSION], poll_interval=3).ready
+    assert len(requests) == 2
+    assert sleeps == [3]
+
+
+def test_wait_stops_on_reserved_error_with_nonfinite_number(
+    object_store_outage_canary: dict[str, Any], sleeps: list[float]
+) -> None:
+    fixture = object_store_outage_canary["nonfinite_readiness"]
+    client, requests = _client(
+        [httpx.Response(fixture["status_code"], content=fixture["body"])]
+    )
+    with client, pytest.raises(MemoryApiError) as caught:
+        client.wait_for_readiness([_VERSION])
+    assert type(caught.value) is MemoryApiError
+    assert caught.value.status_code == fixture["status_code"]
+    assert caught.value.detail == fixture["expected_detail"]
+    assert caught.value.code is None
+    assert caught.value.retryable is None
+    assert caught.value.request_id is None
+    assert len(requests) == 1
+    assert sleeps == []
 
 
 def test_persistent_503_exhausts_deadline_and_keeps_last_report_and_error(

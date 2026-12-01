@@ -402,6 +402,12 @@ MemoryApiError. InputValidationError and CredentialError are TypeErrors.
 PipelineDeadLettered, TimeoutError, ConnectorNotFoundError and AbortError are
 outside MemoryApiError.
 
+The reserved `object_store_unavailable` code requires HTTP `503` with a
+non-empty `message` and a boolean `retryable` in its
+[error envelope](/docs/reference/errors). An optional string `request_id`
+appears as `requestId` on MemoryApiError. A malformed envelope raises a
+plain MemoryApiError with the actual status, the response, and no code or retry hint.
+
 The optional `/connectors` routes are not part of the standard exported engine
 profile. They require a deployment composing connector ports; otherwise the
 client propagates that deployment's refusal.

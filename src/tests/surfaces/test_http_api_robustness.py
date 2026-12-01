@@ -10,7 +10,9 @@ from __future__ import annotations
 
 from datetime import datetime
 from datetime import UTC
+import traceback
 from typing import NoReturn
+from unittest.mock import Mock
 from uuid import UUID
 
 from botocore.exceptions import ClientError
@@ -30,6 +32,7 @@ from rememberstack.model import ObjectStoreUnavailableError
 from rememberstack.model import PerimeterCredential
 from rememberstack.model import ProviderCallError
 from rememberstack.ports.auth import AuthPerimeterPort
+from rememberstack.profiles.selfhost import _SelfHostDocumentArchive
 from rememberstack.surfaces.graph_queries import GraphBusyError
 from rememberstack.surfaces.graph_queries import GraphHydrationError
 from rememberstack.surfaces.http_api import build_api
@@ -161,6 +164,7 @@ def _client(
     references: object | None = None,
     archive: object | None = None,
     auth: AuthPerimeterPort | None = None,
+    raise_server_exceptions: bool = False,
 ) -> TestClient:
     """Build an API over the given fakes."""
     return TestClient(
@@ -174,7 +178,7 @@ def _client(
             archive=archive,  # type: ignore[arg-type]
             auth=auth,
         ),
-        raise_server_exceptions=False,
+        raise_server_exceptions=raise_server_exceptions,
     )
 
 
@@ -572,6 +576,34 @@ def test_object_store_unavailable_answers_503_and_logs_once_without_leaking(
     assert record.__dict__["provider_code"] == "SlowDown"
     assert record.__dict__["provider_status_code"] == 503
     assert canary not in caplog.text
+
+
+@pytest.mark.parametrize("route", ["archive", "unarchive"])
+def test_archive_publication_failure_has_content_free_traceback(
+    route: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    filename = "confidential-agreement.pdf"
+    publisher = Mock()
+    publisher.publish_corpus.side_effect = ClientError(
+        {"Error": {"Code": "AccessDenied", "Message": f"access denied: {filename}"}},
+        "DeleteObject",
+    )
+    archive = _SelfHostDocumentArchive(
+        engine=Mock(),
+        model_provider=Mock(),
+        embedding_model="fixture",
+        publisher=publisher,
+    )
+    # The catalog has committed. This proves what the ASGI host can log when the
+    # synchronous publication step fails.
+    monkeypatch.setattr(archive, "_archiver", Mock())
+    with _client(archive=archive, raise_server_exceptions=True) as client:
+        with pytest.raises(RuntimeError, match="Corpus publication failed") as raised:
+            client.post(f"/documents/{_ENTITY}/{route}")
+
+    formatted = "".join(traceback.format_exception(raised.value))
+    assert filename not in formatted
+    assert "ClientError" in formatted
 
 
 def test_permanent_s3_client_error_is_not_caught_by_503_handler(

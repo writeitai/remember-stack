@@ -1,0 +1,51 @@
+{
+  "api_key": "fixture.outage+key/\"\\!*'()",
+  "status_code": 503,
+  "response": {
+    "detail": {
+      "code": "object_store_unavailable",
+      "message": "object store temporarily unavailable (fixture.outage+key/\\\"\\\\!*'())",
+      "retryable": true,
+      "request_id": "edge: Bearer fixture.outage+key/\"\\!*'() / fixture.outage%2Bkey%2F%22%5C%21%2A%27%28%29 / Bearer%20fixture.outage%2Bkey%2F%22%5C%21%2A%27%28%29 / fixture.outage%2bkey%2f%22%5c%21%2a%27%28%29 / Bearer%20fixture.outage%2Bkey%2f%22%5c%21%2A%27%28%29 / Bearer fixture.outage+key/\\\"\\\\!*'() / Fixture.outage%2Bkey%2F%22%5C%21%2A%27%28%29"
+    }
+  },
+  "safe_message": "object store temporarily unavailable ([redacted])",
+  "safe_request_id": "edge: [redacted] / [redacted] / [redacted] / [redacted] / [redacted] / [redacted] / Fixture.outage%2Bkey%2F%22%5C%21%2A%27%28%29",
+  "gateway_502": {
+    "status_code": 502,
+    "body": "<html>Bad gateway</html>"
+  },
+  "nonfinite_readiness": {
+    "status_code": 502,
+    "body": "{\"detail\":{\"code\":\"object_store_unavailable\",\"message\":\"offline\",\"retryable\":NaN}}",
+    "expected_detail": "deployment API returned a malformed structured error"
+  },
+  "deep_readiness": {
+    "status_code": 502,
+    "body_prefix": "{\"detail\":{\"code\":\"object_store_unavailable\",\"message\":\"offline\",\"retryable\":",
+    "array_depth": 10000,
+    "expected_detail": "deployment API returned a malformed structured error"
+  },
+  "decoded_canaries": [
+    {
+      "request_id": "json slash: fixture.outage+key\\/\\\"\\\\!*'()",
+      "safe_request_id": "json slash: [redacted]"
+    },
+    {
+      "request_id": "uri component: fixture.outage%2Bkey%2F%22%5C!*'()",
+      "safe_request_id": "uri component: [redacted]"
+    },
+    {
+      "request_id": "unicode escape: fixture.outage\\u002bkey/\\\"\\\\!*'()",
+      "safe_request_id": "[redacted]"
+    },
+    {
+      "request_id": "url-encoded json: fixture.outage%2Bkey/%5C%22%5C%5C%21%2A%27%28%29",
+      "safe_request_id": "[redacted]"
+    },
+    {
+      "request_id": "unrelated: Fixture.outage%2Bkey and https://user:pass@example.test/x",
+      "safe_request_id": "unrelated: Fixture.outage%2Bkey and https://[redacted]@example.test/x"
+    }
+  ]
+}

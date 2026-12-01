@@ -3,6 +3,8 @@
 from collections.abc import Callable
 from collections.abc import Iterable
 from collections.abc import Iterator
+from contextlib import contextmanager
+import logging
 import os
 from pathlib import Path
 from tempfile import NamedTemporaryFile
@@ -15,6 +17,35 @@ from rememberstack.model import ObjectAlreadyExistsError
 from rememberstack.model import ObjectKey
 from rememberstack.model import ObjectKeyEscapesRootError
 from rememberstack.model import ObjectPurgeEvidence
+
+_logger = logging.getLogger(__name__)
+
+
+@contextmanager
+def _cleanup_on_exit(
+    *, cleanup: Callable[[], None] | None, operation: str
+) -> Iterator[None]:
+    """Run cleanup and retain an error already unwinding through it."""
+    if cleanup is None:
+        yield
+        return
+    try:
+        yield
+    except BaseException:
+        try:
+            cleanup()
+        except Exception as error:  # noqa: BLE001 — preserve the primary failure
+            _logger.error(
+                "Local object write cleanup failed.",
+                extra={
+                    "error_code": "local_object_cleanup_failed",
+                    "exception_type": type(error).__name__,
+                    "operation": operation,
+                },
+            )
+        raise
+    else:
+        cleanup()
 
 
 class LocalFSObjectStore:
@@ -87,9 +118,24 @@ class LocalFSObjectStore:
         marker.parent.mkdir(parents=True, exist_ok=True)
         temporary: Path | None = None
         source = iter(chunks)
-        try:
-            with NamedTemporaryFile(dir=self._metadata_root, delete=False) as handle:
-                temporary = Path(handle.name)
+
+        def unlink_temporary() -> None:
+            if temporary is not None:
+                temporary.unlink(missing_ok=True)
+
+        with (
+            _cleanup_on_exit(
+                cleanup=getattr(source, "close", None), operation="close_source"
+            ),
+            _cleanup_on_exit(
+                cleanup=unlink_temporary, operation="unlink_temporary_file"
+            ),
+        ):
+            handle = NamedTemporaryFile(dir=self._metadata_root, delete=False)
+            temporary = Path(handle.name)
+            with _cleanup_on_exit(
+                cleanup=handle.close, operation="close_temporary_file"
+            ):
                 for chunk in source:
                     handle.write(chunk)
                 handle.flush()
@@ -112,14 +158,6 @@ class LocalFSObjectStore:
                 digest.write_text(sha256, encoding="ascii")
             else:
                 digest.unlink(missing_ok=True)
-        finally:
-            try:
-                if temporary is not None:
-                    temporary.unlink(missing_ok=True)
-            finally:
-                close = getattr(source, "close", None)
-                if close is not None:
-                    close()
 
     def storage_class_of(self, *, key: ObjectKey) -> str | None:
         """The declared class, kept outside the mounted reader paths."""

@@ -38,14 +38,20 @@ test('the matrix covers every reviewed method and new methods fail coverage',()=
   assert.deepEqual(accountPrototype.sort(), Object.keys(inventory.classes.AccountApi).filter(name => name !== '__init__').map(camel).sort());
 });
 
-for(const scenario of fixture.failures)test(`${scenario.typescriptMethod}: shared ${scenario.variant} refusal ${JSON.stringify(scenario.body).slice(0,50)}`,async()=>{
+for(const scenario of fixture.failures)test(`${scenario.typescriptMethod}: shared ${scenario.variant} refusal (${scenario.status}) ${(scenario.bodyText ?? JSON.stringify(scenario.body)).slice(0,50)}`,async()=>{
   let calls=0;
-  const client=new Client({client:{request:async()=>{calls++;return Response.json(scenario.body,{status:scenario.status,headers:scenario.headers});}}});
+  const client=new Client({client:{request:async()=>{
+    calls++;
+    const options={status:scenario.status,headers:scenario.headers};
+    return scenario.bodyText===undefined
+      ? Response.json(scenario.body,options)
+      : new Response(scenario.bodyText,options);
+  }}});
   const options={...scenario.typescriptOptions};if(options.content?.base64)options.content=Buffer.from(options.content.base64,'base64');
   try{
     await assert.rejects(client[scenario.typescriptMethod](options),error=>{
       assert.equal(error.name,scenario.error.class);assert.equal(error.statusCode,scenario.error.statusCode);
-      if(scenario.variant.startsWith('admission')||scenario.variant==='layer-unavailable')assert.equal(error.detail,scenario.error.detail);
+      if(scenario.variant.startsWith('admission')||scenario.variant==='layer-unavailable'||scenario.variant==='object-store-unavailable')assert.equal(error.detail,scenario.error.detail);
       for(const key of ['code','retryable','requestId','retryAfter','layer'])assert.equal(error[key]??null,scenario.error[key]??null);
       return true;
     });assert.equal(calls,1);

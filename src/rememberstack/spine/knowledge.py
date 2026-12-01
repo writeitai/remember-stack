@@ -15,6 +15,7 @@ from contextlib import contextmanager
 from datetime import datetime
 from decimal import Decimal
 from hashlib import sha256
+import logging
 from uuid import UUID
 from uuid import uuid4
 
@@ -108,6 +109,7 @@ from rememberstack.model import ProcessingTarget
 from rememberstack.model import ScopeInterestsRuleParams
 from rememberstack.spine.work_ledger import enqueue_on
 
+_logger = logging.getLogger(__name__)
 _RULE_ADAPTER = TypeAdapter(KnowledgeRuleParams)
 _JSON_OBJECT_ADAPTER = TypeAdapter(dict[str, JsonValue])
 _PLAN_PROPOSAL_ADAPTER = TypeAdapter(KnowledgePlanProposal)
@@ -875,17 +877,40 @@ class KnowledgeControlPlane:
             connection.commit()
             if not acquired:
                 raise KnowledgeCommitBusyError(str(deployment_id))
-            try:
-                yield
-            finally:
-                released = bool(
-                    connection.execute(
-                        _RELEASE_COMMIT_LEASE, {"deployment_id": deployment_id}
-                    ).scalar_one()
-                )
-                connection.commit()
+
+            def release() -> None:
+                try:
+                    released = bool(
+                        connection.execute(
+                            _RELEASE_COMMIT_LEASE, {"deployment_id": deployment_id}
+                        ).scalar_one()
+                    )
+                    connection.commit()
+                except BaseException:
+                    # A session that may still hold the lock must not return
+                    # to the pool: closing it releases the lock.
+                    connection.invalidate()
+                    raise
                 if not released:
                     raise KnowledgeCompilationError("Plane-K commit lease was lost")
+
+            try:
+                yield
+            except BaseException:
+                try:
+                    release()
+                except Exception as error:  # noqa: BLE001 — preserve the cycle failure
+                    _logger.error(
+                        "Plane-K commit lease release failed.",
+                        extra={
+                            "error_code": "k_commit_lease_release_failed",
+                            "exception_type": type(error).__name__,
+                            "deployment_id": str(deployment_id),
+                        },
+                    )
+                raise
+            else:
+                release()
 
     def compile_artifacts(
         self, *, deployment_id: UUID

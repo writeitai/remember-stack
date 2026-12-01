@@ -256,7 +256,8 @@ def test_failed_abort_stays_visible_and_repair_cleans_upload(
 
     with monkeypatch.context() as patch:
         patch.setattr(bucket.client, "abort_multipart_upload", failed_abort)
-        with pytest.raises(RuntimeError, match="abort unavailable"):
+        # The source failure stays primary; the failed abort is logged (D165).
+        with pytest.raises(ValueError, match="hash mismatch"):
             bucket.store.replace_stream(key=key, chunks=source(), storage_class="hot")
     assert bucket.client.list_multipart_uploads(Bucket=bucket.name)["Uploads"]
     bucket.store.purge_objects(keys=(), prefixes=(ObjectKey("failed"),))

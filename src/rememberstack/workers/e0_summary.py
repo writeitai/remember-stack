@@ -21,6 +21,7 @@ from typing import Final
 from uuid import UUID
 
 from pydantic import Field
+from pydantic import ValidationError
 from pydantic_settings import BaseSettings
 from pydantic_settings import SettingsConfigDict
 
@@ -29,6 +30,7 @@ from rememberstack.core import LONG_TITLE
 from rememberstack.model import Block
 from rememberstack.model import ModelRequest
 from rememberstack.model import ObjectKey
+from rememberstack.model import ObjectKeyEscapesRootError
 from rememberstack.model import ProviderAccountingError
 from rememberstack.model import ProviderCallError
 from rememberstack.model import ProviderCallUsage
@@ -258,7 +260,7 @@ class SectionSummarizer:
         markdown: str,
         meter: CostMeterPort,
     ) -> SummaryResult:
-        """Summarize one selected tree bottom-up; every failure is local/null.
+        """Summarize one selected tree bottom-up, backing off on cache outages.
 
         A missing child one-liner makes its ancestors incomplete, so those
         ancestors degrade without a partial provider call. Independent
@@ -726,19 +728,24 @@ class SectionSummarizer:
         """Read prior successful generation sidecars; corruption is a cache miss."""
         cache: dict[str, _CacheValue] = {}
         for uri in self._catalog.summary_cache_sidecars(doc_id=doc_id):
-            try:
-                payload = json.loads(
-                    self._artifact_store.read_bytes(key=ObjectKey(uri))
-                )
-                placement = payload.get("placement")
-                sections = payload.get("sections", ())
-            except (  # error-contract: expected cache miss for a missing or corrupt sidecar
-                Exception
-            ):
-                # Sidecars are immutable cache metadata, not an availability
-                # dependency. Missing/legacy/malformed objects simply miss.
+            if not uri:
                 continue
+            try:
+                content = self._artifact_store.read_bytes(key=ObjectKey(uri))
+            except (FileNotFoundError, ObjectKeyEscapesRootError):
+                continue
+            try:
+                payload = json.loads(content)
+            except (ValueError, RecursionError):
+                continue
+            if not isinstance(payload, dict) or not isinstance(
+                sections := payload.get("sections"), list
+            ):
+                continue
+            placement = payload.get("placement")
             for section in sections:
+                if not isinstance(section, dict):
+                    continue
                 try:
                     key = section.get("summary_cache_key")
                     summary = section.get("summary")
@@ -750,6 +757,8 @@ class SectionSummarizer:
                         continue
                     cached_placement: str | None = None
                     if section.get("node_path") == "0":
+                        if not isinstance(placement, str):
+                            continue
                         validated_root = RootSummaryPlacementResponse(
                             summary=normalized_summary, placement_path=placement
                         )
@@ -764,9 +773,7 @@ class SectionSummarizer:
                             summary=normalized_summary, placement_path=cached_placement
                         ),
                     )
-                except (  # error-contract: expected cache miss for an invalid entry
-                    Exception
-                ):
+                except ValidationError:
                     continue
         return cache
 
