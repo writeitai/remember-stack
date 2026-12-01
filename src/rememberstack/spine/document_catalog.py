@@ -461,14 +461,13 @@ class DocumentCatalog:
             ).scalar_one_or_none()
 
     def raw_object_registered(self, *, deployment_id: UUID, key: str) -> bool:
-        """Whether any unretired content keeps ``key`` as its raw object."""
+        """Whether any content keeps ``key`` as its raw object."""
         with self._engine.connect() as connection:
             return bool(
                 connection.execute(
                     text(
                         "SELECT EXISTS (SELECT 1 FROM content_objects"
-                        " WHERE deployment_id = :deployment_id AND raw_uri = :key"
-                        " AND purged_at IS NULL)"
+                        " WHERE deployment_id = :deployment_id AND raw_uri = :key)"
                     ),
                     {"deployment_id": deployment_id, "key": key},
                 ).scalar_one()

@@ -103,7 +103,7 @@ def isolate_client_connection(
 
 @pytest.fixture(scope="session")
 def object_store_outage_canary() -> dict[str, Any]:
-    """The reserved outage envelope used by both SDKs' credential canary tests."""
+    """Reserved outage envelopes shared by the SDK parity tests."""
     root = Path(__file__).resolve().parents[2]
     fixture = (
         root / "packages/typescript-client/tests/fixtures/object-store-outage.json"

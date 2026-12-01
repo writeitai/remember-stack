@@ -196,14 +196,13 @@ covers:
   the data again later is a new, deliberate decision, which the flag makes explicit.
 
 **Refused writes under another lineage.** A forget can land between the guard's
-preflight and registration checks. If deleting the refused upload fails, scanning the
-forgotten document's prefix cannot find a copy written under a different lineage or
-an `uploads/` key. Retrying deletion on the request path leaves recovery tied to that
-request and the current storage outage. A separate cleanup table would duplicate the
-record and its sweep scheduler. The existing record can retain an opaque locator and
-arrange another sweep. A foreign lineage's ID and content hash identify the prefix
-without preserving the file extension. Keeping only registered keys lets the sweep
-remove a duplicate alongside a surviving original, even when both hold identical bytes.
+preflight and registration checks. If immediate deletion fails, a copy can remain
+outside the forgotten document's prefix. Giving the sweep the other lineage's
+prefix risks deleting that lineage's converted Markdown and media. Giving it the
+exact key still races a deliberate re-add that registers the same key. Recording
+either locator can also fail while the storage outage is in progress. E0 keeps
+immediate deletion, preserves the guard refusal and logs safe metadata on cleanup
+failure. The attempted lineage's own forget covers its prefix.
 
 ### 3.7 Authored knowledge pages
 

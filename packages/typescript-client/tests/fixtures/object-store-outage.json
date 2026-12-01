@@ -9,5 +9,11 @@
       "request_id": "edge: Bearer fixture-outage+key / fixture-outage%2Bkey"
     }
   },
-  "safe_request_id": "edge: [redacted] / [redacted]"
+  "safe_request_id": "edge: [redacted] / [redacted]",
+  "deep_readiness": {
+    "status_code": 502,
+    "body_prefix": "{\"detail\":{\"code\":\"object_store_unavailable\",\"message\":\"offline\",\"retryable\":",
+    "array_depth": 10000,
+    "expected_detail": "deployment API returned a malformed structured error"
+  }
 }

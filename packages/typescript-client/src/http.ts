@@ -203,21 +203,18 @@ async function decodeApiBody({response, authorization}: {response: Response; aut
     throw jsonResponseError({error, statusCode});
   }
   let payload: unknown;
-  let precisionError: NumericPrecisionError | undefined;
-  try { payload = parseJson({text, statusCode}); }
+  // The precision reviver can exhaust the stack on a deeply nested field.
+  // Validate the reserved error with a plain parse before invoking it.
+  try { payload = JSON.parse(text) as unknown; }
   catch (error) {
-    if (error instanceof NumericPrecisionError) {
-      // Inspect a malformed reserved envelope even if a field is an unsafe number.
-      precisionError = error;
-      payload = JSON.parse(text) as unknown;
-    } else if (response.ok) {
-      throw jsonResponseError({error, statusCode});
-    }
+    if (response.ok) throw jsonResponseError({error, statusCode});
+    return {text};
   }
   const {envelope, fields} = inspectApiEnvelope({payload, response, authorization});
-  if (precisionError) {
-    if (response.ok) throw precisionError;
-    return {text, payload: undefined, envelope: undefined, fields: undefined};
+  try { payload = parseJson({text, statusCode}); }
+  catch (error) {
+    if (response.ok) throw jsonResponseError({error, statusCode});
+    return {text};
   }
   return {text, payload, envelope, fields};
 }

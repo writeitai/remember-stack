@@ -1072,9 +1072,6 @@ One forget record and its progress.
 | `waiting_for_redaction` | Everything is erased except authored knowledge pages that still cite the document; `blocking_k_paths` lists them. |
 | `complete` | Nothing derived only from the document is left; `completed_at` says when. |
 
-A forget can return to `erasing` if an upload lost the race with its guard
-and still needs storage cleanup. The same forget ID tracks the additional sweep.
-
 ### Errors
 
 | Status | `detail` | Cause |

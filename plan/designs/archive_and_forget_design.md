@@ -211,9 +211,7 @@ success, so a sweep can be interrupted and run again at any point.
 2. **Objects.** Delete every object (and every retained object version) under the document's
    prefix that no surviving version references (this also catches an original an ingest wrote
    but never registered), and the retired originals kept on the record or collected as opaque
-   locators. Purge refused uploads recorded by E0 in the same pass. Protect registered
-   originals by exact key so a shared original stays readable even when its prefix also
-   contains a refused copy of the same bytes.
+   locators. An original another lineage still uses is never touched.
 3. **Corpus filesystem (D155).** Delete the folders carrying the document's suffix and
    regenerate the navigation files that listed it (`_index.md` up the tree, root `llms.txt`)
    from the database, including retained object versions, then check that no navigation file
@@ -240,13 +238,6 @@ finds nothing to delete or recompute, the record becomes `complete`, or
 `waiting_for_redaction` when authored pages or sidecars still cite the document. If a sweep
 does find something (a slow worker wrote late, or a stale label job wrote old wording back), the
 job simply waits and sweeps again.
-
-A failed cleanup of a refused upload (§3.6) updates the record's cleanup revision,
-even for a locator the record already holds. A sweep samples the revision at the start.
-If the revision changes before it can finish the record, the sweep schedules another
-pass after the quiet period. Recording a failure on a `complete` or
-`waiting_for_redaction` forget puts it back in `erasing` and queues a new sweep in the
-same transaction.
 
 Writers help but are not relied on: revoked work is skipped, every handler checks that its
 attempt is still current before each write, and shared publishers (corpus repair, label and
@@ -313,12 +304,8 @@ at registration under the lineage row lock.
 
 A direct upload has a staged key before either check. Byte ingest writes its original
 between the checks. If the applicable guard refuses an upload, E0 tries to purge its
-object and protects any registered original. On a cleanup failure it logs metadata
-and records the locator on the refusing forget for the sweep. The document's own
-prefix already covers its keys. An original under another lineage is recorded by its
-`<owner-id>/<content-hash>/` prefix without the file extension, and a staged upload
-uses its opaque `uploads/<id>` key. The caller still receives the guard's refusal and
-forget ID.
+object and protects any registered original. On a cleanup failure E0 logs a fixed
+message and safe metadata. The caller still receives the guard's refusal and forget ID.
 [D147](../../decisions.md#d147-a-deployments-engine-is-built-from-explicit-settings-and-can-run-beside-others-in-one-process)
 
 - **Default:** a match is refused with 409 `document_forgotten` (`forget_id`, `forgotten_at`).
@@ -381,6 +368,12 @@ backups.
   forgets it again (`forget-reapply` re-applies only records the database still has).
 - **A shared raw original** keeps the key it was first stored under, which can include the
   forgotten document's ID and file extension.
+- **Unregistered bytes from a refused upload.** If immediate cleanup after a forget
+  guard refusal fails, a copy can remain under the attempted lineage's object prefix.
+  When the lineages have different prefixes, the copy is outside the causing forget's
+  sweep. Forgetting the attempted lineage removes the copy with that lineage's objects.
+  A refused direct upload can likewise remain at its opaque `uploads/<id>` key. Its
+  caller can remove it with `UploadIngestor.discard_unregistered`.
 
 ### 3.10 Surfaces and errors
 

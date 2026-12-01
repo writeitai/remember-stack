@@ -40,9 +40,9 @@ class ObjectStoreUnavailableError(Exception):
     """A transient S3-compatible object-store failure (D165).
 
     Direct subclass of ``Exception`` with a fixed, content-free message
-    (D158 Rule 4) and closed-allowlist diagnostic attributes. Always raised
-    with ``from error`` so ``__cause__`` preserves the underlying provider
-    or transport exception for local debugging.
+    (D158 Rule 4) and closed-allowlist diagnostic attributes. The adapter
+    chains the provider or transport exception for local debugging. The
+    in-process archive capability suppresses that chain at its boundary.
     """
 
     code: ClassVar[str] = "object_store_unavailable"

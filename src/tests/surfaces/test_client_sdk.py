@@ -1046,3 +1046,32 @@ def test_readiness_wait_stops_on_reserved_error_with_oversized_integer() -> None
     assert caught.value.detail == "deployment API returned a malformed structured error"
     assert caught.value.code is None
     assert caught.value.retryable is None
+
+
+def test_readiness_wait_stops_on_deeply_malformed_outage(
+    object_store_outage_canary: dict[str, Any],
+) -> None:
+    fixture = object_store_outage_canary["deep_readiness"]
+    depth = fixture["array_depth"]
+    content = fixture["body_prefix"] + "[" * depth + "true" + "]" * depth + "}}"
+    requests: list[httpx.Request] = []
+
+    def answer(request: httpx.Request) -> httpx.Response:
+        requests.append(request)
+        return httpx.Response(fixture["status_code"], content=content)
+
+    with (
+        MemoryClient(
+            base_url="http://fixture.test", transport=httpx.MockTransport(answer)
+        ) as client,
+        pytest.raises(MemoryApiError) as caught,
+    ):
+        client.wait_for_readiness([UUID(int=1)], timeout=0)
+
+    assert len(requests) == 1
+    assert type(caught.value) is MemoryApiError
+    assert caught.value.status_code == fixture["status_code"]
+    assert caught.value.detail == fixture["expected_detail"]
+    assert caught.value.code is None
+    assert caught.value.retryable is None
+    assert caught.value.request_id is None

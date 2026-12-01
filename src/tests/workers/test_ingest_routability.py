@@ -18,6 +18,7 @@ import mmap
 from pathlib import Path
 import tempfile
 from typing import cast
+from unittest.mock import MagicMock
 from unittest.mock import Mock
 from uuid import NAMESPACE_URL
 from uuid import UUID
@@ -305,11 +306,6 @@ class _AllowingAdmission:
         return uuid5(
             NAMESPACE_URL, f"rememberstack:{source_kind}:{deployment_id}:{source_ref}"
         )
-
-    def record_refused_upload(
-        self, *, deployment_id: UUID, forget_id: UUID, key: ObjectKey
-    ) -> None:
-        raise AssertionError("this fixture has no forgetting")
 
 
 class _CountingStore:
@@ -934,6 +930,54 @@ def test_a_storage_failure_while_streaming_deletes_nothing() -> None:
         )
     assert not isinstance(failure.value, StoredObjectRefusedError)
     assert store.purged == []
+
+
+def test_stored_upload_spool_close_does_not_replace_a_read_outage(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    store = _BrokenStreamStore()
+    catalog = _RecordingCatalog()
+    outage = ObjectStoreUnavailableError(
+        operation="GetObject", cause_type="ResponseStreamingError"
+    )
+    filename = "staged-upload-canary.txt"
+    spool = MagicMock()
+    spool.__enter__.return_value = spool
+    spool.__exit__.side_effect = lambda *_: spool.close()
+    spool.close.side_effect = OSError(f"could not close spool for {filename}")
+
+    def fail_read(*, key: ObjectKey, chunk_size: int) -> Iterator[bytes]:
+        yield b"partial"
+        raise outage
+
+    monkeypatch.setattr(store, "iter_bytes", fail_read)
+    monkeypatch.setattr(tempfile, "TemporaryFile", lambda: spool)
+    ingestor = UploadIngestor(
+        catalog=cast(DocumentCatalog, catalog),
+        raw_store=store,
+        admission=_AllowingAdmission(),
+        routable_mimes=frozenset(_ROUTES),
+    )
+
+    with pytest.raises(ObjectStoreUnavailableError) as raised:
+        ingestor.ingest_stored(
+            deployment_id=_DEPLOYMENT_ID,
+            key=ObjectKey("uploads/0123456789abcdef"),
+            size=7,
+            mime="text/plain",
+            filename=filename,
+        )
+
+    assert raised.value is outage
+    spool.write.assert_called_once_with(b"partial")
+    spool.close.assert_called_once()
+    assert catalog.calls == 0
+    assert store.purged == []
+    (record,) = caplog.records
+    assert record.__dict__["error_code"] == "stored_upload_spool_close_failed"
+    assert record.__dict__["exception_type"] == "OSError"
+    assert record.exc_info is None
+    assert filename not in caplog.text
 
 
 def test_stored_upload_cleanup_failure_follows_registration(

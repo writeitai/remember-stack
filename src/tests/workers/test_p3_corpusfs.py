@@ -278,6 +278,18 @@ def _provider_outage(*, operation: str, filename: str) -> ObjectStoreUnavailable
     return error
 
 
+def _assert_safe_archive_outage(
+    error: ObjectStoreUnavailableError, *, operation: str, filename: str
+) -> None:
+    assert str(error) == "object store temporarily unavailable"
+    assert error.operation == operation
+    assert error.cause_type == "ClientError"
+    assert error.provider_code == "SlowDown"
+    assert error.provider_status_code == 503
+    assert error.__cause__ is None
+    assert filename not in "".join(traceback.format_exception(error))
+
+
 @pytest.mark.parametrize("failure", ["delete", "index", "provider-delete"])
 def test_archive_failure_reports_failure_and_retains_durable_retry(
     active,
@@ -305,7 +317,7 @@ def test_archive_failure_reports_failure_and_retains_durable_retry(
             else RuntimeError
         )
         message = None if failure == "provider-delete" else "Corpus publication failed"
-        with pytest.raises(expected, match=message):
+        with pytest.raises(expected, match=message) as raised:
             archive.archive_document(
                 deployment_id=source.deployment_id, doc_id=source.doc_id
             )
@@ -318,6 +330,10 @@ def test_archive_failure_reports_failure_and_retains_durable_retry(
                 {"doc": source.doc_id},
             ).scalar_one()
         if failure == "provider-delete":
+            assert isinstance(raised.value, ObjectStoreUnavailableError)
+            _assert_safe_archive_outage(
+                raised.value, operation="DeleteObject", filename=filename
+            )
             capsys.readouterr()
             result = profile.run_task(processing_id=processing_id)
             assert result.outcome is RunResultOutcome.RETRY_SCHEDULED
@@ -435,12 +451,14 @@ def test_corpus_delete_failure_stays_out_of_bookkeeping_tracebacks(
 
 
 @pytest.mark.parametrize("unlink_fails", [False, True])
+@pytest.mark.parametrize("in_process", [False, True], ids=["http", "in-process"])
 def test_unarchive_keeps_read_outage_when_corpus_cleanup_fails(
     active,
     engine: Engine,
     monkeypatch: pytest.MonkeyPatch,
     caplog: pytest.LogCaptureFixture,
     unlink_fails: bool,
+    in_process: bool,
 ) -> None:
     profile, source, store = active
     profile.run_projection(plane="p3")
@@ -477,12 +495,23 @@ def test_unarchive_keeps_read_outage_when_corpus_cleanup_fails(
         monkeypatch.setattr(LocalFSObjectStore, "iter_bytes", read_with_outage)
         if unlink_fails:
             monkeypatch.setattr(Path, "unlink", unlink_with_failure)
-        response = client.post(f"/documents/{source.doc_id}/unarchive")
+        if in_process:
+            archive = profile.api_deployment().archive
+            assert archive is not None
+            with pytest.raises(ObjectStoreUnavailableError) as raised:
+                archive.unarchive_document(
+                    deployment_id=source.deployment_id, doc_id=source.doc_id
+                )
+            _assert_safe_archive_outage(
+                raised.value, operation="GetObject", filename=filename
+            )
+        else:
+            response = client.post(f"/documents/{source.doc_id}/unarchive")
+            assert response.status_code == 503
+            assert response.json()["detail"]["code"] == "object_store_unavailable"
+            assert response.json()["detail"]["retryable"] is True
+            assert filename not in response.text
 
-    assert response.status_code == 503
-    assert response.json()["detail"]["code"] == "object_store_unavailable"
-    assert response.json()["detail"]["retryable"] is True
-    assert filename not in response.text
     processing_id = _pending_publication(engine, source.doc_id)
     result = profile.run_task(processing_id=processing_id)
     assert result.outcome is RunResultOutcome.RETRY_SCHEDULED

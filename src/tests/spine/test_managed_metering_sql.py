@@ -69,9 +69,6 @@ class AllowIngest:
         """Accept the already bounded synthetic fixture."""
         del kwargs
 
-    def record_refused_upload(self, **kwargs: object) -> None:
-        raise AssertionError("this fixture has no forgetting")
-
     def lineage_doc_id(
         self, *, deployment_id: UUID, source_kind: str, source_ref: str
     ) -> UUID:

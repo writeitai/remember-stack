@@ -20,14 +20,7 @@ from rememberstack.workers.e0 import UploadIngestor
 _DEPLOYMENT_ID = UUID("74000000-0000-0000-0000-000000000001")
 
 
-class _NoRefusedUploads:
-    def record_refused_upload(
-        self, *, deployment_id: UUID, forget_id: UUID, key: ObjectKey
-    ) -> None:
-        raise AssertionError("the guard must refuse before any bytes are written")
-
-
-class DenyingAdmission(_NoRefusedUploads):
+class DenyingAdmission:
     """Reject every input while retaining what was checked."""
 
     def guard_ingest(
@@ -52,7 +45,7 @@ class DenyingAdmission(_NoRefusedUploads):
         raise AssertionError("the guard must refuse before a lineage is derived")
 
 
-class AllowingAdmission(_NoRefusedUploads):
+class AllowingAdmission:
     """Accept every input so boundary validation can run."""
 
     def guard_ingest(

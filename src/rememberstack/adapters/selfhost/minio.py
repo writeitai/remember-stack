@@ -967,7 +967,8 @@ def _not_implemented(*, error: ClientError) -> bool:
 _TRANSIENT_HTTP_STATUS_CODES: frozenset[int] = frozenset({408, 429, 500, 502, 503, 504})
 # S3 error codes for bucket, object and multipart operations, including
 # signing and endpoint refusals. https://docs.aws.amazon.com/AmazonS3/latest/developerguide/ErrorResponses.html
-# Includes the bundled SeaweedFS SSE-KMS spellings:
+# Includes the bundled SeaweedFS checksum and SSE-KMS spellings:
+# https://github.com/seaweedfs/seaweedfs/blob/4.44/weed/s3api/s3err/s3api_errors.go#L518-L522
 # https://github.com/seaweedfs/seaweedfs/blob/4.44/weed/s3api/s3err/s3api_errors.go#L629-L648
 _PERMANENT_PROVIDER_CODES: frozenset[str] = frozenset(
     {
@@ -1066,6 +1067,7 @@ _PERMANENT_PROVIDER_CODES: frozenset[str] = frozenset(
         "UnresolvableGrantByEmailAddress",
         "UnsupportedArgument",
         "UnsupportedSignature",
+        "XAmzContentSHA256Mismatch",
         "301",
         "304",
         "307",

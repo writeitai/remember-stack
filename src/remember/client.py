@@ -2268,17 +2268,26 @@ def _transport_failure(error: httpx.HTTPError, *, authorization: str) -> MemoryA
 def _response_json(response: httpx.Response, *, method: str, path: str) -> object:
     """Parse JSON and validate the reserved outage code before route decoding."""
     try:
-        body = response.json()
-    except ValueError as error:
-        if type(error) is ValueError:
-            # An integer can exceed Python's conversion limit. Inspect the
-            # envelope without integers before applying an HTTP status fallback.
-            try:
+        try:
+            body = response.json()
+        except ValueError as error:
+            if type(error) is ValueError:
+                # Inspect the envelope when an integer exceeded Python's
+                # conversion limit, before applying an HTTP status fallback.
                 body = response.json(parse_int=lambda _: None)
-            except ValueError:
-                pass
-            else:
                 _check_object_store_error(response, body=body)
+            raise
+    except RecursionError:
+        # A parser depth failure must stop readiness polling even on a 5xx.
+        raise MemoryApiError(
+            status_code=response.status_code,
+            detail=(
+                f"{method} {path} returned invalid JSON"
+                if response.is_success
+                else "deployment API returned a malformed structured error"
+            ),
+        ) from None
+    except ValueError as error:
         if response.is_success:
             raise MemoryApiError(
                 status_code=response.status_code,
