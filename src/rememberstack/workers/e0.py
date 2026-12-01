@@ -508,12 +508,16 @@ class UploadIngestor:
 
     def _discard_refused_upload(self, *, deployment_id: UUID, key: ObjectKey) -> bool:
         """Attempt cleanup and preserve the original refusal if it fails."""
+        if not isinstance(self._raw_store, ObjectPurgePort):
+            return False
         try:
-            return self.discard_unregistered(deployment_id=deployment_id, key=key)
+            return self._purge_unregistered(
+                deployment_id=deployment_id, key=key, purger=self._raw_store
+            )
         except Exception as error:  # noqa: BLE001 — the refusal remains primary
             metadata = object_store_outage_metadata(error)
             logger.error(
-                "Refused stored upload cleanup failed.",
+                "Refused upload cleanup failed.",
                 extra={
                     "error_code": "stored_upload_cleanup_failed",
                     "exception_type": type(error).__name__,
@@ -546,11 +550,18 @@ class UploadIngestor:
             )
         if not isinstance(self._raw_store, ObjectPurgePort):
             raise TypeError("discarding needs a raw store that purges")
+        return self._purge_unregistered(
+            deployment_id=deployment_id, key=key, purger=self._raw_store
+        )
+
+    def _purge_unregistered(
+        self, *, deployment_id: UUID, key: ObjectKey, purger: ObjectPurgePort
+    ) -> bool:
         if self._catalog.raw_object_registered(
             deployment_id=deployment_id, key=key.root
         ):
             return False
-        self._raw_store.purge_objects(keys=(key,), prefixes=())
+        purger.purge_objects(keys=(key,), prefixes=())
         return True
 
     def ingest_observed(
@@ -640,8 +651,8 @@ class UploadIngestor:
         """Register a written original; a forget that won the race keeps nothing.
 
         The re-ingest guard runs again under the lineage row lock. When it
-        refuses, the original this ingest just wrote is removed unless some
-        content already keeps that key (D159 §3.6).
+        refuses, attempt to remove the original unless some content already
+        keeps that key (D159 §3.6).
         """
         try:
             return self._catalog.record_upload(
@@ -652,14 +663,9 @@ class UploadIngestor:
                 routable_mimes=self._routable_for(upload=upload),
             )
         except (DocumentForgottenError, ForgetNotCompleteError):
-            if isinstance(
-                self._raw_store, ObjectPurgePort
-            ) and not self._catalog.raw_object_registered(
-                deployment_id=record.deployment_id, key=record.raw_uri
-            ):
-                self._raw_store.purge_objects(
-                    keys=(ObjectKey(record.raw_uri),), prefixes=()
-                )
+            self._discard_refused_upload(
+                deployment_id=record.deployment_id, key=ObjectKey(record.raw_uri)
+            )
             raise
 
     def _release_unretained(

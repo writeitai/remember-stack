@@ -105,9 +105,10 @@ Register an application-wide `@app.exception_handler(ObjectStoreUnavailableError
 Both SDKs recognize the reserved code before classifying a response as host movement,
 decoding success or rate limits, or applying route-specific handling such as
 `/query/*` or `/readiness`. The response must have HTTP status `503`, one top-level
-`detail` field, and exactly `code`, a non-empty string `message`, and a boolean
-`retryable` in `detail`. A valid envelope produces `MemoryApiError` with the wire
-boolean, including `false`. An invalid envelope, including a code at the top level
+`detail` field. The allowed fields in `detail` are `code`, a non-empty string
+`message`, a boolean `retryable`, and an optional string `request_id`. A valid
+envelope produces `MemoryApiError` with the retry hint, including `false`, and any
+request ID. An invalid envelope, including a code at the top level
 or a number where the boolean belongs, produces a plain `MemoryApiError` with the
 actual HTTP status, a fixed malformed-error diagnostic, and no code or retry hint.
 This keeps a malformed outage from refreshing host discovery or triggering readiness
@@ -124,10 +125,10 @@ polling.
 
 ## 5. Worker classification (`src/rememberstack/workers/base.py`)
 
-In [`Worker._run_claimed`](../../src/rememberstack/workers/base.py#L455-L627):
-- Only `NonRetryableHandlerError` and `ProviderAccountingError` dead-letter immediately (`:507-550`); every other exception hits `except Exception:` (`:551`) and is already classified `retryable=True`. No worker handler wraps `ObjectStoreUnavailableError` as `NonRetryableHandlerError`, and every handler except `forget.py` lets it propagate to `Worker._run_claimed`.
+In [the worker runner](../../src/rememberstack/workers/base.py):
+- `AdmissionPendingError` and `NoRouteHandlerError` park the attempt. `NonRetryableHandlerError` and `ProviderAccountingError` dead-letter immediately. The worker classifies other failures, including `ObjectStoreUnavailableError`, as retryable. The forget handler schedules its sweeps on a separate retry schedule.
 - **Dependency backoff:** [`_dependency_unavailable`](../../src/rememberstack/workers/base.py#L59-L97) recognizes a direct or chained `ObjectStoreUnavailableError`. The work ledger uses staggered dependency-outage backoff (60 s first retry, 20 min cooldown with up to 1.2× jitter).
-- **Section-summary cache:** A missing, legacy, or malformed sidecar is a cache miss. An outage reading a sidecar propagates before generating summaries. The worker backs off until it can discover and reuse any prior paid results.
+- **Section-summary cache:** A missing, legacy, or malformed sidecar is a cache miss. Other sidecar read failures propagate before generating summaries. On an outage, the worker backs off until it can discover and reuse any prior paid results.
 - **Forget sweeps:** `ForgetHandler.handle` logs `forget_sweep_failed` with a fixed message, safe identifiers, the exception class, and the typed outage metadata when available. It omits tracebacks because provider messages and erasure verification can echo forgotten keys. The forget record's public `last_error` is the exception class, and the handler schedules an uncapped follow-up retry on the forget schedule.
 - **Worker diagnostics (D158):** Retries log `worker_item_retry` at `WARNING` and
   terminal failures log `worker_item_failed` at `ERROR`, with the exception class.
@@ -135,9 +136,10 @@ In [`Worker._run_claimed`](../../src/rememberstack/workers/base.py#L455-L627):
   `processing_state.last_error` and the `worker.run` telemetry event carry
   the class and available outage metadata. Corpus publication, corpus reconciliation
   and forget also use metadata for other failures because their error messages can
-  quote keys. For example, a failed database update while recording a failed forget
-  sweep can have a storage error in its implicit exception context. Other worker
-  failures retain their traceback for `remember ops inspect`.
+  quote keys. The worker and forget handlers leave the original exception context
+  before recording failures, so a failed ledger, queue or telemetry write cannot
+  inherit a filename from the original error. Other worker failures retain their
+  traceback for `remember ops inspect`.
 
 ---
 
@@ -145,7 +147,7 @@ In [`Worker._run_claimed`](../../src/rememberstack/workers/base.py#L455-L627):
 
 Clients and sync connectors may safely retry a `POST /ingest` that fails with `503 object_store_unavailable` (with exponential backoff). **A `503` can arrive after the catalog transaction has already committed** — both `UploadIngestor.ingest` (`e0.py:339-343`) and `UploadIngestor.ingest_observed` (`e0.py:611-615`) call `_release_unretained` (`e0.py:646-665`, which runs `purge_objects` when the deployment already keeps those bytes under another raw object key) *after* `record_upload` commits. Retrying `POST /ingest` still converges with no duplicate rows or duplicate pipeline work, **but because the first attempt may have committed before `_release_unretained` failed, the retry can answer `created=False`**:
 
-1. **Keyless (one-shot) upload (`UploadIngestor.ingest`, [`workers/e0.py:266-344`](../../src/rememberstack/workers/e0.py#L266-L344), D55):** `source_ref = content_hash` (SHA-256 of bytes) and `doc_id` is deterministically derived from `(deployment_id, UPLOAD_SOURCE_KIND, content_hash)`. `write_bytes` uses conditional create (`IfNoneMatch="*"`, [`minio.py:295`](../../src/rememberstack/adapters/selfhost/minio.py#L295)). If the first request landed bytes before failing, the retry gets `409`/`412` → `ObjectAlreadyExistsError`, which `e0.py:315-316` ignores before calling `_register`. Inside `record_upload`, an uncommitted version is created once (`created=True`); an already-committed version (including after a post-commit `_release_unretained` `503`) is a deterministic D55 no-op (`created=False`, zero duplicate rows, zero new pipeline work) and `_release_unretained` completes any remaining duplicate-key cleanup.
+1. **Keyless (one-shot) upload (`UploadIngestor.ingest`, [`workers/e0.py:266-344`](../../src/rememberstack/workers/e0.py#L266-L344), D55):** `source_ref = content_hash` (SHA-256 of bytes) and `doc_id` is deterministically derived from `(deployment_id, UPLOAD_SOURCE_KIND, content_hash)`. `write_bytes` uses conditional create (`IfNoneMatch="*"`, [`minio.py:295`](../../src/rememberstack/adapters/selfhost/minio.py#L295)). If the bytes already exist, the conditional write returns `412` → `ObjectAlreadyExistsError`, which `e0.py:315-316` ignores before calling `_register`. A conditional conflict (`409`) is retryable and requires a fresh conditional write before registration on either byte-ingest path. Inside `record_upload`, an uncommitted version is created once (`created=True`); an already-committed version (including after a post-commit `_release_unretained` `503`) is a deterministic D55 no-op (`created=False`, zero duplicate rows, zero new pipeline work) and `_release_unretained` completes any remaining duplicate-key cleanup.
 2. **Lineage-addressed ingest (`UploadIngestor.ingest_observed`, [`workers/e0.py:537-616`](../../src/rememberstack/workers/e0.py#L537-L616), D55 — the 2026-11-28 incident path):** `doc_id` is deterministically derived from `(deployment_id, source_kind, source_ref)` and `raw_uri = f"{doc_id}/{content_hash}/original{suffix}"`. `write_bytes` again uses `IfNoneMatch="*"` and ignores `ObjectAlreadyExistsError` (`e0.py:608-609`). Retrying identical bytes against the latest version returns `created=False`; retrying new bytes after a pre-commit `write_bytes` failure creates the version once (`created=True`); retrying after a post-commit `_release_unretained` `503` converges as a no-op with `created=False`.
 3. **Direct-upload registration (`UploadIngestor.ingest_stored`, [`workers/e0.py:346-500`](../../src/rememberstack/workers/e0.py#L346-L500), D147 — in-process library API, not served over HTTP):** Pre-commit storage failures while streaming `iter_bytes` (`e0.py:417-425`) are not refusals and delete nothing, so retrying registration succeeds. **Post-commit caveat:** `_release_unretained` (`e0.py:497-499, 646-665`) runs `purge_objects` (`minio.py:539-590`: `head_object`, `delete_object`, `get_bucket_versioning`, `list_object_versions`, `list_multipart_uploads`) after `record_upload` commits when another raw key is already kept for those bytes. If a transient storage error occurs inside `purge_objects` *after* `delete_object` removed the uploaded key, `ingest_stored` raises `ObjectStoreUnavailableError` for a completed registration, and blindly retrying `ingest_stored` on that deleted key raises `FileNotFoundError` in `iter_bytes`. In-process callers of `ingest_stored` therefore cannot assume every `ObjectStoreUnavailableError` is pre-commit or blindly retryable.
 4. **Other HTTP store mutations:** `PUT /documents/{doc_id}/versions/{version_id}/references` ([`spine/references.py:194-201`](../../src/rememberstack/spine/references.py#L194-L201)) writes content-addressed NDJSON tolerating `ObjectAlreadyExistsError` and replaces the supplied set idempotently. `POST /documents/{doc_id}/archive` and `unarchive` ([`profiles/selfhost.py:2187-2235`](../../src/rememberstack/profiles/selfhost.py#L2187-L2235)) commit the DB transaction and retain durable `publish_corpus` work before synchronous `_publish`, and repeating either call is idempotent.

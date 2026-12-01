@@ -174,17 +174,20 @@ function inspectApiEnvelope({payload, response, authorization}: {
     ? detail as Record<string, unknown> : undefined;
   const code = 'object_store_unavailable';
   if (envelope && (envelope.code === code || fields?.code === code)) {
+    const requestId = fields?.request_id;
     if (statusCode !== 503 || Object.keys(envelope).length !== 1
-      || fields?.code !== code || Object.keys(fields).length !== 3
+      || fields?.code !== code
+      || Object.keys(fields).length !== (requestId === undefined ? 3 : 4)
       || typeof fields.message !== 'string' || fields.message.length === 0
-      || typeof fields.retryable !== 'boolean') {
+      || typeof fields.retryable !== 'boolean'
+      || (requestId !== undefined && typeof requestId !== 'string')) {
       throw new MemoryApiError({
-        statusCode, detail: 'deployment API returned a malformed structured error',
+        statusCode, detail: 'deployment API returned a malformed structured error', response,
       });
     }
     throw new MemoryApiError({
       statusCode, detail: redactDiagnostic({value: fields.message, authorization}),
-      code, retryable: fields.retryable, response,
+      code, retryable: fields.retryable, requestId, response,
     });
   }
   return {envelope, fields};

@@ -137,8 +137,7 @@ class ForgetKnowledgeEraser:
         then that path's history is rewritten and the record completes once
         nothing cites the document. While a page is still listed its
         redaction flag stays raised, even if an edit kept the citation. A
-        failure is kept on the record and the next K sync looks again; it
-        never fails the K cycle.
+        redaction failure is kept on the record for the next K sync.
         """
         for forget in self._catalog.waiting(deployment_id=deployment_id):
             needles = self._catalog.needles(forget=forget)
@@ -155,16 +154,20 @@ class ForgetKnowledgeEraser:
                 )
                 if status is ForgetStatus.WAITING_FOR_REDACTION:
                     self.flag(forget=forget, paths=erasure.blocking_paths)
-            except Exception as error:  # noqa: BLE001 — the next K sync looks again
-                _logger.error(
-                    "Forget redaction sync failed.",
-                    extra={
-                        "error_code": "forget_redaction_sync_failed",
-                        "exception_type": type(error).__name__,
-                        "forget_id": str(forget.forget_id),
-                    },
-                )
-                self._catalog.record_error(forget=forget, code=type(error).__name__)
+            except Exception as error:  # error-contract: exempt logged below
+                exception_type = type(error).__name__
+            else:
+                continue
+            # A failure recording the error must not chain a forgotten path.
+            _logger.error(
+                "Forget redaction sync failed.",
+                extra={
+                    "error_code": "forget_redaction_sync_failed",
+                    "exception_type": exception_type,
+                    "forget_id": str(forget.forget_id),
+                },
+            )
+            self._catalog.record_error(forget=forget, code=exception_type)
 
 
 def compiled_paths(
@@ -339,33 +342,35 @@ class ForgetHandler:
                     # The one wait: authored pages. The K sync finishes it.
                     self._knowledge.flag(forget=forget, paths=blocking)
                 return HandlerOutcome()
-        except Exception as error:  # noqa: BLE001 — retried with backoff, never capped
+        except Exception as error:  # error-contract: exempt logged below
             metadata = object_store_outage_metadata(error)
-            # Provider errors and erasure verification can echo forgotten keys.
-            _logger.error(
-                "Forget sweep failed.",
-                extra={
-                    "error_code": "forget_sweep_failed",
-                    "exception_type": type(error).__name__,
-                    "deployment_id": str(forget.deployment_id),
-                    "doc_id": str(forget.doc_id),
-                    "forget_id": str(forget.forget_id),
-                    "sweep": payload.sweep,
-                    "cause_type": metadata.get("cause_type"),
-                    "operation": metadata.get("operation"),
-                    "provider_code": metadata.get("provider_code"),
-                    "provider_status_code": metadata.get("provider_status_code"),
-                },
-            )
-            self._catalog.record_error(forget=forget, code=type(error).__name__)
+            exception_type = type(error).__name__
+        else:
+            # Residue found, or the first sweep: look again after a quiet period.
             return HandlerOutcome(
                 follow_up=(
-                    self._retry(deployment_id=work.deployment_id, payload=payload),
+                    self._next(deployment_id=work.deployment_id, payload=payload),
                 )
             )
-        # Residue found, or the first sweep: look again after a quiet period.
+        # Provider errors and erasure verification can echo forgotten keys.
+        _logger.error(
+            "Forget sweep failed.",
+            extra={
+                "error_code": "forget_sweep_failed",
+                "exception_type": exception_type,
+                "deployment_id": str(forget.deployment_id),
+                "doc_id": str(forget.doc_id),
+                "forget_id": str(forget.forget_id),
+                "sweep": payload.sweep,
+                "cause_type": metadata.get("cause_type"),
+                "operation": metadata.get("operation"),
+                "provider_code": metadata.get("provider_code"),
+                "provider_status_code": metadata.get("provider_status_code"),
+            },
+        )
+        self._catalog.record_error(forget=forget, code=exception_type)
         return HandlerOutcome(
-            follow_up=(self._next(deployment_id=work.deployment_id, payload=payload),)
+            follow_up=(self._retry(deployment_id=work.deployment_id, payload=payload),)
         )
 
     def sweep(

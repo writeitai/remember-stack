@@ -465,6 +465,78 @@ def test_a_stored_object_waits_out_the_erasure_and_then_comes_back(rig: _Rig) ->
     assert isinstance(refused.value.refusal, DocumentForgottenError)
 
 
+@pytest.mark.parametrize("entry_point", ["ingest", "ingest_observed"])
+@pytest.mark.parametrize("allow_forgotten", [False, True])
+def test_byte_ingest_keeps_the_forget_refusal_when_purge_fails(
+    rig: _Rig,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    entry_point: str,
+    allow_forgotten: bool,
+) -> None:
+    if entry_point == "ingest":
+        uploaded = rig.watched(_A)
+        ingest = rig.upload
+    else:
+        uploaded = rig.upload(_A)
+        ingest = rig.watched
+    write = rig.raw.write_bytes
+    written_key: ObjectKey | None = None
+    forget_id: UUID | None = None
+    filename = "refused-plan-canary.md"
+
+    def write_then_forget(
+        *, key: ObjectKey, content: bytes, storage_class: str
+    ) -> None:
+        nonlocal written_key, forget_id
+        write(key=key, content=content, storage_class=storage_class)
+        written_key = key
+        forget_id = rig.forget(uploaded.doc_id)
+
+    def fail_purge(
+        *, keys: tuple[ObjectKey, ...], prefixes: tuple[ObjectKey, ...]
+    ) -> int:
+        assert keys == (written_key,) and not prefixes
+        raise ObjectStoreUnavailableError(
+            operation="DeleteObject",
+            cause_type="ClientError",
+            provider_code="SlowDown",
+            provider_status_code=503,
+        ) from ClientError(
+            {
+                "Error": {
+                    "Code": "SlowDown",
+                    "Message": f"could not delete {filename}",
+                },
+                "ResponseMetadata": {"HTTPStatusCode": 503},
+            },
+            "DeleteObject",
+        )
+
+    monkeypatch.setattr(rig.raw, "write_bytes", write_then_forget)
+    monkeypatch.setattr(rig.raw, "purge_objects", fail_purge)
+    refusal = ForgetNotCompleteError if allow_forgotten else DocumentForgottenError
+    with pytest.raises(refusal) as caught:
+        ingest(_A, allow=allow_forgotten)
+
+    assert written_key is not None
+    assert forget_id is not None and caught.value.forget_id == forget_id
+    assert caught.value.__cause__ is None and caught.value.__context__ is None
+    assert rig.raw.read_bytes(key=written_key) == _A
+    assert not DocumentCatalog(engine=rig.engine).raw_object_registered(
+        deployment_id=_DEPLOYMENT_ID, key=written_key.root
+    )
+    (record,) = [
+        r
+        for r in caplog.records
+        if r.__dict__.get("error_code") == "stored_upload_cleanup_failed"
+    ]
+    assert record.__dict__["operation"] == "DeleteObject"
+    assert record.__dict__["provider_code"] == "SlowDown"
+    assert record.exc_info is None
+    assert filename not in caplog.text
+
+
 @pytest.mark.parametrize("forget_at_registration", [False, True])
 def test_erasing_forget_refusal_survives_cleanup_failure_after_delete(
     rig: _Rig,
@@ -586,22 +658,24 @@ def test_failed_forget_error_record_does_not_export_purge_chain(
     assert filename not in caplog.text
     telemetry = json.loads(output)
     assert "exception" not in telemetry
-    metadata: dict[str, str | int] = {
-        "exception_type": "RuntimeError",
-        "cause_type": "ClientError",
-    }
+    assert last_error == "RuntimeError"
+    (sweep_failure,) = [
+        record
+        for record in caplog.records
+        if record.__dict__.get("error_code") == "forget_sweep_failed"
+    ]
+    assert sweep_failure.exc_info is None
+    assert sweep_failure.__dict__["exception_type"] == (
+        "ObjectStoreUnavailableError" if transient else "ClientError"
+    )
     if transient:
-        metadata.update(
-            object_store_error_code="object_store_unavailable",
-            operation="DeleteObject",
-            provider_code="SlowDown",
-            provider_status_code=503,
-        )
-    exception_type, _, fields = last_error.partition(": ")
-    assert {"exception_type": exception_type, **json.loads(fields)} == metadata
+        assert sweep_failure.__dict__["operation"] == "DeleteObject"
+        assert sweep_failure.__dict__["provider_code"] == "SlowDown"
     attributes = {a["name"]: a["value"] for a in telemetry["attributes"]}
     assert attributes["outcome"] == "retry_scheduled"
-    assert {name: attributes[name] for name in metadata} == metadata
+    assert attributes["exception_type"] == "RuntimeError"
+    assert "cause_type" not in attributes
+    assert "object_store_error_code" not in attributes
 
 
 def test_a_connector_resync_skips_the_forgotten_file(rig: _Rig, tmp_path: Path) -> None:

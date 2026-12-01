@@ -21,6 +21,7 @@ from typing import Final
 from uuid import UUID
 
 from pydantic import Field
+from pydantic import ValidationError
 from pydantic_settings import BaseSettings
 from pydantic_settings import SettingsConfigDict
 
@@ -29,7 +30,7 @@ from rememberstack.core import LONG_TITLE
 from rememberstack.model import Block
 from rememberstack.model import ModelRequest
 from rememberstack.model import ObjectKey
-from rememberstack.model import ObjectStoreUnavailableError
+from rememberstack.model import ObjectKeyEscapesRootError
 from rememberstack.model import ProviderAccountingError
 from rememberstack.model import ProviderCallError
 from rememberstack.model import ProviderCallUsage
@@ -727,17 +728,15 @@ class SectionSummarizer:
         """Read prior successful generation sidecars; corruption is a cache miss."""
         cache: dict[str, _CacheValue] = {}
         for uri in self._catalog.summary_cache_sidecars(doc_id=doc_id):
+            if not uri:
+                continue
             try:
-                payload = json.loads(
-                    self._artifact_store.read_bytes(key=ObjectKey(uri))
-                )
-            except ObjectStoreUnavailableError:
-                # Cached generations may contain paid results that we can reuse once
-                # storage recovers. Let the worker schedule dependency backoff.
-                raise
-            except (  # error-contract: expected cache miss for a missing or corrupt sidecar
-                Exception
-            ):
+                content = self._artifact_store.read_bytes(key=ObjectKey(uri))
+            except (FileNotFoundError, ObjectKeyEscapesRootError):
+                continue
+            try:
+                payload = json.loads(content)
+            except (ValueError, RecursionError):
                 continue
             if not isinstance(payload, dict) or not isinstance(
                 sections := payload.get("sections"), list
@@ -745,6 +744,8 @@ class SectionSummarizer:
                 continue
             placement = payload.get("placement")
             for section in sections:
+                if not isinstance(section, dict):
+                    continue
                 try:
                     key = section.get("summary_cache_key")
                     summary = section.get("summary")
@@ -772,9 +773,7 @@ class SectionSummarizer:
                             summary=normalized_summary, placement_path=cached_placement
                         ),
                     )
-                except (  # error-contract: expected cache miss for an invalid entry
-                    Exception
-                ):
+                except ValidationError:
                     continue
         return cache
 

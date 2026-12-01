@@ -14006,6 +14006,94 @@
         "detail": {
           "code": "object_store_unavailable",
           "message": "object store temporarily unavailable",
+          "request_id": "fixture-request",
+          "retryable": true
+        }
+      },
+      "error": {
+        "class": "MemoryApiError",
+        "code": "object_store_unavailable",
+        "detail": "object store temporarily unavailable",
+        "requestId": "fixture-request",
+        "retryable": true,
+        "statusCode": 503
+      },
+      "method": "pipeline_readiness",
+      "options": {
+        "require": {
+          "live_graph": true,
+          "p1": true,
+          "p3": false,
+          "pipeline": true
+        },
+        "version_ids": [
+          "10000000-0000-0000-0000-000000000001"
+        ]
+      },
+      "status": 503,
+      "typescriptMethod": "pipelineReadiness",
+      "typescriptOptions": {
+        "require": {
+          "live_graph": true,
+          "p1": true,
+          "p3": false,
+          "pipeline": true
+        },
+        "versionIds": [
+          "10000000-0000-0000-0000-000000000001"
+        ]
+      },
+      "variant": "object-store-unavailable"
+    },
+    {
+      "body": {
+        "detail": {
+          "code": "object_store_unavailable",
+          "message": "object store temporarily unavailable",
+          "request_id": 42,
+          "retryable": true
+        }
+      },
+      "error": {
+        "class": "MemoryApiError",
+        "code": null,
+        "detail": "deployment API returned a malformed structured error",
+        "requestId": null,
+        "retryable": null,
+        "statusCode": 503
+      },
+      "method": "pipeline_readiness",
+      "options": {
+        "require": {
+          "live_graph": true,
+          "p1": true,
+          "p3": false,
+          "pipeline": true
+        },
+        "version_ids": [
+          "10000000-0000-0000-0000-000000000001"
+        ]
+      },
+      "status": 503,
+      "typescriptMethod": "pipelineReadiness",
+      "typescriptOptions": {
+        "require": {
+          "live_graph": true,
+          "p1": true,
+          "p3": false,
+          "pipeline": true
+        },
+        "versionIds": [
+          "10000000-0000-0000-0000-000000000001"
+        ]
+      },
+      "variant": "object-store-unavailable"
+    },
+    {
+      "body": {
+        "detail": {
+          "code": "object_store_unavailable",
+          "message": "object store temporarily unavailable",
           "retryable": true
         }
       },

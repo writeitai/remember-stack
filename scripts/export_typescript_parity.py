@@ -1306,6 +1306,8 @@ def failure_fixtures() -> list[dict[str, Any]]:
         ("ingest", 503, outage),
         ("query_sql", 503, outage),
         ("pipeline_readiness", 503, outage),
+        ("pipeline_readiness", 503, {**outage, "request_id": "fixture-request"}),
+        ("pipeline_readiness", 503, {**outage, "request_id": 42}),
         ("ingest", 429, outage),
         ("query_sql", 400, outage),
         ("query_sql", 421, outage),

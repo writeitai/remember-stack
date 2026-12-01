@@ -1627,10 +1627,11 @@ Raised by every memory-client method when a request fails.
 | `code` | A machine code for a valid `object_store_unavailable` envelope, for SQL and saved-query routes (for example `parse_error`, `quota_exceeded`, `saved_query_not_found`), for admission `429` (`rate_limited` or `concurrency_limited`), and for the tag refusals `unknown_tag`, `conflict` and `tag_limit_exceeded`. |
 | `response` | Not set by the SDK (`None`). |
 
-On any route, a response with `detail.code: "object_store_unavailable"` must
-be an HTTP `503` with a non-empty `message` and a boolean `retryable` in its
-[error envelope](/docs/reference/errors). The SDK preserves either boolean.
-A malformed envelope raises
+On any route, `detail.code: "object_store_unavailable"` (or a top-level
+`code` with that value) triggers validation. A valid
+[error envelope](/docs/reference/errors) uses HTTP `503` and puts the code in
+`detail` with a non-empty `message` and a boolean `retryable`. The SDK preserves
+either boolean and an optional string `request_id` from `detail`. A malformed envelope raises
 `MemoryApiError` with the actual HTTP status and `code=retryable=None`.
 
 `str(error)` reads `API <status_code>: <detail>`.

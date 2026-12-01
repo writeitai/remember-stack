@@ -7,10 +7,15 @@ from datetime import UTC
 import json
 from pathlib import Path
 import posixpath
+import traceback
 from typing import Any
+from unittest.mock import MagicMock
+from unittest.mock import Mock
+from uuid import UUID
 from uuid import uuid4
 
 from botocore.exceptions import ClientError
+from fastapi.testclient import TestClient
 from lxml import html
 import pytest
 from sqlalchemy import event
@@ -19,7 +24,9 @@ from sqlalchemy.engine import Engine
 from sqlalchemy.pool import QueuePool
 
 from rememberstack.adapters import OpenRouterSettings
+from rememberstack.adapters.selfhost import JsonLineTelemetry
 from rememberstack.adapters.selfhost import LocalFSObjectStore
+from rememberstack.adapters.selfhost import SelfHostTaskQueue
 from rememberstack.adapters.testing.model_provider import FakeModelProvider
 from rememberstack.core.corpus_export import CorpusDocument
 from rememberstack.core.corpus_export import READER_PAGE
@@ -27,11 +34,14 @@ from rememberstack.model import ObjectKey
 from rememberstack.model import ObjectStoreUnavailableError
 from rememberstack.model import ReadinessRequirements
 from rememberstack.model import RunResultOutcome
+from rememberstack.model import WorkNotRunningError
 from rememberstack.profiles import SelfHostProfile
 from rememberstack.profiles import SelfHostSettings
 from rememberstack.spine import error_class_from_traceback
 from rememberstack.spine import PipelineReadinessCatalog
+from rememberstack.spine import WorkLedger
 from rememberstack.spine.processing_layers import ProcessingLayerCatalog
+from rememberstack.surfaces import build_api
 from tests.workers.test_corpus_reader_export_pg import _seed
 from tests.workers.test_corpus_reader_export_pg import corpus as corpus
 from tests.workers.test_corpus_reader_export_pg import engine as engine
@@ -237,6 +247,37 @@ def test_profile_publication_and_synchronous_archive_in_every_layer(
     )
 
 
+def _pending_publication(engine: Engine, doc_id: UUID) -> UUID:
+    with engine.connect() as connection:
+        return connection.execute(
+            text(
+                "SELECT processing_id FROM processing_state"
+                " WHERE stage='publish_corpus' AND status='pending'"
+                " AND payload->>'doc_id' = :doc"
+                " ORDER BY enqueued_at DESC LIMIT 1"
+            ),
+            {"doc": str(doc_id)},
+        ).scalar_one()
+
+
+def _provider_outage(*, operation: str, filename: str) -> ObjectStoreUnavailableError:
+    provider_error = ClientError(
+        {
+            "Error": {"Code": "SlowDown", "Message": f"could not process {filename}"},
+            "ResponseMetadata": {"HTTPStatusCode": 503},
+        },
+        operation,
+    )
+    error = ObjectStoreUnavailableError(
+        operation=operation,
+        cause_type="ClientError",
+        provider_code="SlowDown",
+        provider_status_code=503,
+    )
+    error.__cause__ = provider_error
+    return error
+
+
 @pytest.mark.parametrize("failure", ["delete", "index", "provider-delete"])
 def test_archive_failure_reports_failure_and_retains_durable_retry(
     active,
@@ -251,19 +292,7 @@ def test_archive_failure_reports_failure_and_retains_durable_retry(
 
     def fail(**kwargs: Any) -> None:
         if failure == "provider-delete":
-            provider_error = ClientError(
-                {
-                    "Error": {"Code": "SlowDown", "Message": f"delete {filename}"},
-                    "ResponseMetadata": {"HTTPStatusCode": 503},
-                },
-                "DeleteObject",
-            )
-            raise ObjectStoreUnavailableError(
-                operation="DeleteObject",
-                cause_type="ClientError",
-                provider_code="SlowDown",
-                provider_status_code=503,
-            ) from provider_error
+            raise _provider_outage(operation="DeleteObject", filename=filename)
         raise RuntimeError("injected storage failure")
 
     with monkeypatch.context() as patch:
@@ -280,12 +309,8 @@ def test_archive_failure_reports_failure_and_retains_durable_retry(
             archive.archive_document(
                 deployment_id=source.deployment_id, doc_id=source.doc_id
             )
+        processing_id = _pending_publication(engine, source.doc_id)
         with engine.connect() as connection:
-            processing_id = connection.execute(
-                text(
-                    "SELECT processing_id FROM processing_state WHERE stage='publish_corpus' AND status='pending' ORDER BY enqueued_at DESC LIMIT 1"
-                )
-            ).scalar_one()
             assert connection.execute(
                 text(
                     "SELECT archived_at IS NOT NULL AND corpus_published_revision IS NULL FROM documents WHERE doc_id=:doc"
@@ -341,6 +366,137 @@ def test_archive_failure_reports_failure_and_retains_durable_retry(
         is RunResultOutcome.SUCCEEDED
     )
     assert not list(store.iter_keys(prefix=source.path))
+
+
+@pytest.mark.parametrize(
+    "failure_point", ["ledger", "notify", "telemetry", "lease-lost"]
+)
+def test_corpus_delete_failure_stays_out_of_bookkeeping_tracebacks(
+    active,
+    engine: Engine,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    failure_point: str,
+) -> None:
+    profile, source, store = active
+    profile.run_projection(plane="p3")
+    filename = "archived-customer-agreement.pdf"
+
+    def fail_delete(**_: object) -> None:
+        raise _provider_outage(operation="DeleteObject", filename=filename)
+
+    monkeypatch.setattr(store, "delete", fail_delete)
+    archive = profile.api_deployment().archive
+    assert archive is not None
+    with pytest.raises(ObjectStoreUnavailableError):
+        archive.archive_document(
+            deployment_id=source.deployment_id, doc_id=source.doc_id
+        )
+    processing_id = _pending_publication(engine, source.doc_id)
+
+    if failure_point == "lease-lost":
+
+        def lose_lease(*args: object, **kwargs: object) -> None:
+            raise WorkNotRunningError("the reaper took the claim back")
+
+        optional_sink = Mock()
+        optional_sink.export_event.side_effect = OSError(f"sink failed for {filename}")
+        monkeypatch.setattr(WorkLedger, "fail", lose_lease)
+        monkeypatch.setattr(profile, "_error_telemetry", optional_sink)
+        result = profile.run_task(processing_id=processing_id)
+        assert result.outcome is RunResultOutcome.LEASE_LOST
+        optional_sink.export_event.assert_called_once()
+        (warning,) = [
+            record
+            for record in caplog.records
+            if record.message == "optional telemetry event export failed"
+        ]
+        assert warning.exc_info is None
+        assert warning.__dict__["exception_type"] == "OSError"
+    else:
+        failure = RuntimeError(f"injected {failure_point} failure")
+
+        def fail_bookkeeping(*args: object, **kwargs: object) -> None:
+            raise failure
+
+        owner, method = {
+            "ledger": (WorkLedger, "fail"),
+            "notify": (SelfHostTaskQueue, "announce"),
+            "telemetry": (JsonLineTelemetry, "export_event"),
+        }[failure_point]
+        monkeypatch.setattr(owner, method, fail_bookkeeping)
+        with pytest.raises(RuntimeError) as raised:
+            profile.run_task(processing_id=processing_id)
+
+        assert raised.value is failure
+        assert raised.value.__context__ is None
+        assert filename not in "".join(traceback.format_exception(raised.value))
+    assert filename not in caplog.text
+
+
+def test_unarchive_keeps_read_outage_when_corpus_source_close_fails(
+    active,
+    engine: Engine,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    profile, source, store = active
+    profile.run_projection(plane="p3")
+    filename = "source-customer-agreement.pdf"
+
+    def fail_read() -> Iterator[bytes]:
+        yield b"partial"
+        raise _provider_outage(operation="GetObject", filename=filename)
+
+    read = LocalFSObjectStore.iter_bytes
+    broken = MagicMock()
+    broken.__iter__.side_effect = fail_read
+    broken.close.side_effect = OSError(f"could not close {filename}")
+
+    def read_with_outage(
+        self: LocalFSObjectStore, *, key: ObjectKey, chunk_size: int
+    ) -> Iterator[bytes]:
+        if key.root == source.raw_uri:
+            return broken
+        return read(self, key=key, chunk_size=chunk_size)
+
+    with TestClient(build_api(**vars(profile.api_deployment()))) as client:
+        assert client.post(f"/documents/{source.doc_id}/archive").status_code == 200
+        monkeypatch.setattr(LocalFSObjectStore, "iter_bytes", read_with_outage)
+        response = client.post(f"/documents/{source.doc_id}/unarchive")
+
+    assert response.status_code == 503
+    assert response.json()["detail"]["code"] == "object_store_unavailable"
+    assert response.json()["detail"]["retryable"] is True
+    assert filename not in response.text
+    processing_id = _pending_publication(engine, source.doc_id)
+    result = profile.run_task(processing_id=processing_id)
+    assert result.outcome is RunResultOutcome.RETRY_SCHEDULED
+    with engine.connect() as connection:
+        row = connection.execute(
+            text(
+                "SELECT last_error, not_before > now() + interval '55 seconds'"
+                " FROM processing_state WHERE processing_id = :id"
+            ),
+            {"id": processing_id},
+        ).one()
+    assert error_class_from_traceback(row.last_error) == "ObjectStoreUnavailableError"
+    assert row[1] is True
+    with pytest.raises(FileNotFoundError):
+        store.read_bytes(key=ObjectKey(f"{source.path}/original.pdf"))
+    assert broken.close.call_count == 2
+    close_logs = [
+        record
+        for record in caplog.records
+        if record.__dict__.get("error_code") == "corpus_source_close_failed"
+    ]
+    assert len(close_logs) == 2
+    for record in close_logs:
+        assert record.__dict__["exception_type"] == "OSError"
+        assert record.__dict__["source_store"] == "raw"
+        assert record.exc_info is None
+    assert filename not in row.last_error
+    assert filename not in caplog.text
 
 
 @pytest.mark.parametrize("delivery", ["class", "pushed"])

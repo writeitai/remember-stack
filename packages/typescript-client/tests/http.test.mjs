@@ -386,7 +386,10 @@ test('reserved object-store errors are validated before route fallbacks', async 
       [503, {detail: {...outage, retryable: undefined}}, false],
       [503, {detail: {...outage, message: ''}}, false],
       [503, {detail: {...outage, message: undefined}}, false],
-      [503, {detail: {...outage, request_id: 'unexpected'}}, false],
+      [503, {detail: {...outage, request_id: 'fixture-request'}}, true],
+      [503, {detail: {...outage, request_id: null}}, false],
+      [503, {detail: {...outage, request_id: 42}}, false],
+      [503, {detail: {...outage, unexpected: true}}, false],
       [503, {detail: outage, unexpected: true}, false],
       [429, outage, false],
     ]) {
@@ -403,6 +406,8 @@ test('reserved object-store errors are validated before route fallbacks', async 
           assert.equal(error.statusCode, statusCode);
           assert.equal(error.code, valid ? outage.code : undefined);
           assert.equal(error.retryable, valid ? body.detail.retryable : undefined);
+          assert.equal(error.requestId, valid ? body.detail.request_id : undefined);
+          assert.equal(error.response?.status, statusCode);
           assert.equal(error.detail, valid ? outage.message : 'deployment API returned a malformed structured error');
           return true;
         });

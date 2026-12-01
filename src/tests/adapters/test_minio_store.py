@@ -832,10 +832,13 @@ def test_s3_request_sends_once_on_region_redirect(
     guards: int,
 ) -> None:
     monkeypatch.setattr(minio, "_PART_SIZE", 4)
+    headers = {"x-amz-bucket-region": "us-west-2"}
+    if status == 307:
+        headers["location"] = "https://s3.us-west-2.example.invalid/test-bucket/key"
     redirect = _s3_reply(
         status,
         f"<Error><Code>{code}</Code><Region>us-west-2</Region></Error>".encode(),
-        headers={"x-amz-bucket-region": "us-west-2"},
+        headers=headers,
     )
     multipart = [
         _s3_reply(200, _INITIATED),
@@ -889,6 +892,14 @@ def test_s3_request_sends_once_on_region_redirect(
     assert error.response["ResponseMetadata"]["HTTPStatusCode"] == status
 
 
+@pytest.mark.parametrize("context", [{}, {"s3_redirect": []}])
+def test_missing_or_invalid_botocore_redirect_context_fails_closed(
+    context: dict[str, object],
+) -> None:
+    with pytest.raises(RuntimeError, match="expected S3 redirect context"):
+        minio._disable_region_redirect(context=context)
+
+
 @pytest.mark.parametrize("code", ["OperationAborted", "ConditionalRequestConflict"])
 def test_raw_conditional_put_conflict_is_retryable(
     monkeypatch: pytest.MonkeyPatch, code: str
@@ -921,6 +932,12 @@ def test_raw_conditional_put_conflict_is_retryable(
         ("KMS.KMSInvalidStateException", ClientError),
         ("KMS.NotFoundException", ClientError),
         ("InvalidEncryptionAlgorithmError", ClientError),
+        ("InvalidHostHeader", ClientError),
+        ("InvalidPayer", ClientError),
+        ("InvalidBucketOwnerAWSAccountID", ClientError),
+        ("IncompleteBody", ClientError),
+        ("MetadataTooLarge", ClientError),
+        ("UnexpectedContent", ClientError),
         ("RequestTimeTooSkewed", ClientError),
         ("TagPolicyException", ClientError),
         ("InternalError", ObjectStoreUnavailableError),
@@ -1055,6 +1072,71 @@ def test_failed_multipart_abort_preserves_primary_error(
     )
     assert record.exc_info is None
     assert filename not in caplog.text
+
+
+@pytest.mark.parametrize("code", ["NotImplemented", "501"])
+def test_unsupported_abort_failure_keeps_provider_code(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture, code: str
+) -> None:
+    monkeypatch.setattr(minio, "_PART_SIZE", 4)
+    body = b"<Error><Code>NotImplemented</Code></Error>" if code != "501" else b""
+    send = Mock(
+        side_effect=[
+            _s3_reply(200, _INITIATED),
+            _s3_reply(400, b"<Error><Code>BadDigest</Code></Error>"),
+            _s3_reply(501, body),
+        ]
+    )
+    monkeypatch.setattr(Endpoint, "_send", send)
+    with pytest.raises(ClientError) as raised:
+        _wire_s3_store().replace_stream(
+            key=ObjectKey("key"), chunks=(b"part",), storage_class="hot"
+        )
+
+    assert raised.value.response["Error"]["Code"] == "BadDigest"
+    assert send.call_count == 3
+    (record,) = caplog.records
+    assert record.__dict__["error_code"] == "object_store_multipart_abort_failed"
+    assert record.__dict__["provider_code"] == code
+    assert record.__dict__["provider_status_code"] == 501
+    assert record.exc_info is None
+
+
+@pytest.mark.parametrize("failure_point", ["read", "abort", "close"])
+@pytest.mark.parametrize("interrupt", [KeyboardInterrupt, SystemExit])
+def test_interrupted_upload_or_cleanup_propagates(
+    monkeypatch: pytest.MonkeyPatch, failure_point: str, interrupt: type[BaseException]
+) -> None:
+    signal = interrupt()
+    source = MagicMock()
+    source.__iter__.side_effect = lambda: source
+    source.__next__.side_effect = [
+        b"part",
+        signal if failure_point == "read" else OSError("source read failed"),
+    ]
+    if failure_point == "close":
+        source.close.side_effect = signal
+    monkeypatch.setattr(minio, "_PART_SIZE", 4)
+    send = Mock(
+        side_effect=[
+            _s3_reply(200, _INITIATED),
+            _s3_reply(200, headers={"etag": '"opaque-etag"'}),
+            signal if failure_point == "abort" else _s3_reply(204),
+        ]
+    )
+    monkeypatch.setattr(Endpoint, "_send", send)
+    with pytest.raises(interrupt) as raised:
+        _wire_s3_store().replace_stream(
+            key=ObjectKey("key"), chunks=source, storage_class="hot"
+        )
+
+    assert raised.value is signal
+    source.close.assert_called_once_with()
+    assert [call.args[0].method for call in send.call_args_list] == [
+        "POST",
+        "PUT",
+        "DELETE",
+    ]
 
 
 @pytest.mark.parametrize("part_fails", [False, True])

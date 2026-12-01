@@ -4,6 +4,7 @@ from pathlib import Path
 from unittest.mock import Mock
 from uuid import UUID
 
+from botocore.exceptions import ClientError
 import pytest
 
 from rememberstack.adapters.selfhost import LocalFSObjectStore
@@ -473,7 +474,10 @@ def test_missing_or_malformed_summary_sidecars_are_cache_misses(tmp_path: Path) 
             assert doc_id == _DOC
             return (
                 "cache/missing.json",
+                "../outside.json",
+                "",
                 "cache/invalid-json.json",
+                "cache/invalid-encoding.json",
                 "cache/invalid-shape.json",
                 "cache/pageindex.json",
             )
@@ -483,6 +487,11 @@ def test_missing_or_malformed_summary_sidecars_are_cache_misses(tmp_path: Path) 
         key=ObjectKey("cache/invalid-json.json"), content=b"{", storage_class="cold"
     )
     store.write_bytes(
+        key=ObjectKey("cache/invalid-encoding.json"),
+        content=b'{"sections":"\xff"}',
+        storage_class="cold",
+    )
+    store.write_bytes(
         key=ObjectKey("cache/invalid-shape.json"),
         content=b'{"sections":null}',
         storage_class="cold",
@@ -490,7 +499,7 @@ def test_missing_or_malformed_summary_sidecars_are_cache_misses(tmp_path: Path) 
     store.write_bytes(
         key=ObjectKey("cache/pageindex.json"),
         content=(
-            b'{"placement":null,"sections":['
+            b'{"placement":null,"sections":[null,'
             b'{"node_path":"0","summary_cache_key":"bad","summary":"root"},'
             b'{"node_path":"0.0","summary_cache_key":"good","summary":"usable"}]}'
         ),
@@ -508,14 +517,29 @@ def test_missing_or_malformed_summary_sidecars_are_cache_misses(tmp_path: Path) 
     assert cache["good"].summary == "usable"
 
 
-def test_summary_cache_outage_propagates_before_paid_calls() -> None:
-    outage = ObjectStoreUnavailableError(
-        operation="GetObject", cause_type="EndpointConnectionError"
-    )
+@pytest.mark.parametrize(
+    "read_error",
+    [
+        ObjectStoreUnavailableError(
+            operation="GetObject", cause_type="EndpointConnectionError"
+        ),
+        ClientError(
+            {
+                "Error": {"Code": "AccessDenied", "Message": "cache read refused"},
+                "ResponseMetadata": {"HTTPStatusCode": 403},
+            },
+            "GetObject",
+        ),
+    ],
+    ids=["outage", "access-denied"],
+)
+def test_summary_cache_read_failure_propagates_before_paid_calls(
+    read_error: Exception,
+) -> None:
     catalog = Mock()
     catalog.summary_cache_sidecars.return_value = ("cache/pageindex.json",)
     store = Mock()
-    store.read_bytes.side_effect = outage
+    store.read_bytes.side_effect = read_error
     provider = FakeModelProvider(
         generate_router=lambda *_: {
             "summary": "Document summary.",
@@ -533,7 +557,7 @@ def test_summary_cache_outage_propagates_before_paid_calls() -> None:
     sections = parse_heading_skeleton(
         blocks=blocks, title="Cache proof", markdown_chars=len(markdown)
     )
-    with pytest.raises(ObjectStoreUnavailableError) as raised:
+    with pytest.raises(type(read_error)) as raised:
         summarizer.summarize(
             source=_source(),
             sections=sections,
@@ -541,8 +565,9 @@ def test_summary_cache_outage_propagates_before_paid_calls() -> None:
             markdown=markdown,
             meter=NoopCostMeter(),
         )
-    assert raised.value is outage
+    assert raised.value is read_error
     assert not provider.generated_requests
+    store.write_bytes.assert_not_called()
 
 
 def test_summary_response_schemas_are_closed_and_provider_compatible() -> None:

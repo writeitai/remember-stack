@@ -2300,13 +2300,16 @@ def _check_object_store_error(response: httpx.Response, *, body: object) -> None
         return
     message = fields.get("message")
     retryable = fields.get("retryable")
+    request_id = fields.get("request_id")
     if (
         response.status_code != 503
         or set(body) != {"detail"}
-        or set(fields) != {"code", "message", "retryable"}
+        or fields.get("code") != code
+        or fields.keys() - {"code", "message", "retryable", "request_id"}
         or not isinstance(message, str)
         or not message
         or not isinstance(retryable, bool)
+        or ("request_id" in fields and not isinstance(request_id, str))
     ):
         raise MemoryApiError(
             status_code=response.status_code,
@@ -2319,6 +2322,7 @@ def _check_object_store_error(response: httpx.Response, *, body: object) -> None
         ),
         code=code,
         retryable=retryable,
+        request_id=request_id,
     )
 
 

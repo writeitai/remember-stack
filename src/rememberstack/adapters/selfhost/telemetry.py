@@ -67,10 +67,6 @@ class FanoutTelemetry:
             except Exception as error:  # error-contract: exempt optional sink
                 _logger.warning(
                     "optional telemetry event export failed",
-                    exc_info=all(
-                        attribute.name != "exception_type"
-                        for attribute in event.attributes
-                    ),
                     extra={"exception_type": type(error).__name__},
                 )
 

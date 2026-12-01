@@ -26,6 +26,12 @@ const transientFailures = {
   '524': () => new Response('<html>Origin timeout</html>', { status: 524 }),
   '502': () => new Response(null, { status: 502 }),
   '504': () => new Response(null, { status: 504 }),
+  'object store outage with a request ID': () => Response.json({ detail: {
+    code: 'object_store_unavailable',
+    message: 'object store temporarily unavailable',
+    retryable: true,
+    request_id: 'fixture-request',
+  } }, { status: 503 }),
   'connection reset': () => { throw Object.assign(new Error('connection reset'), { code: 'ECONNRESET' }); },
 };
 

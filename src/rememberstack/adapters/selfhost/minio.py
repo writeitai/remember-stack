@@ -841,7 +841,7 @@ class MinIOObjectStore:
         """Report a cleanup failure while the original error is unwinding."""
         try:
             self._abort_upload(name=name, upload_id=upload_id)
-        except BaseException as error:
+        except Exception as error:  # noqa: BLE001 — preserve the primary failure
             code, status = _s3_failure_code_and_status(error)
             _logger.error(
                 "Multipart upload abort failed.",
@@ -925,8 +925,9 @@ def _disable_region_redirect(*, context: dict[str, object], **_: object) -> None
     """Keep requests on the configured endpoint and signing region."""
     # S3RegionRedirectorv2 in botocore 1.43.53 annotates this context during
     # parameter build and skips its separate retry handler when the flag is true.
-    redirect = context["s3_redirect"]
-    assert isinstance(redirect, dict)
+    redirect = context.get("s3_redirect")
+    if not isinstance(redirect, dict):
+        raise RuntimeError("botocore did not provide the expected S3 redirect context")
     redirect["redirected"] = True
 
 
@@ -951,22 +952,29 @@ def _http_status_code(*, error: ClientError) -> int | None:
     return raw if isinstance(raw, int) and not isinstance(raw, bool) else None
 
 
+_NOT_IMPLEMENTED_CODES = frozenset({"NotImplemented", "501"})
+
+
 def _not_implemented(*, error: ClientError) -> bool:
     """Whether the provider does not serve this operation at all (HTTP 501)."""
     return (
-        _error_code(error=error) in {"NotImplemented", "501"}
+        _error_code(error=error) in _NOT_IMPLEMENTED_CODES
         or _http_status_code(error=error) == 501
     )
 
 
 _TRANSIENT_HTTP_STATUS_CODES: frozenset[int] = frozenset({408, 429, 500, 502, 503, 504})
+# S3 error codes for bucket, object and multipart operations, including
+# signing and endpoint refusals. https://docs.aws.amazon.com/AmazonS3/latest/developerguide/ErrorResponses.html
 _PERMANENT_PROVIDER_CODES: frozenset[str] = frozenset(
     {
         "AccessDenied",
         "AccessControlListNotSupported",
         "AccountProblem",
         "AllAccessDisabled",
+        "AmbiguousGrantByEmailAddress",
         "AuthorizationHeaderMalformed",
+        "AuthorizationQueryParametersError",
         "BadDigest",
         "BadRequest",
         "BucketAlreadyExists",
@@ -977,20 +985,33 @@ _PERMANENT_PROVIDER_CODES: frozenset[str] = frozenset(
         "EntityTooSmall",
         "ExpiredToken",
         "IllegalLocationConstraintException",
+        "IncompleteBody",
         "IncorrectEndpoint",
         "InvalidAccessKeyId",
+        "InvalidAccessPoint",
+        "InvalidAccessPointAliasError",
+        "InvalidAddressingHeader",
         "InvalidArgument",
+        "InvalidBucketAclWithObjectOwnership",
         "InvalidBucketName",
+        "InvalidBucketOwnerAWSAccountID",
         "InvalidBucketState",
         "InvalidDigest",
         "InvalidEncryptionAlgorithmError",
+        "InvalidHostHeader",
+        "InvalidHttpMethod",
+        "InvalidLocationConstraint",
         "InvalidObjectState",
         "InvalidPart",
         "InvalidPartOrder",
+        "InvalidPayer",
+        "InvalidRange",
         "InvalidRequest",
         "InvalidSecurity",
+        "InvalidSessionException",
         "InvalidSignature",
         "InvalidStorageClass",
+        "InvalidTag",
         "InvalidToken",
         "InvalidURI",
         "KMS.AccessDeniedException",
@@ -1001,18 +1022,24 @@ _PERMANENT_PROVIDER_CODES: frozenset[str] = frozenset(
         "KeyTooLongError",
         "MalformedACLError",
         "MalformedXML",
+        "MaxMessageLengthExceeded",
+        "MetadataTooLarge",
         "MethodNotAllowed",
         "MissingAuthenticationToken",
         "MissingContentLength",
         "MissingRequestBodyError",
         "MissingSecurityHeader",
+        "NoSuchAccessPoint",
         "NoSuchBucket",
         "NoSuchKey",
+        "NoSuchObjectLockConfiguration",
         "NoSuchPart",
         "NoSuchUpload",
         "NoSuchVersion",
         "NotFound",
+        "NotModified",
         "NotSignedUp",
+        "ObjectLockConfigurationNotFoundError",
         "PermanentRedirect",
         "PermanentRedirectControlError",
         "PreconditionFailed",
@@ -1023,10 +1050,17 @@ _PERMANENT_PROVIDER_CODES: frozenset[str] = frozenset(
         "SignatureDoesNotMatch",
         "TagPolicyException",
         "TemporaryRedirect",
+        "TokenCodeInvalidError",
+        "TokenRefreshRequired",
+        "TooManyBuckets",
         "UnauthorizedAccessError",
+        "UnexpectedContent",
+        "UnexpectedIPError",
+        "UnresolvableGrantByEmailAddress",
         "UnsupportedArgument",
         "UnsupportedSignature",
         "301",
+        "304",
         "307",
         "400",
         "401",
@@ -1037,6 +1071,7 @@ _PERMANENT_PROVIDER_CODES: frozenset[str] = frozenset(
         "411",
         "412",
         "413",
+        "416",
     }
 )
 _TRANSIENT_PROVIDER_CODES: frozenset[str] = frozenset(
@@ -1110,6 +1145,7 @@ def _s3_failure_code_and_status(error: BaseException) -> tuple[str | None, int |
             raw_code
             if raw_code in _PERMANENT_PROVIDER_CODES
             or raw_code in _TRANSIENT_PROVIDER_CODES
+            or raw_code in _NOT_IMPLEMENTED_CODES
             else None
         )
         return code, _http_status_code(error=error)
@@ -1129,7 +1165,7 @@ def _closing_stream(
     except BaseException:
         try:
             close()
-        except BaseException as error:
+        except Exception as error:  # noqa: BLE001 — preserve the primary failure
             code, status = _s3_failure_code_and_status(error)
             _logger.error(
                 "Object-store stream close failed.",

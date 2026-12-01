@@ -78,11 +78,22 @@ def _report(*, ready: bool) -> httpx.Response:
         httpx.Response(524, text="<html>Origin timeout</html>"),
         httpx.Response(502),
         httpx.Response(504),
+        httpx.Response(
+            503,
+            json={
+                "detail": {
+                    "code": "object_store_unavailable",
+                    "message": "object store temporarily unavailable",
+                    "retryable": True,
+                    "request_id": "fixture-request",
+                }
+            },
+        ),
         httpx.ReadError("connection reset"),
         httpx.RemoteProtocolError("server disconnected without sending a response"),
         httpx.ReadTimeout("request timed out"),
     ],
-    ids=["524", "502", "504", "reset", "disconnect", "timeout"],
+    ids=["524", "502", "504", "object-store", "reset", "disconnect", "timeout"],
 )
 def test_wait_recovers_from_transient_failure(
     failure: httpx.Response | httpx.HTTPError, sleeps: list[float]

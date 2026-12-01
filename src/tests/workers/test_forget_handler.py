@@ -4,7 +4,10 @@ from dataclasses import dataclass
 from dataclasses import field
 from datetime import datetime
 from datetime import timezone
+from pathlib import Path
+import traceback
 from typing import cast
+from unittest.mock import Mock
 from uuid import UUID
 
 from botocore.exceptions import ClientError
@@ -24,6 +27,7 @@ from rememberstack.model import ProcessingTarget
 from rememberstack.spine import ForgetCatalog
 from rememberstack.spine.forget import SweepFindings
 from rememberstack.workers import ForgetHandler
+from rememberstack.workers import ForgetKnowledgeEraser
 from rememberstack.workers import ForgetService
 
 _DEPLOYMENT_ID = UUID("59100000-0000-0000-0000-000000000001")
@@ -298,8 +302,12 @@ def test_a_failed_sweep_is_retried_with_backoff_and_no_attempt_cap() -> None:
 
 
 @pytest.mark.parametrize("transient", [False, True], ids=["permanent", "transient"])
+@pytest.mark.parametrize("record_fails", [False, True])
 def test_forget_sweep_failure_logs_no_provider_message(
-    caplog: pytest.LogCaptureFixture, transient: bool
+    caplog: pytest.LogCaptureFixture,
+    monkeypatch: pytest.MonkeyPatch,
+    transient: bool,
+    record_fails: bool,
 ) -> None:
     filename = "forgotten-customer-agreement.pdf"
 
@@ -323,9 +331,22 @@ def test_forget_sweep_failure_logs_no_provider_message(
             raise cause
 
     rig = _Rig(catalog=_Catalog(removed=[False]), objects=_FailingObjects(removed=[]))
-    retry = _run(rig, _FIRST)
-    assert retry is not None and retry["failures"] == 1
     error_type = "ObjectStoreUnavailableError" if transient else "ClientError"
+    if record_fails:
+        record_error = rig.catalog.record_error
+
+        def fail_record(*, forget: Forget, code: str) -> None:
+            record_error(forget=forget, code=code)
+            raise RuntimeError("could not update the forget record")
+
+        monkeypatch.setattr(rig.catalog, "record_error", fail_record)
+        with pytest.raises(RuntimeError, match="could not update") as raised:
+            _run(rig, _FIRST)
+        assert raised.value.__context__ is None
+        assert filename not in "".join(traceback.format_exception(raised.value))
+    else:
+        retry = _run(rig, _FIRST)
+        assert retry is not None and retry["failures"] == 1
     assert rig.catalog.errors == [error_type]
     (record,) = caplog.records
     assert record.__dict__["error_code"] == "forget_sweep_failed"
@@ -337,6 +358,42 @@ def test_forget_sweep_failure_logs_no_provider_message(
         assert record.__dict__["operation"] == "DeleteObject"
         assert record.__dict__["provider_code"] == "SlowDown"
         assert record.__dict__["provider_status_code"] == 503
+    assert record.exc_info is None
+    assert filename not in caplog.text
+
+
+def test_failed_redaction_error_record_does_not_chain_filename(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    filename = "forgotten-customer-agreement.pdf"
+    forget = _FORGET.model_copy(
+        update={
+            "status": ForgetStatus.WAITING_FOR_REDACTION,
+            "blocking_k_paths": ("redacted.md",),
+        }
+    )
+    catalog = Mock(spec=ForgetCatalog)
+    catalog.waiting.return_value = (forget,)
+    catalog.needles.return_value = ()
+    catalog.record_error.side_effect = RuntimeError(
+        "could not update the forget record"
+    )
+    repository = Mock()
+    repository.erase.side_effect = OSError(f"could not rewrite history for {filename}")
+    control_plane = Mock()
+    control_plane.artifact_path_states.return_value = ()
+    eraser = ForgetKnowledgeEraser(
+        catalog=catalog, control_plane=control_plane, repository=repository
+    )
+    with pytest.raises(RuntimeError, match="could not update") as raised:
+        eraser.sync_redactions(deployment_id=_DEPLOYMENT_ID, worktree=tmp_path)
+
+    catalog.record_error.assert_called_once_with(forget=forget, code="OSError")
+    assert raised.value.__context__ is None
+    assert filename not in "".join(traceback.format_exception(raised.value))
+    (record,) = caplog.records
+    assert record.__dict__["error_code"] == "forget_redaction_sync_failed"
+    assert record.__dict__["exception_type"] == "OSError"
     assert record.exc_info is None
     assert filename not in caplog.text
 

@@ -939,7 +939,10 @@ _OUTAGE_DETAIL = {
             {"detail": {"code": _OUTAGE_DETAIL["code"], "message": "offline"}},
             False,
         ),
-        (503, {"detail": {**_OUTAGE_DETAIL, "request_id": "unexpected"}}, False),
+        (503, {"detail": {**_OUTAGE_DETAIL, "request_id": "fixture-request"}}, True),
+        (503, {"detail": {**_OUTAGE_DETAIL, "request_id": None}}, False),
+        (503, {"detail": {**_OUTAGE_DETAIL, "request_id": 42}}, False),
+        (503, {"detail": {**_OUTAGE_DETAIL, "unexpected": True}}, False),
         (503, {"detail": _OUTAGE_DETAIL, "unexpected": True}, False),
     ],
 )
@@ -980,8 +983,10 @@ def test_reserved_object_store_error_decodes_before_route_fallbacks(
         detail = body["detail"]
         assert isinstance(detail, dict)
         assert caught.value.retryable is detail["retryable"]
+        assert caught.value.request_id == detail.get("request_id")
     else:
         assert caught.value.retryable is None
+        assert caught.value.request_id is None
     assert caught.value.detail == (
         _OUTAGE_DETAIL["message"]
         if accepted

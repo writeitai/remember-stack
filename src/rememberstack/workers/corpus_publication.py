@@ -9,6 +9,7 @@ from collections.abc import Callable
 from collections.abc import Iterator
 from contextlib import nullcontext
 import hashlib
+import logging
 import posixpath
 import re
 from typing import Protocol
@@ -38,6 +39,7 @@ from rememberstack.spine.corpus_publication import CorpusPublicationLock
 from rememberstack.workers.base import HandlerOutcome
 from rememberstack.workers.corpus_export import load_document_export
 
+_logger = logging.getLogger(__name__)
 _FOLDER = re.compile(r".+--([0-9a-f]{24})\Z")
 _CHUNK_SIZE = 1024 * 1024
 
@@ -375,17 +377,34 @@ class CorpusPublisher:
         """Validate source integrity at EOF, before the adapter completes a PUT."""
         store = self._raw if file.store == "raw" else self._artifacts
         source = store.iter_bytes(key=ObjectKey(file.uri), chunk_size=_CHUNK_SIZE)
+        close = getattr(source, "close", None)
         digest = hashlib.sha256()
+        primary_failed = False
         try:
             for chunk in source:
                 digest.update(chunk)
                 yield chunk
             if digest.hexdigest() != file.sha256:
                 raise ValueError(f"immutable corpus input hash mismatch: {file.uri}")
+        except BaseException as error:
+            # A consumer-requested close still reports errors from the source.
+            primary_failed = not isinstance(error, GeneratorExit)
+            raise
         finally:
-            close = getattr(source, "close", None)
             if close is not None:
-                close()
+                try:
+                    close()
+                except Exception as error:  # noqa: BLE001 — preserve the primary failure
+                    if not primary_failed:
+                        raise
+                    _logger.error(
+                        "Corpus publication source close failed.",
+                        extra={
+                            "error_code": "corpus_source_close_failed",
+                            "exception_type": type(error).__name__,
+                            "source_store": file.store,
+                        },
+                    )
 
     def _delete(
         self, *, key: ObjectKey, before_write: Callable[[], None] | None

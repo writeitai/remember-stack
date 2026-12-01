@@ -19743,10 +19743,11 @@ Raised by every memory-client method when a request fails.
 | `code` | A machine code for a valid `object_store_unavailable` envelope, for SQL and saved-query routes (for example `parse_error`, `quota_exceeded`, `saved_query_not_found`), for admission `429` (`rate_limited` or `concurrency_limited`), and for the tag refusals `unknown_tag`, `conflict` and `tag_limit_exceeded`. |
 | `response` | Not set by the SDK (`None`). |
 
-On any route, a response with `detail.code: "object_store_unavailable"` must
-be an HTTP `503` with a non-empty `message` and a boolean `retryable` in its
-[error envelope](https://remember.dev/docs/reference/errors). The SDK preserves either boolean.
-A malformed envelope raises
+On any route, `detail.code: "object_store_unavailable"` (or a top-level
+`code` with that value) triggers validation. A valid
+[error envelope](https://remember.dev/docs/reference/errors) uses HTTP `503` and puts the code in
+`detail` with a non-empty `message` and a boolean `retryable`. The SDK preserves
+either boolean and an optional string `request_id` from `detail`. A malformed envelope raises
 `MemoryApiError` with the actual HTTP status and `code=retryable=None`.
 
 `str(error)` reads `API <status_code>: <detail>`.
@@ -20247,8 +20248,9 @@ outside MemoryApiError.
 
 The reserved `object_store_unavailable` code requires HTTP `503` with a
 non-empty `message` and a boolean `retryable` in its
-[error envelope](https://remember.dev/docs/reference/errors). A malformed envelope raises a
-plain MemoryApiError with the actual status and no code or retry hint.
+[error envelope](https://remember.dev/docs/reference/errors). An optional string `request_id`
+appears as `requestId` on MemoryApiError. A malformed envelope raises a
+plain MemoryApiError with the actual status, the response, and no code or retry hint.
 
 The optional `/connectors` routes are not part of the standard exported engine
 profile. They require a deployment composing connector ports; otherwise the
@@ -22405,8 +22407,9 @@ the message), `code` (set on `/query/*` routes when the body carries a
 known code at its expected status), and `retryable` (a diagnostic on
 `/query/*` and `/readiness` errors). Both SDKs accept the reserved code
 `object_store_unavailable` on any route only with HTTP `503`, a non-empty
-`message`, and a boolean `retryable` in the exact structured envelope. The
-SDK preserves the wire boolean. A malformed outage envelope raises a plain
+`message`, and a boolean `retryable` in the structured `detail` envelope. Both
+SDKs preserve the wire boolean and an optional string `request_id` from
+`detail`. A malformed outage envelope raises a plain
 `MemoryApiError` with the actual status and no code or retry hint, before
 host rediscovery or readiness polling. An ordinary admission `429` raises
 `remember.RateLimited`, whose `code` is `rate_limited` or
