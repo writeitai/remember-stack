@@ -42,6 +42,7 @@ src/tests/surfaces/test_cost_export.py
 src/tests/surfaces/test_envelope_contract.py
 src/tests/surfaces/test_graph_queries.py
 src/tests/surfaces/test_ingest_principal.py
+src/tests/surfaces/test_ingest_retry_contract_pg.py
 src/tests/surfaces/test_open_query_batch_f.py
 src/tests/surfaces/test_operation_registry.py
 src/tests/surfaces/test_ops_cli.py

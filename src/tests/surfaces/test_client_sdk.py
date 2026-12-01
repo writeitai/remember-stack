@@ -127,6 +127,43 @@ def test_ingest_decodes_only_valid_version_key_conflicts(
     assert [request.url.path for request in requests] == ["/ingest"]
 
 
+def test_ingest_preserves_conflicting_url_key_and_redacts_its_diagnostic() -> None:
+    key = "https://edition@archive.example/v1"
+    credential = "synthetic-key"
+
+    def respond(request: httpx.Request) -> httpx.Response:
+        assert request.url.params["version_key"] == key
+        return httpx.Response(
+            409,
+            json={
+                "detail": {
+                    **_VERSION_CONFLICT,
+                    "message": f"version key '{key}' already in use ({credential})",
+                    "version_key": key,
+                }
+            },
+        )
+
+    with httpx.Client(
+        base_url="http://engine.test",
+        headers={"Authorization": f"Bearer {credential}"},
+        transport=httpx.MockTransport(respond),
+    ) as http:
+        with pytest.raises(VersionKeyConflict) as caught:
+            MemoryClient(client=http).ingest(
+                content=b"# Policy",
+                filename="policy.md",
+                source_kind="file",
+                source_ref="policy.md",
+                version_key=key,
+            )
+
+    assert (caught.value.version_id, caught.value.version_key) == (_VERSION_ID, key)
+    assert caught.value.detail == (
+        "version key 'https://[redacted]@archive.example/v1' already in use ([redacted])"
+    )
+
+
 class _OpenBoundary:
     """Keep the SDK fixture open while satisfying readiness and admission."""
 

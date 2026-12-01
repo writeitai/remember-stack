@@ -159,21 +159,31 @@ def map_error(
 ) -> ToolError:
     """Map a failure and give write-specific guidance when the tool is known."""
     mapped = _map_error(error)
-    if not write_outcome_unknown(mapped.status_code):
-        return mapped
+    action = write_outcome_action(
+        mapped.status_code, tool_name=tool_name, arguments=arguments
+    )
+    return replace(mapped, agent_action=action) if action is not None else mapped
+
+
+def write_outcome_action(
+    status_code: int | None,
+    *,
+    tool_name: str | None,
+    arguments: Mapping[str, object] | None = None,
+) -> str | None:
+    """Give write-specific guidance after a transport or server failure."""
+    if not write_outcome_unknown(status_code):
+        return None
     if tool_name == INGEST_TOOL_NAME:
-        return replace(mapped, agent_action=_unknown_ingest_action(arguments or {}))
+        return _unknown_ingest_action(arguments or {})
     if tool_name in ARCHIVE_TOOL_NAMES:
-        return replace(
-            mapped,
-            agent_action=(
-                "Tell the user the archive state change has an unknown outcome."
-                " Do not resend. Another caller may have changed the archive state."
-                " Read its current state with search_documents (include_archived=true)"
-                " and report it to the user."
-            ),
+        return (
+            "Tell the user the archive state change has an unknown outcome."
+            " Do not resend. Another caller may have changed the archive state."
+            " Read its current state with search_documents (include_archived=true)"
+            " and report it to the user."
         )
-    return mapped
+    return None
 
 
 def _unknown_ingest_action(arguments: Mapping[str, object]) -> str:

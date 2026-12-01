@@ -74,6 +74,7 @@ from rememberstack.model.client import PipelineReadinessReport
 from rememberstack.model.client import ReadinessRequirements
 from rememberstack.model.client import SectionHistoryPage
 from rememberstack.model.client import SectionHistoryRequest
+from rememberstack.model.documents import ArchivePublicationError
 from rememberstack.model.documents import ChunkNotFoundError
 from rememberstack.model.documents import DocumentNotFoundError
 from rememberstack.model.documents import DocumentUpload
@@ -121,6 +122,17 @@ def _object_store_unavailable(*, error: ObjectStoreUnavailableError) -> MemoryAp
         detail="object store temporarily unavailable",
         code="object_store_unavailable",
         retryable=True,
+    )
+
+
+def _archive_publication_failure(*, error: ArchivePublicationError) -> MemoryApiError:
+    """Report a post-commit publication failure using a 500-shaped tool error."""
+    logger.exception(
+        "Corpus publication failed after an archive state change.",
+        extra={"error_code": "archive_publication_failed"},
+    )
+    return MemoryApiError(
+        status_code=500, detail=str(error), code="archive_publication_failed"
     )
 
 
@@ -227,6 +239,8 @@ class _LocalDocumentArchiveBackend:
             raise _DocumentNotFound() from error
         except ObjectStoreUnavailableError as error:
             raise _object_store_unavailable(error=error) from error
+        except ArchivePublicationError as error:
+            raise _archive_publication_failure(error=error) from error
 
     def unarchive_document(self, *, doc_id: UUID) -> DocumentUnarchive:
         """Unarchive through the composed port; absence surfaces as a 404 shape."""
@@ -238,6 +252,8 @@ class _LocalDocumentArchiveBackend:
             raise _DocumentNotFound() from error
         except ObjectStoreUnavailableError as error:
             raise _object_store_unavailable(error=error) from error
+        except ArchivePublicationError as error:
+            raise _archive_publication_failure(error=error) from error
 
 
 class _LocalDocumentForgetBackend:

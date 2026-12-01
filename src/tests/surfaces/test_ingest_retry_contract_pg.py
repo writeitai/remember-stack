@@ -414,18 +414,25 @@ def test_keyed_replay_after_post_commit_delete_and_b_refuses_with_owner(
             "version_key": "a",
         }
     }
-    with pytest.raises(VersionKeyConflict) as conflict:
-        Client(client=rig.http).ingest(
-            content=_A,
-            filename="policy.md",
-            source_kind=_KIND,
-            source_ref="Y",
-            version_key="a",
-        )
-    assert (conflict.value.version_id, conflict.value.version_key) == (first_a, "a")
     assert rig.versions(y) == [(first_a, _hash(_A), "a"), (b, _hash(_B), "b")]
     assert rig.work_count() == 3
     assert rig.objects() == {_key(x, _A): _A, _key(y, _B): _B, _key(y, _A): _A}
+
+    with httpx.Client(
+        base_url=rig.http.base_url,
+        transport=httpx.MockTransport(
+            lambda _: httpx.Response(reply.status_code, content=reply.content)
+        ),
+    ) as http:
+        with pytest.raises(VersionKeyConflict) as conflict:
+            Client(client=http).ingest(
+                content=_A,
+                filename="policy.md",
+                source_kind=_KIND,
+                source_ref="Y",
+                version_key="a",
+            )
+    assert (conflict.value.version_id, conflict.value.version_key) == (first_a, "a")
 
     rig.forget(y)
     assert rig.versions(y) == []
@@ -878,3 +885,52 @@ def test_mcp_archive_unknown_outcome_with_intervening_unarchive(
     assert error["code"] == "object_store_unavailable"
     assert "unknown outcome" in action and "Do not resend" in action
     assert "include_archived=true" in action and "report it to the user" in action
+
+
+@pytest.mark.parametrize("name", ["archive_document", "unarchive_document"])
+@pytest.mark.parametrize("publication_raises", [False, True], ids=["race", "exception"])
+def test_in_process_mcp_archive_reports_post_commit_publication_failure(
+    rig: _Rig,
+    name: str,
+    publication_raises: bool,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    rig.ingest("Y", _A)
+    doc = rig.doc_id("Y")
+    publisher = rig.profile.corpus_publisher()
+    port = _SelfHostDocumentArchive(
+        engine=rig.engine,
+        model_provider=FakeModelProvider(),
+        embedding_model="unused",
+        publisher=publisher,
+    )
+    if name == "unarchive_document":
+        port.archive_document(deployment_id=_DEPLOYMENT, doc_id=doc)
+
+    canary = "confidential-agreement.pdf"
+
+    def fail_publication(**_: object) -> bool:
+        if publication_raises:
+            raise RuntimeError(canary)
+        return False
+
+    monkeypatch.setattr(publisher, "publish_corpus", fail_publication)
+    error = _call_tool(rig, "in-process", name, {"doc_id": str(doc)}, archive=port)
+
+    with rig.engine.connect() as connection:
+        archived_at = connection.execute(
+            text("SELECT archived_at FROM documents WHERE doc_id = :doc"), {"doc": doc}
+        ).scalar_one()
+    assert (archived_at is not None) is (name == "archive_document")
+    assert (error["code"], error["status_code"]) == ("archive_publication_failed", 500)
+    action = str(error["agent_action"])
+    assert "unknown outcome" in action and "Do not resend" in action
+    assert "include_archived=true" in action and "report it to the user" in action
+    assert canary not in str(error) and canary not in caplog.text
+    records = [
+        record
+        for record in caplog.records
+        if getattr(record, "error_code", None) == "archive_publication_failed"
+    ]
+    assert len(records) == 1

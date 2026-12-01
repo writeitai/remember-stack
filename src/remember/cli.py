@@ -50,6 +50,7 @@ from remember.errors import _PipelineReadinessTimeout
 from remember.errors import AccountApiUnavailable
 from remember.errors import AgentPermissionDisabled
 from remember.errors import PipelineDeadLettered
+from remember.errors import ProjectResolutionError
 from remember.errors import redact_diagnostic
 from remember.errors import StoredKeyRefused
 from remember.issuer import DEFAULT_ISSUER
@@ -216,6 +217,11 @@ def main(argv: list[str] | None = None) -> int:
         if args is not None and write_outcome_unknown(diagnostic.error.status_code):
             action = _unknown_write_action(args)
             if action is not None:
+                if isinstance(error, ProjectResolutionError):
+                    action = (
+                        "Project discovery failed before the write was sent."
+                        " Check the issuer connection and project settings, then rerun."
+                    )
                 diagnostic = CommandFailure(
                     error=replace(diagnostic.error, agent_action=action),
                     exit_code=diagnostic.exit_code,

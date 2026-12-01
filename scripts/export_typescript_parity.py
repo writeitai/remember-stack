@@ -1359,8 +1359,18 @@ def failure_fixtures() -> list[dict[str, Any]]:
         "version_id": ID,
         "version_key": "edition-a",
     }
+    url_key = "https://edition@archive.example/v1"
     for variant, status, detail in [
         ("valid", 409, conflict),
+        (
+            "url-key",
+            409,
+            {
+                **conflict,
+                "version_key": url_key,
+                "message": "version key is already used by another observation",
+            },
+        ),
         (
             "no-message",
             409,
@@ -1405,7 +1415,7 @@ def failure_fixtures() -> list[dict[str, Any]]:
                     "filename": "fixture.md",
                     "source_kind": "fixture",
                     "source_ref": "edition",
-                    "version_key": "edition-a",
+                    "version_key": url_key if variant == "url-key" else "edition-a",
                 },
                 "status": status,
                 "body": {"detail": detail},

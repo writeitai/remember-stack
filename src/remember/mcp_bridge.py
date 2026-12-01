@@ -4,8 +4,8 @@ For agents that can only launch a local MCP server. Each JSON-RPC message
 read from stdin is ``POST``ed to the remote Streamable HTTP endpoint with the
 key as bearer; the answer — a JSON body or an event stream — is written to
 stdout in order. The remote's tools, including tools this package does not
-know, pass through unchanged. The bridge reads no local files: agents send
-file bodies as ``text`` or ``content_base64``.
+know, are available through the bridge. The bridge reads no local files:
+agents send file bodies as ``text`` or ``content_base64``.
 
 What the bridge does itself:
 
@@ -14,9 +14,9 @@ What the bridge does itself:
   then retries the message once.
 - **Failures.** ``401`` → an error telling the user to run ``remember login``;
   ``403`` → the remote's message; ``429`` on a tool call → the ``rate_limited``
-  tool error. Network failures and ``5xx`` on ingest, archive and unarchive
-  carry write-outcome guidance. Other calls receive a JSON-RPC error.
-  The bridge keeps running.
+  tool error. Transport failures and ``5xx`` on ingest, archive and unarchive
+  carry write-outcome guidance, including status codes inside remote tool errors.
+  Other transport failures receive a JSON-RPC error. The bridge keeps running.
 - **Safety.** The URL must be ``https`` (or ``http`` on loopback); redirects
   are followed only within the same origin, since following another would
   hand the key to another host. The key never appears in output or logs.
@@ -46,6 +46,7 @@ from remember.mcp_tools import INGEST_TOOL_NAME
 from remember.mcp_tools import map_error
 from remember.mcp_tools import tool
 from remember.mcp_tools import ToolError
+from remember.mcp_tools._errors import write_outcome_action
 from remember.mcp_tools._errors import write_outcome_unknown
 
 _TIMEOUT: Final = httpx.Timeout(300.0, connect=10.0)
@@ -138,10 +139,30 @@ class McpBridge:
             if refusal is not None:
                 self._write({"jsonrpc": "2.0", "id": request_id, "result": refusal})
                 return
+        replied = False
         try:
             for answer in self._exchange(message, recover=True):
+                if (
+                    is_request
+                    and "id" in answer
+                    and answer["id"] == request_id
+                    and "method" not in answer
+                    and ("result" in answer or "error" in answer)
+                ):
+                    if replied:
+                        continue
+                    answer = _with_write_outcome_action(request=message, answer=answer)
+                    replied = True
                 self._write(self._filtered(answer, request=message))
+            if is_request and not replied:
+                raise _outage(
+                    message=message,
+                    status=0,
+                    detail="the remote MCP endpoint closed without a reply",
+                )
         except _Failure as failure:
+            if replied:
+                return
             if not is_request:
                 print(f"remember mcp: {failure.message}", file=self._err)
             elif failure.tool_error is not None and method == "tools/call":
@@ -258,6 +279,12 @@ class McpBridge:
                 ) == message.get("id"):
                     self._remember_protocol(answer)
                 yield answer
+        except (json.JSONDecodeError, UnicodeDecodeError):
+            raise _outage(
+                message=message,
+                status=0,
+                detail="the remote MCP endpoint sent a message that is not JSON",
+            ) from None
         except httpx.HTTPError as error:
             raise _outage(
                 message=message,
@@ -361,22 +388,72 @@ class McpBridge:
         self._out.flush()
 
 
-def _outage(*, message: dict[str, object], status: int, detail: str) -> _Failure:
-    """Report an ambiguous transport failure for the supported write tools."""
+def _write_tool_call(
+    message: dict[str, object],
+) -> tuple[str, dict[str, object]] | None:
     params = message.get("params")
     if message.get("method") == "tools/call" and isinstance(params, dict):
         name = params.get("name")
         if isinstance(name, str) and name in (INGEST_TOOL_NAME, *ARCHIVE_TOOL_NAMES):
             arguments = params.get("arguments")
-            return _Failure(
-                detail,
-                tool_error=map_error(
-                    MemoryApiError(status_code=status, detail=detail),
-                    tool_name=name,
-                    arguments=arguments if isinstance(arguments, dict) else None,
-                ),
-            )
-    return _Failure(detail)
+            return name, arguments if isinstance(arguments, dict) else {}
+    return None
+
+
+def _outage(*, message: dict[str, object], status: int, detail: str) -> _Failure:
+    """Report an ambiguous transport failure for the supported write tools."""
+    call = _write_tool_call(message)
+    if call is None:
+        return _Failure(detail)
+    name, arguments = call
+    return _Failure(
+        detail,
+        tool_error=map_error(
+            MemoryApiError(status_code=status, detail=detail),
+            tool_name=name,
+            arguments=arguments,
+        ),
+    )
+
+
+def _with_write_outcome_action(
+    *, request: dict[str, object], answer: dict[str, object]
+) -> dict[str, object]:
+    """Replace outdated retry advice in a recognized remote tool error."""
+    call = _write_tool_call(request)
+    result = answer.get("result")
+    if (
+        call is None
+        or not isinstance(result, dict)
+        or result.get("isError") is not True
+    ):
+        return answer
+    content = result.get("content")
+    if not isinstance(content, list) or len(content) != 1:
+        return answer
+    block = content[0]
+    if (
+        not isinstance(block, dict)
+        or block.get("type") != "text"
+        or not isinstance(raw := block.get("text"), str)
+    ):
+        return answer
+    try:
+        envelope = json.loads(raw)
+    except json.JSONDecodeError:
+        return answer
+    error = envelope.get("error") if isinstance(envelope, dict) else None
+    if not isinstance(error, dict) or not isinstance(error.get("code"), str):
+        return answer
+    status = error.get("status_code")
+    if type(status) is not int:
+        return answer
+    name, arguments = call
+    action = write_outcome_action(status, tool_name=name, arguments=arguments)
+    if action is None or error.get("agent_action") == action:
+        return answer
+    text = json.dumps({**envelope, "error": {**error, "agent_action": action}})
+    return {**answer, "result": {**result, "content": [{**block, "text": text}]}}
 
 
 def _readable(entry: object) -> bool:
@@ -420,12 +497,7 @@ def _messages(response: httpx.Response) -> Iterator[dict[str, object]]:
 
 
 def _decoded(text: str) -> Iterator[dict[str, object]]:
-    try:
-        value = json.loads(text)
-    except json.JSONDecodeError:
-        raise _Failure(
-            "the remote MCP endpoint sent a message that is not JSON"
-        ) from None
+    value = json.loads(text)
     for item in value if isinstance(value, list) else [value]:
         if isinstance(item, dict):
             yield item

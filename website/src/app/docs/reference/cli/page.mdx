@@ -214,13 +214,16 @@ Uploads one file and prints the new version as JSON:
 `created: false` means the call returned an existing version. It can still
 apply names, tags and effective periods.
 
-After a `5xx`, timeout or lost reply, check the document's version history
-before deciding whether to rerun. Rerunning reads `FILE` again. Keep the
-original version key and parameters if you can establish the original bytes,
-the same retained document and stable tag bindings through registration.
-Serialize all writes until earlier attempts can no longer commit. Leave a
-keyless request keyless. For `--allow-forgotten`, decide afresh whether to
-re-add it. See [Retrying ingest](/docs/reference/http-api/ingest#retrying-ingest).
+If project discovery fails before the upload is sent, check the issuer
+connection and project settings, then rerun the command.
+
+If the upload attempt returns a `5xx`, times out or loses its reply, check
+the document's version history before deciding whether to rerun. Rerunning
+reads `FILE` again. Keep the original version key and parameters if you can
+establish the original bytes, the same retained document and stable tag
+bindings through registration. Serialize all writes until earlier attempts
+can no longer commit. Leave a keyless request keyless. For `--allow-forgotten`,
+decide afresh whether to re-add it. See [Retrying ingest](/docs/reference/http-api/ingest#retrying-ingest).
 
 | Flag | Default | Meaning |
 |---|---|---|

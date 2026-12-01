@@ -1781,7 +1781,7 @@ class MemoryClient:
                                 secrets=secrets,
                             ),
                             version_id=UUID(version_id),
-                            version_key=redact_diagnostic(version_key, secrets=secrets),
+                            version_key=version_key,
                         )
                     elif path.startswith("/query/"):
                         structured = _structured_query_error(

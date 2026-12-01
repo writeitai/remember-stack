@@ -14237,6 +14237,48 @@
       "body": {
         "detail": {
           "code": "version_key_conflict",
+          "message": "version key is already used by another observation",
+          "version_id": "10000000-0000-0000-0000-000000000001",
+          "version_key": "https://edition@archive.example/v1"
+        }
+      },
+      "error": {
+        "class": "VersionKeyConflict",
+        "code": "version_key_conflict",
+        "detail": "version key is already used by another observation",
+        "requestId": null,
+        "retryable": null,
+        "statusCode": 409,
+        "versionId": "10000000-0000-0000-0000-000000000001",
+        "versionKey": "https://edition@archive.example/v1"
+      },
+      "method": "ingest",
+      "options": {
+        "content": {
+          "base64": "bm90ZQ=="
+        },
+        "filename": "fixture.md",
+        "source_kind": "fixture",
+        "source_ref": "edition",
+        "version_key": "https://edition@archive.example/v1"
+      },
+      "status": 409,
+      "typescriptMethod": "ingest",
+      "typescriptOptions": {
+        "content": {
+          "base64": "bm90ZQ=="
+        },
+        "filename": "fixture.md",
+        "sourceKind": "fixture",
+        "sourceRef": "edition",
+        "versionKey": "https://edition@archive.example/v1"
+      },
+      "variant": "version-key-conflict-url-key"
+    },
+    {
+      "body": {
+        "detail": {
+          "code": "version_key_conflict",
           "version_id": "10000000-0000-0000-0000-000000000001",
           "version_key": "edition-a"
         }

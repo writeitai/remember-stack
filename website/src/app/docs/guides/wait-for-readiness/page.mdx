@@ -63,9 +63,9 @@ versions, the search index (`p1`) and the live graph (`live_graph`). Pass
 `wait_for_readiness` accepts version IDs as strings or UUIDs. A readiness
 check covers at most 1,000 versions; split larger lists.
 
-A version with `created=False` needs no new processing, but wait on it
-anyway: the earlier run of the same bytes may still be going, and a
-finished one returns ready on the first check.
+When ingest returns `created=False`, wait on the existing `version_id`. An
+earlier run may still be in progress, and a conversion component update can
+queue work for that same version.
 
 ## Wait with the TypeScript client
 
@@ -238,10 +238,10 @@ the agent also reads a published corpus folders. `ready: true` means the
 assured operations can see the content; whether a given question finds it
 still depends on relevance.
 
-An ingest that returned `created: false` started no new processing, but an
-earlier run of the same bytes may still be going. Check readiness:
-`ready: true` means the content is already queryable. Otherwise poll it
-exactly as above, stopping only on `dead_letter` or the time limit.
+When ingest returns `created: false`, poll the existing `version_id` in the
+same way. You may be waiting for an earlier run or for conversion work queued
+after a component update. Keep polling until `ready: true`, a `dead_letter`
+stage, or the time limit.
 
 ## Next
 

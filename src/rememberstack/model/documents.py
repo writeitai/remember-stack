@@ -315,6 +315,10 @@ class DocumentNotFoundError(LookupError):
     """
 
 
+class ArchivePublicationError(RuntimeError):
+    """The archive state committed but synchronous corpus publication failed."""
+
+
 class ChunkNotFoundError(LookupError):
     """No chunk of a live, non-deleted version has this id (D140 §6.2)."""
 

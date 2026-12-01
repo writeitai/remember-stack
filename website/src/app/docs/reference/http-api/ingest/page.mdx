@@ -1058,8 +1058,11 @@ pages) are recorded as ordinary work.
 }
 ```
 
-A repeat for the same document answers `200` with the same record, also after
-the forget completed, so retrying after a timeout is safe.
+Once a forget is recorded, a repeat for the same `doc_id` returns `200` with
+its record, including after erasure completes. If the reply is lost or times
+out, use [`GET /forgets`](#get-forgets) to look for the original `doc_id` and
+check its erasure status. If the record is absent, the request may still be
+in flight.
 
 ### Errors
 

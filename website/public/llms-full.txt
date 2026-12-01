@@ -5031,9 +5031,9 @@ versions, the search index (`p1`) and the live graph (`live_graph`). Pass
 `wait_for_readiness` accepts version IDs as strings or UUIDs. A readiness
 check covers at most 1,000 versions; split larger lists.
 
-A version with `created=False` needs no new processing, but wait on it
-anyway: the earlier run of the same bytes may still be going, and a
-finished one returns ready on the first check.
+When ingest returns `created=False`, wait on the existing `version_id`. An
+earlier run may still be in progress, and a conversion component update can
+queue work for that same version.
 
 ## Wait with the TypeScript client
 
@@ -5199,10 +5199,10 @@ the agent also reads a published corpus folders. `ready: true` means the
 assured operations can see the content; whether a given question finds it
 still depends on relevance.
 
-An ingest that returned `created: false` started no new processing, but an
-earlier run of the same bytes may still be going. Check readiness:
-`ready: true` means the content is already queryable. Otherwise poll it
-exactly as above, stopping only on `dead_letter` or the time limit.
+When ingest returns `created: false`, poll the existing `version_id` in the
+same way. You may be waiting for an earlier run or for conversion work queued
+after a component update. Keep polling until `ready: true`, a `dead_letter`
+stage, or the time limit.
 
 ## Next
 
@@ -12285,8 +12285,11 @@ pages) are recorded as ordinary work.
 }
 ```
 
-A repeat for the same document answers `200` with the same record, also after
-the forget completed, so retrying after a timeout is safe.
+Once a forget is recorded, a repeat for the same `doc_id` returns `200` with
+its record, including after erasure completes. If the reply is lost or times
+out, use [`GET /forgets`](#get-forgets) to look for the original `doc_id` and
+check its erasure status. If the record is absent, the request may still be
+in flight.
 
 ### Errors
 
@@ -20645,13 +20648,16 @@ Uploads one file and prints the new version as JSON:
 `created: false` means the call returned an existing version. It can still
 apply names, tags and effective periods.
 
-After a `5xx`, timeout or lost reply, check the document's version history
-before deciding whether to rerun. Rerunning reads `FILE` again. Keep the
-original version key and parameters if you can establish the original bytes,
-the same retained document and stable tag bindings through registration.
-Serialize all writes until earlier attempts can no longer commit. Leave a
-keyless request keyless. For `--allow-forgotten`, decide afresh whether to
-re-add it. See [Retrying ingest](https://remember.dev/docs/reference/http-api/ingest#retrying-ingest).
+If project discovery fails before the upload is sent, check the issuer
+connection and project settings, then rerun the command.
+
+If the upload attempt returns a `5xx`, times out or loses its reply, check
+the document's version history before deciding whether to rerun. Rerunning
+reads `FILE` again. Keep the original version key and parameters if you can
+establish the original bytes, the same retained document and stable tag
+bindings through registration. Serialize all writes until earlier attempts
+can no longer commit. Leave a keyless request keyless. For `--allow-forgotten`,
+decide afresh whether to re-add it. See [Retrying ingest](https://remember.dev/docs/reference/http-api/ingest#retrying-ingest).
 
 | Flag | Default | Meaning |
 |---|---|---|
@@ -22081,6 +22087,7 @@ them. Every tool returns the same JSON:
 | SQL query codes | as sent | as the code | A SQL query tool failed; the codes are in [Errors and status codes](https://remember.dev/docs/reference/errors). |
 | `engine_client_error` | the 4xx status | no | Any other 4xx from the deployment. |
 | `engine_unavailable` | the 5xx status | yes | A `5xx` from the deployment or bridge. For reads, retry 3–5 times with back-off (2 s to 30 s), then report an outage. For writes, follow `agent_action`. |
+| `archive_publication_failed` | 500 | yes | The in-process archive state change committed and corpus publication failed. Follow `agent_action` and check the current archive state. |
 | `local_backend_error` | `null` | no | The deployment's answer did not match the expected shape. |
 | `internal_error` | `null` | no | An unexpected failure in the server. |
 
@@ -22088,8 +22095,10 @@ them. Every tool returns the same JSON:
 
 A `5xx`, timeout or dropped connection leaves the outcome unknown. A
 gateway `502` or `504` can arrive while the engine is still processing the
-request. `ingest` reports the uncertainty in `agent_action` and gives guidance
-from the original arguments.
+request. The bridge applies write guidance to recognized tool errors inside
+HTTP `200` and to streams that close before returning a result or error.
+`ingest` reports the uncertainty in `agent_action` and gives guidance from
+the original arguments.
 
 1. If the call used `allow_forgotten=true` or the agent cannot establish that
    the same `doc_id` has been retained, the user must decide again.

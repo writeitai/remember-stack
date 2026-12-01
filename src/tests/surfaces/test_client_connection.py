@@ -9,6 +9,7 @@ from __future__ import annotations
 
 from collections.abc import Callable
 import json
+from pathlib import Path
 from uuid import UUID
 
 import httpx
@@ -707,3 +708,38 @@ def test_cli_timeout_reaches_the_http_transport(
         argv += ["--timeout", flag]
     assert main(argv) == 0
     assert issuer.engine_requests()[-1].extensions["timeout"]["read"] == expected
+
+
+@pytest.mark.parametrize("before_write", [True, False], ids=["discovery", "write"])
+def test_cli_ingest_distinguishes_discovery_timeout_from_write_timeout(
+    issuer: FakeIssuer,
+    before_write: bool,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    handle = issuer.handle
+    timeout_path = "/api/v1/keys/self/project" if before_write else "/ingest"
+
+    def timeout(request: httpx.Request) -> httpx.Response:
+        if request.url.path == timeout_path:
+            issuer.requests.append(request)
+            raise httpx.ReadTimeout("no reply", request=request)
+        return handle(request)
+
+    monkeypatch.setattr(issuer, "handle", timeout)
+    path = tmp_path / "note.md"
+    path.write_text("# Note", encoding="utf-8")
+    assert main(["ingest", str(path), "--api-key", make_key(), "--json"]) == 1
+
+    output = capsys.readouterr()
+    error = json.loads(output.err)["error"]
+    assert output.out == "" and error["status_code"] == 0
+    assert len(issuer.calls(timeout_path)) == 1
+    action = error["agent_action"]
+    if before_write:
+        assert issuer.engine_requests() == []
+        assert "before the write was sent" in action and "then rerun" in action
+    else:
+        assert [req.url.path for req in issuer.engine_requests()] == ["/ingest"]
+        assert "outcome is unknown" in action and "may still commit" in action

@@ -904,6 +904,119 @@ def test_bridge_reports_unknown_ingest_while_origin_can_still_commit(
     assert origin_committed.is_set()
 
 
+@pytest.mark.parametrize(
+    ("name", "status", "guidance"),
+    [
+        ("ingest", 503, "re-resolves tag selectors"),
+        ("archive_document", 503, "include_archived=true"),
+        ("unarchive_document", 503, "include_archived=true"),
+        ("facts_context", 503, None),
+        ("third_party_tool", 503, None),
+        ("ingest", 429, None),
+    ],
+)
+def test_bridge_applies_write_hint_to_remote_tool_errors_inside_http_200(
+    name: str, status: int, guidance: str | None
+) -> None:
+    remote = _Remote()
+    old_error = {
+        "code": "object_store_unavailable" if status == 503 else "rate_limited",
+        "status_code": status,
+        "detail": "temporarily unavailable",
+        "retryable": True,
+        "agent_action": "Retry with back-off.",
+        "request_id": "remote-request",
+    }
+    reply = {
+        "jsonrpc": "2.0",
+        "id": 2,
+        "result": {
+            "isError": True,
+            "content": [{"type": "text", "text": json.dumps({"error": old_error})}],
+            "_meta": {"remote": True},
+        },
+    }
+    remote.script["tools/call"] = [httpx.Response(200, json=reply)]
+    call = _call(2, name)
+    if name == "ingest":
+        call["params"] = {
+            "name": name,
+            "arguments": {"text": "Edition A", "version_key": "edition-a"},
+        }
+    answers, _ = _bridge(remote, _INITIALIZE, call)
+    assert [answer["id"] for answer in answers] == [1, 2]
+    assert len([req for req in remote.requests if req.method == "POST"]) == 2
+    if guidance is None:
+        assert answers[1] == reply
+    else:
+        assert answers[1]["result"]["_meta"] == {"remote": True}
+        error = _error(answers[1]["result"])
+        action = str(error["agent_action"])
+        assert "unknown" in action and guidance in action and "back-off" not in action
+        assert error == {**old_error, "agent_action": action}
+
+
+def _sse(*messages: dict[str, object]) -> bytes:
+    return "".join(f"data: {json.dumps(message)}\n\n" for message in messages).encode()
+
+
+@pytest.mark.parametrize("truncated_event", [b"", b'data: {"jsonrpc":'])
+def test_bridge_reports_unknown_write_when_stream_closes_before_reply(
+    truncated_event: bytes,
+) -> None:
+    remote = _Remote()
+    progress = {"jsonrpc": "2.0", "method": "notifications/progress", "params": {}}
+    another_reply = {"jsonrpc": "2.0", "id": "another-request", "result": {}}
+    remote.script["tools/call"] = [
+        httpx.Response(
+            200,
+            headers={"Content-Type": "text/event-stream"},
+            content=_sse(progress, another_reply) + truncated_event,
+        )
+    ]
+    answers, errors = _bridge(remote, _INITIALIZE, _call(2, "ingest"))
+    assert answers[1:3] == [progress, another_reply]
+    assert len(answers) == 4 and answers[3]["id"] == 2
+    error = _error(answers[3]["result"])
+    assert (error["code"], error["status_code"]) == ("transport_error", 0)
+    assert "outcome is unknown" in str(error["agent_action"])
+    assert "Do not resend automatically" in str(error["agent_action"])
+    assert errors == ""
+
+
+@pytest.mark.parametrize(
+    "terminal",
+    [
+        {"result": {"content": [{"type": "text", "text": "saved"}]}},
+        {"error": {"code": -32602, "message": "invalid arguments"}},
+    ],
+    ids=["result", "rpc-error"],
+)
+def test_bridge_relays_only_one_reply_despite_a_duplicate_and_stream_timeout(
+    terminal: dict[str, object],
+) -> None:
+    reply = {"jsonrpc": "2.0", "id": 2, **terminal}
+
+    class LateTimeout(httpx.SyncByteStream):
+        def __iter__(self) -> Iterator[bytes]:
+            yield _sse(reply)
+            yield _sse({"jsonrpc": "2.0", "id": 2, "result": {}})
+            raise httpx.ReadTimeout("stream timed out after the reply")
+
+    remote = _Remote()
+    remote.script["tools/call"] = [
+        httpx.Response(
+            200, headers={"Content-Type": "text/event-stream"}, stream=LateTimeout()
+        )
+    ]
+    answers, errors = _bridge(
+        remote, _INITIALIZE, _call(2, "unarchive_document"), _call(3, "facts_context")
+    )
+    assert [answer["id"] for answer in answers] == [1, 2, 3]
+    assert answers[1] == reply
+    assert errors == ""
+
+
 def test_bridge_never_follows_a_cross_origin_redirect() -> None:
     remote = _Remote()
     elsewhere: list[httpx.Request] = []
