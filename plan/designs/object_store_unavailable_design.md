@@ -135,7 +135,7 @@ In [`Worker._run_claimed`](../../src/rememberstack/workers/base.py#L455-L627):
 
 **Why a `503` can follow a commit.** `UploadIngestor.ingest` and `UploadIngestor.ingest_observed` ([`workers/e0.py`](../../src/rememberstack/workers/e0.py)) write the original with a conditional create (a key already occupied by the same bytes is tolerated), register the version in one catalog transaction (`record_upload`), and only then run `_release_unretained`. That step deletes the copy this ingest wrote when the deployment already keeps those bytes under another raw key. A storage failure in that post-commit step answers `503` for a request whose version is committed. The same ambiguity follows any lost reply: a read timeout, a dropped connection, a proxy `502`/`504`.
 
-**Other HTTP store mutations** are idempotent replacements: `PUT /documents/{doc_id}/versions/{version_id}/references` writes content-addressed NDJSON and replaces the supplied set, and `POST /documents/{doc_id}/archive` / `unarchive` ([`profiles/selfhost.py`](../../src/rememberstack/profiles/selfhost.py)) commit the database change and retain durable `publish_corpus` work before publishing. Repeating one converges to the request's state, so a replay is safe only while the caller serializes mutations of the same target: if another caller unarchived the document, or replaced its references, between the attempts, the replay undoes that change. A replayed reference body is a no-op only when it matches the current pending or active reference set. A body that was rejected (for example an invalid section key) records a new rejected generation on each replay.
+**Other HTTP store mutations** are idempotent replacements: `PUT /documents/{doc_id}/versions/{version_id}/references` writes content-addressed NDJSON and replaces the supplied set, and `POST /documents/{doc_id}/archive` / `unarchive` ([`profiles/selfhost.py`](../../src/rememberstack/profiles/selfhost.py)) commit the database change and retain durable `publish_corpus` work before publishing. Repeating one converges to the request's state, so a replay is safe only while the caller serializes mutations of the same target: if another caller unarchived the document, or replaced its references, between the attempts, the replay undoes that change. A replayed reference body is a no-op only when it matches the version's latest reference intent (the pending set when one exists, otherwise the active set). If another caller made B pending while A was active, replaying A cancels B. A body that was rejected (for example an invalid section key) records a new rejected generation on each replay.
 
 ### 6.1 What an ingest retry guarantees, and what it does not
 
@@ -172,7 +172,7 @@ The engine streams and classifies the staged key, then registers it. Storage and
 
 - **A refusal** (size, type, invalid metadata, forgotten identity) tries to delete the refused key (the cleanup can fail before or after the delete), unless a content keeps it as its raw object (a refused re-registration of a registered key leaves it readable), and raises `StoredObjectRefusedError`. **Engine change:** when that cleanup fails, the refusal stays the raised error (`raw_object_deleted=False`), and the cleanup failure is logged as metadata. Before, `ObjectStoreUnavailableError` replaced the refusal. This is the same primary-error rule as the multipart-abort fix. Both engine changes and D147's wording are implemented in the D165 follow-up fix PR (#702). `raw_object_deleted=False` therefore means "deletion not confirmed": the key may be gone or still present. A cleanup that failed before deleting leaves the key in place, so the caller can still read it; a refused key is not retried either way. A host sweep with `discard_unregistered` (absence succeeds) finishes the cleanup.
 - **`forget_not_complete` while the forget is `erasing`** tries to delete the staged key (again, the cleanup can fail before or after the delete). Two handlers in [`e0.py` `ingest_stored`](../../src/rememberstack/workers/e0.py) do this: one at admission, one when registration meets a forget that started meanwhile. **Engine change:** `ForgetNotCompleteError`, with its `forget_id`, stays the raised error when that cleanup fails.
-- **Post-commit cleanup** (`_release_unretained`): the registration completed and the registered version is authoritative. The key may already be gone, so a retry of the same key raises `FileNotFoundError`.
+- **Post-commit cleanup** (`_release_unretained`): the registration completed and the registered version is authoritative. A retry of the same key raises `FileNotFoundError` only if the cleanup had already deleted the key. If the cleanup failed before deleting, the retry reads the key and converges by version selection.
 
 ### 6.3 Clients
 
@@ -186,15 +186,16 @@ The engine streams and classifies the staged key, then registers it. Storage and
 - **MCP `ingest`** (both modes). The `agent_action` for an unknown outcome applies these rules in order:
   1. If the request carried `allow_forgotten=true`, or the agent knows the document was forgotten since the first attempt: do not resend. Report it and ask the user to decide again.
   2. If the body was a `path`: do not resend, because the file may have changed. Report the uncertain outcome, with the path and the key if there was one.
-  3. If the request carried a `version_key` that the agent reserved for this one logical write, and the body was inline (`text` or `content_base64`): resend exactly the same call. A `version_key_conflict` for that key means "an attempt committed as `version_id`". Whether that version is still current is a separate read.
+  3. If the request carried a `version_key` that the agent reserved for this one logical write, its body was inline (`text` or `content_base64`), and it declared no effective period: resend exactly the same call. (A no-op replay re-applies its declarations, so a replayed period could undo another writer's correction. A request with `effective_from`/`effective_until` is reported instead.) A `version_key_conflict` for that key means "an attempt committed as `version_id`". Whether that version is still current is a separate read.
   4. Otherwise (keyless): do not resend, and do not add a key. Report the uncertain outcome. The document's version history shows only what has committed so far, not what may still commit, so resending is the user's decision.
-- **MCP `archive_document` / `unarchive_document`** (both modes). An unknown outcome is reported, not replayed: another caller may have changed the archive state in between. The agent reads the document's current archive state and reports it.
-- **CLI.** `remember ingest`, `remember archive` and `remember unarchive` print the same guidance instead of the generic back-off hint: the outcome is unknown, check the document before rerunning, and rerunning `ingest` on a path re-reads the file.
+- **MCP `archive_document` / `unarchive_document` and reference writes** (both modes). An unknown outcome is reported, not replayed: another caller may have changed the archive state in between. The agent reads the document's current archive state and reports it.
+- **CLI.** `remember ingest`, `remember archive`, `remember unarchive` and `remember documents set-references` print the same guidance instead of the generic back-off hint: the outcome is unknown, check the document before rerunning, and rerunning `ingest` on a path re-reads the file.
 - **Tests.**
   - MCP: both modes, including the `allow_forgotten` branch. A completed intervening B is covered, as is a bridge-generated `504` while the origin attempt is still running.
   - The changed-file case runs through engine-mode stdio (`EngineMcpServer` with `path_ingest=True`; bridge mode has no local `path` ingest).
-  - Archive: an intervening unarchive.
-  - CLI: regressions for `ingest` and `archive`.
+  - Archive: an intervening unarchive. References: A active, B pending, A's reply lost; the CLI does not advise rerunning A.
+  - Keyed MCP ingest with an effective period: the hint reports instead of resending (another writer closed the period in between).
+  - CLI: regressions for `ingest`, `archive` and `set-references`.
 - **Shipped guidance.** The shipped skill (`skills/remember/SKILL.md`) and the starter guide say the same.
 
 ### 6.4 Documentation and tests (same PR as the engine change)
@@ -216,7 +217,7 @@ The engine streams and classifies the staged key, then registers it. Storage and
 - (b) the same with a key, where the first attempt's cleanup fails *after* deleting the duplicate: `409` with exactly `code=version_key_conflict`, the key and A's `version_id`; no new version and no new work. The retry recreated the copy under the lineage prefix, and a hard forget removes it;
 - (c) a pre-commit `write_bytes` `503`, then B, then a keyed retry of A: `created=True`, landing after B (documented);
 - (d) a keyless first attempt paused before registration, its retry committed, then B committed, then the first attempt resumed: it appends A (documented; point 1);
-- (e0) in-process `ingest_stored` whose post-commit cleanup deletes the staged key and then fails: the registered version exists, and a retry of the same key raises `FileNotFoundError`;
+- (e0) in-process `ingest_stored` whose post-commit cleanup fails after deleting the staged key: the registered version exists, and a retry of the same key raises `FileNotFoundError`; and the same with the cleanup failing before the delete: the retry converges with `created=False`;
 - (e) in-process `ingest_stored` with a size mismatch, and with an `erasing` forget forced both at admission and during registration, each with cleanup failing after the key is deleted: the refusal (`StoredObjectRefusedError(raw_object_deleted=False)`, or `ForgetNotCompleteError` with its `forget_id`) is raised, not `ObjectStoreUnavailableError`.
 
 SDK parity tests and MCP tests cover §6.3.
@@ -227,7 +228,7 @@ SDK parity tests and MCP tests cover §6.3.
 
 ## 7. Public documentation updates (same PR as implementation, D66)
 
-*Ingest retry wording follows §6.4* (2026-12-01); the items below list only the error-code documentation.
+*Retry wording for writes follows §6.3–§6.4* (2026-12-01): the shared `503` row and every write route say the outcome is unknown and point to §6.1 instead of recommending back-off; back-off applies to reads. The items below list only the error-code documentation.
 
 Per D66 (`website/` documents only what ships on `main`), the implementation PR updates these six existing docs pages in the same PR:
 
