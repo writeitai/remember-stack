@@ -8826,8 +8826,11 @@ barrier, restore replay and stop-and-remount clauses.
 ## D160. Keep the previous release working through migrations
 
 > [D162's worker cutover](plan/designs/split_oversized_chunks_design.md#4-rollout)
-> is a deliberate exception for STRUCTURE, CHUNK, Selection, Claimify and
-> section-entry readers. The `span_kind` migration is additive.
+> is a deliberate exception for CONVERT, STRUCTURE, CHUNK, Selection
+> (`EXTRACT_CLAIMS`), Claimify (`GROUND_CLAIMS`) and `setup` or standalone
+> `SectionIndexBackfill` runners. The `span_kind` migration is additive.
+> Before the first hosted split writes, also retire previous-release EMBED_CHUNK
+> workers and readers serving section history or resolved document references.
 
 **Decision (2026-11-26, binding on merge).** A release's migrations must
 preserve the reads and writes of the previous release while it runs. Add
@@ -8905,15 +8908,26 @@ check still needs validation, retry CHUNK under the existing attempt limit
 before saving a grid. Replay uses saved dates. Reuse follows the per-stage keys
 and the split-version gate.
 
-**Worker cutover.** Every `07c` cutover drains and retires previous-release
-STRUCTURE, CHUNK, Selection and Claimify workers and retires previous-release
-section-entry readers before `07c` writers start. Older processes rebuild
+**Worker cutover.** For every `07c` cutover, pause ingestion and drain
+in-flight work and handoffs. Stop work claims by retiring previous-release
+CONVERT, STRUCTURE, CHUNK, Selection (`EXTRACT_CLAIMS`) and Claimify
+(`GROUND_CLAIMS`) workers. Retire any previous-release `setup` or standalone
+`SectionIndexBackfill` runners before this release's workers start. STRUCTURE,
+CHUNK, Selection, Claimify and `SectionIndexBackfill` rebuild unrecognized
 `07c` sidecars with legacy offsets, which can corrupt spans and omit source
-passages even on unsplit grids. If an old worker is found with `07c` work
-queued, retire it and resume untouched work on the new release. If an old
-process may have handled `07c` work, restore the pre-cutover database and
-object store and repeat the cutover. The same restore is required to roll back
-to the previous release after any `07c` writes. Follow the
+passages even on unsplit grids. CONVERT needs the new replay lookup to find
+committed `07c` readings on retry.
+
+When first enabling hosted chunk splitting, also drain and retire previous-release
+EMBED_CHUNK workers and retire previous-release readers serving section history
+or resolved document references. Their PostgreSQL entry-chunk lookups need to
+handle split rows before the first split writes.
+
+If an old worker or backfill runner is found with `07c` work queued, retire it
+and resume untouched work on the new release. If an old process may have handled
+the `07c` work, restore the pre-cutover database and object store and repeat the
+cutover. The same restore is required to roll back to the previous release after
+any `07c` writes. Follow the
 [rollout procedure](plan/designs/split_oversized_chunks_design.md#4-rollout).
 
 [Design](plan/designs/split_oversized_chunks_design.md) ·

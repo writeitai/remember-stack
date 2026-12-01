@@ -171,32 +171,40 @@ occurrences is rejected even if the original inexact rows have been removed.
 ## 4. Rollout
 
 Add `span_kind` and its partial index online. The `07c` release is a deliberate
-[D160](packaging_distribution_design.md#61-migration-compatibility) exception for
-STRUCTURE, CHUNK, Selection, Claimify and section-entry readers. These processes
-rebuild an unrecognized `07c` sidecar with legacy offsets on the previous release.
-The wrong grid can corrupt section and chunk spans and leave E2 source passages
-incomplete, for example by dropping the last row of a table with U+2028 in a
-cell. This cutover applies whether or not hosted splitting is already enabled.
+[D160](packaging_distribution_design.md#61-migration-compatibility) exception
+even when hosted chunk splitting is already enabled. Previous-release STRUCTURE,
+CHUNK, Selection (`EXTRACT_CLAIMS`), Claimify (`GROUND_CLAIMS`) and
+`SectionIndexBackfill` (run by `setup`) rebuild an unrecognized `07c` sidecar
+with legacy offsets. The wrong grid can corrupt section and chunk spans and
+leave E2 source passages incomplete, for example by dropping the last row of
+a table with U+2028 in a cell. Previous-release CONVERT workers can miss a
+committed `07c` reading on retry and run the conversion again.
 
-1. Pause ingestion and drain the previous release's STRUCTURE, CHUNK, Selection
-   (`EXTRACT_CLAIMS`) and Claimify (`GROUND_CLAIMS`) work and handoffs. Keep
-   the `07c` writers stopped during the drain. When first enabling splitting,
-   drain previous-release EMBED_CHUNK work as well.
-2. Retire all previous-release workers for those stages and every previous-release
-   reader serving section history or resolved document references.
-3. Start this release's workers and readers, then resume claims and ingestion.
-   When first enabling splitting, start split writes and embedding fit checks
-   together.
+1. Pause ingestion and drain in-flight work and handoffs for all five worker
+   stages on the previous release. Keep this release's workers stopped during
+   the drain.
+2. Pause work claims by retiring every previous-release CONVERT, STRUCTURE,
+   CHUNK, Selection and Claimify worker. Finish or stop every previous-release
+   `setup` or standalone `SectionIndexBackfill` runner and keep them stopped.
+3. Run this release's `setup` and start its workers once the applicable cutover
+   steps are complete. Resume work claims and ingestion.
 
-If a previous-release worker is found after `07c` work is queued, pause ingestion
-and claims and retire the old process. If previous-release processes left the
-`07c` work untouched, finish the cutover and let the incoming workers run it.
-If an old process may have handled `07c` work, restore the matching pre-cutover
-PostgreSQL and object-store backups, then repeat the cutover and resubmit work
-received after the backup. Normal retries replay committed outputs with their
-saved spans and claims. After any `07c` representation has been written, rolling
-back to the previous release requires the same paired restore, including for
-unsplit grids.
+When first enabling hosted chunk splitting, also drain and retire previous-release
+EMBED_CHUNK workers and retire previous-release readers serving section history or
+resolved document references before split writes begin. Those readers look up the
+section's entry chunk in PostgreSQL. Older queries match by block ordinal alone,
+which several pieces of a split block can share. Enable split writes and embedding
+fit checks together.
+
+If a previous-release worker or backfill runner is found after `07c` work is
+queued, pause ingestion and work claims and retire the old process. If the
+previous release left the `07c` work untouched, finish the cutover and let the
+incoming workers run it. If an old process may have handled `07c` work, restore
+the matching pre-cutover PostgreSQL and object-store backups, then repeat the
+cutover and resubmit work received after the backup. Normal retries replay
+committed outputs with their saved spans and claims. After any `07c`
+representation has been written, rolling back to the previous release requires
+the same paired restore, including for unsplit grids.
 
 Keep the chunker version and work keys. Retries hand off saved grids as-is.
 When CONVERT retries or resumes after admission parking across the offset

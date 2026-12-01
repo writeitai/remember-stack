@@ -14,18 +14,29 @@ how to see that state and act on it.
 
 ## Upgrading to blockizer 07c
 
-Pause ingestion and drain the previous release's `STRUCTURE`, `CHUNK`,
-Selection (`EXTRACT_CLAIMS`) and Claimify (`GROUND_CLAIMS`) stages. Retire
-all previous-release workers for those stages and every previous-release
-reader serving section history or resolved document references before starting
-the `07c` release. This applies even if your deployment already uses hosted
-chunk splitting.
+Previous-release `STRUCTURE`, `CHUNK`, Selection (`EXTRACT_CLAIMS`) and
+Claimify (`GROUND_CLAIMS`) workers and the section-index backfill
+(`SectionIndexBackfill`, run by `setup`) rebuild unrecognized `07c` sidecars
+with legacy offsets. A previous-release `CONVERT` worker can miss a committed
+`07c` reading on retry.
 
-If a previous-release worker is still running when `07c` work is queued,
-pause ingestion and claims and retire it. Resume untouched work on the new
-release. If an old process may have handled the work, restore the pre-cutover
-database and object store together and repeat the upgrade.
+Pause ingestion and let in-flight work and handoffs finish. Pause work claims
+by retiring the previous-release workers for all five stages. Finish or stop
+all previous-release `setup` and standalone `SectionIndexBackfill` runners
+before starting the new workers. This applies even if your deployment already
+uses hosted chunk splitting.
+
+If a previous-release worker or backfill runner is still running when `07c`
+work is queued, pause ingestion and work claims and retire it. Resume
+untouched work on the new release. If an old process may have handled the
+work, restore the pre-cutover database and object store together and repeat
+the upgrade.
 [Blockizer cutover and rollback steps](/docs/self-hosting/upgrades#blockizer-07c-cutover).
+
+When first enabling hosted chunk splitting, also drain and retire
+previous-release `EMBED_CHUNK` workers and retire previous-release readers
+serving section history or resolved document references before split writes.
+[Hosted chunk splitting cutover](/docs/self-hosting/upgrades#hosted-chunk-splitting-cutover).
 
 ## Running operator commands
 

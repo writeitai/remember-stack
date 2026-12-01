@@ -91,13 +91,22 @@ fallback that preflight skipped. Releasing the lock for one more validation pass
 preserves reuse in that race. The final locked check requires completed
 validation so repeated changes cannot keep a job in preflight indefinitely.
 
-The schema migration is additive. The worker handoff needs a coordinated cutover
-because the previous release re-blockizes an unrecognized `07c` sidecar with
-legacy offsets. It places the Terms heading in `Lead\u2028\n# Terms {#terms}\n`
-at the legacy grid's empty span `[5, 5)`. A corrected chunk or section-entry
-reader uses the heading's actual range `[6, 22)`. This can happen even after
-split writes have already been enabled. The cutover uses the deployment's
-existing stop and start controls to keep one grid per representation.
+The schema migration is additive. On the previous release, STRUCTURE, CHUNK,
+Selection (`EXTRACT_CLAIMS`), Claimify (`GROUND_CLAIMS`) and the
+`SectionIndexBackfill` run by `setup` re-blockize an unrecognized `07c` sidecar
+with legacy offsets. In `Lead\u2028\n# Terms {#terms}\n`, the legacy grid places
+the Terms heading at the empty span `[5, 5)`. The corrected parse places it at
+`[6, 22)`. A worker or backfill can use the wrong offsets even when splitting
+is already enabled. Pause ingestion and work claims and retire the outgoing
+workers and any outgoing setup or section-index backfill runners before
+starting the incoming workers.
+
+Section history and resolved document references read section and chunk rows
+from PostgreSQL. Their split-specific change is the entry-chunk lookup. A
+pre-split reader matches by block ordinal, which several pieces of a split
+block can share. Retire those readers and drain and retire EMBED_CHUNK
+workers when first enabling hosted chunk splitting. Start split writes with
+the embedding fit checks.
 
 `error: "upstream timeout"` carries the same failure signal as an error
 object with no data or usage. `error: null` can accompany a successful
@@ -113,7 +122,10 @@ attempt committed the artifacts and only its handoff was interrupted. Matching
 the version, route and converter on retry lets E0 replay the original reading
 and use its stored coordinates. Admission parking refunds the attempt counter
 for a text conversion that has already saved its reading, so the lookup must
-also find that committed representation when the approved work resumes.
+also find that committed representation when the approved work resumes. The
+previous release's CONVERT lookup matches its own blockizer generation, so a
+retry can miss a reading already committed under `07c`. Retire CONVERT with
+the sidecar consumers at every `07c` cutover.
 
 ## Saved conversions and an interrupted cutover
 
@@ -136,15 +148,13 @@ again with current eligibility, and bounds the total effort through the
 existing attempt limit.
 
 Selection and Claimify also load the block grid for their source passages.
-An old E2 worker rebuilt a `07c` grid and dropped the last row from a table
-with U+2028 in a cell. It can commit that result even on a grid with no split.
-Draining just STRUCTURE and CHUNK therefore leaves incompatible readers of
-the grid active. Retire both E2 stages at every `07c` cutover. If work has
-already been queued, completing it on the new release preserves the existing
-work when old workers have left it untouched. When they may have persisted
-inconsistent spans or extraction results, normal replay keeps those results.
-Restoring the pre-cutover database and object store together restores both
-the ledger and the artifacts needed to run the handoff again.
+An old E2 worker can rebuild a `07c` grid and drop the last row from a table
+with U+2028 in a cell even when the chunk is whole. If `07c` work has already
+been queued and outgoing processes left it untouched, the new release can
+finish it. If those processes may have persisted inconsistent spans or
+extraction results, normal replay keeps those results. Restoring the
+pre-cutover database and object store together restores both the ledger
+and the artifacts needed to run the handoff again.
 
 The frozen BEAM manifest includes the recorded blockizer generation in its
 hash. Using the live generation as an admission check prevents replay as soon

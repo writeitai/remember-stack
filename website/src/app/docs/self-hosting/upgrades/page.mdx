@@ -128,25 +128,32 @@ documents again. Keep your source files for this reason. See
 ### Blockizer 07c cutover
 
 The release that writes blockizer `07c` is a deliberate exception to
-D160 rolling compatibility. Previous-release processes can rebuild the
-`07c` block grid with legacy offsets, producing inconsistent section and
-chunk spans or incomplete source passages for extraction. The cutover applies
-even if your deployment already uses hosted chunk splitting.
+D160 rolling compatibility even when your deployment already uses hosted
+chunk splitting. Previous-release `STRUCTURE`, `CHUNK`, Selection
+(`EXTRACT_CLAIMS`) and Claimify (`GROUND_CLAIMS`) workers and the
+section-index backfill (`SectionIndexBackfill`, run by `setup`) rebuild
+unrecognized `07c` sidecars with legacy offsets. This can produce inconsistent
+section and chunk spans or incomplete source passages for extraction. A
+previous-release `CONVERT` worker can miss a committed `07c` reading on retry
+and run the conversion again.
 
-1. Pause ingest submissions and drain `STRUCTURE`, `CHUNK`, Selection
-   (`EXTRACT_CLAIMS`) and Claimify (`GROUND_CLAIMS`) work and handoffs on the
-   previous release. In Compose, `worker-llm` runs all four stages. Keep
-   the `07c` writers stopped during this drain.
-2. Retire every previous-release worker for those stages and every
-   previous-release reader serving section history or resolved document
-   references, including API processes that serve those reads.
-3. After migration, start this release's workers and readers, then resume ingestion.
+1. Pause ingest submissions and let in-flight work and its handoffs finish
+   for all five stages on the previous release. Keep the new workers stopped
+   during this drain.
+2. Pause work claims by retiring all previous-release workers for those
+   stages. In Compose, `worker-convert` runs `CONVERT` and `worker-llm` runs
+   the other four stages. Finish or stop every previous-release `setup` or
+   standalone `SectionIndexBackfill` runner and keep them stopped.
+3. If you are also [enabling hosted chunk splitting](#hosted-chunk-splitting-cutover),
+   complete that cutover before starting the new workers. Run this release's
+   `setup` and start its workers, then resume work claims and ingestion.
 
-If you find a previous-release worker after `07c` work is queued, pause
-ingestion and claims and retire the old process. If you can verify that the
-previous release left the `07c` work untouched, finish the cutover and let
-the new workers run the queue. If an old process may have handled it, restore
-the database and object store together from [the pre-cutover backup](#back-up).
+If you find a previous-release worker or backfill runner after `07c` work is
+queued, pause ingestion and work claims and retire the old process. If you
+can verify that the previous release left the `07c` work untouched, finish
+the cutover and let the new workers run the queue. If an old process may have
+handled it, restore the database and object store together from
+[the pre-cutover backup](#back-up).
 Repeat the cutover and resubmit work received since the backup from its sources.
 Normal retries replay committed outputs, including their recorded spans and
 claims. To roll back to the previous release after any `07c` representations
@@ -154,13 +161,18 @@ have been written, use the same paired restore, even for unsplit grids.
 
 ### Hosted chunk splitting cutover
 
-When first enabling hosted chunk splitting, also finish outgoing
-`EMBED_CHUNK`, Selection (`EXTRACT_CLAIMS`) and Claimify (`GROUND_CLAIMS`)
-work and retire those workers before starting the new ones. The new workers
-enable split writes and embedding fit checks together and continue to use
-saved chunk grids. This applies when passage embeddings use OpenRouter's
-`qwen/qwen3-embedding-8b` pinned to `nebius/bf16` with fallbacks off and zero
-data retention enabled.
+When first enabling hosted chunk splitting, also drain `EMBED_CHUNK` work
+and retire previous-release workers for that stage before starting the new
+workers. Retire previous-release readers serving section history or resolved
+document references, including API processes serving those reads, before the
+first split writes. These readers use PostgreSQL to find the chunk containing
+the section's start. Older queries match only by block ordinal, which several
+pieces of a split block can share.
+
+The new workers enable split writes and embedding fit checks together and
+continue to use saved chunk grids. This applies when passage embeddings use
+OpenRouter's `qwen/qwen3-embedding-8b` pinned to `nebius/bf16` with fallbacks off
+and zero data retention enabled.
 
 The downgrade waits for an exclusive lock, then checks for split chunks,
 including any committed during the wait. If it finds a split, rolling back
