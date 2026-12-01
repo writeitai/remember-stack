@@ -29,7 +29,7 @@ function json({response,value,status=200,headers={}}) {response.writeHead(status
 /** Produce routing claims only; no production key or authentic signature. */
 function signedKey({issuer}) {return 'eyJhbGciOiJFUzI1NiJ9.'+Buffer.from(JSON.stringify({iss:issuer,projects:['p1','p2']})).toString('base64url')+'.fixture';}
 /** Start two engines and one issuer that moves only after the first engine request. */
-async function moving({firstOutcome='421',successfulValue=fixtures.ingest}) {
+async function moving({firstOutcome='421',successfulValue=fixtures.ingest,firstBody={message:'moved'}}) {
   clearMetadataCache();clearHostCache();let moved=false;
   const next=await server({handler:({response})=>json({response,value:successfulValue})});
   const first=await server({handler:({response,request})=>{
@@ -37,7 +37,7 @@ async function moving({firstOutcome='421',successfulValue=fixtures.ingest}) {
     if(firstOutcome==='network')request.socket.destroy();
     else if(firstOutcome==='timeout')return;
     else if(firstOutcome==='engine-404')json({response,value:{detail:'not found'},status:404});
-    else json({response,value:{message:'moved'},status:Number(firstOutcome)});
+    else json({response,value:firstBody,status:Number(firstOutcome)});
   }});
   let issuer;
   issuer=await server({handler:({recorded,response})=>{
@@ -80,6 +80,31 @@ test('engine-shaped 404 and timeout never refresh or replay',async()=>{
       assert.equal(setup.first.requests.length,1);assert.equal(setup.next.requests.length,0);
       assert.equal(setup.issuer.requests.filter(r=>r.url.startsWith('/project')).length,1);
     }finally{client.close();await setup.close();}
+  }
+});
+
+test('a reserved error on 421 prevents signed read rediscovery', async () => {
+  const setup = await moving({
+    firstOutcome: '421',
+    successfulValue: [],
+    firstBody: {detail: {code: 'object_store_unavailable', message: 'offline', retryable: true}},
+  });
+  const client = new Client({apiKey: setup.key});
+  try {
+    await assert.rejects(client.listOperations(), error => {
+      assert.equal(error.constructor, MemoryApiError);
+      assert.equal(error.statusCode, 421);
+      assert.equal(error.detail, 'deployment API returned a malformed structured error');
+      assert.equal(error.code, undefined);
+      assert.equal(error.retryable, undefined);
+      return true;
+    });
+    assert.equal(setup.first.requests.length, 1);
+    assert.equal(setup.next.requests.length, 0);
+    assert.equal(setup.issuer.requests.filter(r => r.url.startsWith('/project')).length, 1);
+  } finally {
+    client.close();
+    await setup.close();
   }
 });
 
@@ -355,7 +380,7 @@ test('reserved object-store errors are validated before route fallbacks', async 
     for (const [statusCode, body, valid] of [
       [503, {detail: outage}, true],
       ...[200, 400, 429, 500].map(code => [code, {detail: outage}, false]),
-      [503, {detail: {...outage, retryable: false}}, false],
+      [503, {detail: {...outage, retryable: false}}, true],
       [503, {detail: {...outage, retryable: 'true'}}, false],
       [503, {detail: {...outage, retryable: 2 ** 53}}, false],
       [503, {detail: {...outage, retryable: undefined}}, false],
@@ -377,7 +402,7 @@ test('reserved object-store errors are validated before route fallbacks', async 
           assert.equal(error.constructor, MemoryApiError);
           assert.equal(error.statusCode, statusCode);
           assert.equal(error.code, valid ? outage.code : undefined);
-          assert.equal(error.retryable, valid ? true : undefined);
+          assert.equal(error.retryable, valid ? body.detail.retryable : undefined);
           assert.equal(error.detail, valid ? outage.message : 'deployment API returned a malformed structured error');
           return true;
         });

@@ -127,11 +127,12 @@ export class MemoryClient {
           }
           throw original;
         }
-        if(attempt===0&&this.#route?.keyRouted&&await looksMoved({response})) {
+        const authorization = target?.authorization ?? '';
+        if(attempt===0&&this.#route?.keyRouted&&await looksMoved({response,authorization})) {
           const changed=await this.#route.reResolve({signal:activeSignal,previousUrl:target!.url});
           if(read&&changed) {await response.body?.cancel();continue;}
         }
-        return checkedResponse({response, path, authorization: target?.authorization ?? ''});
+        return checkedResponse({response, path, authorization});
       }
       throw new Error('unreachable request state');
     }});

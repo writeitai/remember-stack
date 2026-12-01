@@ -163,6 +163,33 @@ function redactDiagnostic({value, authorization}: {value: string; authorization:
 }
 
 /** Inspect the reserved outage code before any route or status fallback. */
+function inspectApiEnvelope({payload, response, authorization}: {
+  payload: unknown; response: Response; authorization: string;
+}) {
+  const statusCode = response.status;
+  const envelope = payload !== null && typeof payload === 'object' && !Array.isArray(payload)
+    ? payload as Record<string, unknown> : undefined;
+  const detail = envelope?.detail;
+  const fields = detail !== null && typeof detail === 'object' && !Array.isArray(detail)
+    ? detail as Record<string, unknown> : undefined;
+  const code = 'object_store_unavailable';
+  if (envelope && (envelope.code === code || fields?.code === code)) {
+    if (statusCode !== 503 || Object.keys(envelope).length !== 1
+      || fields?.code !== code || Object.keys(fields).length !== 3
+      || typeof fields.message !== 'string' || fields.message.length === 0
+      || typeof fields.retryable !== 'boolean') {
+      throw new MemoryApiError({
+        statusCode, detail: 'deployment API returned a malformed structured error',
+      });
+    }
+    throw new MemoryApiError({
+      statusCode, detail: redactDiagnostic({value: fields.message, authorization}),
+      code, retryable: fields.retryable, response,
+    });
+  }
+  return {envelope, fields};
+}
+
 async function decodeApiBody({response, authorization}: {response: Response; authorization: string}) {
   const statusCode = response.status;
   let text: string;
@@ -183,24 +210,7 @@ async function decodeApiBody({response, authorization}: {response: Response; aut
       throw jsonResponseError({error, statusCode});
     }
   }
-  const envelope = payload !== null && typeof payload === 'object' && !Array.isArray(payload)
-    ? payload as Record<string, unknown> : undefined;
-  const detail = envelope?.detail;
-  const fields = detail !== null && typeof detail === 'object' && !Array.isArray(detail)
-    ? detail as Record<string, unknown> : undefined;
-  const code = 'object_store_unavailable';
-  if (envelope && (envelope.code === code || fields?.code === code)) {
-    if (statusCode !== 503 || Object.keys(envelope).length !== 1
-      || fields?.code !== code || Object.keys(fields).length !== 3
-      || typeof fields.message !== 'string' || fields.message.length === 0 || fields.retryable !== true) {
-      throw new MemoryApiError({
-        statusCode, detail: 'deployment API returned a malformed structured error',
-      });
-    }
-    throw new MemoryApiError({
-      statusCode, detail: redactDiagnostic({value: fields.message, authorization}), code, retryable: true, response,
-    });
-  }
+  const {envelope, fields} = inspectApiEnvelope({payload, response, authorization});
   if (precisionError) {
     if (response.ok) throw precisionError;
     return {text, payload: undefined, envelope: undefined, fields: undefined};
@@ -306,12 +316,15 @@ export function readRoute({ method, path }: { method: string; path: string }): b
   return constants.readRoutes.some(route => route.method === method.toUpperCase() && new RegExp(route.pattern).test(path));
 }
 
-/** Only 421 or a 404 without an engine envelope indicates apparent movement. */
-export async function looksMoved({ response }: { response: Response }): Promise<boolean> {
-  if (response.status === 421) return true;
-  if (response.status !== 404) return false;
+/** Check for a misdirected response after validating the reserved error. */
+export async function looksMoved({ response, authorization }: {
+  response: Response; authorization: string;
+}): Promise<boolean> {
+  if (response.status !== 421 && response.status !== 404) return false;
+  let payload: unknown;
   try {
-    const payload = await response.clone().json() as unknown;
-    return !(payload !== null && typeof payload === 'object' && !Array.isArray(payload) && 'detail' in payload);
+    payload = await response.clone().json() as unknown;
   } catch { return true; }
+  const {envelope} = inspectApiEnvelope({payload, response, authorization});
+  return response.status === 421 || !(envelope && 'detail' in envelope);
 }

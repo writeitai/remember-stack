@@ -928,7 +928,7 @@ _OUTAGE_DETAIL = {
         (429, {"detail": _OUTAGE_DETAIL}, False),
         (429, _OUTAGE_DETAIL, False),
         (500, {"detail": _OUTAGE_DETAIL}, False),
-        (503, {"detail": {**_OUTAGE_DETAIL, "retryable": False}}, False),
+        (503, {"detail": {**_OUTAGE_DETAIL, "retryable": False}}, True),
         (503, {"detail": {**_OUTAGE_DETAIL, "retryable": 1}}, False),
         (503, {"detail": {**_OUTAGE_DETAIL, "retryable": 2**53}}, False),
         (503, {"detail": {**_OUTAGE_DETAIL, "message": ""}}, False),
@@ -976,9 +976,43 @@ def test_reserved_object_store_error_decodes_before_route_fallbacks(
     assert type(caught.value) is MemoryApiError
     assert caught.value.status_code == status_code
     assert caught.value.code == (_OUTAGE_DETAIL["code"] if accepted else None)
-    assert caught.value.retryable is (True if accepted else None)
+    if accepted:
+        detail = body["detail"]
+        assert isinstance(detail, dict)
+        assert caught.value.retryable is detail["retryable"]
+    else:
+        assert caught.value.retryable is None
     assert caught.value.detail == (
         _OUTAGE_DETAIL["message"]
         if accepted
         else "deployment API returned a malformed structured error"
     )
+
+
+def test_readiness_wait_stops_on_reserved_error_with_oversized_integer() -> None:
+    """A JSON integer beyond Python's conversion limit must still be rejected."""
+    content = (
+        '{"detail":{"code":"object_store_unavailable","message":"offline","retryable":'
+        + "9" * 4301
+        + "}}"
+    )
+    requests: list[httpx.Request] = []
+
+    def answer(request: httpx.Request) -> httpx.Response:
+        requests.append(request)
+        return httpx.Response(503, content=content)
+
+    with MemoryClient(
+        client=httpx.Client(
+            transport=httpx.MockTransport(answer), base_url="http://fixture.test"
+        )
+    ) as client:
+        with pytest.raises(MemoryApiError) as caught:
+            client.wait_for_readiness([UUID(int=1)], timeout=0)
+
+    assert len(requests) == 1
+    assert type(caught.value) is MemoryApiError
+    assert caught.value.status_code == 503
+    assert caught.value.detail == "deployment API returned a malformed structured error"
+    assert caught.value.code is None
+    assert caught.value.retryable is None

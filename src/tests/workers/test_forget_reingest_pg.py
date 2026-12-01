@@ -12,6 +12,7 @@ from __future__ import annotations
 
 from collections.abc import Iterator
 import hashlib
+import json
 from pathlib import Path
 from typing import Any
 from typing import cast
@@ -22,6 +23,7 @@ from uuid import uuid5
 
 from alembic import command
 from alembic.config import Config
+from botocore.exceptions import ClientError
 from pydantic import ValidationError
 import pytest
 from sqlalchemy import create_engine
@@ -39,6 +41,7 @@ from rememberstack.model import ForgetNotCompleteError
 from rememberstack.model import ForgetStatus
 from rememberstack.model import IngestedVersion
 from rememberstack.model import ObjectKey
+from rememberstack.model import ObjectStoreUnavailableError
 from rememberstack.model import RunResultOutcome
 from rememberstack.model import StoredObjectRefusedError
 from rememberstack.profiles import SelfHostProfile
@@ -460,6 +463,145 @@ def test_a_stored_object_waits_out_the_erasure_and_then_comes_back(rig: _Rig) ->
             filename="plan.md",
         )
     assert isinstance(refused.value.refusal, DocumentForgottenError)
+
+
+@pytest.mark.parametrize("forget_at_registration", [False, True])
+def test_erasing_forget_refusal_survives_cleanup_failure_after_delete(
+    rig: _Rig,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    forget_at_registration: bool,
+) -> None:
+    uploaded = rig.upload(_A)
+    forget_id: UUID | None = None
+    if forget_at_registration:
+        record_upload = DocumentCatalog.record_upload
+
+        def forget_then_register(
+            catalog: DocumentCatalog, **kwargs: Any
+        ) -> IngestedVersion:
+            nonlocal forget_id
+            forget_id = rig.forget(uploaded.doc_id)
+            return record_upload(catalog, **kwargs)
+
+        monkeypatch.setattr(DocumentCatalog, "record_upload", forget_then_register)
+    else:
+        forget_id = rig.forget(uploaded.doc_id)
+    key = ObjectKey("uploads/refused-plan-00000001")
+    rig.raw.write_bytes(key=key, content=_A, storage_class="hot")
+    purge = rig.raw.purge_objects
+
+    def fail_after_delete(
+        *, keys: tuple[ObjectKey, ...], prefixes: tuple[ObjectKey, ...]
+    ) -> int:
+        assert purge(keys=keys, prefixes=prefixes) == 1
+        raise ObjectStoreUnavailableError(
+            operation="ListMultipartUploads", cause_type="EndpointConnectionError"
+        )
+
+    monkeypatch.setattr(rig.raw, "purge_objects", fail_after_delete)
+    with pytest.raises(ForgetNotCompleteError) as caught:
+        rig.ingestor.ingest_stored(
+            deployment_id=_DEPLOYMENT_ID,
+            key=key,
+            size=len(_A),
+            mime="text/markdown",
+            filename="plan.md",
+            allow_forgotten=True,
+        )
+
+    assert forget_id is not None
+    assert caught.value.forget_id == forget_id
+    assert rig.release(forget_id)["released_hashes"] == []
+    with pytest.raises(FileNotFoundError):
+        rig.raw.read_bytes(key=key)
+    assert not DocumentCatalog(engine=rig.engine).raw_object_registered(
+        deployment_id=_DEPLOYMENT_ID, key=key.root
+    )
+    (record,) = [
+        r
+        for r in caplog.records
+        if r.__dict__.get("error_code") == "stored_upload_cleanup_failed"
+    ]
+    assert record.__dict__["operation"] == "ListMultipartUploads"
+    assert record.exc_info is None
+
+
+@pytest.mark.parametrize("transient", [False, True], ids=["permanent", "transient"])
+def test_failed_forget_error_record_does_not_export_purge_chain(
+    rig: _Rig,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    caplog: pytest.LogCaptureFixture,
+    transient: bool,
+) -> None:
+    uploaded = rig.upload(_A)
+    forget_id = rig.forget(uploaded.doc_id)
+    filename = "forgotten-customer-agreement.pdf"
+    code = "SlowDown" if transient else "AccessDenied"
+    status = 503 if transient else 403
+
+    def fail_purge(**kwargs: Any) -> int:
+        provider_error = ClientError(
+            {
+                "Error": {"Code": code, "Message": f"could not delete {filename}"},
+                "ResponseMetadata": {"HTTPStatusCode": status},
+            },
+            "DeleteObject",
+        )
+        if transient:
+            raise ObjectStoreUnavailableError(
+                operation="DeleteObject",
+                cause_type="ClientError",
+                provider_code=code,
+                provider_status_code=status,
+            ) from provider_error
+        raise provider_error
+
+    def fail_record_error(catalog: ForgetCatalog, **kwargs: Any) -> None:
+        raise RuntimeError("could not update the forget record")
+
+    monkeypatch.setattr(rig.raw, "purge_objects", fail_purge)
+    monkeypatch.setattr(ForgetCatalog, "record_error", fail_record_error)
+    with rig.engine.connect() as connection:
+        processing_id = connection.execute(
+            text(
+                "SELECT processing_id FROM processing_state WHERE stage='forget' AND target_id=:id"
+            ),
+            {"id": forget_id},
+        ).scalar_one()
+    capsys.readouterr()
+    assert (
+        rig.profile.run_task(processing_id=processing_id).outcome
+        is RunResultOutcome.RETRY_SCHEDULED
+    )
+    with rig.engine.connect() as connection:
+        last_error = connection.execute(
+            text("SELECT last_error FROM processing_state WHERE processing_id=:id"),
+            {"id": processing_id},
+        ).scalar_one()
+    output = capsys.readouterr().out
+    assert filename not in last_error
+    assert filename not in output
+    assert filename not in caplog.text
+    telemetry = json.loads(output)
+    assert "exception" not in telemetry
+    metadata: dict[str, str | int] = {
+        "exception_type": "RuntimeError",
+        "cause_type": "ClientError",
+    }
+    if transient:
+        metadata.update(
+            object_store_error_code="object_store_unavailable",
+            operation="DeleteObject",
+            provider_code="SlowDown",
+            provider_status_code=503,
+        )
+    exception_type, _, fields = last_error.partition(": ")
+    assert {"exception_type": exception_type, **json.loads(fields)} == metadata
+    attributes = {a["name"]: a["value"] for a in telemetry["attributes"]}
+    assert attributes["outcome"] == "retry_scheduled"
+    assert {name: attributes[name] for name in metadata} == metadata
 
 
 def test_a_connector_resync_skips_the_forgotten_file(rig: _Rig, tmp_path: Path) -> None:

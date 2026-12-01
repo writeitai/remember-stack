@@ -7944,13 +7944,17 @@ deployment's values into another's work.
      given. Callers never delete registered objects. A refusal (declared size, content type,
      managed metering, a forgotten identity, invalid metadata) raises
      `StoredObjectRefusedError(refusal, raw_object_deleted)`: the engine deletes the refused
-     object unless a content keeps the key as its raw object (only the engine knows; a
-     refused re-registration of a registered key keeps it), so refused uploads do not stay
-     in storage unbilled. **Storage and database failure guarantee amended 2026-12-01
-     by [D165](#d165-classify-transient-object-store-failures-as-objectstoreunavailableerror).**
-     Before commit, these failures leave the staged key intact for retry. A failure during
-     post-commit cleanup can happen after the staged key has been deleted. Registration
-     has completed, and its receipt or registered version is authoritative.
+     object unless a content keeps the key as its raw object.
+     **Staged-key guarantee amended 2026-12-01 by
+     [D165](#d165-classify-transient-object-store-failures-as-objectstoreunavailableerror).**
+     Storage and database failures while streaming and classifying the staged object,
+     before refusal cleanup or commit, leave the key intact for retry. A refusal or
+     `ForgetNotCompleteError` for a forget still erasing triggers staged-key cleanup
+     and stays the raised error if cleanup fails. `ForgetNotCompleteError` keeps its
+     forget ID. A refusal's `raw_object_deleted=False` means deletion was unconfirmed
+     or a content keeps the key. A failure during post-commit cleanup can happen after
+     the staged key has been deleted. Registration has completed, and its receipt or
+     registered version is authoritative.
      `UploadIngestor.discard_unregistered(deployment_id, key) -> bool` applies the
      same rule on its own, for a host sweeping uploads that were abandoned before
      registration (unregistered bytes would escape hard forget): it deletes the object
@@ -9004,8 +9008,9 @@ connection pool and avoid duplicate or mid-stream retry layers while relying on 
 HTTP callers for retries. HTTP (`surfaces/http_api.py`) handles `ObjectStoreUnavailableError` with
 HTTP `503` and `{"detail": {"code": "object_store_unavailable", "message": "object store temporarily unavailable", "retryable": true}}`,
 logged once at `ERROR` (`error_code="object_store_unavailable"`, `exc_info=None`, metadata-only
-`extra` per D158 Rules 1 and 4); Python and TypeScript SDKs decode `object_store_unavailable` first
-on all routes, requiring HTTP `503` and `retryable: true`. In-process MCP (`surfaces/mcp.py`) logs once and
+`extra` per D158 Rules 1 and 4). Python and TypeScript SDKs decode `object_store_unavailable` first
+on all routes, requiring HTTP `503` and taking the boolean `retryable` from the wire.
+In-process MCP (`surfaces/mcp.py`) logs once and
 maps it to the same retryable `ToolError`. Workers (`workers/base.py`) keep it retryable and add
 `ObjectStoreUnavailableError` to `_dependency_unavailable` so storage outages use `WorkLedger`'s
 staggered dependency backoff (forget sweeps in `workers/forget.py` catch it to record
@@ -9018,13 +9023,17 @@ blindly retryable if `_release_unretained` fails after deleting an unretained ke
 and component versions are unchanged.
 
 **2026-12-01 refinements.** The configured S3 client disables region redirects as well
-as retries. Known permanent provider codes take precedence over HTTP status, including
-embedded multipart errors. A failed abort preserves the primary failure and logs only
-cleanup metadata. Forget and archive diagnostics omit provider messages and keys.
-Both SDKs reject malformed reserved envelopes before any fallback. Section-summary
-cache outages use worker backoff before paid calls. Conditional PUT `409` is retryable
-before registration. Proxy authentication and configuration errors stay permanent.
-D147 distinguishes pre-commit staged-key retries from post-commit cleanup failures.
+as retries. Known permanent provider codes, including the S3 KMS key errors,
+take precedence over HTTP status on embedded multipart errors. The conditional conflict
+codes `ConditionalRequestConflict` and `OperationAborted` are retryable. If abort or
+stream close also fails, it logs only cleanup metadata and the primary error reaches
+the caller. The worker ledger and telemetry record metadata for typed object-store
+outages, corpus publication and reconciliation failures, and forget failures.
+Both SDKs validate the reserved envelope before host discovery and route fallbacks.
+Section-summary cache outages use worker backoff before paid calls. Conditional PUT
+`409` is retryable before registration. Proxy authentication and configuration
+errors stay permanent. D147 defines when the staged upload will survive a failure
+and which refusal callers receive if cleanup fails.
 
 [Design](plan/designs/object_store_unavailable_design.md) ·
 [Error reporting contract (D158)](plan/designs/error_reporting_contract_design.md) ·

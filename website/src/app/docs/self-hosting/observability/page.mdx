@@ -35,8 +35,13 @@ docker compose logs --since 1h
   waiting for its control plane's approval), `lease_lost` or `no_work`.
   `lease_lost` means the
   worker took longer than its hold on the item without renewing it, the
-  item was handed back to the queue, and this run's result was discarded. A failure adds an `exception` object with
-  the error type, message and full traceback.
+  item was handed back to the queue, and this run's result was discarded.
+  A failure usually adds an `exception` object with the type, message and
+  traceback. Typed object-store outages and failures in corpus publication,
+  corpus reconciliation and forget instead add `exception_type` and available
+  cause, operation, code and status fields to `attributes`. The persisted
+  diagnostic shown by `remember ops inspect` uses the same safe fields for
+  these failures.
 
 An error message can quote the input that caused it, so treat worker logs
 as containing document text. Log retention and rotation are Docker's; set
@@ -95,6 +100,8 @@ The main places the engine logs:
 | A model provider call fails on a request (503) | `provider_call_failed` | ERROR |
 | A transient object-store call fails on an HTTP request or in-process MCP write/archive (503; metadata-only fields including `provider_status_code`, no traceback) | `object_store_unavailable` | ERROR |
 | Aborting a failed multipart upload also fails. The original error still reaches the caller. | `object_store_multipart_abort_failed` | ERROR |
+| Closing an upload source or download body also fails. The original error still reaches the caller. | `object_store_stream_close_failed` | ERROR |
+| Cleanup after a direct-upload refusal also fails. The refusal still reaches the caller. | `stored_upload_cleanup_failed` | ERROR |
 | A forget sweep fails and schedules another sweep | `forget_sweep_failed` | ERROR |
 | Forget's profile refresh or K redaction sync fails | `forget_profile_refresh_failed` / `forget_redaction_sync_failed` | ERROR |
 | Forget's best-effort mount invalidation fails | `forget_mount_invalidation_failed` | WARNING |
@@ -135,7 +142,9 @@ its settings. The `setup`, `api` and worker<Cloud> and `meter-receipts`</Cloud>
 processes report through the built-in reporter. It keeps the exception type
 and stack frames, replaces the message with `[redacted]`, and drops request
 data, breadcrumbs, frame locals and extras. Worker attempt events include
-`stage` and `processing_id` tags, plus `lane` when available.
+`stage` and `processing_id` tags, plus `lane` when available. Worker failures
+reported as metadata include the original exception class and any safe outage
+fields as tags.
 
 Leave `REMEMBERSTACK_SENTRY_DSN` unset and initialise the SDK in a bootstrap module (see [Where the setup runs](#where-the-setup-runs)):
 

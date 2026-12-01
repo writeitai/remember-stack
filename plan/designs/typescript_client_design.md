@@ -257,11 +257,12 @@ readiness deadlines produce the SDK's `TimeoutError`. These are distinct classes
 even when a caller's signal reason is a DOMException named TimeoutError. None
 permits moved-host retry. Optional retryable/requestId diagnostics carry valid
 structured query, readiness, and HTTP `503` `object_store_unavailable` server
-error fields. The reserved storage code is checked before any success or error
-fallback, including rate limiting, query and readiness. It requires the exact
-structured envelope, a non-empty message and `retryable: true`. Malformed
-envelopes produce a plain `MemoryApiError` with the actual status and no code
-or retry hint. Writes are sent once. Transport errors expose
+error fields. The reserved storage code is checked before host movement
+detection and success or error fallbacks, including rate limiting, query and
+readiness. It requires HTTP `503`, the exact structured envelope, a non-empty
+message and a boolean `retryable`. The client preserves the wire boolean.
+Malformed envelopes produce a plain `MemoryApiError` with the actual status
+and no code or retry hint. Writes are sent once. Transport errors expose
 their retryability for readiness polling.
 
 ## 5. Uploads, queries and input contracts

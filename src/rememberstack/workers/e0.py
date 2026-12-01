@@ -124,6 +124,7 @@ from rememberstack.model import UploadRecord
 from rememberstack.model.metering import CostClass
 from rememberstack.model.metering import ManagedMeasurementDraft
 from rememberstack.model.metering import ManagedMeterScope
+from rememberstack.model.object_store import object_store_outage_metadata
 from rememberstack.model.occurrence_provenance import (
     parse_persisted_conversion_manifest,
 )
@@ -375,32 +376,31 @@ class UploadIngestor:
         A refusal (declared size, content type, a forgotten document's bytes
         (:class:`DocumentForgottenError`), invalid metadata) raises
         :class:`StoredObjectRefusedError`
-        carrying the original refusal. The engine deletes the refused object
-        unless a content keeps ``key`` as its raw object (a refused
-        re-registration of a registered key keeps it), and the error's
-        ``raw_object_deleted`` says which. Pre-commit storage or database
-        failures leave the staged key intact for a retry of the same key.
-        :meth:`discard_unregistered` removes an object abandoned after such
-        a failure. A failure during post-commit cleanup can happen after the
-        staged key was deleted. Registration has completed, and its receipt
-        or registered version is authoritative. The caller must not register
-        or discard the same key concurrently.
+        carrying the original refusal even if its cleanup fails. The engine
+        deletes the refused object unless a content keeps ``key`` as its raw
+        object. ``raw_object_deleted=False`` means deletion was unconfirmed
+        or a content still owns the key. Storage or database failures while
+        streaming and classifying the staged object, before refusal cleanup
+        or commit, leave the key intact for retry. :meth:`discard_unregistered`
+        removes an abandoned upload and can finish unconfirmed cleanup. After
+        a post-commit cleanup failure, the registration has completed and the
+        staged key may be gone. The caller must serialize registration and
+        discard of the same key.
 
         ``key`` must be ``uploads/<id>`` with an opaque ``id`` of 16–128
         characters from ``[A-Za-z0-9_-]``: a forget purges a version's raw
         key in every store, so a key outside this namespace could name
-        another object, and file names would enter the forget record. ``size`` must match the stored object. The uploader
-        chooses the storage class (D51 routing is not applied).
+        another object, and file names would enter the forget record. ``size``
+        must match the stored object. The uploader chooses the storage class.
 
         A metered deployment measures the version in the convert stage, as
         for every other entry point; registration itself sends nothing.
 
         ``allow_forgotten`` adds back a forgotten document's bytes for this
         call only (D159 §3.6). While the matching forget is still erasing it
-        raises :class:`ForgetNotCompleteError` and deletes the object unless
-        a content keeps ``key`` (no forget would erase staged forgotten
-        bytes); upload the file again to retry once the forget has left
-        ``erasing``.
+        raises :class:`ForgetNotCompleteError` with its forget ID, even if
+        cleanup fails. Cleanup deletes the staged object unless a content
+        keeps ``key``. Upload again to retry after erasure.
         """
         if _STORED_KEY.fullmatch(key.root) is None:
             raise ValueError(
@@ -453,8 +453,7 @@ class UploadIngestor:
                     deployment_id=deployment_id, key=key, refusal=refusal
                 ) from refusal
             except ForgetNotCompleteError:
-                # Staged forgotten bytes no record would erase; the code stays.
-                self.discard_unregistered(deployment_id=deployment_id, key=key)
+                self._discard_refused_upload(deployment_id=deployment_id, key=key)
                 raise
         doc_id = self._admission.lineage_doc_id(
             deployment_id=deployment_id,
@@ -493,7 +492,7 @@ class UploadIngestor:
                 deployment_id=deployment_id, key=key, refusal=refusal
             ) from refusal
         except ForgetNotCompleteError:
-            self.discard_unregistered(deployment_id=deployment_id, key=key)
+            self._discard_refused_upload(deployment_id=deployment_id, key=key)
             raise
         self._release_unretained(
             deployment_id=deployment_id, content_hash=content_hash, key=key
@@ -504,8 +503,27 @@ class UploadIngestor:
         self, *, deployment_id: UUID, key: ObjectKey, refusal: Exception
     ) -> StoredObjectRefusedError:
         """Delete a refused stored object unless a content keeps its key."""
-        deleted = self.discard_unregistered(deployment_id=deployment_id, key=key)
+        deleted = self._discard_refused_upload(deployment_id=deployment_id, key=key)
         return StoredObjectRefusedError(refusal=refusal, raw_object_deleted=deleted)
+
+    def _discard_refused_upload(self, *, deployment_id: UUID, key: ObjectKey) -> bool:
+        """Attempt cleanup and preserve the original refusal if it fails."""
+        try:
+            return self.discard_unregistered(deployment_id=deployment_id, key=key)
+        except Exception as error:  # noqa: BLE001 — the refusal remains primary
+            metadata = object_store_outage_metadata(error)
+            logger.error(
+                "Refused stored upload cleanup failed.",
+                extra={
+                    "error_code": "stored_upload_cleanup_failed",
+                    "exception_type": type(error).__name__,
+                    "cause_type": metadata.get("cause_type"),
+                    "operation": metadata.get("operation"),
+                    "provider_code": metadata.get("provider_code"),
+                    "provider_status_code": metadata.get("provider_status_code"),
+                },
+            )
+            return False
 
     def discard_unregistered(self, *, deployment_id: UUID, key: ObjectKey) -> bool:
         """Delete a directly uploaded object that no content keeps (D147).

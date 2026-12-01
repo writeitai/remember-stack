@@ -89,29 +89,49 @@ def initialize_sentry(
 
 
 class SentryTelemetry:
-    """Capture only worker exceptions; ordinary state telemetry stays local."""
+    """Capture worker failures; ordinary state telemetry stays local."""
 
     def __init__(self, *, sdk: _SentrySdk) -> None:
         """Bind the initialized SDK without exposing it to worker code."""
         self._sdk = sdk
 
     def export_event(self, *, event: TelemetryEvent) -> None:
-        """Ignore ordinary events; PostgreSQL and JSON telemetry remain authoritative."""
+        """Report a metadata-only worker failure without capturing its exception."""
+        if event.name == "worker.run" and any(
+            attribute.name == "exception_type" for attribute in event.attributes
+        ):
+            self.export_exception(
+                event=event, exception=RuntimeError("Worker item failed.")
+            )
 
     def export_exception(
         self, *, event: TelemetryEvent, exception: BaseException
     ) -> None:
-        """Capture the exception with only stage, lane, and processing tags."""
+        """Capture the exception with worker routing and safe diagnostic tags."""
         attributes = {attribute.name: attribute.value for attribute in event.attributes}
         try:
             with self._sdk.new_scope() as scope:
-                for name in ("stage", "lane", "processing_id"):
+                for name in (
+                    "stage",
+                    "lane",
+                    "processing_id",
+                    "exception_type",
+                    "object_store_error_code",
+                    "cause_type",
+                    "operation",
+                    "provider_code",
+                    "provider_status_code",
+                ):
                     value = attributes.get(name)
                     if value is not None:
                         scope.set_tag(name, str(value))
                 self._sdk.capture_exception(exception)
-        except Exception:  # error-contract: exempt optional telemetry export
-            _logger.warning("optional Sentry exception capture failed", exc_info=True)
+        except Exception as error:  # error-contract: exempt optional telemetry export
+            _logger.warning(
+                "optional Sentry exception capture failed",
+                exc_info="exception_type" not in attributes,
+                extra={"exception_type": type(error).__name__},
+            )
 
 
 def _load_sdk() -> _SentrySdk:

@@ -4,11 +4,13 @@ from collections.abc import Iterator
 from dataclasses import replace
 from datetime import datetime
 from datetime import UTC
+import json
 from pathlib import Path
 import posixpath
 from typing import Any
 from uuid import uuid4
 
+from botocore.exceptions import ClientError
 from lxml import html
 import pytest
 from sqlalchemy import event
@@ -22,10 +24,12 @@ from rememberstack.adapters.testing.model_provider import FakeModelProvider
 from rememberstack.core.corpus_export import CorpusDocument
 from rememberstack.core.corpus_export import READER_PAGE
 from rememberstack.model import ObjectKey
+from rememberstack.model import ObjectStoreUnavailableError
 from rememberstack.model import ReadinessRequirements
 from rememberstack.model import RunResultOutcome
 from rememberstack.profiles import SelfHostProfile
 from rememberstack.profiles import SelfHostSettings
+from rememberstack.spine import error_class_from_traceback
 from rememberstack.spine import PipelineReadinessCatalog
 from rememberstack.spine.processing_layers import ProcessingLayerCatalog
 from tests.workers.test_corpus_reader_export_pg import _seed
@@ -233,39 +237,109 @@ def test_profile_publication_and_synchronous_archive_in_every_layer(
     )
 
 
-@pytest.mark.parametrize("failure", ["delete", "index"])
+@pytest.mark.parametrize("failure", ["delete", "index", "provider-delete"])
 def test_archive_failure_reports_failure_and_retains_durable_retry(
-    active, engine: Engine, monkeypatch: pytest.MonkeyPatch, failure: str
+    active,
+    engine: Engine,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    failure: str,
 ) -> None:
     profile, source, store = active
     profile.run_projection(plane="p3")
+    filename = "archived-customer-agreement.pdf"
 
     def fail(**kwargs: Any) -> None:
+        if failure == "provider-delete":
+            provider_error = ClientError(
+                {
+                    "Error": {"Code": "SlowDown", "Message": f"delete {filename}"},
+                    "ResponseMetadata": {"HTTPStatusCode": 503},
+                },
+                "DeleteObject",
+            )
+            raise ObjectStoreUnavailableError(
+                operation="DeleteObject",
+                cause_type="ClientError",
+                provider_code="SlowDown",
+                provider_status_code=503,
+            ) from provider_error
         raise RuntimeError("injected storage failure")
 
     with monkeypatch.context() as patch:
-        patch.setattr(
-            store, "delete" if failure == "delete" else "replace_stream", fail
-        )
+        patch.setattr(store, "replace_stream" if failure == "index" else "delete", fail)
         archive = profile.api_deployment().archive
         assert archive is not None
-        with pytest.raises(RuntimeError, match="injected"):
+        expected = (
+            ObjectStoreUnavailableError
+            if failure == "provider-delete"
+            else RuntimeError
+        )
+        message = None if failure == "provider-delete" else "Corpus publication failed"
+        with pytest.raises(expected, match=message):
             archive.archive_document(
                 deployment_id=source.deployment_id, doc_id=source.doc_id
             )
-    with engine.connect() as connection:
-        event = connection.execute(
-            text(
-                "SELECT processing_id FROM processing_state WHERE stage='publish_corpus' AND status='pending' ORDER BY enqueued_at DESC LIMIT 1"
-            )
-        ).scalar_one()
-        assert connection.execute(
-            text(
-                "SELECT archived_at IS NOT NULL AND corpus_published_revision IS NULL FROM documents WHERE doc_id=:doc"
-            ),
-            {"doc": source.doc_id},
-        ).scalar_one()
-    assert profile.run_task(processing_id=event).outcome == RunResultOutcome.SUCCEEDED
+        with engine.connect() as connection:
+            processing_id = connection.execute(
+                text(
+                    "SELECT processing_id FROM processing_state WHERE stage='publish_corpus' AND status='pending' ORDER BY enqueued_at DESC LIMIT 1"
+                )
+            ).scalar_one()
+            assert connection.execute(
+                text(
+                    "SELECT archived_at IS NOT NULL AND corpus_published_revision IS NULL FROM documents WHERE doc_id=:doc"
+                ),
+                {"doc": source.doc_id},
+            ).scalar_one()
+        if failure == "provider-delete":
+            capsys.readouterr()
+            result = profile.run_task(processing_id=processing_id)
+            assert result.outcome is RunResultOutcome.RETRY_SCHEDULED
+            output = capsys.readouterr().out
+            assert filename not in output
+            telemetry = json.loads(output)
+            assert "exception" not in telemetry
+            attributes = {a["name"]: a["value"] for a in telemetry["attributes"]}
+            assert attributes["outcome"] == "retry_scheduled"
+            metadata = {
+                "exception_type": "ObjectStoreUnavailableError",
+                "object_store_error_code": "object_store_unavailable",
+                "cause_type": "ClientError",
+                "operation": "DeleteObject",
+                "provider_code": "SlowDown",
+                "provider_status_code": 503,
+            }
+            assert {name: attributes[name] for name in metadata} == metadata
+            with engine.begin() as connection:
+                row = connection.execute(
+                    text(
+                        "SELECT last_error, not_before > now() + interval '55 seconds'"
+                        " FROM processing_state WHERE processing_id = :id"
+                    ),
+                    {"id": processing_id},
+                ).one()
+                assert filename not in row.last_error
+                assert (
+                    error_class_from_traceback(row.last_error)
+                    == "ObjectStoreUnavailableError"
+                )
+                exception_type, _, fields = row.last_error.partition(": ")
+                assert {
+                    "exception_type": exception_type,
+                    **json.loads(fields),
+                } == metadata
+                assert row[1] is True
+                connection.execute(
+                    text(
+                        "UPDATE processing_state SET not_before = now() WHERE processing_id = :id"
+                    ),
+                    {"id": processing_id},
+                )
+    assert (
+        profile.run_task(processing_id=processing_id).outcome
+        is RunResultOutcome.SUCCEEDED
+    )
     assert not list(store.iter_keys(prefix=source.path))
 
 

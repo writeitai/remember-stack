@@ -153,6 +153,38 @@ def test_sentry_initializes_once_and_captures_only_worker_metadata() -> None:
     assert before_send({"message": "duplicate"}, {"log_record": _WorkerLog()}) is None
 
 
+def test_sentry_captures_metadata_only_worker_failure() -> None:
+    from rememberstack.adapters.sentry import SentryTelemetry
+
+    sdk = _FakeSentrySdk()
+    telemetry = SentryTelemetry(sdk=sdk)
+    fields = {
+        "stage": "publish_corpus",
+        "exception_type": "ObjectStoreUnavailableError",
+        "object_store_error_code": "object_store_unavailable",
+        "cause_type": "ClientError",
+        "operation": "DeleteObject",
+        "provider_code": "SlowDown",
+        "provider_status_code": 503,
+    }
+    telemetry.export_event(
+        event=TelemetryEvent(
+            name="worker.run",
+            occurred_at=datetime(2026, 12, 1, tzinfo=UTC),
+            attributes=tuple(
+                TelemetryAttribute(name=name, value=value)
+                for name, value in fields.items()
+            ),
+        )
+    )
+
+    (diagnostic,) = sdk.exceptions
+    assert diagnostic.__cause__ is None
+    assert diagnostic.__context__ is None
+    assert diagnostic.__traceback__ is None
+    assert sdk.scopes[-1].tags == {name: str(value) for name, value in fields.items()}
+
+
 def test_sentry_capture_failure_is_logged_and_suppressed(
     caplog: pytest.LogCaptureFixture,
 ) -> None:

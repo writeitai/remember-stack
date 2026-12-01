@@ -2,13 +2,14 @@
 
 A stage handler transforms one claimed unit of work and names its chain
 follow-ups; the runner is the single exception boundary (core value 6): a
-handler failure is logged with its full traceback, recorded on the row, and
-either retried with backoff or dead-lettered — it never disappears.
+handler failure is logged, recorded on the row, and either retried with
+backoff or dead-lettered.
 """
 
 from collections.abc import Callable
 from datetime import datetime
 from datetime import UTC
+import json
 import logging
 import threading
 import time
@@ -46,6 +47,7 @@ from rememberstack.model import TelemetryAttribute
 from rememberstack.model import TelemetryEvent
 from rememberstack.model import UnknownStageHandlerError
 from rememberstack.model import WorkNotRunningError
+from rememberstack.model.object_store import object_store_outage_metadata
 from rememberstack.ports.cost_meter import CostMeterPort
 from rememberstack.ports.queue import TaskQueuePort
 from rememberstack.ports.telemetry import TelemetryPort
@@ -97,6 +99,36 @@ def _dependency_unavailable(*, exception: BaseException) -> bool:
                 return True
         error = error.__cause__
     return False
+
+
+def _failure_metadata(
+    *, stage: PipelineStage, exception: BaseException
+) -> dict[str, str | int]:
+    """Keep content-bearing failure chains out of durable diagnostics."""
+    metadata = object_store_outage_metadata(exception)
+    if metadata or stage in {
+        PipelineStage.FORGET,
+        PipelineStage.PUBLISH_CORPUS,
+        PipelineStage.RECONCILE_CORPUS,
+    }:
+        # A local purge or verification error can quote filenames too, including
+        # in the implicit context of a failure while recording a failed sweep.
+        metadata["exception_type"] = type(exception).__name__
+        cause = exception.__cause__ or exception.__context__
+        if cause is not None:
+            metadata.setdefault("cause_type", type(cause).__name__)
+    return metadata
+
+
+def _failure_diagnostic(*, metadata: dict[str, str | int]) -> str:
+    """Keep the ledger's exception-class prefix for ops inspection and grouping."""
+    if not metadata:
+        return traceback.format_exc()
+    exception_type = metadata["exception_type"]
+    fields = {
+        name: value for name, value in metadata.items() if name != "exception_type"
+    }
+    return f"{exception_type}: {json.dumps(fields)}" if fields else str(exception_type)
 
 
 class NoRouteHandlerError(Exception):
@@ -444,12 +476,11 @@ class Worker:
     def run_claimed(self, *, claimed: ClaimedWork, started_ns: int) -> RunResult:
         """Run one claimed attempt and record how it ended.
 
-        This is the worker's single catch-to-log boundary (core value 6): the
-        full traceback is logged and recorded on the row; a
-        `NonRetryableHandlerError` dead-letters immediately, anything else
-        retries with backoff until the attempt limit dead-letters it. The
-        attempt's ``worker.run`` event carries the object-storage bytes it
-        moved.
+        This is the worker's single catch-to-log boundary (core value 6).
+        The ledger records a traceback or content-free failure metadata. A
+        `NonRetryableHandlerError` dead-letters immediately, and other
+        retryable failures back off until the attempt limit. The attempt's
+        ``worker.run`` event carries the object-storage bytes it moved.
         """
         with object_transfer_scope():
             return self._run_claimed(claimed=claimed, started_ns=started_ns)
@@ -507,11 +538,13 @@ class Worker:
                 outcome=RunResultOutcome.NO_ROUTE_PARKED,
             )
         except (NonRetryableHandlerError, ProviderAccountingError) as exception:
+            metadata = _failure_metadata(stage=claimed.stage, exception=exception)
+            diagnostic = _failure_diagnostic(metadata=metadata)
             try:
                 self._ledger.fail(
                     processing_id=claimed.processing_id,
                     attempt=claimed.attempt,
-                    error=traceback.format_exc(),
+                    error=diagnostic,
                     retryable=False,
                 )
             except WorkNotRunningError:
@@ -532,9 +565,11 @@ class Worker:
                 },
             )
             self._finalize_terminal_failure(
-                handler=handler, claimed=claimed, exception=exception
+                handler=handler,
+                claimed=claimed,
+                error=diagnostic if metadata else str(exception),
             )
-            self._export_exception(
+            self._export_failure(
                 event=_worker_event(
                     deployment_id=claimed.deployment_id,
                     processing_id=claimed.processing_id,
@@ -545,6 +580,7 @@ class Worker:
                     started_ns=started_ns,
                 ),
                 exception=exception,
+                metadata=metadata,
             )
             return RunResult(
                 processing_id=claimed.processing_id,
@@ -552,11 +588,13 @@ class Worker:
             )
         except Exception as exception:
             self._record_failed_provider_usage(meter=meter, exception=exception)
+            metadata = _failure_metadata(stage=claimed.stage, exception=exception)
+            diagnostic = _failure_diagnostic(metadata=metadata)
             try:
                 retry_at = self._ledger.fail(
                     processing_id=claimed.processing_id,
                     attempt=claimed.attempt,
-                    error=traceback.format_exc(),
+                    error=diagnostic,
                     retryable=True,
                     dependency_unavailable=_dependency_unavailable(exception=exception),
                 )
@@ -567,10 +605,8 @@ class Worker:
                     claimed=claimed, started_ns=started_ns, failure=exception
                 )
             # D158: a retry that will run again is expected (WARNING); the
-            # last attempt failing is the item's one ERROR. Item records carry
-            # the exception type, never its text or traceback: converter and
-            # provider errors can quote the document (Rule 4). The ledger row
-            # keeps the full traceback for `remember ops inspect`.
+            # last attempt failing is the item's one ERROR. Item logs omit
+            # exception text because provider errors can quote the document.
             if retry_at is not None:
                 _logger.warning(
                     "retryable worker item failure",
@@ -600,7 +636,9 @@ class Worker:
             )
             if result_outcome is RunResultOutcome.DEAD_LETTERED:
                 self._finalize_terminal_failure(
-                    handler=handler, claimed=claimed, exception=exception
+                    handler=handler,
+                    claimed=claimed,
+                    error=diagnostic if metadata else str(exception),
                 )
             if retry_at is not None and self._queue is not None:
                 self._queue.announce(
@@ -612,7 +650,7 @@ class Worker:
                     ),
                     not_before_snapshot=retry_at,
                 )
-            self._export_exception(
+            self._export_failure(
                 event=_worker_event(
                     deployment_id=claimed.deployment_id,
                     processing_id=claimed.processing_id,
@@ -623,6 +661,7 @@ class Worker:
                     started_ns=started_ns,
                 ),
                 exception=exception,
+                metadata=metadata,
             )
             return RunResult(
                 processing_id=claimed.processing_id, outcome=result_outcome
@@ -719,7 +758,7 @@ class Worker:
                 self._finalize_terminal_failure(
                     handler=self._registry.handler_for(stage=work.stage),
                     claimed=work,
-                    exception=TimeoutError("lease expired on the last attempt"),
+                    error="lease expired on the last attempt",
                 )
                 continue
             _logger.warning(
@@ -788,21 +827,21 @@ class Worker:
         )
 
     def _finalize_terminal_failure(
-        self, *, handler: StageHandler, claimed: ClaimedWork, exception: Exception
+        self, *, handler: StageHandler, claimed: ClaimedWork, error: str
     ) -> None:
         """Every terminal failure lets the handler make domain state truthful."""
         if not isinstance(handler, TerminalFailureFinalizer):
             return
         try:
-            handler.finalize_terminal_failure(work=claimed, error=str(exception))
-        except Exception as error:  # noqa: BLE001 — finalization must not mask the DLQ
+            handler.finalize_terminal_failure(work=claimed, error=error)
+        except Exception as failure:  # noqa: BLE001 — finalization must not mask the DLQ
             # No traceback: it would chain the item's failure, whose text
             # can quote the document (Rule 4).
             _logger.error(
                 "terminal-failure finalizer failed",
                 extra={
                     "error_code": "worker_finalizer_failed",
-                    "exception_type": type(error).__name__,
+                    "exception_type": type(failure).__name__,
                     "processing_id": str(claimed.processing_id),
                     "stage": claimed.stage.value,
                 },
@@ -841,11 +880,27 @@ class Worker:
         if self._telemetry is not None:
             self._telemetry.export_event(event=event)
 
-    def _export_exception(
-        self, *, event: TelemetryEvent, exception: BaseException
+    def _export_failure(
+        self,
+        *,
+        event: TelemetryEvent,
+        exception: BaseException,
+        metadata: dict[str, str | int],
     ) -> None:
-        """Export the original exception object without hiding exporter failure."""
-        if self._telemetry is not None:
+        """Export metadata alone for failures whose exception can carry content."""
+        if self._telemetry is None:
+            return
+        if metadata:
+            attributes = tuple(
+                TelemetryAttribute(name=name, value=value)
+                for name, value in metadata.items()
+            )
+            self._telemetry.export_event(
+                event=event.model_copy(
+                    update={"attributes": event.attributes + attributes}
+                )
+            )
+        else:
             self._telemetry.export_exception(event=event, exception=exception)
 
 

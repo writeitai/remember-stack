@@ -250,9 +250,11 @@ The job never waits on another job and holds no lock while it waits: it reschedu
 the work ledger's `not_before`. Its work item has no attempt cap: a failed sweep, or a crashed
 worker whose lease expired, is rescheduled with backoff for as long as it takes, so an outage
 never leaves a forget stuck. The record's `last_error` holds the exception class. Failure
-logs carry a fixed message and safe metadata, including the forget ID. Storage errors can
-echo filenames and keys, so the logs omit exception text and tracebacks. The document stays
-hidden throughout. [Error reporting](error_reporting_contract_design.md)
+logs carry a fixed message and safe metadata, including the forget ID. A failure to
+update the record gives the work item a retry through the ordinary ledger path.
+Storage errors can echo filenames and keys through a chained exception, so the logs,
+worker ledger and telemetry carry only metadata. The document stays hidden
+throughout. [Error reporting](error_reporting_contract_design.md)
 
 **The one wait: authored pages.** The engine never rewrites human or agent-authored prose
 (D46). When the K sync sees that a listed page or sidecar no longer cites the document's
@@ -298,6 +300,12 @@ state: there is no second store and nothing reads it at start. `GET /forgets` an
 Every ingest path (`ingest`, `ingest_observed`, `ingest_stored`, connectors) checks the forget
 records for the request's source identity or content hash, before writing any bytes and again
 at registration under the lineage row lock.
+
+A direct upload already has a staged key before these checks. If either check finds
+that a matching forget is still erasing, the engine cleans up the staged key unless
+registered content owns it. A cleanup failure logs metadata and the caller still
+receives `ForgetNotCompleteError` with its forget ID.
+[D147](../../decisions.md#d147-a-deployments-engine-is-built-from-explicit-settings-and-can-run-beside-others-in-one-process)
 
 - **Default:** a match is refused with 409 `document_forgotten` (`forget_id`, `forgotten_at`).
   Connectors and syncs log it and skip the item.

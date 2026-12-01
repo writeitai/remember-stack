@@ -282,6 +282,12 @@ def test_object_store_unavailable_retries_and_hides_cause_text(
     assert result.outcome is outcome
     assert ledger.last_fail_kwargs["retryable"] is True
     assert ledger.last_fail_kwargs["dependency_unavailable"] is True
+    diagnostic = ledger.last_fail_kwargs["error"]
+    assert isinstance(diagnostic, str)
+    assert diagnostic.startswith("ObjectStoreUnavailableError:")
+    assert "SlowDown" in diagnostic
+    assert "SECRET" not in diagnostic
+    assert "Traceback" not in diagnostic
     assert _coded(caplog) == [coded]
     record = caplog.records[0]
     assert record.exc_info is None

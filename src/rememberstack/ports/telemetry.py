@@ -11,7 +11,7 @@ class TelemetryPort(Protocol):
     """Export telemetry without importing a vendor SDK or hiding exporter failure."""
 
     def export_event(self, *, event: TelemetryEvent) -> None:
-        """Export one structured event and let exporter failures propagate."""
+        """Export a structured event, including failures reported as metadata."""
         ...
 
     def export_exception(

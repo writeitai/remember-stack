@@ -74,6 +74,8 @@ forwards metadata only (UMC D107). The engine has no detail switch.
 | Live graph route: `TimeoutError` or `OperationalError` turned into a 503 (`surfaces/http_api.py:1332`) | `graph_query_failed`; same 503 | ERROR |
 | In-process MCP `ObjectStoreUnavailableError` in write/archive backends (`surfaces/mcp.py`, [D165](object_store_unavailable_design.md)) | `object_store_unavailable`; retryable `ToolError` (503); same Rule 4 metadata-only `extra` and no `exc_info` | ERROR |
 | Multipart abort fails while an upload error is already unwinding (`adapters/selfhost/minio.py`) | `object_store_multipart_abort_failed`. Fixed message with exception class, operation and any allowlisted provider code and HTTP status. The upload error continues to the caller. | ERROR |
+| An upload source or download body fails to close during another error (`adapters/selfhost/minio.py`) | `object_store_stream_close_failed`. Same safe fields as failed multipart abort. The primary error continues to the caller. | ERROR |
+| Staged-key cleanup fails after a direct-upload refusal (`workers/e0.py`) | `stored_upload_cleanup_failed`. Fixed message with exception class and any typed outage metadata. The refusal continues to the caller. | ERROR |
 | Forget sweep reschedules after a failure (`workers/forget.py`) | `forget_sweep_failed`. Fixed message with exception class, deployment, document and forget IDs, sweep number and typed outage metadata when available. `last_error` stores the class name. | ERROR |
 | Forget profile refresh or K redaction sync fails (`workers/forget.py`) | `forget_profile_refresh_failed` or `forget_redaction_sync_failed`. Fixed message with exception class and forget ID. | ERROR |
 | Best-effort forget mount invalidation fails (`adapters/selfhost/projection.py`) | `forget_mount_invalidation_failed`. Fixed message with exception class and document ID. | WARNING |
@@ -87,6 +89,14 @@ Archive and forget tool failures recorded as `mcp_tool_failed` carry the
 tool name and exception class only. A non-outage failure during synchronous
 archive corpus publication reaches the host with a fixed message and the
 exception class. Its provider exception chain is suppressed in the traceback.
+
+The worker's ledger diagnostics (`processing_state.last_error`) and
+`worker.run` telemetry usually include the exception chain for operators.
+Typed object-store outages and failures in corpus publication, corpus
+reconciliation and forget use content-free metadata in both places. These
+failures can carry a filename or an object key even if the outer exception
+comes from a failed database update. The class, cause class and available
+typed outage fields identify the failure. See [D165](object_store_unavailable_design.md#5-worker-classification-srcrememberstackworkersbasepy).
 
 **Storage capture.** The declared codes are the fixed reason strings its
 refusals already use: `NativeStorageCaptureRefused`, the managed capture

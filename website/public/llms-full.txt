@@ -7472,10 +7472,13 @@ to it through the S3 API with path-style addressing and SigV4 signing. Immutable
 publication uses complete-object replacement, streaming large files through multipart
 uploads, with digest metadata and paged listings. The project's checks exercise SeaweedFS
 and real MinIO adapter contracts. Another S3-compatible store has to support
-path-style requests, conditional writes and user metadata on objects. Configure
-the endpoint and signing region for each bucket. The engine surfaces region
-redirects as configuration failures. Complete-object replacement, multipart streaming and fully paged listings
-are also required for the corpus. A forget reads the bucket's versioning policy;
+path-style requests, conditional writes and user metadata on objects. Reads and
+writes fail if a bucket requires a different region. The engine sends each
+request to the configured endpoint without following region redirects. The
+environment-based launcher uses one signing region for all three buckets
+(`REMEMBERSTACK_MINIO_REGION`, default `us-east-1`). Complete-object
+replacement, multipart streaming and fully paged listings are also required
+for the corpus. A forget reads the bucket's versioning policy;
 when versions are retained, it must list, read and delete every matching object
 version and delete marker. Grant those operations to the purge adapter. A failed
 retained-version purge fails that sweep, which is retried until it succeeds.
@@ -9726,11 +9729,12 @@ docker compose exec -T api \
   remember ops inspect --deployment "$DEPLOYMENT_ID" | python3 -m json.tool
 ```
 
-`dead_letters.groups` shows the stage and error class; each entry in
-`dead_letters.items` has its `processing_id` and `last_error`, the full
-traceback of the last attempt. Fix the cause first: a key, a model id, a
-converter route, a file that is not UTF-8. Then give the item more
-attempts:
+`dead_letters.groups` shows the stage and error class. Each entry in
+`dead_letters.items` has a `processing_id` and `last_error` for the
+last attempt. Object-store outages and failures in corpus publication,
+corpus reconciliation and forget show the exception class and available
+metadata. Other failures show the traceback. After fixing the cause,
+give the item more attempts.
 
 ```bash
 docker compose exec -T api \
@@ -9950,8 +9954,13 @@ docker compose logs --since 1h
   waiting for its control plane's approval), `lease_lost` or `no_work`.
   `lease_lost` means the
   worker took longer than its hold on the item without renewing it, the
-  item was handed back to the queue, and this run's result was discarded. A failure adds an `exception` object with
-  the error type, message and full traceback.
+  item was handed back to the queue, and this run's result was discarded.
+  A failure usually adds an `exception` object with the type, message and
+  traceback. Typed object-store outages and failures in corpus publication,
+  corpus reconciliation and forget instead add `exception_type` and available
+  cause, operation, code and status fields to `attributes`. The persisted
+  diagnostic shown by `remember ops inspect` uses the same safe fields for
+  these failures.
 
 An error message can quote the input that caused it, so treat worker logs
 as containing document text. Log retention and rotation are Docker's; set
@@ -10010,6 +10019,8 @@ The main places the engine logs:
 | A model provider call fails on a request (503) | `provider_call_failed` | ERROR |
 | A transient object-store call fails on an HTTP request or in-process MCP write/archive (503; metadata-only fields including `provider_status_code`, no traceback) | `object_store_unavailable` | ERROR |
 | Aborting a failed multipart upload also fails. The original error still reaches the caller. | `object_store_multipart_abort_failed` | ERROR |
+| Closing an upload source or download body also fails. The original error still reaches the caller. | `object_store_stream_close_failed` | ERROR |
+| Cleanup after a direct-upload refusal also fails. The refusal still reaches the caller. | `stored_upload_cleanup_failed` | ERROR |
 | A forget sweep fails and schedules another sweep | `forget_sweep_failed` | ERROR |
 | Forget's profile refresh or K redaction sync fails | `forget_profile_refresh_failed` / `forget_redaction_sync_failed` | ERROR |
 | Forget's best-effort mount invalidation fails | `forget_mount_invalidation_failed` | WARNING |
@@ -10050,7 +10061,9 @@ its settings. The `setup`, `api` and worker
 processes report through the built-in reporter. It keeps the exception type
 and stack frames, replaces the message with `[redacted]`, and drops request
 data, breadcrumbs, frame locals and extras. Worker attempt events include
-`stage` and `processing_id` tags, plus `lane` when available.
+`stage` and `processing_id` tags, plus `lane` when available. Worker failures
+reported as metadata include the original exception class and any safe outage
+fields as tags.
 
 Leave `REMEMBERSTACK_SENTRY_DSN` unset and initialise the SDK in a bootstrap module (see [Where the setup runs](#where-the-setup-runs)):
 
@@ -11514,7 +11527,7 @@ for it; it will not become ready on its own.
 | `422` | `content_type_mismatch` | The declared MIME contradicts a content class identified from the bytes. No original or catalog row is written. |
 | `422` | `ambiguous_office_format` | Legacy Office container bytes name no single Word, Excel or PowerPoint document. |
 | `422` | validation list | `filename` or `mime` missing or empty, or another parameter malformed. |
-| `503` | `{"code": "object_store_unavailable", "message": "object store temporarily unavailable", "retryable": true}` | Transient object-store failure. If storing the original races with its deletion, ingest returns this error before registering a version. Retry with back-off. A `503` during post-commit cleanup can be followed by `created: false`. |
+| `503` | `{"code": "object_store_unavailable", "message": "object store temporarily unavailable", "retryable": true}` | Transient failure talking to the object store. Retrying an identical ingest with back-off is safe because ingest is idempotent by content; a `503` can arrive after commit, in which case the retry still converges and may answer `created: false`. |
 
 A self-hosted deployment has no body cap unless you set
 `REMEMBERSTACK_SELFHOST_INGEST_BODY_MAX_BYTES`, and accepts any file its
@@ -19724,15 +19737,16 @@ Raised by every memory-client method when a request fails.
 
 | Attribute | Meaning |
 |---|---|
-| `retryable`, `request_id` | Optional typed server diagnostics. The SDK sends writes once. Callers may retry `ingest` with back-off on retryable `503` or network errors. A `503` during post-commit cleanup can be followed by `created=False`. |
+| `retryable`, `request_id` | Optional typed server diagnostics; they do not authorize automatic replay. On HTTP `503` `object_store_unavailable`, `retryable` is decoded from the wire boolean. The SDK does not auto-retry writes, and callers may safely retry `ingest` with back-off on retryable `503` or network errors (a `503` can arrive after commit, in which case the retry converges with `created=False`). |
 | `status_code` | HTTP status. `0` means the request never got an answer (connection refused, timeout, DNS). `200` means the answer did not match the expected shape. |
 | `detail` | The error text from the deployment. |
 | `code` | A machine code for a valid `object_store_unavailable` envelope, for SQL and saved-query routes (for example `parse_error`, `quota_exceeded`, `saved_query_not_found`), for admission `429` (`rate_limited` or `concurrency_limited`), and for the tag refusals `unknown_tag`, `conflict` and `tag_limit_exceeded`. |
 | `response` | Not set by the SDK (`None`). |
 
 On any route, a response with `detail.code: "object_store_unavailable"` must
-be an HTTP `503` with a non-empty `message` and `retryable: true` in its
-[error envelope](https://remember.dev/docs/reference/errors). A malformed envelope raises
+be an HTTP `503` with a non-empty `message` and a boolean `retryable` in its
+[error envelope](https://remember.dev/docs/reference/errors). The SDK preserves either boolean.
+A malformed envelope raises
 `MemoryApiError` with the actual HTTP status and `code=retryable=None`.
 
 `str(error)` reads `API <status_code>: <detail>`.
@@ -20215,12 +20229,11 @@ Pending lookups share only identical transport objects; completed successes
 may be reused across transports.
 
 MemoryApiError contains statusCode/detail/code, response when available, and
-optional retryable/requestId diagnostics. On any route, the reserved
-`object_store_unavailable` code requires HTTP `503`, a non-empty `message`,
-and `retryable: true` in its [error envelope](https://remember.dev/docs/reference/errors).
-A malformed envelope raises a plain MemoryApiError with the actual status
-and no code or retry hint. RateLimited also has retryAfter in seconds.
-The client sends each write once. Callers may retry `ingest` with back-off on
+optional retryable/requestId diagnostics (including HTTP `503`
+`object_store_unavailable` on any route, decoded with `code: 'object_store_unavailable'`
+and `retryable` from the wire boolean). RateLimited also has retryAfter in
+seconds. Hints are carried for callers; the client does not interpret them as
+permission to retry writes. Callers may safely retry `ingest` with back-off on
 retryable `503` or network errors (a `503` can arrive after commit, in which case
 the retry converges with `created: false`). ProjectResolutionError, StoredKeyRefused,
 AccountApiUnavailable, IssuerError, NumericPrecisionError and RequestTimeoutError
@@ -20231,6 +20244,11 @@ tag refusals `conflict` and `tag_limit_exceeded` keep their code on
 MemoryApiError. InputValidationError and CredentialError are TypeErrors.
 PipelineDeadLettered, TimeoutError, ConnectorNotFoundError and AbortError are
 outside MemoryApiError.
+
+The reserved `object_store_unavailable` code requires HTTP `503` with a
+non-empty `message` and a boolean `retryable` in its
+[error envelope](https://remember.dev/docs/reference/errors). A malformed envelope raises a
+plain MemoryApiError with the actual status and no code or retry hint.
 
 The optional `/connectors` routes are not part of the standard exported engine
 profile. They require a deployment composing connector ports; otherwise the
@@ -22387,9 +22405,10 @@ the message), `code` (set on `/query/*` routes when the body carries a
 known code at its expected status), and `retryable` (a diagnostic on
 `/query/*` and `/readiness` errors). Both SDKs accept the reserved code
 `object_store_unavailable` on any route only with HTTP `503`, a non-empty
-`message`, and `retryable: true` in the exact structured envelope. A
-malformed outage envelope raises a plain `MemoryApiError` with the actual
-status and no code or retry hint. An ordinary admission `429` raises
+`message`, and a boolean `retryable` in the exact structured envelope. The
+SDK preserves the wire boolean. A malformed outage envelope raises a plain
+`MemoryApiError` with the actual status and no code or retry hint, before
+host rediscovery or readiness polling. An ordinary admission `429` raises
 `remember.RateLimited`, whose `code` is `rate_limited` or
 `concurrency_limited` and whose `retry_after` holds the `Retry-After`
 seconds. An `unknown_tag` raises its subclass `remember.UnknownTag`, whose

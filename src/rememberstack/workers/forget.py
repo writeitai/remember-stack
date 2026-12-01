@@ -30,7 +30,7 @@ from rememberstack.model import KnowledgeErasure
 from rememberstack.model import KnowledgePageKind
 from rememberstack.model import NonRetryableHandlerError
 from rememberstack.model import ObjectKey
-from rememberstack.model import ObjectStoreUnavailableError
+from rememberstack.model.object_store import object_store_outage_metadata
 from rememberstack.ports import KGitPurgePort
 from rememberstack.ports import ObjectPurgePort
 from rememberstack.ports import ProjectionPurgePort
@@ -340,7 +340,7 @@ class ForgetHandler:
                     self._knowledge.flag(forget=forget, paths=blocking)
                 return HandlerOutcome()
         except Exception as error:  # noqa: BLE001 — retried with backoff, never capped
-            outage = error if isinstance(error, ObjectStoreUnavailableError) else None
+            metadata = object_store_outage_metadata(error)
             # Provider errors and erasure verification can echo forgotten keys.
             _logger.error(
                 "Forget sweep failed.",
@@ -351,12 +351,10 @@ class ForgetHandler:
                     "doc_id": str(forget.doc_id),
                     "forget_id": str(forget.forget_id),
                     "sweep": payload.sweep,
-                    "cause_type": outage.cause_type if outage else None,
-                    "operation": outage.operation if outage else None,
-                    "provider_code": outage.provider_code if outage else None,
-                    "provider_status_code": outage.provider_status_code
-                    if outage
-                    else None,
+                    "cause_type": metadata.get("cause_type"),
+                    "operation": metadata.get("operation"),
+                    "provider_code": metadata.get("provider_code"),
+                    "provider_status_code": metadata.get("provider_status_code"),
                 },
             )
             self._catalog.record_error(forget=forget, code=type(error).__name__)

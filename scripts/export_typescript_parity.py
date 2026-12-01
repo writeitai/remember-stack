@@ -1308,10 +1308,12 @@ def failure_fixtures() -> list[dict[str, Any]]:
         ("pipeline_readiness", 503, outage),
         ("ingest", 429, outage),
         ("query_sql", 400, outage),
+        ("query_sql", 421, outage),
         ("pipeline_readiness", 200, outage),
         ("pipeline_readiness", 429, outage),
         ("pipeline_readiness", 500, outage),
         ("ingest", 503, {**outage, "retryable": False}),
+        ("query_sql", 503, {**outage, "retryable": False}),
         ("pipeline_readiness", 503, {**outage, "retryable": False}),
         ("pipeline_readiness", 503, {**outage, "retryable": "true"}),
         ("pipeline_readiness", 503, {**outage, "retryable": 2**53}),
@@ -1328,6 +1330,19 @@ def failure_fixtures() -> list[dict[str, Any]]:
                 "variant": "object-store-unavailable",
             }
         )
+    cases.append(
+        {
+            "method": "pipeline_readiness",
+            "options": outage_options["pipeline_readiness"],
+            "status": 503,
+            "bodyText": (
+                json.dumps({"detail": {**outage, "retryable": "$integer"}}).replace(
+                    '"$integer"', "9" * 4301
+                )
+            ),
+            "variant": "object-store-unavailable",
+        }
+    )
     cases.append(
         {
             "method": "list_operations",
@@ -1362,8 +1377,13 @@ def failure_fixtures() -> list[dict[str, Any]]:
                 request: httpx.Request, *, case: dict[str, Any] = case
             ) -> httpx.Response:
                 """Return the selected synthetic malformed response, never perform network I/O."""
+                body = (
+                    {"content": case["bodyText"]}
+                    if "bodyText" in case
+                    else {"json": case["body"]}
+                )
                 return httpx.Response(
-                    case["status"], json=case["body"], headers=case.get("headers", {})
+                    case["status"], headers=case.get("headers", {}), **body
                 )
 
             with Client(
