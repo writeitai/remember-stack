@@ -2840,14 +2840,21 @@ def test_a_merge_and_a_sweep_serialize_on_the_identity_epoch(
 
     # 1. A merge (the absorbed entity is the one the sweep retires) holds the
     # epoch: the sweep waits for it.
+    # On a failed assertion the open merge is rolled back before the pool is
+    # joined, so a sweep blocked on its rows fails fast instead of hanging.
     with seeded_engine.connect() as merging:
         merge(merging, absorbed=_EXCLUSIVE_ENTITY_ID)
-        with ThreadPoolExecutor(max_workers=1) as pool:
+        pool = ThreadPoolExecutor(max_workers=1)
+        try:
             swept = pool.submit(catalog.sweep_postgres, forget=forget)
             _wait_for_an_advisory_lock_wait(seeded_engine)
             assert not swept.done()
             merging.commit()
             swept.result(timeout=60)
+        finally:
+            if merging.in_transaction():
+                merging.rollback()
+            pool.shutdown(wait=True)
 
     # 2. The sweep holds the epoch: a merge waits for it.
     reached, release = threading.Event(), threading.Event()
@@ -2871,24 +2878,27 @@ def test_a_merge_and_a_sweep_serialize_on_the_identity_epoch(
         return catalog.sweep_postgres(forget=forget)
 
     event.listen(seeded_engine, "before_cursor_execute", pause)
+    pool = ThreadPoolExecutor(max_workers=2)
     try:
-        with ThreadPoolExecutor(max_workers=2) as pool:
-            swept = pool.submit(sweep)
-            assert reached.wait(60)  # past its epoch lock, before entity rows
+        swept = pool.submit(sweep)
+        assert reached.wait(60)  # past its epoch lock, before entity rows
 
-            def merge_control() -> None:
-                with seeded_engine.begin() as connection:
-                    merge(connection, absorbed=_CONTROL_ENTITY_ID)
+        def merge_control() -> None:
+            with seeded_engine.begin() as connection:
+                merge(connection, absorbed=_CONTROL_ENTITY_ID)
 
-            merged = pool.submit(merge_control)
-            _wait_for_an_advisory_lock_wait(seeded_engine)
-            assert not merged.done()
-            release.set()
-            swept.result(timeout=60)
-            try:
-                merged.result(timeout=60)
-            except MergeApplicationError:  # the sweep may have retired an entity
-                pass
-    finally:
+        merged = pool.submit(merge_control)
+        _wait_for_an_advisory_lock_wait(seeded_engine)
+        assert not merged.done()
         release.set()
+        swept.result(timeout=60)
+        try:
+            merged.result(timeout=60)
+        except MergeApplicationError:  # the sweep may have retired an entity
+            pass
+    finally:
+        # Released before the pool is joined: a paused sweep never outlives a
+        # failed assertion.
+        release.set()
+        pool.shutdown(wait=True)
         event.remove(seeded_engine, "before_cursor_execute", pause)
