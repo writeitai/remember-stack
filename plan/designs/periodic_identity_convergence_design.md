@@ -270,10 +270,12 @@ run's start) is spent, or a provider-availability failure occurs:
    retries, so a run overruns its budget by at most one round of in-flight calls,
    which leaves the rest of the hosted task limit for the writes, completion and the
    final check.
-6. **Write the batch's outcomes in one transaction**: it first locks every entity the
-   writes reference (§12), re-reads both roots of each pair (§8.1), then upserts the
-   verdicts (one statement), inserts the cannot-links (one statement) and, with
-   auto-merge off, writes the review proposals set-based (§8.3). Each statement orders
+6. **Write the batch's outcomes in one transaction**: it takes the identity epoch
+   shared, locks every root the writes reference with its closure (§12), rebuilds
+   each pair's full state on that connection and keeps only the pairs whose answer
+   was given on that same state (§8.1), then upserts the verdicts (one statement),
+   inserts the cannot-links (one statement) and, with auto-merge off, writes the
+   review proposals set-based in one statement (§8.3). Each statement orders
    its input by `(entity_id_low, entity_id_high)` or by review id, so overlapping runs
    lock these rows in one order.
 7. **Collect** this batch's merge-worthy `same` pairs (§8.1) into the run's candidate
@@ -466,11 +468,19 @@ deterministic order. "A" is the low entity id, "B" the high one.
   10) distinct alias spellings of its closure, oldest first.
 - `profile` and `facts`: the published `profile_summary` and the eight salient facts the
   profile hash attests (`PROFILE_SALIENT_FACT_LIMIT`). The profile hash therefore
-  determines these fields exactly.
+  determines these fields exactly. The facts are loaded live, so before a pair is asked
+  (and again before its outcome is written or merged) the job re-renders each root's
+  profile input from the loaded facts with the refresher's renderer and requires its
+  hash to equal the published one. A fact committed before its profile refresh fails
+  this check; the pair is not asked and stays queued until the refresh publishes it,
+  which also re-queues the entity.
 - `sources`: for each of the first `sources_per_entity` (starting 3) salient facts, its
   first current supporting claim by `claim_id` (an index-ordered `LIMIT 1` per fact on
   the evidence tables), with the document title and the claim's text-origin date. Only
-  claims that are current testimony and eligible under D153 are used, and the claim's
+  claims that are current testimony and eligible under D153 are used — through either
+  of its membership arms: a claim whose origin is visible (`memory_v1.claims_live`),
+  or a claim of a periodised lineage whose origin version is gone but which a live,
+  ready version still carries (`v_memory_claim_carried_periodised`) — and the claim's
   document must itself be neither archived nor deleted: an archive commits its mark on
   the document before the sync finalizer withdraws the testimony, and in that gap the
   claim is still current. Archived or forgotten text therefore never reaches Jev.
@@ -574,14 +584,21 @@ matches. Pairs whose verdict leads to no action are never rebuilt, so the check 
 SQL only for the few pairs about to change something. The merge transaction repeats
 the check (§8.2 step 2), because a merge can run long after its batch.
 
-**Revalidate before writing.** A profile can be republished while Jev answers. The
-transaction that writes a batch's verdicts, cannot-links and proposals therefore
-re-reads both entities of every pair, after taking their `FOR KEY SHARE` locks (§12),
-and requires both to be active roots whose `embedding_text_hash` values equal the
-verdict's. A pair that fails writes nothing — no verdict row, no cannot-link, no
-proposal — and counts as not reached, so its sources keep their requests and the next
-run decides the new profile. (The publication also bumped the changed entity's own
-request.) A permanent cannot-link is thus never written from a stale answer.
+**Revalidate before writing.** A profile can be republished while Jev answers, and an
+alias, source claim or linking relation can change without changing either profile;
+another run may already have decided the newer state. The transaction that writes a
+batch's verdicts, cannot-links and proposals therefore takes the identity epoch
+shared (so no merge, automatic or human, can change a root before it commits),
+re-reads both roots of every pair with their closures after taking their
+`FOR KEY SHARE` locks (§12), and rebuilds each pair's full state on that connection.
+It requires both entities to be active roots whose `embedding_text_hash` values equal
+the verdict's, both profiles to still attest their facts (§7.1), and the rebuilt state
+to hash exactly as the state the answer was given on (asked in this run or cached).
+A pair that fails writes nothing — no verdict row, no cannot-link, no proposal — and
+counts as not reached, so its sources keep their requests and the next run decides the
+current state. A superseded answer therefore never overwrites a newer verdict or writes
+a permanent cannot-link. (A profile publication also bumps the changed entity's own
+request.)
 
 Automatic `pair_different` cannot-links use the resolver's existing conflict rule: an
 effective or human row is never overwritten; an ineffective legacy row may be
@@ -723,8 +740,10 @@ guard or closure guard — the job writes one `review_queue` row:
   `auto_resolved` with a note naming the replacement. A slower writer therefore never
   closes a newer pending proposal.
 - A batch writes its proposals set-based, in the outcome transaction of §4.2 step 6:
-  one blast-radius statement for all pairs, one insert and one supersession update,
-  each ordered by review id.
+  one statement computes every pair's blast radius, inserts the proposals and closes
+  the older pending ones (data-modifying common table expressions), inserting and
+  locking rows in review-id order. Keeping it to one statement holds a batch within
+  its statement budget (§15).
 
 Human review therefore remains only where it adds value: in deployments that choose a
 human gate, where proposals are now Jev-filtered rather than cosine groups, and for
@@ -1168,6 +1187,13 @@ merges per run, cannot-links per run, share of `insufficient`, and review propos
     reversals, identity-epoch shared plus the `:obs:` locks of every touched root in
     ascending key order (§8.5.4), the same order the profile refresher uses.
   The `{deployment}:cluster` and `{deployment}:cluster:{lemma}` locks are removed.
+- **Identity epoch in the outcome transaction.** The transaction that writes a batch's
+  verdicts, cannot-links and proposals takes `{deployment}:identity-epoch` shared, the
+  existing key and mode the profile refresher uses, before any row lock. A merge
+  (automatic or human, `apply_merge` and review verdicts) takes it exclusively, so a
+  merge cannot commit between the outcome transaction's read of the roots and its
+  commit. The epoch is each of these transactions' first lock, so the wait adds no
+  cycle.
 - **Entity locks in one global order.** Inserting a row with a foreign key to
   `entities` takes `FOR KEY SHARE` on the referenced entity. Sorting a batch's pairs does
   not sort those locks: inserting verdicts for `(A, D)` then `(B, C)`, with
@@ -1205,6 +1231,16 @@ merges per run, cannot-links per run, share of `insufficient`, and review propos
   - Consolidation items complete once, under a row lock, and reverse once, guarded by
     `reversed_at`.
   - Two overlapping runs can at worst ask one pair twice.
+- **Exclusion rows in one order.** The resolver's and the job's cannot-link upserts
+  lock `resolution_exclusions` rows in `(entity_id_low, entity_id_high)` order (their
+  input is ordered). Forget's reason scrub locks the matching rows in the same order,
+  in a locking CTE, before it updates them; a plain `UPDATE` would visit them in heap
+  order and could hold one row while waiting for the other.
+- **Accepted residual: state changes during the outcome commit.** The outcome
+  transaction rebuilds the state without locking aliases, claims or relations. An
+  alias (or claim or relation) written after that read and before its commit is
+  decided on the state read. The change itself does not queue the entity; it reaches
+  the pair at its next check, as any state change does (§8.1).
 - **Accepted residual.** A merge is judged on the latest *published* profiles. Sometimes
   an evidence change has not yet been refreshed into a published profile, so a verdict
   can be one mutation behind. That publication re-queues the entity, but a merge
@@ -1302,7 +1338,11 @@ selection, and the star rule's choice and fallback order; hub and closure guard 
    CTE orders rows whatever plan is chosen). With `A < B < C < D`, a transaction holding
    `C` `FOR UPDATE` and then requesting `D` finishes alongside a batch write of the
    pairs `(A, D)` and `(B, C)`. The final check re-arms on an engine whose default is
-   `REPEATABLE READ` when the writer commits between its two statements.
+   `REPEATABLE READ` when the writer commits between its two statements, and a writer
+   that coalesces into a committed slot the ledger then claims is re-armed for and
+   processed. A human merge attempted after the outcome transaction's root read waits
+   for its commit; one committed before is seen. Forget's exclusion scrub and the
+   cannot-link upsert lock overlapping exclusion rows in one order.
 2. A publication between batch read and completion bumps `request_seq`; the guarded
    delete leaves the row, and the next run checks the new profile.
 3. Spelling and vector nomination both surface candidates (including a nickname pair
@@ -1318,7 +1358,10 @@ selection, and the star rule's choice and fallback order; hub and closure guard 
    relation or alias) is re-asked before it can merge, and one whose state changes
    between its batch and the merge transaction is skipped and re-asked by the next run.
    A profile republished while Jev answers writes no verdict, cannot-link or proposal
-   and keeps both requests. Probabilities round-trip exactly at both thresholds.
+   and keeps both requests; an answer on a state another run has since decided (an
+   alias changed between the two asks) writes nothing. A fact committed before its
+   profile refresh is never asked. A claim carried by a live version of a periodised
+   lineage can be a source. Probabilities round-trip exactly at both thresholds.
 5. `different` above threshold writes an effective `pair_different` row and the pair is
    never nominated again; an automatic write never overwrites a `human` row, and a human
    write upgrades an automatic row to `human`.
@@ -1348,7 +1391,8 @@ selection, and the star rule's choice and fallback order; hub and closure guard 
     releases it; an availability failure stops the run early; nothing is merged or
     excluded on failure; the job never calls the D126 availability backup. No call is
     submitted after the run budget, and unasked pairs keep their requests without
-    backoff. Every invocation has its own ledger receipt within one work attempt, and an
+    backoff; with both orders, the reverse order is never started after the budget.
+    Every invocation has its own ledger receipt within one work attempt, and an
     accounting error dead-letters the slot after the received answers are written.
 11. `not_merge` and unmerge write `human` cannot-links; the job does not re-merge an
     unmerged pair.
@@ -1414,10 +1458,13 @@ selection, and the star rule's choice and fallback order; hub and closure guard 
 recording System One fake: (a) re-processing a 609-entity document with no profile
 change makes zero Jev calls and zero convergence statements; (b) with every profile
 changed through real publications and auto-merge off, so batches write verdicts,
-cannot-links and proposals, the job's SQL statement count per 256-entity batch stays
-constant (≤ 20 plus merge transactions) and pairs asked ≤ 15 per changed root; the
-fixture's entity, lemma and neighbourhood counts are asserted through the real gather; (c) consolidation of one
-merge makes at most one call per incoming fact.
+cannot-links and proposals, a claimed worker slot with the real work-ledger meter
+runs each 256-entity batch in ≤ 20 statements, plus the meter's per-call receipt
+statements, plus merge transactions, and asks ≤ 15 pairs per changed root. The meter's
+statements are exactly its per-call receipts (two timeouts, the locked attempt read
+and the insert per call), because D67 meters each provider call as it is made. The
+fixture's entity, lemma and neighbourhood counts are asserted through the real
+gather; (c) consolidation of one merge makes at most one call per incoming fact.
 
 **Replay qualification (retained stores).** On private clones of the ten retained
 LoCoMo Full-v45 stores (manifests in [`benchmarks/d162.md`](../../benchmarks/d162.md)):

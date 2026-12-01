@@ -442,44 +442,50 @@ _SELECT_ENTITY_ROOT_AND_STATUS = text(
 )
 
 
-BLAST_RADIUS_MANY = text(
-    """
-    WITH members AS MATERIALIZED (
+BLAST_RADIUS_CTES = """
+    blast_members AS MATERIALIZED (
       SELECT DISTINCT m.set_number, m.entity_id
-      FROM unnest(CAST(:set_numbers AS integer[]), CAST(:member_ids AS uuid[]))
+      FROM unnest(CAST(:set_numbers AS bigint[]), CAST(:member_ids AS uuid[]))
            AS m(set_number, entity_id)
-    ), ids AS MATERIALIZED (
-      SELECT DISTINCT entity_id FROM members
-    ), adjacency AS (
+    ), blast_ids AS MATERIALIZED (
+      SELECT DISTINCT entity_id FROM blast_members
+    ), blast_adjacency AS (
       SELECT endpoint_id, count(*)::int AS degree
       FROM (
         SELECT subject_entity_id AS endpoint_id
         FROM rememberstack_graph_internal.relations_current
         WHERE deployment_id = :deployment_id
-          AND subject_entity_id = ANY(ARRAY(SELECT entity_id FROM ids))
+          AND subject_entity_id = ANY(ARRAY(SELECT entity_id FROM blast_ids))
         UNION ALL
         SELECT object_entity_id AS endpoint_id
         FROM rememberstack_graph_internal.relations_current
         WHERE deployment_id = :deployment_id
-          AND object_entity_id = ANY(ARRAY(SELECT entity_id FROM ids))
+          AND object_entity_id = ANY(ARRAY(SELECT entity_id FROM blast_ids))
       ) AS endpoints
       GROUP BY endpoint_id
+    ), blast_radius AS (
+      SELECT blast_members.set_number,
+             coalesce(
+               sum(entity.mention_count + coalesce(blast_adjacency.degree, 0)), 0
+             )::int AS radius
+      FROM blast_members
+      JOIN entities entity
+        ON entity.deployment_id = :deployment_id
+       AND entity.entity_id = blast_members.entity_id
+      LEFT JOIN blast_adjacency
+        ON blast_adjacency.endpoint_id = blast_members.entity_id
+      GROUP BY blast_members.set_number
     )
-    SELECT members.set_number,
-           coalesce(sum(entity.mention_count + coalesce(adjacency.degree, 0)), 0)::int
-    FROM members
-    JOIN entities entity
-      ON entity.deployment_id = :deployment_id
-     AND entity.entity_id = members.entity_id
-    LEFT JOIN adjacency ON adjacency.endpoint_id = members.entity_id
-    GROUP BY members.set_number
-    """
-)
-"""The D24 blast radius (mentions plus current degree) of several entity sets.
-
-Each numbered set is summed over its distinct entities; a set none of whose
-entities exist is absent from the result (radius 0).
 """
+"""Common table expressions computing the D24 blast radius (mentions plus
+current degree) of numbered entity sets, ending in ``blast_radius(set_number,
+radius)``. Each set is summed over its distinct entities; a set none of whose
+entities exist is absent (radius 0)."""
+
+BLAST_RADIUS_MANY = text(
+    "WITH " + BLAST_RADIUS_CTES + " SELECT set_number, radius FROM blast_radius"
+)
+"""The D24 blast radius of several numbered entity sets."""
 
 
 _SNAPSHOT_MEMBERSHIP = text(

@@ -62,6 +62,8 @@ from sqlalchemy.engine import Connection
 from sqlalchemy.engine import Engine
 from sqlalchemy.engine import RowMapping
 
+from rememberstack.core.embedding_input_policy import embedding_text_hash
+from rememberstack.core.entity_profile_input import entity_profile_embedding_input
 from rememberstack.core.fact_label import deterministic_fact_label
 from rememberstack.model import EnqueueWork
 from rememberstack.model import MergeApplicationError
@@ -810,24 +812,27 @@ class IdentityConvergence:
                     "input_policy": ENTITY_INPUT_POLICY,
                 },
             ).all()
-        status = {UUID(str(row[0])): (str(row[1]), bool(row[2])) for row in rows}
-        sources: list[UUID] = []
+        status = {
+            UUID(str(row[0])): (str(row[1]), bool(row[2]), frozenset(row[3]))
+            for row in rows
+        }
+        sources: dict[UUID, frozenset[str]] = {}
         heal: list[UUID] = []
         for entity_id in entity_ids:
-            entity_status, profiled = status.get(entity_id, ("missing", False))
+            entity_status, profiled, lemmas = status.get(
+                entity_id, ("missing", False, frozenset())
+            )
             if entity_status != "active":
                 state.complete_now.add(entity_id)
             elif profiled:
-                sources.append(entity_id)
+                sources[entity_id] = lemmas
             else:
                 heal.append(entity_id)
         if heal:
             self._heal(deployment_id=deployment_id, entity_ids=tuple(heal), state=state)
         if not sources:
             return False
-        roots, pairs = self._nominate(
-            deployment_id=deployment_id, sources=tuple(sources)
-        )
+        roots, pairs = self._nominate(deployment_id=deployment_id, sources=sources)
         for source in sources:
             source_root = roots.get(source)
             if source_root is None:
@@ -885,34 +890,30 @@ class IdentityConvergence:
                 state.report.healed += 1
 
     def _nominate(
-        self, *, deployment_id: UUID, sources: tuple[UUID, ...]
+        self, *, deployment_id: UUID, sources: Mapping[UUID, frozenset[str]]
     ) -> tuple[dict[UUID, _Root], dict[tuple[UUID, UUID], _Pair]]:
-        """Spelling and vector nomination, then the §5 step 3 filter."""
+        """Spelling and vector nomination, then the §5 step 3 filter.
+
+        ``sources`` maps each source root to its closure's spellings, read by
+        the batch's resolve statement.
+        """
         settings = self._settings
         by_source: dict[UUID, dict[UUID, tuple[float, set[str]]]] = {
             source: {} for source in sources
         }
         with self._engine.begin() as connection:
-            lemma_rows = connection.execute(
-                _SELECT_CLOSURE_LEMMAS,
-                {"deployment_id": deployment_id, "root_ids": list(sources)},
-            ).all()
-            lemmas_by_source: dict[UUID, set[str]] = {}
-            for root_id, lemma in lemma_rows:
-                lemmas_by_source.setdefault(UUID(str(root_id)), set()).add(str(lemma))
             all_lemmas = sorted(
-                {lemma for values in lemmas_by_source.values() for lemma in values}
+                {lemma for values in sources.values() for lemma in values}
             )
+            spelling_on = bool(all_lemmas) and settings.name_candidates > 0
+            if spelling_on or settings.vector_candidates > 0:
+                connection.execute(_SET_NOMINATION_SETTINGS)
             spelling: dict[str, list[tuple[UUID, float]]] = {}
-            if all_lemmas and settings.name_candidates > 0:
+            if spelling_on:
                 from rememberstack.spine.identity_merges import (  # noqa: PLC0415
                     GATHER_NEIGHBORHOOD_MANY,
                 )
-                from rememberstack.spine.identity_merges import (  # noqa: PLC0415
-                    SET_SIMILARITY_THRESHOLD,
-                )
 
-                connection.execute(SET_SIMILARITY_THRESHOLD)
                 for lemma, root_id, similarity in connection.execute(
                     GATHER_NEIGHBORHOOD_MANY,
                     {"deployment_id": deployment_id, "lemmas": all_lemmas},
@@ -920,7 +921,7 @@ class IdentityConvergence:
                     spelling.setdefault(str(lemma), []).append(
                         (UUID(str(root_id)), float(similarity))
                     )
-            for source, lemmas in lemmas_by_source.items():
+            for source, lemmas in sources.items():
                 best: dict[UUID, float] = {}
                 for lemma in lemmas:
                     for root_id, similarity in spelling.get(lemma, ()):
@@ -930,7 +931,6 @@ class IdentityConvergence:
                 for root_id, similarity in ranked[: settings.name_candidates]:
                     by_source[source][root_id] = (similarity, {"spelling"})
             if settings.vector_candidates > 0:
-                connection.execute(_SET_HNSW_STRICT_ORDER)
                 nearest: dict[UUID, list[tuple[float, int, UUID]]] = {}
                 for source_id, candidate_id, similarity in connection.execute(
                     _VECTOR_NEIGHBOURS,
@@ -1059,7 +1059,7 @@ class IdentityConvergence:
             need_state = sorted(
                 {*to_ask, *cached_actionable}, key=lambda key: (key[0].int, key[1].int)
             )
-            states = (
+            states, unattested = (
                 self._build_states(
                     connection=connection,
                     deployment_id=deployment_id,
@@ -1067,10 +1067,19 @@ class IdentityConvergence:
                     keys=need_state,
                 )
                 if need_state
-                else {}
+                else ({}, frozenset())
             )
+        # A root whose published hash does not attest its current facts waits
+        # for its refresh, which re-queues it: its pairs are neither asked nor
+        # acted on, and stay unreached.
+        held = {
+            key for key in need_state if key[0] in unattested or key[1] in unattested
+        }
+        to_ask = [key for key in to_ask if key not in held]
         for key in cached_actionable:
-            if state_hash(state=states[key]) != usable[key].state_hash:
+            if key in held:
+                usable.pop(key)
+            elif state_hash(state=states[key]) != usable[key].state_hash:
                 usable.pop(key)
                 to_ask.append(key)
         state.report.pairs_cached += len(usable)
@@ -1159,31 +1168,59 @@ class IdentityConvergence:
     ) -> frozenset[tuple[UUID, UUID]]:
         """Write a batch's verdicts, cannot-links and proposals in one transaction.
 
-        It first takes ``FOR KEY SHARE`` on every involved entity in one
+        It first takes the identity epoch shared, so no merge (automatic or
+        human, both take it exclusively) can change a root between this read
+        and the commit. Then it locks the roots ``FOR KEY SHARE`` in one
         ascending statement (§12), so the foreign-key locks the inserts take
-        later are already held, in the refresher's lock order. Under that lock
-        it re-reads both roots of each pair: a verdict whose roots are no
-        longer both active, or whose profile hashes changed while Jev
-        answered, writes nothing (§8.1). Returns the pairs that were current.
+        later are already held, in the refresher's lock order, and re-reads
+        them with their closures. Under those locks it rebuilds each pair's
+        full state: a verdict whose roots are no longer both active, whose
+        profile hashes changed, whose profile no longer attests its facts, or
+        whose state differs from the state the answer was given on writes
+        nothing (§8.1). Returns the pairs that were current.
         """
+        del roots  # the roots are re-read under the locks
         entity_ids = sorted(
             {node for verdict in verdicts for node in (verdict.low, verdict.high)},
             key=lambda value: value.int,
         )
         with self._engine.begin() as connection:
-            live = {
-                UUID(str(entity_id)): profile_hash
-                for entity_id, status, profile_hash in connection.execute(
-                    _KEY_SHARE_ENTITIES,
-                    {"deployment_id": deployment_id, "entity_ids": entity_ids},
+            connection.execute(
+                _LOCK_IDENTITY_SHARED, {"key": f"{deployment_id}:identity-epoch"}
+            )
+            live = _load_roots(
+                connection=connection,
+                deployment_id=deployment_id,
+                root_ids=entity_ids,
+                embedding_model=self._embedding_model,
+                lock=True,
+            )
+            keys = [
+                (verdict.low, verdict.high)
+                for verdict in verdicts
+                if verdict.low in live
+                and verdict.high in live
+                and live[verdict.low].profile_hash == verdict.low_profile_hash
+                and live[verdict.high].profile_hash == verdict.high_profile_hash
+            ]
+            states, unattested = (
+                self._build_states(
+                    connection=connection,
+                    deployment_id=deployment_id,
+                    roots=live,
+                    keys=keys,
                 )
-                if status == "active"
-            }
+                if keys
+                else ({}, frozenset())
+            )
             current = [
                 verdict
                 for verdict in verdicts
-                if live.get(verdict.low) == verdict.low_profile_hash
-                and live.get(verdict.high) == verdict.high_profile_hash
+                if (verdict.low, verdict.high) in states
+                and verdict.low not in unattested
+                and verdict.high not in unattested
+                and state_hash(state=states[(verdict.low, verdict.high)])
+                == verdict.state_hash
             ]
             fresh = [v for v in current if (v.low, v.high) in asked]
             if fresh:
@@ -1218,8 +1255,8 @@ class IdentityConvergence:
                     deployment_id=deployment_id,
                     verdicts=proposals,
                     blocked_by="auto_merge_disabled",
-                    members={root: roots[root].members for root in involved},
-                    created_at={root: roots[root].created_at for root in involved},
+                    members={root: live[root].members for root in involved},
+                    created_at={root: live[root].created_at for root in involved},
                 )
         return frozenset((verdict.low, verdict.high) for verdict in current)
 
@@ -1253,8 +1290,10 @@ class IdentityConvergence:
         At most ``jev_concurrency`` calls are in flight. No new pair is
         submitted once the run budget is spent, after an availability failure
         or after an accounting error; calls already in flight are collected.
-        Pairs never submitted are left without a verdict and without a
-        failure, so their sources keep their requests for the next run.
+        Each order is its own call and is submitted only while those
+        conditions allow. A pair not completely submitted is left without a
+        verdict and without a failure, so its sources keep their requests for
+        the next run.
         Returns the verdicts, the failure code per failed pair, whether the
         run must stop, and an accounting error to raise after the writes.
         """
@@ -1282,30 +1321,39 @@ class IdentityConvergence:
             Future[tuple[Mapping[str, Any], ProviderCallUsage] | Exception],
             tuple[tuple[UUID, UUID], int, str],
         ] = {}
+        calls = [
+            (key, index, call_keys[index])
+            for key, _, _, call_keys in queue
+            for index in range(width)
+        ]
         position = 0
         with ThreadPoolExecutor(max_workers=limit) as pool:
             while True:
+                # each order is one call, submitted only while a slot is free,
+                # the budget lasts and nothing has stopped the run
                 while (
                     not stop
                     and accounting_error is None
-                    and position < len(queue)
-                    and (not pending or len(pending) + width <= limit)
+                    and position < len(calls)
+                    and len(pending) < limit
                 ):
                     if time.monotonic() >= state.deadline:
                         stop = True
                         break
-                    key, _, _, call_keys = queue[position]
+                    key, index, call_key = calls[position]
                     position += 1
-                    state.invoked.update(call_keys)
-                    state.report.pairs_asked += 1
-                    for index, order in enumerate(orders):
-                        call_state = (
-                            states[key] if order == "ab" else _swap_state(states[key])
-                        )
-                        future = pool.submit(
-                            self._evaluate, state=call_state, questions=questions
-                        )
-                        pending[future] = (key, index, call_keys[index])
+                    state.invoked.add(call_key)
+                    if index == 0:
+                        state.report.pairs_asked += 1
+                    call_state = (
+                        states[key]
+                        if orders[index] == "ab"
+                        else _swap_state(states[key])
+                    )
+                    future = pool.submit(
+                        self._evaluate, state=call_state, questions=questions
+                    )
+                    pending[future] = (key, index, call_key)
                 if not pending:
                     break
                 done, _ = wait(pending, return_when=FIRST_COMPLETED)
@@ -1354,7 +1402,7 @@ class IdentityConvergence:
         for key, key_hash, pair_state_hash, _ in queue:
             found = answers.get(key, {})
             if key in failures or len(found) != width:
-                continue  # failed, never submitted, or cut short by an accounting error
+                continue  # failed, or not completely submitted or answered
             answer = found[0][0]
             if width == 2:
                 answer = combine_orders(first=answer, second=found[1][0])
@@ -1388,11 +1436,18 @@ class IdentityConvergence:
         deployment_id: UUID,
         roots: Mapping[UUID, _Root],
         keys: list[tuple[UUID, UUID]],
-    ) -> dict[tuple[UUID, UUID], dict[str, object]]:
+    ) -> tuple[dict[tuple[UUID, UUID], dict[str, object]], frozenset[UUID]]:
         """Build every pair's canonical state in a fixed number of statements.
 
-        The merge transaction calls this too, on its open connection, to
-        confirm that the state a ``same`` was given on is still the state.
+        Also returns the roots whose published profile hash does not attest
+        the salient facts loaded now: their profile input, rendered from these
+        facts exactly as the refresher renders it, hashes differently, so a
+        fact committed before its profile refresh would reach Jev under the
+        old hash (§7.1). Pairs of such roots are not asked or acted on.
+
+        The batch write and the merge transaction call this too, on their open
+        connection, to confirm that the state an answer was given on is still
+        the state.
         """
         from rememberstack.spine.profile_refresher import (  # noqa: PLC0415
             load_salient_fact_rows_many,
@@ -1506,7 +1561,16 @@ class IdentityConvergence:
                 entity_b=entity_payload[key[1]],
                 linking=[label for _, _, label in links],
             )
-        return states
+        unattested = frozenset(
+            root_id
+            for root_id in root_ids
+            if _profile_input_hash(
+                canonical_name=roots[root_id].canonical_name,
+                statements=tuple(fact.statement for fact in salient.get(root_id, ())),
+            )
+            != roots[root_id].profile_hash
+        )
+        return states, unattested
 
     # -- merge phase (§8.2) ----------------------------------------------------
 
@@ -1749,10 +1813,10 @@ class IdentityConvergence:
         if set(roots) != {verdict.low, verdict.high}:
             return False
         key = (verdict.low, verdict.high)
-        current = self._build_states(
+        current, unattested = self._build_states(
             connection=connection, deployment_id=deployment_id, roots=roots, keys=[key]
         )
-        return state_hash(state=current[key]) == verdict.state_hash
+        return not unattested and state_hash(state=current[key]) == verdict.state_hash
 
     # -- completion, backoff, scheduling (§4.2, §4.3, §4.1) -------------------
 
@@ -1878,23 +1942,37 @@ class IdentityConvergence:
         return identity_backlog(engine=self._engine, deployment_id=deployment_id)
 
     def held(self, *, deployment_id: UUID) -> bool:
-        """Whether the stored facts-layer configuration holds the job (§10).
-
-        The same check the work ledger applies before claiming a
-        ``converge_identities`` slot.
-        """
-        from rememberstack.spine.processing_layers import (  # noqa: PLC0415
-            hold_window_reviews_on,
+        """Whether the stored facts-layer configuration holds the job (§10)."""
+        return identity_convergence_held(
+            engine=self._engine, deployment_id=deployment_id
         )
-
-        with self._engine.connect() as connection:
-            return hold_window_reviews_on(
-                connection=connection, deployment_id=deployment_id
-            )
 
 
 class IdentityConvergenceHeldError(Exception):
     """Identity convergence does not run while the facts layer is disabled."""
+
+    def __init__(self, *, deployment_id: UUID) -> None:
+        """Name the held deployment."""
+        super().__init__(
+            f"identity convergence is held: the facts layer of deployment"
+            f" {deployment_id} is disabled"
+        )
+
+
+def identity_convergence_held(*, engine: Engine, deployment_id: UUID) -> bool:
+    """Whether the stored facts-layer configuration holds identity convergence.
+
+    The same check the work ledger applies before claiming a
+    ``converge_identities`` slot.
+    """
+    from rememberstack.spine.processing_layers import (  # noqa: PLC0415
+        hold_window_reviews_on,
+    )
+
+    with engine.connect() as connection:
+        return hold_window_reviews_on(
+            connection=connection, deployment_id=deployment_id
+        )
 
 
 def identity_backlog(*, engine: Engine, deployment_id: UUID) -> IdentityBacklog:
@@ -1966,10 +2044,7 @@ def converge_identities(
     never claims a slot then, and the command applies the same rule.
     """
     if convergence.held(deployment_id=deployment_id):
-        raise IdentityConvergenceHeldError(
-            f"identity convergence is held: the facts layer of deployment"
-            f" {deployment_id} is disabled"
-        )
+        raise IdentityConvergenceHeldError(deployment_id=deployment_id)
     released = (
         convergence.release_parked(deployment_id=deployment_id) if retry_parked else 0
     )
@@ -2027,6 +2102,19 @@ def _clip(value: str, limit: int) -> str:
     return value[:limit]
 
 
+def _profile_input_hash(*, canonical_name: str, statements: tuple[str, ...]) -> str:
+    """The refresher's profile input hash for these salient statements (D95)."""
+    from rememberstack.spine.profile_refresher import profile_summary  # noqa: PLC0415
+
+    return embedding_text_hash(
+        entity_profile_embedding_input(
+            canonical_name=canonical_name,
+            profile_summary=profile_summary(salient_facts=statements),
+            salient_facts=statements,
+        )
+    )
+
+
 def _swap_state(state: Mapping[str, object]) -> dict[str, object]:
     """The same state with ``entity_a`` and ``entity_b`` exchanged (§7.2)."""
     return {
@@ -2042,9 +2130,15 @@ def _load_roots(
     deployment_id: UUID,
     root_ids: list[UUID],
     embedding_model: str,
+    lock: bool = False,
 ) -> dict[UUID, _Root]:
+    """Active roots with their closures; ``lock`` takes ``FOR KEY SHARE`` on them.
+
+    Locking reads the roots in ascending id order (§12) and keeps only rows
+    still active once locked.
+    """
     rows = connection.execute(
-        _SELECT_ROOTS_WITH_MEMBERS,
+        _LOCK_ROOTS_WITH_MEMBERS if lock else _SELECT_ROOTS_WITH_MEMBERS,
         {
             "deployment_id": deployment_id,
             "root_ids": root_ids,
@@ -2069,6 +2163,7 @@ def _load_roots(
             members=tuple(sorted(set(members[root_id]), key=lambda v: v.int)),
         )
         for root_id, row in columns.items()
+        if row["status"] == "active"
     }
 
 
@@ -2125,24 +2220,25 @@ def _blast_radii(
     """The D24 blast radius of each member set, in one statement."""
     from rememberstack.spine.identity_merges import BLAST_RADIUS_MANY  # noqa: PLC0415
 
-    set_numbers: list[int] = []
-    member_ids: list[UUID] = []
-    for number, members in enumerate(member_sets):
-        for member in sorted(set(members), key=lambda value: value.int):
-            set_numbers.append(number)
-            member_ids.append(member)
     radii = {
         int(number): int(radius)
         for number, radius in connection.execute(
             BLAST_RADIUS_MANY,
-            {
-                "deployment_id": deployment_id,
-                "set_numbers": set_numbers,
-                "member_ids": member_ids,
-            },
+            {"deployment_id": deployment_id, **_member_set_arrays(member_sets)},
         )
     }
-    return [radii.get(number, 0) for number in range(len(member_sets))]
+    return [radii.get(number, 0) for number in range(1, len(member_sets) + 1)]
+
+
+def _member_set_arrays(member_sets: list[list[UUID]]) -> dict[str, list[Any]]:
+    """Flatten numbered member sets (numbered from 1) into two parallel arrays."""
+    set_numbers: list[int] = []
+    member_ids: list[UUID] = []
+    for number, members in enumerate(member_sets, start=1):
+        for member in sorted(set(members), key=lambda value: value.int):
+            set_numbers.append(number)
+            member_ids.append(member)
+    return {"set_numbers": set_numbers, "member_ids": member_ids}
 
 
 def _write_verdicts(
@@ -2194,16 +2290,11 @@ def _write_proposals(
 ) -> int:
     """Write deterministic pair proposals set-based (§8.3); returns how many are new.
 
-    One blast-radius statement for every pair, one insert and one
-    supersession update: a new proposal closes only pending proposals of the
-    same pair created before it, so a slower writer never closes a newer one.
+    One statement computes every pair's blast radius, inserts the proposals
+    and closes the pending proposals of the same pairs created before them,
+    so a slower writer never closes a newer one.
     """
     ordered = sorted(verdicts, key=lambda v: (v.low.int, v.high.int))
-    radii = _blast_radii(
-        connection=connection,
-        deployment_id=deployment_id,
-        member_sets=[[*members[v.low], *members[v.high]] for v in ordered],
-    )
     review_ids: list[UUID] = []
     candidates: list[str] = []
     for verdict in ordered:
@@ -2232,40 +2323,22 @@ def _write_proposals(
                 sort_keys=True,
             )
         )
-    inserted = {
-        UUID(str(review_id)): created
-        for review_id, created in connection.execute(
-            _INSERT_PROPOSALS,
+    return int(
+        connection.execute(
+            _WRITE_PROPOSALS,
             {
                 "deployment_id": deployment_id,
                 "review_ids": review_ids,
                 "candidates": candidates,
-                "blast_radii": radii,
                 "confidences": [v.answer.p_same for v in ordered],
-                "expected_impacts": [
-                    blast * (1.0 - v.answer.p_same)
-                    for blast, v in zip(radii, ordered, strict=True)
-                ],
+                "lows": [str(v.low) for v in ordered],
+                "highs": [str(v.high) for v in ordered],
+                **_member_set_arrays(
+                    [[*members[v.low], *members[v.high]] for v in ordered]
+                ),
             },
-        )
-    }
-    if inserted:
-        kept = [
-            (review_id, verdict)
-            for review_id, verdict in zip(review_ids, ordered, strict=True)
-            if review_id in inserted
-        ]
-        connection.execute(
-            _SUPERSEDE_PAIR_PROPOSALS,
-            {
-                "deployment_id": deployment_id,
-                "keep_ids": [review_id for review_id, _ in kept],
-                "lows": [str(verdict.low) for _, verdict in kept],
-                "highs": [str(verdict.high) for _, verdict in kept],
-                "created_ats": [inserted[review_id] for review_id, _ in kept],
-            },
-        )
-    return len(inserted)
+        ).scalar_one()
+    )
 
 
 def _write_cannot_links(
@@ -2330,26 +2403,20 @@ _TAKE_ANY_UNPARKED = text(
 
 _RESOLVE_REQUESTS = text(
     """
-    SELECT entity_id, status::text,
-           (embedding IS NOT NULL
-            AND embedding_text_hash IS NOT NULL
-            AND profile_summary IS NOT NULL
-            AND embedding_model = :embedding_model
-            AND embedding_input_policy_version = :input_policy) AS profiled
-    FROM entities
-    WHERE deployment_id = :deployment_id
-      AND entity_id = ANY(CAST(:entity_ids AS uuid[]))
-    """
-)
-
-_SELECT_CLOSURE_LEMMAS = text(
-    """
-    WITH RECURSIVE members(root_id, entity_id, path) AS (
-      SELECT root.entity_id, root.entity_id, ARRAY[root.entity_id]
-      FROM unnest(CAST(:root_ids AS uuid[])) AS requested(entity_id)
-      JOIN entities root
-        ON root.deployment_id = :deployment_id
-       AND root.entity_id = requested.entity_id
+    WITH RECURSIVE requested AS MATERIALIZED (
+      SELECT entity_id, status,
+             (embedding IS NOT NULL
+              AND embedding_text_hash IS NOT NULL
+              AND profile_summary IS NOT NULL
+              AND embedding_model = :embedding_model
+              AND embedding_input_policy_version = :input_policy) AS profiled
+      FROM entities
+      WHERE deployment_id = :deployment_id
+        AND entity_id = ANY(CAST(:entity_ids AS uuid[]))
+    ), members(root_id, entity_id, path) AS (
+      SELECT entity_id, entity_id, ARRAY[entity_id]
+      FROM requested
+      WHERE status = 'active' AND profiled
       UNION ALL
       SELECT members.root_id, child.entity_id, members.path || child.entity_id
       FROM members
@@ -2359,17 +2426,28 @@ _SELECT_CLOSURE_LEMMAS = text(
        AND child.status = 'merged'
       WHERE NOT child.entity_id = ANY(members.path)
     )
-    SELECT DISTINCT members.root_id, aliases.normalized_lemma
-    FROM members
-    JOIN aliases
+    SELECT requested.entity_id, requested.status::text, requested.profiled,
+           coalesce(
+             array_agg(DISTINCT aliases.normalized_lemma)
+               FILTER (WHERE aliases.normalized_lemma IS NOT NULL),
+             '{}'
+           ) AS lemmas
+    FROM requested
+    LEFT JOIN members ON members.root_id = requested.entity_id
+    LEFT JOIN aliases
       ON aliases.deployment_id = :deployment_id
      AND aliases.entity_id = members.entity_id
+    GROUP BY requested.entity_id, requested.status, requested.profiled
     """
 )
+"""Each requested entity's status, whether its profile is published, and the
+spellings of its closure when it is a profiled active root (§4.2 step 2, §5)."""
 
-_SET_HNSW_STRICT_ORDER = text(
-    "SELECT set_config('hnsw.iterative_scan', 'strict_order', true)"
+_SET_NOMINATION_SETTINGS = text(
+    "SELECT set_config('pg_trgm.similarity_threshold', '0.3', true),"
+    " set_config('hnsw.iterative_scan', 'strict_order', true)"
 )
+"""Pin the trigram threshold (D164 §2.1) and strict HNSW order for the transaction."""
 
 _VECTOR_NEIGHBOURS = text(
     """
@@ -2401,8 +2479,7 @@ the source itself and the similarity floor are applied outside it, so a root
 without close neighbours stops after ``vector_candidates + 1`` index rows.
 """
 
-_SELECT_ROOTS_WITH_MEMBERS = text(
-    """
+_ROOTS_WITH_MEMBERS_SQL = """
     WITH RECURSIVE members(root_id, entity_id, path) AS (
       SELECT root.entity_id, root.entity_id, ARRAY[root.entity_id]
       FROM unnest(CAST(:root_ids AS uuid[])) AS requested(entity_id)
@@ -2419,8 +2496,9 @@ _SELECT_ROOTS_WITH_MEMBERS = text(
        AND child.status = 'merged'
       WHERE NOT child.entity_id = ANY(members.path)
     )
-    SELECT members.root_id, members.entity_id AS member_id, root.created_at,
-           root.canonical_name, root.profile_summary, root.embedding_text_hash,
+    SELECT members.root_id, members.entity_id AS member_id, root.status::text AS status,
+           root.created_at, root.canonical_name, root.profile_summary,
+           root.embedding_text_hash,
            (root.embedding IS NOT NULL
             AND root.embedding_text_hash IS NOT NULL
             AND root.profile_summary IS NOT NULL
@@ -2430,8 +2508,21 @@ _SELECT_ROOTS_WITH_MEMBERS = text(
     JOIN entities root
       ON root.deployment_id = :deployment_id
      AND root.entity_id = members.root_id
-    """
+"""
+
+_SELECT_ROOTS_WITH_MEMBERS = text(_ROOTS_WITH_MEMBERS_SQL)
+
+_LOCK_ROOTS_WITH_MEMBERS = text(
+    _ROOTS_WITH_MEMBERS_SQL
+    + "    ORDER BY members.root_id, members.entity_id\n    FOR KEY SHARE OF root\n"
 )
+"""The roots a batch write references, locked ``FOR KEY SHARE`` in ascending id order.
+
+The verdict and cannot-link inserts take ``FOR KEY SHARE`` on their entities
+through their foreign keys, pair by pair; taken here first in ascending id
+order, those locks can never interleave with the refresher's ascending
+``FOR UPDATE`` into a cycle (§12). The rows read are the §8.1 revalidation.
+"""
 
 _SELECT_CLOSURE_MEMBERS = text(
     """
@@ -2507,15 +2598,30 @@ _SELECT_FACT_SOURCES = text(
           AND evidence.deployment_id = :deployment_id
           AND evidence.stance = 'supports'
       ) AS support
-      JOIN memory_v1.claims_live claim
+      JOIN claims claim
         ON claim.deployment_id = :deployment_id
        AND claim.claim_id = support.claim_id
        AND claim.doc_id = support.doc_id
+       AND claim.is_current_testimony
       JOIN documents document
         ON document.deployment_id = :deployment_id
        AND document.doc_id = claim.doc_id
        AND document.archived_at IS NULL
        AND document.deleted_at IS NULL
+      WHERE EXISTS (
+              SELECT 1 FROM memory_v1.claims_live live
+              WHERE live.deployment_id = claim.deployment_id
+                AND live.claim_id = claim.claim_id
+                AND live.doc_id = claim.doc_id
+              OFFSET 0
+            )
+         OR EXISTS (
+              SELECT 1 FROM v_memory_claim_carried_periodised carried
+              WHERE carried.deployment_id = claim.deployment_id
+                AND carried.claim_id = claim.claim_id
+                AND carried.doc_id = claim.doc_id
+              OFFSET 0
+            )
       ORDER BY support.claim_id
       LIMIT 1
     ) AS source
@@ -2523,10 +2629,13 @@ _SELECT_FACT_SOURCES = text(
 )
 """First current, eligible supporting claim of each fact by ``claim_id`` (§7.1).
 
-``memory_v1.claims_live`` holds only current testimony of live documents. The
-document itself must also be unarchived and undeleted: an archive mark
-commits before the sync finalizer withdraws its testimony, and in that gap the
-claim is still current testimony. Archived or forgotten text never reaches Jev.
+Eligibility is D153's two membership arms: ``memory_v1.claims_live`` (current
+testimony whose origin is visible) or ``v_memory_claim_carried_periodised``
+(current testimony of a periodised lineage whose origin version is gone but
+which a live version still carries). The document itself must also be
+unarchived and undeleted: an archive mark commits before the sync finalizer
+withdraws its testimony, and in that gap the claim is still current testimony.
+Archived or forgotten text never reaches Jev.
 """
 
 _SELECT_LINKING_RELATIONS = text(
@@ -2615,35 +2724,41 @@ _INSERT_PAIR_DIFFERENT = text(
 )
 """The resolver's conflict rule: never overwrite an effective or human row (§8.1)."""
 
-_INSERT_PROPOSALS = text(
-    """
-    INSERT INTO review_queue (
-      review_id, deployment_id, item_kind, candidate, blast_radius,
-      confidence, expected_impact
-    )
-    SELECT p.review_id, :deployment_id, 'merge_cluster', CAST(p.candidate AS jsonb),
-           p.blast_radius, p.confidence, p.expected_impact
-    FROM unnest(
-      CAST(:review_ids AS uuid[]), CAST(:candidates AS text[]),
-      CAST(:blast_radii AS integer[]), CAST(:confidences AS real[]),
-      CAST(:expected_impacts AS real[])
-    ) AS p(review_id, candidate, blast_radius, confidence, expected_impact)
-    ORDER BY p.review_id
-    ON CONFLICT (review_id) DO NOTHING
-    RETURNING review_id, created_at
-    """
-)
-"""Insert a batch's pair proposals; a replayed proposal inserts nothing (§8.3)."""
 
-_SUPERSEDE_PAIR_PROPOSALS = text(
-    """
-    WITH replacement AS (
-      SELECT r.keep_id, r.low, r.high, r.created_at
+def _write_proposals_sql() -> str:
+    from rememberstack.spine.identity_merges import BLAST_RADIUS_CTES  # noqa: PLC0415
+
+    return (
+        "WITH "
+        + BLAST_RADIUS_CTES
+        + """,
+    proposal AS MATERIALIZED (
+      SELECT p.review_id, p.candidate, p.confidence, p.low, p.high, p.set_number
       FROM unnest(
-        CAST(:keep_ids AS uuid[]), CAST(:lows AS text[]), CAST(:highs AS text[]),
-        CAST(:created_ats AS timestamptz[])
-      ) AS r(keep_id, low, high, created_at)
-    ), locked AS (
+        CAST(:review_ids AS uuid[]), CAST(:candidates AS text[]),
+        CAST(:confidences AS double precision[]), CAST(:lows AS text[]),
+        CAST(:highs AS text[])
+      ) WITH ORDINALITY AS p(review_id, candidate, confidence, low, high, set_number)
+    ), inserted AS (
+      INSERT INTO review_queue (
+        review_id, deployment_id, item_kind, candidate, blast_radius,
+        confidence, expected_impact
+      )
+      SELECT proposal.review_id, :deployment_id, 'merge_cluster',
+             CAST(proposal.candidate AS jsonb), coalesce(blast_radius.radius, 0),
+             proposal.confidence,
+             coalesce(blast_radius.radius, 0) * (1.0 - proposal.confidence)
+      FROM proposal
+      LEFT JOIN blast_radius ON blast_radius.set_number = proposal.set_number
+      ORDER BY proposal.review_id
+      ON CONFLICT (review_id) DO NOTHING
+      RETURNING review_id, created_at
+    ), replacement AS (
+      SELECT inserted.review_id AS keep_id, proposal.low, proposal.high,
+             inserted.created_at
+      FROM inserted
+      JOIN proposal ON proposal.review_id = inserted.review_id
+    ), older AS (
       SELECT q.review_id, min(replacement.keep_id::text) AS keep_id
       FROM review_queue q
       JOIN replacement
@@ -2660,26 +2775,35 @@ _SUPERSEDE_PAIR_PROPOSALS = text(
         AND q.status = 'pending'
         AND q.candidate ->> 'origin' = 'identity_pair'
       GROUP BY q.review_id
-    ), ordered AS (
-      SELECT q.review_id, locked.keep_id
+    ), locked AS (
+      SELECT q.review_id, older.keep_id
       FROM review_queue q
-      JOIN locked ON locked.review_id = q.review_id
+      JOIN older ON older.review_id = q.review_id
       ORDER BY q.review_id
       FOR UPDATE OF q
+    ), superseded AS (
+      UPDATE review_queue q
+      SET status = 'auto_resolved',
+          verdict_note = 'superseded by identity pair proposal ' || locked.keep_id,
+          resolved_at = now()
+      FROM locked
+      WHERE q.review_id = locked.review_id
+        AND q.status = 'pending'
+      RETURNING q.review_id
     )
-    UPDATE review_queue q
-    SET status = 'auto_resolved',
-        verdict_note = 'superseded by identity pair proposal ' || ordered.keep_id,
-        resolved_at = now()
-    FROM ordered
-    WHERE q.review_id = ordered.review_id
-      AND q.status = 'pending'
+    SELECT count(*) FROM inserted
     """
-)
-"""Close older pending proposals of the same pairs, locking them in id order.
+    )
 
-Only proposals created before their replacement are closed, so a slower
-writer never closes a newer pending proposal of the pair.
+
+_WRITE_PROPOSALS = text(_write_proposals_sql())
+"""Blast radii, the inserts and the supersession of a batch's proposals (§8.3).
+
+The ``superseded`` update runs to completion although nothing reads it, as
+every data-modifying ``WITH`` does. Rows are inserted and locked in review-id
+order. A replayed proposal inserts
+nothing. Only pending proposals of the same pair created before their
+replacement are closed, so a slower writer never closes a newer one.
 """
 
 _RESOLVE_MERGED_PAIR_PROPOSALS = text(
@@ -2718,23 +2842,10 @@ _SELECT_PAIR_VERDICT = text(
     """
 )
 
-_KEY_SHARE_ENTITIES = text(
-    """
-    SELECT entity_id, status::text AS status, embedding_text_hash
-    FROM entities
-    WHERE deployment_id = :deployment_id
-      AND entity_id = ANY(CAST(:entity_ids AS uuid[]))
-    ORDER BY entity_id
-    FOR KEY SHARE
-    """
+_LOCK_IDENTITY_SHARED = text(
+    "SELECT pg_advisory_xact_lock_shared(hashtextextended(:key, 0))"
 )
-"""Lock every entity a batch write references, in the refresher's order (§12).
-
-The verdict and cannot-link inserts take ``FOR KEY SHARE`` on their entities
-through their foreign keys, pair by pair; taken here first in ascending id
-order, those locks can never interleave with the refresher's ascending
-``FOR UPDATE`` into a cycle. The rows read are the §8.1 revalidation.
-"""
+"""The identity epoch shared, as the refresher takes it; merges take it exclusively."""
 
 _LOCK_IDENTITY_EXCLUSIVE = text(
     "SELECT pg_advisory_xact_lock(hashtextextended(:key, 0))"

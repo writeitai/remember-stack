@@ -1681,6 +1681,32 @@ _SURVIVING_FORMS = """
       AND v.form IS NOT NULL
 """
 
+_SCRUB_EXCLUSION_REASONS = text(
+    """
+    WITH locked AS (
+      SELECT x.deployment_id, x.entity_id_low, x.entity_id_high
+      FROM resolution_exclusions x
+      WHERE x.deployment_id=:deployment_id AND x.reason IS NOT NULL
+        AND (x.entity_id_low=ANY(CAST(:resolved_entity_ids AS uuid[]))
+             OR x.entity_id_high=ANY(CAST(:resolved_entity_ids AS uuid[])))
+      ORDER BY x.entity_id_low, x.entity_id_high
+      FOR UPDATE OF x
+    )
+    UPDATE resolution_exclusions x SET reason = NULL
+    FROM locked
+    WHERE x.deployment_id = locked.deployment_id
+      AND x.entity_id_low = locked.entity_id_low
+      AND x.entity_id_high = locked.entity_id_high
+      AND x.reason IS NOT NULL
+    """
+)
+"""Clear exclusion reasons that may quote the document, locking in pair order.
+
+Every other writer of these rows (the resolver's and identity convergence's
+cannot-link upserts) takes them in ``(entity_id_low, entity_id_high)`` order;
+a plain ``UPDATE`` would take them in heap order and could form a cycle.
+"""
+
 _ENTITY_STATEMENTS = (
     # Exclusive entities: content-free retired rows (merge logs reference them).
     text(
@@ -1781,14 +1807,7 @@ _ENTITY_STATEMENTS = (
                OR pre_merge_membership_snapshot <> '{}'::jsonb)
         """
     ),
-    text(
-        """
-        UPDATE resolution_exclusions SET reason = NULL
-        WHERE deployment_id=:deployment_id AND reason IS NOT NULL
-          AND (entity_id_low=ANY(CAST(:resolved_entity_ids AS uuid[]))
-               OR entity_id_high=ANY(CAST(:resolved_entity_ids AS uuid[])))
-        """
-    ),
+    _SCRUB_EXCLUSION_REASONS,
 )
 
 # A surviving decision's T4 rationale may quote a candidate this document

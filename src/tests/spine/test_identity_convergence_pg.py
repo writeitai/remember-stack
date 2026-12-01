@@ -12,10 +12,12 @@ from collections.abc import Mapping
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
 from datetime import timedelta
+from datetime import UTC
 from decimal import Decimal
 import hashlib
 from pathlib import Path
 import random
+import threading
 import time
 from typing import Any
 from uuid import NAMESPACE_URL
@@ -53,9 +55,10 @@ from rememberstack.spine.identity_convergence import _COMPLETE_REQUESTS
 from rememberstack.spine.identity_convergence import _load_roots
 from rememberstack.spine.identity_convergence import _Pair
 from rememberstack.spine.identity_convergence import _RunState
-from rememberstack.spine.identity_convergence import _SET_HNSW_STRICT_ORDER
+from rememberstack.spine.identity_convergence import _SET_NOMINATION_SETTINGS
 from rememberstack.spine.identity_convergence import _VECTOR_NEIGHBOURS
 from rememberstack.spine.identity_convergence import _Verdict
+from rememberstack.spine.identity_convergence import canonical_pair
 from rememberstack.spine.identity_convergence import enqueue_identity_slot_on
 from rememberstack.spine.identity_convergence import IdentityConvergence
 from rememberstack.spine.identity_convergence import IdentityConvergenceSettings
@@ -63,6 +66,7 @@ from rememberstack.spine.identity_convergence import IdentityRunReport
 from rememberstack.spine.identity_convergence import next_slot
 from rememberstack.spine.identity_convergence import PairAnswer
 from rememberstack.spine.identity_convergence import request_identity_checks_on
+from rememberstack.spine.identity_convergence import state_hash
 from rememberstack.spine.identity_merges import GATHER_NEIGHBORHOOD_MANY
 from rememberstack.spine.identity_merges import SET_SIMILARITY_THRESHOLD
 from rememberstack.spine.settings import load_database_settings
@@ -261,8 +265,12 @@ class _World:
         mention_count: int = 0,
         documents: int = 0,
         key: str | None = None,
+        evidence: int = 1,
     ) -> UUID:
-        """Insert one active entity with facts, aliases and document bindings."""
+        """Insert one active entity with facts, aliases and document bindings.
+
+        ``evidence`` is each fact's evidence count, which ranks salient facts.
+        """
         entity_id = uuid4()
         self._offset += 1
         label = key or name
@@ -297,9 +305,15 @@ class _World:
                     text(
                         "INSERT INTO observations (observation_id, deployment_id,"
                         " subject_entity_id, statement, evidence_count,"
-                        " normalizer_version) VALUES (:o, :d, :e, :s, 1, 'd166')"
+                        " normalizer_version) VALUES (:o, :d, :e, :s, :c, 'd166')"
                     ),
-                    {"o": uuid4(), "d": _DEPLOYMENT, "e": entity_id, "s": statement},
+                    {
+                        "o": uuid4(),
+                        "d": _DEPLOYMENT,
+                        "e": entity_id,
+                        "s": statement,
+                        "c": evidence,
+                    },
                 )
         if documents:
             self.bind_documents(entity_id, documents)
@@ -423,6 +437,11 @@ class _World:
     def db_now(self) -> datetime:
         with self.engine.connect() as connection:
             return connection.execute(text("SELECT clock_timestamp()")).scalar_one()
+
+
+def _strong_facts(name: str) -> tuple[str, ...]:
+    """Eight facts, enough to fill a profile's salient facts (§7.1)."""
+    return tuple(f"{name} shared memory number {n}" for n in range(8))
 
 
 def _pair_calls(jev: RecordingSystemOne) -> list[frozenset[str]]:
@@ -761,7 +780,10 @@ def test_decide_merge_queues_the_live_root_not_a_stale_survivor(
 def test_final_check_rearms_for_an_in_flight_writer_and_nothing_when_idle(
     database_engine: Engine,
 ) -> None:
-    """Lost-wake-up race: an uncommitted writer re-arms the next slot, no wait."""
+    """Lost-wake-up race through the real entry point: a writer coalesces into
+    a committed slot that the work ledger then claims while the writer is
+    still open; the claimed run sees nothing, re-arms the next slot without
+    waiting, and that slot processes the request once the writer committed."""
     world = _World(database_engine)
     caroline = world.entity("Caroline")
     world.publish()
@@ -771,10 +793,12 @@ def test_final_check_rearms_for_an_in_flight_writer_and_nothing_when_idle(
     assert world.job().final_check(deployment_id=_DEPLOYMENT) is None
     assert world.slots() == []
 
-    # A writer attached to the slot being run, still uncommitted.
-    now = world.db_now()
-    current_slot = next_slot(now_epoch_s=now.timestamp(), interval_s=_HOUR) - 1
+    # A pre-existing, committed slot that is due now.
+    _claimable_slot(database_engine)
+    (slot_start,) = world.slots()
+    next_start = slot_start + timedelta(seconds=_HOUR)
     with database_engine.begin() as writer:
+        # writer order (§4.1): the request first, then the slot it coalesces into
         writer.execute(
             text(
                 "INSERT INTO identity_check_requests (deployment_id, entity_id)"
@@ -786,15 +810,24 @@ def test_final_check_rearms_for_an_in_flight_writer_and_nothing_when_idle(
             connection=writer,
             deployment_id=_DEPLOYMENT,
             interval_s=_HOUR,
-            slot=current_slot,
+            slot=int(slot_start.timestamp() // _HOUR),
         )
-        report = world.run()
-        assert report.checks == 0  # the run cannot see the uncommitted request
-        expected = datetime.fromtimestamp((current_slot + 1) * _HOUR, tz=now.tzinfo)
-        assert world.slots() == [expected]
-    # Once the writer committed, a later run processes the request.
-    report = world.run()
-    assert report.checks == 1 and report.completed == 1
+        claimed = _worker_run(world)  # WorkLedger.claim_one of the committed slot
+        assert str(claimed.outcome) == "succeeded", claimed
+        assert world.jev.calls == []  # the run could not see the request
+        assert world.slots() == [slot_start, next_start]
+    assert caroline in world.requests()
+    # The next slot comes due; its claimed run processes the request.
+    with database_engine.begin() as connection:
+        connection.execute(
+            text(
+                "UPDATE processing_state SET not_before = now()"
+                " WHERE stage = 'converge_identities' AND status = 'pending'"
+            )
+        )
+    processed = _worker_run(world)
+    assert str(processed.outcome) == "succeeded", processed
+    assert processed.processing_id != claimed.processing_id
     assert world.requests() == {}
 
 
@@ -937,32 +970,9 @@ def test_batch_writes_take_entity_locks_in_the_refreshers_order(
     )
     world.publish()
     job = world.job()
-    with database_engine.connect() as connection:
-        roots = _load_roots(
-            connection=connection,
-            deployment_id=_DEPLOYMENT,
-            root_ids=[a, b, c, d],
-            embedding_model=_EMBED_MODEL,
-        )
-    verdicts = [
-        _Verdict(
-            low=low,
-            high=high,
-            low_profile_hash=str(roots[low].profile_hash),
-            high_profile_hash=str(roots[high].profile_hash),
-            served_model="typesafe/jev-test",
-            key_hash="k" * 64,
-            state_hash="s" * 64,
-            answer=PairAnswer(
-                choice="different",
-                p_same=0.02,
-                p_different=0.95,
-                p_insufficient=0.03,
-                confidence=0.95,
-            ),
-        )
-        for low, high in ((a, d), (b, c))
-    ]
+    roots, verdicts = _verdicts_on_current_state(
+        engine=database_engine, job=job, keys=[(a, d), (b, c)], choice="different"
+    )
     pairs = {
         (v.low, v.high): _Pair(low=v.low, high=v.high, nominated_by={"spelling"})
         for v in verdicts
@@ -1163,10 +1173,13 @@ def test_cached_verdicts_and_every_key_component_reask_once(
 def test_cached_same_with_a_changed_state_is_reasked_before_merging(
     database_engine: Engine,
 ) -> None:
-    """A new linking relation changes the state, not the hashes: ask again."""
+    """A new linking relation changes the state, not the hashes: ask again.
+
+    Eight stronger facts per entity keep the relation out of both profiles'
+    salient facts, so both published hashes still attest the facts (§7.1)."""
     world = _World(database_engine, auto_merge_enabled=False)
-    caroline = world.entity("Caroline")
-    carolina = world.entity("Carolina")
+    caroline = world.entity("Caroline", facts=_strong_facts("Caroline"), evidence=5)
+    carolina = world.entity("Carolina", facts=_strong_facts("Carolina"), evidence=5)
     world.publish()
     world.script.set("Caroline", "Carolina", _answer("same", 0.97))
     world.run()
@@ -1641,15 +1654,9 @@ def test_failed_reask_in_a_later_batch_keeps_the_earlier_source_queued(
     def side_effect(left: str, right: str) -> None:
         del left, right
         calls["n"] += 1
-        if calls["n"] == 1:  # batch 1 answers; then B's profile changes
-            with database_engine.begin() as connection:
-                connection.execute(
-                    text(
-                        "UPDATE entities SET embedding_text_hash = 'changed'"
-                        " WHERE entity_id = :e"
-                    ),
-                    {"e": b},
-                )
+        if calls["n"] == 1:  # batch 1 answers; then B's profile is republished
+            _add_observation(database_engine, b, "Carolina sculpts in clay")
+            world.publish(b)
         else:  # batch 2's re-ask fails
             world.script.set(
                 "Caroline", "Carolina", ProviderInvalidResponseError("malformed")
@@ -1972,9 +1979,10 @@ class _MixedScript(_Script):
 
 def test_measured_shape_load(database_engine: Engine) -> None:
     """(a) An unchanged document makes no identity work; (b) with every profile
-    changed through real publications and auto-merge off (the default), each
-    256-entity batch writes verdicts, cannot-links and proposals in a constant
-    number of statements."""
+    changed through real publications and auto-merge off (the default), a
+    claimed worker slot with the real work-ledger meter writes each 256-entity
+    batch's verdicts, cannot-links and proposals in at most 20 statements, plus
+    exactly the meter's four receipt statements per Jev call."""
     active, profiled = _seed_measured_shape(database_engine)
     world = _World(database_engine, auto_merge_enabled=False)
     world.script = _MixedScript()
@@ -2019,18 +2027,39 @@ def test_measured_shape_load(database_engine: Engine) -> None:
         )
     world.publish(*profiled)
     assert len(world.requests()) == len(profiled)
-    statements.clear()
-    event.listen(database_engine, "before_cursor_execute", record)
+    # (b) runs through a claimed worker slot with the real work-ledger meter.
+    world.clear_slots()
+    _claimable_slot(database_engine)
+    run_thread = threading.get_ident()
+    captured: list[str] = []
+
+    def capture(conn: Any, cursor: Any, statement: str, *args: Any) -> None:
+        del conn, cursor, args
+        if threading.get_ident() == run_thread:  # not the lease renewal
+            captured.append(statement)
+
+    event.listen(database_engine, "before_cursor_execute", capture)
     try:
-        report = world.run()
+        result = _worker_run(world)
     finally:
-        event.remove(database_engine, "before_cursor_execute", record)
-    assert report.checks == len(profiled)
-    assert report.pairs_asked <= 15 * len(profiled)
-    assert report.merges == 0 and world.merges() == []
-    assert report.proposals > 0 and report.cannot_links > 0
+        event.remove(database_engine, "before_cursor_execute", capture)
+    assert str(result.outcome) == "succeeded", result
+    assert world.requests() == {}  # every changed root was checked
+    assert world.merges() == []
+    assert len(world.jev.calls) <= 15 * len(profiled)
+    assert world.proposals()
+    assert _count(database_engine, "SELECT count(*) FROM resolution_exclusions") > 0
+    with database_engine.connect() as connection:
+        receipts = connection.execute(
+            text(
+                "SELECT count(*) FROM cost_ledger WHERE processing_id = :p"
+                " AND tier = 'identity_pair_jev'"
+            ),
+            {"p": result.processing_id},
+        ).scalar_one()
+    assert receipts == len(world.jev.calls)
     batches: list[list[str]] = []
-    for statement in statements:
+    for statement in captured:
         if (
             "FROM identity_check_requests" in statement
             and "ORDER BY requested_at" in statement
@@ -2040,15 +2069,35 @@ def test_measured_shape_load(database_engine: Engine) -> None:
             batches[-1].append(statement)
     full_batches = batches[:-1]  # the last take finds nothing
     assert len(full_batches) == -(-len(profiled) // 256)
-    counts = [len(batch) for batch in full_batches]
-    assert max(counts) <= 20, counts
+    counts: list[int] = []
+    receipts_seen = 0
     for batch in full_batches:
-        # every batch wrote proposals set-based: one blast radius, one insert,
-        # one supersession update
+        meter = [statement for statement in batch if _is_meter_statement(statement)]
+        inserted = sum("INSERT INTO cost_ledger" in st for st in meter)
+        # D67: two timeouts, the locked attempt read and the insert per call
+        assert len(meter) == 4 * inserted, batch
+        receipts_seen += inserted
+        counts.append(len(batch) - len(meter))
+        # every batch wrote proposals set-based, in one statement
         assert sum("INSERT INTO review_queue" in st for st in batch) == 1
         assert sum("UPDATE review_queue" in st for st in batch) == 1
-        assert sum("relations_current" in st for st in batch) == 1
-    assert world.requests() == {}
+    assert receipts_seen == len(world.jev.calls)
+    assert max(counts) <= 20, counts
+
+
+def _is_meter_statement(statement: str) -> bool:
+    """A statement of ``WorkLedger.record_call`` (one call's receipt)."""
+    return (
+        "INSERT INTO cost_ledger" in statement
+        or (
+            "FROM processing_state" in statement
+            and "FOR UPDATE" in statement
+            and "attempts" in statement
+            and "target_kind" in statement
+        )
+        or statement.startswith("SET LOCAL statement_timeout")
+        or statement.startswith("SET LOCAL idle_in_transaction_session_timeout")
+    )
 
 
 def test_nomination_plans_use_the_indexes(database_engine: Engine) -> None:
@@ -2077,7 +2126,7 @@ def test_nomination_plans_use_the_indexes(database_engine: Engine) -> None:
             text("EXPLAIN (FORMAT JSON) " + str(GATHER_NEIGHBORHOOD_MANY)),
             {"deployment_id": _DEPLOYMENT, "lemmas": lemmas},
         ).scalar_one()
-        connection.execute(_SET_HNSW_STRICT_ORDER)
+        connection.execute(_SET_NOMINATION_SETTINGS)
         vector_plan = connection.execute(
             text("EXPLAIN (ANALYZE, FORMAT JSON) " + str(_VECTOR_NEIGHBOURS)),
             {
@@ -2134,6 +2183,52 @@ def test_timestamps_are_utc(database_engine: Engine) -> None:
 
 
 # --- review round: revalidation, deadlines, metering, isolation ------------------
+
+
+def _verdicts_on_current_state(
+    *,
+    engine: Engine,
+    job: IdentityConvergence,
+    keys: list[tuple[UUID, UUID]],
+    choice: str,
+) -> tuple[dict[UUID, Any], list[_Verdict]]:
+    """Verdicts as a run would carry them after asking on the current state."""
+    root_ids = sorted({node for key in keys for node in key}, key=lambda v: v.int)
+    with engine.connect() as connection:
+        roots = _load_roots(
+            connection=connection,
+            deployment_id=_DEPLOYMENT,
+            root_ids=root_ids,
+            embedding_model=_EMBED_MODEL,
+        )
+        states, unattested = job._build_states(  # pyright: ignore[reportPrivateUsage]
+            connection=connection, deployment_id=_DEPLOYMENT, roots=roots, keys=keys
+        )
+    assert not unattested
+    probabilities = {"same": 0.02, "different": 0.02, "insufficient": 0.02}
+    probabilities[choice] = 0.96
+    answer = PairAnswer(
+        choice=choice,
+        p_same=probabilities["same"],
+        p_different=probabilities["different"],
+        p_insufficient=probabilities["insufficient"],
+        confidence=0.96,
+    )
+    return roots, [
+        _Verdict(
+            low=low,
+            high=high,
+            low_profile_hash=str(roots[low].profile_hash),
+            high_profile_hash=str(roots[high].profile_hash),
+            served_model="typesafe/jev-test",
+            key_hash=job._key_hash(  # pyright: ignore[reportPrivateUsage]
+                key=(low, high), roots=roots
+            ),
+            state_hash=state_hash(state=states[(low, high)]),
+            answer=answer,
+        )
+        for low, high in keys
+    ]
 
 
 def _wait_for_a_lock_wait(engine: Engine) -> None:
@@ -2254,10 +2349,11 @@ def test_a_state_change_between_batch_and_merge_skips_and_reasks(
 ) -> None:
     """§8.2 step 2: a linking relation added after the answer, with both profile
     hashes unchanged, fails the merge transaction's state check: no merge, the
-    requests stay, and the next run asks again on the new state."""
+    requests stay, and the next run asks again on the new state. Eight stronger
+    facts keep the relation out of the profiles' salient facts."""
     world = _World(database_engine)
-    caroline = world.entity("Caroline")
-    carolina = world.entity("Carolina")
+    caroline = world.entity("Caroline", facts=_strong_facts("Caroline"), evidence=5)
+    carolina = world.entity("Carolina", facts=_strong_facts("Carolina"), evidence=5)
     world.publish()
     world.script.set("Caroline", "Carolina", _answer("same", 0.99))
     linked: list[bool] = []
@@ -2552,7 +2648,7 @@ def test_vector_nomination_caps_tied_neighbours(database_engine: Engine) -> None
     job = world.job()
     for source in sources:
         _, pairs = job._nominate(  # pyright: ignore[reportPrivateUsage]
-            deployment_id=_DEPLOYMENT, sources=(source,)
+            deployment_id=_DEPLOYMENT, sources={source: frozenset()}
         )
         assert len(pairs) == 2, source
         assert all(pair.nominated_by == {"vector"} for pair in pairs.values())
@@ -2870,3 +2966,484 @@ def test_settle_refuses_while_the_stored_facts_layer_is_off(
                 ),
                 {"d": _DEPLOYMENT},
             )
+
+
+# --- review round 2: superseded answers, the epoch, forget, attestation ----------
+
+
+def test_a_delayed_answer_on_a_superseded_state_writes_nothing(
+    database_engine: Engine,
+) -> None:
+    """§8.1: run 1 asks; an alias changes the state (no profile hash changes);
+    run 2 decides the new state as insufficient; run 1's delayed different then
+    writes nothing: no cannot-link, and run 2's verdict stays."""
+    world = _World(database_engine, auto_merge_enabled=False)
+    caroline = world.entity("Caroline")
+    world.entity("Carolina")
+    world.publish()
+    calls = {"n": 0}
+    inner: list[Any] = []
+
+    def script(state: Mapping[str, Any]) -> ScriptedAnswer:
+        del state
+        calls["n"] += 1
+        if calls["n"] == 1:
+            with database_engine.begin() as connection:
+                connection.execute(
+                    text(
+                        "INSERT INTO aliases (alias_id, deployment_id, entity_id,"
+                        " alias_text, normalized_lemma, provenance)"
+                        " VALUES (:a, :d, :e, 'Carrie', 'carrie', 'source')"
+                    ),
+                    {"a": uuid4(), "d": _DEPLOYMENT, "e": caroline},
+                )
+            inner.append(world.run())  # run 2, while run 1 waits for Jev
+            return _answer("different", 0.97)
+        return _answer("insufficient", 0.8)
+
+    world.jev = RecordingSystemOne(script=script)
+    outer = world.run()
+    assert calls["n"] == 2
+    assert inner[0].no_action == 1
+    assert outer.different == 0  # the superseded answer reached no outcome
+    assert _count(database_engine, "SELECT count(*) FROM resolution_exclusions") == 0
+    with database_engine.connect() as connection:
+        choice, stored_hash = connection.execute(
+            text("SELECT choice, state_hash FROM identity_pair_verdicts")
+        ).one()
+    assert choice == "insufficient"
+    assert stored_hash == state_hash(state=world.jev.calls[1].state)
+    assert stored_hash != state_hash(state=world.jev.calls[0].state)
+
+
+def _review_merge(engine: Engine, *, survivor: UUID, absorbed: UUID) -> None:
+    """A human merge decided through the review queue."""
+    review_id = uuid4()
+    with engine.begin() as connection:
+        connection.execute(
+            text(
+                "INSERT INTO review_queue (review_id, deployment_id, item_kind,"
+                " candidate, blast_radius, confidence, expected_impact)"
+                " VALUES (:r, :d, 'merge_cluster', CAST(:c AS jsonb), 1, 0.5, 0.5)"
+            ),
+            {
+                "r": review_id,
+                "d": _DEPLOYMENT,
+                "c": f'{{"survivor_id": "{survivor}", "absorbed_ids": ["{absorbed}"]}}',
+            },
+        )
+    ReviewQueue(
+        engine=engine, profile_refresher=RecordingProfileRefresher()
+    ).decide_merge(
+        deployment_id=_DEPLOYMENT, review_id=review_id, verdict="merge", reviewer="t"
+    )
+
+
+class _Pause:
+    """Hold one thread's transaction at the first statement containing a marker."""
+
+    def __init__(self, engine: Engine, *, marker: str, after: bool) -> None:
+        self.engine = engine
+        self.marker = marker
+        self.reached = threading.Event()
+        self.release = threading.Event()
+        self.thread: int | None = None
+        self._hook = "after_cursor_execute" if after else "before_cursor_execute"
+
+    def __enter__(self) -> _Pause:
+        event.listen(self.engine, self._hook, self._on_statement)
+        return self
+
+    def __exit__(self, *_: object) -> None:
+        self.release.set()
+        event.remove(self.engine, self._hook, self._on_statement)
+
+    def _on_statement(self, conn: Any, cursor: Any, statement: str, *args: Any) -> None:
+        del conn, cursor, args
+        if (
+            threading.get_ident() == self.thread
+            and self.marker in statement
+            and not self.reached.is_set()
+        ):
+            self.reached.set()
+            assert self.release.wait(60)
+
+
+def test_a_human_merge_serializes_with_the_batch_write(database_engine: Engine) -> None:
+    """§12: the outcome transaction holds the identity epoch shared. A human
+    merge attempted after its root read waits until it commits; a merge that
+    commits before its epoch lock is seen by its root read, and the pair whose
+    root was absorbed gets no cannot-link."""
+    world = _World(database_engine, auto_merge_enabled=False)
+    a = world.entity("Caroline")
+    b = world.entity("Carolina")
+    d = world.entity("Caroline D")
+    c = world.entity("Root Person")
+    world.publish()
+    job = world.job()
+
+    def write(keys: list[tuple[UUID, UUID]], pause: _Pause) -> frozenset[Any]:
+        pause.thread = threading.get_ident()
+        roots, verdicts = _verdicts_on_current_state(
+            engine=database_engine, job=job, keys=keys, choice="different"
+        )
+        pairs = {
+            key: _Pair(low=key[0], high=key[1], nominated_by={"spelling"})
+            for key in keys
+        }
+        return job._write_outcomes(  # pyright: ignore[reportPrivateUsage]
+            deployment_id=_DEPLOYMENT,
+            verdicts=verdicts,
+            asked=frozenset(pairs),
+            outcomes={key: "different" for key in pairs},
+            roots=roots,
+            pairs=pairs,
+            state=_RunState(
+                report=IdentityRunReport(), meter=NoopCostMeter(), deadline=0.0
+            ),
+        )
+
+    # 1. Paused after its root read, the write holds the epoch: the merge waits.
+    first = canonical_pair(a, b)
+    with (
+        _Pause(database_engine, marker="FOR KEY SHARE OF root", after=True) as pause,
+        ThreadPoolExecutor(max_workers=2) as pool,
+    ):
+        written = pool.submit(write, [first], pause)
+        assert pause.reached.wait(60)
+        merged = pool.submit(_review_merge, database_engine, survivor=c, absorbed=b)
+        _wait_for_a_lock_wait(database_engine)
+        assert not merged.done()
+        assert world.root_of(b) == b  # the merge cannot commit under the write
+        pause.release.set()
+        assert written.result(timeout=60) == frozenset({first})
+        merged.result(timeout=60)
+    assert world.root_of(b) == c
+
+    # 2. A merge that commits before the write's epoch lock: no outcome.
+    second = canonical_pair(a, d)
+    with (
+        _Pause(
+            database_engine, marker="pg_advisory_xact_lock_shared", after=False
+        ) as pause,
+        ThreadPoolExecutor(max_workers=1) as pool,
+    ):
+        written = pool.submit(write, [second], pause)
+        assert pause.reached.wait(60)
+        _review_merge(database_engine, survivor=c, absorbed=d)
+        pause.release.set()
+        assert written.result(timeout=60) == frozenset()
+    with database_engine.connect() as connection:
+        excluded = {
+            frozenset((UUID(str(low)), UUID(str(high))))
+            for low, high in connection.execute(
+                text("SELECT entity_id_low, entity_id_high FROM resolution_exclusions")
+            )
+        }
+    assert frozenset(second) not in excluded
+    assert frozenset(first) in excluded  # written while b was still a root
+
+
+def test_forget_scrub_and_cannot_link_upsert_lock_exclusions_in_one_order(
+    database_engine: Engine,
+) -> None:
+    """Two ineffective legacy exclusions (A, B) < (C, D), stored in reverse heap
+    order. The cannot-link upsert holds (A, B); the forget scrub then waits for
+    it holding nothing, so the upsert's later lock on (C, D) is granted. A plain
+    heap-order UPDATE would hold (C, D) first: 40P01."""
+    from rememberstack.spine.forget import _SCRUB_EXCLUSION_REASONS
+    from rememberstack.spine.identity_convergence import _INSERT_PAIR_DIFFERENT
+
+    world = _World(database_engine)
+    a, b, c, d = sorted(
+        (world.entity(f"Person {index}") for index in range(4)),
+        key=lambda value: value.int,
+    )
+    with database_engine.begin() as connection:
+        for low, high in ((c, d), (a, b)):  # heap order: (C, D) first
+            connection.execute(
+                text(
+                    "INSERT INTO resolution_exclusions (deployment_id, entity_id_low,"
+                    " entity_id_high, reason, created_by, basis, is_effective)"
+                    " VALUES (:d, :l, :h, 'legacy reason', 'auto', 'legacy_binary',"
+                    " false)"
+                ),
+                {"d": _DEPLOYMENT, "l": low, "h": high},
+            )
+
+    def upsert(connection: Any, low: UUID, high: UUID) -> int:
+        return connection.execute(
+            _INSERT_PAIR_DIFFERENT,
+            {
+                "deployment_id": _DEPLOYMENT,
+                "lows": [low],
+                "highs": [high],
+                "reasons": ["identity-pair:test"],
+            },
+        ).rowcount
+
+    def scrub() -> int:
+        with database_engine.begin() as connection:
+            return connection.execute(
+                _SCRUB_EXCLUSION_REASONS,
+                {"deployment_id": _DEPLOYMENT, "resolved_entity_ids": [a, b, c, d]},
+            ).rowcount
+
+    with database_engine.connect() as holder:
+        holder.execute(text("SET lock_timeout = '20s'"))
+        assert upsert(holder, a, b) == 1
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            scrubbed = pool.submit(scrub)
+            _wait_for_a_lock_wait(database_engine)
+            assert upsert(holder, c, d) == 1  # granted: the scrub holds nothing
+            holder.commit()
+            assert scrubbed.result(timeout=60) == 2
+    with database_engine.connect() as connection:
+        rows = connection.execute(
+            text("SELECT basis::text, is_effective, reason FROM resolution_exclusions")
+        ).all()
+    assert sorted(tuple(row) for row in rows) == [("pair_different", True, None)] * 2
+
+
+def test_facts_the_published_profile_does_not_attest_are_never_asked(
+    database_engine: Engine,
+) -> None:
+    """§7.1: a fact committed before its profile refresh is not shown to Jev
+    under the old hash; the pair waits, without failure, for the refresh."""
+    world = _World(database_engine)
+    caroline = world.entity("Caroline")
+    carolina = world.entity("Carolina")
+    world.publish()
+    _add_observation(database_engine, caroline, "Caroline adopted a dog")
+    world.run()
+    assert world.jev.calls == []
+    requests = world.requests()
+    assert {caroline, carolina} <= set(requests)
+    assert all(row["failed_attempts"] == 0 for row in requests.values())
+    world.publish(caroline)  # the refresh publishes the new fact
+    world.run()
+    (call,) = world.jev.calls
+    sides = (call.state["entity_a"], call.state["entity_b"])
+    assert any("Caroline adopted a dog" in side["facts"] for side in sides)
+    assert world.requests() == {}
+
+
+def test_a_carried_claim_can_be_the_source(database_engine: Engine) -> None:
+    """§7.1 with D153: a current claim of a periodised lineage whose origin
+    version is gone but which a live version still carries is eligible, and
+    wins the claim_id order over a later live claim."""
+    from rememberstack.model import UploadRecord
+    from rememberstack.spine.document_catalog import DocumentCatalog
+
+    world = _World(database_engine)
+    caroline = world.entity("Caroline", facts=("Caroline attends a support group",))
+    other = world.entity("Caroline", key="caroline-2", facts=("Caroline paints",))
+    doc_id = uuid5(NAMESPACE_URL, f"d166:{_DEPLOYMENT}:policy/travel")
+
+    def ingest(content: bytes, key: str, start: datetime) -> Any:
+        content_hash = hashlib.sha256(content).hexdigest()
+        return DocumentCatalog(engine=database_engine).record_upload(
+            record=UploadRecord(
+                deployment_id=_DEPLOYMENT,
+                doc_id=doc_id,
+                source_kind="intranet",
+                source_ref="policy/travel",
+                source_uri="policy/travel",
+                title="Travel Policy",
+                content_hash=content_hash,
+                mime="text/markdown",
+                byte_size=len(content),
+                raw_uri=f"{doc_id}/{content_hash}/original.md",
+                versioning_mode="snapshot",
+                version_key=key,
+                effective_from=start,
+            ),
+            convert_component_version="d166-test",
+        )
+
+    origin = ingest(b"edition 1", "edition-1", datetime(2024, 1, 1, tzinfo=UTC))
+    current = ingest(b"edition 2", "edition-2", datetime(2026, 1, 1, tzinfo=UTC))
+    carried, live = sorted((uuid4(), uuid4()), key=lambda value: value.int)
+    with database_engine.begin() as connection:
+        chunks: dict[UUID, UUID] = {}
+        for version in (origin, current):
+            representation_id, chunk_id = uuid4(), uuid4()
+            chunks[version.version_id] = chunk_id
+            connection.execute(
+                text(
+                    "INSERT INTO document_representations (representation_id,"
+                    " deployment_id, version_id, route, status)"
+                    " VALUES (:r, :d, :v, 'passthrough', 'ready')"
+                ),
+                {"r": representation_id, "d": _DEPLOYMENT, "v": version.version_id},
+            )
+            connection.execute(
+                text(
+                    "UPDATE document_versions SET status = 'ready',"
+                    " current_representation_id = :r WHERE version_id = :v"
+                ),
+                {"r": representation_id, "v": version.version_id},
+            )
+            connection.execute(
+                text(
+                    "INSERT INTO chunks (chunk_id, deployment_id, doc_id, version_id,"
+                    " representation_id, ordinal, block_start, block_end,"
+                    " chunk_content_hash, extraction_input_hash, char_start,"
+                    " char_end, chunker_version) VALUES (:c, :d, :doc, :v, :r, 0, 0,"
+                    " 0, 'h', 'h', 0, 8, 'test')"
+                ),
+                {
+                    "c": chunk_id,
+                    "d": _DEPLOYMENT,
+                    "doc": doc_id,
+                    "v": version.version_id,
+                    "r": representation_id,
+                },
+            )
+        connection.execute(
+            text("UPDATE documents SET current_version_id = :v WHERE doc_id = :doc"),
+            {"v": current.version_id, "doc": doc_id},
+        )
+        connection.execute(
+            text(
+                "INSERT INTO claims (claim_id, deployment_id, doc_id, chunk_id,"
+                " claim_text, source_span, char_start, char_end, anchor_ok,"
+                " window_membership_ok, extractor_version)"
+                " VALUES (:c, :d, :doc, :chunk, :t, :t, 0, 1, true, true, 'd166')"
+            ),
+            {
+                "c": carried,
+                "d": _DEPLOYMENT,
+                "doc": doc_id,
+                "chunk": chunks[origin.version_id],
+                "t": "Caroline joined the support group in 2024",
+            },
+        )
+        for chunk_id in chunks.values():  # first read, then carried by reuse
+            connection.execute(
+                text(
+                    "INSERT INTO chunk_claims (deployment_id, chunk_id, claim_id,"
+                    " evidence_spans) VALUES (:d, :c, :claim,"
+                    ' CAST(\'[{"char_start": 0, "char_end": 4}]\' AS jsonb))'
+                ),
+                {"d": _DEPLOYMENT, "c": chunk_id, "claim": carried},
+            )
+        # the origin version goes; the claim stays current, carried by edition 2
+        connection.execute(
+            text(
+                "UPDATE document_versions SET deleted_at = now(), status = 'deleted'"
+                " WHERE version_id = :v"
+            ),
+            {"v": origin.version_id},
+        )
+        live_doc, live_chunk = uuid4(), uuid4()
+        seed_live_document_lineage(
+            connection=connection,
+            deployment_id=_DEPLOYMENT,
+            doc_id=live_doc,
+            chunk_ids=(live_chunk,),
+            label="d166-live",
+            title="conv-26 session (live)",
+        )
+        connection.execute(
+            text(
+                "INSERT INTO claims (claim_id, deployment_id, doc_id, chunk_id,"
+                " claim_text, source_span, char_start, char_end, anchor_ok,"
+                " window_membership_ok, extractor_version)"
+                " VALUES (:c, :d, :doc, :chunk, :t, :t, 0, 1, true, true, 'd166')"
+            ),
+            {
+                "c": live,
+                "d": _DEPLOYMENT,
+                "doc": live_doc,
+                "chunk": live_chunk,
+                "t": "Caroline went to the support group yesterday",
+            },
+        )
+        observation_id = connection.execute(
+            text(
+                "SELECT observation_id FROM observations WHERE subject_entity_id = :e"
+            ),
+            {"e": caroline},
+        ).scalar_one()
+        for claim_id, claim_doc in ((carried, doc_id), (live, live_doc)):
+            connection.execute(
+                text(
+                    "INSERT INTO observation_evidence (deployment_id, observation_id,"
+                    " claim_id, stance, normalizer_version, doc_id)"
+                    " VALUES (:d, :o, :c, 'supports', 'd166', :doc)"
+                ),
+                {
+                    "d": _DEPLOYMENT,
+                    "o": observation_id,
+                    "c": claim_id,
+                    "doc": claim_doc,
+                },
+            )
+    # the fixture is what it claims (after commit, which refreshes the
+    # deferred version-scope projection): carried, not visible
+    with database_engine.connect() as connection:
+        assert connection.execute(
+            text(
+                "SELECT EXISTS (SELECT 1 FROM v_memory_claim_carried_periodised"
+                " WHERE claim_id = :c)"
+                " AND NOT EXISTS (SELECT 1 FROM memory_v1.claims_live"
+                " WHERE claim_id = :c)"
+            ),
+            {"c": carried},
+        ).scalar_one()
+    world.publish(caroline, other)
+    world.run()
+    sent = [
+        side
+        for call in world.jev.calls
+        for side in (call.state["entity_a"], call.state["entity_b"])
+        if side["facts"] and "support group" in side["facts"][0]
+    ]
+    assert sent
+    for side in sent:
+        assert (
+            side["sources"][0]["claim"] == "Caroline joined the support group in 2024"
+        )
+        assert side["sources"][0]["document"] == "Travel Policy"
+
+
+def test_the_second_order_is_never_submitted_after_the_deadline(
+    database_engine: Engine, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """§4.2 with both orders and one call in flight: each order is its own
+    call, so the reverse order of a pair is not started once the budget is
+    spent; the half-asked pair stays queued without failure."""
+    from rememberstack.spine import identity_convergence as module
+
+    clock = _Clock()
+    monkeypatch.setattr(module, "time", clock)
+    world = _World(
+        database_engine,
+        auto_merge_enabled=False,
+        ask_both_orders=True,
+        jev_concurrency=1,
+        run_budget_s=25.0,
+    )
+    for n in range(3):
+        world.entity(f"Caroline {n}", aliases=("Caroline",))
+    world.publish()
+
+    def tick(left: str, right: str) -> None:
+        del left, right
+        clock.now += 10.0
+
+    world.script.side_effect = tick
+    report = world.run()
+    assert report.stopped_early is True
+    assert len(world.jev.calls) == 3  # ab, ba of the first pair; ab of the second
+    assert report.pairs_asked == 2
+    assert _count(database_engine, "SELECT count(*) FROM identity_pair_verdicts") == 1
+    requests = world.requests()
+    assert len(requests) == 3
+    assert all(row["failed_attempts"] == 0 for row in requests.values())
+    clock.now = 0.0
+    world.script.side_effect = None
+    world.run()
+    assert _count(database_engine, "SELECT count(*) FROM identity_pair_verdicts") == 3
+    assert len(world.jev.calls) == 3 + 4

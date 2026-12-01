@@ -76,11 +76,20 @@ class SelfHostOperations:
 
         Composes this container's deployment profile for the primary Jev
         client and records every provider call on the operational
-        surface-cost ledger, like the setup profile backfill.
+        surface-cost ledger, like the setup profile backfill. The stored
+        facts-layer gate is checked first, so a held deployment is refused
+        before any profile or Jev client is composed.
         """
         from rememberstack.profiles.selfhost import EngineSettings
         from rememberstack.profiles.selfhost import SelfHostProfile
         from rememberstack.spine.identity_convergence import converge_identities
+        from rememberstack.spine.identity_convergence import identity_convergence_held
+        from rememberstack.spine.identity_convergence import (
+            IdentityConvergenceHeldError,
+        )
+
+        if identity_convergence_held(engine=self._engine, deployment_id=deployment_id):
+            raise IdentityConvergenceHeldError(deployment_id=deployment_id)
         from rememberstack.spine.surface_cost import open_surface_scope
         from rememberstack.spine.surface_cost import SqlSurfaceCostRecorder
         from rememberstack.spine.surface_cost import SurfaceCallSite
