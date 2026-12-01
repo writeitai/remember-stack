@@ -58,6 +58,7 @@ from remember.issuer import fetch_issuer_metadata
 from remember.issuer import IssuerError
 from remember.issuer import same_origin
 from remember.mcp_tools import map_error
+from remember.mcp_tools._errors import write_outcome_unknown
 from remember.models import ConnectorCreate
 from remember.models import DocumentSearchFilters
 from remember.models import DocumentTagFilter
@@ -212,6 +213,13 @@ def main(argv: list[str] | None = None) -> int:
         OSError,
     ) as error:
         diagnostic = _command_error(error)
+        if args is not None and write_outcome_unknown(diagnostic.error.status_code):
+            action = _unknown_write_action(args)
+            if action is not None:
+                diagnostic = CommandFailure(
+                    error=replace(diagnostic.error, agent_action=action),
+                    exit_code=diagnostic.exit_code,
+                )
         report_error(
             error=diagnostic.error, machine=machine, key=getattr(args, "api_key", None)
         )
@@ -230,6 +238,33 @@ def main(argv: list[str] | None = None) -> int:
         parser.print_help()
     report_error(error=usage_failure("A command is required.").error, machine=machine)
     return 2
+
+
+def _unknown_write_action(args: argparse.Namespace) -> str | None:
+    """Tell callers what to inspect when a write may already have committed."""
+    if args.command == "ingest":
+        if args.allow_forgotten:
+            return (
+                "The ingest outcome is unknown. Check the document's version history."
+                " Decide afresh whether to re-add the document. Rerunning reads the file again."
+            )
+        return (
+            "The ingest outcome is unknown. Check the document's version history"
+            " before deciding whether to rerun. An earlier attempt may still commit."
+            " Rerunning reads the file again. Do not add a version key to a retry."
+        )
+    if args.command == "documents":
+        if args.documents_command in {"archive", "unarchive"}:
+            return (
+                "The archive state change has an unknown outcome. Check the document's"
+                " current archive state before deciding whether to rerun. Another caller may have changed it."
+            )
+        if args.documents_command == "set-references":
+            return (
+                "The reference write outcome is unknown. Check the version's reference"
+                " generations before deciding whether to rerun. Rerunning reads the file again."
+            )
+    return None
 
 
 def _command_error(error: Exception) -> CommandFailure:

@@ -22,6 +22,7 @@ host uses this one shape.
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from dataclasses import dataclass
 from dataclasses import replace
 import json
@@ -30,6 +31,8 @@ from typing import Final
 
 from pydantic import ValidationError
 
+from remember.mcp_tools._definitions import ARCHIVE_TOOL_NAMES
+from remember.mcp_tools._definitions import INGEST_TOOL_NAME
 from remember.query_sandbox.errors import SandboxRejection
 
 #: Open-query codes for which the same call can succeed later.
@@ -143,7 +146,90 @@ def layer_unavailable(*, layer: str, detail: str) -> ToolError:
     )
 
 
-def map_error(error: BaseException) -> ToolError:
+def write_outcome_unknown(status_code: int | None) -> bool:
+    """Whether a failed write may have reached commit."""
+    return status_code == 0 or (status_code is not None and 500 <= status_code < 600)
+
+
+def map_error(
+    error: BaseException,
+    *,
+    tool_name: str | None = None,
+    arguments: Mapping[str, object] | None = None,
+) -> ToolError:
+    """Map a failure and give write-specific guidance when the tool is known."""
+    mapped = _map_error(error)
+    if not write_outcome_unknown(mapped.status_code):
+        return mapped
+    if tool_name == INGEST_TOOL_NAME:
+        return replace(mapped, agent_action=_unknown_ingest_action(arguments or {}))
+    if tool_name in ARCHIVE_TOOL_NAMES:
+        return replace(
+            mapped,
+            agent_action=(
+                "Tell the user the archive state change has an unknown outcome."
+                " Do not resend. Another caller may have changed the archive state."
+                " Read its current state with search_documents (include_archived=true)"
+                " and report it to the user."
+            ),
+        )
+    return mapped
+
+
+def _unknown_ingest_action(arguments: Mapping[str, object]) -> str:
+    """Apply the D165 replay rules to the original tool arguments in order."""
+    action = "Tell the user the ingest outcome is unknown. Do not resend automatically."
+    if arguments.get("allow_forgotten") is True:
+        return (
+            action + " The request used allow_forgotten=true. Ask the user to decide"
+            " again whether to re-add the document."
+        )
+    # Tool arguments do not prove that the document survived. The agent must
+    # apply this condition before the guidance specific to each body mode.
+    action += (
+        " If you cannot establish that the same doc_id has been retained since"
+        " the first attempt, ask the user to decide again."
+    )
+    path = arguments.get("path")
+    version_key = arguments.get("version_key")
+    if isinstance(path, str) and path:
+        path_label = json.dumps(path, ensure_ascii=False)
+        key_label = (
+            f" and version_key {json.dumps(version_key, ensure_ascii=False)}"
+            if isinstance(version_key, str) and version_key
+            else ""
+        )
+        return (
+            action + f" The file at {path_label} may have changed."
+            f" Report the path{key_label} to the user. Do not resend."
+        )
+    if (
+        isinstance(version_key, str)
+        and version_key
+        and (
+            isinstance(arguments.get("text"), str)
+            or isinstance(arguments.get("content_base64"), str)
+        )
+    ):
+        return (
+            action + " If this version_key was reserved for this write and the same"
+            " doc_id is retained, resending exactly the same call cannot create a"
+            " second version for that key. Tell the user that a replay re-resolves"
+            " tag selectors at registration and re-applies tags, names and effective"
+            " periods. It can assign a different tag or undo an intervening change."
+            " Ask the user to decide, or decide only if you can serialize every"
+            " write to the document until earlier attempts can no longer commit"
+            " and keep tag bindings stable through registration. A version_key_conflict"
+            " for that reserved key means an attempt committed as version_id."
+            " Read the current version separately."
+        )
+    return (
+        action + " Do not add a version_key to a retry. Version history shows commits"
+        " so far. An earlier attempt may still commit. Ask the user to decide whether to resend."
+    )
+
+
+def _map_error(error: BaseException) -> ToolError:
     """Map any failure of a tool call into the envelope.
 
     - An HTTP-style error (``status_code`` and ``detail`` attributes, such as

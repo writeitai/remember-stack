@@ -211,8 +211,16 @@ Uploads one file and prints the new version as JSON:
 {"deployment_id":"…","doc_id":"…","version_id":"…","content_hash":"…","created":true,"mime":"text/markdown","title":"…","versioning_mode":"snapshot","parked":null,"version_key":null}
 ```
 
-`created` is `false` when these exact bytes are already stored for the same
-document; nothing is processed again.
+`created: false` means the call returned an existing version. It can still
+apply names, tags and effective periods.
+
+After a `5xx`, timeout or lost reply, check the document's version history
+before deciding whether to rerun. Rerunning reads `FILE` again. Keep the
+original version key and parameters if you can establish the original bytes,
+the same retained document and stable tag bindings through registration.
+Serialize all writes until earlier attempts can no longer commit. Leave a
+keyless request keyless. For `--allow-forgotten`, decide afresh whether to
+re-add it. See [Retrying ingest](/docs/reference/http-api/ingest#retrying-ingest).
 
 | Flag | Default | Meaning |
 |---|---|---|
@@ -220,7 +228,7 @@ document; nothing is processed again.
 | `--filename` | the file's own name | The name the document is stored under. The media type still comes from `FILE`'s extension unless you pass `--mime`. |
 | `--mime` | from the file's extension (`.md` is `text/markdown`, `.pdf` is `application/pdf`; the full table is in [Ingest files](/docs/guides/ingest-files#the-mime-type)), else `application/octet-stream` | Media type. The engine processes only types it has a converter for; see [File formats and converters](/docs/self-hosting/converters). |
 | `--title` | none | Human title. |
-| `--source-kind`, `--source-ref` | none | The document's stable identity. Give both or neither. Re-ingesting with the same pair makes a new version of the same document. |
+| `--source-kind`, `--source-ref` | none | The document's stable identity. Give both or neither. New versions for the same pair belong to that document. |
 | `--source-modified-at` | none | When the source last changed, for example `2026-11-20T14:03:11+01:00` from `git log --format=%cI`. Needs `--source-kind`/`--source-ref`. |
 | `--versioning-mode` | `snapshot` | `snapshot` or `living`; `living` needs `--source-kind`/`--source-ref`. See [Updating a source](/docs/concepts/updating-sources). |
 | `--source-version-ref` | none | The source system's revision label. Needs `--source-kind`/`--source-ref`. |
@@ -376,6 +384,10 @@ support again. A document that is not archived prints zero counts. See
 Both need a `write` credential. For a document that does not exist, both
 print `error: API 404: document_not_found` and exit with status 1.
 
+If the outcome is unknown, check the current archive state with
+`remember documents search --doc-id DOC_ID --include-archived` before deciding
+whether to rerun. Another caller may have changed the state in between.
+
 ```bash
 remember documents archive a1f3e0b4-1c2d-5e6f-8a9b-0c1d2e3f4a5b
 remember documents unarchive a1f3e0b4-1c2d-5e6f-8a9b-0c1d2e3f4a5b
@@ -446,6 +458,10 @@ per line. Blank lines are ignored. An empty file supplies an empty set.
 `reference-generations` prints the version's generations newest first,
 including their status and validation errors. Check for an `active` generation
 after submitting a set.
+
+If the write's outcome is unknown, use `reference-generations` before deciding
+whether to rerun. Rerunning `set-references` reads the file again. Sending the
+active set can cancel a different set that was made pending in the meantime.
 
 #### Effective periods
 

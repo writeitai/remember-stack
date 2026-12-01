@@ -225,9 +225,8 @@ Success result:
 }
 ```
 
-`created: false` means these exact bytes were already stored; no new
-processing starts, and one readiness check tells the agent whether the
-content is already available.
+`created: false` means ingest returned the existing latest version. Check
+readiness for that version. The call can still apply names, tags and periods.
 
 `parked: "no_route"` means the file's conversion is parked waiting for a
 conversion route for its media type. The bytes are stored, but they are not
@@ -239,6 +238,9 @@ instead of polling readiness.
 The server does not check body size itself. The deployment refuses a body
 over its limit, and the tool returns `body_too_large`.<Cloud> remember.dev's limit is
 in [Limits](/docs/cloud/limits).</Cloud>
+
+If the reply is lost, follow [Write outcomes](#write-outcomes) before sending
+another change to the document.
 
 #### Ingest from a path
 
@@ -670,7 +672,7 @@ them. Every tool returns the same JSON:
 | `code` | A stable code: the deployment's own code when it sent one (SQL query errors, `rate_limited`), else one of the codes below. |
 | `status_code` | The deployment's HTTP status. `0` when no answer arrived; `null` when the call never reached the deployment (the server refused it itself). |
 | `detail` | What went wrong. |
-| `retryable` | Whether the same call can succeed later. |
+| `retryable` | Whether the error is considered transient. Follow `agent_action` before resending a write. |
 | `agent_action` | What the agent should do next. |
 | `retry_after` | Seconds to wait, when the deployment said. |
 | `reason_code`, `request_id` | Present only when known. |
@@ -701,12 +703,38 @@ them. Every tool returns the same JSON:
 | `insufficient_permission` | 403 | no | The key may not do this on this deployment. |
 | `rate_limited` | 429 | yes | The key or the deployment sent too many requests; wait `retry_after` seconds. |
 | `concurrency_limited` | 429 | yes | Too many calls at once; wait `retry_after` seconds. |
-| `transport_error` | 0 | yes | No answer from the deployment. |
+| `object_store_unavailable` | 503 | yes | The object store failed. Back off on reads. For writes, follow `agent_action`. |
+| `transport_error` | 0 | yes | No answer from the deployment. Back off on reads and report uncertain write outcomes. |
 | SQL query codes | as sent | as the code | A SQL query tool failed; the codes are in [Errors and status codes](/docs/reference/errors). |
 | `engine_client_error` | the 4xx status | no | Any other 4xx from the deployment. |
-| `engine_unavailable` | the 5xx status | yes | A 5xx from the deployment. Retry 3–5 times with back-off (2 s to 30 s); then report an outage. |
+| `engine_unavailable` | the 5xx status | yes | A `5xx` from the deployment or bridge. For reads, retry 3–5 times with back-off (2 s to 30 s), then report an outage. For writes, follow `agent_action`. |
 | `local_backend_error` | `null` | no | The deployment's answer did not match the expected shape. |
 | `internal_error` | `null` | no | An unexpected failure in the server. |
+
+### Write outcomes
+
+A `5xx`, timeout or dropped connection leaves the outcome unknown. A
+gateway `502` or `504` can arrive while the engine is still processing the
+request. `ingest` reports the uncertainty in `agent_action` and gives guidance
+from the original arguments.
+
+1. If the call used `allow_forgotten=true` or the agent cannot establish that
+   the same `doc_id` has been retained, the user must decide again.
+2. If the body was a `path`, report the path and any key. The file may have
+   changed. Do not resend it.
+3. If the body was inline and the key was reserved for this write, resending
+   the exact call cannot duplicate that key in the retained document. It can
+   reapply tags, names and effective periods. Tag selectors are resolved again
+   at registration. Report this to the user and do not resend automatically.
+   A replay requires serialized writes through retry resolution and stable
+   tag bindings through registration. A conflict for the reserved key and
+   original payload names the version that committed. Read current state separately.
+4. If there was no key, do not add one or resend automatically. Version
+   history shows commits so far. Ask the user whether to resend.
+
+For `archive_document` and `unarchive_document`, read the current archive
+state with `search_documents` and `include_archived: true`, then report it.
+Another caller can have changed that state. See [Retrying ingest](/docs/reference/http-api/ingest#retrying-ingest).
 
 <Cloud>
 
@@ -752,7 +780,7 @@ agent names the project per call, with the `project` tool argument) and
 | `401` | A JSON-RPC error telling you to run `remember login`. |
 | `403` | A JSON-RPC error with the remote's message. |
 | `429` on a tool call | The `rate_limited` tool error, with `retry_after` when the remote sent `Retry-After`. |
-| Network failure, `5xx` | A JSON-RPC error for that request; the bridge keeps running. |
+| Network failure, `5xx` | Ingest, archive and unarchive get a tool error with [write-outcome guidance](#write-outcomes). Other calls receive a JSON-RPC error. The bridge keeps running. |
 | `--read-only` | Passes only the memory tools that read and that the remote marks `readOnlyHint: true`. Every other tool, including the remote's own tools, is left out of `tools/list`, and a call to it is refused without being sent. |
 
 </Cloud>

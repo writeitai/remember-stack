@@ -73,19 +73,22 @@ attribution, which travels in headers so that it never lands in access logs.
 ### What identifies a document
 
 Without `source_kind` and `source_ref`, the file's content is its identity:
-the document id is derived from the SHA-256 of the bytes. Sending the same
-bytes again is a no-op, and different bytes are a different document. Sending
-the bytes of an [archived](#post-documentsdoc_idarchive) document again is a
-no-op too: it stays archived until you
-[unarchive](#post-documentsdoc_idunarchive) it.
+the document ID is derived from the SHA-256 of the bytes. You can explicitly
+address that same document with `source_kind=upload` and `source_ref` set to
+the hash. For example, an explicit upload of B using A's hash as `source_ref`
+appends B to A's document. Uploading A again with no source pair then
+appends A after B.
 
 With `source_kind` and `source_ref`, the pair is the identity. Use it for
 anything that changes over time — a spec that gets edited, a page in another
 system — so that each change becomes a new version of the same document:
 
-- bytes identical to the document's latest version: no-op, `"created": false`;
-- changed bytes: a new version, `"created": true`;
-- bytes that match only an older version (a revert): a new version.
+Without a `version_key`, bytes matching the document's latest registered
+version return `"created": false` if that version has not been deleted. This
+also leaves an [archived](#post-documentsdoc_idarchive) document archived.
+Otherwise the request creates a version, including when its bytes match only
+an older version (a revert). A new version brings an archived document back.
+See [Retrying ingest](#retrying-ingest) for what to do when a reply is lost.
 
 `versioning_mode` says what a new version means for the old one. `snapshot`
 (the default) keeps what earlier versions said as testimony. `living` treats
@@ -118,7 +121,8 @@ see [Time](/docs/concepts/time#when-a-version-is-in-force).
 - The same period declared again is a no-op. The same start with a different
   end replaces the earlier end.
 - A start that another version of the document already declares is refused
-  with `409` `effective_period_conflict`, and nothing is stored.
+  with `409` `effective_period_conflict`. The catalog transaction rolls back.
+  An unregistered copy of the original can remain in object storage.
 
 Once a document has a declared period, every time-scoped read selects its
 versions by period instead of by "newest processed version"; see
@@ -129,19 +133,50 @@ withdraw periods later with
 `version_key` names a version permanently, so that a
 [pinned reference](#put-documentsdoc_idversionsversion_idreferences) can
 point at exactly that edition. One version has at most one key, and a key
-names one version for good, even after that version is deleted:
+names one version within the retained document, even after that version is deleted.
 
 - a key the document has not used yet always creates a new version, even when
   the bytes equal the latest version's (two editions with identical text are
   two versions);
-- the key of the latest version, sent again with the same bytes, is a retry:
+- the key of the live latest version, sent again with the same bytes, returns
   `"created": false`;
-- any other use of an existing key (different bytes, or the key of an older
-  version) is refused with `409` `version_key_conflict`, naming the version
+- using the key with different bytes, or reusing the key of an older or deleted
+  version, is refused with `409` `version_key_conflict`, naming the version
   that owns the key. To put an older edition back in force, declare a period
   on that version instead.
 
 Without `version_key`, ingest behaves as described above.
+
+### Retrying ingest
+
+A `5xx`, timeout or dropped connection leaves the outcome unknown. The engine
+can commit and then return `503` if it fails to clean up a duplicate original.
+Check the version history. It shows what has committed so far. A gateway
+`502` or `504` can arrive while an earlier attempt is still running, even if a
+later attempt succeeds.
+
+- Serialize all writes to the document, including tags, periods, references,
+  archive changes and retries. Wait for a terminal reply from the engine or
+  equivalent evidence that every earlier attempt can no longer commit. If A's
+  reply is lost and B commits in between, retrying A without a key can append A
+  again. `created: false` describes the version found at registration.
+- For a write you may need to replay, reserve a unique `version_key` before
+  the first send. This requires an explicit source pair. Reuse exactly the
+  original bytes, key and other parameters. A key that is still unused can
+  create a version, even if something else committed in the meantime. If the
+  key was reserved for this write and the payload stayed the same, a
+  `version_key_conflict` names the version that committed. Read separately to
+  see whether it is still latest. Adding a key to a keyless retry creates a
+  new version.
+- A no-op can apply names, tags and periods again. It can also queue
+  conversion after a component update. Tag selectors must keep resolving to
+  the same tags through registration. Prefer tag IDs and confirm they remain
+  registered. An unregistered ID can match another tag's name. If the original
+  bytes or stable bindings cannot be established, report the uncertain outcome
+  and decide afresh.
+- A hard forget erases the versions and their keys. Drop pending retries for
+  forgotten documents. A request with `allow_forgotten=true` can re-add content
+  that was forgotten in the meantime. Make a fresh decision before sending it again.
 
 ### What the first ingest fixes
 
@@ -169,11 +204,10 @@ Each version records the names it was ingested under: `filename`, the
 `title` you sent (not the stem of `filename`), and `source_path`. A converter
 can add what the file itself declares, such as an HTML page's `<title>`.
 
-Sending the same bytes again under a different `filename`, `title` or
-`source_path` is still a no-op (`"created": false`), but the engine records
-the new name next to the old ones. A parameter you leave out does not count
-as a change. The document's own `title` in the response does not change: it
-stays the one set by the first ingest.
+When version selection returns the existing version, a different `filename`,
+`title` or `source_path` records the new name next to the old ones. A parameter
+you leave out does not count as a change. The document keeps the `title` set
+by the first ingest.
 
 [`POST /documents/search`](#post-documentssearch) finds a document by any of
 these names.
@@ -187,17 +221,17 @@ uploading the same file reach the same document), so each caller's tags are
 kept. Change or remove tags with
 [`POST /documents/{doc_id}/tags`](#post-documentsdoc_idtags).
 
-Tags never decide whether a version is created. Sending bytes identical to
-the latest version with new tags adds the tags and is still a no-op
-(`"created": false`); a new `version_key` still creates a version, as
-without tags. Tags are not part of what is
-processed, so adding them starts no work.
+Tags never decide whether a version is created. They are added even if
+the call returns `"created": false`. Adding tags itself starts no work.
 
-Every tag must be registered first. If any is not, the whole ingest is
-refused with `422` `unknown_tag`, naming every unregistered tag, before the
-bytes or any record are stored. A document carries at most 64 tags; an
-ingest that would pass that is refused with `409` `tag_limit_exceeded`, also
-before anything is stored.
+Ingest checks that every selector resolves to a registered tag and that the
+document would carry at most 64 tags before writing the bytes. It checks again
+at registration. A selector that no longer resolves gives `422` `unknown_tag`.
+If the limit has been reached in the meantime, the result is `409`
+`tag_limit_exceeded`. A refusal at registration leaves no new version or
+tag assignment and can leave an unregistered copy of the original. If a
+replacement tag took the same name after preflight, ingest can succeed and
+assign the replacement.
 
 ### Adding forgotten content back
 
@@ -259,27 +293,34 @@ for it; it will not become ready on its own.
 
 ### Errors
 
+When registration refuses an ingest, its catalog transaction rolls back and
+it queues no work. The original may already have been written. A hard forget
+of that document sweeps unregistered originals under its prefix. Forgetting a
+different document that holds the same bytes does not reach that prefix. If
+the refused ingest was the first for its source, there is no document row and
+forgetting its would-be `doc_id` returns `404`.
+
 | Status | `detail` | Cause |
 |---|---|---|
 | `411` | `length_required` | The deployment caps bodies and the request has no `Content-Length`. |
 | `413` | `body_too_large` | The body is over the deployment's cap. |
-| `409` | `{"code": "document_forgotten", "forget_id": …, "forgotten_at": …}` | These bytes, or this `source_kind` and `source_ref`, belong to a document this deployment forgot. Checked before any byte is stored and again when the version is registered. Do not retry; to add the content back on purpose, see [Adding forgotten content back](#adding-forgotten-content-back). |
-| `409` | `{"code": "forget_not_complete", "forget_id": …}` | `allow_forgotten=true`, but the matching forget is still `erasing`. Nothing was stored. Retry after [`GET /forgets/{forget_id}`](#get-forgetsforget_id) shows another status. |
-| `409` | `{"code": "version_key_conflict", "message": …, "version_id": …, "version_key": …}` | The `version_key` already names another version of this document (`version_id`), or names the latest version but the bytes differ. Nothing was stored. |
-| `409` | `{"code": "effective_period_conflict", "message": …, "version_id": …, "effective_from": …}` | Another version of this document (`version_id`) already declares this `effective_from`. Nothing was stored. |
-| `409` | `{"code": "tag_limit_exceeded", "message": …}` | The document would carry more than 64 tags. Nothing was stored. |
-| `422` | `{"code": "unknown_tag", "message": "unknown tags: …", "tags": […]}` | A tag in `tags` is not registered. `tags` lists every unregistered one as you sent it. Nothing was stored. |
+| `409` | `{"code": "document_forgotten", "forget_id": …, "forgotten_at": …}` | These bytes or this source pair belong to a forgotten document. The engine checks before writing the bytes and again at registration. No version was recorded. See [Adding forgotten content back](#adding-forgotten-content-back) to make a new re-add decision. |
+| `409` | `{"code": "forget_not_complete", "forget_id": …}` | The matching forget is still `erasing`. No version was recorded. Check [`GET /forgets/{forget_id}`](#get-forgetsforget_id) before deciding whether to re-add the content. |
+| `409` | `{"code": "version_key_conflict", "message": …, "version_id": …, "version_key": …}` | The key names an older or deleted version, or the latest version's bytes differ. No version was recorded. The result names the key's owner. See [Retrying ingest](#retrying-ingest). |
+| `409` | `{"code": "effective_period_conflict", "message": …, "version_id": …, "effective_from": …}` | Another version of this document (`version_id`) already declares this `effective_from`. No version was recorded. |
+| `409` | `{"code": "tag_limit_exceeded", "message": …}` | The document would carry more than 64 tags, at preflight or registration. No version was recorded. |
+| `422` | `{"code": "unknown_tag", "message": "unknown tags: …", "tags": […]}` | A selector does not resolve at preflight or registration. `tags` lists the unresolved selectors as sent. No version was recorded. |
 | `422` | `source_kind and source_ref must be supplied together` | Only one of the pair was sent. |
 | `422` | `source timestamps, revisions, living mode, version keys and effective periods require source_kind/source_ref` | `source_modified_at`, `source_version_ref`, `versioning_mode=living`, `version_key` or `effective_from` without a source identity. |
 | `422` | `source_modified_at must be timezone-aware (include Z or a numeric UTC offset)` | The timestamp has no offset. The same message names `effective_from` or `effective_until` for those parameters. |
 | `422` | `effective_until requires an earlier effective_from` | `effective_until` without `effective_from`, or not later than it. |
-| `422` | `{"code": "effective_time_requires_snapshot", "message": …}` | A period with `versioning_mode=living`, or for a document that was first ingested as `living`. |
+| `422` | `{"code": "effective_time_requires_snapshot", "message": …}` | A period with `versioning_mode=living`, or for a document that was first ingested as `living`. In the second case the original may already have been written. |
 | `422` | `X-Ingest-Principal-Kind and X-Ingest-Principal-Ref must be supplied together` | Trusted attribution with only one header. |
 | `422` | `invalid_ingest_principal` | Trusted attribution with an unknown kind or a malformed reference. |
 | `422` | `content_type_mismatch` | The declared MIME contradicts a content class identified from the bytes. No original or catalog row is written. |
 | `422` | `ambiguous_office_format` | Legacy Office container bytes name no single Word, Excel or PowerPoint document. |
 | `422` | validation list | `filename` or `mime` missing or empty, or another parameter malformed. |
-| `503` | `{"code": "object_store_unavailable", "message": "object store temporarily unavailable", "retryable": true}` | Transient failure talking to the object store. Retrying an identical ingest with back-off is safe because ingest is idempotent by content; a `503` can arrive after commit, in which case the retry still converges and may answer `created: false`. |
+| `503` | `{"code": "object_store_unavailable", "message": "object store temporarily unavailable", "retryable": true}` | Transient object-store failure. The write's outcome is unknown. See [Retrying ingest](#retrying-ingest). |
 
 <Cloud>
 
@@ -832,17 +873,18 @@ The counts describe what this call changed.
 
 ### Archiving twice
 
-An archive is all or nothing: the document is archived and its evidence
-updated in one step, or nothing changes. Archiving an archived document
-answers `200` with the same `archived_at` and zero counts, so retrying after a
-timeout is safe.
+The engine archives the document and updates its evidence in one database
+transaction. It publishes the corpus change after commit. Archiving an
+already archived document returns `200` with the same `archived_at` and zero
+counts. After a `5xx`, timeout or lost reply, check the current archive state.
+A replay can undo an intervening unarchive. Only replay if you serialize
+writes to the document until earlier attempts can no longer commit.
 
 ### Bringing a document back
 
 - [`POST /documents/{doc_id}/unarchive`](#post-documentsdoc_idunarchive) undoes
   the archive exactly.
-- Ingesting bytes identical to the latest version changes nothing
-  (`"created": false`): the document stays archived.
+- An ingest that returns `"created": false` leaves the document archived.
 - Ingesting a new version (`"created": true`) brings the document back as
   ordinary ingest. Sections whose text did not change reuse their claims
   instead of being extracted again.
@@ -924,6 +966,10 @@ as archiving.
 ```
 
 Unarchiving a document that is not archived answers `200` with zero counts.
+The engine commits the change before publishing it. After a `5xx`, timeout
+or lost reply, read the current archive state before deciding whether to
+resend. An unarchive replay can undo a newer archive. Only replay if you
+serialize writes to the document until earlier attempts can no longer commit.
 
 ### Errors
 
@@ -1310,6 +1356,13 @@ intent: its newest set that is neither rejected nor replaced.
   active set stays.
 - **Any other set** is recorded as a new `pending` generation and replaces
   every older pending one: `outcome` is `created`.
+
+After a `5xx`, timeout or lost reply, inspect the version's
+[reference generations](#get-documentsdoc_idversionsversion_idreferences)
+before deciding whether to resend. Only replay if you serialize writes to
+that target until earlier attempts can no longer commit. If A is active and
+another writer made B pending, resending A cancels B. Resending a rejected
+set can record a new rejected generation.
 
 A pending set is checked against the version's sections and then made
 active by the pipeline's `crossref` stage, in one step that also retires the

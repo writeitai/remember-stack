@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import {readFileSync,mkdtempSync,writeFileSync,rmSync} from 'node:fs';
 import {join} from 'node:path';
 import {tmpdir} from 'node:os';
-import {AccountApi,Client,InputValidationError,MemoryClient} from '../dist/index.js';
+import {AccountApi,Client,InputValidationError,MemoryApiError,MemoryClient,VersionKeyConflict} from '../dist/index.js';
 const fixture=JSON.parse(readFileSync(new URL('./fixtures/python-methods.json',import.meta.url)));
 const inventory=JSON.parse(readFileSync(new URL('../contracts/parity.json',import.meta.url)));
 
@@ -46,7 +46,12 @@ for(const scenario of fixture.failures)test(`${scenario.typescriptMethod}: share
     await assert.rejects(client[scenario.typescriptMethod](options),error=>{
       assert.equal(error.name,scenario.error.class);assert.equal(error.statusCode,scenario.error.statusCode);
       if(scenario.variant.startsWith('admission')||scenario.variant==='layer-unavailable')assert.equal(error.detail,scenario.error.detail);
-      for(const key of ['code','retryable','requestId','retryAfter','layer'])assert.equal(error[key]??null,scenario.error[key]??null);
+      if (scenario.error.class === 'VersionKeyConflict') {
+        assert(error instanceof VersionKeyConflict);
+        assert(error instanceof MemoryApiError);
+        assert.equal(error.detail, scenario.error.detail);
+      }
+      for(const key of ['code','retryable','requestId','retryAfter','layer','versionId','versionKey'])assert.equal(error[key]??null,scenario.error[key]??null);
       return true;
     });assert.equal(calls,1);
   }finally{client.close();}

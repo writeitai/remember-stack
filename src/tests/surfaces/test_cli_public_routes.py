@@ -394,6 +394,72 @@ def test_invalid_reference_reports_the_line_without_writing(
 
 
 @pytest.mark.parametrize(
+    ("command", "method", "status", "inspection", "rereads_file"),
+    [
+        (["ingest", "INPUT_FILE"], "ingest", 503, "version history", True),
+        (
+            ["ingest", "INPUT_FILE", "--allow-forgotten"],
+            "ingest",
+            0,
+            "Decide afresh",
+            True,
+        ),
+        (
+            ["documents", "archive", _DOC],
+            "archive_document",
+            504,
+            "current archive state",
+            False,
+        ),
+        (
+            ["documents", "unarchive", _DOC],
+            "unarchive_document",
+            0,
+            "current archive state",
+            False,
+        ),
+        (
+            ["documents", "set-references", _DOC, _VERSION, "INPUT_FILE"],
+            "set_references",
+            502,
+            "reference generations",
+            True,
+        ),
+    ],
+    ids=["ingest", "re-add", "archive", "unarchive", "set-references"],
+)
+def test_cli_unknown_write_reports_what_to_check_before_rerunning(
+    command: list[str],
+    method: str,
+    status: int,
+    inspection: str,
+    rereads_file: bool,
+    client: MagicMock,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    path = tmp_path / "input.ndjson"
+    path.write_text(json.dumps(_REFERENCE) + "\n", encoding="utf-8")
+    args = [str(path) if arg == "INPUT_FILE" else arg for arg in command]
+    sdk_call = getattr(client, method)
+    sdk_call.side_effect = client_module.MemoryApiError(
+        detail="unavailable",
+        status_code=status,
+        code="object_store_unavailable" if status == 503 else None,
+    )
+
+    assert cli.main([*args, "--json"]) == 1
+    output = capsys.readouterr()
+    error = json.loads(output.err)["error"]
+    assert output.out == ""
+    assert error["status_code"] == status and error["retryable"] is True
+    action = error["agent_action"]
+    assert "unknown" in action and inspection in action and "back-off" not in action
+    assert ("reads the file again" in action) is rereads_file
+    sdk_call.assert_called_once()
+
+
+@pytest.mark.parametrize(
     ("options", "statuses", "sleeps", "error_code"),
     [
         (["--require-p3"], ["dead_letter"], [], None),

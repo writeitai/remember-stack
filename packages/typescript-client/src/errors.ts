@@ -42,6 +42,17 @@ export class RateLimited extends MemoryApiError {
     this.retryAfter = options.retryAfter;
   }
 }
+/** The version key already belongs to versionId in this document. */
+export class VersionKeyConflict extends MemoryApiError {
+  readonly versionId: string;
+  readonly versionKey: string;
+  /** Bind the key and its owning version from the 409 response. */
+  constructor(options: { detail: string; versionId: string; versionKey: string }) {
+    super({ detail: options.detail, statusCode: 409, code: 'version_key_conflict' });
+    this.versionId = options.versionId;
+    this.versionKey = options.versionKey;
+  }
+}
 /** The read needs a processing layer (claims or facts) the deployment does not serve; check processingLayers(). */
 export class LayerUnavailable extends MemoryApiError {
   readonly layer: string;
@@ -51,7 +62,7 @@ export class LayerUnavailable extends MemoryApiError {
     this.layer = layer;
   }
 }
-/** The call named tags the deployment has not registered (D156); nothing was stored. */
+/** Some tag selectors did not resolve. Ingest can have already written the original. */
 export class UnknownTag extends MemoryApiError {
   readonly tags: readonly string[];
   /** Bind every unregistered tag as the call gave it, with code unknown_tag. */

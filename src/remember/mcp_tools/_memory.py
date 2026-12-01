@@ -237,7 +237,7 @@ def handle_memory_write_tool(
     except ToolArgumentError as error:
         return error_result(error.error)
     except Exception as error:  # noqa: BLE001 — mapped at the MCP wire boundary
-        mapped = map_error(error)
+        mapped = map_error(error, tool_name=name, arguments=arguments)
         # Failures never disappear: unexpected / local-backend defects keep a
         # full traceback at the MCP wire boundary (core value 6).
         if mapped.code in {"internal_error", "local_backend_error"}:
@@ -297,7 +297,7 @@ def handle_archive_tool(
                     agent_action="Do not retry. Check the doc_id with the user.",
                 )
             )
-        mapped = map_error(error)
+        mapped = map_error(error, tool_name=name)
         if mapped.code in {"internal_error", "local_backend_error"}:
             logger.exception("MCP tool %s failed with %s", name, mapped.code)
         return error_result(mapped)
@@ -1179,9 +1179,8 @@ def _ingest_success_payload(*, ingested: IngestedVersion) -> dict[str, object]:
         )
     else:
         guidance = (
-            "Ingest was a content-hash no-op (created=false): this version already"
-            " exists and no new pipeline run was started. An earlier run of the"
-            " same bytes may still be processing. Call pipeline_readiness with"
+            "Ingest returned the existing version (created=false). Its bytes may"
+            " still be processing. Call pipeline_readiness with"
             " pipeline/p1/live_graph required and p3=false: ready=true means the"
             " content is already recallable; otherwise keep polling it with the"
             " same algorithm as a new ingest (every 30–60s, floor ~15s, escalate"

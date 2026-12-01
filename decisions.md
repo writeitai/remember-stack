@@ -8961,7 +8961,7 @@ is recorded separately as an unchosen proposal with its adoption trigger.
 
 ## D165. Classify transient object-store failures as `ObjectStoreUnavailableError`
 
-**Status:** accepted; implemented. **Date:** 2026-11-29. **Amended 2026-12-01 (proposed):** the
+**Status:** accepted; implemented. **Date:** 2026-11-29. **Amended 2026-12-01 (accepted; implemented):** the
 "retrying `POST /ingest` is safe" clause below is replaced by the retry contract in the note at the
 end of this entry.
 **Extends:** D158 (adds the HTTP and in-process MCP `object_store_unavailable` boundaries).
@@ -9010,14 +9010,15 @@ and component versions are unchanged.
 [Error reporting contract (D158)](plan/designs/error_reporting_contract_design.md) ·
 [E0 files & corpus filesystem](plan/designs/e0_files_design.md)
 
-> **Amended 2026-12-01 (retry contract; proposed).** The clause above saying that retrying a
+> **Amended 2026-12-01 (retry contract, accepted; implemented).** The clause above saying that retrying a
 > failed `POST /ingest` is safe is historical. Replacement: ingest has no request identity;
 > every request (a retry or a delayed earlier attempt) is decided on its own when it commits.
 > Without a `version_key` it is a no-op exactly when the lineage's latest version is live with
 > the same bytes, so callers may rely on a keyless retry being a no-op only if every earlier
-> attempt has finished and no other write committed since. Every caller rule assumes the
-> caller serializes all writes to a document (ingest, retries, metadata changes) until earlier
-> attempts can no longer commit; otherwise writes are unordered. With a key (D140) at most one version per key exists
+> attempt has finished and no other write committed since. Every caller rule assumes serialized
+> writes to the document (ingest, retries, metadata changes) until earlier attempts can no longer
+> commit, and stable tag bindings through registration (§6.1). Without serialization, writes are
+> unordered. With a key (D140) at most one version per key exists
 > within a retained `doc_id`, and a retry creates it, is a no-op while it is the live latest,
 > or answers `409` `version_key_conflict` naming the owner. Callers whose writes can end
 > ambiguously choose the key (which needs an explicit source pair) before the first send, never

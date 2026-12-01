@@ -15,6 +15,7 @@ from collections.abc import Sequence
 from datetime import datetime
 import json
 from pathlib import Path
+import re
 import time
 from typing import cast
 from typing import Final
@@ -45,6 +46,7 @@ from remember.errors import PipelineDeadLettered
 from remember.errors import RateLimited
 from remember.errors import redact_diagnostic
 from remember.errors import UnknownTag
+from remember.errors import VersionKeyConflict
 from remember.http_routes import is_read_route
 from remember.issuer import fetch_issuer_metadata
 from remember.issuer import IssuerError
@@ -110,6 +112,9 @@ _ModelT = TypeVar("_ModelT", bound=BaseModel)
 _TAG_ERROR_CODES: Final = frozenset({"conflict", "tag_limit_exceeded"})
 _FORGET_ERROR_CODES: Final = frozenset({"document_forgotten", "forget_not_complete"})
 _READINESS_RETRYABLE_STATUSES: Final = frozenset({502, 503, 504, 524})
+_WIRE_UUID: Final = re.compile(
+    r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}", re.IGNORECASE
+)
 
 _QUERY_ERROR_HTTP_STATUS: Final[dict[str, int]] = {
     "saved_query_not_found": 404,
@@ -1022,7 +1027,8 @@ class MemoryClient:
         ``version_key`` is your immutable name for this version, unique within
         the document: a new key always creates a version (even for bytes equal
         to the latest), and an existing key is accepted only when re-sending
-        the latest version's bytes (``MemoryApiError`` 409 otherwise).
+        its bytes while it is the live latest version. Otherwise the engine
+        refuses with :class:`VersionKeyConflict`.
         ``effective_from`` and optional ``effective_until`` declare when this
         version's text is in force (half-open); without an end it lasts
         until the next declared start. Both need ``source_kind``/``source_ref``
@@ -1031,8 +1037,9 @@ class MemoryClient:
 
         ``tags`` adds registered tags (names or ids) to the document's tags
         (D156); an ingest never removes a tag and tags never decide whether a
-        version is created. Any unregistered tag raises :class:`UnknownTag`
-        and nothing is stored.
+        version is created. A selector that does not resolve raises
+        :class:`UnknownTag`. At registration this can leave an unregistered
+        copy of the original in object storage.
 
         Content of a forgotten document is refused with ``MemoryApiError``
         409 ``document_forgotten``. ``allow_forgotten=True`` adds it back, for
@@ -1739,6 +1746,7 @@ class MemoryClient:
             if isinstance(body, dict) and set(body) == {"detail"}:
                 public_detail = body["detail"]
                 if isinstance(public_detail, dict):
+                    public_code = public_detail.get("code")
                     if (
                         response.status_code == 503
                         and public_detail.get("code") == "object_store_unavailable"
@@ -1752,6 +1760,29 @@ class MemoryClient:
                         code = "object_store_unavailable"
                         detail = public_detail["message"]
                         retryable = public_detail["retryable"]
+                    elif (
+                        response.status_code == 409
+                        and public_code == "version_key_conflict"
+                        and isinstance(
+                            version_id := public_detail.get("version_id"), str
+                        )
+                        and _WIRE_UUID.fullmatch(version_id)
+                        and isinstance(
+                            version_key := public_detail.get("version_key"), str
+                        )
+                        and version_key
+                    ):
+                        message = public_detail.get("message")
+                        raise VersionKeyConflict(
+                            detail=redact_diagnostic(
+                                message
+                                if isinstance(message, str) and message
+                                else "version_key_conflict",
+                                secrets=secrets,
+                            ),
+                            version_id=UUID(version_id),
+                            version_key=redact_diagnostic(version_key, secrets=secrets),
+                        )
                     elif path.startswith("/query/"):
                         structured = _structured_query_error(
                             detail=public_detail, status_code=response.status_code
@@ -1791,15 +1822,20 @@ class MemoryClient:
                             ),
                             status_code=response.status_code,
                         )
-                    elif public_detail.get("code") in _TAG_ERROR_CODES and (
-                        isinstance(public_detail.get("message"), str)
+                    elif (
+                        isinstance(public_code, str)
+                        and public_code in _TAG_ERROR_CODES
+                        and isinstance(public_detail.get("message"), str)
                     ):
-                        code = str(public_detail["code"])
+                        code = public_code
                         detail = str(public_detail["message"])
-                    elif public_detail.get("code") in _FORGET_ERROR_CODES:
+                    elif (
+                        isinstance(public_code, str)
+                        and public_code in _FORGET_ERROR_CODES
+                    ):
                         # D159: an ingest a forget record refuses keeps its
                         # code; the detail keeps the record's forget_id.
-                        code = str(public_detail["code"])
+                        code = public_code
                         detail = str(public_detail)
                     elif public_detail.get("code") == "invalid_parameter" and (
                         isinstance(public_detail.get("message"), str)

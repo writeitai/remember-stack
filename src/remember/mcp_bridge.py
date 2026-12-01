@@ -14,8 +14,9 @@ What the bridge does itself:
   then retries the message once.
 - **Failures.** ``401`` → an error telling the user to run ``remember login``;
   ``403`` → the remote's message; ``429`` on a tool call → the ``rate_limited``
-  tool error; network failures and ``5xx`` → a JSON-RPC error for that
-  request. The bridge keeps running.
+  tool error. Network failures and ``5xx`` on ingest, archive and unarchive
+  carry write-outcome guidance. Other calls receive a JSON-RPC error.
+  The bridge keeps running.
 - **Safety.** The URL must be ``https`` (or ``http`` on loopback); redirects
   are followed only within the same origin, since following another would
   hand the key to another host. The key never appears in output or logs.
@@ -34,13 +35,18 @@ from typing import TextIO
 
 import httpx
 
+from remember.errors import MemoryApiError
 from remember.issuer import IssuerError
 from remember.issuer import require_secure_url
 from remember.issuer import send_same_origin
 from remember.mcp_engine import rpc_error
+from remember.mcp_tools import ARCHIVE_TOOL_NAMES
 from remember.mcp_tools import error_result
+from remember.mcp_tools import INGEST_TOOL_NAME
+from remember.mcp_tools import map_error
 from remember.mcp_tools import tool
 from remember.mcp_tools import ToolError
+from remember.mcp_tools._errors import write_outcome_unknown
 
 _TIMEOUT: Final = httpx.Timeout(300.0, connect=10.0)
 _REINIT_ID: Final = "remember-bridge-reinitialize"
@@ -226,8 +232,10 @@ class McpBridge:
         except IssuerError as error:
             raise _Failure(f"{error.detail}; the key was not sent there") from None
         except httpx.HTTPError as error:
-            raise _Failure(
-                f"the remote MCP endpoint is unreachable ({type(error).__name__})"
+            raise _outage(
+                message=message,
+                status=0,
+                detail=f"the remote MCP endpoint is unreachable ({type(error).__name__})",
             ) from None
         try:
             if (
@@ -251,8 +259,10 @@ class McpBridge:
                     self._remember_protocol(answer)
                 yield answer
         except httpx.HTTPError as error:
-            raise _Failure(
-                f"the remote MCP endpoint connection failed ({type(error).__name__})"
+            raise _outage(
+                message=message,
+                status=0,
+                detail=f"the remote MCP endpoint connection failed ({type(error).__name__})",
             ) from None
         finally:
             response.close()
@@ -263,6 +273,14 @@ class McpBridge:
         status = response.status_code
         if response.is_success:
             return
+        if write_outcome_unknown(status):
+            failure = _outage(
+                message=message,
+                status=status,
+                detail=f"the remote MCP endpoint answered HTTP {status}",
+            )
+            if failure.tool_error is not None:
+                raise failure
         response.read()
         if status == 401:
             raise _Failure(_LOGIN_HINT)
@@ -341,6 +359,24 @@ class McpBridge:
     def _write(self, message: dict[str, object]) -> None:
         self._out.write(json.dumps(message) + "\n")
         self._out.flush()
+
+
+def _outage(*, message: dict[str, object], status: int, detail: str) -> _Failure:
+    """Report an ambiguous transport failure for the supported write tools."""
+    params = message.get("params")
+    if message.get("method") == "tools/call" and isinstance(params, dict):
+        name = params.get("name")
+        if isinstance(name, str) and name in (INGEST_TOOL_NAME, *ARCHIVE_TOOL_NAMES):
+            arguments = params.get("arguments")
+            return _Failure(
+                detail,
+                tool_error=map_error(
+                    MemoryApiError(status_code=status, detail=detail),
+                    tool_name=name,
+                    arguments=arguments if isinstance(arguments, dict) else None,
+                ),
+            )
+    return _Failure(detail)
 
 
 def _readable(entry: object) -> bool:

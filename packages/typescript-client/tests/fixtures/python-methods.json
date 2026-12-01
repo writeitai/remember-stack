@@ -12583,6 +12583,203 @@
           "status_code": 0
         }
       }
+    },
+    {
+      "class": "MemoryApiError",
+      "options": {
+        "code": "object_store_unavailable",
+        "detail": "unavailable",
+        "retryable": false,
+        "statusCode": 503
+      },
+      "result": {
+        "error": {
+          "agent_action": "Tell the user the ingest outcome is unknown. Do not resend automatically. If you cannot establish that the same doc_id has been retained since the first attempt, ask the user to decide again. Do not add a version_key to a retry. Version history shows commits so far. An earlier attempt may still commit. Ask the user to decide whether to resend.",
+          "code": "object_store_unavailable",
+          "detail": "unavailable",
+          "retryable": true,
+          "status_code": 503
+        }
+      },
+      "tool": {
+        "arguments": {
+          "text": "note"
+        },
+        "toolName": "ingest"
+      }
+    },
+    {
+      "class": "MemoryApiError",
+      "options": {
+        "code": null,
+        "detail": "unavailable",
+        "retryable": false,
+        "statusCode": 504
+      },
+      "result": {
+        "error": {
+          "agent_action": "Tell the user the ingest outcome is unknown. Do not resend automatically. If you cannot establish that the same doc_id has been retained since the first attempt, ask the user to decide again. If this version_key was reserved for this write and the same doc_id is retained, resending exactly the same call cannot create a second version for that key. Tell the user that a replay re-resolves tag selectors at registration and re-applies tags, names and effective periods. It can assign a different tag or undo an intervening change. Ask the user to decide, or decide only if you can serialize every write to the document until earlier attempts can no longer commit and keep tag bindings stable through registration. A version_key_conflict for that reserved key means an attempt committed as version_id. Read the current version separately.",
+          "code": "engine_unavailable",
+          "detail": "unavailable",
+          "retryable": true,
+          "status_code": 504
+        }
+      },
+      "tool": {
+        "arguments": {
+          "text": "note",
+          "version_key": "edition-a"
+        },
+        "toolName": "ingest"
+      }
+    },
+    {
+      "class": "MemoryApiError",
+      "options": {
+        "code": null,
+        "detail": "unavailable",
+        "retryable": false,
+        "statusCode": 0
+      },
+      "result": {
+        "error": {
+          "agent_action": "Tell the user the ingest outcome is unknown. Do not resend automatically. If you cannot establish that the same doc_id has been retained since the first attempt, ask the user to decide again. If this version_key was reserved for this write and the same doc_id is retained, resending exactly the same call cannot create a second version for that key. Tell the user that a replay re-resolves tag selectors at registration and re-applies tags, names and effective periods. It can assign a different tag or undo an intervening change. Ask the user to decide, or decide only if you can serialize every write to the document until earlier attempts can no longer commit and keep tag bindings stable through registration. A version_key_conflict for that reserved key means an attempt committed as version_id. Read the current version separately.",
+          "code": "transport_error",
+          "detail": "unavailable",
+          "retryable": true,
+          "status_code": 0
+        }
+      },
+      "tool": {
+        "arguments": {
+          "content_base64": "bm90ZQ==",
+          "version_key": "edition-a"
+        },
+        "toolName": "ingest"
+      }
+    },
+    {
+      "class": "MemoryApiError",
+      "options": {
+        "code": null,
+        "detail": "unavailable",
+        "retryable": false,
+        "statusCode": 502
+      },
+      "result": {
+        "error": {
+          "agent_action": "Tell the user the ingest outcome is unknown. Do not resend automatically. If you cannot establish that the same doc_id has been retained since the first attempt, ask the user to decide again. The file at \"policy.md\" may have changed. Report the path and version_key \"edition-a\" to the user. Do not resend.",
+          "code": "engine_unavailable",
+          "detail": "unavailable",
+          "retryable": true,
+          "status_code": 502
+        }
+      },
+      "tool": {
+        "arguments": {
+          "path": "policy.md",
+          "version_key": "edition-a"
+        },
+        "toolName": "ingest"
+      }
+    },
+    {
+      "class": "MemoryApiError",
+      "options": {
+        "code": "object_store_unavailable",
+        "detail": "unavailable",
+        "retryable": false,
+        "statusCode": 503
+      },
+      "result": {
+        "error": {
+          "agent_action": "Tell the user the ingest outcome is unknown. Do not resend automatically. The request used allow_forgotten=true. Ask the user to decide again whether to re-add the document.",
+          "code": "object_store_unavailable",
+          "detail": "unavailable",
+          "retryable": true,
+          "status_code": 503
+        }
+      },
+      "tool": {
+        "arguments": {
+          "allow_forgotten": true,
+          "path": "policy.md",
+          "version_key": "edition-a"
+        },
+        "toolName": "ingest"
+      }
+    },
+    {
+      "class": "MemoryApiError",
+      "options": {
+        "code": "object_store_unavailable",
+        "detail": "unavailable",
+        "retryable": false,
+        "statusCode": 503
+      },
+      "result": {
+        "error": {
+          "agent_action": "Tell the user the archive state change has an unknown outcome. Do not resend. Another caller may have changed the archive state. Read its current state with search_documents (include_archived=true) and report it to the user.",
+          "code": "object_store_unavailable",
+          "detail": "unavailable",
+          "retryable": true,
+          "status_code": 503
+        }
+      },
+      "tool": {
+        "arguments": {
+          "doc_id": "10000000-0000-0000-0000-000000000001"
+        },
+        "toolName": "archive_document"
+      }
+    },
+    {
+      "class": "MemoryApiError",
+      "options": {
+        "code": null,
+        "detail": "unavailable",
+        "retryable": false,
+        "statusCode": 0
+      },
+      "result": {
+        "error": {
+          "agent_action": "Tell the user the archive state change has an unknown outcome. Do not resend. Another caller may have changed the archive state. Read its current state with search_documents (include_archived=true) and report it to the user.",
+          "code": "transport_error",
+          "detail": "unavailable",
+          "retryable": true,
+          "status_code": 0
+        }
+      },
+      "tool": {
+        "arguments": {
+          "doc_id": "10000000-0000-0000-0000-000000000001"
+        },
+        "toolName": "unarchive_document"
+      }
+    },
+    {
+      "class": "MemoryApiError",
+      "options": {
+        "code": "object_store_unavailable",
+        "detail": "unavailable",
+        "retryable": false,
+        "statusCode": 503
+      },
+      "result": {
+        "error": {
+          "agent_action": "Retry with back-off (3\u20135 attempts, 2s\u219230s). If still failing, report an operator outage.",
+          "code": "object_store_unavailable",
+          "detail": "unavailable",
+          "retryable": true,
+          "status_code": 503
+        }
+      },
+      "tool": {
+        "arguments": {
+          "name": "fixture"
+        },
+        "toolName": "resolve_entity"
+      }
     }
   ],
   "failures": [
@@ -13993,6 +14190,610 @@
         "sql": "SELECT 1"
       },
       "variant": "object-store-unavailable"
+    },
+    {
+      "body": {
+        "detail": {
+          "code": "version_key_conflict",
+          "message": "version key 'edition-a' is already used by another observation",
+          "version_id": "10000000-0000-0000-0000-000000000001",
+          "version_key": "edition-a"
+        }
+      },
+      "error": {
+        "class": "VersionKeyConflict",
+        "code": "version_key_conflict",
+        "detail": "version key 'edition-a' is already used by another observation",
+        "requestId": null,
+        "retryable": null,
+        "statusCode": 409,
+        "versionId": "10000000-0000-0000-0000-000000000001",
+        "versionKey": "edition-a"
+      },
+      "method": "ingest",
+      "options": {
+        "content": {
+          "base64": "bm90ZQ=="
+        },
+        "filename": "fixture.md",
+        "source_kind": "fixture",
+        "source_ref": "edition",
+        "version_key": "edition-a"
+      },
+      "status": 409,
+      "typescriptMethod": "ingest",
+      "typescriptOptions": {
+        "content": {
+          "base64": "bm90ZQ=="
+        },
+        "filename": "fixture.md",
+        "sourceKind": "fixture",
+        "sourceRef": "edition",
+        "versionKey": "edition-a"
+      },
+      "variant": "version-key-conflict-valid"
+    },
+    {
+      "body": {
+        "detail": {
+          "code": "version_key_conflict",
+          "version_id": "10000000-0000-0000-0000-000000000001",
+          "version_key": "edition-a"
+        }
+      },
+      "error": {
+        "class": "VersionKeyConflict",
+        "code": "version_key_conflict",
+        "detail": "version_key_conflict",
+        "requestId": null,
+        "retryable": null,
+        "statusCode": 409,
+        "versionId": "10000000-0000-0000-0000-000000000001",
+        "versionKey": "edition-a"
+      },
+      "method": "ingest",
+      "options": {
+        "content": {
+          "base64": "bm90ZQ=="
+        },
+        "filename": "fixture.md",
+        "source_kind": "fixture",
+        "source_ref": "edition",
+        "version_key": "edition-a"
+      },
+      "status": 409,
+      "typescriptMethod": "ingest",
+      "typescriptOptions": {
+        "content": {
+          "base64": "bm90ZQ=="
+        },
+        "filename": "fixture.md",
+        "sourceKind": "fixture",
+        "sourceRef": "edition",
+        "versionKey": "edition-a"
+      },
+      "variant": "version-key-conflict-no-message"
+    },
+    {
+      "body": {
+        "detail": {
+          "code": "version_key_conflicts",
+          "message": "version key 'edition-a' is already used by another observation",
+          "version_id": "10000000-0000-0000-0000-000000000001",
+          "version_key": "edition-a"
+        }
+      },
+      "error": {
+        "class": "MemoryApiError",
+        "code": null,
+        "detail": "{'code': 'version_key_conflicts', 'message': \"version key 'edition-a' is already used by another observation\", 'version_id': '10000000-0000-0000-0000-000000000001', 'version_key': 'edition-a'}",
+        "requestId": null,
+        "retryable": null,
+        "statusCode": 409
+      },
+      "method": "ingest",
+      "options": {
+        "content": {
+          "base64": "bm90ZQ=="
+        },
+        "filename": "fixture.md",
+        "source_kind": "fixture",
+        "source_ref": "edition",
+        "version_key": "edition-a"
+      },
+      "status": 409,
+      "typescriptMethod": "ingest",
+      "typescriptOptions": {
+        "content": {
+          "base64": "bm90ZQ=="
+        },
+        "filename": "fixture.md",
+        "sourceKind": "fixture",
+        "sourceRef": "edition",
+        "versionKey": "edition-a"
+      },
+      "variant": "version-key-conflict-wrong-code"
+    },
+    {
+      "body": {
+        "detail": {
+          "code": [
+            "version_key_conflict"
+          ],
+          "message": "version key 'edition-a' is already used by another observation",
+          "version_id": "10000000-0000-0000-0000-000000000001",
+          "version_key": "edition-a"
+        }
+      },
+      "error": {
+        "class": "MemoryApiError",
+        "code": null,
+        "detail": "{'code': ['version_key_conflict'], 'message': \"version key 'edition-a' is already used by another observation\", 'version_id': '10000000-0000-0000-0000-000000000001', 'version_key': 'edition-a'}",
+        "requestId": null,
+        "retryable": null,
+        "statusCode": 409
+      },
+      "method": "ingest",
+      "options": {
+        "content": {
+          "base64": "bm90ZQ=="
+        },
+        "filename": "fixture.md",
+        "source_kind": "fixture",
+        "source_ref": "edition",
+        "version_key": "edition-a"
+      },
+      "status": 409,
+      "typescriptMethod": "ingest",
+      "typescriptOptions": {
+        "content": {
+          "base64": "bm90ZQ=="
+        },
+        "filename": "fixture.md",
+        "sourceKind": "fixture",
+        "sourceRef": "edition",
+        "versionKey": "edition-a"
+      },
+      "variant": "version-key-conflict-malformed-code"
+    },
+    {
+      "body": {
+        "detail": {
+          "code": "effective_period_conflict",
+          "effective_from": "2026-10-02T12:00:00+00:00",
+          "message": "effective start already claimed",
+          "version_id": "10000000-0000-0000-0000-000000000002"
+        }
+      },
+      "error": {
+        "class": "MemoryApiError",
+        "code": null,
+        "detail": "{'code': 'effective_period_conflict', 'message': 'effective start already claimed', 'version_id': '10000000-0000-0000-0000-000000000002', 'effective_from': '2026-10-02T12:00:00+00:00'}",
+        "requestId": null,
+        "retryable": null,
+        "statusCode": 409
+      },
+      "method": "ingest",
+      "options": {
+        "content": {
+          "base64": "bm90ZQ=="
+        },
+        "filename": "fixture.md",
+        "source_kind": "fixture",
+        "source_ref": "edition",
+        "version_key": "edition-a"
+      },
+      "status": 409,
+      "typescriptMethod": "ingest",
+      "typescriptOptions": {
+        "content": {
+          "base64": "bm90ZQ=="
+        },
+        "filename": "fixture.md",
+        "sourceKind": "fixture",
+        "sourceRef": "edition",
+        "versionKey": "edition-a"
+      },
+      "variant": "version-key-conflict-effective-period-conflict"
+    },
+    {
+      "body": {
+        "detail": {
+          "code": "version_key_conflict",
+          "message": "version key 'edition-a' is already used by another observation",
+          "version_id": "not-a-uuid",
+          "version_key": "edition-a"
+        }
+      },
+      "error": {
+        "class": "MemoryApiError",
+        "code": null,
+        "detail": "{'code': 'version_key_conflict', 'message': \"version key 'edition-a' is already used by another observation\", 'version_id': 'not-a-uuid', 'version_key': 'edition-a'}",
+        "requestId": null,
+        "retryable": null,
+        "statusCode": 409
+      },
+      "method": "ingest",
+      "options": {
+        "content": {
+          "base64": "bm90ZQ=="
+        },
+        "filename": "fixture.md",
+        "source_kind": "fixture",
+        "source_ref": "edition",
+        "version_key": "edition-a"
+      },
+      "status": 409,
+      "typescriptMethod": "ingest",
+      "typescriptOptions": {
+        "content": {
+          "base64": "bm90ZQ=="
+        },
+        "filename": "fixture.md",
+        "sourceKind": "fixture",
+        "sourceRef": "edition",
+        "versionKey": "edition-a"
+      },
+      "variant": "version-key-conflict-invalid-id"
+    },
+    {
+      "body": {
+        "detail": {
+          "code": "version_key_conflict",
+          "message": "version key 'edition-a' is already used by another observation",
+          "version_id": "10000000-0000-0000-0000-000000000001\n",
+          "version_key": "edition-a"
+        }
+      },
+      "error": {
+        "class": "MemoryApiError",
+        "code": null,
+        "detail": "{'code': 'version_key_conflict', 'message': \"version key 'edition-a' is already used by another observation\", 'version_id': '10000000-0000-0000-0000-000000000001\\n', 'version_key': 'edition-a'}",
+        "requestId": null,
+        "retryable": null,
+        "statusCode": 409
+      },
+      "method": "ingest",
+      "options": {
+        "content": {
+          "base64": "bm90ZQ=="
+        },
+        "filename": "fixture.md",
+        "source_kind": "fixture",
+        "source_ref": "edition",
+        "version_key": "edition-a"
+      },
+      "status": 409,
+      "typescriptMethod": "ingest",
+      "typescriptOptions": {
+        "content": {
+          "base64": "bm90ZQ=="
+        },
+        "filename": "fixture.md",
+        "sourceKind": "fixture",
+        "sourceRef": "edition",
+        "versionKey": "edition-a"
+      },
+      "variant": "version-key-conflict-invalid-id-shape"
+    },
+    {
+      "body": {
+        "detail": {
+          "code": "version_key_conflict",
+          "message": "version key 'edition-a' is already used by another observation",
+          "version_id": 1,
+          "version_key": "edition-a"
+        }
+      },
+      "error": {
+        "class": "MemoryApiError",
+        "code": null,
+        "detail": "{'code': 'version_key_conflict', 'message': \"version key 'edition-a' is already used by another observation\", 'version_id': 1, 'version_key': 'edition-a'}",
+        "requestId": null,
+        "retryable": null,
+        "statusCode": 409
+      },
+      "method": "ingest",
+      "options": {
+        "content": {
+          "base64": "bm90ZQ=="
+        },
+        "filename": "fixture.md",
+        "source_kind": "fixture",
+        "source_ref": "edition",
+        "version_key": "edition-a"
+      },
+      "status": 409,
+      "typescriptMethod": "ingest",
+      "typescriptOptions": {
+        "content": {
+          "base64": "bm90ZQ=="
+        },
+        "filename": "fixture.md",
+        "sourceKind": "fixture",
+        "sourceRef": "edition",
+        "versionKey": "edition-a"
+      },
+      "variant": "version-key-conflict-non-string-id"
+    },
+    {
+      "body": {
+        "detail": {
+          "code": "version_key_conflict",
+          "message": "version key 'edition-a' is already used by another observation",
+          "version_key": "edition-a"
+        }
+      },
+      "error": {
+        "class": "MemoryApiError",
+        "code": null,
+        "detail": "{'code': 'version_key_conflict', 'message': \"version key 'edition-a' is already used by another observation\", 'version_key': 'edition-a'}",
+        "requestId": null,
+        "retryable": null,
+        "statusCode": 409
+      },
+      "method": "ingest",
+      "options": {
+        "content": {
+          "base64": "bm90ZQ=="
+        },
+        "filename": "fixture.md",
+        "source_kind": "fixture",
+        "source_ref": "edition",
+        "version_key": "edition-a"
+      },
+      "status": 409,
+      "typescriptMethod": "ingest",
+      "typescriptOptions": {
+        "content": {
+          "base64": "bm90ZQ=="
+        },
+        "filename": "fixture.md",
+        "sourceKind": "fixture",
+        "sourceRef": "edition",
+        "versionKey": "edition-a"
+      },
+      "variant": "version-key-conflict-missing-id"
+    },
+    {
+      "body": {
+        "detail": {
+          "code": "version_key_conflict",
+          "message": "version key 'edition-a' is already used by another observation",
+          "version_id": "10000000-0000-0000-0000-000000000001",
+          "version_key": ""
+        }
+      },
+      "error": {
+        "class": "MemoryApiError",
+        "code": null,
+        "detail": "{'code': 'version_key_conflict', 'message': \"version key 'edition-a' is already used by another observation\", 'version_id': '10000000-0000-0000-0000-000000000001', 'version_key': ''}",
+        "requestId": null,
+        "retryable": null,
+        "statusCode": 409
+      },
+      "method": "ingest",
+      "options": {
+        "content": {
+          "base64": "bm90ZQ=="
+        },
+        "filename": "fixture.md",
+        "source_kind": "fixture",
+        "source_ref": "edition",
+        "version_key": "edition-a"
+      },
+      "status": 409,
+      "typescriptMethod": "ingest",
+      "typescriptOptions": {
+        "content": {
+          "base64": "bm90ZQ=="
+        },
+        "filename": "fixture.md",
+        "sourceKind": "fixture",
+        "sourceRef": "edition",
+        "versionKey": "edition-a"
+      },
+      "variant": "version-key-conflict-empty-key"
+    },
+    {
+      "body": {
+        "detail": {
+          "code": "version_key_conflict",
+          "message": "version key 'edition-a' is already used by another observation",
+          "version_id": "10000000-0000-0000-0000-000000000001",
+          "version_key": true
+        }
+      },
+      "error": {
+        "class": "MemoryApiError",
+        "code": null,
+        "detail": "{'code': 'version_key_conflict', 'message': \"version key 'edition-a' is already used by another observation\", 'version_id': '10000000-0000-0000-0000-000000000001', 'version_key': True}",
+        "requestId": null,
+        "retryable": null,
+        "statusCode": 409
+      },
+      "method": "ingest",
+      "options": {
+        "content": {
+          "base64": "bm90ZQ=="
+        },
+        "filename": "fixture.md",
+        "source_kind": "fixture",
+        "source_ref": "edition",
+        "version_key": "edition-a"
+      },
+      "status": 409,
+      "typescriptMethod": "ingest",
+      "typescriptOptions": {
+        "content": {
+          "base64": "bm90ZQ=="
+        },
+        "filename": "fixture.md",
+        "sourceKind": "fixture",
+        "sourceRef": "edition",
+        "versionKey": "edition-a"
+      },
+      "variant": "version-key-conflict-non-string-key"
+    },
+    {
+      "body": {
+        "detail": {
+          "code": "version_key_conflict",
+          "message": "version key 'edition-a' is already used by another observation",
+          "version_id": "10000000-0000-0000-0000-000000000001"
+        }
+      },
+      "error": {
+        "class": "MemoryApiError",
+        "code": null,
+        "detail": "{'code': 'version_key_conflict', 'message': \"version key 'edition-a' is already used by another observation\", 'version_id': '10000000-0000-0000-0000-000000000001'}",
+        "requestId": null,
+        "retryable": null,
+        "statusCode": 409
+      },
+      "method": "ingest",
+      "options": {
+        "content": {
+          "base64": "bm90ZQ=="
+        },
+        "filename": "fixture.md",
+        "source_kind": "fixture",
+        "source_ref": "edition",
+        "version_key": "edition-a"
+      },
+      "status": 409,
+      "typescriptMethod": "ingest",
+      "typescriptOptions": {
+        "content": {
+          "base64": "bm90ZQ=="
+        },
+        "filename": "fixture.md",
+        "sourceKind": "fixture",
+        "sourceRef": "edition",
+        "versionKey": "edition-a"
+      },
+      "variant": "version-key-conflict-missing-key"
+    },
+    {
+      "body": {
+        "detail": {
+          "code": "version_key_conflict",
+          "message": "version key 'edition-a' is already used by another observation",
+          "version_id": "10000000-0000-0000-0000-000000000001",
+          "version_key": "edition-a"
+        }
+      },
+      "error": {
+        "class": "MemoryApiError",
+        "code": null,
+        "detail": "{'code': 'version_key_conflict', 'message': \"version key 'edition-a' is already used by another observation\", 'version_id': '10000000-0000-0000-0000-000000000001', 'version_key': 'edition-a'}",
+        "requestId": null,
+        "retryable": null,
+        "statusCode": 422
+      },
+      "method": "ingest",
+      "options": {
+        "content": {
+          "base64": "bm90ZQ=="
+        },
+        "filename": "fixture.md",
+        "source_kind": "fixture",
+        "source_ref": "edition",
+        "version_key": "edition-a"
+      },
+      "status": 422,
+      "typescriptMethod": "ingest",
+      "typescriptOptions": {
+        "content": {
+          "base64": "bm90ZQ=="
+        },
+        "filename": "fixture.md",
+        "sourceKind": "fixture",
+        "sourceRef": "edition",
+        "versionKey": "edition-a"
+      },
+      "variant": "version-key-conflict-wrong-status-422"
+    },
+    {
+      "body": {
+        "detail": {
+          "code": "version_key_conflict",
+          "message": "version key 'edition-a' is already used by another observation",
+          "version_id": "10000000-0000-0000-0000-000000000001",
+          "version_key": "edition-a"
+        }
+      },
+      "error": {
+        "class": "RateLimited",
+        "code": "version_key_conflict",
+        "detail": "version key 'edition-a' is already used by another observation",
+        "requestId": null,
+        "retryAfter": null,
+        "retryable": null,
+        "statusCode": 429
+      },
+      "method": "ingest",
+      "options": {
+        "content": {
+          "base64": "bm90ZQ=="
+        },
+        "filename": "fixture.md",
+        "source_kind": "fixture",
+        "source_ref": "edition",
+        "version_key": "edition-a"
+      },
+      "status": 429,
+      "typescriptMethod": "ingest",
+      "typescriptOptions": {
+        "content": {
+          "base64": "bm90ZQ=="
+        },
+        "filename": "fixture.md",
+        "sourceKind": "fixture",
+        "sourceRef": "edition",
+        "versionKey": "edition-a"
+      },
+      "variant": "version-key-conflict-wrong-status-429"
+    },
+    {
+      "body": {
+        "detail": {
+          "code": "version_key_conflict",
+          "message": "version key 'edition-a' is already used by another observation",
+          "version_id": "10000000-0000-0000-0000-000000000001",
+          "version_key": "edition-a"
+        }
+      },
+      "error": {
+        "class": "MemoryApiError",
+        "code": null,
+        "detail": "{'code': 'version_key_conflict', 'message': \"version key 'edition-a' is already used by another observation\", 'version_id': '10000000-0000-0000-0000-000000000001', 'version_key': 'edition-a'}",
+        "requestId": null,
+        "retryable": null,
+        "statusCode": 503
+      },
+      "method": "ingest",
+      "options": {
+        "content": {
+          "base64": "bm90ZQ=="
+        },
+        "filename": "fixture.md",
+        "source_kind": "fixture",
+        "source_ref": "edition",
+        "version_key": "edition-a"
+      },
+      "status": 503,
+      "typescriptMethod": "ingest",
+      "typescriptOptions": {
+        "content": {
+          "base64": "bm90ZQ=="
+        },
+        "filename": "fixture.md",
+        "sourceKind": "fixture",
+        "sourceRef": "edition",
+        "versionKey": "edition-a"
+      },
+      "variant": "version-key-conflict-wrong-status-503"
     },
     {
       "body": {

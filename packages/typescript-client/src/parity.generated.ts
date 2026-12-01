@@ -457,6 +457,7 @@ export default {
     "TemporalMatch",
     "ToolDescriptor",
     "UnknownTag",
+    "VersionKeyConflict",
     "VersionPipelineReadiness",
     "__version__",
     "resolve_connection"
@@ -589,7 +590,7 @@ export default {
         "typescript": "layerUnavailable"
       },
       "remember.mcp_tools._errors.map_error": {
-        "arguments": "error: BaseException",
+        "arguments": "error: BaseException, *, tool_name: str | None=None, arguments: Mapping[str, object] | None=None",
         "returns": "ToolError",
         "typescript": "mapError"
       },

@@ -10,10 +10,12 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from collections.abc import Iterator
+from concurrent.futures import ThreadPoolExecutor
 from http.server import BaseHTTPRequestHandler
 from http.server import ThreadingHTTPServer
 from io import StringIO
 import json
+from pathlib import Path
 import socket
 import threading
 import time
@@ -846,6 +848,62 @@ def test_bridge_network_failure_is_a_request_error() -> None:
     assert answers[0]["error"]["code"] == -32603
 
 
+@pytest.mark.parametrize("status", [504, None], ids=["gateway-504", "read-timeout"])
+def test_bridge_reports_unknown_ingest_while_origin_can_still_commit(
+    status: int | None,
+) -> None:
+    origin_started = threading.Event()
+    origin_release = threading.Event()
+    origin_committed = threading.Event()
+    sent = []
+
+    def origin() -> None:
+        origin_started.set()
+        assert origin_release.wait(10)
+        origin_committed.set()
+
+    call = _call(1, "ingest")
+    call["params"] = {
+        "name": "ingest",
+        "arguments": {
+            "text": "hello",
+            "filename": "note.md",
+            "source_kind": "file",
+            "source_ref": "note.md",
+            "version_key": "reserved-key",
+        },
+    }
+    with ThreadPoolExecutor(max_workers=1) as pool:
+
+        def gateway(request: httpx.Request) -> httpx.Response:
+            sent.append(pool.submit(origin))
+            assert origin_started.wait(10)
+            if status is None:
+                raise httpx.ReadTimeout("no reply", request=request)
+            return httpx.Response(status)
+
+        try:
+            answers, _ = _bridge(_Remote(), call, handler=gateway)
+            error = _error(answers[0]["result"])
+            assert error["status_code"] == (status or 0)
+            assert error["code"] == (
+                "engine_unavailable" if status else "transport_error"
+            )
+            assert error["retryable"] is True
+            action = str(error["agent_action"])
+            assert (
+                "outcome is unknown" in action
+                and "Do not resend automatically" in action
+            )
+            assert "until earlier attempts can no longer commit" in action
+            assert "re-resolves tag selectors" in action and "back-off" not in action
+            assert len(sent) == 1 and not origin_committed.is_set()
+        finally:
+            origin_release.set()
+        sent[0].result(timeout=10)
+    assert origin_committed.is_set()
+
+
 def test_bridge_never_follows_a_cross_origin_redirect() -> None:
     remote = _Remote()
     elsewhere: list[httpx.Request] = []
@@ -1159,17 +1217,73 @@ def test_http_mcp_maps_object_store_unavailable_503_to_retryable_tool_error() ->
     )
     by_id = {answer.get("id"): answer for answer in answers}
     error = _error(by_id[2]["result"])
+    action = str(error.pop("agent_action"))
     assert error == {
         "code": "object_store_unavailable",
         "status_code": 503,
         "detail": "object store temporarily unavailable",
         "retryable": True,
-        "agent_action": (
-            "Retry with back-off (3–5 attempts, 2s→30s). If still failing,"
-            " report an operator outage."
-        ),
     }
+    assert "outcome is unknown" in action and "Do not add a version_key" in action
+    assert "back-off" not in action
     assert sum(1 for req in seen if req.url.path == "/ingest") == 1
+
+
+def test_engine_stdio_ingest_path_reports_changed_file_and_reserved_key(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    path = tmp_path / "note.md"
+    path.write_text("original", encoding="utf-8")
+    monkeypatch.setenv("REMEMBERSTACK_MCP_INGEST_ROOTS", json.dumps([str(tmp_path)]))
+    bodies = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        assert request.url.path == "/ingest"
+        bodies.append(request.content)
+        path.write_text("changed", encoding="utf-8")
+        return httpx.Response(502)
+
+    server = EngineMcpServer(client=_engine(handler), path_ingest=True)
+    call = _call(2, "ingest")
+    call["params"] = {
+        "name": "ingest",
+        "arguments": {
+            "path": str(path),
+            "source_kind": "file",
+            "source_ref": "note.md",
+            "version_key": "reserved-key",
+        },
+    }
+    answers = _stdio(server, _INITIALIZE, call)
+    error = _error(answers[1]["result"])
+    assert error["status_code"] == 502 and error["retryable"] is True
+    action = str(error["agent_action"])
+    assert "may have changed" in action and str(path) in action
+    assert "reserved-key" in action and "Do not resend." in action
+    assert "cannot create a second version" not in action
+    assert path.read_text(encoding="utf-8") == "changed"
+    assert bodies == [b"original"]
+
+
+def test_http_mcp_read_503_keeps_backoff_guidance() -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        assert request.url.path == "/operations/resolve_entity"
+        return httpx.Response(
+            503,
+            json={
+                "detail": {
+                    "code": "object_store_unavailable",
+                    "message": "object store temporarily unavailable",
+                    "retryable": False,
+                }
+            },
+        )
+
+    engine = EngineMcpServer(client=_engine(handler), path_ingest=False)
+    error = _error(engine.call_tool(name="resolve_entity", arguments={"name": "Alice"}))
+    assert error["code"] == "object_store_unavailable"
+    assert error["retryable"] is True
+    assert "Retry with back-off" in str(error["agent_action"])
 
 
 @pytest.mark.parametrize(
@@ -1246,16 +1360,17 @@ def test_in_process_mcp_maps_object_store_unavailable_and_logs_once(
         result = server.call_tool(name=tool_name, arguments=arguments)
 
     error = _error(result)
+    action = str(error.pop("agent_action"))
     assert error == {
         "code": "object_store_unavailable",
         "status_code": 503,
         "detail": "object store temporarily unavailable",
         "retryable": True,
-        "agent_action": (
-            "Retry with back-off (3–5 attempts, 2s→30s). If still failing,"
-            " report an operator outage."
-        ),
     }
+    assert "unknown" in action and "Do not resend" in action
+    if tool_name != "ingest":
+        assert "Read its current state" in action
+    assert "back-off" not in action
     assert canary not in json.dumps(error)
     coded = [
         (r.levelname, r.__dict__.get("error_code", "-"))

@@ -323,9 +323,8 @@ _PIPELINE_READINESS_DESCRIPTION: Final = (
     " back-off (floor ~15s). After ~20–30 minutes without ready=true and without"
     " a dead_letter stage, stop and escalate to the operator (include"
     " version_id and last stages[])."
-    " An ingest that returned created=false started no new run, but an earlier"
-    " run of the same bytes may still be processing: poll that version_id the"
-    " same way."
+    " A version returned by ingest with created=false may still be processing."
+    " Poll that version_id the same way."
 )
 
 _ARCHIVE_DOCUMENT_DESCRIPTION: Final = (
@@ -339,8 +338,9 @@ _ARCHIVE_DOCUMENT_DESCRIPTION: Final = (
     " The document leaves search, context and the document list unless a call"
     " sets include_archived; it is not erased. unarchive_document undoes it"
     " exactly, and a changed version of the document brings it back. Returns"
-    " archived_at, claims_retired, relations_closed and observations_closed; a"
-    " repeat returns the same archived_at with zero counts. A document_not_found"
+    " archived_at, claims_retired, relations_closed and observations_closed."
+    " Archiving an already archived document returns its archived_at with zero"
+    " counts. A document_not_found"
     " error means the id is unknown: do not retry it."
 )
 

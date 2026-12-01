@@ -264,7 +264,7 @@ do about it.
 | `422` | validation list | A parameter or body is missing, has the wrong type, or is out of bounds. |
 | `429` | `{"code": "rate_limited", …}` / `{"code": "concurrency_limited", …}` | An [admission limit](#admission-limits) was reached. Wait the `Retry-After` seconds, then retry. |
 | `500` | `Internal Server Error` | An unhandled failure: a defect. Report it. |
-| `503` | `{"code": "object_store_unavailable", "message": "object store temporarily unavailable", "retryable": true}` | Transient failure talking to the S3-compatible object store. Retry with back-off; see [Idempotency](#idempotency) (a `503` on `POST /ingest` can arrive after commit, in which case retrying still converges and may answer `created: false`). |
+| `503` | `{"code": "object_store_unavailable", "message": "object store temporarily unavailable", "retryable": true}` | Transient object-store failure. Back off and retry reads. A write may already have committed. See [Idempotency](#idempotency) before resending. |
 
 <Cloud>
 
@@ -353,29 +353,34 @@ disconnects stays counted as running until its handler has actually stopped.
 
 ## Idempotency
 
-There is no `Idempotency-Key` header. Ingest is idempotent by content: the
-engine hashes the bytes (SHA-256). Sending the same bytes again returns the
-existing version with `"created": false` and starts no new work. For a
-document with a stable source identity (`source_kind` and `source_ref`), bytes
-identical to its latest version are the same no-op; changed bytes become a new
-version of the same document, and so do bytes that match only an older
-version (a revert). A `version_key` new to the document always creates a
-version, even for identical bytes; sending the latest version's key again
-with the same bytes is the same no-op, so a retry stays safe. See
-[Ingest](/docs/reference/http-api/ingest#post-ingest).
+`POST /ingest` has no request identity or `Idempotency-Key` header. Without a
+`version_key`, each attempt compares its bytes with the live latest version
+when it registers. Matching bytes return `created: false`. If another version
+has different bytes and became latest, repeating the earlier ingest appends a
+version. A key chosen before the first send can own at most one version in a
+retained document. Matching the live latest version by key and bytes returns
+that version. Another use of an owned key returns `409` `version_key_conflict`.
+Even `created: false` can apply names, tags and periods again.
 
-The two `PUT` routes replace a version's complete set of effective periods
-or references, so repeating one with the same body changes nothing.
-`DELETE /documents/{doc_id}/effective-periods` repeated finds nothing left
-to withdraw. `POST /documents/{doc_id}/tags` repeated with the same body
-leaves the same tags, and `PATCH /tags/{tag_id}` repeated leaves the same
-tag. `POST /documents/{doc_id}/forget` repeated answers `200` with the same
-forget record. `POST /tags` repeated is refused with `409` `conflict`, and
-`DELETE /tags/{tag_id}` repeated with `404` `unknown_tag`: in both cases the
-first call already did the work. `POST /documents/{doc_id}/archive`
-repeated answers the same `archived_at` with zero counts, and
-`POST /documents/{doc_id}/unarchive` repeated answers zero counts. Every
-other route only reads, so repeating it is safe.
+A `5xx`, timeout or dropped connection leaves a write's outcome unknown.
+Ingest can return `503` during cleanup after the version has committed. A
+gateway `502` or `504` can arrive while the engine is still processing the
+request. Check the target's state before deciding whether to resend. Serialize
+writes to the same target until earlier attempts can no longer commit. Ingest
+replays also require the original bytes and parameters and stable tag bindings
+through registration. See [Retrying ingest](/docs/reference/http-api/ingest#retrying-ingest).
+
+Archive and unarchive converge to the requested state. Repeating an archive
+while the document is still archived returns the same `archived_at` with zero
+counts. Repeating unarchive while it is still live returns zero counts. A
+repeat can undo another caller's change. Reference replacement compares your
+body with the version's latest intent. Sending the active reference set while
+another set is pending cancels the pending set. See [Reference generations](/docs/reference/http-api/ingest#get-documentsdoc_idversionsversion_idreferences).
+
+Period and tag mutations also apply to the state each attempt sees. Repeating
+`POST /documents/{doc_id}/forget` returns the same forget record with `200`.
+An existing tag name is refused with `409` `conflict`, and deleting an absent
+tag returns `404` `unknown_tag`. Reads can be repeated after transient failures.
 
 ## Pagination and truncation
 

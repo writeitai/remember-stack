@@ -80,6 +80,16 @@ class RateLimited(MemoryApiError):
         self.retry_after = retry_after
 
 
+class VersionKeyConflict(MemoryApiError):
+    """The version key already belongs to ``version_id`` in this document."""
+
+    def __init__(self, *, detail: str, version_id: UUID, version_key: str) -> None:
+        """Bind the key and its owning version from the 409 response."""
+        super().__init__(status_code=409, detail=detail, code="version_key_conflict")
+        self.version_id = version_id
+        self.version_key = version_key
+
+
 class LayerUnavailable(MemoryApiError):
     """The read needs a processing layer the deployment does not serve (``409``).
 
@@ -96,9 +106,10 @@ class LayerUnavailable(MemoryApiError):
 class UnknownTag(MemoryApiError):
     """The call named tags the deployment has not registered (D156).
 
-    ``tags`` lists every unregistered tag as the call gave it; nothing was
-    stored. ``code`` is ``unknown_tag``. Register a tag with ``create_tag`` or
-    check the spelling with ``list_tags``.
+    ``tags`` lists the selectors that did not resolve. ``code`` is
+    ``unknown_tag``. Register a tag with ``create_tag`` or check the spelling
+    with ``list_tags``. If ingest reaches registration before this refusal,
+    an unregistered copy of the original can remain in object storage.
     """
 
     def __init__(self, *, tags: tuple[str, ...], status_code: int = 422) -> None:

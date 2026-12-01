@@ -47,6 +47,10 @@ their code in `code`. `wait_for_readiness` raises
 `remember.PipelineDeadLettered` when a stage it waits on is `dead_letter`
 ([Python SDK](/docs/reference/python-sdk#pipelinedeadlettered)).
 
+Both SDKs raise `VersionKeyConflict` for a `409` `version_key_conflict` that
+names its key and a valid version UUID. A period conflict uses the base
+`MemoryApiError`.
+
 ## Deployment HTTP statuses
 
 | Status | `detail` | Meaning | What to do |
@@ -68,12 +72,12 @@ their code in `code`. `wait_for_readiness` raises
 | `404` | `{"code": "saved_query_not_found", …}` | No saved query or version by that name. | Check `GET /query/saved`. |
 | `405` | `Method Not Allowed` | Right path, wrong method. | Check the method. |
 | `409` | `{"code": "layer_unavailable", …}` | A read needs a [processing layer](/docs/concepts/pipeline#processing-layers) (`layer`) the deployment does not process. | Use a read of a served layer, or ask the operator to switch the layer on. |
-| `409` | `{"code": "document_forgotten", "forget_id": …, "forgotten_at": …}` | `POST /ingest` of bytes or a source identity (`source_kind` + `source_ref`) that belongs to a forgotten document. | Do not retry. To add the content back on purpose, send the ingest again with `allow_forgotten=true`. |
-| `409` | `{"code": "forget_not_complete", "forget_id": …}` | `POST /ingest` with `allow_forgotten=true` while the matching forget is still `erasing`. Nothing was stored. | Retry once `GET /forgets/{forget_id}` no longer shows `erasing`. |
-| `409` | `{"code": "version_key_conflict", …}` | `POST /ingest` with a `version_key` that already names another version of the document (`version_id`), or the latest version with other bytes. Nothing was stored. | Use a new key, or none. To put an older edition back in force, declare a period on it. |
-| `409` | `{"code": "effective_period_conflict", …}` | `POST /ingest` or `PUT …/effective-periods` with a start another version of the document already declares (`version_id`). Nothing was changed. | Correct the other version's periods first, or choose another start. |
+| `409` | `{"code": "document_forgotten", "forget_id": …, "forgotten_at": …}` | `POST /ingest` of bytes or a source identity (`source_kind` + `source_ref`) that belongs to a forgotten document. No version was recorded. | Make a fresh decision if you want to [add the content back](/docs/reference/http-api/ingest#adding-forgotten-content-back). |
+| `409` | `{"code": "forget_not_complete", "forget_id": …}` | `POST /ingest` with `allow_forgotten=true` while the matching forget is still `erasing`. No version was recorded. | Check `GET /forgets/{forget_id}` before deciding whether to re-add the content. |
+| `409` | `{"code": "version_key_conflict", …}` | `POST /ingest` with a key that names an older or deleted version, or the latest version with other bytes. No version was recorded. An unregistered original may remain. | If you reserved this key for this write and replayed the same payload, `version_id` identifies the version that committed. Check whether it is still latest. Declare a period to put an older edition back in force. |
+| `409` | `{"code": "effective_period_conflict", …}` | `POST /ingest` or `PUT …/effective-periods` with a start another version already declares (`version_id`). The catalog change rolls back. On ingest, no version was recorded and an unregistered original can remain. | Correct the other version's periods first, or choose another start. |
 | `409` | `{"code": "conflict", "message": …}` | `POST /tags` or `PATCH /tags/{tag_id}` with a name another tag already has, in any letter case. | Use the existing tag, or choose another name. |
-| `409` | `{"code": "tag_limit_exceeded", "message": …}` | A tag write would leave the deployment with more than 10,000 tags or a document with more than 64. Nothing changed. | Delete tags you no longer use, or remove some from the document. |
+| `409` | `{"code": "tag_limit_exceeded", "message": …}` | A tag write would leave the deployment with more than 10,000 tags or a document with more than 64. No catalog changes are recorded. An ingest refused at registration can leave an unregistered original. | Delete tags you no longer use, or remove some from the document. |
 | `409` | `{"code": "saved_query_…", …}` | A saved query cannot run. See [SQL query codes](#sql-query-codes). | See the code. |
 | `411` | `length_required` | `POST /ingest` without `Content-Length` on a deployment that caps bodies. | Send the length (curl and the `remember` client do). |
 | `413` | `{"code": "reference_set_too_large", "limit_bytes": 67108864}` | A `PUT …/references` body over 64 MiB. | Send a smaller set: the limit applies to one version's complete set. |
@@ -86,8 +90,8 @@ their code in `code`. `wait_for_readiness` raises
 | `422` | `source timestamps, revisions, living mode, version keys and effective periods require source_kind/source_ref` | Ingest lineage options without a source identity. | Add `source_kind` and `source_ref`. |
 | `422` | `source_modified_at must be timezone-aware (include Z or a numeric UTC offset)` | Ingest timestamp without an offset. The same message names `effective_from` or `effective_until`. | Include `Z` or a numeric UTC offset. |
 | `422` | `effective_until requires an earlier effective_from` | Ingest with an end but no start, or an end not after the start. | Send a start, and an end after it. |
-| `422` | `{"code": "effective_time_requires_snapshot", …}` | An effective period for a `living` document. | Periods apply to `snapshot` documents only. |
-| `422` | `{"code": "unknown_tag", "message": …, "tags": […]}` | `POST /ingest` or `POST /documents/{doc_id}/tags` names a tag that is not registered, or a `tags` filter on `POST /documents/search`, `POST /search/claims` or `POST /search/chunks` does; `tags` lists every one. Nothing was stored, changed or searched. | Register the tag with `POST /tags`, or fix the spelling (check `GET /tags`). |
+| `422` | `{"code": "effective_time_requires_snapshot", …}` | An effective period for a `living` document. If an ingest reaches registration before this refusal, an unregistered original can remain. | Periods apply to `snapshot` documents only. |
+| `422` | `{"code": "unknown_tag", "message": …, "tags": […]}` | A supplied tag selector does not resolve. `tags` lists the unresolved selectors. An ingest can fail this check at registration, after writing the original, even if preflight passed. No version or tag changes are recorded. | Check the registry with `GET /tags`. Fix the selector or register the intended tag. |
 | `422` | `{"code": "invalid_reference_set", "line": …, "message": …}` | A line of a `PUT …/references` body is not a valid reference. Nothing was recorded. | Fix the named line. |
 | `422` | `X-Ingest-Principal-Kind and X-Ingest-Principal-Ref must be supplied together` | Trusted attribution with one header. | Send both or neither. |
 | `422` | `invalid_ingest_principal` | Trusted attribution with an unknown kind or bad reference. | Kind is `user`, `api_credential` or `service`; reference is 1–255 printable ASCII characters. |
@@ -95,7 +99,7 @@ their code in `code`. `wait_for_readiness` raises
 | `429` | `{"code": "concurrency_limited", …}` | Too many requests of the credential or the deployment are running at once. | Wait for your other requests to finish (`Retry-After` is `1`), then retry. |
 | `500` | `Internal Server Error` | An unhandled failure: a defect. | Report it. |
 | `503` | `model provider unavailable` | A search, lookup, resolve or assured-operation call could not embed its query. | Retry with back-off. |
-| `503` | `{"code": "object_store_unavailable", "message": "object store temporarily unavailable", "retryable": true}` | The S3-compatible object store returned a transient error or timed out. | Retry with back-off. |
+| `503` | `{"code": "object_store_unavailable", "message": "object store temporarily unavailable", "retryable": true}` | The object store returned a transient error or timed out. | Back off and retry reads. A write's outcome is unknown. Check the target before deciding whether to resend. See [Idempotency](/docs/reference/http-api#idempotency). |
 | `503` | `live graph is busy` | No graph traversal slot was free in time. | Retry with back-off. |
 | `503` | `live graph result unavailable` | A traversal and the rows it pointed at disagreed. | Retry. |
 | `503` | `live graph timed out` | A traversal ran past its time limit, or its database connection failed. | Retry with back-off; narrow `hops`, `max_hops` or `predicates` if it persists. |
@@ -232,10 +236,10 @@ deployment sent its own code — a SQL query code from the tables above, or
 | `insufficient_permission` | 403 | no | The key may not do this here: use a key with the needed permission for this deployment. |
 | `rate_limited`, `concurrency_limited` | 429 | yes | Wait retry_after seconds (if given), then retry; do not retry sooner. Lower the request rate or run fewer calls at once. |
 | SQL query codes | as sent, or `null` when refused before sending | for `quota_exceeded`, `concurrency_exceeded`, timeouts and store codes | Retry later with back-off. / Read the detail and fix the query or its arguments. |
-| `object_store_unavailable` | 503 | yes | Retry with back-off (3–5 attempts, 2s→30s). If still failing, report an operator outage. |
+| `object_store_unavailable` | 503 | yes | Back off on reads. For ingest, archive and unarchive, follow the tool's [write-outcome guidance](/docs/reference/mcp#write-outcomes). |
 | `engine_client_error` | the HTTP status (4xx) | no | Read the detail; fix the call. Do not retry it unchanged. |
-| `engine_unavailable` | the HTTP status (5xx) | yes | Retry with back-off (3–5 attempts, 2s→30s). If still failing, report an operator outage. |
-| `transport_error` | 0 | yes | Retry with back-off; check the deployment URL and network. |
+| `engine_unavailable` | the HTTP status (5xx) | yes | Back off on reads. For ingest, archive and unarchive, check the target and report the uncertain outcome. |
+| `transport_error` | 0 | yes | Back off on reads and check the deployment URL and network. Report uncertain write outcomes. |
 | `local_backend_error` | `null` | no | Report a composition/contract defect; do not retry the same call. |
 | `internal_error` | `null` | no | Unexpected internal failure. Do not busy-retry; report the error (and any request_id) to an operator or as a product defect. |
 

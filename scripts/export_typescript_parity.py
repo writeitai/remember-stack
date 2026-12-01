@@ -32,6 +32,7 @@ from remember.errors import AgentPermissionDisabled
 from remember.errors import LayerUnavailable
 from remember.errors import MemoryApiError
 from remember.errors import RateLimited
+from remember.errors import VersionKeyConflict
 from remember.issuer import clear_metadata_cache
 from remember.issuer import fetch_issuer_metadata
 from remember.issuer import signed_key_claims
@@ -1352,6 +1353,65 @@ def failure_fixtures() -> list[dict[str, Any]]:
                 "variant": "object-store-unavailable",
             }
         )
+    conflict = {
+        "code": "version_key_conflict",
+        "message": "version key 'edition-a' is already used by another observation",
+        "version_id": ID,
+        "version_key": "edition-a",
+    }
+    for variant, status, detail in [
+        ("valid", 409, conflict),
+        (
+            "no-message",
+            409,
+            {key: value for key, value in conflict.items() if key != "message"},
+        ),
+        ("wrong-code", 409, {**conflict, "code": "version_key_conflicts"}),
+        ("malformed-code", 409, {**conflict, "code": ["version_key_conflict"]}),
+        (
+            "effective-period-conflict",
+            409,
+            {
+                "code": "effective_period_conflict",
+                "message": "effective start already claimed",
+                "version_id": OTHER_ID,
+                "effective_from": STAMP,
+            },
+        ),
+        ("invalid-id", 409, {**conflict, "version_id": "not-a-uuid"}),
+        ("invalid-id-shape", 409, {**conflict, "version_id": ID + "\n"}),
+        ("non-string-id", 409, {**conflict, "version_id": 1}),
+        (
+            "missing-id",
+            409,
+            {key: value for key, value in conflict.items() if key != "version_id"},
+        ),
+        ("empty-key", 409, {**conflict, "version_key": ""}),
+        ("non-string-key", 409, {**conflict, "version_key": True}),
+        (
+            "missing-key",
+            409,
+            {key: value for key, value in conflict.items() if key != "version_key"},
+        ),
+        ("wrong-status-422", 422, conflict),
+        ("wrong-status-429", 429, conflict),
+        ("wrong-status-503", 503, conflict),
+    ]:
+        cases.append(
+            {
+                "method": "ingest",
+                "options": {
+                    "content": {"base64": "bm90ZQ=="},
+                    "filename": "fixture.md",
+                    "source_kind": "fixture",
+                    "source_ref": "edition",
+                    "version_key": "edition-a",
+                },
+                "status": status,
+                "body": {"detail": detail},
+                "variant": f"version-key-conflict-{variant}",
+            }
+        )
     cases.append(
         {
             "method": "list_operations",
@@ -1415,6 +1475,9 @@ def failure_fixtures() -> list[dict[str, Any]]:
                     }
                     if isinstance(error, RateLimited):
                         case["error"]["retryAfter"] = error.retry_after
+                    if isinstance(error, VersionKeyConflict):
+                        case["error"]["versionId"] = str(error.version_id)
+                        case["error"]["versionKey"] = error.version_key
                     if isinstance(error, LayerUnavailable):
                         case["error"]["layer"] = error.layer
                 else:
@@ -1974,6 +2037,39 @@ def error_mapping_fixtures() -> list[dict[str, Any]]:
             "result": map_error(timeout).as_dict(),
         }
     )
+    for tool_name, arguments, status, code in [
+        ("ingest", {"text": "note"}, 503, "object_store_unavailable"),
+        ("ingest", {"text": "note", "version_key": "edition-a"}, 504, None),
+        ("ingest", {"content_base64": "bm90ZQ==", "version_key": "edition-a"}, 0, None),
+        ("ingest", {"path": "policy.md", "version_key": "edition-a"}, 502, None),
+        (
+            "ingest",
+            {"path": "policy.md", "version_key": "edition-a", "allow_forgotten": True},
+            503,
+            "object_store_unavailable",
+        ),
+        ("archive_document", {"doc_id": ID}, 503, "object_store_unavailable"),
+        ("unarchive_document", {"doc_id": ID}, 0, None),
+        ("resolve_entity", {"name": "fixture"}, 503, "object_store_unavailable"),
+    ]:
+        error = MemoryApiError(
+            status_code=status, detail="unavailable", code=code, retryable=False
+        )
+        cases.append(
+            {
+                "options": {
+                    "statusCode": status,
+                    "detail": error.detail,
+                    "code": code,
+                    "retryable": False,
+                },
+                "tool": {"toolName": tool_name, "arguments": arguments},
+                "class": type(error).__name__,
+                "result": map_error(
+                    error, tool_name=tool_name, arguments=arguments
+                ).as_dict(),
+            }
+        )
     return cases
 
 

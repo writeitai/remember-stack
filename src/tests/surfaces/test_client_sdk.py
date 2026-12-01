@@ -14,7 +14,9 @@ from fastapi.testclient import TestClient
 import httpx
 import pytest
 
+from remember import VersionKeyConflict
 from remember.cli import main as cli_main
+from remember.errors import RateLimited
 from rememberstack.client import CapabilityReadiness
 from rememberstack.client import ConnectorCreate
 from rememberstack.client import ConnectorDescriptor
@@ -38,6 +40,91 @@ from rememberstack.surfaces.query_sandbox.errors import SandboxRejection
 
 _DEPLOYMENT_ID = UUID("57000000-0000-0000-0000-000000000001")
 _VERSION_ID = UUID("57000000-0000-0000-0000-000000000003")
+_VERSION_CONFLICT = {
+    "code": "version_key_conflict",
+    "message": "version key already in use",
+    "version_id": str(_VERSION_ID),
+    "version_key": "edition-a",
+}
+
+
+@pytest.mark.parametrize(
+    ("status", "detail", "expected"),
+    [
+        (409, _VERSION_CONFLICT, VersionKeyConflict),
+        (
+            409,
+            {
+                "code": "version_key_conflict",
+                "version_id": str(_VERSION_ID),
+                "version_key": "edition-a",
+            },
+            VersionKeyConflict,
+        ),
+        (
+            409,
+            {**_VERSION_CONFLICT, "code": "effective_period_conflict"},
+            MemoryApiError,
+        ),
+        (409, {**_VERSION_CONFLICT, "code": ["version_key_conflict"]}, MemoryApiError),
+        (409, {**_VERSION_CONFLICT, "version_id": "invalid"}, MemoryApiError),
+        (
+            409,
+            {**_VERSION_CONFLICT, "version_id": str(_VERSION_ID) + "\n"},
+            MemoryApiError,
+        ),
+        (409, {**_VERSION_CONFLICT, "version_key": ""}, MemoryApiError),
+        (409, {**_VERSION_CONFLICT, "version_key": True}, MemoryApiError),
+        (
+            409,
+            {"code": "version_key_conflict", "version_key": "edition-a"},
+            MemoryApiError,
+        ),
+        (
+            409,
+            {"code": "version_key_conflict", "version_id": str(_VERSION_ID)},
+            MemoryApiError,
+        ),
+        (422, _VERSION_CONFLICT, MemoryApiError),
+        (429, _VERSION_CONFLICT, RateLimited),
+        (503, _VERSION_CONFLICT, MemoryApiError),
+    ],
+)
+def test_ingest_decodes_only_valid_version_key_conflicts(
+    status: int, detail: dict[str, object], expected: type[MemoryApiError]
+) -> None:
+    requests = []
+
+    def respond(request: httpx.Request) -> httpx.Response:
+        requests.append(request)
+        return httpx.Response(
+            status, json={"detail": detail}, headers={"Retry-After": "7"}
+        )
+
+    with httpx.Client(
+        base_url="http://engine.test", transport=httpx.MockTransport(respond)
+    ) as http:
+        with pytest.raises(MemoryApiError) as caught:
+            MemoryClient(client=http).ingest(
+                content=b"# Policy",
+                filename="policy.md",
+                source_kind="file",
+                source_ref="policy.md",
+                version_key="edition-a",
+            )
+    assert type(caught.value) is expected
+    assert caught.value.status_code == status
+    if isinstance(caught.value, VersionKeyConflict):
+        assert caught.value.code == "version_key_conflict"
+        assert (caught.value.version_id, caught.value.version_key) == (
+            _VERSION_ID,
+            "edition-a",
+        )
+    elif isinstance(caught.value, RateLimited):
+        assert caught.value.retry_after == 7
+    else:
+        assert caught.value.code is None
+    assert [request.url.path for request in requests] == ["/ingest"]
 
 
 class _OpenBoundary:

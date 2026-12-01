@@ -81,6 +81,7 @@
     "TemporalMatch",
     "ToolDescriptor",
     "UnknownTag",
+    "VersionKeyConflict",
     "VersionPipelineReadiness",
     "__version__",
     "resolve_connection"
@@ -597,7 +598,7 @@
       },
       "remember.mcp_tools._errors.map_error": {
         "typescript": "mapError",
-        "arguments": "error: BaseException",
+        "arguments": "error: BaseException, *, tool_name: str | None=None, arguments: Mapping[str, object] | None=None",
         "returns": "ToolError"
       },
       "remember.connection.environment_issuer": {

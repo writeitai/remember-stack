@@ -21,6 +21,7 @@ from uuid import uuid4
 
 from alembic import command
 from alembic.config import Config
+import httpx
 from pydantic import ValidationError
 import pytest
 from sqlalchemy import create_engine
@@ -28,6 +29,8 @@ from sqlalchemy import text
 from sqlalchemy.engine import Engine
 from sqlalchemy.exc import IntegrityError
 
+from remember import cli
+from remember import MemoryClient
 from remember.models import DocumentReferencesPage
 from remember.models import DocumentReferencesRequest
 from remember.models import EffectivePeriodInput
@@ -431,6 +434,58 @@ def test_put_equal_to_active_cancels_the_pending_generation(rig: _Rig) -> None:
     assert statuses[active.generation.generation_id] == "active"
     rig.drain()  # the cancelled generation's job finds it superseded
     assert {row["kind"] for row in rig.rows(version=travel)} == {"refers_to"}
+
+
+def test_cli_reference_reply_lost_with_a_active_and_b_pending(
+    rig: _Rig,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    travel = rig.ingest(ref="policy/travel", body=_TRAVEL)
+    body = _ndjson(_ref())
+    active = rig.put(version=travel, body=body)
+    rig.drain()
+    calls = []
+
+    def lose_reply(request: httpx.Request) -> httpx.Response:
+        calls.append(request)
+        result = rig.put(version=travel, body=request.content)
+        assert result.outcome == "unchanged"
+        assert result.generation.generation_id == active.generation.generation_id
+        rig.put(version=travel, body=_ndjson(_ref(kind="implements")))
+        raise httpx.ReadTimeout("no reply", request=request)
+
+    path = tmp_path / "references.ndjson"
+    path.write_bytes(body)
+    with httpx.Client(
+        base_url="http://engine.test", transport=httpx.MockTransport(lose_reply)
+    ) as http:
+        monkeypatch.setattr(
+            cli, "_cli_memory_client", lambda _args: MemoryClient(client=http)
+        )
+        assert (
+            cli.main(
+                [
+                    "documents",
+                    "set-references",
+                    str(travel.doc_id),
+                    str(travel.version_id),
+                    str(path),
+                ]
+            )
+            == 1
+        )
+    error = capsys.readouterr().err
+    assert "outcome is unknown" in error and "reference generations" in error
+    assert "reads the file again" in error and "back-off" not in error
+    assert [(request.method, request.url.path) for request in calls] == [
+        ("PUT", f"/documents/{travel.doc_id}/versions/{travel.version_id}/references")
+    ]
+    pending, still_active = rig.generations(version=travel)
+    assert pending.status == "pending"
+    assert still_active.status == "active"
+    assert still_active.generation_id == active.generation.generation_id
 
 
 def test_concurrent_puts_are_ordered_by_request_seq(rig: _Rig) -> None:

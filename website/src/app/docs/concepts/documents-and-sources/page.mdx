@@ -39,9 +39,10 @@ sections, chunks, claims) hangs off one specific version. That is what lets
 an answer point back to the exact text that produced it, even after the
 document has moved on.
 
-The bytes themselves are stored once per content hash, as a **content
-object**. If two documents contain identical bytes, or a document is changed
-and later changed back, the bytes are not stored or converted a second time.
+The catalog keeps one original per content hash as a **content object**.
+Versions with identical bytes can share that original. An ingest that fails
+at registration can leave an unregistered copy in object storage. See
+[Ingest errors](/docs/reference/http-api/ingest#errors).
 
 ## Source: `source_kind` and `source_ref`
 
@@ -153,17 +154,22 @@ Every ingest returns an `IngestedVersion`:
 | `doc_id` | The document (stable across versions). |
 | `version_id` | The version this call produced or matched. |
 | `content_hash` | SHA-256 of the bytes. |
-| `created` | `true` if this call created a new version; `false` if the bytes match the document's latest version. |
+| `created` | `true` if this call created a new version. `false` means it returned the existing latest version. |
 | `mime` | The MIME type conversion uses for these bytes. |
 | `title` | The document's title, set by its first ingest. |
 | `versioning_mode` | `snapshot` or `living`, set by its first ingest. |
 | `version_key` | The version's key, or `null`. |
 
-When the bytes match the document's **latest** version, and you send no
-`version_key` the document has not used yet, nothing new is created and no
-processing is scheduled. You get the existing `version_id`
-back with `created=false`. This makes ingest safe to retry and safe to run
-from a loop that re-sends everything: unchanged files cost nothing.
+Without a key, bytes that match the document's live **latest** version
+return its `version_id` with `created=false`. The latest version's own key
+with the same bytes has the same result. The request can still apply names,
+tags and periods, and it can queue conversion after a component update.
+
+A lost reply leaves the write's outcome unknown. A keyless retry can append
+the older bytes again if another version became latest. A timed-out attempt
+can also arrive after its retry. Serialize all writes to the document until
+earlier attempts can no longer commit. A replay also needs the same tag
+bindings through registration. See [Retrying ingest](/docs/reference/http-api/ingest#retrying-ingest).
 
 If you pass a new `source_version_ref` with unchanged bytes, the version's
 revision marker advances so a sync process does not fetch the same revision
@@ -173,8 +179,8 @@ Bytes that match an **older** version (the file was changed and then changed
 back) create a new version. The document moves forward; it never silently
 jumps back to an old snapshot.
 
-Bytes sent again after the document was [archived](#archiving-a-document)
-that match its latest version leave it archived (`created=false`).
+An ingest that returns `created=false` leaves an [archived](#archiving-a-document)
+document archived.
 
 ## Editions in force
 
@@ -183,7 +189,7 @@ company's travel policy. Two things help with them.
 
 A **version key** (`version_key` at ingest) is your own permanent name for
 one version, such as `edition-2` or a publisher's edition id. It is unique
-within the document and never moves: a key the document has not used yet
+within a retained document and never moves. A key the document has not used yet
 always creates a new version, even for bytes identical to the latest, and a
 key that already names a version cannot be reused for another. It is how a
 [pinned reference](/docs/reference/http-api/ingest#put-documentsdoc_idversionsversion_idreferences)
@@ -233,9 +239,9 @@ each existing document after the upgrade is read in full once.
 ## Finding a document
 
 Every version records the names it was stored under: its file name, the
-title the caller declared, and the source path. Sending the same bytes again
-under another name creates no version, but the new name is recorded next to
-the old ones. `search_documents` (`POST /documents/search`,
+title the caller declared, and the source path. When ingest returns an
+existing version, any new name is recorded next to the old ones.
+`search_documents` (`POST /documents/search`,
 `MemoryClient.search_documents`, `remember documents search`, or the
 `search_documents` MCP tool) finds documents by any of those names, even
 partial or misspelled, by their text, and by general metadata: format
@@ -291,10 +297,8 @@ closed reopen when they have support again. The reopening is recorded as a new
 event, so a read of belief as of a time inside the archive still sees those
 facts closed then.
 
-Sending the same bytes again does not bring an archived document back; it
-stays archived. A new version of it does: it is ingested as usual, and
-sections whose text did not change reuse their claims instead of being read
-again.
+An ingest that returns `created=false` leaves the document archived. A new
+version brings it back. Sections whose text did not change reuse their claims.
 
 A connector sync that sees a file deleted at its source archives the
 document. When the source shows the same file again,
@@ -372,8 +376,8 @@ Attribution is sent in the `X-Ingest-Principal-Kind` and
 `X-Ingest-Principal-Ref` headers of `POST /ingest`. The engine honours them
 only when the deployment declares its network perimeter trusted and the
 caller holds full write authority; otherwise it ignores them without failing
-the upload. Attribution is set once, when a version is created. Re-sending
-the same bytes as someone else changes nothing.
+the upload. Attribution is set once, when a version is created. If ingest
+returns an existing version, its original attribution stays in place.
 
 The Python client does not send these headers, and no read route returns the
 recorded actor yet.

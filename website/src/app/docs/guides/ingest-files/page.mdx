@@ -43,7 +43,7 @@ The call returns as soon as the bytes are stored. The result
 | `doc_id` | The document. Stable for one `source_kind` + `source_ref` pair. |
 | `version_id` | This exact snapshot of the bytes. You wait on it and cite it. |
 | `content_hash` | SHA-256 of the bytes, in hex. |
-| `created` | `True` when this call stored a new version; `False` when the bytes were already the document's latest version. |
+| `created` | `True` when this call created a new version. `False` means it returned the existing latest version. |
 | `mime` | The MIME type conversion uses for these bytes. |
 | `title` | The document's title. |
 | `versioning_mode` | `snapshot` or `living`. |
@@ -163,16 +163,16 @@ A document's identity is the pair `source_kind` + `source_ref`:
 - `source_ref` is the file's stable identifier within that kind, such as a
   relative path or an upstream file ID.
 
-Send the same pair again with changed bytes and you get a new version of
-the same document. Send it with identical bytes and nothing is stored
-(`created=False`). That is what makes re-running an import safe.
+Without a version key, sending bytes that match the live latest version
+returns that version (`created=False`). Different bytes create a new
+version of the same document, even if they match an older version.
 
 The two must be supplied together. One without the other raises
 `ValueError` in the client and returns HTTP 422 from the API.
 
-Without the pair, the document's identity is its content hash. Sending the
-same bytes twice is still a no-op, but an edited copy of the file becomes a
-second, unrelated document, and both keep speaking. Use the pair for
+Without the pair, the document's identity is its content hash. An edited
+copy of a one-shot upload lands under a different hash and becomes a
+second document. Use the pair for
 anything you will send more than once. [Documents, versions and
 sources](/docs/concepts/documents-and-sources) explains the model.
 
@@ -226,7 +226,8 @@ print(f"{len(pending)} new versions")
 ```
 
 Run it again after editing one note and only that note produces a new
-version. Unchanged files return `created=False` and cost nothing.
+version if the others still match their live latest versions. Unchanged
+files return `created=False`.
 
 Then wait for the new versions. A readiness check takes at most 1,000
 versions, so wait in batches. A bulk load takes longer than the default
@@ -237,9 +238,14 @@ for start in range(0, len(pending), 1000):
     client.wait_for_readiness(pending[start:start + 1000], timeout=3600)
 ```
 
-The client does not retry a failed ingest for you. If a call fails with a
-transport error, sending the same bytes with the same source pair again is
-safe: at worst it returns `created=False`.
+The client sends each ingest once. A `5xx`, timeout or dropped connection
+leaves the outcome unknown. Check the version history. It shows what has
+committed so far, and an earlier attempt may still commit. Rerunning the
+import reads the files again. If you need to be able to replay a write,
+reserve a `version_key` before first sending and keep the original bytes
+and parameters. Replay requires the same retained document, stable tag
+bindings through registration, and serialized writes until earlier attempts
+can no longer commit. See [Retrying ingest](/docs/reference/http-api/ingest#retrying-ingest).
 
 ## Send a document through MCP
 

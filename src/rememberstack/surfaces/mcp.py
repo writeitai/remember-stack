@@ -7,8 +7,9 @@ Layer 1 write tools (`ingest`, `pipeline_readiness`) when both their ports are
 composed; `archive_document`/`unarchive_document` when an archive port is
 composed; and `forget_document` when a forget port is composed (D159). The
 engine does not run on the caller's machine, so `ingest` never offers the local
-`path` body source here. The nineteen `examples.*` identities are never
-top-level tools — they run only through `run_saved_query`.
+`path` body source here. The shared write handlers also supply the guidance
+for an unknown ingest or archive outcome. The nineteen `examples.*`
+identities run through `run_saved_query`.
 """
 
 from __future__ import annotations

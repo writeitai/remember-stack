@@ -33,7 +33,63 @@ const retryableQuery=new Set(['quota_exceeded','concurrency_exceeded','saved_que
 const spend=new Set(['spend_safety','reservation_refused','spend_cap','budget_exceeded','spend_reservation_refused']);
 const prefixes=new Set([...spend,'dispatch_refused','dispatch_parked','body_too_large','empty_body']);
 /** Map SDK failures to source-compatible errors without exposing unexpected exception text. */
-export function mapError({error}:{error:unknown}):ToolError {
+export function mapError({error, toolName, arguments: args = {}}: {
+  error: unknown;
+  toolName?: string;
+  arguments?: Record<string, unknown>;
+}): ToolError {
+  const mapped = mapFailure({error});
+  const status = mapped.status_code;
+  if (status !== 0 && (status === null || status < 500 || status >= 600)) return mapped;
+  if (toolName === 'ingest') {
+    return new ToolError({...mapped, agent_action: unknownIngestAction({args})});
+  }
+  if (toolName === 'archive_document' || toolName === 'unarchive_document') {
+    return new ToolError({...mapped, agent_action:
+      'Tell the user the archive state change has an unknown outcome.' +
+      ' Do not resend. Another caller may have changed the archive state.' +
+      ' Read its current state with search_documents (include_archived=true)' +
+      ' and report it to the user.'});
+  }
+  return mapped;
+}
+
+/** Use the original tool arguments to report the D165 replay caveats. */
+function unknownIngestAction({args}: {args: Record<string, unknown>}): string {
+  let action = 'Tell the user the ingest outcome is unknown. Do not resend automatically.';
+  if (args.allow_forgotten === true) {
+    return action + ' The request used allow_forgotten=true. Ask the user to decide' +
+      ' again whether to re-add the document.';
+  }
+  action += ' If you cannot establish that the same doc_id has been retained since' +
+    ' the first attempt, ask the user to decide again.';
+  const {path, version_key: versionKey} = args;
+  if (typeof path === 'string' && path) {
+    const keyLabel = typeof versionKey === 'string' && versionKey
+      ? ` and version_key ${JSON.stringify(versionKey)}`
+      : '';
+    return action + ` The file at ${JSON.stringify(path)} may have changed.` +
+      ` Report the path${keyLabel} to the user. Do not resend.`;
+  }
+  if (typeof versionKey === 'string' && versionKey &&
+      (typeof args.text === 'string' || typeof args.content_base64 === 'string')) {
+    return action + ' If this version_key was reserved for this write and the same' +
+      ' doc_id is retained, resending exactly the same call cannot create a' +
+      ' second version for that key. Tell the user that a replay re-resolves' +
+      ' tag selectors at registration and re-applies tags, names and effective' +
+      ' periods. It can assign a different tag or undo an intervening change.' +
+      ' Ask the user to decide, or decide only if you can serialize every' +
+      ' write to the document until earlier attempts can no longer commit' +
+      ' and keep tag bindings stable through registration. A version_key_conflict' +
+      ' for that reserved key means an attempt committed as version_id.' +
+      ' Read the current version separately.';
+  }
+  return action + ' Do not add a version_key to a retry. Version history shows commits' +
+    ' so far. An earlier attempt may still commit. Ask the user to decide whether to resend.';
+}
+
+/** Map the base error and advisory retry flag before adding tool-specific guidance. */
+function mapFailure({error}: {error: unknown}): ToolError {
   if(error instanceof NumericPrecisionError) return new ToolError({code:'local_backend_error',detail:error.detail,status_code:null,retryable:false,agent_action:'Report a composition/contract defect; do not retry the same call.'});
   if(error instanceof AbortError) return new ToolError({code:'cancelled',detail:'operation aborted',status_code:null,retryable:false,agent_action:'The caller cancelled the operation.'});
   if(error instanceof InputValidationError) {

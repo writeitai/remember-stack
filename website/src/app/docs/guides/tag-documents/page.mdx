@@ -101,14 +101,15 @@ reached by more than one caller: when John and Dana upload the same file
 for two different projects, both reach the same document, and it ends up
 with both projects' tags.
 
-Tags never decide whether a version is created. Sending a file identical to
-the latest version, with new tags, adds the tags and is still a no-op
-(`"created": false`). Tags are not part of what the engine processes, so
-adding them starts no work.
+Tags never decide whether a version is created. They are added even if ingest
+returns `"created": false`. Adding tags itself starts no work.
 
-If any tag is not registered, the whole ingest is refused with `422`
-`unknown_tag`, naming every unregistered tag, and nothing is stored. The
-Python client raises `remember.UnknownTag`, whose `tags` lists them.
+If a selector does not resolve at preflight or registration, ingest is
+refused with `422` `unknown_tag`. The Python client raises
+`remember.UnknownTag`, whose `tags` lists the unresolved selectors. A refusal
+at registration can leave an unregistered copy of the original. If another
+tag took the same name after preflight, ingest can succeed and assign that tag.
+See [Tags](/docs/reference/http-api/ingest#tags).
 
 ## Change a document's tags
 

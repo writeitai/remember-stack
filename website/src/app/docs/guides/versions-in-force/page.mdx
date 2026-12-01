@@ -97,10 +97,13 @@ read again. Sections whose words are the same as in edition 1 keep edition
 words were written; see
 [Unchanged passages keep their date](/docs/concepts/documents-and-sources#unchanged-passages-keep-their-date).
 
-A key names one version for good. Sending `edition-2` again with the same
-bytes is a harmless retry. Sending it with different bytes, or sending
-`edition-1` again, is refused with `409` `version_key_conflict`. Two
-editions cannot declare the same start (`409` `effective_period_conflict`).
+A key names one version within the retained document. Sending `edition-2`
+again with the original bytes returns that version only while it is the live
+latest. The call still applies the declared period and can reopen a period
+someone closed. Sending the key with different bytes, or sending `edition-1`
+again, is refused with `409` `version_key_conflict`. Two editions cannot
+declare the same start (`409` `effective_period_conflict`). Check the document
+before resending after an unknown outcome. See [Retrying ingest](/docs/reference/http-api/ingest#retrying-ingest).
 
 ## Read the text in force
 

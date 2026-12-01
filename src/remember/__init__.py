@@ -24,6 +24,7 @@ from remember.errors import ProjectResolutionError
 from remember.errors import RateLimited
 from remember.errors import StoredKeyRefused
 from remember.errors import UnknownTag
+from remember.errors import VersionKeyConflict
 from remember.models import CapabilityReadiness
 from remember.models import ClaimOccurrence
 from remember.models import ClaimValidPrecision
@@ -173,6 +174,7 @@ __all__ = (
     "TemporalMatch",
     "ToolDescriptor",
     "UnknownTag",
+    "VersionKeyConflict",
     "VersionPipelineReadiness",
     "__version__",
     "resolve_connection",

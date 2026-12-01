@@ -476,7 +476,7 @@ results.
 | `source_modified_at` | When the source itself last changed, as a timezone-aware `datetime`. Requires `source_kind`/`source_ref`. |
 | `versioning_mode` | `"snapshot"` (default) or `"living"`. `"living"` requires `source_kind`/`source_ref`. See [Updating a source](/docs/concepts/updating-sources). |
 | `source_version_ref` | The source system's own revision label. Requires `source_kind`/`source_ref`. |
-| `source_path` | Where the file lives at its source, such as a folder path or a URL. Recorded with the version's names; sending the same bytes again with a different `filename`, `title` or `source_path` records the new name without creating a version. See [File names, titles and paths](/docs/reference/http-api/ingest#file-names-titles-and-paths). |
+| `source_path` | Where the file lives at its source, such as a folder path or a URL. Recorded with the version's names, even when ingest returns the existing version. See [File names, titles and paths](/docs/reference/http-api/ingest#file-names-titles-and-paths). |
 | `version_key` | Your permanent name for this version, unique within the document (1 to 512 characters). A key new to the document always creates a version; the latest version's key is accepted again only with the same bytes. Requires `source_kind`/`source_ref`. See [Versions in force](/docs/reference/http-api/ingest#versions-in-force). |
 | `effective_from` | Start (included) of the period this version's text is in force, as a timezone-aware `datetime`. Requires `source_kind`/`source_ref` and `versioning_mode="snapshot"`. |
 | `effective_until` | End (excluded) of that period, as a timezone-aware `datetime` later than `effective_from`. Omit it for a period that lasts until the next declared start. |
@@ -504,12 +504,12 @@ Raises `ValueError` when:
 Reading a path can raise `OSError`: `FileNotFoundError` when it does not
 exist, whether given as `Path` or `str`.
 
-Returns [`IngestedVersion`](#models). `created` is `False` when these exact
-bytes were already stored for this document; no new processing starts. A
-`version_key` that names another version, or a start that another version
-already declares, raises `MemoryApiError` with `status_code` 409; a period
-on a `living` document raises it with 422. A tag that is not registered
-raises [`UnknownTag`](#unknowntag) and nothing is stored.
+Returns [`IngestedVersion`](#models). `created=False` means the call returned
+the existing latest version. The call can still apply names, tags and periods
+and queue conversion after a component update. A key conflict raises
+[`VersionKeyConflict`](#versionkeyconflict). A period conflict raises
+`MemoryApiError` with `status_code` 409. A period on a `living` document raises
+it with 422. A selector that fails to resolve raises [`UnknownTag`](#unknowntag).
 
 ```python
 from datetime import UTC, datetime
@@ -524,6 +524,53 @@ version = memory.ingest(
 )
 print(version.doc_id, version.version_id, version.created)
 ```
+
+#### Replay a keyed ingest
+
+The SDK sends a write once. After a `5xx`, timeout or dropped connection,
+check what has committed so far. Before any replay, serialize all writes to
+the retained document, including metadata changes, until earlier attempts
+can no longer commit. A gateway `502` or `504` leaves that unsettled. Keep
+tag bindings stable through registration. This example uses a tag ID and
+assumes that ID stays registered. If you cannot establish stable bindings
+or reproduce the original bytes, report the unknown outcome and decide
+afresh. Passing a path again reads the file again.
+
+Capture the bytes and parameters before the first send. Keep the key unique
+to this write.
+
+```python
+from pathlib import Path
+from uuid import uuid4
+
+body = Path("specs/billing-migration.md").read_bytes()
+tag_id = next(tag.tag_id for tag in memory.list_tags().tags
+              if tag.name == "project:billing-migration")
+params = {
+    "filename": "billing-migration.md",
+    "source_kind": "notes",
+    "source_ref": "specs/billing-migration.md",
+    "version_key": str(uuid4()),
+    "tags": [str(tag_id)],
+}
+version = memory.ingest(content=body, **params)
+```
+
+If you decide to replay under those conditions, reuse the captured values.
+
+```python
+from remember import VersionKeyConflict
+
+try:
+    version = memory.ingest(content=body, **params)
+except VersionKeyConflict as error:
+    print("Committed version", error.version_id)
+```
+
+A conflict for your reserved key and original request identifies the committed
+version. Check separately whether it is still latest. A hard forget ends the
+guarantee. Make a fresh decision for any request with `allow_forgotten=True`.
+See [Retrying ingest](/docs/reference/http-api/ingest#retrying-ingest).
 
 #### `pipeline_readiness`
 
@@ -736,6 +783,8 @@ document out unless they pass `include_archived`. Archiving an archived
 document returns the same `archived_at` with zero counts. Needs a `write`
 credential. See
 [`POST /documents/{doc_id}/archive`](/docs/reference/http-api/ingest#post-documentsdoc_idarchive).
+If the reply is lost, check the current archive state before deciding whether
+to resend archive or unarchive. A replay can undo an intervening change.
 
 Raises `ValueError` before sending anything when `doc_id` is not a UUID, and
 `MemoryApiError` with `status_code` 404 and `detail` `"document_not_found"`
@@ -972,6 +1021,9 @@ its rules are checked when you build it. `outcome` is `created`,
 `unchanged` or `pending_cancelled`. Needs a `write` credential. Raises
 `MemoryApiError` with `status_code` 404, 413 (over 64 MiB) or 422. See
 [`PUT …/references`](/docs/reference/http-api/ingest#put-documentsdoc_idversionsversion_idreferences).
+After a `5xx`, timeout or dropped connection, check `reference_generations`
+for the version before deciding whether to resend. A replay can cancel a
+reference set another caller made pending.
 
 #### `reference_generations`
 
@@ -1621,10 +1673,10 @@ Raised by every memory-client method when a request fails.
 
 | Attribute | Meaning |
 |---|---|
-| `retryable`, `request_id` | Optional typed server diagnostics; they do not authorize automatic replay. On HTTP `503` `object_store_unavailable`, `retryable` is decoded from the wire boolean. The SDK does not auto-retry writes, and callers may safely retry `ingest` with back-off on retryable `503` or network errors (a `503` can arrive after commit, in which case the retry converges with `created=False`). |
+| `retryable`, `request_id` | Optional typed server diagnostics. On HTTP `503` `object_store_unavailable`, `retryable` is the wire boolean, including `false`. A write may already have committed. See [Replay a keyed ingest](#replay-a-keyed-ingest). |
 | `status_code` | HTTP status. `0` means the request never got an answer (connection refused, timeout, DNS). `200` means the answer did not match the expected shape. |
 | `detail` | The error text from the deployment. |
-| `code` | A machine code, set for HTTP `503` `object_store_unavailable` on any route, for SQL and saved-query routes (for example `parse_error`, `quota_exceeded`, `saved_query_not_found`), for a `429` (`rate_limited` or `concurrency_limited`), and for the tag refusals `unknown_tag`, `conflict` and `tag_limit_exceeded`; otherwise `None`. |
+| `code` | A machine code when decoded by the SDK. Examples include `object_store_unavailable`, `version_key_conflict`, query errors, admission refusals and tag errors. |
 | `response` | Not set by the SDK (`None`). |
 
 `str(error)` reads `API <status_code>: <detail>`.
@@ -1662,6 +1714,13 @@ the address came from `base_url` or `REMEMBER_API_URL` and is not an address
 that key may be sent to ([Connecting](#connecting)). Pass the key as
 `api_key` or in `REMEMBER_API_KEY` to use it there.
 
+### VersionKeyConflict
+
+A `MemoryApiError` with `status_code` 409 and `code` `version_key_conflict`.
+`version_id` is the UUID of the version that owns `version_key`. The SDK
+requires both fields and a non-empty key to raise this type. A period
+conflict or a malformed conflict envelope raises the base `MemoryApiError`.
+
 ### LayerUnavailable
 
 A `MemoryApiError` (`status_code` 409, `code` `layer_unavailable`) raised when
@@ -1676,7 +1735,8 @@ A `MemoryApiError` (`code` `unknown_tag`) raised when a call names a tag the
 deployment has not registered. `tags` is a tuple of every unregistered tag
 as the call gave it. `status_code` is 422 for tags in `ingest` or
 `update_document_tags`, and 404 when `update_tag` or `delete_tag` cannot find
-the tag. Nothing was stored or changed. Register the tag with
+the tag. An ingest that reaches registration before this refusal can leave
+an unregistered copy of the original. Register the tag with
 [`create_tag`](#create_tag), or check the spelling with
 [`list_tags`](#list_tags).
 

@@ -1,10 +1,11 @@
 import {Agent as HttpAgent,request as httpRequest} from 'node:http';
 import {Agent as HttpsAgent,request as httpsRequest} from 'node:https';
-import { AbortError, AgentPermissionDisabled, InputValidationError, LayerUnavailable, MemoryApiError, NumericPrecisionError, RateLimited, RequestTimeoutError, UnknownTag } from './errors';
+import { AbortError, AgentPermissionDisabled, InputValidationError, LayerUnavailable, MemoryApiError, NumericPrecisionError, RateLimited, RequestTimeoutError, UnknownTag, VersionKeyConflict } from './errors';
 import { parseJson } from './json';
 import constants from './constants.generated';
 
 const readinessRetryableStatuses = new Set([502, 503, 504, 524]);
+const wireUuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 /** Fields of one request; every adapter must send once and honor cancellation. */
 export type HttpHeaders = Headers | Record<string,string> | [string,string][];
@@ -222,6 +223,21 @@ export async function checkedResponse({ response, path }: { response: Response; 
         code = 'object_store_unavailable';
         detail = detailObject.message;
         retryable = detailObject.retryable;
+      } else if (
+        response.status === 409
+        && detailObject.code === 'version_key_conflict'
+        && typeof detailObject.version_id === 'string'
+        && detailObject.version_id.length === 36
+        && wireUuid.test(detailObject.version_id)
+        && typeof detailObject.version_key === 'string'
+        && detailObject.version_key.length > 0
+      ) {
+        const { message, version_id, version_key } = detailObject;
+        throw new VersionKeyConflict({
+          detail: typeof message === 'string' && message ? message : 'version_key_conflict',
+          versionId: version_id.toLowerCase(),
+          versionKey: version_key,
+        });
       } else if (path.startsWith('/query/')) {
         const keys = Object.keys(detailObject);
         const valid = keys.includes('code') && keys.includes('message') && keys.every(key => ['code','message','retryable','request_id'].includes(key))

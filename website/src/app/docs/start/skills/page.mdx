@@ -58,15 +58,16 @@ exposes that delay as `retry_after` when available. If you hit the concurrency
 limit, also let your in-flight calls finish. Use bounded backoff when there
 is no server delay to follow. See [admission limits](/docs/reference/http-api#admission-limits).
 
-If the ingest response goes missing, check whether another writer could have
-advanced the source. With no intervening writer, send the same bytes with
-the same source identity and metadata. If the first call stored the note,
-the retry matches the latest version by its content hash. The receipt has
-`created: false` and the existing `version_id`. Check readiness for that ID.
-A new `version_key` or a replay of older bytes can create a version. See
-[Re-ingesting the same bytes](/docs/concepts/documents-and-sources#re-ingesting-the-same-bytes-createdfalse).
+A `5xx`, timeout or lost write reply leaves the outcome unknown. Have the
+agent report it and inspect current state. Ingest history shows commits so
+far. An earlier attempt may still commit after a gateway `502` or `504`.
+For archive or unarchive, read the current archive state. For a reference
+replacement, check the version's reference generations.
 
-For other writes with an unknown outcome, inspect current state before
-trying again. For example, check whether the document is already archived
-or whether a tag is already assigned. If you cannot verify the outcome,
-stop and report what you know.
+Follow the ingest error's `agent_action`. A path may now hold different
+bytes. A forgotten document or `allow_forgotten=true` calls for a fresh
+decision. A replay may reapply names, tags and periods. For a keyed replay,
+use the original bytes, parameters and key reserved before the first send.
+Keep the same document and tag bindings through registration. Serialize all
+writes until earlier attempts can no longer commit. Leave a keyless request
+keyless. See [Retrying ingest](/docs/reference/http-api/ingest#retrying-ingest).

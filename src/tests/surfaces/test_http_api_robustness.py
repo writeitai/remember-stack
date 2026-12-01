@@ -610,7 +610,7 @@ def test_permanent_s3_client_error_is_not_caught_by_503_handler(
 def test_retrying_ingest_after_object_store_503_succeeds(
     committed_before_failure: bool, expected_created: bool
 ) -> None:
-    """D165 §6 & §8.2: retrying POST /ingest after 503 succeeds idempotently."""
+    """D165 §8.2: with no interleaving, created depends on whether the first call committed."""
     version = IngestedVersion(
         deployment_id=_DEPLOYMENT_ID,
         doc_id=_ENTITY,

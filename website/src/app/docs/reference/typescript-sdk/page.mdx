@@ -188,6 +188,60 @@ without it such content is refused with `MemoryApiError` code
 `document_forgotten`, and while that forget is still erasing with
 `forget_not_complete`.
 
+#### Replay a keyed ingest
+
+The SDK sends a write once. After a `5xx`, timeout or dropped connection,
+check what has committed so far. Before any replay, serialize all writes to
+the retained document, including metadata changes, until earlier attempts
+can no longer commit. A gateway `502` or `504` leaves that unsettled. Keep
+tag bindings stable through registration. This example uses a tag ID and
+assumes that ID stays registered. If you cannot establish stable bindings
+or reproduce the original bytes, report the unknown outcome and decide
+afresh. Passing a path again reads the file again.
+
+Capture the bytes and parameters before the first send. Keep the key unique
+to this write.
+
+```ts
+import { randomUUID } from 'node:crypto';
+import { readFile } from 'node:fs/promises';
+
+const content = await readFile('specs/billing-migration.md');
+const { tags } = await client.listTags({});
+const tag = tags.find(tag => tag.name === 'project:billing-migration');
+if (!tag) throw new Error('Find the registered billing migration tag first.');
+const request = {
+  content,
+  filename: 'billing-migration.md',
+  sourceKind: 'notes',
+  sourceRef: 'specs/billing-migration.md',
+  versionKey: randomUUID(),
+  tags: [tag.tag_id],
+};
+const version = await client.ingest(request);
+```
+
+If you decide to replay under those conditions, reuse the captured values.
+
+```ts
+import { VersionKeyConflict } from '@rememberdev/client';
+
+try {
+  const replay = await client.ingest(request);
+  console.log(replay.version_id);
+} catch (error) {
+  if (!(error instanceof VersionKeyConflict)) throw error;
+  console.log('Committed version', error.versionId);
+}
+```
+
+A conflict for your reserved key and original request identifies the committed
+version. Check separately whether it is still latest. A hard forget ends the
+guarantee. Make a fresh decision for any request with `allowForgotten: true`.
+See [Retrying ingest](/docs/reference/http-api/ingest#retrying-ingest).
+
+#### Forget and readiness
+
 `forgetDocument({docId})` erases a document for good and returns its `Forget`
 record; `listForgets()` and `getForget({forgetId})` follow the erasure. See
 [`POST /documents/{doc_id}/forget`](/docs/reference/http-api/ingest#post-documentsdoc_idforget).
@@ -247,6 +301,8 @@ ask: `listDocuments({ includeArchived: true })`,
 `documents.include_archived` on `searchClaims`, `searchChunks` and the
 context operations. See
 [`POST /documents/{doc_id}/archive`](/docs/reference/http-api/ingest#post-documentsdoc_idarchive).
+If the reply is lost, check the current archive state before deciding whether
+to resend. A replay can undo an intervening change.
 
 ### Version history and references
 
@@ -262,8 +318,9 @@ times. The SDK normalizes both to UTC.
 `documentReferences` accepts exactly one `chunkId` or `docId`, with `sectionKey`
 only for a document. Prepared request variants accept snake_case DTO fields.
 `setReferences({ docId, versionId, references })` replaces the complete supplied
-reference set as NDJSON; an empty array clears it. `referenceGenerations` reads
-its pending/active/rejected/superseded status. None of these writes is replayed.
+reference set as NDJSON. An empty array clears it. If the write's outcome is
+unknown, check `referenceGenerations` before deciding whether to resend. A
+replay of the active set can cancel a set another caller made pending.
 
 ### Results and validation
 
@@ -387,12 +444,13 @@ may be reused across transports.
 
 MemoryApiError contains statusCode/detail/code, response when available, and
 optional retryable/requestId diagnostics (including HTTP `503`
-`object_store_unavailable` on any route, decoded with `code: 'object_store_unavailable'`
-and `retryable` from the wire boolean). RateLimited also has retryAfter in
-seconds. Hints are carried for callers; the client does not interpret them as
-permission to retry writes. Callers may safely retry `ingest` with back-off on
-retryable `503` or network errors (a `503` can arrive after commit, in which case
-the retry converges with `created: false`). ProjectResolutionError, StoredKeyRefused,
+`object_store_unavailable` on any route, with `retryable` from the wire boolean,
+including `false`). A write may already have committed. See
+[Replay a keyed ingest](#replay-a-keyed-ingest). `RateLimited` carries
+`retryAfter` in seconds. `VersionKeyConflict` carries `versionId` and
+`versionKey` when a `409` `version_key_conflict` includes a valid UUID and
+a non-empty key. Period conflicts and malformed conflict envelopes raise
+the base `MemoryApiError`. ProjectResolutionError, StoredKeyRefused,
 AccountApiUnavailable, IssuerError, NumericPrecisionError and RequestTimeoutError
 extend MemoryApiError, as does LayerUnavailable (status 409, code
 `layer_unavailable`, with the missing `layer`), and UnknownTag (code
@@ -422,6 +480,8 @@ ADJACENT_CHUNKS_TOOL_NAME; `ARCHIVE_TOOL_NAMES` groups the two archive tools. `T
 `validateSavedQueryIdentifier` checks saved-query names. `ToolError`,
 `ToolArgumentError`, `invalidArguments`, `mapError` and `errorResult` supply a
 common structured failure shape. `ToolError.asDict()` renders its envelope.
+Pass the original `toolName` and `arguments` to `mapError` for ingest,
+archive and unarchive to include the write-outcome guidance.
 ToolDefinition exposes `mutates` and `annotations`. No MCP host settings are loaded. Text/base64
 bodies are resolved locally; a path is refused unless a caller supplies a
 `PathBodyResolver`. That separate host owns root containment, symlink checks,
