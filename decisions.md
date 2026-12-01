@@ -9025,8 +9025,9 @@ and component versions are unchanged.
 > validation applies, a no-op still applies declarations, concurrent writers are not
 > ordered, a forget ends the guarantee, and an `allow_forgotten` re-add is never replayed
 > blindly. A refused ingest records nothing but may leave an unregistered copy under the lineage
-> prefix, which a D159 forget of that document purges (forgetting another document holding
-> the same bytes does not; open residual). `ingest_stored` refusals and `forget_not_complete`
+> prefix, which a D159 forget of that document purges. Open residuals: forgetting another
+> document holding the same bytes does not reach it, and a refused first ingest of a new lineage
+> leaves it under a `doc_id` that cannot be forgotten (`404`). `ingest_stored` refusals and `forget_not_complete`
 > stay the raised error when their cleanup fails (implemented with D147's wording in #702). The SDKs decode `VersionKeyConflict` strictly, and
 > every client hint (SDK docs, MCP ingest/archive/unarchive, CLI) stops recommending blind
 > replays of writes with unknown outcomes. There is no request-receipt table.
