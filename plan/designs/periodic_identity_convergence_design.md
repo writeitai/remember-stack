@@ -643,7 +643,12 @@ Each merge is one transaction:
 5. Commit. Then refresh `profile_refresh_targets(survivor, absorbed)` with the base
    refresher, outside the transaction (as merges do today). Its publication bumps the
    survivor's request; if the refresh fails, step 4 already queued it and §4.2 step 2
-   heals it.
+   heals it. `apply_merge` clears the survivor's profile columns in the merge
+   transaction itself (its pre-merge profile no longer describes the closure), so a
+   refresh that fails before it clears anything, or a crash between commit and
+   refresh, still leaves an unprofiled survivor for the heal step rather than a stale
+   profile hash that cached pre-merge verdicts would match. A human `decide_merge`
+   goes through the same `apply_merge` and queues the live root it merged into.
 
 ### 8.3 Review proposals
 

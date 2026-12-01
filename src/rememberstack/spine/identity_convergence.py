@@ -24,7 +24,8 @@ the "merge late" half of the engine's identity model:
 
 Nothing here takes a lock beyond the identity-epoch lock a merge already
 takes, and no lock is held while Jev runs. A lost wake-up is prevented by the
-run's final check over the snapshot's in-progress transactions (§4.1).
+run's final check, which reads in-flight writers from their transaction-id
+locks in ``pg_locks`` before reading the work sets with a newer snapshot (§4.1).
 """
 
 from collections.abc import Callable
@@ -445,9 +446,13 @@ def apply_star_rule(
     other root's id) through ``attempt(pair, anchor)``, which returns
     ``merged``, ``refused`` (now a review proposal), ``skipped`` (stale) or
     ``excluded`` (a cannot-link appeared). After a merge every other pair of
-    the component waits for a later run. When no anchor pair merges, the
-    anchor is removed and each remaining component is handled the same way,
-    so a refused anchor never blocks the rest.
+    the component waits for a later run. When every anchor pair was refused
+    or excluded (terminal outcomes), the anchor is removed and each remaining
+    component is handled the same way, so a refused anchor never blocks the
+    rest. A ``skipped`` anchor pair means a root changed since its verdict;
+    the anchor stays the anchor, and the rest of the component waits for the
+    next run rather than letting two non-anchor roots merge (which would grow
+    a subtree beside the star).
     """
     status: dict[tuple[UUID, UUID], StarStatus] = {}
     stack = list(reversed(connected_components(edges=edges)))
@@ -463,13 +468,16 @@ def apply_star_rule(
             ),
         )
         merged = False
+        stale = False
         for edge in anchor_edges:
             result = attempt(edge, anchor)
             status[edge] = result
             if result == "merged":
                 merged = True
                 break
-        if merged:
+            if result == "skipped":
+                stale = True
+        if merged or stale:
             for edge in component:
                 status.setdefault(edge, "waiting")
             continue
@@ -806,10 +814,18 @@ class IdentityConvergence:
             deployment_id=deployment_id, sources=tuple(sources)
         )
         for source in sources:
-            state.pending_pairs.setdefault(source, set())
+            source_root = roots.get(source)
+            if source_root is None:
+                # merged or retired since the batch was resolved: its survivor
+                # carries its own request (§4.2 step 2)
+                state.complete_now.add(source)
+            elif source_root.profiled:
+                state.pending_pairs.setdefault(source, set())
+            # else: a concurrent refresh cleared it after it was resolved; the
+            # request stays untouched, so the next run heals and checks it.
         for key, pair in pairs.items():
             for source in pair.sources:
-                state.pending_pairs[source].add(key)
+                state.pending_pairs.setdefault(source, set()).add(key)
         for root in roots.values():
             state.ages[root.entity_id] = (root.created_at, root.entity_id.int)
         state.report.pairs_nominated += len(pairs)
@@ -1071,6 +1087,9 @@ class IdentityConvergence:
         for key in keys:
             verdict = usable.get(key)
             if verdict is None:
+                # A later batch re-decided this pair without a usable verdict:
+                # an earlier batch's merge-worthy verdict no longer stands.
+                state.candidates.pop(key, None)
                 continue
             outcome = verdict_outcome(
                 choice=verdict.answer.choice,
@@ -1078,6 +1097,8 @@ class IdentityConvergence:
                 p_different=verdict.answer.p_different,
                 settings=settings,
             )
+            if outcome != "merge_worthy":
+                state.candidates.pop(key, None)
             if outcome == "merge_worthy":
                 state.report.merge_worthy += 1
                 if settings.auto_merge_enabled:
@@ -1103,6 +1124,14 @@ class IdentityConvergence:
                     deployment_id=deployment_id,
                     verdict=verdict,
                     blocked_by="auto_merge_disabled",
+                    members={
+                        root: roots[root].members
+                        for root in (verdict.low, verdict.high)
+                    },
+                    created_at={
+                        root: roots[root].created_at
+                        for root in (verdict.low, verdict.high)
+                    },
                 ):
                     state.report.proposals += 1
         return unavailable
@@ -1668,10 +1697,9 @@ class IdentityConvergence:
         immediate next slot; otherwise a backing-off row enqueues the first
         slot not before its ``retry_after``; otherwise nothing is enqueued.
 
-        The design names ``pg_snapshot_xip(pg_current_snapshot())`` for the
-        in-flight test, but a snapshot only lists in-progress transaction ids
-        below its ``xmax``; a lone writer whose id is the newest assigned is
-        missing from it, so the transaction-id locks are read instead.
+        ``pg_snapshot_xip`` is not used (design §4.1): a snapshot only lists
+        in-progress transaction ids below its ``xmax``, so a lone writer whose
+        id is the newest assigned would be missing from it.
         """
         interval = self._settings.interval_s
         with self._engine.begin() as connection:

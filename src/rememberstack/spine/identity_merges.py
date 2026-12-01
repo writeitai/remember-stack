@@ -103,6 +103,15 @@ def apply_merge(
             "decided_by": decided_by,
         },
     )
+    # The survivor's published profile no longer describes its closure. Clear
+    # it in the merge transaction (fail-closed, as the refresher does before a
+    # provider call): whatever happens to the refresh after commit, the job's
+    # heal step (D166 §4.2 step 2) sees an unprofiled root and rebuilds it,
+    # instead of reusing pre-merge verdicts against a stale profile hash.
+    connection.execute(
+        _CLEAR_SURVIVOR_PROFILE,
+        {"deployment_id": deployment_id, "entity_id": survivor_id},
+    )
     return merge_id
 
 
@@ -485,6 +494,17 @@ _INSERT_MERGE_EVENT = text(
     """
 ).bindparams(bindparam("evidence", type_=JSON), bindparam("snapshot", type_=JSON))
 
+
+_CLEAR_SURVIVOR_PROFILE = text(
+    """
+    UPDATE entities
+    SET profile_summary = NULL, embedding = NULL, embedding_model = NULL,
+        embedding_input_policy_version = NULL, embedding_text_hash = NULL,
+        updated_at = now()
+    WHERE deployment_id = :deployment_id AND entity_id = :entity_id
+      AND status = 'active'
+    """
+)
 
 _REDIRECT_ABSORBED = text(
     """

@@ -299,6 +299,23 @@ def test_star_rule_recurses_past_a_fully_refused_anchor() -> None:
     assert status == {(_A, _B): "refused", (_B, _C): "merged"}
 
 
+def test_star_rule_waits_when_an_anchor_pair_is_stale() -> None:
+    """A skipped (stale) anchor pair keeps the anchor: (B, C) must not merge
+    beside the star in the same run; the rest of the component waits."""
+    tried: list[tuple[UUID, UUID]] = []
+
+    def attempt(edge: tuple[UUID, UUID], anchor: UUID) -> StarStatus:
+        del anchor
+        tried.append(edge)
+        return "skipped" if _A in edge else "merged"
+
+    status = apply_star_rule(
+        edges={(_A, _B): 0.99, (_B, _C): 0.96}, age=_age(_A, _B, _C), attempt=attempt
+    )
+    assert tried == [(_A, _B)]
+    assert status == {(_A, _B): "skipped", (_B, _C): "waiting"}
+
+
 def test_star_rule_with_every_pair_refused_reaches_every_pair() -> None:
     """All refused: every pair becomes a proposal; nothing is left waiting."""
     status = apply_star_rule(

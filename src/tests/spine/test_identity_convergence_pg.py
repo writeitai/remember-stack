@@ -43,6 +43,7 @@ from rememberstack.model import EmbeddingResponse
 from rememberstack.model import ProviderCallError
 from rememberstack.model import ProviderCallUsage
 from rememberstack.ports.p1_index import P1_VECTOR_DIMENSIONS
+from rememberstack.ports.profile_refresher import ProfileRefreshContendedError
 from rememberstack.spine import DeploymentBootstrapper
 from rememberstack.spine import EntityProfileRefresher
 from rememberstack.spine import ReviewQueue
@@ -59,6 +60,7 @@ from rememberstack.spine.identity_merges import GATHER_NEIGHBORHOOD_MANY
 from rememberstack.spine.identity_merges import SET_SIMILARITY_THRESHOLD
 from rememberstack.spine.settings import load_database_settings
 from tests.database_reset import reset_database
+from tests.surfaces.lineage_seed import seed_live_document_lineage
 
 _ROOT = Path(__file__).resolve().parents[3]
 _DEPLOYMENT = UUID("d1660000-0000-0000-0000-0000000000aa")
@@ -472,6 +474,142 @@ def test_profile_write_requests_written_active_entities_and_one_slot(
     assert len(world.slots()) == 1
 
 
+def test_state_is_capped_and_truncated_as_specified(database_engine: Engine) -> None:
+    """§7.1 / §15 unit item: names, strings, sources and linking facts are capped."""
+    world = _World(
+        database_engine,
+        aliases_per_entity=3,
+        max_chars_per_text=40,
+        sources_per_entity=2,
+    )
+    long = "x" * 120
+    first = world.entity(
+        "Caroline",
+        key="caroline-1",
+        aliases=tuple(f"Caroline variant {n} {long}" for n in range(8)),
+        facts=tuple(f"Caroline fact {n} {long}" for n in range(12)),
+    )
+    second = world.entity(
+        "Caroline", key="caroline-2", facts=("Caroline attends a support group",)
+    )
+    with database_engine.begin() as connection:
+        for n in range(5):
+            connection.execute(
+                text(
+                    "INSERT INTO relations (relation_id, deployment_id,"
+                    " subject_entity_id, predicate, object_entity_id, evidence_count,"
+                    " normalizer_version) VALUES (:r, :d, :s, 'works_for', :o, :c,"
+                    " 'd166')"
+                ),
+                {"r": uuid4(), "d": _DEPLOYMENT, "s": first, "o": second, "c": n + 1},
+            )
+    world.publish(first, second)
+    world.run()
+    state = next(
+        call.state
+        for call in world.jev.calls
+        if {call.state["entity_a"]["names"][0], call.state["entity_b"]["names"][0]}
+        == {"Caroline"}
+    )
+    for side in ("entity_a", "entity_b"):
+        entity = state[side]
+        assert len(entity["names"]) <= 1 + 3
+        assert len(entity["facts"]) <= 8
+        assert len(entity["sources"]) <= 2
+        texts = [*entity["names"], entity["profile"], *entity["facts"]]
+        texts += [value for source in entity["sources"] for value in source.values()]
+        assert all(len(str(value)) <= 40 for value in texts if value is not None)
+    many = (
+        state["entity_a"] if len(state["entity_a"]["names"]) > 1 else state["entity_b"]
+    )
+    assert len(many["names"]) == 1 + 3
+    assert len(state["facts_linking_a_and_b"]) == 3
+    assert all(len(fact) <= 40 for fact in state["facts_linking_a_and_b"])
+
+
+def test_sources_show_only_current_eligible_claims(database_engine: Engine) -> None:
+    """§7.1: a fact's source is its first current, eligible supporting claim by
+    claim_id. Archived testimony and a forgotten (hidden) document never reach
+    Jev, even when their claim ids sort first."""
+    world = _World(database_engine)
+    caroline = world.entity("Caroline", facts=("Caroline attends a support group",))
+    other = world.entity("Caroline", key="caroline-2", facts=("Caroline paints",))
+    with database_engine.connect() as connection:
+        observation_id = connection.execute(
+            text(
+                "SELECT observation_id FROM observations WHERE subject_entity_id = :e"
+            ),
+            {"e": caroline},
+        ).scalar_one()
+    claims = (
+        (UUID(int=1), "Archived: Caroline said it in an archived chat", "archived"),
+        (UUID(int=2), "Forgotten: Caroline said it in a forgotten chat", "forgotten"),
+        (UUID(int=3), "Caroline went to the support group yesterday", "live"),
+    )
+    with database_engine.begin() as connection:
+        for claim_id, claim_text, kind in claims:
+            doc_id, chunk_id = uuid4(), uuid4()
+            seed_live_document_lineage(
+                connection=connection,
+                deployment_id=_DEPLOYMENT,
+                doc_id=doc_id,
+                chunk_ids=(chunk_id,),
+                label=f"d166-{kind}",
+                title=f"conv-26 session ({kind})",
+            )
+            connection.execute(
+                text(
+                    "INSERT INTO claims (claim_id, deployment_id, doc_id, chunk_id,"
+                    " claim_text, source_span, char_start, char_end, anchor_ok,"
+                    " window_membership_ok, extractor_version, is_current_testimony)"
+                    " VALUES (:c, :d, :doc, :chunk, :t, :t, 0, 1, true, true, 'd166',"
+                    " :current)"
+                ),
+                {
+                    "c": claim_id,
+                    "d": _DEPLOYMENT,
+                    "doc": doc_id,
+                    "chunk": chunk_id,
+                    "t": claim_text,
+                    "current": kind != "archived",
+                },
+            )
+            connection.execute(
+                text(
+                    "INSERT INTO observation_evidence (deployment_id, observation_id,"
+                    " claim_id, stance, normalizer_version, doc_id)"
+                    " VALUES (:d, :o, :c, 'supports', 'd166', :doc)"
+                ),
+                {"d": _DEPLOYMENT, "o": observation_id, "c": claim_id, "doc": doc_id},
+            )
+            if kind == "forgotten":
+                connection.execute(
+                    text("UPDATE documents SET deleted_at = now() WHERE doc_id = :doc"),
+                    {"doc": doc_id},
+                )
+    world.publish(caroline, other)
+    world.run()
+    assert world.jev.calls, "the pair was asked"
+    sent = [
+        side
+        for call in world.jev.calls
+        for side in (call.state["entity_a"], call.state["entity_b"])
+        if side["facts"] and "support group" in side["facts"][0]
+    ]
+    assert sent, "Caroline's state was sent"
+    for side in sent:
+        assert side["sources"] == [
+            {
+                "claim": "Caroline went to the support group yesterday",
+                "document": "conv-26 session (live)",
+                "date": None,
+            }
+        ]
+    serialized = repr([call.state for call in world.jev.calls])
+    assert "Archived:" not in serialized
+    assert "Forgotten:" not in serialized
+
+
 def test_decide_merge_on_an_idle_deployment_enqueues_and_is_processed(
     database_engine: Engine,
 ) -> None:
@@ -504,8 +642,49 @@ def test_decide_merge_on_an_idle_deployment_enqueues_and_is_processed(
     )
     assert nate in world.requests()
     assert len(world.slots()) == 1
+    # The merge cleared the survivor's stale profile: the first run heals
+    # (republishes) it, which re-queues it; the next run checks and completes.
+    assert world.run().healed == 1
     world.run()
     assert world.requests() == {}
+
+
+def test_decide_merge_queues_the_live_root_not_a_stale_survivor(
+    database_engine: Engine,
+) -> None:
+    """A proposal's survivor merged into a newer root since it was queued:
+    apply_merge attaches to the live root, and that root is what gets queued."""
+    world = _World(database_engine)
+    nate = world.entity("Nate")
+    nathan = world.entity("Nathan Parks")
+    root = world.entity("Nate Parks")
+    world.publish()
+    world.run()
+    world.merge_member(root, nate)
+    with database_engine.begin() as connection:
+        connection.execute(text("DELETE FROM identity_check_requests"))
+    world.clear_slots()
+    review_id = uuid4()
+    with database_engine.begin() as connection:
+        connection.execute(
+            text(
+                "INSERT INTO review_queue (review_id, deployment_id, item_kind,"
+                " candidate, blast_radius, confidence, expected_impact)"
+                " VALUES (:r, :d, 'merge_cluster', CAST(:c AS jsonb), 1, 0.5, 0.5)"
+            ),
+            {
+                "r": review_id,
+                "d": _DEPLOYMENT,
+                "c": f'{{"survivor_id": "{nate}", "absorbed_ids": ["{nathan}"]}}',
+            },
+        )
+    ReviewQueue(
+        engine=database_engine, profile_refresher=RecordingProfileRefresher()
+    ).decide_merge(
+        deployment_id=_DEPLOYMENT, review_id=review_id, verdict="merge", reviewer="t"
+    )
+    assert world.root_of(nathan) == root
+    assert set(world.requests()) == {root}
 
 
 def test_final_check_rearms_for_an_in_flight_writer_and_nothing_when_idle(
@@ -1109,6 +1288,54 @@ def test_failed_survivor_refresh_is_healed_by_the_next_run(
     world.script.set("Caroline", "Carolina", _answer("same", 0.99))
     world.provider.fail_next = True  # the post-merge refresh embed fails
     world.run()
+    assert len(world.merges()) == 1
+    with database_engine.connect() as connection:
+        profiled = connection.execute(
+            text(
+                "SELECT embedding_text_hash IS NOT NULL FROM entities WHERE entity_id = :e"
+            ),
+            {"e": a},
+        ).scalar_one()
+    assert profiled is False
+    assert a in world.requests()
+    report = world.run()
+    assert report.healed == 1
+    with database_engine.connect() as connection:
+        profiled = connection.execute(
+            text(
+                "SELECT embedding_text_hash IS NOT NULL FROM entities WHERE entity_id = :e"
+            ),
+            {"e": a},
+        ).scalar_one()
+    assert profiled is True
+
+
+def test_survivor_refresh_failing_before_its_own_clear_is_still_healed(
+    database_engine: Engine,
+) -> None:
+    """The merge transaction itself clears the survivor's stale profile, so a
+    post-merge refresh that fails before it clears anything (contention on the
+    evidence locks, a crash between commit and refresh) still leaves an
+    unprofiled survivor the next run heals, never a stale profile hash that
+    would let pre-merge verdicts complete the survivor's request."""
+    world = _World(database_engine)
+    a = world.entity("Caroline", facts=("Caroline likes hiking",))
+    world.entity("Carolina", facts=("Carolina paints",))
+    world.publish()
+    world.script.set("Caroline", "Carolina", _answer("same", 0.99))
+    job = world.job()
+
+    class _Contended(EntityProfileRefresher):
+        def refresh_many(self, **kwargs: Any) -> Any:  # type: ignore[override]
+            raise ProfileRefreshContendedError("evidence lock busy")
+
+    job._profile_refresher = _Contended(  # pyright: ignore[reportPrivateUsage]
+        engine=database_engine,
+        model_provider=world.provider,
+        embedding_model=_EMBED_MODEL,
+        identity_interval_s=_HOUR,
+    )
+    job.run(deployment_id=_DEPLOYMENT, meter=NoopCostMeter())
     assert len(world.merges()) == 1
     with database_engine.connect() as connection:
         profiled = connection.execute(

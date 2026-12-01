@@ -196,10 +196,23 @@ class ReviewQueue:
                     if events:
                         # D166 §8.4: the survivor is re-checked and a cadence
                         # slot exists even on an otherwise idle deployment.
+                        # apply_merge resolved the queued survivor to its live
+                        # root; queue that root, not the proposal's id.
                         request_identity_checks_on(
                             connection=connection,
                             deployment_id=deployment_id,
-                            entity_ids=(survivor,),
+                            entity_ids=tuple(
+                                sorted(
+                                    {
+                                        UUID(str(root))
+                                        for root in connection.execute(
+                                            _SELECT_MERGE_SURVIVORS,
+                                            {"merge_ids": list(events)},
+                                        ).scalars()
+                                    },
+                                    key=str,
+                                )
+                            ),
                             interval_s=IdentityConvergenceSettings().interval_s,
                         )
                 self._close(
@@ -953,3 +966,8 @@ def _candidate(*, item: dict[str, object]) -> dict[str, object]:
     if not isinstance(candidate, dict):
         raise ReviewDecisionError("review item carries a malformed candidate")
     return candidate
+
+
+_SELECT_MERGE_SURVIVORS = text(
+    "SELECT survivor_id FROM merge_events WHERE merge_id = ANY(CAST(:merge_ids AS uuid[]))"
+)

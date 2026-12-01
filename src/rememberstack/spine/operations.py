@@ -335,8 +335,12 @@ _IDENTITY_STATUS = text(
            (count(*) FILTER (
               WHERE parked_at IS NULL AND retry_after <= now()))::int AS due,
            (count(*) FILTER (WHERE parked_at IS NOT NULL))::int AS parked,
-           CAST(extract(epoch FROM now() - min(requested_at)) AS double precision)
-             AS oldest_age_s
+           -- now() is this inspection's start; a request committed by a
+           -- writer that began later is younger than that instant: age 0.
+           CASE WHEN min(requested_at) IS NOT NULL THEN
+             greatest(0.0, CAST(extract(epoch FROM now() - min(requested_at))
+                                AS double precision))
+           END AS oldest_age_s
     FROM identity_check_requests
     WHERE deployment_id = :deployment_id
     """
