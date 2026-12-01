@@ -378,12 +378,13 @@ class UploadIngestor:
         carrying the original refusal. The engine deletes the refused object
         unless a content keeps ``key`` as its raw object (a refused
         re-registration of a registered key keeps it), and the error's
-        ``raw_object_deleted`` says which. Other failures (storage or
-        database errors) raise
-        unchanged and delete nothing, so a retry can succeed;
+        ``raw_object_deleted`` says which. Pre-commit storage or database
+        failures leave the staged key intact for a retry of the same key.
         :meth:`discard_unregistered` removes an object abandoned after such
-        a failure. The caller must not register or discard the same key
-        concurrently.
+        a failure. A failure during post-commit cleanup can happen after the
+        staged key was deleted. Registration has completed, and its receipt
+        or registered version is authoritative. The caller must not register
+        or discard the same key concurrently.
 
         ``key`` must be ``uploads/<id>`` with an opaque ``id`` of 16–128
         characters from ``[A-Za-z0-9_-]``: a forget purges a version's raw

@@ -30,6 +30,8 @@ from pydantic import Field
 from pydantic import SecretStr
 from pydantic_settings import BaseSettings
 from pydantic_settings import SettingsConfigDict
+from urllib3.exceptions import ProxyError
+from urllib3.exceptions import SSLError as Urllib3SSLError
 
 from rememberstack.core.object_keys import matches_object_prefix
 from rememberstack.core.object_keys import validate_object_path
@@ -309,16 +311,21 @@ class MinIOObjectStore:
                     Metadata=metadata,
                 )
             except ClientError as error:
-                if _error_code(error=error) not in {
-                    "409",
-                    "412",
-                    "ConditionalRequestConflict",
-                    "PreconditionFailed",
-                }:
-                    raise
-                raise ObjectAlreadyExistsError(
-                    f"object key {key.root!r} is already occupied; objects are immutable"
-                ) from error
+                code = _error_code(error=error)
+                status = _http_status_code(error=error)
+                if status == 412 and code in {"412", "PreconditionFailed"}:
+                    raise ObjectAlreadyExistsError(
+                        f"object key {key.root!r} is already occupied; objects are immutable"
+                    ) from error
+                # A concurrent delete can cause a 409 while the key is absent.
+                if status == 409 and code in {"409", "ConditionalRequestConflict"}:
+                    raise ObjectStoreUnavailableError(
+                        operation="PutObject",
+                        cause_type=type(error).__name__,
+                        provider_code=code,
+                        provider_status_code=status,
+                    ) from error
+                raise
 
     def storage_class_of(self, *, key: ObjectKey) -> str | None:
         """Return the routing class recorded in object metadata, when present."""
@@ -408,7 +415,7 @@ class MinIOObjectStore:
                 )
         except BaseException:
             if upload_id is not None:
-                self._abort_upload(name=name, upload_id=upload_id)
+                self._abort_failed_upload(name=name, upload_id=upload_id)
             raise
         finally:
             close = getattr(source, "close", None)
@@ -831,6 +838,31 @@ class MinIOObjectStore:
                 if _error_code(error=error) != "NoSuchUpload":
                     raise
 
+    def _abort_failed_upload(self, *, name: str, upload_id: str) -> None:
+        """Report a cleanup failure while the original error is unwinding."""
+        try:
+            self._abort_upload(name=name, upload_id=upload_id)
+        except BaseException as error:
+            provider_code, status = None, None
+            if isinstance(error, ObjectStoreUnavailableError):
+                provider_code = error.provider_code
+                status = error.provider_status_code
+            elif isinstance(error, ClientError):
+                code = _error_code(error=error)
+                if code in _PERMANENT_PROVIDER_CODES:
+                    provider_code = code
+                status = _http_status_code(error=error)
+            _logger.error(
+                "Multipart upload abort failed.",
+                extra={
+                    "error_code": "object_store_multipart_abort_failed",
+                    "exception_type": type(error).__name__,
+                    "operation": "AbortMultipartUpload",
+                    "provider_code": provider_code,
+                    "provider_status_code": status,
+                },
+            )
+
     def _iter_uploads(self, *, prefix: str) -> Iterator[tuple[str, str]]:
         """Page through abandoned uploads, including several uploads for one key."""
         key_marker = upload_marker = ""
@@ -878,25 +910,33 @@ _PART_SIZE = 8 * 1024 * 1024
 
 def _client(*, settings: MinIOSettings) -> _S3Client:
     """Construct the path-style S3 client the bundled store supports."""
-    return cast(
-        "_S3Client",
-        boto3.client(
-            "s3",
-            endpoint_url=settings.endpoint_url,
-            aws_access_key_id=settings.access_key.get_secret_value(),
-            aws_secret_access_key=settings.secret_key.get_secret_value(),
-            region_name=settings.region,
-            config=Config(
-                signature_version="s3v4",
-                connect_timeout=settings.connect_timeout_s,
-                read_timeout=settings.read_timeout_s,
-                retries={"total_max_attempts": 1},
-                s3={"addressing_style": "path"},
-                max_pool_connections=_MAX_POOL_CONNECTIONS,
-                request_checksum_calculation="when_required",
-            ),
+    client = boto3.client(
+        "s3",
+        endpoint_url=settings.endpoint_url,
+        aws_access_key_id=settings.access_key.get_secret_value(),
+        aws_secret_access_key=settings.secret_key.get_secret_value(),
+        region_name=settings.region,
+        config=Config(
+            signature_version="s3v4",
+            connect_timeout=settings.connect_timeout_s,
+            read_timeout=settings.read_timeout_s,
+            retries={"total_max_attempts": 1},
+            s3={"addressing_style": "path"},
+            max_pool_connections=_MAX_POOL_CONNECTIONS,
+            request_checksum_calculation="when_required",
         ),
     )
+    client.meta.events.register("before-call.s3", _disable_region_redirect)
+    return cast("_S3Client", client)
+
+
+def _disable_region_redirect(*, context: dict[str, object], **_: object) -> None:
+    """Prevent botocore from resending a request past a caller's write guard."""
+    # S3RegionRedirectorv2 in botocore 1.43.53 annotates this context during
+    # parameter build and skips its separate retry handler when the flag is true.
+    redirect = context["s3_redirect"]
+    assert isinstance(redirect, dict)
+    redirect["redirected"] = True
 
 
 def _validated_key(*, key: ObjectKey) -> str:
@@ -929,6 +969,52 @@ def _not_implemented(*, error: ClientError) -> bool:
 
 
 _TRANSIENT_HTTP_STATUS_CODES: frozenset[int] = frozenset({408, 429, 500, 502, 503, 504})
+_PERMANENT_PROVIDER_CODES: frozenset[str] = frozenset(
+    {
+        "AccessDenied",
+        "AccountProblem",
+        "AllAccessDisabled",
+        "AuthorizationHeaderMalformed",
+        "BadDigest",
+        "BucketAlreadyExists",
+        "BucketAlreadyOwnedByYou",
+        "EntityTooLarge",
+        "EntityTooSmall",
+        "ExpiredToken",
+        "IllegalLocationConstraintException",
+        "IncorrectEndpoint",
+        "InvalidAccessKeyId",
+        "InvalidArgument",
+        "InvalidBucketName",
+        "InvalidDigest",
+        "InvalidPart",
+        "InvalidPartOrder",
+        "InvalidRequest",
+        "InvalidToken",
+        "KeyTooLongError",
+        "MalformedXML",
+        "MethodNotAllowed",
+        "MissingAuthenticationToken",
+        "NoSuchBucket",
+        "NoSuchKey",
+        "NoSuchUpload",
+        "NoSuchVersion",
+        "NotFound",
+        "PermanentRedirect",
+        "PreconditionFailed",
+        "SignatureDoesNotMatch",
+        "301",
+        "400",
+        "401",
+        "403",
+        "404",
+        "405",
+        "407",
+        "411",
+        "412",
+        "413",
+    }
+)
 _TRANSIENT_PROVIDER_CODES: frozenset[str] = frozenset(
     {
         "InternalError",
@@ -970,6 +1056,8 @@ def _transient_client_error(
     if _not_implemented(error=error):
         return None
     code = _error_code(error=error)
+    if code in _PERMANENT_PROVIDER_CODES:
+        return None
     status = _http_status_code(error=error)
     allowlisted = code if code in _TRANSIENT_PROVIDER_CODES else None
     if (
@@ -984,6 +1072,26 @@ def _transient_client_error(
     return None
 
 
+def _permanent_proxy_failure(*, error: ProxyConnectionError) -> bool:
+    """Recognize proxy configuration refusals inside botocore's wrapper."""
+    proxy_error = error.kwargs.get("error")
+    if not isinstance(proxy_error, ProxyError):
+        return False
+    reason = proxy_error.original_error
+    if isinstance(reason, Urllib3SSLError):
+        return True
+    if isinstance(reason, OSError):
+        # http.client exposes the CONNECT status only through this OSError text.
+        prefix, separator, detail = str(reason).partition(": ")
+        return (
+            prefix == "Tunnel connection failed"
+            and bool(separator)
+            and detail.partition(" ")[0]
+            in {"400", "401", "403", "404", "405", "407", "501"}
+        )
+    return False
+
+
 @contextmanager
 def _translate_transient_errors(*, operation: str) -> Iterator[None]:
     """Map transient S3/botocore failures to ``ObjectStoreUnavailableError`` (D165)."""
@@ -995,6 +1103,10 @@ def _translate_transient_errors(*, operation: str) -> Iterator[None]:
             raise translated from error
         raise
     except _TRANSIENT_BOTOCORE_ERRORS as error:
+        if isinstance(error, ProxyConnectionError) and _permanent_proxy_failure(
+            error=error
+        ):
+            raise
         raise ObjectStoreUnavailableError(
             operation=operation, cause_type=type(error).__name__
         ) from error

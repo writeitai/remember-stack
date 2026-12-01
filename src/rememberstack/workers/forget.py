@@ -30,6 +30,7 @@ from rememberstack.model import KnowledgeErasure
 from rememberstack.model import KnowledgePageKind
 from rememberstack.model import NonRetryableHandlerError
 from rememberstack.model import ObjectKey
+from rememberstack.model import ObjectStoreUnavailableError
 from rememberstack.ports import KGitPurgePort
 from rememberstack.ports import ObjectPurgePort
 from rememberstack.ports import ProjectionPurgePort
@@ -155,10 +156,13 @@ class ForgetKnowledgeEraser:
                 if status is ForgetStatus.WAITING_FOR_REDACTION:
                     self.flag(forget=forget, paths=erasure.blocking_paths)
             except Exception as error:  # noqa: BLE001 — the next K sync looks again
-                _logger.exception(
-                    "forget.redaction_sync_failed forget_id=%s",
-                    forget.forget_id,
-                    extra={"error_code": "forget_redaction_sync_failed"},
+                _logger.error(
+                    "Forget redaction sync failed.",
+                    extra={
+                        "error_code": "forget_redaction_sync_failed",
+                        "exception_type": type(error).__name__,
+                        "forget_id": str(forget.forget_id),
+                    },
                 )
                 self._catalog.record_error(forget=forget, code=type(error).__name__)
 
@@ -336,11 +340,24 @@ class ForgetHandler:
                     self._knowledge.flag(forget=forget, paths=blocking)
                 return HandlerOutcome()
         except Exception as error:  # noqa: BLE001 — retried with backoff, never capped
-            _logger.exception(
-                "forget.sweep_failed forget_id=%s sweep=%s",
-                forget.forget_id,
-                payload.sweep,
-                extra={"error_code": "forget_sweep_failed"},
+            outage = error if isinstance(error, ObjectStoreUnavailableError) else None
+            # Provider errors and erasure verification can echo forgotten keys.
+            _logger.error(
+                "Forget sweep failed.",
+                extra={
+                    "error_code": "forget_sweep_failed",
+                    "exception_type": type(error).__name__,
+                    "deployment_id": str(forget.deployment_id),
+                    "doc_id": str(forget.doc_id),
+                    "forget_id": str(forget.forget_id),
+                    "sweep": payload.sweep,
+                    "cause_type": outage.cause_type if outage else None,
+                    "operation": outage.operation if outage else None,
+                    "provider_code": outage.provider_code if outage else None,
+                    "provider_status_code": outage.provider_status_code
+                    if outage
+                    else None,
+                },
             )
             self._catalog.record_error(forget=forget, code=type(error).__name__)
             return HandlerOutcome(
@@ -374,11 +391,14 @@ class ForgetHandler:
                     meter=meter,
                     call_key=f"profile:forget:{forget.forget_id}:{payload.sweep}",
                 )
-            except Exception:  # noqa: BLE001 — cleared profiles stay cleared
-                _logger.exception(
-                    "forget.profile_refresh_failed forget_id=%s",
-                    forget.forget_id,
-                    extra={"error_code": "forget_profile_refresh_failed"},
+            except Exception as error:  # noqa: BLE001 — cleared profiles stay cleared
+                _logger.error(
+                    "Profile refresh after forget failed.",
+                    extra={
+                        "error_code": "forget_profile_refresh_failed",
+                        "exception_type": type(error).__name__,
+                        "forget_id": str(forget.forget_id),
+                    },
                 )
         # Everything under the document's prefix and every collected original
         # key, except an original another lineage still uses: it keeps the

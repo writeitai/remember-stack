@@ -691,6 +691,63 @@
     },
     {
       "body": {
+        "detail": {
+          "code": "object_store_unavailable",
+          "message": "object store temporarily unavailable",
+          "retryable": true
+        }
+      },
+      "error": {
+        "class": "MemoryApiError",
+        "code": null,
+        "detail": "deployment API returned a malformed structured error",
+        "statusCode": 429
+      },
+      "issuer": "https://account-fixture.invalid",
+      "key": "eyJhbGciOiJFUzI1NiJ9.eyJpc3MiOiAiaHR0cHM6Ly9hY2NvdW50LWZpeHR1cmUuaW52YWxpZCIsICJwcm9qZWN0cyI6IFsiZml4dHVyZSJdfQ.fixture",
+      "path": "/v1/keys/self",
+      "status": 429
+    },
+    {
+      "body": {
+        "detail": {
+          "code": "object_store_unavailable",
+          "message": "Unavailable for eyJhbGciOiJFUzI1NiJ9.eyJpc3MiOiAiaHR0cHM6Ly9hY2NvdW50LWZpeHR1cmUuaW52YWxpZCIsICJwcm9qZWN0cyI6IFsiZml4dHVyZSJdfQ.fixture",
+          "retryable": true
+        }
+      },
+      "error": {
+        "class": "MemoryApiError",
+        "code": "object_store_unavailable",
+        "detail": "Unavailable for [redacted]",
+        "statusCode": 503
+      },
+      "issuer": "https://account-fixture.invalid",
+      "key": "eyJhbGciOiJFUzI1NiJ9.eyJpc3MiOiAiaHR0cHM6Ly9hY2NvdW50LWZpeHR1cmUuaW52YWxpZCIsICJwcm9qZWN0cyI6IFsiZml4dHVyZSJdfQ.fixture",
+      "path": "/v1/keys/self",
+      "status": 503
+    },
+    {
+      "body": {
+        "detail": {
+          "code": "object_store_unavailable",
+          "message": "object store temporarily unavailable",
+          "retryable": false
+        }
+      },
+      "error": {
+        "class": "MemoryApiError",
+        "code": null,
+        "detail": "deployment API returned a malformed structured error",
+        "statusCode": 503
+      },
+      "issuer": "https://account-fixture.invalid",
+      "key": "eyJhbGciOiJFUzI1NiJ9.eyJpc3MiOiAiaHR0cHM6Ly9hY2NvdW50LWZpeHR1cmUuaW52YWxpZCIsICJwcm9qZWN0cyI6IFsiZml4dHVyZSJdfQ.fixture",
+      "path": "/v1/keys/self",
+      "status": 503
+    },
+    {
+      "body": {
         "detail": null
       },
       "error": {
@@ -13879,39 +13936,6 @@
         "detail": {
           "code": "object_store_unavailable",
           "message": "object store temporarily unavailable",
-          "retryable": false
-        }
-      },
-      "error": {
-        "class": "MemoryApiError",
-        "code": "object_store_unavailable",
-        "detail": "object store temporarily unavailable",
-        "requestId": null,
-        "retryable": false,
-        "statusCode": 503
-      },
-      "method": "ingest",
-      "options": {
-        "content": {
-          "base64": "bm90ZQ=="
-        },
-        "filename": "fixture.md"
-      },
-      "status": 503,
-      "typescriptMethod": "ingest",
-      "typescriptOptions": {
-        "content": {
-          "base64": "bm90ZQ=="
-        },
-        "filename": "fixture.md"
-      },
-      "variant": "object-store-unavailable"
-    },
-    {
-      "body": {
-        "detail": {
-          "code": "object_store_unavailable",
-          "message": "object store temporarily unavailable",
           "retryable": true
         }
       },
@@ -13944,11 +13968,54 @@
       },
       "error": {
         "class": "MemoryApiError",
+        "code": "object_store_unavailable",
+        "detail": "object store temporarily unavailable",
+        "requestId": null,
+        "retryable": true,
+        "statusCode": 503
+      },
+      "method": "pipeline_readiness",
+      "options": {
+        "require": {
+          "live_graph": true,
+          "p1": true,
+          "p3": false,
+          "pipeline": true
+        },
+        "version_ids": [
+          "10000000-0000-0000-0000-000000000001"
+        ]
+      },
+      "status": 503,
+      "typescriptMethod": "pipelineReadiness",
+      "typescriptOptions": {
+        "require": {
+          "live_graph": true,
+          "p1": true,
+          "p3": false,
+          "pipeline": true
+        },
+        "versionIds": [
+          "10000000-0000-0000-0000-000000000001"
+        ]
+      },
+      "variant": "object-store-unavailable"
+    },
+    {
+      "body": {
+        "detail": {
+          "code": "object_store_unavailable",
+          "message": "object store temporarily unavailable",
+          "retryable": true
+        }
+      },
+      "error": {
+        "class": "MemoryApiError",
         "code": null,
-        "detail": "{'code': 'object_store_unavailable', 'message': 'object store temporarily unavailable', 'retryable': True}",
+        "detail": "deployment API returned a malformed structured error",
         "requestId": null,
         "retryable": null,
-        "statusCode": 500
+        "statusCode": 429
       },
       "method": "ingest",
       "options": {
@@ -13957,7 +14024,7 @@
         },
         "filename": "fixture.md"
       },
-      "status": 500,
+      "status": 429,
       "typescriptMethod": "ingest",
       "typescriptOptions": {
         "content": {
@@ -13991,6 +14058,424 @@
       "typescriptMethod": "querySql",
       "typescriptOptions": {
         "sql": "SELECT 1"
+      },
+      "variant": "object-store-unavailable"
+    },
+    {
+      "body": {
+        "detail": {
+          "code": "object_store_unavailable",
+          "message": "object store temporarily unavailable",
+          "retryable": true
+        }
+      },
+      "error": {
+        "class": "MemoryApiError",
+        "code": null,
+        "detail": "deployment API returned a malformed structured error",
+        "requestId": null,
+        "retryable": null,
+        "statusCode": 200
+      },
+      "method": "pipeline_readiness",
+      "options": {
+        "require": {
+          "live_graph": true,
+          "p1": true,
+          "p3": false,
+          "pipeline": true
+        },
+        "version_ids": [
+          "10000000-0000-0000-0000-000000000001"
+        ]
+      },
+      "status": 200,
+      "typescriptMethod": "pipelineReadiness",
+      "typescriptOptions": {
+        "require": {
+          "live_graph": true,
+          "p1": true,
+          "p3": false,
+          "pipeline": true
+        },
+        "versionIds": [
+          "10000000-0000-0000-0000-000000000001"
+        ]
+      },
+      "variant": "object-store-unavailable"
+    },
+    {
+      "body": {
+        "detail": {
+          "code": "object_store_unavailable",
+          "message": "object store temporarily unavailable",
+          "retryable": true
+        }
+      },
+      "error": {
+        "class": "MemoryApiError",
+        "code": null,
+        "detail": "deployment API returned a malformed structured error",
+        "requestId": null,
+        "retryable": null,
+        "statusCode": 429
+      },
+      "method": "pipeline_readiness",
+      "options": {
+        "require": {
+          "live_graph": true,
+          "p1": true,
+          "p3": false,
+          "pipeline": true
+        },
+        "version_ids": [
+          "10000000-0000-0000-0000-000000000001"
+        ]
+      },
+      "status": 429,
+      "typescriptMethod": "pipelineReadiness",
+      "typescriptOptions": {
+        "require": {
+          "live_graph": true,
+          "p1": true,
+          "p3": false,
+          "pipeline": true
+        },
+        "versionIds": [
+          "10000000-0000-0000-0000-000000000001"
+        ]
+      },
+      "variant": "object-store-unavailable"
+    },
+    {
+      "body": {
+        "detail": {
+          "code": "object_store_unavailable",
+          "message": "object store temporarily unavailable",
+          "retryable": true
+        }
+      },
+      "error": {
+        "class": "MemoryApiError",
+        "code": null,
+        "detail": "deployment API returned a malformed structured error",
+        "requestId": null,
+        "retryable": null,
+        "statusCode": 500
+      },
+      "method": "pipeline_readiness",
+      "options": {
+        "require": {
+          "live_graph": true,
+          "p1": true,
+          "p3": false,
+          "pipeline": true
+        },
+        "version_ids": [
+          "10000000-0000-0000-0000-000000000001"
+        ]
+      },
+      "status": 500,
+      "typescriptMethod": "pipelineReadiness",
+      "typescriptOptions": {
+        "require": {
+          "live_graph": true,
+          "p1": true,
+          "p3": false,
+          "pipeline": true
+        },
+        "versionIds": [
+          "10000000-0000-0000-0000-000000000001"
+        ]
+      },
+      "variant": "object-store-unavailable"
+    },
+    {
+      "body": {
+        "detail": {
+          "code": "object_store_unavailable",
+          "message": "object store temporarily unavailable",
+          "retryable": false
+        }
+      },
+      "error": {
+        "class": "MemoryApiError",
+        "code": null,
+        "detail": "deployment API returned a malformed structured error",
+        "requestId": null,
+        "retryable": null,
+        "statusCode": 503
+      },
+      "method": "ingest",
+      "options": {
+        "content": {
+          "base64": "bm90ZQ=="
+        },
+        "filename": "fixture.md"
+      },
+      "status": 503,
+      "typescriptMethod": "ingest",
+      "typescriptOptions": {
+        "content": {
+          "base64": "bm90ZQ=="
+        },
+        "filename": "fixture.md"
+      },
+      "variant": "object-store-unavailable"
+    },
+    {
+      "body": {
+        "detail": {
+          "code": "object_store_unavailable",
+          "message": "object store temporarily unavailable",
+          "retryable": false
+        }
+      },
+      "error": {
+        "class": "MemoryApiError",
+        "code": null,
+        "detail": "deployment API returned a malformed structured error",
+        "requestId": null,
+        "retryable": null,
+        "statusCode": 503
+      },
+      "method": "pipeline_readiness",
+      "options": {
+        "require": {
+          "live_graph": true,
+          "p1": true,
+          "p3": false,
+          "pipeline": true
+        },
+        "version_ids": [
+          "10000000-0000-0000-0000-000000000001"
+        ]
+      },
+      "status": 503,
+      "typescriptMethod": "pipelineReadiness",
+      "typescriptOptions": {
+        "require": {
+          "live_graph": true,
+          "p1": true,
+          "p3": false,
+          "pipeline": true
+        },
+        "versionIds": [
+          "10000000-0000-0000-0000-000000000001"
+        ]
+      },
+      "variant": "object-store-unavailable"
+    },
+    {
+      "body": {
+        "detail": {
+          "code": "object_store_unavailable",
+          "message": "object store temporarily unavailable",
+          "retryable": "true"
+        }
+      },
+      "error": {
+        "class": "MemoryApiError",
+        "code": null,
+        "detail": "deployment API returned a malformed structured error",
+        "requestId": null,
+        "retryable": null,
+        "statusCode": 503
+      },
+      "method": "pipeline_readiness",
+      "options": {
+        "require": {
+          "live_graph": true,
+          "p1": true,
+          "p3": false,
+          "pipeline": true
+        },
+        "version_ids": [
+          "10000000-0000-0000-0000-000000000001"
+        ]
+      },
+      "status": 503,
+      "typescriptMethod": "pipelineReadiness",
+      "typescriptOptions": {
+        "require": {
+          "live_graph": true,
+          "p1": true,
+          "p3": false,
+          "pipeline": true
+        },
+        "versionIds": [
+          "10000000-0000-0000-0000-000000000001"
+        ]
+      },
+      "variant": "object-store-unavailable"
+    },
+    {
+      "body": {
+        "detail": {
+          "code": "object_store_unavailable",
+          "message": "object store temporarily unavailable",
+          "retryable": 9007199254740992
+        }
+      },
+      "error": {
+        "class": "MemoryApiError",
+        "code": null,
+        "detail": "deployment API returned a malformed structured error",
+        "requestId": null,
+        "retryable": null,
+        "statusCode": 503
+      },
+      "method": "pipeline_readiness",
+      "options": {
+        "require": {
+          "live_graph": true,
+          "p1": true,
+          "p3": false,
+          "pipeline": true
+        },
+        "version_ids": [
+          "10000000-0000-0000-0000-000000000001"
+        ]
+      },
+      "status": 503,
+      "typescriptMethod": "pipelineReadiness",
+      "typescriptOptions": {
+        "require": {
+          "live_graph": true,
+          "p1": true,
+          "p3": false,
+          "pipeline": true
+        },
+        "versionIds": [
+          "10000000-0000-0000-0000-000000000001"
+        ]
+      },
+      "variant": "object-store-unavailable"
+    },
+    {
+      "body": {
+        "detail": {
+          "code": "object_store_unavailable",
+          "message": "",
+          "retryable": true
+        }
+      },
+      "error": {
+        "class": "MemoryApiError",
+        "code": null,
+        "detail": "deployment API returned a malformed structured error",
+        "requestId": null,
+        "retryable": null,
+        "statusCode": 503
+      },
+      "method": "pipeline_readiness",
+      "options": {
+        "require": {
+          "live_graph": true,
+          "p1": true,
+          "p3": false,
+          "pipeline": true
+        },
+        "version_ids": [
+          "10000000-0000-0000-0000-000000000001"
+        ]
+      },
+      "status": 503,
+      "typescriptMethod": "pipelineReadiness",
+      "typescriptOptions": {
+        "require": {
+          "live_graph": true,
+          "p1": true,
+          "p3": false,
+          "pipeline": true
+        },
+        "versionIds": [
+          "10000000-0000-0000-0000-000000000001"
+        ]
+      },
+      "variant": "object-store-unavailable"
+    },
+    {
+      "body": {
+        "detail": {
+          "code": "object_store_unavailable",
+          "retryable": true
+        }
+      },
+      "error": {
+        "class": "MemoryApiError",
+        "code": null,
+        "detail": "deployment API returned a malformed structured error",
+        "requestId": null,
+        "retryable": null,
+        "statusCode": 503
+      },
+      "method": "pipeline_readiness",
+      "options": {
+        "require": {
+          "live_graph": true,
+          "p1": true,
+          "p3": false,
+          "pipeline": true
+        },
+        "version_ids": [
+          "10000000-0000-0000-0000-000000000001"
+        ]
+      },
+      "status": 503,
+      "typescriptMethod": "pipelineReadiness",
+      "typescriptOptions": {
+        "require": {
+          "live_graph": true,
+          "p1": true,
+          "p3": false,
+          "pipeline": true
+        },
+        "versionIds": [
+          "10000000-0000-0000-0000-000000000001"
+        ]
+      },
+      "variant": "object-store-unavailable"
+    },
+    {
+      "body": {
+        "detail": {
+          "code": "object_store_unavailable",
+          "message": "offline"
+        }
+      },
+      "error": {
+        "class": "MemoryApiError",
+        "code": null,
+        "detail": "deployment API returned a malformed structured error",
+        "requestId": null,
+        "retryable": null,
+        "statusCode": 503
+      },
+      "method": "pipeline_readiness",
+      "options": {
+        "require": {
+          "live_graph": true,
+          "p1": true,
+          "p3": false,
+          "pipeline": true
+        },
+        "version_ids": [
+          "10000000-0000-0000-0000-000000000001"
+        ]
+      },
+      "status": 503,
+      "typescriptMethod": "pipelineReadiness",
+      "typescriptOptions": {
+        "require": {
+          "live_graph": true,
+          "p1": true,
+          "p3": false,
+          "pipeline": true
+        },
+        "versionIds": [
+          "10000000-0000-0000-0000-000000000001"
+        ]
       },
       "variant": "object-store-unavailable"
     },

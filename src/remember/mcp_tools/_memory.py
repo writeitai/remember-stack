@@ -299,7 +299,14 @@ def handle_archive_tool(
             )
         mapped = map_error(error)
         if mapped.code in {"internal_error", "local_backend_error"}:
-            logger.exception("MCP tool %s failed with %s", name, mapped.code)
+            logger.error(
+                "MCP archive tool failed.",
+                extra={
+                    "error_code": "mcp_tool_failed",
+                    "exception_type": type(error).__name__,
+                    "tool_name": name,
+                },
+            )
         return error_result(mapped)
     return {
         "content": [{"type": "text", "text": result.model_dump_json()}],
@@ -350,8 +357,13 @@ def handle_forget_document_tool(
             )
         mapped = map_error(error)
         if mapped.code in {"internal_error", "local_backend_error"}:
-            logger.exception(
-                "MCP tool %s failed with %s", FORGET_DOCUMENT_TOOL_NAME, mapped.code
+            logger.error(
+                "MCP forget tool failed.",
+                extra={
+                    "error_code": "mcp_tool_failed",
+                    "exception_type": type(error).__name__,
+                    "tool_name": FORGET_DOCUMENT_TOOL_NAME,
+                },
             )
         return error_result(mapped)
     return {

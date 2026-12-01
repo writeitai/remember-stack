@@ -256,9 +256,12 @@ signal's reason as its cause. SDK request deadlines produce `RequestTimeoutError
 readiness deadlines produce the SDK's `TimeoutError`. These are distinct classes,
 even when a caller's signal reason is a DOMException named TimeoutError. None
 permits moved-host retry. Optional retryable/requestId diagnostics carry valid
-structured query, readiness, and HTTP `503` `object_store_unavailable` (D165,
-decoded before `/query/*` and `/readiness`, with `retryable` taken from the wire
-value) server error fields; writes remain never automatically replayed. Transport errors expose
+structured query, readiness, and HTTP `503` `object_store_unavailable` server
+error fields. The reserved storage code is checked before any success or error
+fallback, including rate limiting, query and readiness. It requires the exact
+structured envelope, a non-empty message and `retryable: true`. Malformed
+envelopes produce a plain `MemoryApiError` with the actual status and no code
+or retry hint. Writes are sent once. Transport errors expose
 their retryability for readiness polling.
 
 ## 5. Uploads, queries and input contracts

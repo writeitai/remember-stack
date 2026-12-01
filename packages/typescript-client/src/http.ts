@@ -133,10 +133,12 @@ export async function waitShared<T>({ promise, signal }: { promise: Promise<T>; 
 /** Decode response text without returning rounded integers or malformed JSON. */
 export async function responseJson({ response }: { response: Response }): Promise<unknown> {
   try { return parseJson({ text: await response.text(), statusCode: response.status }); }
-  catch (error) {
-    if (error instanceof NumericPrecisionError || error instanceof AbortError || error instanceof RequestTimeoutError) throw error;
-    throw new MemoryApiError({ statusCode: response.status, detail: 'response did not contain valid JSON' });
-  }
+  catch (error) { throw jsonResponseError({error, statusCode: response.status}); }
+}
+
+function jsonResponseError({error, statusCode}: {error: unknown; statusCode: number}): Error {
+  if (error instanceof NumericPrecisionError || error instanceof AbortError || error instanceof RequestTimeoutError) return error;
+  return new MemoryApiError({statusCode, detail: 'response did not contain valid JSON'});
 }
 
 /** Match Python truthiness for optional JSON diagnostic message/code fields. */
@@ -151,15 +153,84 @@ function diagnosticText({value}:{value:unknown}):string {
   if(value===true)return 'True';if(value===false)return 'False';
   return value!==null&&typeof value==='object'?JSON.stringify(value):String(value);
 }
+
+/** Remove the presenting key if it appears in a diagnostic. */
+function redactDiagnostic({value, authorization}: {value: string; authorization: string}): string {
+  for (const secret of [authorization, authorization.slice('Bearer '.length)]) {
+    if (secret) value = value.replaceAll(secret, '[redacted]').replaceAll(encodeURIComponent(secret), '[redacted]');
+  }
+  return value.replace(/(https?:\/\/)[^/\s@]+@/g, '$1[redacted]@');
+}
+
+/** Inspect the reserved outage code before any route or status fallback. */
+async function decodeApiBody({response, authorization}: {response: Response; authorization: string}) {
+  const statusCode = response.status;
+  let text: string;
+  try { text = await response.text(); }
+  catch (error) {
+    if (!response.ok) throw error;
+    throw jsonResponseError({error, statusCode});
+  }
+  let payload: unknown;
+  let precisionError: NumericPrecisionError | undefined;
+  try { payload = parseJson({text, statusCode}); }
+  catch (error) {
+    if (error instanceof NumericPrecisionError) {
+      // Inspect a malformed reserved envelope even if a field is an unsafe number.
+      precisionError = error;
+      payload = JSON.parse(text) as unknown;
+    } else if (response.ok) {
+      throw jsonResponseError({error, statusCode});
+    }
+  }
+  const envelope = payload !== null && typeof payload === 'object' && !Array.isArray(payload)
+    ? payload as Record<string, unknown> : undefined;
+  const detail = envelope?.detail;
+  const fields = detail !== null && typeof detail === 'object' && !Array.isArray(detail)
+    ? detail as Record<string, unknown> : undefined;
+  const code = 'object_store_unavailable';
+  if (envelope && (envelope.code === code || fields?.code === code)) {
+    if (statusCode !== 503 || Object.keys(envelope).length !== 1
+      || fields?.code !== code || Object.keys(fields).length !== 3
+      || typeof fields.message !== 'string' || fields.message.length === 0 || fields.retryable !== true) {
+      throw new MemoryApiError({
+        statusCode, detail: 'deployment API returned a malformed structured error',
+      });
+    }
+    throw new MemoryApiError({
+      statusCode, detail: redactDiagnostic({value: fields.message, authorization}), code, retryable: true, response,
+    });
+  }
+  if (precisionError) {
+    if (response.ok) throw precisionError;
+    return {text, payload: undefined, envelope: undefined, fields: undefined};
+  }
+  return {text, payload, envelope, fields};
+}
+
+/** Decode the engine's admission refusal once the reserved error is ruled out. */
+function rateLimited({response, envelope, fields}: {
+  response: Response;
+  envelope: Record<string, unknown> | undefined;
+  fields: Record<string, unknown> | undefined;
+}): RateLimited {
+  const hint = response.headers.get('retry-after');
+  const retryAfter = hint !== null && hint.trim() !== '' && Number.isFinite(Number(hint)) ? Number(hint) : undefined;
+  const code = typeof fields?.code === 'string' ? fields.code : undefined;
+  let detail = typeof envelope?.detail === 'string' ? envelope.detail : 'rate limited';
+  if (fields) {
+    const value = diagnosticValue({value: fields.message}) ? fields.message : code || detail;
+    detail = diagnosticText({value});
+  }
+  return new RateLimited({detail, code, retryAfter});
+}
+
 /** Decode issuer-account errors independently of engine-specific query envelopes. */
 export async function checkedAccountResponse({response, authorization}:{response:Response; authorization:string}):Promise<unknown> {
-  if(response.ok)return responseJson({response});
-  if(response.status===429)return checkedResponse({response,path:''});
-  const text=await response.text();let payload:unknown;
-  try{payload=parseJson({text,statusCode:response.status});}catch{payload=undefined;}
-  const envelope=payload!==null&&typeof payload==='object'&&!Array.isArray(payload)?(payload as Record<string,unknown>).detail:undefined;
-  const fields = envelope !== null && typeof envelope === 'object' && !Array.isArray(envelope)
-    ? envelope as Record<string, unknown> : undefined;
+  const {text, payload, envelope: body, fields} = await decodeApiBody({response, authorization});
+  if (response.ok) return payload;
+  if (response.status === 429) throw rateLimited({response, envelope: body, fields});
+  const envelope = body?.detail;
   const code = typeof fields?.code === 'string' ? fields.code
     : response.status === 403 && envelope === 'owner_only' ? envelope : undefined;
   let detail = text;
@@ -169,13 +240,7 @@ export async function checkedAccountResponse({response, authorization}:{response
   } else if (envelope != null) {
     detail = diagnosticText({value: envelope});
   }
-  /** Remove the presenting key if the provider echoed it in a diagnostic. */
-  const redact = (value: string): string => {
-    for (const secret of [authorization, authorization.slice('Bearer '.length)]) {
-      if (secret) value = value.replaceAll(secret, '[redacted]').replaceAll(encodeURIComponent(secret), '[redacted]');
-    }
-    return value.replace(/(https?:\/\/)[^/\s@]+@/g, '$1[redacted]@');
-  };
+  const redact = (value: string): string => redactDiagnostic({value, authorization});
   if (response.status === 403 && code === 'agent_permission_disabled') {
     throw new AgentPermissionDisabled({
       detail: redact(detail),
@@ -187,22 +252,12 @@ export async function checkedAccountResponse({response, authorization}:{response
 }
 
 /** Decode exact public errors at their bound status, without generic retry policy. */
-export async function checkedResponse({ response, path }: { response: Response; path: string }): Promise<unknown> {
-  if (response.ok) return responseJson({ response });
-  const text = await response.text();
-  let payload: unknown;
-  try { payload = parseJson({ text, statusCode: response.status }); } catch { payload = undefined; }
-  const envelope = payload !== null && typeof payload === 'object' && !Array.isArray(payload)
-    ? payload as Record<string, unknown> : undefined;
-  const detailObject = envelope?.detail !== null && typeof envelope?.detail === 'object' && !Array.isArray(envelope.detail)
-    ? envelope.detail as Record<string, unknown> : undefined;
-  if (response.status === 429) {
-    const hint = response.headers.get('retry-after');
-    const retryAfter = hint !== null && hint.trim() !== '' && Number.isFinite(Number(hint)) ? Number(hint) : undefined;
-    const code = typeof detailObject?.code === 'string' ? detailObject.code : undefined;
-    const detail = detailObject ? diagnosticText({value:diagnosticValue({value:detailObject.message})?detailObject.message:code||'rate limited'}) : typeof envelope?.detail==='string'?envelope.detail:'rate limited';
-    throw new RateLimited({ detail, code, retryAfter });
-  }
+export async function checkedResponse({response, path, authorization = ''}: {
+  response: Response; path: string; authorization?: string;
+}): Promise<unknown> {
+  const {text, payload, envelope, fields: detailObject} = await decodeApiBody({response, authorization});
+  if (response.ok) return payload;
+  if (response.status === 429) throw rateLimited({response, envelope, fields: detailObject});
   let detail = text;
   let code: string | undefined;
   const readinessFailure = path === '/readiness' && response.status >= 500 && response.status < 600;
@@ -211,18 +266,7 @@ export async function checkedResponse({ response, path }: { response: Response; 
   if (envelope && 'detail' in envelope) {
     if (Object.keys(envelope).length !== 1) detail = 'deployment API returned a malformed error envelope';
     else if (detailObject) {
-      if (
-        response.status === 503
-        && detailObject.code === 'object_store_unavailable'
-        && typeof detailObject.message === 'string'
-        && detailObject.message.length > 0
-        && typeof detailObject.retryable === 'boolean'
-      ) {
-        // D165: decode 503 object_store_unavailable before /query/* and /readiness, keeping wire retryable.
-        code = 'object_store_unavailable';
-        detail = detailObject.message;
-        retryable = detailObject.retryable;
-      } else if (path.startsWith('/query/')) {
+      if (path.startsWith('/query/')) {
         const keys = Object.keys(detailObject);
         const valid = keys.includes('code') && keys.includes('message') && keys.every(key => ['code','message','retryable','request_id'].includes(key))
           && typeof detailObject.code === 'string' && typeof detailObject.message === 'string' && detailObject.message.length > 0

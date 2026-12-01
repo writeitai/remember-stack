@@ -249,8 +249,10 @@ residue.
 The job never waits on another job and holds no lock while it waits: it reschedules itself with
 the work ledger's `not_before`. Its work item has no attempt cap: a failed sweep, or a crashed
 worker whose lease expired, is rescheduled with backoff for as long as it takes, so an outage
-never leaves a forget stuck. The last error is visible on the record; the document stays hidden
-throughout.
+never leaves a forget stuck. The record's `last_error` holds the exception class. Failure
+logs carry a fixed message and safe metadata, including the forget ID. Storage errors can
+echo filenames and keys, so the logs omit exception text and tracebacks. The document stays
+hidden throughout. [Error reporting](error_reporting_contract_design.md)
 
 **The one wait: authored pages.** The engine never rewrites human or agent-authored prose
 (D46). When the K sync sees that a listed page or sidecar no longer cites the document's

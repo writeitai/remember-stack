@@ -700,18 +700,18 @@ leave unfinished parts to the qualified provider's cleanup policy and return
 `multipart_uploads="provider_managed"` evidence plus a warning. This verifies
 published-object absence without claiming unfinished parts were checked or erased
 immediately. Mountable's gateway expires abandoned uploads after seven days;
-provider qualification records the deployed expiry/sweep guarantee. Other listing
-errors and all abort failures remain failures. No whole-video buffering or durable
+provider qualification records the deployed expiry/sweep guarantee. Listing
+errors and standalone abort failures propagate. A failed abort during replacement
+logs a separate metadata-only record and the primary failure propagates.
+No whole-video buffering or durable
 worker-local state. Replacement accepts the expected SHA-256 for object metadata
 and exposes a metadata read for digest verification. A caller-supplied guard runs immediately
 before each provider mutation, including multipart create/part/complete requests;
 cleanup may abort its own failed upload even after losing ownership. Every
-provider request has bounded connect/read timeouts and disables automatic boto
-retries (`retries={"total_max_attempts": 1}`) uniformly across writes and reads;
-transient provider, transport and stream failures map to the port-level
-`ObjectStoreUnavailableError` while existing semantic (`ObjectAlreadyExistsError`,
-absence, `NotImplemented`/501) and permanent failures stay unchanged
-([D165](object_store_unavailable_design.md)); one multipart part
+provider request has bounded connect/read timeouts. The client disables both
+automatic retries and S3 region redirects on reads and writes. Transient
+provider, transport and stream failures map to the port-level
+`ObjectStoreUnavailableError` ([D165](object_store_unavailable_design.md)). One multipart part
 is the largest upload unit. A qualified adapter provides complete-object
 replacement and read/write/delete/list consistency; mount caches have a separate
 lifetime. Existing raw create-only
@@ -1030,13 +1030,13 @@ further mutations on loss.
 
 Check the lock and the live claim before each multipart request too, so one
 bounded part is the largest upload
-unit. Configure bounded S3 connect/read timeouts and disable automatic boto
-retries (`retries={"total_max_attempts": 1}`) uniformly across writes and reads
-so no write retry can issue a new request after lock loss; transient provider,
-transport and stream failures raise `ObjectStoreUnavailableError` so HTTP
-answers retryable `503` and workers retry with dependency backoff
-([D165](object_store_unavailable_design.md)). No detached uploads
-survive a handler.
+unit. Use bounded S3 connect/read timeouts and disable automatic retries and
+region redirects so each guard authorizes one send. Transient provider,
+transport and stream failures raise `ObjectStoreUnavailableError`. HTTP
+answers retryable `503`, and workers retry with dependency backoff
+([D165](object_store_unavailable_design.md)). Every request runs within the
+handler. An unfinished upload whose abort failed is eligible for abandoned
+upload cleanup on the next repair.
 
 A PostgreSQL session can die while its process still runs and an already-issued
 object request can complete after a successor acquired the lock. The remaining

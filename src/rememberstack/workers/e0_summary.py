@@ -29,6 +29,7 @@ from rememberstack.core import LONG_TITLE
 from rememberstack.model import Block
 from rememberstack.model import ModelRequest
 from rememberstack.model import ObjectKey
+from rememberstack.model import ObjectStoreUnavailableError
 from rememberstack.model import ProviderAccountingError
 from rememberstack.model import ProviderCallError
 from rememberstack.model import ProviderCallUsage
@@ -258,7 +259,7 @@ class SectionSummarizer:
         markdown: str,
         meter: CostMeterPort,
     ) -> SummaryResult:
-        """Summarize one selected tree bottom-up; every failure is local/null.
+        """Summarize one selected tree bottom-up, backing off on cache outages.
 
         A missing child one-liner makes its ancestors incomplete, so those
         ancestors degrade without a partial provider call. Independent
@@ -730,14 +731,19 @@ class SectionSummarizer:
                 payload = json.loads(
                     self._artifact_store.read_bytes(key=ObjectKey(uri))
                 )
-                placement = payload.get("placement")
-                sections = payload.get("sections", ())
+            except ObjectStoreUnavailableError:
+                # Cached generations may contain paid results that we can reuse once
+                # storage recovers. Let the worker schedule dependency backoff.
+                raise
             except (  # error-contract: expected cache miss for a missing or corrupt sidecar
                 Exception
             ):
-                # Sidecars are immutable cache metadata, not an availability
-                # dependency. Missing/legacy/malformed objects simply miss.
                 continue
+            if not isinstance(payload, dict) or not isinstance(
+                sections := payload.get("sections"), list
+            ):
+                continue
+            placement = payload.get("placement")
             for section in sections:
                 try:
                     key = section.get("summary_cache_key")
@@ -750,6 +756,8 @@ class SectionSummarizer:
                         continue
                     cached_placement: str | None = None
                     if section.get("node_path") == "0":
+                        if not isinstance(placement, str):
+                            continue
                         validated_root = RootSummaryPlacementResponse(
                             summary=normalized_summary, placement_path=placement
                         )

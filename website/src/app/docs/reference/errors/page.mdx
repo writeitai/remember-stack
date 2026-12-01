@@ -36,9 +36,12 @@ Branch on the status and the code or string, not on `message`.
 The `remember` Python client raises `remember.MemoryApiError` for all of
 them, with `status_code` (`0` for a network failure), `detail` (the string, or
 the message), `code` (set on `/query/*` routes when the body carries a
-known code at its expected status, and for HTTP `503` `object_store_unavailable`
-on any route), and `retryable` (from the wire boolean on `503`
-`object_store_unavailable`, `/query/*` and `/readiness` errors). A `429` raises its subclass
+known code at its expected status), and `retryable` (a diagnostic on
+`/query/*` and `/readiness` errors). Both SDKs accept the reserved code
+`object_store_unavailable` on any route only with HTTP `503`, a non-empty
+`message`, and `retryable: true` in the exact structured envelope. A
+malformed outage envelope raises a plain `MemoryApiError` with the actual
+status and no code or retry hint. An ordinary admission `429` raises
 `remember.RateLimited`, whose `code` is `rate_limited` or
 `concurrency_limited` and whose `retry_after` holds the `Retry-After`
 seconds. An `unknown_tag` raises its subclass `remember.UnknownTag`, whose

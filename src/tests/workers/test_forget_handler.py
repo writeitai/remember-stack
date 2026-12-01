@@ -7,6 +7,9 @@ from datetime import timezone
 from typing import cast
 from uuid import UUID
 
+from botocore.exceptions import ClientError
+import pytest
+
 from rememberstack.adapters.testing import NoopCostMeter
 from rememberstack.adapters.testing import RecordingProfileRefresher
 from rememberstack.model import ClaimedWork
@@ -15,6 +18,7 @@ from rememberstack.model import Forget
 from rememberstack.model import ForgetStatus
 from rememberstack.model import KnowledgeErasure
 from rememberstack.model import ObjectKey
+from rememberstack.model import ObjectStoreUnavailableError
 from rememberstack.model import PipelineStage
 from rememberstack.model import ProcessingTarget
 from rememberstack.spine import ForgetCatalog
@@ -291,6 +295,50 @@ def test_a_failed_sweep_is_retried_with_backoff_and_no_attempt_cap() -> None:
     second = _run(rig, retry)
     assert second is not None and second["failures"] == 0
     assert _run(rig, second) is None
+
+
+@pytest.mark.parametrize("transient", [False, True], ids=["permanent", "transient"])
+def test_forget_sweep_failure_logs_no_provider_message(
+    caplog: pytest.LogCaptureFixture, transient: bool
+) -> None:
+    filename = "forgotten-customer-agreement.pdf"
+
+    class _FailingObjects(_Objects):
+        def purge_objects(self, **_: object) -> int:
+            code, status = ("SlowDown", 503) if transient else ("AccessDenied", 403)
+            cause = ClientError(
+                {
+                    "Error": {"Code": code, "Message": f"delete failed for {filename}"},
+                    "ResponseMetadata": {"HTTPStatusCode": status},
+                },
+                "DeleteObject",
+            )
+            if transient:
+                raise ObjectStoreUnavailableError(
+                    operation="DeleteObject",
+                    cause_type="ClientError",
+                    provider_code=code,
+                    provider_status_code=status,
+                ) from cause
+            raise cause
+
+    rig = _Rig(catalog=_Catalog(removed=[False]), objects=_FailingObjects(removed=[]))
+    retry = _run(rig, _FIRST)
+    assert retry is not None and retry["failures"] == 1
+    error_type = "ObjectStoreUnavailableError" if transient else "ClientError"
+    assert rig.catalog.errors == [error_type]
+    (record,) = caplog.records
+    assert record.__dict__["error_code"] == "forget_sweep_failed"
+    assert record.__dict__["exception_type"] == error_type
+    assert record.__dict__["forget_id"] == str(_FORGET_ID)
+    assert record.__dict__["doc_id"] == str(_DOC_ID)
+    assert record.__dict__["sweep"] == 1
+    if transient:
+        assert record.__dict__["operation"] == "DeleteObject"
+        assert record.__dict__["provider_code"] == "SlowDown"
+        assert record.__dict__["provider_status_code"] == 503
+    assert record.exc_info is None
+    assert filename not in caplog.text
 
 
 def test_a_sweep_row_has_no_practical_attempt_cap() -> None:

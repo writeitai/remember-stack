@@ -18,24 +18,29 @@ import mmap
 from pathlib import Path
 import tempfile
 from typing import cast
+from unittest.mock import Mock
 from uuid import NAMESPACE_URL
 from uuid import UUID
 from uuid import uuid4
 from uuid import uuid5
 import zipfile
 
+from botocore.exceptions import ClientError
 import pandas as pd
 from pydantic import SecretStr
 import pyreadstat
 import pytest
 
 from rememberstack.adapters.converters import build_conversion_routes
+from rememberstack.adapters.selfhost import LocalFSObjectStore
+from rememberstack.adapters.selfhost import MinIOObjectStore
 from rememberstack.core.content_detection import detect_content_mime
 from rememberstack.model import ContentDetectionError
 from rememberstack.model import DeferReason
 from rememberstack.model import DocumentUpload
 from rememberstack.model import IngestedVersion
 from rememberstack.model import ObjectKey
+from rememberstack.model import ObjectStoreUnavailableError
 from rememberstack.model import ProcessingLane
 from rememberstack.model import StoredObjectRefusedError
 from rememberstack.model import UploadRecord
@@ -380,6 +385,44 @@ def test_routable_input_is_scheduled_immediately(observed: bool) -> None:
     """The control: a type the deployment converts is not deferred at all."""
     catalog, _ = _ingest("text/plain", observed=observed, filename="input.txt")
     assert catalog.defer_reason is None
+
+
+@pytest.mark.parametrize("observed", [False, True], ids=["upload", "observed"])
+def test_conditional_put_conflict_does_not_register_a_version(observed: bool) -> None:
+    s3 = Mock(spec_set=["put_object"])
+    s3.put_object.side_effect = ClientError(
+        {
+            "Error": {"Code": "ConditionalRequestConflict"},
+            "ResponseMetadata": {"HTTPStatusCode": 409},
+        },
+        "PutObject",
+    )
+    catalog = _RecordingCatalog()
+    ingestor = UploadIngestor(
+        catalog=cast(DocumentCatalog, catalog),
+        raw_store=MinIOObjectStore(bucket="raw", client=s3),
+        admission=_AllowingAdmission(),
+        routable_mimes=frozenset(_ROUTES),
+    )
+    upload = DocumentUpload(filename="note.txt", mime="text/plain", content=b"hello")
+    with pytest.raises(ObjectStoreUnavailableError) as raised:
+        if observed:
+            ingestor.ingest_observed(
+                deployment_id=_DEPLOYMENT_ID,
+                source_kind="drive",
+                source_ref="file-1",
+                upload=upload,
+                versioning_mode="snapshot",
+                source_modified_at=None,
+                source_version_ref=None,
+                sync_cycle_id=None,
+            )
+        else:
+            ingestor.ingest(deployment_id=_DEPLOYMENT_ID, upload=upload)
+    assert raised.value.provider_status_code == 409
+    assert s3.put_object.call_count == 1
+    assert s3.put_object.call_args.kwargs["IfNoneMatch"] == "*"
+    assert catalog.calls == 0
 
 
 def test_pdf_signature_overrides_text_filename() -> None:
@@ -868,7 +911,7 @@ class _BrokenStreamStore:
 
 
 def test_a_storage_failure_while_streaming_deletes_nothing() -> None:
-    """D147: only a refusal deletes a stored object; a read failure may be retried."""
+    """D147: a pre-commit read failure leaves the staged key intact for retry."""
     store = _BrokenStreamStore()
     ingestor = UploadIngestor(
         catalog=cast(DocumentCatalog, _RecordingCatalog()),
@@ -886,3 +929,49 @@ def test_a_storage_failure_while_streaming_deletes_nothing() -> None:
         )
     assert not isinstance(failure.value, StoredObjectRefusedError)
     assert store.purged == []
+
+
+def test_stored_upload_cleanup_failure_follows_registration(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The staged key can be gone by the time post-commit cleanup fails."""
+    store = LocalFSObjectStore(root=tmp_path)
+    staged = ObjectKey("uploads/0123456789abcdef")
+    kept = ObjectKey("uploads/abcdef0123456789")
+    for key in (staged, kept):
+        store.write_bytes(key=key, content=b"hello", storage_class="cold")
+
+    catalog = _RecordingCatalog()
+    monkeypatch.setattr(catalog, "raw_object_key", lambda **_: kept.root)
+    outage = ObjectStoreUnavailableError(
+        operation="ListMultipartUploads", cause_type="EndpointConnectionError"
+    )
+    purge = store.purge_objects
+
+    def fail_after_delete(
+        *, keys: tuple[ObjectKey, ...], prefixes: tuple[ObjectKey, ...]
+    ) -> int:
+        assert catalog.calls == 1
+        purge(keys=keys, prefixes=prefixes)
+        raise outage
+
+    monkeypatch.setattr(store, "purge_objects", fail_after_delete)
+    ingestor = UploadIngestor(
+        catalog=cast(DocumentCatalog, catalog),
+        raw_store=store,
+        admission=_AllowingAdmission(),
+        routable_mimes=frozenset(_ROUTES),
+    )
+
+    with pytest.raises(ObjectStoreUnavailableError) as raised:
+        ingestor.ingest_stored(
+            deployment_id=_DEPLOYMENT_ID,
+            key=staged,
+            size=5,
+            mime="text/plain",
+            filename="note.txt",
+        )
+    assert raised.value is outage
+    with pytest.raises(FileNotFoundError):
+        store.read_bytes(key=staged)
+    assert store.read_bytes(key=kept) == b"hello"

@@ -120,7 +120,9 @@ to it through the S3 API with path-style addressing and SigV4 signing. Immutable
 publication uses complete-object replacement, streaming large files through multipart
 uploads, with digest metadata and paged listings. The project's checks exercise SeaweedFS
 and real MinIO adapter contracts. Another S3-compatible store has to support
-path-style requests, conditional writes and user metadata on objects. Complete-object replacement, multipart streaming and fully paged listings
+path-style requests, conditional writes and user metadata on objects. Configure
+the endpoint and signing region for each bucket. The engine surfaces region
+redirects as configuration failures. Complete-object replacement, multipart streaming and fully paged listings
 are also required for the corpus. A forget reads the bucket's versioning policy;
 when versions are retained, it must list, read and delete every matching object
 version and delete marker. Grant those operations to the purge adapter. A failed

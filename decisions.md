@@ -7946,8 +7946,12 @@ deployment's values into another's work.
      `StoredObjectRefusedError(refusal, raw_object_deleted)`: the engine deletes the refused
      object unless a content keeps the key as its raw object (only the engine knows; a
      refused re-registration of a registered key keeps it), so refused uploads do not stay
-     in storage unbilled. Storage and database failures delete nothing, so a retry can
-     succeed. `UploadIngestor.discard_unregistered(deployment_id, key) -> bool` applies the
+     in storage unbilled. **Storage and database failure guarantee amended 2026-12-01
+     by [D165](#d165-classify-transient-object-store-failures-as-objectstoreunavailableerror).**
+     Before commit, these failures leave the staged key intact for retry. A failure during
+     post-commit cleanup can happen after the staged key has been deleted. Registration
+     has completed, and its receipt or registered version is authoritative.
+     `UploadIngestor.discard_unregistered(deployment_id, key) -> bool` applies the
      same rule on its own, for a host sweeping uploads that were abandoned before
      registration (unregistered bytes would escape hard forget): it deletes the object
      unless a content keeps the key and returns whether it did. The caller serializes
@@ -8987,7 +8991,7 @@ including HTTP-200 `CompleteMultipartUpload` XML errors) and transient botocore 
 exceptions (`EndpointConnectionError`, `ConnectTimeoutError`, `ProxyConnectionError`,
 `ReadTimeoutError`, `ConnectionClosedError`, `ResponseStreamingError`, `IncompleteReadError`,
 explicitly excluding `SSLError`) across all network S3 calls and `StreamingBody.read()` to
-`ObjectStoreUnavailableError`. Existing semantic paths (`409`/`412` → `ObjectAlreadyExistsError`,
+`ObjectStoreUnavailableError`. Existing semantic paths (`412 PreconditionFailed` → `ObjectAlreadyExistsError`,
 `404`/absence → `FileNotFoundError`/`None`/`False`/no-op, `501`/`NotImplemented` →
 `provider_managed`/`False` on upload/version listing and raw `ClientError` elsewhere) and permanent
 failures (`AccessDenied`, `NoSuchBucket`, `BadDigest`, `SSLError`, credentials, `before_write`
@@ -9001,8 +9005,7 @@ HTTP callers for retries. HTTP (`surfaces/http_api.py`) handles `ObjectStoreUnav
 HTTP `503` and `{"detail": {"code": "object_store_unavailable", "message": "object store temporarily unavailable", "retryable": true}}`,
 logged once at `ERROR` (`error_code="object_store_unavailable"`, `exc_info=None`, metadata-only
 `extra` per D158 Rules 1 and 4); Python and TypeScript SDKs decode `object_store_unavailable` first
-(before `/query/*` and `/readiness`), at HTTP `503` only and taking `retryable` from the wire
-value, without enabling automatic write retries; in-process MCP (`surfaces/mcp.py`) logs once and
+on all routes, requiring HTTP `503` and `retryable: true`. In-process MCP (`surfaces/mcp.py`) logs once and
 maps it to the same retryable `ToolError`. Workers (`workers/base.py`) keep it retryable and add
 `ObjectStoreUnavailableError` to `_dependency_unavailable` so storage outages use `WorkLedger`'s
 staggered dependency backoff (forget sweeps in `workers/forget.py` catch it to record
@@ -9013,6 +9016,15 @@ can still arrive after commit (during post-commit `_release_unretained`), in whi
 converges with `created=False` (and in-process `ingest_stored`, not served over HTTP, is not
 blindly retryable if `_release_unretained` fails after deleting an unretained key). D56 reuse keys
 and component versions are unchanged.
+
+**2026-12-01 refinements.** The configured S3 client disables region redirects as well
+as retries. Known permanent provider codes take precedence over HTTP status, including
+embedded multipart errors. A failed abort preserves the primary failure and logs only
+cleanup metadata. Forget and archive diagnostics omit provider messages and keys.
+Both SDKs reject malformed reserved envelopes before any fallback. Section-summary
+cache outages use worker backoff before paid calls. Conditional PUT `409` is retryable
+before registration. Proxy authentication and configuration errors stay permanent.
+D147 distinguishes pre-commit staged-key retries from post-commit cleanup failures.
 
 [Design](plan/designs/object_store_unavailable_design.md) ·
 [Error reporting contract (D158)](plan/designs/error_reporting_contract_design.md) ·

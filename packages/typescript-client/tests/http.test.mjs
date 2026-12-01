@@ -345,49 +345,47 @@ for(const kind of ['references','periods','clear-time'])test(`${kind} connection
   }finally{client.close();agent.destroy();await Promise.all([next.close(),issuer.close()]);}
 });
 
-test('503 object_store_unavailable decodes first with wire retryable and rejects non-503 statuses without retrying writes',async()=>{
-  let status=503;let wireRetryable=true;
-  const engine=await server({handler:({response})=>json({response,status,value:{detail:{code:'object_store_unavailable',message:'object store temporarily unavailable',retryable:wireRetryable}}})});
-  const client=new Client({apiKey:'fixture',baseUrl:engine.url});
-  try{
-    for(const flag of [true,false]){
-      wireRetryable=flag;status=503;
-      for(const call of [
-        ()=>client.ingest({content:new TextEncoder().encode('hello'),filename:'note.md'}),
-        ()=>client.querySql({sql:'SELECT 1'}),
-        ()=>client.pipelineReadiness({versionIds:[id],require:{pipeline:true,p1:false,live_graph:false,p3:false}}),
-      ]){
-        const before=engine.requests.length;
-        await assert.rejects(call(),error=>{
-          assert(error instanceof MemoryApiError);
-          assert.equal(error.statusCode,503);
-          assert.equal(error.code,'object_store_unavailable');
-          assert.equal(error.detail,'object store temporarily unavailable');
-          assert.equal(error.retryable,flag);
+test('reserved object-store errors are validated before route fallbacks', async () => {
+  const outage = {code: 'object_store_unavailable', message: 'object store temporarily unavailable', retryable: true};
+  let status = 503;
+  let value = {detail: outage};
+  const engine = await server({handler: ({response}) => json({response, status, value})});
+  const client = new Client({apiKey: 'fixture', baseUrl: engine.url});
+  try {
+    for (const [statusCode, body, valid] of [
+      [503, {detail: outage}, true],
+      ...[200, 400, 429, 500].map(code => [code, {detail: outage}, false]),
+      [503, {detail: {...outage, retryable: false}}, false],
+      [503, {detail: {...outage, retryable: 'true'}}, false],
+      [503, {detail: {...outage, retryable: 2 ** 53}}, false],
+      [503, {detail: {...outage, retryable: undefined}}, false],
+      [503, {detail: {...outage, message: ''}}, false],
+      [503, {detail: {...outage, message: undefined}}, false],
+      [503, {detail: {...outage, request_id: 'unexpected'}}, false],
+      [503, {detail: outage, unexpected: true}, false],
+      [429, outage, false],
+    ]) {
+      status = statusCode;
+      value = body;
+      for (const call of [
+        () => client.ingest({content: new TextEncoder().encode('hello'), filename: 'note.md'}),
+        () => client.querySql({sql: 'SELECT 1'}),
+        () => client.pipelineReadiness({versionIds: [id], require: {pipeline: true, p1: false, live_graph: false, p3: false}}),
+      ]) {
+        const before = engine.requests.length;
+        await assert.rejects(call(), error => {
+          assert.equal(error.constructor, MemoryApiError);
+          assert.equal(error.statusCode, statusCode);
+          assert.equal(error.code, valid ? outage.code : undefined);
+          assert.equal(error.retryable, valid ? true : undefined);
+          assert.equal(error.detail, valid ? outage.message : 'deployment API returned a malformed structured error');
           return true;
         });
-        assert.equal(engine.requests.length-before,1);
+        assert.equal(engine.requests.length - before, 1);
       }
     }
-    wireRetryable=true;
-    for(const badStatus of [500,400]){
-      status=badStatus;
-      const beforeIngest=engine.requests.length;
-      await assert.rejects(client.ingest({content:new TextEncoder().encode('hello'),filename:'note.md'}),error=>{
-        assert(error instanceof MemoryApiError);
-        assert.equal(error.statusCode,badStatus);
-        assert.equal(error.code,undefined);
-        assert.equal(error.retryable,undefined);
-        return true;
-      });
-      assert.equal(engine.requests.length-beforeIngest,1);
-      await assert.rejects(client.querySql({sql:'SELECT 1'}),error=>{
-        assert(error instanceof MemoryApiError);
-        assert.equal(error.statusCode,badStatus);
-        assert.equal(error.code,undefined);
-        assert(/malformed structured error/.test(error.detail));
-        return true;
-      });
-    }
-  }finally{client.close();await engine.close();}
+  } finally {
+    client.close();
+    await engine.close();
+  }
 });
