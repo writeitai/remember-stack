@@ -9008,6 +9008,16 @@ and component versions are unchanged.
 [Error reporting contract (D158)](plan/designs/error_reporting_contract_design.md) ·
 [E0 files & corpus filesystem](plan/designs/e0_files_design.md)
 
+> **Amended 2026-12-01 (retry guarantee limit).** Keyless ingest is retry-safe only while no
+> other write to the same lineage commits between the attempts: a keyless retry is compared
+> with the latest version and cannot tell a replay from a deliberate revert, so a delayed
+> retry after another writer's commit creates a new version with the retried bytes (as after
+> any lost response, not only a D165 `503`). Callers with concurrent writers on one lineage
+> pass a `version_key` (D140); a keyed retry is a no-op while its version is latest, and
+> otherwise answers `409` `version_key_conflict` naming the version the first attempt
+> committed. No engine change and no request-receipt table.
+> [Design §6.1](plan/designs/object_store_unavailable_design.md#61-limit-of-the-retry-guarantee-concurrent-writers-on-one-lineage)
+
 ## D166. Periodic identity convergence decided by Jev with a pair decision log
 
 **Status:** accepted 2026-11-30; binding when merged; not implemented. **Date:** 2026-11-30.
