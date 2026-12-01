@@ -219,7 +219,7 @@ class ForgetCatalog:
         return existing, False
 
     def rearm_on(self, *, connection: Connection, forget: Forget) -> str:
-        """``forget-reapply``: erasing again under a new series of sweeps.
+        """Return the record to erasing under a new series of sweeps.
 
         Returns the new series; sweeps of an older series do nothing, so one
         still waiting out its quiet period cannot complete the record early.
@@ -234,16 +234,56 @@ class ForgetCatalog:
         )
         return series
 
-    def current_series(self, *, forget: Forget) -> str:
-        """The series of sweeps currently allowed to finish the record."""
-        with self._engine.connect() as connection:
-            return str(
+    def record_refused_upload(
+        self, *, deployment_id: UUID, forget_id: UUID, key: ObjectKey
+    ) -> None:
+        """Retain an original the ingest guard refused and immediate cleanup missed."""
+        with self._engine.begin() as connection:
+            row = (
                 connection.execute(
-                    text("""SELECT COALESCE(collected->>'series', '') FROM forgets
-                    WHERE deployment_id = :d AND forget_id = :f"""),
-                    {"d": forget.deployment_id, "f": forget.forget_id},
-                ).scalar_one()
+                    text(
+                        _SELECT
+                        + " WHERE deployment_id = :d AND forget_id = :f FOR UPDATE"
+                    ),
+                    {"d": deployment_id, "f": forget_id},
+                )
+                .mappings()
+                .one()
             )
+            forget = _forget(row=row)
+            collected = _collected(
+                connection=connection, deployment_id=deployment_id, forget_id=forget_id
+            )
+            locator = original_locator(key=key.root, doc_id=forget.doc_id)
+            if locator is not None:
+                collected["object_keys"] = sorted({*collected["object_keys"], locator})
+            # A repeated locator may have arrived after a sweep read its inputs.
+            collected["refused_upload_revision"] = uuid4().hex
+            _store_collected(connection=connection, forget=forget, collected=collected)
+            if forget.status is not ForgetStatus.ERASING:
+                series = self.rearm_on(connection=connection, forget=forget)
+                enqueue_on(
+                    connection=connection,
+                    work=sweep_work(
+                        deployment_id=deployment_id,
+                        forget_id=forget_id,
+                        sweep=1,
+                        failures=0,
+                        not_before=None,
+                        series=series,
+                    ),
+                )
+
+    def sweep_state(self, *, forget: Forget) -> tuple[str, str]:
+        """The current sweep series and most recent refused upload revision."""
+        with self._engine.connect() as connection:
+            series, revision = connection.execute(
+                text("""SELECT COALESCE(collected->>'series', ''),
+                               COALESCE(collected->>'refused_upload_revision', '')
+                FROM forgets WHERE deployment_id = :d AND forget_id = :f"""),
+                {"d": forget.deployment_id, "f": forget.forget_id},
+            ).one()
+        return series, revision
 
     def guard_ingest(
         self,
@@ -298,50 +338,69 @@ class ForgetCatalog:
             }
 
     def finish(
-        self, *, forget: Forget, blocking_k_paths: tuple[str, ...], series: str
-    ) -> ForgetStatus:
-        """A clean sweep after the quiet period: complete, or wait for redaction."""
+        self,
+        *,
+        forget: Forget,
+        blocking_k_paths: tuple[str, ...],
+        series: str,
+        refused_upload_revision: str,
+    ) -> ForgetStatus | None:
+        """Finish a clean sweep unless another series or refused upload arrived."""
         status = (
             ForgetStatus.WAITING_FOR_REDACTION
             if blocking_k_paths
             else ForgetStatus.COMPLETE
         )
         with self._engine.begin() as connection:
-            connection.execute(
+            changed = connection.execute(
                 text("""UPDATE forgets SET status = CAST(:status AS forget_status),
                 blocking_k_paths = CAST(:paths AS text[]), last_error = NULL,
                 completed_at = CASE WHEN :status = 'complete'
                                     THEN COALESCE(completed_at, now()) END
                 WHERE deployment_id = :d AND forget_id = :f
-                  AND COALESCE(collected->>'series', '') = :series"""),
+                  AND COALESCE(collected->>'series', '') = :series
+                  AND COALESCE(collected->>'refused_upload_revision', '') = :refused_upload_revision"""),
                 {
                     "d": forget.deployment_id,
                     "f": forget.forget_id,
                     "status": status.value,
                     "paths": sorted(blocking_k_paths),
                     "series": series,
+                    "refused_upload_revision": refused_upload_revision,
                 },
             )
-        return status
+        return status if changed.rowcount == 1 else None
 
-    def live_originals(self, *, forget: Forget) -> frozenset[str]:
-        """Original keys under the document's prefix another lineage still uses."""
+    def live_originals(
+        self, *, forget: Forget, object_keys: tuple[ObjectKey, ...]
+    ) -> frozenset[str]:
+        """Keep the registered keys of surviving originals, wherever they live."""
+        hashes = set(forget.content_hashes)
+        uploads: list[str] = []
+        for key in object_keys:
+            if content_hash := locator_hash(locator=key.root):
+                hashes.add(content_hash)
+            elif key.root.startswith("uploads/"):
+                uploads.append(key.root)
         with self._engine.connect() as connection:
-            return frozenset(
-                str(value)
-                for value in connection.execute(
+            live = set(
+                connection.execute(
                     text("""SELECT raw_uri FROM content_objects
                     WHERE deployment_id = :d AND purged_at IS NULL
-                      AND (raw_uri LIKE CAST(:doc AS text) || '/%'
-                           OR raw_uri LIKE 'uploads/%')
                       AND content_hash = ANY(CAST(:hashes AS text[]))"""),
-                    {
-                        "d": forget.deployment_id,
-                        "doc": forget.doc_id,
-                        "hashes": list(forget.content_hashes),
-                    },
+                    {"d": forget.deployment_id, "hashes": sorted(hashes)},
                 ).scalars()
             )
+            if uploads:
+                live.update(
+                    connection.execute(
+                        text("""SELECT raw_uri FROM content_objects
+                        WHERE deployment_id = :d AND purged_at IS NULL
+                          AND raw_uri = ANY(CAST(:uploads AS text[]))"""),
+                        {"d": forget.deployment_id, "uploads": uploads},
+                    ).scalars()
+                )
+        return frozenset(live)
 
     def clear_k_pending(
         self, *, forget: Forget, artifact_ids: tuple[UUID, ...]
@@ -389,30 +448,6 @@ class ForgetCatalog:
                     ).scalars(),
                     key=str,
                 )
-            )
-
-    def hashes_in_use(
-        self, *, forget: Forget, hashes: tuple[str, ...]
-    ) -> frozenset[str]:
-        """Content hashes a surviving version of any lineage still uses.
-
-        A version row of a lineage that has a forget record does not count;
-        an archived or D135-deleted lineage's version does.
-        """
-        if not hashes:
-            return frozenset()
-        with self._engine.connect() as connection:
-            return frozenset(
-                str(value)
-                for value in connection.execute(
-                    text("""SELECT DISTINCT v.content_hash FROM document_versions v
-                    WHERE v.deployment_id = :d
-                      AND v.content_hash = ANY(CAST(:hashes AS text[]))
-                      AND NOT EXISTS (SELECT 1 FROM forgets f
-                                      WHERE f.deployment_id = v.deployment_id
-                                        AND f.doc_id = v.doc_id)"""),
-                    {"d": forget.deployment_id, "hashes": list(hashes)},
-                ).scalars()
             )
 
     def collected_artifact_ids(self, *, forget: Forget) -> tuple[UUID, ...]:
@@ -699,7 +734,9 @@ def _identity(*, deployment_id: UUID, source_kind: str, source_ref: str) -> str:
     )
 
 
-_LINEAGE_ORIGINAL = re.compile(r"(?P<owner>[0-9a-f-]{36})/(?P<hash>[0-9a-f]{64})/.+")
+_LINEAGE_ORIGINAL = re.compile(
+    r"(?P<owner>[0-9a-f-]{36})/(?P<hash>[0-9a-f]{64})/.+", flags=re.DOTALL
+)
 
 
 def locator_hash(*, locator: str) -> str | None:

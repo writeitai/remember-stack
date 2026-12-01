@@ -7952,7 +7952,9 @@ deployment's values into another's work.
      `ForgetNotCompleteError` for a forget still erasing triggers staged-key cleanup
      and stays the raised error if cleanup fails. `ForgetNotCompleteError` keeps its
      forget ID. A refusal's `raw_object_deleted=False` means deletion was unconfirmed
-     or a content keeps the key. A failure during post-commit cleanup can happen after
+     or a content keeps the key. Failed cleanup after a forget guard refusal hands the
+     opaque staged key to the [D159 sweep](plan/designs/archive_and_forget_design.md#36-re-ingest-guard-and-adding-a-document-back).
+     A failure during post-commit cleanup can happen after
      the staged key has been deleted. Registration has completed, and its receipt or
      registered version is authoritative.
      `UploadIngestor.discard_unregistered(deployment_id, key) -> bool` applies the
@@ -8734,6 +8736,14 @@ existing `REMEMBERSTACK_SENTRY_DSN` adapter stays unchanged), PostHog (a
 short handler calling its SDK) or OpenTelemetry (its logging handler or
 zero-code agent). The engine docs show each in a few lines.
 
+**D165 amendment (2026-12-01).** The Sentry adapter clause above predates
+metadata-only worker events. The built-in `REMEMBERSTACK_SENTRY_DSN` adapter
+now reports those failures from `worker.run` telemetry with the original
+exception class and available safe outage fields as tags. This covers typed
+storage outages and corpus publication, corpus reconciliation and forget
+failures. The raise-or-log contract and operator control of delivery apply
+to these failures. [D165](#d165-classify-transient-object-store-failures-as-objectstoreunavailableerror)
+
 One CI rule checks that every `except` catching a failure class raises,
 logs at ERROR with a code, or carries an explicit `# error-contract:`
 comment.
@@ -8805,6 +8815,12 @@ one-time migration strips their legacy history), so forget rewrites history only
 pages. Forget records are immutable; a flagged re-add records the guard entries it releases and
 gets a fresh document ID. The D141 TypeScript parity inventory still lists `delete_document`
 until the code PR regenerates it; this decision is authoritative meanwhile.
+
+**Refused-upload recovery (2026-12-01).** A failed purge after a guard refusal
+adds an opaque locator to the same record. Recording a locator during a sweep
+requires another pass. A record already waiting for redaction or complete returns
+to erasing and gets another sweep. The original document and version IDs and
+content hashes stay fixed. [Sweep completion](plan/designs/archive_and_forget_design.md#34-sweep-until-clean)
 
 **Stated limits.** PostgreSQL erasure is logical; K erasure follows citations; client caches
 (FUSE tools, remember.dev clients) clear on their own expiry; a worker that keeps writing longer
@@ -9034,6 +9050,14 @@ Section-summary cache outages use worker backoff before paid calls. Conditional 
 `409` is retryable before registration. Proxy authentication and configuration
 errors stay permanent. D147 defines when the staged upload will survive a failure
 and which refusal callers receive if cleanup fails.
+
+SeaweedFS's KMS refusal codes and CONNECT redirects follow the same permanent-error
+rules. Local corpus writes keep the copy failure when temporary file or stream
+cleanup also fails. K redaction checks run outside the cycle's exception context
+and log a secondary failure using metadata. Both SDKs redact credentials from
+outage request IDs. Refused uploads that survive immediate cleanup join D159's
+existing sweep. The Sentry adapter reports metadata-only worker failures using safe
+tags as described in the D158 amendment.
 
 [Design](plan/designs/object_store_unavailable_design.md) ·
 [Error reporting contract (D158)](plan/designs/error_reporting_contract_design.md) ·

@@ -211,7 +211,9 @@ success, so a sweep can be interrupted and run again at any point.
 2. **Objects.** Delete every object (and every retained object version) under the document's
    prefix that no surviving version references (this also catches an original an ingest wrote
    but never registered), and the retired originals kept on the record or collected as opaque
-   locators. An original another lineage still uses is never touched.
+   locators. Purge refused uploads recorded by E0 in the same pass. Protect registered
+   originals by exact key so a shared original stays readable even when its prefix also
+   contains a refused copy of the same bytes.
 3. **Corpus filesystem (D155).** Delete the folders carrying the document's suffix and
    regenerate the navigation files that listed it (`_index.md` up the tree, root `llms.txt`)
    from the database, including retained object versions, then check that no navigation file
@@ -238,6 +240,13 @@ finds nothing to delete or recompute, the record becomes `complete`, or
 `waiting_for_redaction` when authored pages or sidecars still cite the document. If a sweep
 does find something (a slow worker wrote late, or a stale label job wrote old wording back), the
 job simply waits and sweeps again.
+
+A failed cleanup of a refused upload (§3.6) updates the record's cleanup revision,
+even for a locator the record already holds. A sweep samples the revision at the start.
+If the revision changes before it can finish the record, the sweep schedules another
+pass after the quiet period. Recording a failure on a `complete` or
+`waiting_for_redaction` forget puts it back in `erasing` and queues a new sweep in the
+same transaction.
 
 Writers help but are not relied on: revoked work is skipped, every handler checks that its
 attempt is still current before each write, and shared publishers (corpus repair, label and
@@ -275,7 +284,7 @@ CREATE TABLE forgets (
   version_ids           uuid[] NOT NULL,        -- every version of the lineage at hide
   content_hashes        text[] NOT NULL,        -- every version's raw content hash
   source_identity_hash  text,                   -- sha256(deployment_id, source_kind, source_ref), uploads included; NULL only for records upgraded from D74
-  collected             jsonb,                  -- step 0: shared fact/entity IDs, K page/summary/transcript IDs, opaque original locators (IDs and keys only)
+  collected             jsonb,                  -- sweep IDs, opaque object locators, and progress flags
   blocking_k_paths      text[] NOT NULL DEFAULT '{}',  -- pending owner redaction; emptied on completion
   released_hashes       text[] NOT NULL DEFAULT '{}',  -- guard entries released by a flagged re-add (§3.6); never removes sweep keys
   identity_released     boolean NOT NULL DEFAULT false,
@@ -291,9 +300,10 @@ CREATE INDEX ix_forgets_source ON forgets (deployment_id, source_identity_hash)
 CREATE INDEX ix_forgets_content ON forgets USING gin (content_hashes);
 ```
 
-The record holds IDs and hashes only, never text, names, titles or URIs. It is the only forget
-state: there is no second store and nothing reads it at start. `GET /forgets` and
-`GET /forgets/{forget_id}` return records; `remember forget list|status` shows them.
+Sweep locators retain only IDs, content hashes and opaque keys. The record also holds sweep
+progress and paths for the authored-redaction wait. It is the only forget state.
+`GET /forgets` and `GET /forgets/{forget_id}` return records, and
+`remember forget list|status` shows them.
 
 ### 3.6 Re-ingest guard and adding a document back
 
@@ -301,10 +311,14 @@ Every ingest path (`ingest`, `ingest_observed`, `ingest_stored`, connectors) che
 records for the request's source identity or content hash, before writing any bytes and again
 at registration under the lineage row lock.
 
-A direct upload already has a staged key before these checks. If either check finds
-that a matching forget is still erasing, the engine cleans up the staged key unless
-registered content owns it. A cleanup failure logs metadata and the caller still
-receives `ForgetNotCompleteError` with its forget ID.
+A direct upload has a staged key before either check. Byte ingest writes its original
+between the checks. If the applicable guard refuses an upload, E0 tries to purge its
+object and protects any registered original. On a cleanup failure it logs metadata
+and records the locator on the refusing forget for the sweep. The document's own
+prefix already covers its keys. An original under another lineage is recorded by its
+`<owner-id>/<content-hash>/` prefix without the file extension, and a staged upload
+uses its opaque `uploads/<id>` key. The caller still receives the guard's refusal and
+forget ID.
 [D147](../../decisions.md#d147-a-deployments-engine-is-built-from-explicit-settings-and-can-run-beside-others-in-one-process)
 
 - **Default:** a match is refused with 409 `document_forgotten` (`forget_id`, `forgotten_at`).

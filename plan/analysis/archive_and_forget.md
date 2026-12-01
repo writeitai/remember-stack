@@ -195,6 +195,16 @@ covers:
   different forget that shared the bytes keeps its guard. Syncs never set the flag. Erasure law concerns what is stored now; storing
   the data again later is a new, deliberate decision, which the flag makes explicit.
 
+**Refused writes under another lineage.** A forget can land between the guard's
+preflight and registration checks. If deleting the refused upload fails, scanning the
+forgotten document's prefix cannot find a copy written under a different lineage or
+an `uploads/` key. Retrying deletion on the request path leaves recovery tied to that
+request and the current storage outage. A separate cleanup table would duplicate the
+record and its sweep scheduler. The existing record can retain an opaque locator and
+arrange another sweep. A foreign lineage's ID and content hash identify the prefix
+without preserving the file extension. Keeping only registered keys lets the sweep
+remove a duplicate alongside a surviving original, even when both hold identical bytes.
+
 ### 3.7 Authored knowledge pages
 
 D46 splits knowledge pages into compiled pages (the engine writes them from facts and

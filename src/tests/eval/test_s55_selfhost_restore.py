@@ -85,11 +85,8 @@ class _Catalog:
     def live_originals(self, **_: object) -> frozenset[str]:
         return frozenset()
 
-    def hashes_in_use(self, **_: object) -> frozenset[str]:
-        return frozenset()
-
-    def current_series(self, **_: object) -> str:
-        return ""
+    def sweep_state(self, **_: object) -> tuple[str, str]:
+        return "", ""
 
     def collected_artifact_ids(self, **_: object) -> tuple[UUID, ...]:
         return (_ARTIFACT_ID,)

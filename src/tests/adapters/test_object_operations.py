@@ -3,12 +3,14 @@
 from collections.abc import Iterator
 from pathlib import Path
 import tracemalloc
+from typing import Any
 
 import pytest
 
 from rememberstack.adapters.selfhost import LocalFSObjectStore
 from rememberstack.model import ObjectKey
 from rememberstack.model import ObjectKeyEscapesRootError
+from rememberstack.model import ObjectStoreUnavailableError
 from tests.object_store_contract import ObjectOperationContract
 
 
@@ -116,6 +118,66 @@ def test_local_disk_failure_closes_source_and_removes_temporary_file(
     assert store.read_bytes(key=key) == b"old"
     assert store.storage_class_of(key=key) == "cold"
     assert not list((tmp_path / ".objects.metadata").glob("tmp*"))
+
+
+def test_local_copy_error_survives_temporary_cleanup_failures(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    import rememberstack.adapters.selfhost.object_store as adapter
+
+    store = LocalFSObjectStore(root=tmp_path / "corpus")
+    key = ObjectKey("document.md")
+    store.write_bytes(key=key, content=b"old", storage_class="cold")
+    outage = ObjectStoreUnavailableError(
+        operation="GetObject", cause_type="ReadTimeoutError"
+    )
+    filename = "customer-agreement-canary.pdf"
+
+    class BrokenSource(Iterator[bytes]):
+        def __next__(self) -> bytes:
+            raise outage
+
+        def close(self) -> None:
+            raise OSError(f"could not close source for {filename}")
+
+    create = adapter.NamedTemporaryFile
+    unlink = Path.unlink
+
+    def create_with_broken_cleanup(**options: Any) -> Any:
+        handle = create(**options)
+        close = handle.close
+        temporary = Path(handle.name)
+
+        def fail_close() -> None:
+            close()
+            raise OSError(f"could not close temporary file for {filename}")
+
+        def fail_unlink(path: Path, missing_ok: bool = False) -> None:
+            if path == temporary:
+                raise PermissionError(f"could not unlink temporary file for {filename}")
+            unlink(path, missing_ok=missing_ok)
+
+        broken.setattr(handle, "close", fail_close)
+        broken.setattr(Path, "unlink", fail_unlink)
+        return handle
+
+    with monkeypatch.context() as broken:
+        broken.setattr(adapter, "NamedTemporaryFile", create_with_broken_cleanup)
+        with pytest.raises(ObjectStoreUnavailableError) as raised:
+            store.replace_stream(key=key, chunks=BrokenSource(), storage_class="hot")
+    assert raised.value is outage
+    assert store.read_bytes(key=key) == b"old"
+    assert {
+        (record.__dict__["operation"], record.__dict__["exception_type"])
+        for record in caplog.records
+        if record.__dict__.get("error_code") == "local_object_cleanup_failed"
+        and record.exc_info is None
+    } == {
+        ("close_temporary_file", "OSError"),
+        ("unlink_temporary_file", "PermissionError"),
+        ("close_source", "OSError"),
+    }
+    assert filename not in caplog.text
 
 
 def test_local_purge_includes_orphaned_digest_metadata(tmp_path: Path) -> None:

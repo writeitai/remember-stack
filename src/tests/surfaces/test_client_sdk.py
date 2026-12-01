@@ -6,6 +6,7 @@ from datetime import timezone
 from datetime import UTC
 import json
 from pathlib import Path
+from typing import Any
 from typing import cast
 from uuid import UUID
 from uuid import uuid4
@@ -940,6 +941,7 @@ _OUTAGE_DETAIL = {
             False,
         ),
         (503, {"detail": {**_OUTAGE_DETAIL, "request_id": "fixture-request"}}, True),
+        (503, {"detail": {**_OUTAGE_DETAIL, "request_id": ""}}, True),
         (503, {"detail": {**_OUTAGE_DETAIL, "request_id": None}}, False),
         (503, {"detail": {**_OUTAGE_DETAIL, "request_id": 42}}, False),
         (503, {"detail": {**_OUTAGE_DETAIL, "unexpected": True}}, False),
@@ -992,6 +994,29 @@ def test_reserved_object_store_error_decodes_before_route_fallbacks(
         if accepted
         else "deployment API returned a malformed structured error"
     )
+
+
+def test_reserved_outage_error_redacts_echoed_credentials_from_request_id(
+    object_store_outage_canary: dict[str, Any],
+) -> None:
+    fixture = object_store_outage_canary
+
+    def answer(request: httpx.Request) -> httpx.Response:
+        assert request.headers["Authorization"] == f"Bearer {fixture['api_key']}"
+        return httpx.Response(fixture["status_code"], json=fixture["response"])
+
+    with (
+        MemoryClient(
+            api_key=fixture["api_key"],
+            base_url="http://fixture.test",
+            transport=httpx.MockTransport(answer),
+        ) as client,
+        pytest.raises(MemoryApiError) as caught,
+    ):
+        client.ingest(content=b"hello", filename="note.md")
+
+    assert caught.value.code == _OUTAGE_DETAIL["code"]
+    assert caught.value.request_id == fixture["safe_request_id"]
 
 
 def test_readiness_wait_stops_on_reserved_error_with_oversized_integer() -> None:

@@ -386,7 +386,8 @@ test('reserved object-store errors are validated before route fallbacks', async 
       [503, {detail: {...outage, retryable: undefined}}, false],
       [503, {detail: {...outage, message: ''}}, false],
       [503, {detail: {...outage, message: undefined}}, false],
-      [503, {detail: {...outage, request_id: 'fixture-request'}}, true],
+      [503, {detail: {...outage, request_id: 'opaque-request'}}, true],
+      [503, {detail: {...outage, request_id: ''}}, true],
       [503, {detail: {...outage, request_id: null}}, false],
       [503, {detail: {...outage, request_id: 42}}, false],
       [503, {detail: {...outage, unexpected: true}}, false],
@@ -414,6 +415,25 @@ test('reserved object-store errors are validated before route fallbacks', async 
         assert.equal(engine.requests.length - before, 1);
       }
     }
+  } finally {
+    client.close();
+    await engine.close();
+  }
+});
+
+test('reserved outage errors redact echoed credentials from request IDs', async () => {
+  const fixture = JSON.parse(readFileSync(new URL('./fixtures/object-store-outage.json', import.meta.url)));
+  const engine = await server({handler: ({response}) => json({response, status: fixture.status_code, value: fixture.response})});
+  const client = new Client({apiKey: fixture.api_key, baseUrl: engine.url});
+  try {
+    await assert.rejects(client.ingest({content: new Uint8Array([1]), filename: 'note.md'}), error => {
+      assert.equal(error.constructor, MemoryApiError);
+      assert.equal(error.code, fixture.response.detail.code);
+      assert.equal(error.requestId, fixture.safe_request_id);
+      return true;
+    });
+    assert.equal(engine.requests.length, 1);
+    assert.equal(engine.requests[0].headers.authorization, `Bearer ${fixture.api_key}`);
   } finally {
     client.close();
     await engine.close();

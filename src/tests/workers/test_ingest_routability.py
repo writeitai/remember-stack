@@ -306,6 +306,11 @@ class _AllowingAdmission:
             NAMESPACE_URL, f"rememberstack:{source_kind}:{deployment_id}:{source_ref}"
         )
 
+    def record_refused_upload(
+        self, *, deployment_id: UUID, forget_id: UUID, key: ObjectKey
+    ) -> None:
+        raise AssertionError("this fixture has no forgetting")
+
 
 class _CountingStore:
     """Object-store fake proving the bytes are written, not refused."""

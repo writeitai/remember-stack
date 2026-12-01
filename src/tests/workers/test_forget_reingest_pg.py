@@ -37,6 +37,7 @@ from rememberstack.adapters.testing import FakeModelProvider
 from rememberstack.model import DeploymentBootstrapInput
 from rememberstack.model import DocumentForgottenError
 from rememberstack.model import DocumentUpload
+from rememberstack.model import Forget
 from rememberstack.model import ForgetNotCompleteError
 from rememberstack.model import ForgetStatus
 from rememberstack.model import IngestedVersion
@@ -114,23 +115,30 @@ class _Rig:
         )
 
     def watched(
-        self, content: bytes, *, allow: bool = False, ref: str = _REF
+        self,
+        content: bytes,
+        *,
+        allow: bool = False,
+        ref: str = _REF,
+        filename: str = "plan.md",
     ) -> IngestedVersion:
         return self.ingestor.ingest_observed(
             deployment_id=_DEPLOYMENT_ID,
             source_kind=_KIND,
             source_ref=ref,
-            upload=self._upload(content=content, allow=allow),
+            upload=self._upload(content=content, allow=allow, filename=filename),
             versioning_mode="snapshot",
             source_modified_at=None,
             source_version_ref=None,
             sync_cycle_id=None,
         )
 
-    def upload(self, content: bytes, *, allow: bool = False) -> IngestedVersion:
+    def upload(
+        self, content: bytes, *, allow: bool = False, filename: str = "plan.md"
+    ) -> IngestedVersion:
         return self.ingestor.ingest(
             deployment_id=_DEPLOYMENT_ID,
-            upload=self._upload(content=content, allow=allow),
+            upload=self._upload(content=content, allow=allow, filename=filename),
         )
 
     def forget(self, doc_id: UUID) -> UUID:
@@ -200,9 +208,9 @@ class _Rig:
             )
 
     @staticmethod
-    def _upload(*, content: bytes, allow: bool) -> DocumentUpload:
+    def _upload(*, content: bytes, allow: bool, filename: str) -> DocumentUpload:
         return DocumentUpload(
-            filename="plan.md",
+            filename=filename,
             mime="text/markdown",
             content=content,
             allow_forgotten=allow,
@@ -467,23 +475,26 @@ def test_a_stored_object_waits_out_the_erasure_and_then_comes_back(rig: _Rig) ->
 
 @pytest.mark.parametrize("entry_point", ["ingest", "ingest_observed"])
 @pytest.mark.parametrize("allow_forgotten", [False, True])
-def test_byte_ingest_keeps_the_forget_refusal_when_purge_fails(
+@pytest.mark.parametrize("cleanup_timing", ["erasing", "complete", "shared"])
+def test_byte_ingest_keeps_the_forget_refusal_and_sweeps_after_purge_fails(
     rig: _Rig,
     monkeypatch: pytest.MonkeyPatch,
     caplog: pytest.LogCaptureFixture,
     entry_point: str,
     allow_forgotten: bool,
+    cleanup_timing: str,
 ) -> None:
     if entry_point == "ingest":
-        uploaded = rig.watched(_A)
-        ingest = rig.upload
+        seed, ingest = rig.watched, rig.upload
     else:
-        uploaded = rig.upload(_A)
-        ingest = rig.watched
+        seed, ingest = rig.upload, rig.watched
+    shared = ingest(_A) if cleanup_timing == "shared" else None
+    uploaded = seed(_A)
     write = rig.raw.write_bytes
+    purge = rig.raw.purge_objects
     written_key: ObjectKey | None = None
     forget_id: UUID | None = None
-    filename = "refused-plan-canary.md"
+    filename = "refused-plan.privateextension"
 
     def write_then_forget(
         *, key: ObjectKey, content: bytes, storage_class: str
@@ -497,6 +508,12 @@ def test_byte_ingest_keeps_the_forget_refusal_when_purge_fails(
         *, keys: tuple[ObjectKey, ...], prefixes: tuple[ObjectKey, ...]
     ) -> int:
         assert keys == (written_key,) and not prefixes
+        if cleanup_timing == "complete":
+            # The queued sweeps can finish while this request is in its
+            # immediate cleanup, before it records the refused object.
+            with monkeypatch.context() as during_sweep:
+                during_sweep.setattr(rig.raw, "purge_objects", purge)
+                rig.settle()
         raise ObjectStoreUnavailableError(
             operation="DeleteObject",
             cause_type="ClientError",
@@ -517,7 +534,7 @@ def test_byte_ingest_keeps_the_forget_refusal_when_purge_fails(
     monkeypatch.setattr(rig.raw, "purge_objects", fail_purge)
     refusal = ForgetNotCompleteError if allow_forgotten else DocumentForgottenError
     with pytest.raises(refusal) as caught:
-        ingest(_A, allow=allow_forgotten)
+        ingest(_A, allow=allow_forgotten, filename=filename)
 
     assert written_key is not None
     assert forget_id is not None and caught.value.forget_id == forget_id
@@ -535,14 +552,78 @@ def test_byte_ingest_keeps_the_forget_refusal_when_purge_fails(
     assert record.__dict__["provider_code"] == "SlowDown"
     assert record.exc_info is None
     assert filename not in caplog.text
+    with rig.engine.connect() as connection:
+        collected = connection.execute(
+            text("SELECT collected FROM forgets WHERE forget_id = :f"), {"f": forget_id}
+        ).scalar_one()
+    assert written_key.root.endswith("/original.privateextension")
+    assert collected["object_keys"] == [written_key.root.rsplit("/", 1)[0] + "/"]
+    assert rig.catalog.record(
+        deployment_id=_DEPLOYMENT_ID, forget_id=forget_id
+    ).status is (ForgetStatus.ERASING)
+
+    monkeypatch.setattr(rig.raw, "purge_objects", purge)
+    rig.settle()
+    with pytest.raises(FileNotFoundError):
+        rig.raw.read_bytes(key=written_key)
+    if shared is not None:
+        assert rig.backup(shared.doc_id) == {
+            f"{shared.doc_id}/{_hash(_A)}/original.md": _A
+        }
+
+
+def test_refused_upload_recorded_at_finish_requires_another_sweep(
+    rig: _Rig, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    forget_id = rig.forget(rig.watched(_A).doc_id)
+    other = rig.catalog.lineage_doc_id(
+        deployment_id=_DEPLOYMENT_ID, source_kind="upload", source_ref=_hash(_A)
+    )
+    key = ObjectKey(f"{other}/{_hash(_A)}/original.txt")
+    finish = rig.catalog.finish
+    recorded = False
+
+    def finish_after_refused_put(
+        self: ForgetCatalog,
+        *,
+        forget: Forget,
+        blocking_k_paths: tuple[str, ...],
+        series: str,
+        refused_upload_revision: str,
+    ) -> ForgetStatus | None:
+        nonlocal recorded
+        late_upload = not recorded
+        if late_upload:
+            recorded = True
+            rig.raw.write_bytes(key=key, content=_A, storage_class="hot")
+            self.record_refused_upload(
+                deployment_id=_DEPLOYMENT_ID, forget_id=forget_id, key=key
+            )
+        status = finish(
+            forget=forget,
+            blocking_k_paths=blocking_k_paths,
+            series=series,
+            refused_upload_revision=refused_upload_revision,
+        )
+        if late_upload:
+            assert status is None
+        return status
+
+    monkeypatch.setattr(ForgetCatalog, "finish", finish_after_refused_put)
+    rig.settle()
+    assert recorded
+    with pytest.raises(FileNotFoundError):
+        rig.raw.read_bytes(key=key)
 
 
 @pytest.mark.parametrize("forget_at_registration", [False, True])
-def test_erasing_forget_refusal_survives_cleanup_failure_after_delete(
+@pytest.mark.parametrize("removed_before_error", [False, True])
+def test_staged_upload_forget_refusal_survives_cleanup_failure(
     rig: _Rig,
     monkeypatch: pytest.MonkeyPatch,
     caplog: pytest.LogCaptureFixture,
     forget_at_registration: bool,
+    removed_before_error: bool,
 ) -> None:
     uploaded = rig.upload(_A)
     forget_id: UUID | None = None
@@ -563,15 +644,16 @@ def test_erasing_forget_refusal_survives_cleanup_failure_after_delete(
     rig.raw.write_bytes(key=key, content=_A, storage_class="hot")
     purge = rig.raw.purge_objects
 
-    def fail_after_delete(
+    def fail_purge(
         *, keys: tuple[ObjectKey, ...], prefixes: tuple[ObjectKey, ...]
     ) -> int:
-        assert purge(keys=keys, prefixes=prefixes) == 1
+        if removed_before_error:
+            assert purge(keys=keys, prefixes=prefixes) == 1
         raise ObjectStoreUnavailableError(
             operation="ListMultipartUploads", cause_type="EndpointConnectionError"
         )
 
-    monkeypatch.setattr(rig.raw, "purge_objects", fail_after_delete)
+    monkeypatch.setattr(rig.raw, "purge_objects", fail_purge)
     with pytest.raises(ForgetNotCompleteError) as caught:
         rig.ingestor.ingest_stored(
             deployment_id=_DEPLOYMENT_ID,
@@ -585,8 +667,11 @@ def test_erasing_forget_refusal_survives_cleanup_failure_after_delete(
     assert forget_id is not None
     assert caught.value.forget_id == forget_id
     assert rig.release(forget_id)["released_hashes"] == []
-    with pytest.raises(FileNotFoundError):
-        rig.raw.read_bytes(key=key)
+    if removed_before_error:
+        with pytest.raises(FileNotFoundError):
+            rig.raw.read_bytes(key=key)
+    else:
+        assert rig.raw.read_bytes(key=key) == _A
     assert not DocumentCatalog(engine=rig.engine).raw_object_registered(
         deployment_id=_DEPLOYMENT_ID, key=key.root
     )
@@ -597,6 +682,10 @@ def test_erasing_forget_refusal_survives_cleanup_failure_after_delete(
     ]
     assert record.__dict__["operation"] == "ListMultipartUploads"
     assert record.exc_info is None
+    monkeypatch.setattr(rig.raw, "purge_objects", purge)
+    rig.settle()
+    with pytest.raises(FileNotFoundError):
+        rig.raw.read_bytes(key=key)
 
 
 @pytest.mark.parametrize("transient", [False, True], ids=["permanent", "transient"])

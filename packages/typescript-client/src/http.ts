@@ -187,7 +187,8 @@ function inspectApiEnvelope({payload, response, authorization}: {
     }
     throw new MemoryApiError({
       statusCode, detail: redactDiagnostic({value: fields.message, authorization}),
-      code, retryable: fields.retryable, requestId, response,
+      code, retryable: fields.retryable, response,
+      requestId: requestId ? redactDiagnostic({value: requestId, authorization}) : requestId,
     });
   }
   return {envelope, fields};

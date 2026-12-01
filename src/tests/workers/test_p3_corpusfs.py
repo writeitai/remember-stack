@@ -434,11 +434,13 @@ def test_corpus_delete_failure_stays_out_of_bookkeeping_tracebacks(
     assert filename not in caplog.text
 
 
-def test_unarchive_keeps_read_outage_when_corpus_source_close_fails(
+@pytest.mark.parametrize("unlink_fails", [False, True])
+def test_unarchive_keeps_read_outage_when_corpus_cleanup_fails(
     active,
     engine: Engine,
     monkeypatch: pytest.MonkeyPatch,
     caplog: pytest.LogCaptureFixture,
+    unlink_fails: bool,
 ) -> None:
     profile, source, store = active
     profile.run_projection(plane="p3")
@@ -452,6 +454,16 @@ def test_unarchive_keeps_read_outage_when_corpus_source_close_fails(
     broken = MagicMock()
     broken.__iter__.side_effect = fail_read
     broken.close.side_effect = OSError(f"could not close {filename}")
+    unlink = Path.unlink
+
+    def unlink_with_failure(path: Path, missing_ok: bool = False) -> None:
+        if (
+            path.parent.name == ".corpus.metadata"
+            and path.name.startswith("tmp")
+            and path.is_file()
+        ):
+            raise PermissionError(f"could not clean up {filename}")
+        unlink(path, missing_ok=missing_ok)
 
     def read_with_outage(
         self: LocalFSObjectStore, *, key: ObjectKey, chunk_size: int
@@ -463,6 +475,8 @@ def test_unarchive_keeps_read_outage_when_corpus_source_close_fails(
     with TestClient(build_api(**vars(profile.api_deployment()))) as client:
         assert client.post(f"/documents/{source.doc_id}/archive").status_code == 200
         monkeypatch.setattr(LocalFSObjectStore, "iter_bytes", read_with_outage)
+        if unlink_fails:
+            monkeypatch.setattr(Path, "unlink", unlink_with_failure)
         response = client.post(f"/documents/{source.doc_id}/unarchive")
 
     assert response.status_code == 503
@@ -494,6 +508,16 @@ def test_unarchive_keeps_read_outage_when_corpus_source_close_fails(
     for record in close_logs:
         assert record.__dict__["exception_type"] == "OSError"
         assert record.__dict__["source_store"] == "raw"
+        assert record.exc_info is None
+    unlink_logs = [
+        record
+        for record in caplog.records
+        if record.__dict__.get("error_code") == "local_object_cleanup_failed"
+    ]
+    assert len(unlink_logs) == (2 if unlink_fails else 0)
+    for record in unlink_logs:
+        assert record.__dict__["operation"] == "unlink_temporary_file"
+        assert record.__dict__["exception_type"] == "PermissionError"
         assert record.exc_info is None
     assert filename not in row.last_error
     assert filename not in caplog.text

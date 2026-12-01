@@ -37,7 +37,6 @@ from rememberstack.ports import ProjectionPurgePort
 from rememberstack.ports.cost_meter import CostMeterPort
 from rememberstack.ports.profile_refresher import ProfileRefresherPort
 from rememberstack.spine.forget import ForgetCatalog
-from rememberstack.spine.forget import locator_hash
 from rememberstack.spine.forget import retry_delay
 from rememberstack.spine.forget import sweep_work
 from rememberstack.spine.forget import utc_now
@@ -329,24 +328,29 @@ class ForgetHandler:
         forget = self._catalog.record(
             deployment_id=work.deployment_id, forget_id=payload.forget_id
         )
-        if payload.series != self._catalog.current_series(forget=forget):
-            # A forget-reapply started a newer series; this one stops here.
+        series, refused_upload_revision = self._catalog.sweep_state(forget=forget)
+        if payload.series != series:
+            # A newer series has taken over.
             return HandlerOutcome()
         try:
             found, blocking = self.sweep(forget=forget, payload=payload, meter=meter)
             if not found and not payload.first:
                 status = self._catalog.finish(
-                    forget=forget, blocking_k_paths=blocking, series=payload.series
+                    forget=forget,
+                    blocking_k_paths=blocking,
+                    series=series,
+                    refused_upload_revision=refused_upload_revision,
                 )
                 if status is ForgetStatus.WAITING_FOR_REDACTION:
                     # The one wait: authored pages. The K sync finishes it.
                     self._knowledge.flag(forget=forget, paths=blocking)
-                return HandlerOutcome()
+                if status is not None:
+                    return HandlerOutcome()
         except Exception as error:  # error-contract: exempt logged below
             metadata = object_store_outage_metadata(error)
             exception_type = type(error).__name__
         else:
-            # Residue found, or the first sweep: look again after a quiet period.
+            # The first sweep or more cleanup to check after a quiet period.
             return HandlerOutcome(
                 follow_up=(
                     self._next(deployment_id=work.deployment_id, payload=payload),
@@ -403,28 +407,20 @@ class ForgetHandler:
                         "forget_id": str(forget.forget_id),
                     },
                 )
-        # Everything under the document's prefix and every collected original
-        # key, except an original another lineage still uses: it keeps the
-        # key it was first stored under, which can be under this prefix.
+        # A registered original is kept by exact key. A refused write with
+        # the same bytes can sit beside it under the same prefix.
         live = tuple(
             ObjectKey(key)
-            for key in sorted(self._catalog.live_originals(forget=forget))
+            for key in sorted(
+                self._catalog.live_originals(
+                    forget=forget, object_keys=findings.object_keys
+                )
+            )
         )
         keys = tuple(key for key in findings.object_keys if not key.root.endswith("/"))
-        foreign = tuple(key for key in findings.object_keys if key.root.endswith("/"))
-        # Another lineage's <owner>/<hash>/ prefix is purged only while no
-        # surviving version (an archived one included) uses that content.
-        in_use = self._catalog.hashes_in_use(
-            forget=forget,
-            hashes=tuple(
-                value
-                for key in foreign
-                if (value := locator_hash(locator=key.root)) is not None
-            ),
-        )
         prefixes = (
             ObjectKey(f"{forget.doc_id}/"),
-            *(key for key in foreign if locator_hash(locator=key.root) not in in_use),
+            *(key for key in findings.object_keys if key.root.endswith("/")),
         )
         for purger in self._object_purgers:
             removed = purger.purge_objects(keys=keys, prefixes=prefixes, keep=live)

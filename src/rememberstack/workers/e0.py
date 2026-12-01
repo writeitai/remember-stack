@@ -209,7 +209,7 @@ metadata, a forgotten identity); anything else may succeed on retry."""
 
 
 class IngestAdmission(Protocol):
-    """The D159 forget records as ingest sees them: the guard and lineage IDs."""
+    """The D159 ingest guard, lineage IDs and cleanup of a refused write."""
 
     def guard_ingest(
         self,
@@ -231,6 +231,12 @@ class IngestAdmission(Protocol):
         self, *, deployment_id: UUID, source_kind: str, source_ref: str
     ) -> UUID:
         """The lineage ID for an identity, fresh once lineages of it were forgotten."""
+        ...
+
+    def record_refused_upload(
+        self, *, deployment_id: UUID, forget_id: UUID, key: ObjectKey
+    ) -> None:
+        """Hand an original that could not be removed to the refusing forget."""
         ...
 
 
@@ -452,8 +458,10 @@ class UploadIngestor:
                 raise self._refused(
                     deployment_id=deployment_id, key=key, refusal=refusal
                 ) from refusal
-            except ForgetNotCompleteError:
-                self._discard_refused_upload(deployment_id=deployment_id, key=key)
+            except ForgetNotCompleteError as refusal:
+                self._discard_refused_upload(
+                    deployment_id=deployment_id, key=key, forget_id=refusal.forget_id
+                )
                 raise
         doc_id = self._admission.lineage_doc_id(
             deployment_id=deployment_id,
@@ -491,8 +499,10 @@ class UploadIngestor:
             raise self._refused(
                 deployment_id=deployment_id, key=key, refusal=refusal
             ) from refusal
-        except ForgetNotCompleteError:
-            self._discard_refused_upload(deployment_id=deployment_id, key=key)
+        except ForgetNotCompleteError as refusal:
+            self._discard_refused_upload(
+                deployment_id=deployment_id, key=key, forget_id=refusal.forget_id
+            )
             raise
         self._release_unretained(
             deployment_id=deployment_id, content_hash=content_hash, key=key
@@ -503,11 +513,19 @@ class UploadIngestor:
         self, *, deployment_id: UUID, key: ObjectKey, refusal: Exception
     ) -> StoredObjectRefusedError:
         """Delete a refused stored object unless a content keeps its key."""
-        deleted = self._discard_refused_upload(deployment_id=deployment_id, key=key)
+        deleted = self._discard_refused_upload(
+            deployment_id=deployment_id,
+            key=key,
+            forget_id=refusal.forget_id
+            if isinstance(refusal, DocumentForgottenError)
+            else None,
+        )
         return StoredObjectRefusedError(refusal=refusal, raw_object_deleted=deleted)
 
-    def _discard_refused_upload(self, *, deployment_id: UUID, key: ObjectKey) -> bool:
-        """Attempt cleanup and preserve the original refusal if it fails."""
+    def _discard_refused_upload(
+        self, *, deployment_id: UUID, key: ObjectKey, forget_id: UUID | None = None
+    ) -> bool:
+        """Attempt cleanup, handing a failed purge to the refusing forget."""
         if not isinstance(self._raw_store, ObjectPurgePort):
             return False
         try:
@@ -527,7 +545,22 @@ class UploadIngestor:
                     "provider_status_code": metadata.get("provider_status_code"),
                 },
             )
-            return False
+        if forget_id is not None:
+            try:
+                self._admission.record_refused_upload(
+                    deployment_id=deployment_id, forget_id=forget_id, key=key
+                )
+            except Exception as error:  # noqa: BLE001 — the refusal remains primary
+                logger.error(
+                    "Refused upload cleanup record could not be updated.",
+                    extra={
+                        "error_code": "stored_upload_cleanup_record_failed",
+                        "exception_type": type(error).__name__,
+                        "deployment_id": str(deployment_id),
+                        "forget_id": str(forget_id),
+                    },
+                )
+        return False
 
     def discard_unregistered(self, *, deployment_id: UUID, key: ObjectKey) -> bool:
         """Delete a directly uploaded object that no content keeps (D147).
@@ -662,9 +695,11 @@ class UploadIngestor:
                 metered=self._meter_scope is not None,
                 routable_mimes=self._routable_for(upload=upload),
             )
-        except (DocumentForgottenError, ForgetNotCompleteError):
+        except (DocumentForgottenError, ForgetNotCompleteError) as refusal:
             self._discard_refused_upload(
-                deployment_id=record.deployment_id, key=ObjectKey(record.raw_uri)
+                deployment_id=record.deployment_id,
+                key=ObjectKey(record.raw_uri),
+                forget_id=refusal.forget_id,
             )
             raise
 

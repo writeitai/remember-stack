@@ -2315,14 +2315,15 @@ def _check_object_store_error(response: httpx.Response, *, body: object) -> None
             status_code=response.status_code,
             detail="deployment API returned a malformed structured error",
         )
+    secrets = (response.request.headers.get("Authorization", ""),)
     raise MemoryApiError(
         status_code=503,
-        detail=redact_diagnostic(
-            message, secrets=(response.request.headers.get("Authorization", ""),)
-        ),
+        detail=redact_diagnostic(message, secrets=secrets),
         code=code,
         retryable=retryable,
-        request_id=request_id,
+        request_id=redact_diagnostic(request_id, secrets=secrets)
+        if request_id
+        else request_id,
     )
 
 

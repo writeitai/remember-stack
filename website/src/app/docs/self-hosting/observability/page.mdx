@@ -101,9 +101,13 @@ The main places the engine logs:
 | A transient object-store call fails on an HTTP request or in-process MCP write/archive (503; metadata-only fields including `provider_status_code`, no traceback) | `object_store_unavailable` | ERROR |
 | Aborting a failed multipart upload also fails. The original error still reaches the caller. | `object_store_multipart_abort_failed` | ERROR |
 | Closing an upload source or download body also fails. The original error still reaches the caller. | `object_store_stream_close_failed` | ERROR |
-| Cleanup after a direct-upload refusal also fails. The refusal still reaches the caller. | `stored_upload_cleanup_failed` | ERROR |
+| Cleanup during a failed local write also fails. A fixed message carries `exception_type` and `operation`, without a traceback. | `local_object_cleanup_failed` | ERROR |
+| A corpus publication source fails to close during another error. A fixed message carries `exception_type` and `source_store`, without a traceback. | `corpus_source_close_failed` | ERROR |
+| Refused upload cleanup fails after a direct-upload refusal or a byte-ingest forget race. The refusal still reaches the caller. | `stored_upload_cleanup_failed` | ERROR |
+| Recording a refused upload locator for a later sweep fails. The record carries the exception class, deployment and forget IDs. | `stored_upload_cleanup_record_failed` | ERROR |
 | A forget sweep fails and schedules another sweep | `forget_sweep_failed` | ERROR |
 | Forget's profile refresh or K redaction sync fails | `forget_profile_refresh_failed` / `forget_redaction_sync_failed` | ERROR |
+| A knowledge cycle fails and its redaction check also fails. The cycle error still reaches the caller. | `knowledge_cycle_redaction_sync_failed` | ERROR |
 | Forget's best-effort mount invalidation fails | `forget_mount_invalidation_failed` | WARNING |
 | A live graph query times out or loses its connection (503) | `graph_query_failed` | ERROR |
 | A live graph result no longer matches its rows (503) | `graph_hydration_mismatch` | ERROR |
@@ -136,15 +140,16 @@ below.
 
 For coded failures, use the Sentry SDK's Python logging integration. The
 built-in reporter configured by `REMEMBERSTACK_SENTRY_DSN` omits
-`error_code` and skips worker-loop logs. See the
-[configuration reference](/docs/reference/configuration#observability) for
+`error_code` and reports worker failures from telemetry after the ledger transition.
+See the [configuration reference](/docs/reference/configuration#observability) for
 its settings. The `setup`, `api` and worker<Cloud> and `meter-receipts`</Cloud>
 processes report through the built-in reporter. It keeps the exception type
 and stack frames, replaces the message with `[redacted]`, and drops request
 data, breadcrumbs, frame locals and extras. Worker attempt events include
 `stage` and `processing_id` tags, plus `lane` when available. Worker failures
 reported as metadata include the original exception class and any safe outage
-fields as tags.
+fields as tags. This covers typed storage outages and failures in corpus
+publication, corpus reconciliation and forget.
 
 Leave `REMEMBERSTACK_SENTRY_DSN` unset and initialise the SDK in a bootstrap module (see [Where the setup runs](#where-the-setup-runs)):
 

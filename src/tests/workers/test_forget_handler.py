@@ -57,7 +57,6 @@ class _Catalog:
     compiled: tuple[UUID, ...] = ()
     record_value: Forget = _FORGET
     series: str = ""
-    in_use: frozenset[str] = frozenset()
     extra_keys: tuple[str, ...] = ()
     errors: list[str] = field(default_factory=list)
     finished: list[tuple[str, ...]] = field(default_factory=list)
@@ -80,16 +79,13 @@ class _Catalog:
             profile_entity_ids=(),
         )
 
-    def live_originals(self, *, forget: Forget) -> frozenset[str]:
+    def live_originals(
+        self, *, forget: Forget, object_keys: tuple[ObjectKey, ...]
+    ) -> frozenset[str]:
         return self.live
 
-    def hashes_in_use(
-        self, *, forget: Forget, hashes: tuple[str, ...]
-    ) -> frozenset[str]:
-        return frozenset(hashes) & self.in_use
-
-    def current_series(self, *, forget: Forget) -> str:
-        return self.series
+    def sweep_state(self, *, forget: Forget) -> tuple[str, str]:
+        return self.series, ""
 
     def collected_artifact_ids(self, *, forget: Forget) -> tuple[UUID, ...]:
         return (_COMPILED_ID,)
@@ -106,7 +102,12 @@ class _Catalog:
         self.compiled = tuple(i for i in self.compiled if i not in artifact_ids)
 
     def finish(
-        self, *, forget: Forget, blocking_k_paths: tuple[str, ...], series: str
+        self,
+        *,
+        forget: Forget,
+        blocking_k_paths: tuple[str, ...],
+        series: str,
+        refused_upload_revision: str,
     ) -> ForgetStatus:
         self.finished.append(blocking_k_paths)
         return (
@@ -479,7 +480,9 @@ def test_the_record_keeps_content_free_original_locators() -> None:
         is None
     )
     assert (
-        original_locator(key=f"{other}/{_OWN_HASH}/original.pdf", doc_id=_DOC_ID)
+        original_locator(
+            key=f"{other}/{_OWN_HASH}/original.pdf\nprivate", doc_id=_DOC_ID
+        )
         == f"{other}/{_OWN_HASH}/"
     )
     assert original_locator(key="uploads/abcdefghijklmnop", doc_id=_DOC_ID) == (
@@ -487,15 +490,15 @@ def test_the_record_keeps_content_free_original_locators() -> None:
     )
 
 
-def test_a_foreign_prefix_still_in_use_is_never_purged() -> None:
-    """Another lineage's <owner>/<hash>/ goes only when no surviving version uses it."""
+def test_a_foreign_prefix_purge_keeps_the_registered_key() -> None:
+    """A refused copy may sit beside the registered original of the same bytes."""
     owner = "59100000-0000-0000-0000-0000000000aa"
-    kept, gone = f"{owner}/{_SHARED_HASH}/", f"{owner}/{_OWN_HASH}/"
+    prefix = f"{owner}/{_SHARED_HASH}/"
+    kept = f"{prefix}original.md"
     rig = _Rig(
-        catalog=_Catalog(
-            removed=[True], extra_keys=(kept, gone), in_use=frozenset({_SHARED_HASH})
-        )
+        catalog=_Catalog(removed=[True], extra_keys=(prefix,), live=frozenset({kept}))
     )
     _run(rig, _FIRST)
-    ((_, prefixes, _),) = rig.objects.calls
-    assert prefixes == (f"{_DOC_ID}/", gone)
+    ((_, prefixes, keep),) = rig.objects.calls
+    assert prefixes == (f"{_DOC_ID}/", prefix)
+    assert keep == (kept,)

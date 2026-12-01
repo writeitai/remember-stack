@@ -11,6 +11,7 @@ from collections.abc import Iterator
 from contextlib import contextmanager
 from hashlib import md5
 import logging
+import re
 from typing import cast
 from typing import NotRequired
 from typing import Protocol
@@ -966,6 +967,8 @@ def _not_implemented(*, error: ClientError) -> bool:
 _TRANSIENT_HTTP_STATUS_CODES: frozenset[int] = frozenset({408, 429, 500, 502, 503, 504})
 # S3 error codes for bucket, object and multipart operations, including
 # signing and endpoint refusals. https://docs.aws.amazon.com/AmazonS3/latest/developerguide/ErrorResponses.html
+# Includes the bundled SeaweedFS SSE-KMS spellings:
+# https://github.com/seaweedfs/seaweedfs/blob/4.44/weed/s3api/s3err/s3api_errors.go#L629-L648
 _PERMANENT_PROVIDER_CODES: frozenset[str] = frozenset(
     {
         "AccessDenied",
@@ -996,6 +999,7 @@ _PERMANENT_PROVIDER_CODES: frozenset[str] = frozenset(
         "InvalidBucketName",
         "InvalidBucketOwnerAWSAccountID",
         "InvalidBucketState",
+        "InvalidCiphertext",
         "InvalidDigest",
         "InvalidEncryptionAlgorithmError",
         "InvalidHostHeader",
@@ -1019,6 +1023,9 @@ _PERMANENT_PROVIDER_CODES: frozenset[str] = frozenset(
         "KMS.InvalidKeyUsageException",
         "KMS.KMSInvalidStateException",
         "KMS.NotFoundException",
+        "KMSAccessDeniedException",
+        "KMSKeyDisabledException",
+        "KMSKeyNotFoundException",
         "KeyTooLongError",
         "MalformedACLError",
         "MalformedXML",
@@ -1192,12 +1199,11 @@ def _permanent_proxy_failure(*, error: ProxyConnectionError) -> bool:
         return True
     if isinstance(reason, OSError):
         # http.client exposes the CONNECT status only through this OSError text.
-        prefix, separator, detail = str(reason).partition(": ")
-        return (
-            prefix == "Tunnel connection failed"
-            and bool(separator)
-            and detail.partition(" ")[0]
-            in {"400", "401", "403", "404", "405", "407", "501"}
+        prefix, _, detail = str(reason).partition(": ")
+        status = detail.partition(" ")[0]
+        return prefix == "Tunnel connection failed" and (
+            re.fullmatch(r"3[0-9]{2}", status) is not None
+            or status in {"400", "401", "403", "404", "405", "407", "501"}
         )
     return False
 

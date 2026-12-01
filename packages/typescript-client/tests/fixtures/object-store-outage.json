@@ -1,0 +1,13 @@
+{
+  "api_key": "fixture-outage+key",
+  "status_code": 503,
+  "response": {
+    "detail": {
+      "code": "object_store_unavailable",
+      "message": "object store temporarily unavailable",
+      "retryable": true,
+      "request_id": "edge: Bearer fixture-outage+key / fixture-outage%2Bkey"
+    }
+  },
+  "safe_request_id": "edge: [redacted] / [redacted]"
+}

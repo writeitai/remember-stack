@@ -7,6 +7,7 @@ from decimal import Decimal
 from pathlib import Path
 from threading import Barrier
 from threading import Lock
+import traceback
 from uuid import UUID
 from uuid import uuid4
 
@@ -24,6 +25,7 @@ from rememberstack.core import knowledge_content_hash
 from rememberstack.core import KnowledgeAuthoredDeclarationError
 from rememberstack.core import KnowledgePageValidationError
 from rememberstack.model import DeploymentBootstrapInput
+from rememberstack.model import Forget
 from rememberstack.model import KnowledgeArtifactCreate
 from rememberstack.model import KnowledgeCommitCycleResult
 from rememberstack.model import KnowledgeCompilationWrite
@@ -1192,6 +1194,56 @@ def test_a_waiting_page_holds_up_neither_redaction_nor_compilation(
             {"p": second},
         ).scalar_one()
     assert graph.control.authored_review_state(artifact_id=second_id).redaction_required
+
+
+def test_redaction_bookkeeping_failure_keeps_the_authored_cycle_error(
+    graph: _CompileGraph,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    authored = "private-agreement-canary.md"
+    repository = _truth(root=tmp_path, files=graph.old_files)
+    outside = tmp_path / "outside.md"
+    outside.write_text("# Outside checkout\n", encoding="utf-8")
+    (repository / authored).symlink_to(outside)
+    _commit(repository=repository, message="invalid authored path")
+    forget_id = _waiting_forget(
+        graph=graph, doc_id=uuid4(), fact_id=uuid4(), path=authored
+    )
+    redactions = _redactions(graph, repository)
+    record_error = RuntimeError("could not update the forget record")
+
+    def fail_erase(**_: object) -> None:
+        raise OSError(f"history rewrite failed for {authored}")
+
+    def fail_record(self: ForgetCatalog, *, forget: Forget, code: str) -> None:
+        assert forget.forget_id == forget_id
+        assert code == "OSError"
+        raise record_error
+
+    monkeypatch.setattr(redactions, "erase", fail_erase)
+    monkeypatch.setattr(ForgetCatalog, "record_error", fail_record)
+    with pytest.raises(KnowledgeCompilationError, match=authored) as primary:
+        _run(
+            graph=graph,
+            remote=_local(repository),
+            compiler=_Compiler(),
+            redactions=redactions,
+        )
+
+    assert primary.value.__context__ is None
+    assert record_error.__context__ is None and record_error.__traceback__ is not None
+    assert authored not in "".join(traceback.format_exception(record_error))
+    (secondary,) = [
+        record
+        for record in caplog.records
+        if record.__dict__.get("error_code") == "knowledge_cycle_redaction_sync_failed"
+    ]
+    assert secondary.__dict__["exception_type"] == "RuntimeError"
+    assert secondary.__dict__["deployment_id"] == str(_DEPLOYMENT_ID)
+    assert secondary.exc_info is None
+    assert authored not in caplog.text
 
 
 def _log_count(repository: Path, path: str) -> int:

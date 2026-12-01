@@ -4,6 +4,7 @@ from collections.abc import Collection
 from collections.abc import Mapping
 from concurrent.futures import Future
 from concurrent.futures import ThreadPoolExecutor
+import logging
 from pathlib import Path
 from pathlib import PurePosixPath
 from tempfile import TemporaryDirectory
@@ -40,6 +41,8 @@ from rememberstack.ports import KGitRemotePort
 from rememberstack.spine.knowledge import KnowledgeControlPlane
 from rememberstack.workers.forget import compiled_paths
 from rememberstack.workers.knowledge_authored import KnowledgeAuthoredSynchronizer
+
+_logger = logging.getLogger(__name__)
 
 KNOWLEDGE_DRIVER_VERSION: Final = "k-driver-2026.07"
 
@@ -152,20 +155,39 @@ class KnowledgeCommitDriver:
         """
         with TemporaryDirectory(prefix="rememberstack-k-cycle-") as temporary:
             worktree = Path(temporary)
+            failure: BaseException | None = None
+            result: KnowledgeCommitCycleResult | None = None
             try:
-                return self._cycle(
+                result = self._cycle(
                     deployment_id=deployment_id,
                     worktree=worktree,
                     exclusions_by_artifact=exclusions_by_artifact,
                 )
-            finally:
-                # Part of the pull: it runs even when authored validation or
-                # compilation failed (a page that still cites a forgotten
-                # document fails validation until its owner redacts it).
+            except BaseException as error:  # error-contract: raised later after sync
+                failure = error
+            # Part of the pull, even when authored validation or compilation
+            # failed. Leave the except block so bookkeeping cannot chain a
+            # filename from that failure into a second exception.
+            try:
                 if (worktree / ".git").is_dir():
                     self._redactions.sync_redactions(
                         deployment_id=deployment_id, worktree=worktree
                     )
+            except Exception as error:  # noqa: BLE001 — preserve the cycle failure
+                if failure is None:
+                    raise
+                _logger.error(
+                    "Knowledge cycle redaction sync also failed.",
+                    extra={
+                        "error_code": "knowledge_cycle_redaction_sync_failed",
+                        "exception_type": type(error).__name__,
+                        "deployment_id": str(deployment_id),
+                    },
+                )
+            if failure is not None:
+                raise failure
+            assert result is not None
+            return result
 
     def _cycle(
         self,

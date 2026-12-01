@@ -931,6 +931,10 @@ def test_raw_conditional_put_conflict_is_retryable(
         ("KMS.InvalidKeyUsageException", ClientError),
         ("KMS.KMSInvalidStateException", ClientError),
         ("KMS.NotFoundException", ClientError),
+        ("KMSAccessDeniedException", ClientError),
+        ("KMSKeyDisabledException", ClientError),
+        ("KMSKeyNotFoundException", ClientError),
+        ("InvalidCiphertext", ClientError),
         ("InvalidEncryptionAlgorithmError", ClientError),
         ("InvalidHostHeader", ClientError),
         ("InvalidPayer", ClientError),
@@ -1248,7 +1252,7 @@ def test_closing_read_iterator_surfaces_its_only_close_error(
     assert exc.value is close_error
 
 
-@pytest.mark.parametrize("status", [403, 407, 503])
+@pytest.mark.parametrize("status", [301, 302, 307, 308, 403, 407, 503])
 def test_proxy_connect_refusals_classify_by_status(
     monkeypatch: pytest.MonkeyPatch, status: int
 ) -> None:
@@ -1258,6 +1262,8 @@ def test_proxy_connect_refusals_classify_by_status(
         def do_CONNECT(self) -> None:
             requests.append(self.path)
             self.send_response_only(status)
+            if 300 <= status < 400:
+                self.send_header("Location", "https://proxy.example.invalid/login")
             self.end_headers()
 
     # The origin never sees a request. urllib3 and botocore wrap the actual

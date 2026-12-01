@@ -20,6 +20,9 @@ a test asserts. Tests needing them set them explicitly with
 from __future__ import annotations
 
 from collections.abc import Iterator
+import json
+from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -96,3 +99,13 @@ def isolate_client_connection(
     )
     clear_host_cache()
     clear_metadata_cache()
+
+
+@pytest.fixture(scope="session")
+def object_store_outage_canary() -> dict[str, Any]:
+    """The reserved outage envelope used by both SDKs' credential canary tests."""
+    root = Path(__file__).resolve().parents[2]
+    fixture = (
+        root / "packages/typescript-client/tests/fixtures/object-store-outage.json"
+    )
+    return json.loads(fixture.read_text(encoding="utf-8"))
