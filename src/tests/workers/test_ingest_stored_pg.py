@@ -195,7 +195,8 @@ def test_a_stored_object_meets_the_same_checks_as_an_upload(
             filename="notes.pdf",
         )
     assert isinstance(refused.value.refusal, ContentDetectionError)
-    key = _put(raw, "uploads/0123456789abcdef", _BODY)
+    # The refused object is discarded durably; the client uploads again.
+    key = _put(raw, "uploads/fedcba9876543210", _BODY)
     with pytest.raises(StoredObjectRefusedError, match="declared"):
         ingestor.ingest_stored(
             deployment_id=_DEPLOYMENT_ID,
