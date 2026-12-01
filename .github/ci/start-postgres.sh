@@ -16,7 +16,7 @@ else
   docker build --file Dockerfile.postgres --tag "${image_name}" .
 fi
 docker volume create "${rs_docker_labels[@]}" "$container_name" >/dev/null
-network=()
+network=(--network bridge)
 if [[ -n "${RS_CI_NETWORK:-}" ]]; then
   network=(--network "$RS_CI_NETWORK" --network-alias postgres)
 fi
