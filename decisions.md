@@ -7481,6 +7481,9 @@ only through D118 adjudication.
 
 
 ## D141. Full-parity TypeScript client, separate executable libraries, checked contracts
+> **Packaging amended by [D169](#d169-ship-the-typescript-cli-in-the-npm-sdk) (2026-12-01).**
+> D169 replaces the separate CLI package requirement. D141 still governs the
+> SDK API and transport contracts and the separate MCP host.
 
 - **Status:** owner-selected, binding on approved design merge; implementation/publishing are not implied.
 - **Date:** 2026-10-02.
@@ -9413,3 +9416,20 @@ match anchors replay and its `document-t0-v1` contract; D99's automatic
 D95's candidate-only global T0, conservative T3, D99/D151 snapshot, unlocked
 provider and commit checks, D102's binding lifecycle (conflicts, archive,
 forget, rebuild), D20 registry self-containment and D126's System One routing.
+
+## D169. Ship the TypeScript CLI in the npm SDK
+
+**Date.** 2026-12-01. **Authority.** Owner's prod-ready instruction, Autoboard
+655e53c9-496b-4b73-8264-e66171496510.
+
+The standard Node launcher is `npx @rememberdev/client`. Its single executable
+is `remember`. `uvx remember` remains the Python launcher. One artifact uses
+the SDK's existing publisher and keeps the executable and client at the same
+revision. The CLI shares Python's command grammar and POSIX credentials.
+`setup`, `doctor` and `mcp` reuse the Python runtime through `uvx`. Ordinary
+memory and account commands use the TypeScript SDK. CI exercises both CLIs
+against shared HTTP fixtures.
+
+No ingestion identity, engine behavior or provider protocol changes. Registry
+availability depends on a verified publication. See the [analysis](plan/analysis/typescript_cli_distribution.md)
+and [binding client design](plan/designs/typescript_client_design.md#11-command-credentials-and-process-contracts).

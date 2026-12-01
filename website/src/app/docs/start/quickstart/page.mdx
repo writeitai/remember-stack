@@ -11,8 +11,8 @@ By the end of this page you will have sent a document to RememberStack,
 waited for it to be processed, and asked a question that it answers with a
 fact and the passage behind it.
 
-*RememberStack is the open-source memory engine. `remember` is its Python
-client and CLI.<Cloud> remember.dev runs RememberStack for you.</Cloud>*<Cloud> This page works
+*RememberStack is the open-source memory engine. The client and CLI are
+available for Python, with the Node.js package built from the same source.<Cloud> remember.dev runs RememberStack for you.</Cloud>*<Cloud> This page works
 with either.</Cloud>
 
 ## 1. Get an endpoint
@@ -164,13 +164,20 @@ The result is an envelope. Look for:
 
 ## The same with the CLI
 
+Use `npx @rememberdev/client` after the npm release, or run the published
+Python CLI with `uvx remember`. [CLI installation](/docs/reference/cli)
+covers testing the Node tarball from source.
+
 ```bash
-remember ingest standup.md \
+uvx remember ingest standup.md \
   --source-kind file --source-ref notes/standup.md \
   --source-modified-at 2026-09-17T09:30:00+00:00
 
-remember query "Who owns the invoice exporter?"
+uvx remember readiness --wait VERSION_ID
+uvx remember query "Who owns the invoice exporter?"
 ```
+
+Replace `VERSION_ID` with the `version_id` from the ingest result.
 
 `remember query "<text>"` runs `facts_context`. Add `--combined` to
 `remember query text` to get facts together with claims and source passages.

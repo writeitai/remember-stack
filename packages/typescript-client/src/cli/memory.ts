@@ -102,8 +102,10 @@ async function ingest(client: Client, a: Arguments): Promise<void> {
     if (error instanceof Error && 'syscall' in error) throw unreadable(file, error);
     throw error;
   }
-  json(result);
-  if (result.parked === 'no_route') warn(`${file} was stored but is parked waiting for a conversion route for its file type (parked: no_route). An operator adds a route if needed, then runs \`remember ops resume-no-route\`.`);
+  // The Python receipt excludes this private processing admission field.
+  const { processing_admission: _admission, ...receipt } = result;
+  json(receipt);
+  if (receipt.parked === 'no_route') warn(`${file} was stored but is parked waiting for a conversion route for its file type (parked: no_route). An operator adds a route if needed, then runs \`remember ops resume-no-route\`.`);
 }
 
 async function readiness(client: Client, a: Arguments): Promise<void> {
@@ -230,9 +232,10 @@ export const memoryCommands: Readonly<Record<string, MemoryCommand>> = {
       ...(query ? { k: a.get<number>('limit') } : { limit: a.get<number>('limit'), cursor }),
       filters: {
         family: a.get('family'), authors: a.get('author'), recipients: a.get('recipient'),
-        created_from: a.get('created_from'), created_to: a.get('created_to'), modified_from: a.get('modified_from'),
-        modified_to: a.get('modified_to'), language: a.get('language'), thread_ref: a.get('thread_ref'),
-        doc_ids: a.get('doc_id'), tags: tagFilter(a), include_archived: a.get('include_archived'),
+        created_from: a.get('created_from') ?? null, created_to: a.get('created_to') ?? null,
+        modified_from: a.get('modified_from') ?? null, modified_to: a.get('modified_to') ?? null,
+        language: a.get('language') ?? null, thread_ref: a.get('thread_ref') ?? null,
+        doc_ids: a.get('doc_id'), tags: tagFilter(a) ?? null, include_archived: a.get('include_archived'),
       },
     }));
   },
@@ -273,7 +276,7 @@ export const memoryCommands: Readonly<Record<string, MemoryCommand>> = {
   'tags delete': async (c, a) => json(await c.deleteTag({ tag: a.get('tag') })),
   'connectors list': async (c, _a, machine) => lines(await c.connectors(), machine),
   'connectors add': async (c, a) => json(await c.addConnector({
-    connector: { kind: a.get('kind'), name: a.get('name'), configuration: keyValues(a.get('config')), credential_ref: a.get('credential_ref') },
+    connector: { kind: a.get('kind'), name: a.get('name'), configuration: keyValues(a.get('config')), credential_ref: a.get('credential_ref') ?? null },
   })),
   'connectors pause': async (c, a) => json(await c.pauseConnector({ connectorId: a.get('connector_id') })),
   'connectors status': async (c, a) => json(await c.connectorStatus({ connectorId: a.get('connector_id') })),

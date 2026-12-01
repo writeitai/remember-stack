@@ -9,19 +9,21 @@ Pagination follows the shared [Pagination and truncation](/docs/reference/http-a
 
 <AppliesTo products={["remember.dev", "self-hosted"]} />
 
-This page describes the `remember` CLI (v0.22.10), installed by `pip install remember`.
+The `remember` command stores documents, queries memory and configures coding
+agents<Cloud>. It also signs you in to remember.dev</Cloud>.
 
-The `remember` command stores documents, asks the memory questions and
-connects coding agents<Cloud>. It also signs you in to remember.dev</Cloud>. It
-comes with the `remember` Python package:
+- **TypeScript, Node.js 22 or later.** The npm SDK includes the CLI. After
+  the package is published, run `npx @rememberdev/client --help`. To test
+  before publication, use the [SDK tarball instructions](/docs/reference/typescript-sdk#build-and-install)
+  and run `npx @rememberdev/client --help` in the project where you installed it.
+- **Python 3.12 or later.** Run `uvx remember --help` to use the published
+  Python CLI (v0.22.10). To keep a `remember` executable on PATH, use
+  `uv tool install remember` or `pip install remember`.
 
-```bash
-pip install remember
-remember --version
-```
-
-It needs Python 3.12 or newer. `uv tool install remember` installs it as a
-standalone tool; `uvx remember …` runs it without installing.
+The examples use the executable name `remember`. Substitute
+`npx @rememberdev/client` or `uvx remember` for that name. The Node executable
+uses `uvx` for `setup`, `doctor` and `mcp`. On Windows, use
+`REMEMBER_API_KEY` or `--api-key` for authenticated Node commands.
 
 Use the CLI if your agent can run shell commands. Its help and results enter
 the agent's context only when requested. MCP gives clients without a shell a
@@ -95,7 +97,7 @@ Each setting is resolved on its own. First match wins:
 | Address | `--api-url` | `REMEMBER_API_URL` | `api_url` | `http://127.0.0.1:8000`<Cloud>, or the project's address for a remember.dev key</Cloud> |
 | Project | `--project` | `REMEMBER_PROJECT` | `default_project` | none<Cloud>, or the key's default project</Cloud> |
 
-The Python SDK resolves the same settings the same way
+The Python SDK uses the same setting precedence
 ([Python SDK](/docs/reference/python-sdk#connecting)).
 
 A key read from the credential file is only sent to the address stored beside

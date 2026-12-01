@@ -9,15 +9,18 @@ export const metadata = {
 
 The Remember skill teaches a coding agent how to look up decisions, cite the
 source, save documents, and recover if it loses a write response. The skill
-provides instructions. Your agent calls the Remember MCP server to use them.
+provides instructions for the CLI and the Remember MCP server. An agent with
+a shell uses `npx @rememberdev/client` once the npm package is published, or
+`uvx remember`. An agent with MCP access uses the server when it cannot run
+shell commands.
 
 ## Install and discover
 
 You need Node.js 22.20 or later with `npx`, an agent that supports Agent
 Skills, and a self-hosted RememberStack engine. Follow the
-[Quickstart](/docs/start/quickstart) to start the engine, then
-[connect your coding agent](/docs/start/connect-your-agent) to give it MCP access.
-Run this in the project where you start your agent:
+[Quickstart](/docs/start/quickstart) to start the engine and configure the CLI.
+For an agent without a shell, follow [Connect your coding agent](/docs/start/connect-your-agent)
+to give it MCP access. Run this in the project where you start your agent:
 
 ```bash
 npx skills add writeitai/remember-stack --skill remember
@@ -39,14 +42,15 @@ Use a test deployment and ask your agent:
 > version ID.
 
 On a fresh deployment, the ingest receipt has `created: true` and a
-`version_id`. The agent can use `search_documents` with the returned
-`doc_id` in `doc_ids` to find the stored document. Its file name and version
+`version_id`. Use `remember documents search --doc-id DOC_ID --json`, with
+the `doc_id` from ingest, to find the stored document. The MCP equivalent is
+`search_documents` with the returned `doc_id` in `doc_ids`. Its file name and version
 ID should match the ingest.
 
-To ask who owns the invoice exporter, use the receipt's `pipeline.poll_with`
-to [check readiness](/docs/guides/wait-for-readiness#over-mcp) first. Once the
-note is ready, the agent uses `resolve_entity` and `facts_context` to look up
-the answer. You should see John named with evidence from the note. If memory
+To ask who owns the invoice exporter, run `remember readiness --wait VERSION_ID`
+and then `remember query "Who owns the invoice exporter?"`. Over MCP, use the
+receipt's `pipeline.poll_with` to [check readiness](/docs/guides/wait-for-readiness#over-mcp)
+before calling `resolve_entity` and `facts_context`. You should see John named with evidence from the note. If memory
 does not have a fact, the agent can check `claims_and_sources_context` and
 say what the source records.
 

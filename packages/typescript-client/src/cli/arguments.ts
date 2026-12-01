@@ -117,6 +117,9 @@ function convert(action: Argument, raw: string, path: string): JsonValue {
         break;
       }
       case 'timestamp':
+        if (/^\d{4}-\d{2}-\d{2}$/.test(raw) && Number.isFinite(Date.parse(raw))) {
+          throw new Error(OFFSET_REQUIRED);
+        }
         value = utcTimestamp({ value: raw, field: label });
         break;
       case 'json':
@@ -209,7 +212,10 @@ export function parseArguments(input: readonly string[]): Parsed {
     }
     if (parser.children) {
       const child = Object.hasOwn(parser.children, token) ? parser.children[token] : undefined;
-      if (!child || literal) throw invalid();
+      if (literal) throw invalid();
+      if (!child) {
+        throw new UsageError(`argument ${parser.subcommandDestination} is invalid for ${path()}. See ${path()} --help.`);
+      }
       command.push(token);
       parser = child;
       reset();
@@ -237,7 +243,7 @@ export function parseArguments(input: readonly string[]): Parsed {
   for (const group of parser.groups ?? []) {
     const given = [...supplied].filter(flag => group.flags.includes(flag));
     if (group.required && !given.length) {
-      throw new UsageError(`one of the arguments ${group.flags.join(' ')} is required. See ${path()} --help.`);
+      throw invalid();
     }
     if (given.length > 1) {
       throw new UsageError(`argument ${given[1]} is invalid for ${path()}. See ${path()} --help.`);

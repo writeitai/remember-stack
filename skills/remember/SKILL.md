@@ -5,7 +5,19 @@ description: Use self-hosted RememberStack to look up decisions, architecture, a
 
 # Remember
 
-Use the configured `remember` MCP server. If it is missing, follow [Connect your coding agent](https://remember.dev/docs/start/connect-your-agent) or use the [CLI](https://remember.dev/docs/reference/cli) against the same self-hosted engine. Use the deployment the user selected.
+Use the deployment the user selected. If you have a shell, run the
+[CLI](https://remember.dev/docs/reference/cli) with `npx @rememberdev/client`
+after the npm release, or `uvx remember`. Use the configured MCP server if
+you cannot run shell commands. For MCP setup, see
+[Connect your coding agent](https://remember.dev/docs/start/connect-your-agent).
+
+In CLI examples, prefix the arguments with the launcher you chose. Pass
+`--json` to parse results and read any error on stderr. Use
+`ingest FILE --source-kind file --source-ref REF` to save a document,
+`documents search --doc-id DOC_ID` to find it by receipt, and
+`readiness --wait VERSION_ID` before asking `query "QUESTION"`. Use
+`query text --combined "QUESTION"` to include claims and source passages.
+Use the MCP steps below when the shell is unavailable.
 
 ## Look up a decision
 

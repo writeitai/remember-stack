@@ -12,6 +12,7 @@ import json
 from pathlib import Path
 import sys
 
+from remember import __version__
 from remember.cli import _build_parser
 
 OUTPUT = (
@@ -112,7 +113,7 @@ def render(value: dict[str, object], indent: str = "") -> str:
 
 
 def main() -> int:
-    text = render(grammar(_build_parser())) + "\n"
+    text = render({"pythonVersion": __version__, **grammar(_build_parser())}) + "\n"
     if sys.argv[1:] == ["--check"]:
         previous = OUTPUT.read_text() if OUTPUT.exists() else ""
         if previous != text:

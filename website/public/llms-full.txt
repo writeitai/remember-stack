@@ -387,8 +387,8 @@ By the end of this page you will have sent a document to RememberStack,
 waited for it to be processed, and asked a question that it answers with a
 fact and the passage behind it.
 
-*RememberStack is the open-source memory engine. `remember` is its Python
-client and CLI.*
+*RememberStack is the open-source memory engine. The client and CLI are
+available for Python, with the Node.js package built from the same source.*
 
 ## 1. Get an endpoint
 
@@ -498,13 +498,20 @@ The result is an envelope. Look for:
 
 ## The same with the CLI
 
+Use `npx @rememberdev/client` after the npm release, or run the published
+Python CLI with `uvx remember`. [CLI installation](https://remember.dev/docs/reference/cli)
+covers testing the Node tarball from source.
+
 ```bash
-remember ingest standup.md \
+uvx remember ingest standup.md \
   --source-kind file --source-ref notes/standup.md \
   --source-modified-at 2026-09-17T09:30:00+00:00
 
-remember query "Who owns the invoice exporter?"
+uvx remember readiness --wait VERSION_ID
+uvx remember query "Who owns the invoice exporter?"
 ```
+
+Replace `VERSION_ID` with the `version_id` from the ingest result.
 
 `remember query "<text>"` runs `facts_context`. Add `--combined` to
 `remember query text` to get facts together with claims and source passages.
@@ -524,6 +531,10 @@ remember query "Who owns the invoice exporter?"
 Source: https://remember.dev/docs/start/connect-your-agent
 
 # Connect your coding agent
+
+If your agent can run shell commands, use the [CLI](https://remember.dev/docs/reference/cli)
+with `npx @rememberdev/client` after the npm release, or `uvx remember`.
+The instructions below configure MCP access for tools that need it.
 
 Your coding agent can read from and write to RememberStack directly, as a
 set of MCP tools (Model Context Protocol, the standard way agents call
@@ -634,15 +645,18 @@ Source: https://remember.dev/docs/start/skills
 
 The Remember skill teaches a coding agent how to look up decisions, cite the
 source, save documents, and recover if it loses a write response. The skill
-provides instructions. Your agent calls the Remember MCP server to use them.
+provides instructions for the CLI and the Remember MCP server. An agent with
+a shell uses `npx @rememberdev/client` once the npm package is published, or
+`uvx remember`. An agent with MCP access uses the server when it cannot run
+shell commands.
 
 ## Install and discover
 
 You need Node.js 22.20 or later with `npx`, an agent that supports Agent
 Skills, and a self-hosted RememberStack engine. Follow the
-[Quickstart](https://remember.dev/docs/start/quickstart) to start the engine, then
-[connect your coding agent](https://remember.dev/docs/start/connect-your-agent) to give it MCP access.
-Run this in the project where you start your agent:
+[Quickstart](https://remember.dev/docs/start/quickstart) to start the engine and configure the CLI.
+For an agent without a shell, follow [Connect your coding agent](https://remember.dev/docs/start/connect-your-agent)
+to give it MCP access. Run this in the project where you start your agent:
 
 ```bash
 npx skills add writeitai/remember-stack --skill remember
@@ -664,14 +678,15 @@ Use a test deployment and ask your agent:
 > version ID.
 
 On a fresh deployment, the ingest receipt has `created: true` and a
-`version_id`. The agent can use `search_documents` with the returned
-`doc_id` in `doc_ids` to find the stored document. Its file name and version
+`version_id`. Use `remember documents search --doc-id DOC_ID --json`, with
+the `doc_id` from ingest, to find the stored document. The MCP equivalent is
+`search_documents` with the returned `doc_id` in `doc_ids`. Its file name and version
 ID should match the ingest.
 
-To ask who owns the invoice exporter, use the receipt's `pipeline.poll_with`
-to [check readiness](https://remember.dev/docs/guides/wait-for-readiness#over-mcp) first. Once the
-note is ready, the agent uses `resolve_entity` and `facts_context` to look up
-the answer. You should see John named with evidence from the note. If memory
+To ask who owns the invoice exporter, run `remember readiness --wait VERSION_ID`
+and then `remember query "Who owns the invoice exporter?"`. Over MCP, use the
+receipt's `pipeline.poll_with` to [check readiness](https://remember.dev/docs/guides/wait-for-readiness#over-mcp)
+before calling `resolve_entity` and `facts_context`. You should see John named with evidence from the note. If memory
 does not have a fact, the agent can check `claims_and_sources_context` and
 say what the source records.
 
@@ -20029,8 +20044,10 @@ npm install /absolute/path/rememberdev-client-0.1.0.tgz
 ```
 
 TypeScript consumers need their usual Node types installed (`@types/node`).
-The tarball exports the client and its types from `@rememberdev/client`; it has
-no command-line executable or MCP server.
+The tarball exports the client and its types from `@rememberdev/client` and
+installs the `remember` executable. In that project, run
+`npx @rememberdev/client --help`. See the [CLI reference](https://remember.dev/docs/reference/cli)
+for the command and output contracts.
 
 ## Connecting
 
@@ -20363,7 +20380,7 @@ The optional `/connectors` routes are not part of the standard exported engine
 profile. They require a deployment composing connector ports; otherwise the
 client propagates that deployment's refusal.
 
-## Tool support and separate executable packages
+## Tool catalogue and client helpers
 
 The base package exports `ToolDefinition`, `Permission`, `memoryTools`, `tool`,
 `renderToolsList`, every catalogue name constant, and `PROJECT_ARGUMENT`.
@@ -20394,9 +20411,9 @@ package version; `pythonCompatibility` identifies its Python source/baseline.
 `signedKeyClaims` decodes routing claims without verification. KeyClaims supplies
 `covers`/`expiresAt`; IssuerMetadata supplies checked `endpoint` lookup.
 
-CLI/MCP hosts and connector adapter packages have separate design, execution,
-security and release contracts. This client exports their reusable client-side
-contracts, not backend protocols or a server implementation.
+MCP hosts and connector adapters can use these client-side contracts. The
+`remember mcp` command in the Node package starts the Python MCP host through
+`uvx`.
 
 ## Drift checks
 
@@ -20438,19 +20455,21 @@ Source: https://remember.dev/docs/reference/cli
 
 Pagination follows the shared [Pagination and truncation](https://remember.dev/docs/reference/http-api#pagination-and-truncation) contract (D154).
 
-This page describes the `remember` CLI (v0.22.10), installed by `pip install remember`.
+The `remember` command stores documents, queries memory and configures coding
+agents.
 
-The `remember` command stores documents, asks the memory questions and
-connects coding agents. It
-comes with the `remember` Python package:
+- **TypeScript, Node.js 22 or later.** The npm SDK includes the CLI. After
+  the package is published, run `npx @rememberdev/client --help`. To test
+  before publication, use the [SDK tarball instructions](https://remember.dev/docs/reference/typescript-sdk#build-and-install)
+  and run `npx @rememberdev/client --help` in the project where you installed it.
+- **Python 3.12 or later.** Run `uvx remember --help` to use the published
+  Python CLI (v0.22.10). To keep a `remember` executable on PATH, use
+  `uv tool install remember` or `pip install remember`.
 
-```bash
-pip install remember
-remember --version
-```
-
-It needs Python 3.12 or newer. `uv tool install remember` installs it as a
-standalone tool; `uvx remember …` runs it without installing.
+The examples use the executable name `remember`. Substitute
+`npx @rememberdev/client` or `uvx remember` for that name. The Node executable
+uses `uvx` for `setup`, `doctor` and `mcp`. On Windows, use
+`REMEMBER_API_KEY` or `--api-key` for authenticated Node commands.
 
 Use the CLI if your agent can run shell commands. Its help and results enter
 the agent's context only when requested. MCP gives clients without a shell a
@@ -20509,7 +20528,7 @@ Each setting is resolved on its own. First match wins:
 | Address | `--api-url` | `REMEMBER_API_URL` | `api_url` | `http://127.0.0.1:8000` |
 | Project | `--project` | `REMEMBER_PROJECT` | `default_project` | none |
 
-The Python SDK resolves the same settings the same way
+The Python SDK uses the same setting precedence
 ([Python SDK](https://remember.dev/docs/reference/python-sdk#connecting)).
 
 A key read from the credential file is only sent to the address stored beside
