@@ -788,7 +788,10 @@ def test_shared_survivor_profile_rebuild_removes_forgotten_phrase(
     assert {_SHARED_ENTITY_ID, _MERGED_SURVIVOR_ID} <= set(findings.profile_entity_ids)
     provider = FakeModelProvider()
     refresh = EntityProfileRefresher(
-        engine=seeded_engine, model_provider=provider, embedding_model="profile-test"
+        identity_interval_s=60.0,
+        engine=seeded_engine,
+        model_provider=provider,
+        embedding_model="profile-test",
     ).refresh_many(
         deployment_id=_DEPLOYMENT_ID,
         entity_ids=findings.profile_entity_ids,

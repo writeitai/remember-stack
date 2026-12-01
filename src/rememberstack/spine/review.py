@@ -24,7 +24,6 @@ from rememberstack.model import ReviewItem
 from rememberstack.ports.cost_meter import CostMeterPort
 from rememberstack.ports.profile_refresher import ProfileRefresherPort
 from rememberstack.spine.fact_applications import application_block
-from rememberstack.spine.identity_convergence import IdentityConvergenceSettings
 from rememberstack.spine.identity_convergence import request_identity_checks_on
 from rememberstack.spine.identity_merges import apply_merge
 from rememberstack.spine.identity_merges import lock_merge_entities
@@ -42,11 +41,17 @@ class ReviewQueue:
         self,
         *,
         engine: Engine,
+        identity_interval_s: float,
         profile_refresher: ProfileRefresherPort | None = None,
         meter: CostMeterPort | None = None,
     ) -> None:
-        """Bind review mutations and their evidence-derived projection."""
+        """Bind review mutations and their evidence-derived projection.
+
+        ``identity_interval_s`` is the identity cadence a merge verdict queues
+        the survivor's check on (D166 §8.4), read by the composing profile.
+        """
         self._engine = engine
+        self._identity_interval_s = identity_interval_s
         self._profile_refresher = profile_refresher
         self._meter = meter
 
@@ -215,9 +220,11 @@ class ReviewQueue:
                                 deployment_id=deployment_id,
                                 survivor_id=survivor,
                                 absorbed_id=UUID(str(absorbed)),
-                                trigger_lemmas=[
-                                    str(candidate.get("trigger_lemma", ""))
-                                ],
+                                trigger_lemmas=(
+                                    [str(candidate["trigger_lemma"])]
+                                    if candidate.get("trigger_lemma")
+                                    else []
+                                ),
                                 evidence={"review_id": str(review_id), "note": note},
                                 blast_radius=int(str(item["blast_radius"])),
                                 decided_by="human",
@@ -246,7 +253,7 @@ class ReviewQueue:
                                     },
                                 ).scalars()
                             ],
-                            interval_s=IdentityConvergenceSettings().interval_s,
+                            interval_s=self._identity_interval_s,
                         )
                 self._close(
                     connection=connection,

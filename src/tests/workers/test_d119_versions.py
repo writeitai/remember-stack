@@ -298,6 +298,7 @@ class _VersionRig:
             engine=engine, embedding_model=P1Settings().embedding_model
         )
         profile_refresher = EntityProfileRefresher(
+            identity_interval_s=60.0,
             engine=engine,
             model_provider=self.provider,
             embedding_model=P1Settings().embedding_model,
@@ -423,7 +424,9 @@ class _VersionRig:
             handler=ReconcileHandler(
                 catalog=LifecycleCatalog(engine=engine),
                 review_queue=ReviewQueue(
-                    engine=engine, profile_refresher=profile_refresher
+                    identity_interval_s=60.0,
+                    engine=engine,
+                    profile_refresher=profile_refresher,
                 ),
                 profile_refresher=profile_refresher,
                 chunker_version=chunker_version(params=_PARAMS),

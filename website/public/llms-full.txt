@@ -1617,8 +1617,8 @@ them one pair at a time:
 5. **Act conservatively.** A confident `different` (probability at least
    0.90) records a permanent "not the same" link, and the pair is never
    proposed again. A confident `same` (at least 0.95) becomes a merge
-   proposal in the review queue. Anything else waits until one of the two
-   profiles changes.
+   proposal in the review queue. Anything else waits until either entity's
+   profile or spellings change.
 
 A merge, when applied, is a redirect from the absorbed entity to the
 survivor, stored with a snapshot of the state before the merge. Undoing it

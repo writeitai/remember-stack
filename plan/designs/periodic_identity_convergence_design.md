@@ -232,8 +232,11 @@ several deployments, writes of other deployments can trigger such empty runs; th
 at the first final check that finds no write in flight. On an idle instance nothing is
 in flight and nothing is enqueued.
 
-Reading `pg_locks` acquires no lock, so the rule adds no wait and no deadlock edge
-(§12). The one
+Reading `pg_locks` acquires no lock, so the rule adds no deadlock edge (§12). The
+final check's slot insert can wait briefly — milliseconds — on an in-flight writer's
+uncommitted insert of the same slot row (the ledger's `ON CONFLICT` on its unique key),
+and proceeds when that writer commits or rolls back; the writer never waits for the
+final check, so there is no cycle. The one
 non-proof residual is operational: a run whose handler dead-letters (for example on a
 provider accounting error, §7.3) does not perform its final check. The rows stay
 durable, `remember ops inspect` shows them, and the next
@@ -281,31 +284,45 @@ run's start) is spent, or a provider-availability failure occurs:
    a request healed in step 2, is handled by the next run). Plain read; no row locks are
    held across provider calls. The same statement resolves each taken entity (step 2):
    its status, whether its profile is published, and its closure's spellings.
-2. **Resolve and heal.** Requests for entities that are no longer active roots are
-   completed (the survivor carries its own request when its profile changes). For roots
-   whose profile columns are empty, call the base `refresh_many` on them (D164 batched,
-   debounced): if it publishes a profile, the publication bumps the request and the
-   entity is processed by the next run; if the entity has no evidence, the request is
-   completed in this run (an emptied profile is cleared, which does not count as
-   healed); contention leaves the request for the next run; a provider failure backs
-   the request off (§4.3). Only requests this run took are healed. A root whose
-   published profile no longer attests its facts (§7.1) is repaired under its own
-   request after the batch's writes: one this run took (a source, or a candidate taken
-   earlier in the run) is refreshed the same way while the run budget lasts (past it,
-   the run stops early and the root stays queued and held for the next run); a
-   candidate this run did not take is never refreshed by it. It is queued instead, in
-   one coalescing insert that keeps an existing request as it is (so a candidate whose
-   own heal keeps failing still backs off and parks), followed by the slot (§4.1 writer
-   order), and it keeps its published profile until its own request is taken. A pair
-   held only by stale roots does not hold a source that is not itself stale: that
-   source completes if nothing else holds it, and the stale root's publication
-   re-queues it as a source, which nominates its pairs again. This covers a profile
-   that went stale without any new ingestion — for example a third root whose relation
-   renders the name of an entity a merge redirected — so its checks do not stay held
-   forever. **Residual:** such a pair is re-checked from the healed root's side, so a
-   pair found only among the other source's nearest neighbours (§5) waits for that
-   source's next change. Each heal of a run carries its own ordinal in its call key, so
-   two heals of the same entity in one work attempt are two ledger receipts.
+2. **Resolve, classify and heal.** Requests for entities that are no longer active
+   roots are completed (the survivor carries its own request when its profile
+   changes). Every taken root is **classified once**, up front: **healthy** when its
+   profile is published and its published hash attests the profile input rendered
+   from its current salient facts (§7.1), **needs-heal** when it is unprofiled or
+   unattested. The batch loads the salient facts of its taken roots and of every
+   nominated candidate in one statement, after nomination, and reuses them to build
+   states (§7.1); candidates are classified the same way. Only healthy taken roots are
+   sources: a needs-heal root's own nominations are dropped. A needs-heal root is
+   healed through the base `refresh_many` (D164 batched, debounced; an unprofiled one
+   before nomination, a stale one after the batch's writes, while the run budget
+   lasts):
+   - **success:** the publication bumps the request, so the next run checks the new
+     profile; a root without evidence is cleared (not counted as healed) and its
+     request completes in this run;
+   - **provider failure:** the request backs off (§4.3). When the embedder rejects one
+     input of a multi-entity heal, each entity is healed alone, so only the rejected
+     one backs off;
+   - **contention, or the budget spent:** the request is left untouched and due, like
+     the other holds; past the budget the run reports `stopped_early`.
+
+   Only requests this run took are healed. A **taken root completes only when it was
+   healthy at classification and every pair it sourced reached an outcome or was
+   deferred** (below); a taken root found stale anywhere in the run — for example as a
+   later source's candidate — never completes in that run. A stale candidate this run
+   did not take is never refreshed by it: it is queued, in one coalescing insert that
+   keeps an existing request as it is (so a candidate whose own heal keeps failing still
+   backs off and parks) followed by the slot (§4.1 writer order) — no slot when every
+   request already existed — and it keeps its published profile until its own request
+   is taken. A pair touching a stale root is **deferred**: it is neither asked nor acted
+   on, not even from a cached verdict, and it does not hold its source, which completes
+   if nothing else holds it; the stale root's publication re-queues it as a source,
+   which nominates its pairs again. This covers a profile that went stale without any
+   new ingestion — for example a third root whose relation renders the name of an
+   entity a merge redirected — so its checks do not stay held forever. **Residual:**
+   such a pair is re-checked from the healed root's side, so a pair found only among
+   the other source's nearest neighbours (§5) waits for that source's next change.
+   Each heal of a run carries its own ordinal in its call key, so two heals of the same
+   entity in one work attempt are two ledger receipts.
 3. **Nominate** candidates for the whole batch (§5).
 4. **Look up cached verdicts** for all nominated pairs in one statement and keep the
    pairs whose verdict key differs (§6).
@@ -418,7 +435,9 @@ Nomination is recall-oriented, cheap and indexed. It never decides.
    `set_config('pg_trgm.similarity_threshold', '0.3', true)` pinned in the transaction as
    D164 §2.1 requires, and extended to return the trigram similarity of the matching
    spellings. Rank each source root's candidates by best
-   similarity, then by entity id, and keep `name_candidates` (starting 10).
+   similarity, then by entity id, apply the step 3 filter, and keep the first
+   `name_candidates` (starting 10) that pass it, so dropped neighbours never use up the
+   slots of eligible ones.
 2. **By profile vector.** One lateral nearest-neighbour query over
    `ix_entities_embedding_hnsw` for all batch roots. Inside the lateral subquery only the
    cheap row filters the index scan can satisfy quickly are applied — active status, the
@@ -842,9 +861,13 @@ guard or closure guard — the job writes one `review_queue` row:
   closes a newer pending proposal.
 - When a pair's current (fenced) verdict no longer qualifies — re-asked as `different` or
   `insufficient`, or a cached `same` below a raised `merge_threshold` (applied again
-  with no provider call) — the same apply statement marks every pending proposal of
-  that pair `auto_resolved` with a note naming that verdict. `decide_merge` accepts only a
-  pending or deferred item, so a retired proposal can no longer be applied.
+  with no provider call) — the same apply statement marks every pending or deferred
+  proposal of that pair `auto_resolved` with a note naming that verdict. `decide_merge`
+  accepts only a pending or deferred item, so a retired proposal can no longer be
+  applied. A proposal retired because the threshold was raised is not re-proposed when
+  the threshold is lowered again: the cached verdict is unchanged, so its review id is
+  the retired row's, and the pair is proposed again only after a re-ask on a changed
+  decision state.
 - A batch writes its proposals inside the apply statement of §4.2 step 6: its common
   table expressions compute every pair's blast radius, insert the proposals and close
   the older pending ones, inserting and locking rows in review-id order. A pair's
@@ -1347,7 +1370,11 @@ merges per run, cannot-links per run, share of `insufficient`, and review propos
   it).
 - **No deadlock edge.** Entity rows are locked only in the one global ascending order
   above. Apart from them, the only new rows locked by several kinds of transaction are
-  `identity_check_requests` rows. They cannot take part in a cycle, for three reasons.
+  `identity_check_requests` rows and the cadence slot rows in `processing_state`. A
+  slot row is only inserted, `ON CONFLICT` on its unique key, as the last statement of
+  its transaction (§4.1 writer order) or by the final check, which holds nothing else
+  of D166's, so a wait on it is brief and never part of a cycle. The request rows
+  cannot take part in a cycle either, for three reasons.
   - Every transaction locks them in exactly one statement, in `entity_id` order. The
     refresher batch locks them once, a merge and an unmerge lock at most two, a seeding
     page locks a sorted page, and the job's completion deletes a sorted list.

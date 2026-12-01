@@ -23,6 +23,7 @@ from rememberstack.model import PoisonTargetReport
 from rememberstack.model import ProjectionSnapshotState
 from rememberstack.model.operations import IdentityConvergenceStatus
 from rememberstack.model.operations import ProcessingLayersReport
+from rememberstack.spine.identity_convergence import IDENTITY_BACKLOG
 from rememberstack.spine.lifecycle import CURRENCY_CACHE_MISMATCH_SQL
 from rememberstack.spine.processing_layers import layer_states_on
 
@@ -79,7 +80,7 @@ class OperationalCatalog:
                 f"{row['layer']}_{row['kind']}": int(row["count"])
                 for row in connection.execute(_LAYER_GAPS, parameters).mappings()
             }
-            identity = connection.execute(_IDENTITY_STATUS, parameters).mappings().one()
+            identity = connection.execute(IDENTITY_BACKLOG, parameters).mappings().one()
         return OperationalReport(
             deployment_id=deployment_id,
             generated_at=generated_at,
@@ -326,22 +327,5 @@ _CURRENCY_ITEMS = text(
     + """
     ORDER BY cl.claim_id
     LIMIT :sample_limit
-    """
-)
-
-_IDENTITY_STATUS = text(
-    """
-    SELECT count(*)::int AS requests,
-           (count(*) FILTER (
-              WHERE parked_at IS NULL AND retry_after <= now()))::int AS due,
-           (count(*) FILTER (WHERE parked_at IS NOT NULL))::int AS parked,
-           -- now() is this inspection's start; a request committed by a
-           -- writer that began later is younger than that instant: age 0.
-           CASE WHEN min(requested_at) IS NOT NULL THEN
-             greatest(0.0, CAST(extract(epoch FROM now() - min(requested_at))
-                                AS double precision))
-           END AS oldest_age_s
-    FROM identity_check_requests
-    WHERE deployment_id = :deployment_id
     """
 )

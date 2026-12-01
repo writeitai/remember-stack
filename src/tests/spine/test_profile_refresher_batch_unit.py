@@ -169,6 +169,7 @@ def test_commit_batch_raises_on_returning_entity_id_mismatch() -> None:
         facts={_E1: f1, _E2: f2},
     )
     refresher = EntityProfileRefresher(
+        identity_interval_s=60.0,
         engine=cast(Engine, _SingleConnEngine(conn)),
         model_provider=FakeModelProvider(),
         embedding_model="unit-embed",
@@ -257,6 +258,7 @@ def test_commit_batch_skips_already_current_row_with_updated_false() -> None:
         facts={_E1: f1, _E2: f2},
     )
     refresher = EntityProfileRefresher(
+        identity_interval_s=60.0,
         engine=cast(Engine, _SingleConnEngine(conn)),
         model_provider=FakeModelProvider(),
         embedding_model="unit-embed",

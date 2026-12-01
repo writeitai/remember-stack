@@ -2,7 +2,7 @@
 
 **Status** Accepted; implemented. [Analysis, SQL plans, exactness proofs, and cost model](../analysis/bounded_profile_convergence_analysis.md).
 
-> **D166 partial supersession (accepted on merge; not implemented).** Neighborhood
+> **D166 partial supersession (implemented in D166 slice 1).** Neighborhood
 > convergence no longer runs inside profile refresh or any worker stage: the
 > profile refresher records changed entities in a needs-identity-check set and a
 > periodic job decides identity with Jev pair verdicts

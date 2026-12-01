@@ -94,26 +94,18 @@ class EntityProfileRefresher:
         engine: Engine,
         model_provider: ModelProviderPort,
         embedding_model: str,
-        identity_interval_s: float | None = None,
+        identity_interval_s: float,
     ) -> None:
         """Bind the projection to its registry, embedder, and model generation.
 
         Every published profile of an active entity also queues an identity
         check (D166 §3.2) and its cadence slot of ``identity_interval_s``
-        seconds; ``None`` reads the deployment's identity settings.
+        seconds, which the composing profile reads from its settings once.
         """
-        from rememberstack.spine.identity_convergence import (  # noqa: PLC0415
-            IdentityConvergenceSettings,
-        )
-
         self._engine = engine
         self._model_provider = model_provider
         self._embedding_model = embedding_model
-        self._identity_interval_s = (
-            IdentityConvergenceSettings().interval_s
-            if identity_interval_s is None
-            else identity_interval_s
-        )
+        self._identity_interval_s = identity_interval_s
 
     def refresh(
         self,

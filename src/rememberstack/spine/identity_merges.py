@@ -50,7 +50,7 @@ def lock_merge_entities(
         {"deployment_id": deployment_id, "entity_id": survivor_id},
     ).scalar_one_or_none()
     connection.execute(
-        _LOCK_MERGE_ROWS,
+        LOCK_MERGE_ENTITIES,
         {
             "deployment_id": deployment_id,
             "entity_ids": [UUID(str(survivor_root or survivor_id)), *absorbed_ids],
@@ -77,7 +77,7 @@ def apply_merge(
     audit shape. Returns the merge id, or None if nothing was redirected.
     """
     connection.execute(
-        _LOCK_IDENTITY_EXCLUSIVE, {"key": f"{deployment_id}:identity-epoch"}
+        LOCK_IDENTITY_EXCLUSIVE, {"key": f"{deployment_id}:identity-epoch"}
     )
     survivor_root = connection.execute(
         _SELECT_SURVIVOR_ROOT,
@@ -105,7 +105,7 @@ def apply_merge(
     # update (D166 §12): a batch's verdict apply holds FOR SHARE on roots in
     # the same order, so the two can wait for each other but never in a cycle.
     connection.execute(
-        _LOCK_MERGE_ROWS,
+        LOCK_MERGE_ENTITIES,
         {"deployment_id": deployment_id, "entity_ids": [survivor_id, absorbed_id]},
     )
     snapshot = _membership_snapshot(
@@ -166,7 +166,7 @@ def unmerge(
     """
     with engine.begin() as connection:
         connection.execute(  # exclusive: wait out in-flight adjudications
-            _LOCK_IDENTITY_EXCLUSIVE, {"key": f"{deployment_id}:identity-epoch"}
+            LOCK_IDENTITY_EXCLUSIVE, {"key": f"{deployment_id}:identity-epoch"}
         )
         event = (
             connection.execute(
@@ -421,7 +421,7 @@ A phonetic-only match still reports its trigram similarity, which may be
 below 0.3; it ranks behind every spelling match.
 """
 
-_LOCK_IDENTITY_EXCLUSIVE = text(
+LOCK_IDENTITY_EXCLUSIVE = text(
     "SELECT pg_advisory_xact_lock(hashtextextended(:key, 0))"
 )
 
@@ -472,9 +472,9 @@ _SELECT_ENTITY_ROOT_AND_STATUS = text(
 )
 
 
-_LOCK_MERGE_ROWS = text(
+LOCK_MERGE_ENTITIES = text(
     """
-    SELECT entity_id
+    SELECT entity_id, status::text AS status, embedding_text_hash, created_at
     FROM entities
     WHERE deployment_id = :deployment_id
       AND entity_id = ANY(CAST(:entity_ids AS uuid[]))
@@ -482,7 +482,13 @@ _LOCK_MERGE_ROWS = text(
     FOR NO KEY UPDATE
     """
 )
-"""The survivor and absorbed rows of one merge, locked in id order first."""
+"""The rows a merge updates, locked in id order before either update.
+
+A merge rewrites ``status`` and ``merged_into``, not a key column, so
+``FOR NO KEY UPDATE`` leaves foreign-key inserts (``FOR KEY SHARE``)
+unblocked while serializing with every other ``entities`` writer. The
+identity job's merge transaction re-reads its two roots with it (D166 §8.2).
+"""
 
 BLAST_RADIUS_CTES = """
     blast_members AS MATERIALIZED (

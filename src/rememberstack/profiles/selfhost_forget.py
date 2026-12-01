@@ -44,7 +44,7 @@ class SelfHostForget:
         model_provider: ModelProviderPort,
         embedding_model: str,
         object_purgers: tuple[ObjectPurgePort, ...],
-        identity_interval_s: float | None = None,
+        identity_interval_s: float,
         corpus_store: ObjectPurgePort,
         publisher: CorpusPublisher,
         k_git: KGitPurgePort | None = None,

@@ -282,6 +282,7 @@ class _Rig:
             model_provider=provider,
             embedding_model=_EMBEDDING_MODEL,
             object_purgers=(raw, artifacts),
+            identity_interval_s=60.0,
             corpus_store=corpus,
             publisher=CorpusPublisher(
                 catalog=CorpusPublicationCatalog(engine=engine),

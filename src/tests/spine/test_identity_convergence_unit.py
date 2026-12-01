@@ -276,16 +276,16 @@ def test_components_are_connected_and_deterministic() -> None:
 
 def test_star_rule_merges_one_anchor_pair_per_component() -> None:
     """A~B, B~C qualifying with A oldest: only A merges with B; B~C waits."""
-    attempts: list[tuple[tuple[UUID, UUID], UUID]] = []
+    attempts: list[tuple[UUID, UUID]] = []
 
-    def attempt(edge: tuple[UUID, UUID], anchor: UUID) -> StarStatus:
-        attempts.append((edge, anchor))
+    def attempt(edge: tuple[UUID, UUID]) -> StarStatus:
+        attempts.append(edge)
         return "merged"
 
     status = apply_star_rule(
         edges={(_A, _B): 0.97, (_B, _C): 0.99}, age=_age(_A, _B, _C), attempt=attempt
     )
-    assert attempts == [((_A, _B), _A)]
+    assert attempts == [(_A, _B)]  # the anchor A is the oldest root
     assert status == {(_A, _B): "merged", (_B, _C): "waiting"}
 
 
@@ -293,8 +293,7 @@ def test_star_rule_tries_anchor_pairs_best_first_then_next_best() -> None:
     """A refused best pair becomes a proposal and the next-best anchor pair merges."""
     attempts: list[tuple[UUID, UUID]] = []
 
-    def attempt(edge: tuple[UUID, UUID], anchor: UUID) -> StarStatus:
-        del anchor
+    def attempt(edge: tuple[UUID, UUID]) -> StarStatus:
         attempts.append(edge)
         return "refused" if edge == (_A, _C) else "merged"
 
@@ -310,8 +309,7 @@ def test_star_rule_tries_anchor_pairs_best_first_then_next_best() -> None:
 def test_star_rule_recurses_past_a_fully_refused_anchor() -> None:
     """{A, B, C}: (A, B) refused, (B, C) qualifying merges C into B in one run."""
 
-    def attempt(edge: tuple[UUID, UUID], anchor: UUID) -> StarStatus:
-        del anchor
+    def attempt(edge: tuple[UUID, UUID]) -> StarStatus:
         return "refused" if _A in edge else "merged"
 
     status = apply_star_rule(
@@ -325,8 +323,7 @@ def test_star_rule_waits_when_an_anchor_pair_is_stale() -> None:
     beside the star in the same run; the rest of the component waits."""
     tried: list[tuple[UUID, UUID]] = []
 
-    def attempt(edge: tuple[UUID, UUID], anchor: UUID) -> StarStatus:
-        del anchor
+    def attempt(edge: tuple[UUID, UUID]) -> StarStatus:
         tried.append(edge)
         return "skipped" if _A in edge else "merged"
 
@@ -342,7 +339,7 @@ def test_star_rule_with_every_pair_refused_reaches_every_pair() -> None:
     status = apply_star_rule(
         edges={(_A, _B): 0.99, (_B, _C): 0.96, (_A, _C): 0.97},
         age=_age(_A, _B, _C),
-        attempt=lambda edge, anchor: "refused",
+        attempt=lambda edge: "refused",
     )
     assert set(status.values()) == {"refused"}
     assert len(status) == 3
@@ -365,10 +362,10 @@ def test_star_rule_converges_eight_fragments_in_seven_runs() -> None:
         merged: list[tuple[UUID, UUID]] = []
 
         def attempt(
-            edge: tuple[UUID, UUID],
-            anchor: UUID,
-            merged: list[tuple[UUID, UUID]] = merged,
+            edge: tuple[UUID, UUID], merged: list[tuple[UUID, UUID]] = merged
         ) -> StarStatus:
+            # the older root of the pair is the anchor and survives
+            anchor = min(edge, key=lambda root: age[root])
             merged.append((anchor, edge[1] if edge[0] == anchor else edge[0]))
             return "merged"
 
@@ -454,10 +451,7 @@ class _StubConvergence:
 
         requests, parked = self._backlogs.pop(0)
         return IdentityBacklog(
-            requests=requests,
-            due=requests - parked,
-            parked=parked,
-            oldest_requested_at=None,
+            requests=requests, due=requests - parked, parked=parked, oldest_age_s=None
         )
 
 
@@ -662,3 +656,65 @@ def test_the_post_merge_refresh_raises_an_accounting_error_and_logs_others() -> 
         meter=NoopCostMeter(),
     )
     assert accounting.calls == 1 and other.calls == 1
+
+
+def test_a_rejected_embedding_input_backs_off_only_its_entity() -> None:
+    """§4.2 step 2: when the embedder rejects one input of a multi-entity
+    heal, each entity is healed alone, so only the rejected one backs off."""
+    from typing import Any
+    from typing import cast
+    from uuid import uuid4
+
+    from sqlalchemy.engine import Engine
+
+    from rememberstack.adapters.testing import NoopCostMeter
+    from rememberstack.adapters.testing import RecordingSystemOne
+    from rememberstack.model.model_provider import ProviderEmbeddingInputRejected
+    from rememberstack.spine.identity_convergence import _RunState
+    from rememberstack.spine.identity_convergence import IdentityConvergence
+    from rememberstack.spine.identity_convergence import IdentityRunReport
+    from rememberstack.spine.profile_refresher import ProfileRefreshResult
+
+    good, bad, other = uuid4(), uuid4(), uuid4()
+
+    class _Rejecting:
+        def __init__(self) -> None:
+            self.calls: list[tuple[Any, ...]] = []
+
+        def refresh_many(self, **kwargs: Any) -> Any:
+            ids = tuple(kwargs["entity_ids"])
+            self.calls.append(ids)
+            if bad in ids:
+                raise ProviderEmbeddingInputRejected(
+                    code="embedding.input_rejected", status_code=400
+                )
+            return [
+                ProfileRefreshResult(
+                    entity_id=entity_id,
+                    updated=True,
+                    has_evidence=True,
+                    input_hash="h",
+                    salient_facts=(),
+                )
+                for entity_id in ids
+            ]
+
+    refresher = _Rejecting()
+    job = IdentityConvergence(
+        engine=cast(Engine, None),
+        systemone=RecordingSystemOne(script=lambda state: None),  # type: ignore[arg-type,return-value]
+        model="jev-latest",
+        profile_refresher=refresher,  # type: ignore[arg-type]
+        embedding_model="embed",
+        settings=IdentityConvergenceSettings(),
+    )
+    state = _RunState(
+        report=IdentityRunReport(), meter=NoopCostMeter(), deadline=math.inf
+    )
+    state.taken.update({good, bad, other})
+    job._heal(  # pyright: ignore[reportPrivateUsage]
+        deployment_id=uuid4(), entity_ids=(good, bad, other), state=state
+    )
+    assert refresher.calls == [(good, bad, other), (good,), (bad,), (other,)]
+    assert state.failed == {bad: "identity_profile_heal_failed"}
+    assert state.report.healed == 2

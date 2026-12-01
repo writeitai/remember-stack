@@ -2580,7 +2580,9 @@ def test_d166_downgrade_refuses_persisted_identity_work() -> None:
                     text(statement),
                     {"d": deployment_id, "id": uuid4(), "low": low, "high": high},
                 )
-            with pytest.raises(RuntimeError, match="D166 downgrade refuses"):
+            with pytest.raises(
+                RuntimeError, match="D166 downgrade refuses.*run `upgrade head` again"
+            ):
                 command.downgrade(config=config, revision="p9_61_0082")
             # each revision commits on its own: the index revision rolled back,
             # the identity revision refused and kept its tables and rows

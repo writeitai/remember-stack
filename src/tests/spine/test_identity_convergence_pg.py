@@ -806,7 +806,9 @@ def test_decide_merge_on_an_idle_deployment_enqueues_and_is_processed(
             },
         )
     ReviewQueue(
-        engine=database_engine, profile_refresher=RecordingProfileRefresher()
+        identity_interval_s=_HOUR,
+        engine=database_engine,
+        profile_refresher=RecordingProfileRefresher(),
     ).decide_merge(
         deployment_id=_DEPLOYMENT, review_id=review_id, verdict="merge", reviewer="t"
     )
@@ -849,7 +851,9 @@ def test_decide_merge_queues_the_live_root_not_a_stale_survivor(
             },
         )
     ReviewQueue(
-        engine=database_engine, profile_refresher=RecordingProfileRefresher()
+        identity_interval_s=_HOUR,
+        engine=database_engine,
+        profile_refresher=RecordingProfileRefresher(),
     ).decide_merge(
         deployment_id=_DEPLOYMENT, review_id=review_id, verdict="merge", reviewer="t"
     )
@@ -1389,7 +1393,9 @@ def test_only_a_published_change_reasks_a_cached_same(database_engine: Engine) -
 
     with pytest.raises(ReviewDecisionError, match="already auto_resolved"):
         ReviewQueue(
-            engine=database_engine, profile_refresher=world.refresher()
+            identity_interval_s=_HOUR,
+            engine=database_engine,
+            profile_refresher=world.refresher(),
         ).decide_merge(
             deployment_id=_DEPLOYMENT,
             review_id=retired["review_id"],
@@ -3317,7 +3323,9 @@ def _review_merge(
             },
         )
     ReviewQueue(
-        engine=engine, profile_refresher=refresher or RecordingProfileRefresher()
+        identity_interval_s=_HOUR,
+        engine=engine,
+        profile_refresher=refresher or RecordingProfileRefresher(),
     ).decide_merge(
         deployment_id=_DEPLOYMENT, review_id=review_id, verdict="merge", reviewer="t"
     )
@@ -3499,18 +3507,20 @@ def test_forget_scrub_and_cannot_link_upsert_lock_exclusions_in_one_order(
 def test_facts_the_published_profile_does_not_attest_are_never_asked(
     database_engine: Engine,
 ) -> None:
-    """§7.1: a fact committed before its profile refresh is not shown to Jev
-    under the old hash; the pair waits, without failure, for the refresh."""
+    """§7.1/§4.2: a fact committed before its profile refresh is not shown to
+    Jev under the old hash. The stale root is not a source and keeps its
+    request, without failure, for its refresh; the pair is left to it, so its
+    healthy partner completes."""
     world = _World(database_engine)
     caroline = world.entity("Caroline")
-    carolina = world.entity("Carolina")
+    world.entity("Carolina")
     world.publish()
     _add_observation(database_engine, caroline, "Caroline adopted a dog")
     world.run()
     assert world.jev.calls == []
     requests = world.requests()
-    assert {caroline, carolina} <= set(requests)
-    assert all(row["failed_attempts"] == 0 for row in requests.values())
+    assert set(requests) == {caroline}
+    assert requests[caroline]["failed_attempts"] == 0
     world.publish(caroline)  # the refresh publishes the new fact
     world.run()
     (call,) = world.jev.calls
@@ -4287,7 +4297,9 @@ def test_decide_merge_locks_entities_before_its_review_row(
             text("SELECT decided_at FROM identity_pair_verdicts")
         ).scalar_one()
     review = ReviewQueue(
-        engine=database_engine, profile_refresher=RecordingProfileRefresher()
+        identity_interval_s=_HOUR,
+        engine=database_engine,
+        profile_refresher=RecordingProfileRefresher(),
     )
 
     def decide(pause: _Pause) -> Any:
@@ -4665,7 +4677,9 @@ def test_decide_merge_refuses_a_candidate_changed_before_the_claim(
     world.run()
     (proposal,) = world.proposals()
     review = ReviewQueue(
-        engine=database_engine, profile_refresher=RecordingProfileRefresher()
+        identity_interval_s=_HOUR,
+        engine=database_engine,
+        profile_refresher=RecordingProfileRefresher(),
     )
 
     def decide(pause: _Pause) -> Any:
@@ -4698,3 +4712,216 @@ def test_decide_merge_refuses_a_candidate_changed_before_the_claim(
     assert world.merges() == []
     (pending,) = world.proposals()
     assert pending["review_id"] == proposal["review_id"]
+
+
+# --- review round 7: classify every taken root up front -------------------------
+
+
+def test_a_stale_taken_root_with_cached_or_no_pairs_is_healed_not_completed(
+    database_engine: Engine,
+) -> None:
+    """§4.2 step 2: every taken root is classified before nomination. A
+    stale root whose only pair is cached under its stale hash, and one with
+    no pair at all, are both healed instead of completing; the cached verdict
+    is not acted on, and the next run asks on the new profile."""
+    world = _World(database_engine)
+    world.entity("Caroline")
+    carolina = world.entity("Carolina")
+    lonely = world.entity("Zebedee Quist")
+    world.publish()
+    world.run()
+    assert len(world.jev.calls) == 1  # (Caroline, Carolina), now cached
+    for entity_id, name in ((carolina, "Carolina"), (lonely, "Zebedee Quist")):
+        _add_observation(database_engine, entity_id, f"{name} adopted a dog")
+    world.support_facts()
+    before = {e: _profile_hash(database_engine, e) for e in (carolina, lonely)}
+    with database_engine.begin() as connection:
+        request_identity_checks_on(
+            connection=connection,
+            deployment_id=_DEPLOYMENT,
+            entity_ids=(carolina, lonely),
+            interval_s=_HOUR,
+        )
+    report = world.run()
+    assert len(world.jev.calls) == 1  # the cached pair is not acted on
+    assert report.healed == 2
+    assert {carolina, lonely} <= set(world.requests())  # re-queued, not completed
+    assert all(_profile_hash(database_engine, e) != before[e] for e in before)
+    world.run()
+    assert len(world.jev.calls) == 2
+    sides = (
+        world.jev.calls[-1].state["entity_a"],
+        world.jev.calls[-1].state["entity_b"],
+    )
+    assert any("Carolina adopted a dog" in side["facts"] for side in sides)
+
+
+@pytest.mark.parametrize("skip", ["contention", "deadline"])
+def test_a_taken_root_found_stale_later_keeps_its_request(
+    database_engine: Engine, monkeypatch: pytest.MonkeyPatch, skip: str
+) -> None:
+    """§4.2: Caroline is taken in batch 1, healthy, and her only pair (with
+    the other Caroline) is decided; a fact then arrives without a
+    publication. Batch 2 finds her stale as Carolina's candidate, a pair she
+    never sourced, and her heal is skipped (by contention or at the
+    deadline). Her request survives untouched: a taken root found stale
+    anywhere in the run never completes in it."""
+    from rememberstack.spine import identity_convergence as module
+
+    clock = _Clock()
+    monkeypatch.setattr(module, "time", clock)
+    world = _World(database_engine, batch_entities=1, name_candidates=1)
+    first = world.entity("Caroline", key="caroline-a")
+    second = world.entity("Caroline", key="caroline-b")
+    caroline, twin = sorted((first, second), key=lambda value: value.int)
+    carolina = world.entity("Carolina")
+    world.publish()
+    with database_engine.begin() as connection:
+        connection.execute(text("DELETE FROM identity_check_requests"))
+    for entity_id in (caroline, carolina):  # taken in this order; the twin is not
+        with database_engine.begin() as connection:
+            request_identity_checks_on(
+                connection=connection,
+                deployment_id=_DEPLOYMENT,
+                entity_ids=(entity_id,),
+                interval_s=_HOUR,
+            )
+    published = _profile_hash(database_engine, caroline)
+    arrived: list[bool] = []
+
+    def side_effect(left: str, right: str) -> None:
+        del left, right
+        if not arrived:  # batch 1 asks (Caroline, twin); the fact then arrives
+            arrived.append(True)
+            _add_observation(database_engine, caroline, "Caroline adopted a dog")
+            world.support_facts()
+
+    world.script.side_effect = side_effect
+    job = world.job()
+    if skip == "contention":
+
+        class _Contended(EntityProfileRefresher):
+            def refresh_many(self, **kwargs: Any) -> Any:  # type: ignore[override]
+                if str(kwargs.get("call_key", "")).startswith("profile:identity_heal"):
+                    raise ProfileRefreshContendedError("evidence lock busy")
+                return super().refresh_many(**kwargs)
+
+        job._profile_refresher = _Contended(  # pyright: ignore[reportPrivateUsage]
+            engine=database_engine,
+            model_provider=world.provider,
+            embedding_model=_EMBED_MODEL,
+            identity_interval_s=_HOUR,
+        )
+    else:
+        original = IdentityConvergence._decide_pairs  # pyright: ignore[reportPrivateUsage]
+        decided: list[bool] = []
+
+        def decide_then_spend(self: IdentityConvergence, **kwargs: Any) -> Any:
+            stop = original(self, **kwargs)
+            decided.append(True)
+            if len(decided) == 2:
+                clock.now += 10_000.0  # batch 2 spends the budget before its heal
+            return stop
+
+        monkeypatch.setattr(IdentityConvergence, "_decide_pairs", decide_then_spend)
+    job.run(deployment_id=_DEPLOYMENT, meter=NoopCostMeter())
+    assert arrived
+    assert len(world.jev.calls) == 1  # only (Caroline, twin) was asked
+    requests = world.requests()
+    assert caroline in requests
+    assert requests[caroline]["failed_attempts"] == 0
+    assert requests[caroline]["parked_at"] is None
+    assert _profile_hash(database_engine, caroline) == published  # not healed
+    assert carolina not in requests  # her pair is deferred to Caroline
+
+
+def test_a_failed_call_skipped_in_a_later_batch_backs_off_that_source_too(
+    database_engine: Engine,
+) -> None:
+    """§4.3: a pair whose Jev call failed in batch 1 is not asked again in
+    batch 2 of the same run; its source there backs off with the same code."""
+    from rememberstack.model import ProviderInvalidResponseError
+
+    world = _World(database_engine, batch_entities=1)
+    caroline = world.entity("Caroline")
+    carolina = world.entity("Carolina")
+    world.publish()
+    world.script.set(
+        "Caroline", "Carolina", ProviderInvalidResponseError("malformed answer")
+    )
+    world.run()
+    assert len(world.jev.calls) == 1
+    requests = world.requests()
+    for entity_id in (caroline, carolina):
+        assert requests[entity_id]["failed_attempts"] == 1
+        assert requests[entity_id]["last_error_code"] == "identity_jev_invalid_response"
+
+
+def test_queueing_a_parked_candidate_enqueues_no_slot(database_engine: Engine) -> None:
+    """§4.2: a stale candidate whose request already exists (here parked) is
+    left as it is, and no cadence slot is enqueued for it."""
+    world = _World(database_engine)
+    caroline = world.entity("Caroline")
+    world.entity("Carolina")
+    world.publish()
+    carolina = _stale_candidate(world, name="Carolina")
+    with database_engine.begin() as connection:
+        connection.execute(
+            text(
+                "INSERT INTO identity_check_requests (deployment_id, entity_id,"
+                " failed_attempts, parked_at) VALUES (:d, :e, 8, now())"
+            ),
+            {"d": _DEPLOYMENT, "e": carolina},
+        )
+    world.clear_slots()
+    world.run()
+    assert caroline not in world.requests()
+    assert world.requests()[carolina]["parked_at"] is not None
+    assert world.slots() == []
+
+
+def test_spelling_nomination_filters_before_it_caps(database_engine: Engine) -> None:
+    """§5: twelve roots share Caroline's spelling exactly. The ten lowest ids
+    are unprofiled or cannot-linked, so they are dropped before the cap of
+    ten, and the two eligible roots behind them are still nominated."""
+    world = _World(database_engine)
+    caroline = world.entity("Caroline")
+    for n in range(12):
+        world.entity(f"Person {n}", aliases=("Caroline",))
+    by_id = sorted(
+        (
+            (entity_id, name)
+            for name, entity_id in world.ids.items()
+            if name != "Caroline"
+        ),
+        key=lambda item: item[0].int,
+    )
+    blocked, eligible = by_id[:10], by_id[10:]
+    unprofiled = {
+        entity_id for index, (entity_id, _) in enumerate(blocked) if index % 2
+    }
+    world.publish(*(e for e in world.ids.values() if e not in unprofiled))
+    with database_engine.begin() as connection:
+        for entity_id, _ in blocked:
+            if entity_id not in unprofiled:
+                low, high = sorted((caroline, entity_id), key=lambda v: v.int)
+                connection.execute(
+                    text(
+                        "INSERT INTO resolution_exclusions (deployment_id,"
+                        " entity_id_low, entity_id_high, reason, created_by, basis,"
+                        " is_effective) VALUES (:d, :l, :h, 'test', 'human', 'human',"
+                        " true)"
+                    ),
+                    {"d": _DEPLOYMENT, "l": low, "h": high},
+                )
+        connection.execute(text("DELETE FROM identity_check_requests"))
+        request_identity_checks_on(
+            connection=connection,
+            deployment_id=_DEPLOYMENT,
+            entity_ids=(caroline,),
+            interval_s=_HOUR,
+        )
+    world.run()
+    asked = {name for pair in _pair_calls(world.jev) for name in pair}
+    assert {name for _, name in eligible} <= asked
+    assert not {name for _, name in blocked} & asked

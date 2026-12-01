@@ -437,6 +437,7 @@ def _seed_refresher_equivalence_fixture(engine: Engine) -> tuple[UUID, ...]:
             )
     # Pre-populate entity 0..5 as already-current.
     EntityProfileRefresher(
+        identity_interval_s=60.0,
         engine=engine,
         model_provider=_RecordingHashProvider(),
         embedding_model=_EMBED_MODEL,
@@ -485,6 +486,7 @@ def test_profile_refresher_batched_equivalence_and_call_keys(
             engine=database_engine,
             model_provider=provider,
             embedding_model=_EMBED_MODEL,
+            identity_interval_s=60.0,
         ).refresh_many(
             deployment_id=_DEPLOYMENT_ID,
             entity_ids=entity_ids,
@@ -574,6 +576,7 @@ def test_profile_refresher_commit_skips_already_current_and_guards_returning_mis
             )
 
     results = EntityProfileRefresher(
+        identity_interval_s=60.0,
         engine=database_engine,
         model_provider=_RecordingHashProvider(on_embed=_populate_e1),
         embedding_model=_EMBED_MODEL,
@@ -616,6 +619,7 @@ def test_profile_refresher_commit_skips_already_current_and_guards_returning_mis
     try:
         with pytest.raises(RuntimeError, match="batch update mismatch"):
             EntityProfileRefresher(
+                identity_interval_s=60.0,
                 engine=database_engine,
                 model_provider=_RecordingHashProvider(),
                 embedding_model=_EMBED_MODEL,
@@ -683,6 +687,7 @@ def test_profile_refresher_fail_closed_mid_embed_failure(
 
     with pytest.raises(RuntimeError, match="simulated embedder outage"):
         EntityProfileRefresher(
+            identity_interval_s=60.0,
             engine=database_engine,
             model_provider=_RecordingHashProvider(on_embed=_fail_batch_3),
             embedding_model=_EMBED_MODEL,
@@ -709,6 +714,7 @@ def test_profile_refresher_fail_closed_mid_embed_failure(
 
     retry_provider = _RecordingHashProvider()
     retry_results = EntityProfileRefresher(
+        identity_interval_s=60.0,
         engine=database_engine,
         model_provider=retry_provider,
         embedding_model=_EMBED_MODEL,
@@ -743,6 +749,7 @@ def test_profile_refresher_fail_closed_optimistic_exhaustion(
 
     with pytest.raises(ProfileRefreshContendedError):
         EntityProfileRefresher(
+            identity_interval_s=60.0,
             engine=database_engine,
             model_provider=_RecordingHashProvider(on_embed=_mutate_every_call),
             embedding_model=_EMBED_MODEL,
@@ -788,6 +795,7 @@ def test_profile_refresher_prepare_lock_timeout_continues_remaining_chunks(
         )
         with pytest.raises(ProfileRefreshContendedError):
             EntityProfileRefresher(
+                identity_interval_s=60.0,
                 engine=database_engine,
                 model_provider=provider,
                 embedding_model=_EMBED_MODEL,
@@ -940,7 +948,10 @@ def test_measured_shape_salient_plan_and_refresh_budget(
 
     provider = _RecordingHashProvider()
     refresher = EntityProfileRefresher(
-        engine=database_engine, model_provider=provider, embedding_model=_EMBED_MODEL
+        identity_interval_s=60.0,
+        engine=database_engine,
+        model_provider=provider,
+        embedding_model=_EMBED_MODEL,
     )
     event.listen(database_engine, "before_cursor_execute", count)
     try:

@@ -79,6 +79,7 @@ from rememberstack.model import ProviderAccountingError
 from rememberstack.model import ProviderCallError
 from rememberstack.model import ProviderCallUsage
 from rememberstack.model import ProviderInvalidResponseError
+from rememberstack.model.model_provider import ProviderEmbeddingInputRejected
 from rememberstack.ports.cost_meter import CostMeterPort
 from rememberstack.ports.p1_index import ENTITY_INPUT_POLICY
 from rememberstack.ports.profile_refresher import ProfileRefreshContendedError
@@ -186,16 +187,22 @@ def request_identity_checks_on(
     before the slot row exists (§4.1 writer order). A new request resets any
     backoff and releases a parked one; with ``keep_existing`` an existing
     request is left as it is (the identity job queueing a stale candidate,
-    §4.2). Rows are written in ``entity_id`` order, so concurrent writers
+    §4.2), and no slot is enqueued when no request was written. Rows are written in ``entity_id`` order, so concurrent writers
     lock them in one global order.
     """
     ids = sorted(set(entity_ids), key=lambda value: value.int)
     if not ids:
         return
-    connection.execute(
-        _INSERT_REQUESTS if keep_existing else _UPSERT_REQUESTS,
-        {"deployment_id": deployment_id, "entity_ids": ids},
-    )
+    if keep_existing:
+        written = connection.execute(
+            _INSERT_REQUESTS, {"deployment_id": deployment_id, "entity_ids": ids}
+        ).rowcount
+        if written == 0:
+            return  # every request existed and keeps its own schedule
+    else:
+        connection.execute(
+            _UPSERT_REQUESTS, {"deployment_id": deployment_id, "entity_ids": ids}
+        )
     enqueue_identity_slot_on(
         connection=connection, deployment_id=deployment_id, interval_s=interval_s
     )
@@ -425,14 +432,14 @@ def apply_star_rule(
     *,
     edges: Mapping[tuple[UUID, UUID], float],
     age: Mapping[UUID, tuple[datetime, int]],
-    attempt: Callable[[tuple[UUID, UUID], UUID], StarStatus],
+    attempt: Callable[[tuple[UUID, UUID]], StarStatus],
 ) -> dict[tuple[UUID, UUID], StarStatus]:
     """Choose at most one anchor merge per component (§8.2 rule 2).
 
     ``edges`` maps each merge-worthy pair to its ``p_same``; ``age`` orders
     roots oldest first (``created_at``, then id). The anchor of a component is
     its oldest root. Its pairs are tried best ``p_same`` first (ties by the
-    other root's id) through ``attempt(pair, anchor)``, which returns
+    other root's id) through ``attempt(pair)``, which returns
     ``merged``, ``refused`` (now a review proposal), ``skipped`` (stale) or
     ``excluded`` (a cannot-link appeared). After a merge every other pair of
     the component waits for a later run. When every anchor pair was refused
@@ -459,7 +466,7 @@ def apply_star_rule(
         merged = False
         stale = False
         for edge in anchor_edges:
-            result = attempt(edge, anchor)
+            result = attempt(edge)
             status[edge] = result
             if result == "merged":
                 merged = True
@@ -659,7 +666,7 @@ class IdentityBacklog:
     requests: int
     due: int
     parked: int
-    oldest_requested_at: datetime | None
+    oldest_age_s: float | None
 
 
 @dataclass(frozen=True)
@@ -719,16 +726,10 @@ class _Request:
 
 @dataclass(frozen=True)
 class _BuiltStates:
-    """Pair states plus the roots whose pairs must wait (§7.1)."""
+    """Pair states plus the roots whose salient facts await a withdrawal (§7.1)."""
 
     states: dict[tuple[UUID, UUID], dict[str, object]]
-    unattested: frozenset[UUID]
     pending: frozenset[UUID]
-
-    @property
-    def held(self) -> frozenset[UUID]:
-        """Roots whose pairs are neither asked nor acted on in this run."""
-        return self.unattested | self.pending
 
 
 @dataclass
@@ -754,6 +755,8 @@ class _RunState:
     candidates: dict[tuple[UUID, UUID], _Verdict] = field(default_factory=dict)
     ages: dict[UUID, tuple[datetime, int]] = field(default_factory=dict)
     unreached: set[tuple[UUID, UUID]] = field(default_factory=set)
+    unhealthy: set[UUID] = field(default_factory=set)
+    failed_calls: dict[str, str] = field(default_factory=dict)
     heals: int = 0
 
 
@@ -821,7 +824,18 @@ class IdentityConvergence:
             processing_id=processing_id
         )
         stop = yielded
-        while not stop and time.monotonic() < state.deadline:
+        while not stop:
+            if time.monotonic() >= state.deadline:
+                # the budget ends between batches: stopped early when a due
+                # request is still waiting (a plain read, nothing is taken)
+                state.report.stopped_early = state.report.stopped_early or bool(
+                    self._take_batch(
+                        deployment_id=deployment_id,
+                        taken=state.taken,
+                        ignore_retry_after=ignore_retry_after,
+                    )
+                )
+                break
             batch = self._take_batch(
                 deployment_id=deployment_id,
                 taken=state.taken,
@@ -898,41 +912,72 @@ class IdentityConvergence:
             else:
                 heal.append(request.entity_id)
         if heal:
+            state.unhealthy.update(heal)
             self._heal(deployment_id=deployment_id, entity_ids=tuple(heal), state=state)
         if not sources:
             return False
         roots, pairs = self._nominate(deployment_id=deployment_id, sources=sources)
+        # Classify every taken root and every candidate once, up front (§4.2
+        # step 2): a root is healthy when its published hash attests the
+        # profile input rendered from its current salient facts. Only healthy
+        # taken roots are sources; the salient facts are reused for the states.
+        involved = sorted(
+            {source for source in sources if source in roots}
+            | {node for key in pairs for node in key},
+            key=lambda value: value.int,
+        )
+        salient = self._load_salient(deployment_id=deployment_id, root_ids=involved)
+        unattested = frozenset(
+            root_id
+            for root_id in involved
+            if _profile_input_hash(
+                canonical_name=roots[root_id].canonical_name,
+                statements=tuple(fact.statement for fact in salient.get(root_id, ())),
+            )
+            != roots[root_id].profile_hash
+        )
+        state.stale.update(unattested)
+        # a taken root found stale anywhere in the run never completes in it
+        state.unhealthy.update(unattested & state.taken)
+        for key in list(pairs):
+            pairs[key].sources -= unattested
+            if not pairs[key].sources:
+                del pairs[key]
         for source in sources:
             source_root = roots.get(source)
             if source_root is None:
                 # merged or retired since the batch was resolved: its survivor
                 # carries its own request (§4.2 step 2)
                 state.complete_now.add(source)
-            elif source_root.profiled:
+            elif source_root.profiled and source not in unattested:
                 state.pending_pairs.setdefault(source, set())
-            # else: a concurrent refresh cleared it after it was resolved; the
-            # request stays untouched, so the next run heals and checks it.
+            # else: unprofiled by a concurrent refresh, or stale: the request
+            # stays, so the heal below or the next run repairs and checks it.
         for key, pair in pairs.items():
             for source in pair.sources:
                 state.pending_pairs.setdefault(source, set()).add(key)
         for root in roots.values():
             state.ages[root.entity_id] = (root.created_at, root.entity_id.int)
         state.report.pairs_nominated += len(pairs)
-        if not pairs:
-            return False
-        stop = self._decide_pairs(
-            deployment_id=deployment_id,
-            roots=roots,
-            pairs=pairs,
-            state=state,
-            meter=meter,
+        stop = (
+            self._decide_pairs(
+                deployment_id=deployment_id,
+                roots=roots,
+                pairs=pairs,
+                unattested=unattested,
+                salient=salient,
+                state=state,
+                meter=meter,
+            )
+            if pairs
+            else False
         )
-        # A root whose published profile no longer attests its facts (for
-        # example a relation to an entity a merge renamed) is repaired under
-        # its own request (§4.2 step 2): one this run took is refreshed like a
-        # missing profile, and the publication re-queues it; a candidate it
-        # did not take is only queued, keeping its published profile until
-        # its own request is taken.
+        # A stale root (for example one whose relation renders an entity a
+        # merge renamed) is repaired under its own request (§4.2 step 2): one
+        # this run took is refreshed like a missing profile while the budget
+        # lasts, and the publication re-queues it; a candidate it did not take
+        # is only queued, keeping its published profile until its own request
+        # is taken.
         stale = sorted(state.stale, key=lambda value: value.int)
         state.stale.clear()
         self._queue_candidates(
@@ -943,13 +988,32 @@ class IdentityConvergence:
             root for root in stale if root in state.taken and root not in state.repaired
         )
         if repair and time.monotonic() >= state.deadline:
-            # the budget is spent: the stale roots stay held and are found
-            # again by the next run (§4.2)
+            # the budget is spent: the stale roots keep their requests, due,
+            # for the next run (§4.2)
             state.report.stopped_early = True
         elif repair:
             state.repaired.update(repair)
             self._heal(deployment_id=deployment_id, entity_ids=repair, state=state)
         return stop
+
+    def _load_salient(
+        self, *, deployment_id: UUID, root_ids: list[UUID]
+    ) -> dict[UUID, Any]:
+        """The salient facts of the batch's roots, in one statement."""
+        from rememberstack.spine.profile_refresher import (  # noqa: PLC0415
+            load_salient_fact_rows_many,
+        )
+
+        if not root_ids:
+            return {}
+        with self._engine.connect() as connection:
+            return dict(
+                load_salient_fact_rows_many(
+                    connection=connection,
+                    deployment_id=deployment_id,
+                    entity_ids=tuple(root_ids),
+                )
+            )
 
     def _queue_candidates(
         self, *, deployment_id: UUID, entity_ids: tuple[UUID, ...]
@@ -990,7 +1054,9 @@ class IdentityConvergence:
         entity without evidence has nothing to compare and its request
         completes in this run; contention leaves the request for the next run.
         Unchanged profiles are skipped by the refresher. A provider failure
-        backs off the healed requests (§4.3). Each heal of a run has its own
+        backs off the healed requests (§4.3); when the embedder rejects one
+        input of a multi-entity heal, each entity is healed alone, so only the
+        rejected one backs off. Each heal of a run has its own
         call-key ordinal, so two heals of one attempt are two ledger receipts.
         """
         state.heals += 1
@@ -1002,6 +1068,20 @@ class IdentityConvergence:
                 call_key=f"profile:identity_heal:{state.heals}",
             )
         except ProfileRefreshContendedError:  # error-contract: expected retry next run
+            return
+        except ProviderEmbeddingInputRejected:  # error-contract: expected retry
+            if len(entity_ids) > 1:
+                # one input was rejected: heal each entity alone, so only the
+                # rejected one backs off
+                for entity_id in entity_ids:
+                    self._heal(
+                        deployment_id=deployment_id,
+                        entity_ids=(entity_id,),
+                        state=state,
+                    )
+                return
+            for entity_id in entity_ids:
+                state.failed.setdefault(entity_id, "identity_profile_heal_failed")
             return
         except ProviderCallError:  # error-contract: expected per-request backoff
             for entity_id in entity_ids:
@@ -1029,6 +1109,8 @@ class IdentityConvergence:
         by_source: dict[UUID, dict[UUID, tuple[float, set[str]]]] = {
             source: {} for source in sources
         }
+        # every spelling neighbour, best first; capped after the filter below
+        spelled: dict[UUID, list[UUID]] = {source: [] for source in sources}
         with self._engine.begin() as connection:
             all_lemmas = sorted(
                 {lemma for values in sources.values() for lemma in values}
@@ -1056,8 +1138,7 @@ class IdentityConvergence:
                         if root_id != source and similarity > best.get(root_id, -1.0):
                             best[root_id] = similarity
                 ranked = sorted(best.items(), key=lambda item: (-item[1], item[0].int))
-                for root_id, similarity in ranked[: settings.name_candidates]:
-                    by_source[source][root_id] = (similarity, {"spelling"})
+                spelled[source] = [root_id for root_id, _ in ranked]
             if settings.vector_candidates > 0:
                 nearest: dict[UUID, list[tuple[float, int, UUID]]] = {}
                 for source_id, candidate_id, similarity in connection.execute(
@@ -1086,7 +1167,9 @@ class IdentityConvergence:
                         else:
                             entry[1].add("vector")
             involved = sorted(
-                set(sources) | {c for found in by_source.values() for c in found},
+                set(sources)
+                | {c for found in by_source.values() for c in found}
+                | {c for found in spelled.values() for c in found},
                 key=lambda value: value.int,
             )
             roots = _load_roots(
@@ -1105,22 +1188,34 @@ class IdentityConvergence:
                 deployment_id=deployment_id,
                 member_root=member_root,
             )
+
+        def eligible(source: UUID, candidate: UUID) -> bool:
+            # §5 step 3: the same closure, a profile-less root and a
+            # cannot-linked pair are never nominated
+            candidate_root = roots.get(candidate)
+            return (
+                candidate_root is not None
+                and candidate_root.profiled
+                and candidate != source
+                and canonical_pair(source, candidate) not in excluded
+            )
+
         pairs: dict[tuple[UUID, UUID], _Pair] = {}
-        for source, found in by_source.items():
+        for source in sources:
             source_root = roots.get(source)
             if source_root is None or not source_root.profiled:
                 continue
-            for candidate, (_similarity, nominated_by) in found.items():
-                candidate_root = roots.get(candidate)
-                if (
-                    candidate_root is None
-                    or not candidate_root.profiled
-                    or candidate == source
-                ):
-                    continue
+            # spelling: filter first, then keep the best name_candidates
+            named = [c for c in spelled[source] if eligible(source, c)]
+            nominated: dict[UUID, set[str]] = {
+                candidate: {"spelling"}
+                for candidate in named[: settings.name_candidates]
+            }
+            for candidate, (_similarity, nominated_by) in by_source[source].items():
+                if eligible(source, candidate):
+                    nominated.setdefault(candidate, set()).update(nominated_by)
+            for candidate, nominated_by in nominated.items():
                 key = canonical_pair(source, candidate)
-                if key in excluded:
-                    continue
                 pair = pairs.setdefault(key, _Pair(low=key[0], high=key[1]))
                 pair.nominated_by.update(nominated_by)
                 pair.sources.add(source)
@@ -1132,10 +1227,17 @@ class IdentityConvergence:
         deployment_id: UUID,
         roots: dict[UUID, _Root],
         pairs: dict[tuple[UUID, UUID], _Pair],
+        unattested: frozenset[UUID],
+        salient: Mapping[UUID, Any],
         state: _RunState,
         meter: CostMeterPort,
     ) -> bool:
         """Cached lookup, Jev for the rest, then one fenced apply statement (§4.2).
+
+        A pair touching a root whose published hash does not attest its
+        current facts (``unattested``) is neither asked nor acted on, not even
+        from a cached verdict: it is deferred to that root's own request,
+        which re-nominates it once healed.
 
         A pair's decision state is its two roots' published profile hashes
         and alias digests under the configured question and settings (§6): a
@@ -1179,6 +1281,8 @@ class IdentityConvergence:
                 for key in keys
             }
             for key in keys:
+                if key[0] in unattested or key[1] in unattested:
+                    continue  # deferred to the stale root's own request
                 row = cached_rows.get(key)
                 decision_state = decision_states[key]
                 if (
@@ -1210,34 +1314,23 @@ class IdentityConvergence:
                     deployment_id=deployment_id,
                     roots=roots,
                     aliases=aliases,
+                    salient=salient,
                     keys=to_ask,
                 )
                 if to_ask
-                else _BuiltStates(
-                    states={}, unattested=frozenset(), pending=frozenset()
-                )
+                else _BuiltStates(states={}, pending=frozenset())
             )
-        # Ask-time holds: a root whose published hash does not attest its
-        # current facts waits for its refresh (which this batch requests,
-        # §4.2 step 2), and one with a salient fact awaiting an archive's
-        # withdrawal waits for that. Their pairs are not asked and stay
-        # unreached. A pair held only by stale roots is left to those roots'
-        # own requests (a taken one is healed below, one this run did not take
-        # is queued), which re-nominate it once healed (§4.2), so it does not
-        # hold a source that is not itself stale.
-        state.stale.update(built.unattested)
-        deferred = {
-            key
-            for key in to_ask
-            if (held := [node for node in key if node in built.held])
-            and all(
-                node in built.unattested and node not in built.pending for node in held
-            )
-        }
+        # A pair touching a stale root is left to that root's own request (a
+        # taken one is healed by this batch, one this run did not take is
+        # queued), which re-nominates it once healed (§4.2), so it does not
+        # hold its source. A root with a salient fact awaiting an archive's
+        # withdrawal waits for that: its pairs are not asked and stay
+        # unreached.
+        deferred = {key for key in keys if key[0] in unattested or key[1] in unattested}
         to_ask = [
             key
             for key in to_ask
-            if key[0] not in built.held and key[1] not in built.held
+            if key[0] not in built.pending and key[1] not in built.pending
         ]
         state.report.pairs_cached += len(usable)
         asked, failures, stop, accounting_error = self._ask(
@@ -1302,8 +1395,7 @@ class IdentityConvergence:
             verdict = usable.get(key)
             if verdict is None and key in deferred:
                 for source in pairs[key].sources:
-                    if source not in built.held:
-                        state.pending_pairs.get(source, set()).discard(key)
+                    state.pending_pairs.get(source, set()).discard(key)
             if verdict is None or (key in writing and key not in written):
                 # No usable verdict (the call failed or was never made) or one
                 # whose apply was refused (a root changed or another run wrote
@@ -1518,6 +1610,7 @@ class IdentityConvergence:
         limit = self._settings.jev_concurrency
         questions = identity_question()
         queue: list[tuple[tuple[UUID, UUID], str, str, tuple[str, ...]]] = []
+        failures: dict[tuple[UUID, UUID], str] = {}
         for key in keys:
             key_hash = self._key_hash(key=key, roots=roots)
             pair_state_hash = decision_states[key]
@@ -1527,10 +1620,14 @@ class IdentityConvergence:
                 for order in orders
             )
             if call_keys[0] in state.invoked:
-                continue  # asked on this decision state earlier in the run, and failed
+                # asked on this decision state earlier in the run: a pair whose
+                # call failed then fails the same way for this source
+                code = state.failed_calls.get(call_keys[0])
+                if code is not None:
+                    failures[key] = code
+                continue
             queue.append((key, key_hash, pair_state_hash, call_keys))
         answers: dict[tuple[UUID, UUID], dict[int, tuple[PairAnswer, str]]] = {}
-        failures: dict[tuple[UUID, UUID], str] = {}
         stop = False
         accounting_error: ProviderAccountingError | None = None
         pending: dict[
@@ -1614,6 +1711,9 @@ class IdentityConvergence:
                     if index == 0 and width == 2:
                         # the reverse order follows only a valid forward answer
                         calls.appendleft((key, 1, reverse_keys[key]))
+        for key, _, _, call_keys in queue:
+            if key in failures:
+                state.failed_calls[call_keys[0]] = failures[key]
         verdicts: dict[tuple[UUID, UUID], _Verdict] = {}
         for key, key_hash, pair_state_hash, _ in queue:
             found = answers.get(key, {})
@@ -1653,6 +1753,7 @@ class IdentityConvergence:
         deployment_id: UUID,
         roots: Mapping[UUID, _Root],
         aliases: Mapping[UUID, tuple[str, ...]],
+        salient: Mapping[UUID, Any],
         keys: list[tuple[UUID, UUID]],
     ) -> "_BuiltStates":
         """Build the state Jev is asked on, for the pairs about to be asked (§7.1).
@@ -1663,30 +1764,18 @@ class IdentityConvergence:
         published summary, the salient facts the profile hash attests, and as
         linking facts those salient relations of either root whose other end
         lies in the other root's closure. ``sources`` are illustrative claims
-        read at ask time.
+        read at ask time. ``salient`` are the salient facts the batch loaded
+        when it classified its roots; every root here is attested by them.
 
-        Also reports two kinds of roots whose pairs are not asked (§7.1). *Unattested* roots: their published profile hash does not
-        attest the salient facts loaded now (their profile input, rendered
-        from these facts exactly as the refresher renders it, hashes
-        differently), so a fact committed before its profile refresh would
-        reach Jev under the old hash; a refresh repairs them. *Pending* roots:
-        some salient fact has no supporting claim that is current testimony,
+        Also reports *pending* roots, whose pairs are not asked (§7.1): some
+        salient fact has no supporting claim that is current testimony,
         eligible under D153 and in an unarchived, undeleted document, for
         example while an archive's finalizer has not yet withdrawn its
         testimony; the withdrawal's recount and refresh re-queue them.
         """
-        from rememberstack.spine.profile_refresher import (  # noqa: PLC0415
-            load_salient_fact_rows_many,
-        )
-
         settings = self._settings
         limit = settings.max_chars_per_text
         root_ids = sorted({node for key in keys for node in key}, key=lambda v: v.int)
-        salient = load_salient_fact_rows_many(
-            connection=connection,
-            deployment_id=deployment_id,
-            entity_ids=tuple(root_ids),
-        )
         source_facts = [
             (fact.kind, fact.fact_id)
             for root_id in root_ids
@@ -1756,15 +1845,6 @@ class IdentityConvergence:
                     limit=limit,
                 ),
             )
-        unattested = frozenset(
-            root_id
-            for root_id in root_ids
-            if _profile_input_hash(
-                canonical_name=roots[root_id].canonical_name,
-                statements=tuple(fact.statement for fact in salient.get(root_id, ())),
-            )
-            != roots[root_id].profile_hash
-        )
         pending = frozenset(
             root_id
             for root_id in root_ids
@@ -1773,7 +1853,7 @@ class IdentityConvergence:
                 for fact in salient.get(root_id, ())
             )
         )
-        return _BuiltStates(states=states, unattested=unattested, pending=pending)
+        return _BuiltStates(states=states, pending=pending)
 
     # -- merge phase (§8.2) ----------------------------------------------------
 
@@ -1783,8 +1863,8 @@ class IdentityConvergence:
             key: verdict.answer.p_same for key, verdict in state.candidates.items()
         }
 
-        def attempt(key: tuple[UUID, UUID], anchor: UUID) -> StarStatus:
-            del anchor  # the survivor is the older root, which the anchor always is
+        def attempt(key: tuple[UUID, UUID]) -> StarStatus:
+            # the survivor is the older root, which the anchor always is
             if time.monotonic() >= state.deadline:
                 # the budget is spent: untried pairs stay queued (§4.2)
                 state.report.stopped_early = True
@@ -1811,6 +1891,12 @@ class IdentityConvergence:
         sources' requests for a fresh decision.
         """
         from rememberstack.spine.identity_merges import apply_merge  # noqa: PLC0415
+        from rememberstack.spine.identity_merges import (  # noqa: PLC0415
+            LOCK_IDENTITY_EXCLUSIVE,
+        )
+        from rememberstack.spine.identity_merges import (  # noqa: PLC0415
+            LOCK_MERGE_ENTITIES,
+        )
         from rememberstack.spine.profile_refresher import (  # noqa: PLC0415
             profile_refresh_targets,
         )
@@ -1818,12 +1904,14 @@ class IdentityConvergence:
         merge_id: UUID | None = None
         with self._engine.begin() as connection:
             connection.execute(
-                _LOCK_IDENTITY_EXCLUSIVE, {"key": f"{deployment_id}:identity-epoch"}
+                LOCK_IDENTITY_EXCLUSIVE, {"key": f"{deployment_id}:identity-epoch"}
             )
+            # the two rows in id order FOR NO KEY UPDATE, the lock apply_merge
+            # takes too (§8.2 step 2, §12)
             rows = {
                 UUID(str(row["entity_id"])): row
                 for row in connection.execute(
-                    _LOCK_PAIR_ENTITIES,
+                    LOCK_MERGE_ENTITIES,
                     {
                         "deployment_id": deployment_id,
                         "entity_ids": [verdict.low, verdict.high],
@@ -1840,11 +1928,13 @@ class IdentityConvergence:
                 or high_row["embedding_text_hash"] != verdict.high_profile_hash
             ):
                 return "skipped"
-            members = _closure_members(
+            locked = _load_roots(
                 connection=connection,
                 deployment_id=deployment_id,
                 root_ids=[verdict.low, verdict.high],
+                embedding_model=self._embedding_model,
             )
+            members = {root: locked[root].members for root in locked}
             member_root = {m: root for root, ms in members.items() for m in ms}
             if canonical_pair(verdict.low, verdict.high) in _excluded_root_pairs(
                 connection=connection,
@@ -1874,18 +1964,7 @@ class IdentityConvergence:
                     deployment_id=deployment_id,
                     verdicts=[verdict],
                     observed={key: verdict.decided_at},
-                    roots={
-                        root: _Root(
-                            entity_id=root,
-                            created_at=rows[root]["created_at"],
-                            canonical_name="",
-                            profile_summary=None,
-                            profile_hash=rows[root]["embedding_text_hash"],
-                            profiled=True,
-                            members=members[root],
-                        )
-                        for root in key
-                    },
+                    roots=locked,
                     blocked_by={key: blocked_by},
                     state=state,
                 )
@@ -2055,6 +2134,8 @@ class IdentityConvergence:
             if entity_id in state.complete_now:
                 done.append(entity_id)
                 continue
+            if entity_id in state.unhealthy:
+                continue  # unprofiled or stale in this run: its heal re-checks it
             pending = state.pending_pairs.get(entity_id)
             if pending is None:
                 continue  # healed or contended: the next run checks it
@@ -2164,8 +2245,19 @@ class IdentityConvergence:
         return released
 
     def backlog(self, *, deployment_id: UUID) -> IdentityBacklog:
-        """Request-set size, due and parked counts and the oldest request."""
-        return identity_backlog(engine=self._engine, deployment_id=deployment_id)
+        """Request-set size, due and parked counts and the oldest request's age."""
+        with self._engine.connect() as connection:
+            row = (
+                connection.execute(IDENTITY_BACKLOG, {"deployment_id": deployment_id})
+                .mappings()
+                .one()
+            )
+        return IdentityBacklog(
+            requests=row["requests"],
+            due=row["due"],
+            parked=row["parked"],
+            oldest_age_s=row["oldest_age_s"],
+        )
 
 
 class IdentityConvergenceHeldError(Exception):
@@ -2193,22 +2285,6 @@ def identity_convergence_held(*, engine: Engine, deployment_id: UUID) -> bool:
         return hold_window_reviews_on(
             connection=connection, deployment_id=deployment_id
         )
-
-
-def identity_backlog(*, engine: Engine, deployment_id: UUID) -> IdentityBacklog:
-    """Read the needs-check set's counters for ``inspect`` and the settle loop."""
-    with engine.connect() as connection:
-        row = (
-            connection.execute(_BACKLOG, {"deployment_id": deployment_id})
-            .mappings()
-            .one()
-        )
-    return IdentityBacklog(
-        requests=int(row["requests"]),
-        due=int(row["due"]),
-        parked=int(row["parked"]),
-        oldest_requested_at=row["oldest"],
-    )
 
 
 @dataclass(frozen=True)
@@ -2427,20 +2503,6 @@ def _load_roots(
         )
         for root_id, row in columns.items()
         if row["status"] == "active"
-    }
-
-
-def _closure_members(
-    *, connection: Connection, deployment_id: UUID, root_ids: list[UUID]
-) -> dict[UUID, tuple[UUID, ...]]:
-    grouped: dict[UUID, set[UUID]] = {root_id: {root_id} for root_id in root_ids}
-    for root_id, member_id in connection.execute(
-        _SELECT_CLOSURE_MEMBERS, {"deployment_id": deployment_id, "root_ids": root_ids}
-    ):
-        grouped.setdefault(UUID(str(root_id)), set()).add(UUID(str(member_id)))
-    return {
-        root_id: tuple(sorted(found, key=lambda v: v.int))
-        for root_id, found in grouped.items()
     }
 
 
@@ -2680,24 +2742,6 @@ _ROOTS_WITH_MEMBERS_SQL = """
 """
 
 _SELECT_ROOTS_WITH_MEMBERS = text(_ROOTS_WITH_MEMBERS_SQL)
-
-_SELECT_CLOSURE_MEMBERS = text(
-    """
-    WITH RECURSIVE members(root_id, entity_id, path) AS (
-      SELECT requested.entity_id, requested.entity_id, ARRAY[requested.entity_id]
-      FROM unnest(CAST(:root_ids AS uuid[])) AS requested(entity_id)
-      UNION ALL
-      SELECT members.root_id, child.entity_id, members.path || child.entity_id
-      FROM members
-      JOIN entities child
-        ON child.deployment_id = :deployment_id
-       AND child.merged_into = members.entity_id
-       AND child.status = 'merged'
-      WHERE NOT child.entity_id = ANY(members.path)
-    )
-    SELECT root_id, entity_id FROM members
-    """
-)
 
 _SELECT_EFFECTIVE_EXCLUSIONS = text(
     """
@@ -2963,7 +3007,7 @@ def _apply_verdicts_sql() -> str:
        AND q.candidate -> 'absorbed_ids' = jsonb_build_array(ends.absorbed)
       WHERE q.deployment_id = :deployment_id
         AND q.item_kind = 'merge_cluster'
-        AND q.status = 'pending'
+        AND q.status IN ('pending', 'deferred')
         AND q.candidate ->> 'origin' = 'identity_pair'
       GROUP BY q.review_id
     ), targets AS (
@@ -2981,7 +3025,7 @@ def _apply_verdicts_sql() -> str:
       SET status = 'auto_resolved', verdict_note = locked.note, resolved_at = now()
       FROM locked
       WHERE q.review_id = locked.review_id
-        AND q.status = 'pending'
+        AND q.status IN ('pending', 'deferred')
       RETURNING q.review_id
     )
     SELECT 'pair' AS kind, applied.low, applied.high, applied.written_at
@@ -3054,27 +3098,6 @@ _SELECT_PAIR_VERDICT = text(
     """
 )
 
-_LOCK_IDENTITY_EXCLUSIVE = text(
-    "SELECT pg_advisory_xact_lock(hashtextextended(:key, 0))"
-)
-
-_LOCK_PAIR_ENTITIES = text(
-    """
-    SELECT entity_id, status::text AS status, embedding_text_hash, created_at
-    FROM entities
-    WHERE deployment_id = :deployment_id
-      AND entity_id = ANY(CAST(:entity_ids AS uuid[]))
-    ORDER BY entity_id
-    FOR NO KEY UPDATE
-    """
-)
-"""The merge transaction's re-read of its two entities (§8.2 step 2).
-
-A merge rewrites ``status`` and ``merged_into``, not a key column, so foreign-key
-inserts that hold ``FOR KEY SHARE`` on either entity are not blocked and
-cannot deadlock with it; it still serializes with every other ``entities``
-row writer.
-"""
 
 _COUNT_CLOSURE_DOCUMENTS = text(
     """
@@ -3208,13 +3231,20 @@ _FINAL_CHECK = text(
 )
 """Due and backing-off unparked requests, read after the in-flight check (§4.1)."""
 
-_BACKLOG = text(
+IDENTITY_BACKLOG = text(
     """
-    SELECT count(*) AS requests,
-           count(*) FILTER (WHERE parked_at IS NULL AND retry_after <= now()) AS due,
-           count(*) FILTER (WHERE parked_at IS NOT NULL) AS parked,
-           min(requested_at) AS oldest
+    SELECT count(*)::int AS requests,
+           (count(*) FILTER (
+              WHERE parked_at IS NULL AND retry_after <= now()))::int AS due,
+           (count(*) FILTER (WHERE parked_at IS NOT NULL))::int AS parked,
+           -- now() is this statement's transaction start; a request committed
+           -- by a writer that began later is younger than that instant: age 0.
+           CASE WHEN min(requested_at) IS NOT NULL THEN
+             greatest(0.0, CAST(extract(epoch FROM now() - min(requested_at))
+                                AS double precision))
+           END AS oldest_age_s
     FROM identity_check_requests
     WHERE deployment_id = :deployment_id
     """
 )
+"""The needs-check set's counters, for ``inspect`` and the settle loop (§10)."""

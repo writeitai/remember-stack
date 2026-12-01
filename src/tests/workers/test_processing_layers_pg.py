@@ -314,6 +314,7 @@ class _LayerRig:
             engine=engine, embedding_model=P1Settings().embedding_model
         )
         profiles = EntityProfileRefresher(
+            identity_interval_s=60.0,
             engine=engine,
             model_provider=self.provider,
             embedding_model=P1Settings().embedding_model,
@@ -452,7 +453,9 @@ class _LayerRig:
             stage=PipelineStage.RECONCILE,
             handler=ReconcileHandler(
                 catalog=LifecycleCatalog(engine=engine),
-                review_queue=ReviewQueue(engine=engine, profile_refresher=profiles),
+                review_queue=ReviewQueue(
+                    identity_interval_s=60.0, engine=engine, profile_refresher=profiles
+                ),
                 profile_refresher=profiles,
                 chunker_version=generation,
             ),
