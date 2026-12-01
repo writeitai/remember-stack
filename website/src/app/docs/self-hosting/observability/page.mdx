@@ -92,6 +92,7 @@ The main places the engine logs:
 | A run finishes after losing its lease | `worker_lease_lost` | WARNING |
 | A model provider call fails on a request (503) | `provider_call_failed` | ERROR |
 | A transient object-store call fails on an HTTP request or in-process MCP write/archive (503; metadata-only fields including `provider_status_code`, no traceback) | `object_store_unavailable` | ERROR |
+| In-process MCP archive or unarchive committed, then corpus publication failed (500; fixed message, the publisher's diagnostic is not chained) | `archive_publication_failed` | ERROR |
 | A live graph query times out or loses its connection (503) | `graph_query_failed` | ERROR |
 | A live graph result no longer matches its rows (503) | `graph_hydration_mismatch` | ERROR |
 | The live graph has no free slot (503) | `graph_capacity_exhausted` | WARNING |

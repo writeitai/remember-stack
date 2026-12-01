@@ -237,6 +237,7 @@ deployment sent its own code — a SQL query code from the tables above, or
 | `rate_limited`, `concurrency_limited` | 429 | yes | Wait retry_after seconds (if given), then retry; do not retry sooner. Lower the request rate or run fewer calls at once. |
 | SQL query codes | as sent, or `null` when refused before sending | for `quota_exceeded`, `concurrency_exceeded`, timeouts and store codes | Retry later with back-off. / Read the detail and fix the query or its arguments. |
 | `object_store_unavailable` | 503 | yes | Back off on reads. For ingest, archive and unarchive, follow the tool's [write-outcome guidance](/docs/reference/mcp#write-outcomes). |
+| `archive_publication_failed` | 500 | yes | In-process MCP only: the archive or unarchive state change committed, and corpus publication failed afterwards. Do not resend; check the document's current archive state, as the tool's [write-outcome guidance](/docs/reference/mcp#write-outcomes) says. |
 | `engine_client_error` | the HTTP status (4xx) | no | Read the detail; fix the call. Do not retry it unchanged. |
 | `engine_unavailable` | the HTTP status (5xx) | yes | Back off on reads. For ingest, archive and unarchive, check the target and report the uncertain outcome. |
 | `transport_error` | 0 | yes | Back off on reads and check the deployment URL and network. Report uncertain write outcomes. |
