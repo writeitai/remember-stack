@@ -7947,7 +7947,7 @@ deployment's values into another's work.
      object unless a content keeps the key as its raw object (only the engine knows; a
      refused re-registration of a registered key keeps it), so refused uploads do not stay
      in storage unbilled. Storage and database failures delete nothing, so a retry can
-     succeed (*amended 2026-12-01, [D165 §6.1](plan/designs/object_store_unavailable_design.md#61-what-a-retry-guarantees-and-what-it-does-not) point 6: only for failures while the key is streamed and classified, before any refusal or commit. A refusal deletes the key and stays the raised error even if that cleanup fails; after a post-commit cleanup failure the registration completed, the registered version is authoritative, and the key may be gone*). `UploadIngestor.discard_unregistered(deployment_id, key) -> bool` applies the
+     succeed (*amended 2026-12-01, [D165 §6.2](plan/designs/object_store_unavailable_design.md#62-direct-upload-registration-ingest_stored-d147-in-process): only for failures while the key is streamed and classified. A refusal or an `erasing` forget deletes the key and stays the raised error even if that cleanup fails; after a post-commit cleanup failure the registration completed, the registered version is authoritative, and the key may be gone*). `UploadIngestor.discard_unregistered(deployment_id, key) -> bool` applies the
      same rule on its own, for a host sweeping uploads that were abandoned before
      registration (unregistered bytes would escape hard forget): it deletes the object
      unless a content keeps the key and returns whether it did. The caller serializes
@@ -8962,9 +8962,8 @@ is recorded separately as an unchosen proposal with its adoption trigger.
 ## D165. Classify transient object-store failures as `ObjectStoreUnavailableError`
 
 **Status:** accepted; implemented. **Date:** 2026-11-29. **Amended 2026-12-01 (proposed):** the
-"retrying `POST /ingest` is safe" clause below holds only within the retry contract in the note at
-the end of this entry (keyless retries replay exactly only for one serialized writer per lineage;
-keyed retries commit at most one version per key; concurrent writers are not ordered).
+"retrying `POST /ingest` is safe" clause below is replaced by the retry contract in the note at the
+end of this entry.
 **Extends:** D158 (adds the HTTP and in-process MCP `object_store_unavailable` boundaries).
 **Refines:** D155 / E0 object-store adapter contract.
 
@@ -9000,7 +8999,7 @@ maps it to the same retryable `ToolError`. Workers (`workers/base.py`) keep it r
 `ObjectStoreUnavailableError` to `_dependency_unavailable` so storage outages use `WorkLedger`'s
 staggered dependency backoff (forget sweeps in `workers/forget.py` catch it to record
 `"ObjectStoreUnavailableError"` in public `last_error` and schedule their own retries). Retrying a
-failed `POST /ingest` is safe (*qualified by the 2026-12-01 amendment below*) because keyless and lineage-addressed ingest are idempotent by content
+failed `POST /ingest` is safe (*historical: replaced by the 2026-12-01 amendment below*) because keyless and lineage-addressed ingest are idempotent by content
 (D55) and conditional `write_bytes` tolerates an existing key (`ObjectAlreadyExistsError`); a `503`
 can still arrive after commit (during post-commit `_release_unretained`), in which case the retry
 converges with `created=False` (and in-process `ingest_stored`, not served over HTTP, is not
@@ -9011,20 +9010,22 @@ and component versions are unchanged.
 [Error reporting contract (D158)](plan/designs/error_reporting_contract_design.md) ·
 [E0 files & corpus filesystem](plan/designs/e0_files_design.md)
 
-> **Amended 2026-12-01 (retry contract; proposed).** The "retrying a failed `POST /ingest` is
-> safe" clause above is replaced by this contract. Keyless: a retry is a no-op exactly when
-> the lineage's latest version is live with the same bytes, otherwise it creates a version
-> (a stale replay after another writer's commit included), so keyless retries are exact
-> replays only for one serialized writer per lineage. Keyed (D140): at most one committed
-> version per `version_key` within a retained `doc_id`; a retry creates the version if none
-> owns the key, is a no-op while that version is the live latest, and otherwise answers `409`
-> `version_key_conflict` naming the owner. Usual validation applies in every branch, a no-op
-> retry still applies its declarations, ordering of concurrent writers is the caller's job,
-> and a forget ends the guarantee. A refused retry commits nothing but may recreate a
-> redundant copy under the lineage prefix, which D159 forget purges. `ingest_stored`
-> refusals stay the raised error when their cleanup fails. Both SDKs strictly decode
-> `VersionKeyConflict`; the MCP retry hint is qualified. No request-receipt table.
-> [Design §6.1](plan/designs/object_store_unavailable_design.md#61-what-a-retry-guarantees-and-what-it-does-not)
+> **Amended 2026-12-01 (retry contract; proposed).** The clause above saying that retrying a
+> failed `POST /ingest` is safe is historical. Replacement: ingest has no request identity;
+> every request (a retry or a delayed earlier attempt) is decided on its own when it commits.
+> Without a `version_key` it is a no-op exactly when the lineage's latest version is live with
+> the same bytes, so a keyless retry is a no-op only if every earlier attempt has finished
+> and no other write committed since. With a key (D140) at most one version per key exists
+> within a retained `doc_id`, and a retry creates it, is a no-op while it is the live latest,
+> or answers `409` `version_key_conflict` naming the owner. Callers whose writes can end
+> ambiguously choose the key before the first send and never add one on retry. Usual
+> validation applies, a no-op still applies declarations, concurrent writers are not
+> ordered, a forget ends the guarantee, and an `allow_forgotten` re-add is never replayed
+> blindly. A refused ingest records nothing but may leave a redundant copy under the lineage
+> prefix, which D159 forget purges. `ingest_stored` refusals and `forget_not_complete` stay the
+> raised error when their cleanup fails. The SDKs decode `VersionKeyConflict` strictly, and
+> the MCP retry hint changes accordingly. There is no request-receipt table.
+> [Design §6](plan/designs/object_store_unavailable_design.md#61-what-an-ingest-retry-guarantees-and-what-it-does-not)
 
 ## D166. Periodic identity convergence decided by Jev with a pair decision log
 
