@@ -529,7 +529,8 @@ jobs:
           for service in api worker-convert worker-llm; do
             printf '%s\n' "$running_services" | grep -qx "$service"
           done
-          curl --fail "http://$(docker compose --env-file .env port api 8000)/healthz"
+          endpoint="$(docker compose --env-file .env port api 8000)"
+          curl --fail "http://$endpoint/healthz"
 
       - name: Show service logs after failure
         if: failure()
