@@ -42,7 +42,9 @@ known code at its expected status), and `retryable` (a diagnostic on
 `message`, and a boolean `retryable` in the structured `detail` envelope. Both
 SDKs preserve the wire boolean and an optional string `request_id` from
 `detail`. Both redact the presenting credential from the message and request
-ID, including percent-encoded and JSON-escaped spellings. A malformed outage
+ID, including percent-encoded and JSON-escaped spellings; if the credential can
+still be recovered by URL or JSON decoding, the whole message or request ID is
+replaced with `[redacted]`. A malformed outage
 envelope raises a plain `MemoryApiError` with the actual status and no code or
 retry hint, before host rediscovery or readiness polling. An ordinary admission `429` raises
 `remember.RateLimited`, whose `code` is `rate_limited` or

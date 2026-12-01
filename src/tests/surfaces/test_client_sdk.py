@@ -16,6 +16,7 @@ import httpx
 import pytest
 
 from remember.cli import main as cli_main
+from remember.errors import redact_diagnostic
 from remember.mcp_tools import map_error
 from rememberstack.client import CapabilityReadiness
 from rememberstack.client import ConnectorCreate
@@ -1052,6 +1053,13 @@ def _assert_withheld(*, fixture: dict[str, Any], canary: dict[str, str]) -> None
 
     assert caught.value.request_id == canary["safe_request_id"]
     assert map_error(caught.value).request_id == canary["safe_request_id"]
+
+
+def test_redaction_joins_escaped_surrogate_pairs_beside_a_lone_one() -> None:
+    """An astral key escaped as a surrogate pair is caught, as in JavaScript."""
+    key = "key\U0001f600/rest"
+    escaped = json.dumps(key)[1:-1].replace("/", "\\u002f")
+    assert redact_diagnostic(f"id \\ud800 {escaped}", secrets=(key,)) == "[redacted]"
 
 
 def test_readiness_wait_stops_on_reserved_error_with_oversized_integer() -> None:

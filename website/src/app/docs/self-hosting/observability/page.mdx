@@ -151,7 +151,7 @@ and stack frames, replaces the message with `[redacted]`, and drops request
 data, breadcrumbs, frame locals and extras. Worker attempt events include
 `stage` and `processing_id` tags, plus `lane` when available. Worker failures
 reported as metadata include the original exception class and any safe outage
-fields as tags, and are grouped by those fields. This covers typed storage
+fields as tags, and are grouped by their stage and those fields. This covers typed storage
 outages and failures in corpus publication, corpus reconciliation and forget.
 
 Leave `REMEMBERSTACK_SENTRY_DSN` unset and initialise the SDK in a bootstrap module (see [Where the setup runs](#where-the-setup-runs)):

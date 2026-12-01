@@ -130,7 +130,7 @@ and shows a few lines of setup for each tool:
   ledger transition. Under [D165](object_store_unavailable_design.md#5-worker-classification-srcrememberstackworkersbasepy),
   metadata-only failures yield a synthetic Sentry exception event with the
   exception class and any safe outage fields as tags, grouped by a fingerprint
-  of those fields so unrelated failures do not share one issue. This covers typed storage
+  of the stage and those fields so unrelated failures do not share one issue. This covers typed storage
   outages and failures in corpus publication, corpus reconciliation and forget.
   Operators who want coded logging events can initialise the SDK with its
   logging integration in a custom entrypoint.

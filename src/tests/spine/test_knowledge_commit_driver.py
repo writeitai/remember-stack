@@ -18,6 +18,7 @@ import pytest
 from sqlalchemy import create_engine
 from sqlalchemy import text
 from sqlalchemy.engine import Engine
+from sqlalchemy.exc import DBAPIError
 
 from rememberstack.adapters.selfhost import LocalGitRepository
 from rememberstack.adapters.selfhost.git import KRepositoryMovedError
@@ -786,6 +787,22 @@ def test_a_lost_commit_lease_does_not_replace_the_cycle_error(
     with pytest.raises(KnowledgeCompilationError, match="lease was lost"):
         with graph.control.commit_lease(deployment_id=_DEPLOYMENT_ID):
             pass
+
+
+@pytest.mark.parametrize("cycle_fails", [False, True])
+def test_a_failed_lease_release_never_leaves_the_lock_held(
+    graph: _CompileGraph, monkeypatch: pytest.MonkeyPatch, cycle_fails: bool
+) -> None:
+    """A release that errors before unlocking drops its session, lock included."""
+    with monkeypatch.context() as patch:
+        patch.setattr(knowledge_module, "_RELEASE_COMMIT_LEASE", text("SELECT 1/0"))
+        with pytest.raises(RuntimeError if cycle_fails else DBAPIError):
+            with graph.control.commit_lease(deployment_id=_DEPLOYMENT_ID):
+                if cycle_fails:
+                    raise RuntimeError("simulated cycle failure")
+    # Without the invalidation the pooled session would still hold the lock.
+    with graph.control.commit_lease(deployment_id=_DEPLOYMENT_ID):
+        pass
 
 
 def test_driver_quarantines_direct_body_drift_before_compilation(
