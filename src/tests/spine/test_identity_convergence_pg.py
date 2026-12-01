@@ -503,6 +503,53 @@ def test_state_is_capped_and_truncated_as_specified(database_engine: Engine) -> 
                 ),
                 {"r": uuid4(), "d": _DEPLOYMENT, "s": first, "o": second, "c": n + 1},
             )
+        # every observation of the first entity gets a live supporting claim with
+        # long text and a long document title; they outrank the relations
+        observation_ids = connection.execute(
+            text(
+                "SELECT observation_id FROM observations WHERE subject_entity_id = :e"
+            ),
+            {"e": first},
+        ).scalars()
+        for observation_id in list(observation_ids):
+            doc_id, chunk_id, claim_id = uuid4(), uuid4(), uuid4()
+            seed_live_document_lineage(
+                connection=connection,
+                deployment_id=_DEPLOYMENT,
+                doc_id=doc_id,
+                chunk_ids=(chunk_id,),
+                label=f"d166-cap-{claim_id.hex[:8]}",
+                title=f"conv-26 session with a long title {long}",
+            )
+            connection.execute(
+                text(
+                    "INSERT INTO claims (claim_id, deployment_id, doc_id, chunk_id,"
+                    " claim_text, source_span, char_start, char_end, anchor_ok,"
+                    " window_membership_ok, extractor_version)"
+                    " VALUES (:c, :d, :doc, :chunk, :t, :t, 0, 1, true, true, 'd166')"
+                ),
+                {
+                    "c": claim_id,
+                    "d": _DEPLOYMENT,
+                    "doc": doc_id,
+                    "chunk": chunk_id,
+                    "t": f"Caroline said something long {long}",
+                },
+            )
+            connection.execute(
+                text(
+                    "INSERT INTO observation_evidence (deployment_id, observation_id,"
+                    " claim_id, stance, normalizer_version, doc_id)"
+                    " VALUES (:d, :o, :c, 'supports', 'd166', :doc)"
+                ),
+                {"d": _DEPLOYMENT, "o": observation_id, "c": claim_id, "doc": doc_id},
+            )
+        connection.execute(
+            text(
+                "UPDATE observations SET evidence_count = 10 WHERE subject_entity_id = :e"
+            ),
+            {"e": first},
+        )
     world.publish(first, second)
     world.run()
     state = next(
@@ -523,6 +570,10 @@ def test_state_is_capped_and_truncated_as_specified(database_engine: Engine) -> 
         state["entity_a"] if len(state["entity_a"]["names"]) > 1 else state["entity_b"]
     )
     assert len(many["names"]) == 1 + 3
+    assert len(many["sources"]) == 2
+    for source in many["sources"]:
+        assert len(source["claim"]) == 40
+        assert len(source["document"]) == 40
     assert len(state["facts_linking_a_and_b"]) == 3
     assert all(len(fact) <= 40 for fact in state["facts_linking_a_and_b"])
 
@@ -1414,6 +1465,46 @@ def test_jev_failure_backs_off_parks_and_is_released(database_engine: Engine) ->
     # Caroline and Carolina share the failing pair, so both are parked.
     assert world.job().release_parked(deployment_id=_DEPLOYMENT) == 2
     assert world.requests()[caroline]["parked_at"] is None
+
+
+def test_failed_reask_in_a_later_batch_keeps_the_earlier_source_queued(
+    database_engine: Engine,
+) -> None:
+    """Batch 1 decides (A, B) from A; B's profile then changes, so batch 2
+    re-asks the same pair from B and Jev fails. The pair has no outcome in
+    this run, so A's request must not be completed either."""
+    world = _World(database_engine, batch_entities=1)
+    a = world.entity("Caroline", facts=("Caroline likes hiking",))
+    world.publish(a)
+    b = world.entity("Carolina", facts=("Carolina paints",))
+    world.publish(b)
+    calls = {"n": 0}
+
+    from rememberstack.model import ProviderInvalidResponseError
+
+    def side_effect(left: str, right: str) -> None:
+        del left, right
+        calls["n"] += 1
+        if calls["n"] == 1:  # batch 1 answers; then B's profile changes
+            with database_engine.begin() as connection:
+                connection.execute(
+                    text(
+                        "UPDATE entities SET embedding_text_hash = 'changed'"
+                        " WHERE entity_id = :e"
+                    ),
+                    {"e": b},
+                )
+        else:  # batch 2's re-ask fails
+            world.script.set(
+                "Caroline", "Carolina", ProviderInvalidResponseError("malformed")
+            )
+
+    world.script.side_effect = side_effect
+    assert set(world.requests()) == {a, b}
+    report = world.run()
+    assert calls["n"] == 2, report.as_dict()
+    assert a in world.requests()
+    assert world.requests()[b]["failed_attempts"] == 1
 
 
 def test_availability_failure_stops_the_run_early(database_engine: Engine) -> None:

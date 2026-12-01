@@ -298,7 +298,7 @@ layer is on. Every number is a starting point.
 | `REMEMBERSTACK_IDENTITY_MERGE_THRESHOLD` | `0.95` | float 0–1 | Smallest probability of `same` that merges or proposes a merge. |
 | `REMEMBERSTACK_IDENTITY_DIFFERENT_THRESHOLD` | `0.90` | float 0–1 | Smallest probability of `different` that records a permanent "not the same" link. |
 | `REMEMBERSTACK_IDENTITY_HUB_DOCUMENT_CAP` | `3` | int ≥ 1 | An automatic merge is refused, and proposed instead, when both entities are mentioned in more than this many documents. |
-| `REMEMBERSTACK_IDENTITY_MAX_CLOSURE_MEMBERS` | `50` | int ≥ 1 | An automatic merge is refused, and proposed instead, when both entities already absorbed more than this many others. |
+| `REMEMBERSTACK_IDENTITY_MAX_CLOSURE_MEMBERS` | `50` | int ≥ 1 | An automatic merge is refused, and proposed instead, when both entities' merged groups already hold more than this many entities. |
 | `REMEMBERSTACK_IDENTITY_NAME_CANDIDATES` | `10` | int ≥ 0 | Candidates nominated by similar or sound-alike spelling, per changed entity. |
 | `REMEMBERSTACK_IDENTITY_VECTOR_CANDIDATES` | `5` | int ≥ 0 | Candidates nominated by profile-embedding similarity, per changed entity. |
 | `REMEMBERSTACK_IDENTITY_VECTOR_MIN_SIMILARITY` | `0.80` | float | Cosine similarity a vector-nominated candidate needs. |

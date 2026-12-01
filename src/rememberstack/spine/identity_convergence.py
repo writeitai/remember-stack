@@ -1087,9 +1087,12 @@ class IdentityConvergence:
         for key in keys:
             verdict = usable.get(key)
             if verdict is None:
-                # A later batch re-decided this pair without a usable verdict:
-                # an earlier batch's merge-worthy verdict no longer stands.
+                # No usable verdict (the Jev call failed): an earlier batch's
+                # merge-worthy verdict no longer stands, and the pair has not
+                # reached an outcome in this run, so no source of it -- this
+                # batch's or an earlier batch's -- may complete its request.
                 state.candidates.pop(key, None)
+                state.unreached.add(key)
                 continue
             outcome = verdict_outcome(
                 choice=verdict.answer.choice,
