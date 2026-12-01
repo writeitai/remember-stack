@@ -7947,7 +7947,8 @@ deployment's values into another's work.
      means that item was committed*). Callers never delete registered objects. A refusal (declared size, content type,
      managed metering, a forgotten identity, invalid metadata) raises
      `StoredObjectRefusedError(refusal, raw_object_deleted)`: the engine deletes the refused
-     object unless a content keeps the key as its raw object (only the engine knows; a
+     object (*by a D165 discard item, 2026-12-01; `raw_object_deleted` means the item was
+     committed*) unless a content keeps the key as its raw object (only the engine knows; a
      refused re-registration of a registered key keeps it), so refused uploads do not stay
      in storage unbilled. Storage and database failures delete nothing, so a retry can
      succeed. `UploadIngestor.discard_unregistered(deployment_id, key) -> bool` applies the
