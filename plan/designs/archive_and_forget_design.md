@@ -215,8 +215,8 @@ success, so a sweep can be interrupted and run again at any point.
    unfinished D165 discard items (unregistered copies E0 found redundant or refused) whose content
    hash is one of the record's or unknown, or whose key is under the document's prefix, read afresh
    in each sweep and never written to the record; such a key is never a kept object, removing its
-   bytes counts as residue (except an unknown-hash item outside the prefix, an abandoned upload),
-   and the purged items are marked succeeded with their keys cleared
+   bytes is not residue (every sweep, the last included, purges them afresh), and the purged items
+   are marked succeeded with their keys cleared
    ([D165 §6.4](object_store_unavailable_design.md#64-forget)).
 3. **Corpus filesystem (D155).** Delete the folders carrying the document's suffix and
    regenerate the navigation files that listed it (`_index.md` up the tree, root `llms.txt`)

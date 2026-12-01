@@ -69,11 +69,10 @@ class SweepFindings:
     fixture_keys: tuple[ObjectKey, ...] = ()
     """Plan-run transcripts deleted with the deployment's plan runs: purged,
     but never counted as the document's residue."""
-    discards: tuple[tuple[UUID, ObjectKey, bool], ...] = ()
-    """Unfinished D165 discard items (ID, exact key, residue) holding the record's
-    content or an unknown hash, or under the document's prefix: their keys are
-    purged and never written to the record; only items that can hold this
-    document's bytes count as residue."""
+    discards: tuple[tuple[UUID, ObjectKey], ...] = ()
+    """Unfinished D165 discard items (ID, exact key) holding the record's content
+    or an unknown hash, or under the document's prefix: their keys are purged
+    in every sweep, never written to the record, and never counted as residue."""
 
 
 def sweep_work(
@@ -817,8 +816,8 @@ class _Sweep:
             profile_entity_ids=profile_entities,
             fixture_keys=tuple(ObjectKey(key) for key in collected["fixture_keys"]),
             discards=tuple(
-                (processing_id, ObjectKey(key), residue)
-                for processing_id, key, residue in pending_discards_on(
+                (processing_id, ObjectKey(key))
+                for processing_id, key in pending_discards_on(
                     connection=self._c,
                     deployment_id=forget.deployment_id,
                     content_hashes=forget.content_hashes,

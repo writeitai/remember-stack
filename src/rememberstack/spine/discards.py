@@ -40,8 +40,16 @@ _DISCARD_NAMESPACE: Final = UUID("d1650000-0000-4000-8000-00000000d15c")
 
 
 def discard_target_id(*, deployment_id: UUID, key: str) -> UUID:
-    """The work-ledger target of every discard item for one key."""
-    return uuid5(_DISCARD_NAMESPACE, f"{deployment_id}:{key}")
+    """The work-ledger target of every discard item for one key.
+
+    Derived without a byte-ingest key's ``original<suffix>`` segment, so the
+    ID that outlives a forget cannot reveal the file extension; sibling keys
+    that differ only in that segment share it, which only makes a registration
+    treat more keys as discarded.
+    """
+    owner, _, name = key.rpartition("/")
+    scope = f"{owner}/" if owner and name.startswith("original") else key
+    return uuid5(_DISCARD_NAMESPACE, f"{deployment_id}:{scope}")
 
 
 def lock_raw_key_on(*, connection: Connection, deployment_id: UUID, key: str) -> None:
@@ -107,30 +115,22 @@ def pending_discards_on(
     deployment_id: UUID,
     content_hashes: tuple[str, ...],
     doc_id: UUID,
-) -> tuple[tuple[UUID, str, bool], ...]:
-    """Unfinished items a forget purges: ``(processing_id, key, residue)``.
+) -> tuple[tuple[UUID, str], ...]:
+    """Unfinished items a forget purges: ``(processing_id, key)`` pairs.
 
     An item is purged when its content hash is one of ``content_hashes`` or
     unknown, or when its key lies under the document's prefix (a refused
-    draft of other bytes). Its bytes count as the forget's residue unless
-    its hash is unknown and its key lies elsewhere: an abandoned upload says
-    nothing about a late writer of this document. An item whose key was
-    already cleared has nothing left to delete.
+    draft of other bytes). An item whose key was already cleared has nothing
+    left to delete.
     """
-    prefix = f"{doc_id}/"
     return tuple(
-        (
-            row["processing_id"],
-            str(row["key"]),
-            row["content_hash"] != UNKNOWN_CONTENT_HASH
-            or str(row["key"]).startswith(prefix),
-        )
+        (row["processing_id"], str(row["key"]))
         for row in connection.execute(
             _PENDING,
             {
                 "deployment_id": deployment_id,
                 "hashes": [*content_hashes, UNKNOWN_CONTENT_HASH],
-                "prefix": prefix,
+                "prefix": f"{doc_id}/",
             },
         ).mappings()
         if row["key"]
@@ -180,7 +180,7 @@ _KEPT = text(
 
 _PENDING = text(
     """
-    SELECT processing_id, payload->>'key' AS key, content_hash FROM processing_state
+    SELECT processing_id, payload->>'key' AS key FROM processing_state
     WHERE deployment_id = :deployment_id AND stage = 'discard_object'
       AND status <> 'succeeded'
       AND (content_hash = ANY(CAST(:hashes AS text[]))

@@ -227,7 +227,9 @@ engine has committed the object's discard item and `False` when a content keeps 
 ### 6.3 Discard items
 
 A discard item is a work-ledger row in a new unlaned stage, `discard_object` (target kind
-`raw_object`, target id derived from the deployment and the key, the key in the payload, the
+`raw_object`, target id derived from the deployment and the key without a byte-ingest key's
+`original<suffix>` segment, so the ID that outlives a forget reveals no file extension; the key in
+the payload, the
 object's content hash in `content_hash`, empty when unknown). No existing stage fits: the forget sweep
 is keyed by a forget record. The ledger does the rest: the item commits with the transaction that
 decided it, is woken on commit (a host that delivers work by push announces the request's new work
@@ -258,7 +260,8 @@ transaction-scoped PostgreSQL advisory lock on a hash of a fixed prefix, the dep
 (released at commit or rollback), and:
 
 - an item is recorded only while no content keeps the key;
-- a registration never makes a key that has an item (in any status) the kept object.
+- a registration never makes a key that has an item (in any status; an item for a key that differs
+  only in its `original<suffix>` segment counts too, since they share the target) the kept object.
 
 Whichever transaction locks second sees the other's committed result, so once an item exists its key
 is never kept again, and the handler's delete and forget's purge (§6.4) cannot be overtaken, with no
@@ -292,10 +295,9 @@ marks those items succeeded (setting `finished_at`, clearing `defer_reason` and 
 and clears their keys and error text, so the
 ledger keeps no forgotten document ID or file extension once the forget completes; a worker still
 running such an item then finds its attempt finished and records only the usual lease-lost
-warning. A sweep that removes such bytes has found residue, so the
-record completes only after a sweep after the quiet period finds none; bytes of an unknown-hash
-item outside the document's prefix (an abandoned upload) are purged in every sweep but are not
-counted as residue, so unrelated uploads cannot keep a forget from completing. Later bytes of forgotten
+warning. Removing such bytes is not counted as residue: every sweep, the last
+included, reads the items afresh and purges them, so counting them would add no safety and would let
+refused re-uploads or unrelated abandoned uploads keep a forget from completing. Later bytes of forgotten
 content come only from an ingest that passed the first guard before the hide and still runs after
 the quiet period (the existing D159 limit); a direct upload after the hide is refused at a guard
 check and gets an item. Refused uploads therefore leave no forgotten bytes.
