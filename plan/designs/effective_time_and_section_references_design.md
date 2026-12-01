@@ -210,8 +210,7 @@ Consequences a reader should check against the example:
     snapshot metadata nor extraction input, so this never rewrites anything derived text depends on.
   - A declaration identical to a known one (same version, same start, same end) is a no-op. A
     declaration whose start equals a live declaration of **another** version of the lineage is
-    rejected with `409 Conflict` and the catalog transaction rolls back (at ingest the original may
-    already be written; see [D165 §6.1](object_store_unavailable_design.md#61-what-an-ingest-retry-guarantees-and-what-it-does-not) point 4).
+    rejected with `409 Conflict` and nothing is written.
 - **After ingest.** `PUT /documents/{doc_id}/versions/{version_id}/effective-periods` replaces
   the live declaration set of one version with the given set (each `{effective_from,
   effective_until?}`), retracting removed declarations and inserting new ones atomically; SDK

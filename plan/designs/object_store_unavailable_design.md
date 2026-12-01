@@ -1,9 +1,9 @@
 # Transient object-store unavailability (D165)
 
-**Status:** accepted; implemented. §6 (retry contract amendment, 2026-12-01): proposed.
-**Date:** 2026-11-29; amended 2026-12-01
+**Status:** accepted; implemented. §6 amended 2026-12-01 (accepted; not yet implemented).
+**Date:** 2026-11-29
 **Decision log:** [**D165**](../../decisions.md#d165-classify-transient-object-store-failures-as-objectstoreunavailableerror)
-**Amends:** [Error reporting contract (D158)](error_reporting_contract_design.md), [E0 files & corpus filesystem (§2, §5, §6.5)](e0_files_design.md), [TypeScript client (§4)](typescript_client_design.md), [Document tags (§3.3)](document_tags_design.md), [Effective time (§2)](effective_time_and_section_references_design.md)
+**Amends:** [Error reporting contract (D158)](error_reporting_contract_design.md), [E0 files & corpus filesystem (§5, §6.5)](e0_files_design.md), [TypeScript client (§4)](typescript_client_design.md), [Archive and forget (D159 §3.3, §3.6)](archive_and_forget_design.md), [D147 direct-upload registration](../../decisions.md#d147-a-deployments-engine-is-built-from-explicit-settings-and-can-run-beside-others-in-one-process)
 
 **Problem in plain language.** The S3-compatible object-store adapter (`MinIOObjectStore`, [`src/rememberstack/adapters/selfhost/minio.py`](../../src/rememberstack/adapters/selfhost/minio.py)) deliberately disables automatic botocore retries (`retries={"total_max_attempts": 1}`, commit `a8e0417ce`) so a write retry can never fire after a worker loses its PostgreSQL advisory lock or claim. Today, however, `MinIOObjectStore` lets every unhandled botocore error escape raw. On 2026-11-28 at 08:30:30 UTC (release `v0.22.6` on `remember.dev`), a single transient S3 `ClientError` inside `UploadIngestor.ingest_observed` (`write_bytes`) turned an unchanged-document ingest into an unhandled HTTP `500` (`api_unhandled_exception`); because log messages are sanitized, the provider error code was lost, and re-running the identical ingest succeeded as a no-op. In workers, raw botocore errors (`ClientError`, `EndpointConnectionError`, `ResponseStreamingError`, `IncompleteReadError`) also miss `workers/base.py:_dependency_unavailable`, so an object-store blip burns through retry attempts on short backoff instead of staggered dependency backoff.
 
@@ -114,7 +114,7 @@ Decode `object_store_unavailable` **first** (before the `/query/*` and `/readine
 
 ### 4.3 MCP (`src/remember/mcp_tools/_errors.py`, `packages/typescript-client/src/tool-errors.ts`, `src/rememberstack/surfaces/mcp.py`)
 
-- **HTTP / bridge MCP** (*for writes, §6.3 replaces the back-off hint; 2026-12-01*): `map_error()` already preserves `MemoryApiError.code` and sets `retryable=True` for `status_code >= 500`, automatically emitting `ToolError(code="object_store_unavailable", status_code=503, detail="object store temporarily unavailable", retryable=True, agent_action="Retry with back-off (3–5 attempts, 2s→30s). If still failing, report an operator outage.")`. For `ingest`, archive and unarchive, §6.3 replaces this hint.
+- **HTTP / bridge MCP:** `map_error()` already preserves `MemoryApiError.code` and sets `retryable=True` for `status_code >= 500`, automatically emitting `ToolError(code="object_store_unavailable", status_code=503, detail="object store temporarily unavailable", retryable=True, agent_action="Retry with back-off (3–5 attempts, 2s→30s). If still failing, report an operator outage.")`.
 - **In-process MCP (`surfaces/mcp.py`):** `_LocalWriteBackend.ingest` ([`mcp.py:148-174`](../../src/rememberstack/surfaces/mcp.py#L148-L174)) and `_LocalDocumentArchiveBackend` ([`mcp.py:195-212`](../../src/rememberstack/surfaces/mcp.py#L195-L212)) catch `ObjectStoreUnavailableError`, log the same single D158 `ERROR` record (`error_code="object_store_unavailable"`, fixed message, `exc_info=None`, same safe `extra`), and raise `MemoryApiError(status_code=503, detail="object store temporarily unavailable", code="object_store_unavailable", retryable=True)`. `handle_memory_write_tool` / `handle_archive_tool` then map it to the identical retryable `ToolError` without double-logging (`mapped.code` is not `internal_error`).
 
 ---
@@ -129,121 +129,142 @@ In [`Worker._run_claimed`](../../src/rememberstack/workers/base.py#L455-L627):
 
 ---
 
-## 6. Retry semantics for ingest and other HTTP store writes
+## 6. Ingest after a commit, refused originals and retries
 
-*Rewritten 2026-12-01 (amendment, from the post-merge review of PR #693/#695). The original §6 said that retrying a failed `POST /ingest` is safe and converges to `created=False`; that is true only under the conditions in §6.1.*
+*Amended 2026-12-01.* The first version of this section let an ingest answer `503` after its catalog
+transaction had committed: E0 deleted its redundant copy of already-kept bytes after the commit, and
+an outage during that delete failed the request. A late retry could then add a stale version if
+another writer had committed in between (lineage at A; the failed request committed A; another
+writer committed B; the retry of A created a third version). Now the engine finishes its own cleanup
+durably, and the caller contract is §6.1.
 
-**Why a `503` can follow a commit.** `UploadIngestor.ingest` and `UploadIngestor.ingest_observed` ([`workers/e0.py`](../../src/rememberstack/workers/e0.py)) write the original with a conditional create (a key already occupied by the same bytes is tolerated), register the version in one catalog transaction (`record_upload`), and only then run `_release_unretained`. That step deletes the copy this ingest wrote when the deployment already keeps those bytes under another raw key. A storage failure in that post-commit step answers `503` for a request whose version is committed. The same ambiguity follows any lost reply: a read timeout, a dropped connection, a proxy `502`/`504`.
+### 6.1 What a caller can rely on
 
-**Other HTTP store mutations** are idempotent replacements: `PUT /documents/{doc_id}/versions/{version_id}/references` writes content-addressed NDJSON and replaces the supplied set, and `POST /documents/{doc_id}/archive` / `unarchive` ([`profiles/selfhost.py`](../../src/rememberstack/profiles/selfhost.py)) commit the database change and retain durable `publish_corpus` work before publishing. Repeating one converges to the request's state, so a replay is safe only while the caller serializes mutations of the same target: if another caller unarchived the document, or replaced its references, between the attempts, the replay undoes that change. A replayed reference body is a no-op only when it matches the version's latest reference intent (the pending set when one exists, otherwise the active set). If another caller made B pending while A was active, replaying A cancels B. A body that was rejected (for example an invalid section key) records a new rejected generation on each replay.
+- **A `503` `object_store_unavailable` from an ingest means nothing was committed; retrying is safe.**
+  Every object-store call of an ingest happens before its catalog transaction commits (§6.2). After
+  the commit the request answers with the committed receipt (`IngestedVersion`).
+- **When the caller cannot know whether the commit happened** (timeout, dropped connection, lost
+  answer, another `5xx`), a lineage ingest (`source_kind`/`source_ref`) is exactly-once only with a
+  [D140](effective_time_and_section_references_design.md) `version_key`, whose semantics are
+  unchanged: the key names at most one version of the lineage; a retry with the same key and bytes is
+  a no-op while that version is the latest and otherwise answers `409` `version_key_conflict` naming
+  the owner. Without a key, each request is decided when it commits (D55), so a late retry can add a
+  version if another writer committed meanwhile. One-shot and direct uploads need nothing: their
+  lineage is their content.
 
-### 6.1 What an ingest retry guarantees, and what it does not
+There are no caller-side serialization, tag-stability or replay rules.
 
-**The rule.** The engine has no request identity for ingest. Every ingest request (a first attempt, a retry, or an earlier attempt that is still in flight) is evaluated on its own, when it commits, by the catalog's version selection ([`document_catalog.py` `record_upload`](../../src/rememberstack/spine/document_catalog.py), D55, D140):
+### 6.2 What an ingest writes
 
-- **Without a `version_key`:** the request is a no-op (`created=False`, no new version) exactly when the lineage's latest version (the highest registered version number) is not deleted and has the same bytes. Otherwise it creates a version. A same-bytes version committed by another writer in between also makes a retry answer `created=False`; the answer describes the lineage, not the request.
-- **With a `version_key`** (only with an explicit `source_kind`/`source_ref` pair; a one-shot upload cannot carry a key, `422`): at most one version per key exists within a retained `doc_id` ([`effective_time.py` `resolve_version_key_on`](../../src/rememberstack/spine/effective_time.py)). If no version owns the key, the request creates one. If the key's version is the live latest with the same bytes, it is a no-op. Otherwise (another version became latest, the key's version was deleted, or the bytes differ) it is refused with `409` `version_key_conflict`, naming the owner `version_id`.
-- In every case the ingest's usual validation still applies (for example `effective_period_conflict`, `effective_time_requires_snapshot`, the forget guards). Neither form orders concurrent writers, and no compare-and-set ("expected latest version") precondition is added; no current caller needs one.
+Each content (SHA-256 of the bytes) keeps one raw object, recorded on its `content_objects` row: the
+*kept* object, the only one a forget purges by key.
 
-**What callers can rely on.** Version selection above is the engine's rule. The points below are **caller rules**: replay discipline the engine cannot enforce.
+1. **Byte ingest** (`ingest`, `ingest_observed`) writes the original only when the deployment keeps
+   no raw object for the content, so an unchanged re-ingest (the 2026-11-28 incident path) makes no
+   object call. It writes `<doc_id>/<content_hash>/original<suffix>` with a conditional create that
+   accepts an existing object, so a retry after a failure before the commit reuses the first
+   attempt's object. If a forget retires the content between the lookup and the registration, the
+   registration rolls back and E0 writes the original and registers again.
+2. **Direct upload** (`ingest_stored`, D147) registers the client's object at `uploads/<id>`.
+3. **Registration** is one catalog transaction and ends in one of three ways:
+   - the request's key is (or becomes) the kept object;
+   - another key is kept: the request's object is redundant, and **the same transaction records a
+     discard item for it** (§6.3);
+   - a refusal at registration (D159 guard, D156 tag, D140 version key or effective period): the
+     catalog changes roll back to a savepoint, **a discard item for the request's object is
+     committed**, and then the refusal is raised. A byte ingest that wrote nothing records none.
+4. **`ingest_stored` refusals decided before registration** (declared size, content type, the
+   guard's first check) commit the discard item in their own transaction before raising. If that
+   fails, the caller gets the database failure, and a repeat repeats the refusal.
 
-0. **Serialization is the precondition for every point below.** A caller serializes its writes to a document when it sends no new write to it, whether an ingest, a retry, or a metadata change (tags, periods, references, archive state), until every earlier attempt can no longer commit. An attempt can no longer commit once the caller holds a terminal reply from the engine itself (a receipt or a definitive refusal) or equivalent evidence. A gateway's `502`/`504` is not terminal: the origin may still commit. A timed-out attempt may still commit, even after a later retry succeeded. Without serialization, writes to one document are unordered, and any interleaving of the attempts can happen. Example: A1 times out, the retry A2 succeeds, the caller removes a tag, then A1 commits late as a no-op and adds the tag back. A successful retry confirms that *a* commit happened. It does not show that earlier attempts are finished.
+E0 still tries once to delete a refused object before answering
+(`StoredObjectRefusedError.raw_object_deleted`); the item finishes the job if that fails. A redundant
+object is left to its item, so no object call follows a commit.
 
-   **Stable bindings are the second precondition.** A replay resends selectors, not resolved values: tag names and tag IDs are resolved again on every attempt, and an ID that is no longer registered falls back to name matching. A registry change between attempts (rename, delete, or reuse of a name) changes what a byte-identical replay assigns, even though no write touched the document. A caller that cannot establish that the bindings it used are unchanged reports the uncertain outcome and decides afresh instead of replaying. The HTTP, SDK and MCP guidance (§6.3) carries this precondition.
+### 6.3 Discard items
 
-1. **Callers may rely on a keyless retry being a no-op only if every earlier attempt has finished and no other write to the lineage committed since** (serialize writes per lineage through retry resolution). Otherwise its outcome is whatever version selection gives at commit time: it can still answer `created=False` when an intervening commit has the same bytes, and the receipt describes the lineage's latest version, not this request. "Finished" means the attempt can no longer commit: the caller holds its reply, or knows it was refused. A timed-out attempt may still commit later. In this scenario a stale version appears:
-   1. Client 1 sends A; its reply is lost, or it answers `503` after commit.
-   2. Client 2 (or client 1 itself) commits B.
-   3. A's retry, or the delayed first attempt, is compared with B and appends A again.
-   A one-shot upload (no `source_kind`/`source_ref`) follows the same rule. Its lineage is derived from the content hash, so in practice only identical bytes reach it, but a caller who explicitly names it (`source_kind=upload`, `source_ref` = the hash) can append to it.
-2. **For writes whose outcome can be ambiguous, choose a `version_key` before the first send** and resend exactly that key with **the same bytes** and parameters on every retry. A caller that cannot reproduce the original bytes (for example a file path whose file may have changed) does not replay; it reports the uncertain outcome. A key with different bytes either creates a version under the old key's identity, when the first attempt never committed, or is refused. Never add a key to a retry of a keyless request: a new key always creates a version. With a key:
-   - a retry creates the version only if no attempt committed (late arrival after another writer is possible; duplication is not);
-   - a retry is a no-op while the committed version is the live latest;
-   - otherwise it answers `version_key_conflict`. If the caller kept the key unique to this logical write and the payload unchanged, that means "your write committed as `version_id`".
-3. **A no-op still applies the request's declarations.** Names, tags and effective periods are applied as for any ingest of the latest bytes. A replayed period can reopen one that another writer closed between the attempts, and queue its fact-window review. A no-op can also queue conversion when a component generation has changed since the version was processed. It never creates a version.
-4. **A refused ingest (any `409`, or a `422` raised at registration) records no version and queues no work; its catalog change rolls back.** What it leaves in storage depends on where it was refused:
-   - *before the object write* (an unknown tag or a tag limit found at preflight, or a forget guard at admission): nothing;
-   - *after the object write* (`version_key_conflict`, `effective_period_conflict`, `effective_time_requires_snapshot` against an existing living lineage, or a tag deleted, or a tag limit reached, by another writer between preflight and registration): an unregistered object under the lineage's own prefix (`{doc_id}/{content_hash}/original…`) may remain. It is a redundant copy when another key already keeps those bytes, or the only copy of bytes new to the deployment. No new object remains when the conditional create found the key already occupied (for example by the registered original of the same bytes), and a forget guard re-checked under the lineage lock tries to purge the copy it wrote (`UploadIngestor._register`; when that cleanup fails before the delete, the copy remains and the refusal is still raised, #702).
+A discard item is a work-ledger row in a new stage, `discard_object` (target kind `raw_object`,
+target id derived from deployment and key, key in the payload, the object's content hash in
+`content_hash`). No existing stage fits: the forget sweep is keyed by a forget record. The ledger
+does the rest: the item commits with the transaction that decided it, is woken on commit, claimed
+under a lease and retried; an object-store outage takes §5's dependency backoff, and there is no
+practical attempt cap (as for forget), so an outage delays the delete but never drops it. The handler
+deletes the key (absence succeeds) unless a content keeps it, logging only metadata (D158 Rule 4).
 
-   A D159 hard forget **of that document** deletes it, together with every other object under the document's prefix that no surviving version references ([archive_and_forget_design §3.3](archive_and_forget_design.md#33-the-sweep), item 2). The sweep needs a forgettable document: if the refused request was the lineage's first ingest, the rollback also removes the document row, so the object sits under a `doc_id` whose forget answers `404`. **Known limits (pre-existing on `main`, open residuals):** that orphan; and forgetting a *different* document that holds the only registered copy of the same bytes does not reach this object. Example: X holds the bytes, an ingest of the same bytes into lineage Y is refused with `effective_period_conflict`, then X is forgotten; the copy under Y's prefix survives until Y itself is forgotten. Closing this needs either cleanup that is serialized with key adoption, or a forget that searches every prefix by content hash; neither is part of this amendment. Both are recorded as open residuals. An unsynchronized purge on refusal was rejected: it would race with a concurrent ingest of the same bytes that adopts the key, and a purge failure would hide the `409` behind a `503`.
-5. **A forget ends the guarantee.** A hard forget (D159) erases the lineage's versions and their keys. While a forget guard is active, a pending replay is refused (`document_forgotten`, or `forget_not_complete` while the forget is still `erasing`). A request carrying `allow_forgotten=true` is a deliberate re-add decision. Replaying it after an ambiguous outcome can re-add content that someone forgot in the meantime, so callers make a fresh decision instead of replaying it. Callers drop pending retries for a document they forget.
+**A discarded key is never reused.** "Check unregistered, then delete" could race a registration of
+the same key: a retry's conditional create finds the object still there and its registration commits
+just before the delete. Recording an item and making a key the kept object both take a
+transaction-scoped PostgreSQL advisory lock on the key (released at commit or rollback), and:
 
-**Why not a request-receipt table.** A receipt keyed by a caller request id would add a table and a retention policy and would duplicate `version_key`, and callers would still have to send the id. A receipt written at commit also cannot stop a delayed first attempt from committing after another writer. Only caller discipline (point 1) or a compare-and-set precondition can, and nothing needs that today.
+- an item is recorded only while no content keeps the key;
+- a registration never makes a key that has an item the kept object.
 
-### 6.2 Direct-upload registration (`ingest_stored`, D147, in-process)
+Whichever transaction locks second sees the other's committed result, so once an item exists its key
+is never kept again and the handler's check cannot be overtaken, with no lock in the handler or in
+forget. Consequences:
 
-The staged key is only an object locator; registration then follows §6.1's version selection like any keyless ingest of those bytes (a writer that commits other bytes to the same lineage in between makes a later registration of these bytes a new version). The engine streams and classifies the staged key, then registers it. Storage and database failures during streaming and classification delete nothing, so a retry of the same key can succeed. Three paths try to delete the key. A retry after them is refused (a refusal is final), or finds the key unreadable (`FileNotFoundError`) when the delete happened. When the cleanup failed before the delete, the key is still readable:
+- A byte ingest whose key has an item (a retry after a `409` that refused the same bytes) writes the
+  key's *successor* `<doc_id>/<content_hash>/<token>/original<suffix>`, `token` being the first 32 hex
+  digits of the SHA-256 of the previous key: deterministic, so a retry reuses it, and under the
+  lineage's prefix, so the lineage's forget sweeps it. An item that appears between E0's lookup and
+  its registration rolls the registration back, and E0 starts again from the lookup.
+- `ingest_stored` of a key with an item is refused (`StoredObjectRefusedError`; upload again under a
+  new key). Registering a redundant key again while its content is kept elsewhere still answers the
+  kept version.
+- `UploadIngestor.discard_unregistered` (D147) records an item (`False` when a content keeps the key)
+  and tries the delete once. Hosts no longer serialize registration and discard of a key.
 
-- **A refusal** (size, type, invalid metadata, forgotten identity) tries to delete the refused key (the cleanup can fail before or after the delete), unless a content keeps it as its raw object (a refused re-registration of a registered key leaves it readable), and raises `StoredObjectRefusedError`. **Engine change:** when that cleanup fails, the refusal stays the raised error (`raw_object_deleted=False`), and the cleanup failure is logged as metadata. Before, `ObjectStoreUnavailableError` replaced the refusal. This is the same primary-error rule as the multipart-abort fix. Both engine changes and D147's wording are implemented in the D165 follow-up fix PR (#702). `raw_object_deleted=False` therefore means "deletion not confirmed": the key may be gone or still present. A cleanup that failed before deleting leaves the key in place, so the caller can still read it; a refused key is not retried either way. A host sweep with `discard_unregistered` (absence succeeds) finishes the cleanup.
-- **`forget_not_complete` while the forget is `erasing`** tries to delete the staged key (again, the cleanup can fail before or after the delete). Two handlers in [`e0.py` `ingest_stored`](../../src/rememberstack/workers/e0.py) do this: one at admission, one when registration meets a forget that started meanwhile. **Engine change:** `ForgetNotCompleteError`, with its `forget_id`, stays the raised error when that cleanup fails.
-- **Post-commit cleanup** (`_release_unretained`): the registration completed and the registered version is authoritative. A retry of the same key raises `FileNotFoundError` only if the cleanup had already deleted the key. If the cleanup failed before deleting, the retry reads the key and converges by version selection.
+### 6.4 Forget
 
-### 6.3 Clients
+Each forget sweep (D159 §3.3) also collects the keys of unfinished discard items whose content hash
+is one of the record's, and purges them with the originals the document owns: under the document's
+prefix with that prefix, under another lineage's prefix while no surviving version uses the content,
+`uploads/<id>` keys at once. Removing such bytes counts as residue, so the record completes only after
+a sweep after the quiet period finds none. Later bytes of forgotten content come only from an ingest
+that passed the first guard before the hide and still runs after the quiet period (the existing D159
+limit); a direct upload after the hide is refused at registration and gets an item. Refused uploads
+leave no forgotten bytes.
 
-**One rule for every client hint.** A write whose outcome is unknown must not be replayed blindly. The outcome is unknown after `object_store_unavailable`, any other `5xx` (including a bridge-generated `502`/`504` while the origin attempt may still be running), a timeout, or a dropped connection. There is no automatic exception. Resending a keyed inline ingest with the same reserved `version_key` cannot duplicate a version, but it re-applies the request's declarations (tags, names, effective periods), so it is safe only for a caller that serializes every write to that document through retry resolution. Every hint (SDK docs, MCP `agent_action`, CLI messages) follows this rule. `retryable` stays `true` on these errors: it says the failure is transient, while the hint governs replay.
+### 6.5 Stated limits
 
-- **SDKs.**
-  - **Conflict decoding.** Both SDKs decode a `409` into a typed `MemoryApiError` subclass when `detail.code` is exactly `version_key_conflict`, `detail.version_id` is a valid UUID, and `detail.version_key` is a non-empty string. The subclass is Python `VersionKeyConflict` / TypeScript `VersionKeyConflict`; it carries `version_id`/`versionId` and `version_key`/`versionKey` and follows the `RateLimited` pattern.
-  - **Other envelopes** keep their existing mapping. For example, `429` stays `RateLimited`, and `409` `effective_period_conflict` stays generic because its `version_id` may name another writer's version.
-  - **Tests and contract.** Parity tests cover the valid envelope, wrong codes, malformed or missing fields, and wrong statuses. `VersionKeyConflict` is added to D141's checked exception table ([typescript_client_design](typescript_client_design.md)), to the exported-name inventory checked by `scripts/export_typescript_contracts.py`, and to the generated contracts.
-  - **Docs.** The SDK docs show a keyed retry that replays the captured bytes and the original parameters, with tags given by tag ID, under §6.1's stable-bindings precondition: the examples assume the IDs remain registered, and a caller that cannot establish that reports the uncertain outcome and decides afresh instead of replaying, for a caller that serializes every write to the document (ingest and metadata changes) through retry resolution. They also say that re-reading a path that has changed sends different bytes.
-- **MCP `ingest`** (both modes). The `agent_action` for an unknown outcome applies these rules in order:
-  1. If the request carried `allow_forgotten=true`, or the document may have been forgotten since the first attempt (the agent cannot establish that the same `doc_id` has been retained throughout): do not resend. Report it and ask the user to decide again.
-  2. If the body was a `path`: do not resend, because the file may have changed. Report the uncertain outcome, with the path and the key if there was one.
-  3. If the request carried a `version_key` that the agent reserved for this one logical write and its body was inline (`text` or `content_base64`): do not resend automatically either (tag selectors would also be resolved again, §6.1). Report the uncertain outcome and say that resending exactly the same call cannot create a second version for that key. It does re-apply the request's tags, names and effective periods, though, and so could undo another writer's change made in between. The user, or a caller that serializes all writes to that document through retry resolution, decides. A `version_key_conflict` for that key means "an attempt committed as `version_id`". Whether that version is still current is a separate read.
-  4. Keyless: do not resend, and do not add a key. Report the uncertain outcome. The document's version history shows only what has committed so far, not what may still commit, so resending is the user's decision.
-- **MCP `archive_document` / `unarchive_document`** (both modes). An unknown outcome is reported, not replayed: another caller may have changed the archive state in between. The agent reads the document's current archive state and reports it.
-- **CLI.** `remember ingest`, `remember documents archive`, `remember documents unarchive` and `remember documents set-references` print the same guidance instead of the generic back-off hint: the outcome is unknown; check the document (its versions, its archive state, or the version's reference generations) before rerunning; and rerunning `ingest` or `set-references` on a path re-reads the file.
-- **Reference writes** (`PUT …/references` over HTTP, the SDK method, and the CLI above; MCP has only the `document_references` read): an unknown outcome is checked against the version's reference generations before anything is resent.
-- **Tests.**
-  - MCP: both modes, including the `allow_forgotten` branch. A completed intervening B is covered, as is a bridge-generated `504` while the origin attempt is still running.
-  - The changed-file case runs through engine-mode stdio (`EngineMcpServer` with `path_ingest=True`; bridge mode has no local `path` ingest).
-  - Archive: an intervening unarchive. References: A active, B pending, A's reply lost; the CLI does not advise rerunning A.
-  - Keyed MCP ingest: the hint reports instead of resending (cases: another writer closed a declared period, or removed a declared tag, in between).
-  - SDK guidance: a keyed retry with a tag name after a registry rename binds the new tag, while the same retry with tag IDs does not; and a retry whose tag ID was deleted and reused as another tag's name binds that tag (documented: bindings must stay stable).
-  - SDK guidance: a timed-out keyed attempt A1, a successful retry A2, a tag removal, then A1 committing late re-adds the tag (documented; serialization rule 0).
-  - CLI: regressions for `ingest`, `archive` and `set-references`.
-- **Shipped guidance.** The shipped skill (`skills/remember/SKILL.md`) and the starter guide say the same.
+- An ingest that wrote its original and failed before its commit (database failure, crash) leaves the
+  original unregistered until a retry registers the same key. Never retried, it is swept with its
+  lineage's prefix if that lineage is forgotten; under a never-registered lineage it stays until an
+  operator removes it, and an abandoned direct upload until the host discards it. Storage capture
+  counts these as unregistered originals.
+- §6.1's exactly-once limit when the commit outcome is unknown.
 
-### 6.4 Documentation and tests (same PR as the engine change)
+Other HTTP store mutations are unchanged: references (`PUT …/references`) are content-addressed and
+replace the set idempotently; archive and unarchive commit their change and durable `publish_corpus`
+work before publishing, and repeating either is idempotent.
 
-**Documentation.** Replace every unqualified "retry is safe" statement with §6.1, next to the sentence it qualifies, in:
-- the HTTP *Idempotency* section and `503` row ([`http-api/page.mdx`](../../website/src/app/docs/reference/http-api/page.mdx));
-- `POST /ingest` *Errors* ([`ingest/page.mdx`](../../website/src/app/docs/reference/http-api/ingest/page.mdx));
-- the errors reference ([`errors/page.mdx`](../../website/src/app/docs/reference/errors/page.mdx)). Its `422` `unknown_tag` row, and the `POST /ingest` page's own `422` `unknown_tag` row, note the registration-time case. Its `409` rows, and the `POST /ingest` page's own `409` rows, say "no version was recorded" instead of "nothing was stored", and the `version_key_conflict` row no longer advises a new key for a retry;
-- the ingest guide, the documents-and-sources concept page, and the versions-in-force guide;
-- the `POST /ingest` identity section, whose one-shot example also covers the explicit `source_kind=upload` alias;
-- the archive and references routes: replay is safe only for serialized mutations of the same target;
-- both SDK reference pages;
-- the MCP reference and the CLI reference;
-- E0's blanket "re-ingesting an identical file is a `content_hash` no-op" ([e0_files_design](e0_files_design.md)), qualified by the latest-version rule.
+### 6.6 Alternatives considered
 
-**Tests.** HTTP-level PostgreSQL tests go through `POST /ingest` with injected object-store failures. Each asserts the HTTP result, the lineage's versions and latest, the durable work count and the raw-object state:
-- (a) post-commit cleanup `503`, then B, then a keyless retry of A: a third version (documented);
-- (a2) a refused ingest into Y of bytes only X keeps, then a forget of Y: the copy under Y's prefix is gone; the same followed by a forget of X only: the copy survives (documented limit); and a refused *first* ingest of a new lineage: the object remains and a forget of that `doc_id` answers `404` (documented limit);
-- (b) the same with a key, where the first attempt's cleanup fails *after* deleting the duplicate: `409` with exactly `code=version_key_conflict`, the key and A's `version_id`; no new version and no new work. The retry recreated the copy under the lineage prefix, and a hard forget removes it;
-- (c) a pre-commit `write_bytes` `503`, then B, then a keyed retry of A: `created=True`, landing after B (documented);
-- (d) a keyless first attempt paused before registration, its retry committed, then B committed, then the first attempt resumed: it appends A (documented; point 1);
-- (e0) in-process `ingest_stored` whose post-commit cleanup fails after deleting the staged key: the registered version exists, and a retry of the same key raises `FileNotFoundError`; and the same with the cleanup failing before the delete: the retry converges with `created=False`;
-- (e) in-process `ingest_stored` with a size mismatch, and with an `erasing` forget forced both at admission and during registration, each with cleanup failing after the key is deleted: the refusal (`StoredObjectRefusedError(raw_object_deleted=False)`, or `ForgetNotCompleteError` with its `forget_id`) is raised, not `ObjectStoreUnavailableError`.
+- **`503` after the commit plus a caller contract** (serialized writes, stable tags, keys chosen
+  before the first send, no automatic replays): moves an engine cleanup problem onto every caller.
+- **Request receipts** for every ingest: D140 already gives exactly-once to callers who need it.
+- **Retrying the delete in the request:** an outage can outlast any request.
+- **A discard intent before every write, swept after a delay:** races any registration slower than the
+  delay (a timing assumption).
+- **A lock in the handler and an object check at registration:** both hold a database transaction
+  across an object call (D161) for what the never-reuse rule gives with database work alone.
+- **A fresh random key per write:** every retry after a failed commit leaves another copy.
 
-SDK parity tests and MCP tests cover §6.3.
-
-**Reuse boundary (D56):** No converter, blockizer, chunker, Selection, Claimify, embedding, normalizer, or component version or identity key changes.
+**Reuse boundary (D56):** no converter, blockizer, chunker, Selection, Claimify, embedding,
+normalizer, component version or identity key changes. Content hash, `doc_id` and the D55/D140
+version decisions are unchanged; only where and when an unneeded original is deleted changes.
 
 ---
 
 ## 7. Public documentation updates (same PR as implementation, D66)
 
-*Retry wording for writes follows §6.3–§6.4* (2026-12-01): the shared `503` row and every write route say the outcome is unknown and point to §6.1 instead of recommending back-off; back-off applies to reads. The items below list only the error-code documentation.
-
 Per D66 (`website/` documents only what ships on `main`), the implementation PR updates these six existing docs pages in the same PR:
 
-1. [`website/src/app/docs/reference/errors/page.mdx`](../../website/src/app/docs/reference/errors/page.mdx) — add `503` `{"code": "object_store_unavailable", "message": "object store temporarily unavailable", "retryable": true}` to *Deployment HTTP statuses* (back-off for reads; for writes the outcome is unknown, see §6.3–§6.4), note `code` and `retryable` decoding on `MemoryApiError`, and note `object_store_unavailable` in *MCP tool errors*.
-2. [`website/src/app/docs/reference/http-api/page.mdx`](../../website/src/app/docs/reference/http-api/page.mdx) — add `503` `object_store_unavailable` to *Status codes that can come from any route*; ingest retry wording per §6.4.
-3. [`website/src/app/docs/reference/http-api/ingest/page.mdx`](../../website/src/app/docs/reference/http-api/ingest/page.mdx) — add `503` `{"code": "object_store_unavailable", …}` to `POST /ingest` *Errors*; ingest retry wording per §6.4.
-4. [`website/src/app/docs/reference/python-sdk/page.mdx`](../../website/src/app/docs/reference/python-sdk/page.mdx) — document `object_store_unavailable` under `MemoryApiError.code` / `retryable`; ingest retry wording per §6.4.
-5. [`website/src/app/docs/reference/typescript-sdk/page.mdx`](../../website/src/app/docs/reference/typescript-sdk/page.mdx) — matching `MemoryApiError` `code`/`retryable` note; ingest retry wording per §6.4.
+1. [`website/src/app/docs/reference/errors/page.mdx`](../../website/src/app/docs/reference/errors/page.mdx) — add `503` `{"code": "object_store_unavailable", "message": "object store temporarily unavailable", "retryable": true}` to *Deployment HTTP statuses* (retry with back-off), note `code` and `retryable` decoding on `MemoryApiError`, and note `object_store_unavailable` in *MCP tool errors*.
+2. [`website/src/app/docs/reference/http-api/page.mdx`](../../website/src/app/docs/reference/http-api/page.mdx) — add `503` `object_store_unavailable` to *Status codes that can come from any route* and cross-reference *Idempotency*: on an ingest it means nothing was committed, so a retry is safe; for a write whose outcome is unknown, a D140 `version_key` gives exactly-once (§6.1).
+3. [`website/src/app/docs/reference/http-api/ingest/page.mdx`](../../website/src/app/docs/reference/http-api/ingest/page.mdx) — add `503` `{"code": "object_store_unavailable", …}` to `POST /ingest` *Errors*: nothing was committed and retrying is safe; after a timeout or lost answer, use `version_key` for exactly-once (§6.1).
+4. [`website/src/app/docs/reference/python-sdk/page.mdx`](../../website/src/app/docs/reference/python-sdk/page.mdx) — document `object_store_unavailable` under `MemoryApiError.code` / `retryable`: the SDK does not auto-retry writes, a caller may retry `ingest` after this `503` (nothing was committed), and after a network error a lineage ingest is exactly-once only with `version_key` (§6.1).
+5. [`website/src/app/docs/reference/typescript-sdk/page.mdx`](../../website/src/app/docs/reference/typescript-sdk/page.mdx) — the matching `MemoryApiError` `code`/`retryable` note and the same `ingest` retry guidance.
 6. [`website/src/app/docs/self-hosting/observability/page.mdx`](../../website/src/app/docs/self-hosting/observability/page.mdx) — add `object_store_unavailable` (`ERROR`, no `exc_info`, metadata-only fields including `provider_status_code`) to the Rule 4 list and boundary table.
 
 ---
@@ -266,10 +287,17 @@ Per D66 (`website/` documents only what ships on `main`), the implementation PR 
    - `POST /ingest` (both keyless and `source_kind`/`source_ref`), `PUT /documents/{doc_id}/versions/{version_id}/references`, and `POST /documents/{doc_id}/archive` raising `ObjectStoreUnavailableError` answer HTTP `503` with `{"detail": {"code": "object_store_unavailable", "message": "object store temporarily unavailable", "retryable": true}}`.
    - Assert exactly one `rememberstack` `ERROR` record with `error_code == "object_store_unavailable"`, `exc_info is None`, `exception_type == "ObjectStoreUnavailableError"`, `cause_type`, `operation`, `provider_code`, `provider_status_code`, and a secret/key canary in the chained `ClientError` message absent from both HTTP body and logs (Rule 4).
    - Assert a permanent `ClientError` (e.g. `AccessDenied`) is **not** caught by the 503 handler and still leaves the route unhandled (500).
-   - Assert retrying the identical `POST /ingest` after the 503 succeeds when every earlier attempt has finished and no other write to the lineage commits in between (§6.1) (`200`, with `created` as §6.1's version selection gives it. Keyless: `created=False` exactly when the lineage's latest version is live with the same bytes, for example because the first attempt committed; `created=True` otherwise, even when another lineage already stores the bytes. Keyed: `created=True` when no version owns the key (a fresh key creates a version even when its bytes equal the latest), `created=False` when the key's version is the live latest with the same bytes).
+   - Assert retrying the identical `POST /ingest` after the 503 succeeds (`200`, `created=True` once).
 3. **SDK & MCP parity (`src/tests/surfaces/test_client_sdk.py`, `src/tests/surfaces/test_remember_mcp.py`, `packages/typescript-client/tests/`):**
    - Python and TypeScript clients decode `503` `object_store_unavailable` envelopes before the `/query/*` and `/readiness` branches (on `POST /ingest` and `/query/*` alike) into `MemoryApiError` with `status_code == 503`, `code == "object_store_unavailable"`, and `retryable` taken from the wire boolean (testing both `true` and `false`), reject the code on non-`503` statuses (e.g. `500` or `400`), and send **exactly one** HTTP request on `POST /ingest` (no automatic write retry).
    - Both HTTP-bridge MCP and in-process `surfaces/mcp.py` (`ingest` and `archive_document`) map `ObjectStoreUnavailableError` to `ToolError(code="object_store_unavailable", status_code=503, retryable=True, ...)`, with in-process MCP logging exactly one D158 `ERROR` record (`error_code="object_store_unavailable"`, `exc_info=None`).
 4. **Worker retry & dependency backoff (`src/tests/workers/test_worker_error_codes.py` + work-ledger backoff test):**
    - A handler raising `ObjectStoreUnavailableError` (with chained `ClientError("SECRET")` cause) is retried (`RETRY_SCHEDULED` with `worker_item_retry` WARNING while attempts remain; `DEAD_LETTERED` with `worker_item_failed` ERROR on final attempt; `exc_info is None`, `"SECRET"` absent from logs).
    - `_dependency_unavailable(exception=...)` returns `True` for direct and chained `ObjectStoreUnavailableError`, so `WorkLedger.fail` schedules staggered dependency backoff (`>= 60 s` on attempt 1, `>= 20 min` on attempt 2+).
+5. **No `503` after the commit; durable discard; forget (§6), each failing on the code before the 2026-12-01 amendment:**
+   - With the content already kept under another key, an `ingest_stored` (and a byte ingest that lost the first-write race) whose redundant-object delete would fail answers its receipt, not an error, and leaves one `discard_object` item committed with the version; a byte ingest of content already kept makes no object-store call.
+   - The `discard_object` handler deletes the key, retries an `ObjectStoreUnavailableError` with dependency backoff, and leaves a key a content keeps.
+   - Each registration refusal (D159 guard, unknown tag, version-key conflict) and each `ingest_stored` refusal records a discard item for the written object even when the immediate delete fails; a byte ingest refused before writing records none; a refusal whose item cannot be recorded raises the database failure.
+   - A key with a discard item is never made a kept object: a byte-ingest retry after a refusal writes the successor key and registers it, and `ingest_stored` of that key is refused.
+   - A forget of content whose refused copy is still pending deletion (the store failing for the item) leaves no object with those bytes when the forget completes.
+   - PostgreSQL-backed tests run the registration, refusal, item and forget paths against the real catalog.

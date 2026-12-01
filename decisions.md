@@ -7941,7 +7941,9 @@ deployment's values into another's work.
      first one recorded, and only that one is purged by hard forget; so when identical
      bytes are already stored under another key, that version answers and every ingest
      path (`ingest`, `ingest_observed`, `ingest_stored`) deletes the copy it wrote or was
-     given. Callers never delete registered objects. A refusal (declared size, content type,
+     given (*amended by [D165](#d165-classify-transient-object-store-failures-as-objectstoreunavailableerror),
+     2026-12-01: through a durable discard item after the commit, never in the request; a refused
+     object also gets an item*). Callers never delete registered objects. A refusal (declared size, content type,
      managed metering, a forgotten identity, invalid metadata) raises
      `StoredObjectRefusedError(refusal, raw_object_deleted)`: the engine deletes the refused
      object unless a content keeps the key as its raw object (only the engine knows; a
@@ -7951,7 +7953,8 @@ deployment's values into another's work.
      same rule on its own, for a host sweeping uploads that were abandoned before
      registration (unregistered bytes would escape hard forget): it deletes the object
      unless a content keeps the key and returns whether it did. The caller serializes
-     registration and discard per key. The declared size must
+     registration and discard per key (*superseded by D165, 2026-12-01: a discarded key is never
+     registered, so no serialization is needed; a registration of a discarded key is refused*). The declared size must
      match, and the uploader chooses the storage class (D51 routing is not applied). A
      metered deployment measures the version in the convert stage, as for every ingest
      path (D150); registration itself measures nothing.
@@ -8971,9 +8974,9 @@ is recorded separately as an unchosen proposal with its adoption trigger.
 
 ## D165. Classify transient object-store failures as `ObjectStoreUnavailableError`
 
-**Status:** accepted; implemented. **Date:** 2026-11-29. **Amended 2026-12-01 (proposed):** the
-"retrying `POST /ingest` is safe" clause below is replaced by the retry contract in the note at the
-end of this entry.
+**Status:** accepted; implemented. **Date:** 2026-11-29. **Amended 2026-12-01** (accepted; not yet
+implemented): the ingest-retry clause below (a `503` after the commit) is replaced by the note at the
+end of this entry; the rest stays binding.
 **Extends:** D158 (adds the HTTP and in-process MCP `object_store_unavailable` boundaries).
 **Refines:** D155 / E0 object-store adapter contract.
 
@@ -9009,7 +9012,7 @@ maps it to the same retryable `ToolError`. Workers (`workers/base.py`) keep it r
 `ObjectStoreUnavailableError` to `_dependency_unavailable` so storage outages use `WorkLedger`'s
 staggered dependency backoff (forget sweeps in `workers/forget.py` catch it to record
 `"ObjectStoreUnavailableError"` in public `last_error` and schedule their own retries). Retrying a
-failed `POST /ingest` is safe (*historical: replaced by the 2026-12-01 amendment below*) because keyless and lineage-addressed ingest are idempotent by content
+failed `POST /ingest` is safe (*superseded 2026-12-01, see the note below*) because keyless and lineage-addressed ingest are idempotent by content
 (D55) and conditional `write_bytes` tolerates an existing key (`ObjectAlreadyExistsError`); a `503`
 can still arrive after commit (during post-commit `_release_unretained`), in which case the retry
 converges with `created=False` (and in-process `ingest_stored`, not served over HTTP, is not
@@ -9020,28 +9023,20 @@ and component versions are unchanged.
 [Error reporting contract (D158)](plan/designs/error_reporting_contract_design.md) ·
 [E0 files & corpus filesystem](plan/designs/e0_files_design.md)
 
-> **Amended 2026-12-01 (retry contract; proposed).** The clause above saying that retrying a
-> failed `POST /ingest` is safe is historical. Replacement: ingest has no request identity;
-> every request (a retry or a delayed earlier attempt) is decided on its own when it commits.
-> Without a `version_key` it is a no-op exactly when the lineage's latest version is live with
-> the same bytes, so callers may rely on a keyless retry being a no-op only if every earlier
-> attempt has finished and no other write committed since. Every caller rule assumes the
-> caller serializes all writes to a document (ingest, retries, metadata changes) until earlier
-> attempts can no longer commit; otherwise writes are unordered. With a key (D140) at most one version per key exists
-> within a retained `doc_id`, and a retry creates it, is a no-op while it is the live latest,
-> or answers `409` `version_key_conflict` naming the owner. Callers whose writes can end
-> ambiguously choose the key (which needs an explicit source pair) before the first send, never
-> add one on retry, and replay only the original bytes (otherwise report the uncertain outcome). Usual
-> validation applies, a no-op still applies declarations, concurrent writers are not
-> ordered, a forget ends the guarantee, and an `allow_forgotten` re-add is never replayed
-> blindly. A refused ingest records nothing but may leave an unregistered copy under the lineage
-> prefix, which a D159 forget of that document purges. Open residuals: forgetting another
-> document holding the same bytes does not reach it, and a refused first ingest of a new lineage
-> leaves it under a `doc_id` that cannot be forgotten (`404`). `ingest_stored` refusals and `forget_not_complete`
-> stay the raised error when their cleanup fails (implemented with D147's wording in #702). The SDKs decode `VersionKeyConflict` strictly, and
-> every client hint (SDK docs, MCP ingest/archive/unarchive, CLI) stops recommending blind
-> replays of writes with unknown outcomes. There is no request-receipt table.
-> [Design §6](plan/designs/object_store_unavailable_design.md#61-what-an-ingest-retry-guarantees-and-what-it-does-not)
+> **Amended 2026-12-01: no `503` after the commit; durable discard.** Every object-store call of an
+> ingest precedes its catalog commit, and a committed ingest answers its receipt. A byte ingest writes
+> the original only when no raw object is kept for the content. An object that registration finds
+> redundant, or that a refusal leaves behind (at registration, or an `ingest_stored` refusal before
+> it), gets a `discard_object` work-ledger item committed in the transaction that decided it; the
+> worker deletes it with dependency backoff and no practical attempt cap. Under a transaction-scoped
+> advisory lock on the key, an item is recorded only for a key no content keeps, and a key with an
+> item is never made a kept object: a byte ingest uses the key's deterministic successor, and
+> `ingest_stored` of such a key is refused. Forget sweeps purge the keys of unfinished items holding
+> the record's content hashes, so refused uploads leave no forgotten bytes. Caller contract: a `503`
+> `object_store_unavailable` from an ingest means nothing was committed and a retry is safe; when the
+> commit outcome is unknown, a D140 `version_key` gives exactly-once (D140 unchanged). Stated limit:
+> an ingest that fails before its commit and is never retried leaves its original unregistered.
+> [Design §6](plan/designs/object_store_unavailable_design.md#6-ingest-after-a-commit-refused-originals-and-retries)
 
 ## D166. Periodic identity convergence decided by Jev with a pair decision log
 

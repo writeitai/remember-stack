@@ -407,7 +407,6 @@ redact them; deliberate authorization access is explicit.
 | --- | --- | --- |
 | MemoryApiError | MemoryApiError: statusCode, detail, code, response, optional retryable/requestId | Error |
 | RateLimited | RateLimited: retryAfter (seconds) | MemoryApiError |
-| VersionKeyConflict (`409` `version_key_conflict` only; `version_id` a valid UUID, `version_key` non-empty) | VersionKeyConflict: versionId, versionKey | MemoryApiError |
 | ProjectResolutionError, StoredKeyRefused, AccountApiUnavailable, IssuerError | Same named classes | MemoryApiError |
 | AgentPermissionDisabled | AgentPermissionDisabled with `action` and `settingsUrl` | MemoryApiError |
 | PipelineDeadLettered | PipelineDeadLettered: deadLettered, report | Error, outside MemoryApiError |

@@ -167,7 +167,7 @@ every non-deterministic stage (D7), structure is **replayed from stored state** 
 re-run on a version change; downstream E1/E2/P3 invalidation keys include `structure`/`converter`
 versions, so a converter or structurer bump reprocesses exactly the affected documents.
 
-Re-ingesting an identical file keyless (or with the latest version's own `version_key`) is a `content_hash` no-op when the lineage's latest version is not deleted and has those bytes (a new key always creates a version, D140; [D165 §6.1](object_store_unavailable_design.md#61-what-an-ingest-retry-guarantees-and-what-it-does-not); this is the *only* surviving "dedup" — as
+Re-ingesting an identical file is a `content_hash` no-op (this is the *only* surviving "dedup" — as
 idempotency, never a value tier, per D25) — except that identical bytes arriving under a different
 name, title or path are a **metadata observation**: no version is created and the lineage's
 `title` is unchanged; a `document_names` row is added so `search_documents` (D134) finds the file
