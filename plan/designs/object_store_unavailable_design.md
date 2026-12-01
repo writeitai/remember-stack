@@ -192,8 +192,8 @@ Each content (SHA-256 of the bytes) keeps one raw object, recorded on its `conte
 *kept* object, the only one a forget purges by key.
 
 1. **Byte ingest** (`ingest`, `ingest_observed`) validates the request and checks the refusals it
-   can decide from the catalog (the D159 guard, D156 tags, D140 version-key ownership and the
-   lineage's versioning mode) before writing, so a resent refused request writes nothing; the
+   can decide from the catalog (the D159 guard, D156 tags, D140 version-key ownership, a declared
+   period start another version holds, and the lineage's versioning mode) before writing, so a resent refused request writes nothing; the
    registration checks them again. It writes the original only when no live (not retired)
    `content_objects` row keeps a raw object for the content, so an unchanged re-ingest (the
    2026-11-28 incident path) makes no object call. It writes `<doc_id>/<content_hash>/original<suffix>`
@@ -209,7 +209,8 @@ Each content (SHA-256 of the bytes) keeps one raw object, recorded on its `conte
      discard item for it** (§6.3);
    - a refusal at registration (D159 `document_forgotten` or `forget_not_complete`, D156
      `unknown_tag` or `tag_limit_exceeded`, D140 `version_key_conflict`, `effective_period_conflict`
-     or `effective_time_requires_snapshot`, or a discarded key, §6.3): the transaction rolls back to
+     or `effective_time_requires_snapshot`, or, for `ingest_stored`, a discarded key, §6.3; a byte
+     ingest starts again instead): the transaction rolls back to
      a savepoint taken before the lineage row is created or locked, so no lineage, reference binding
      or version survives; then, under the key lock taken again and unless a content keeps the key,
      **a discard item for the object the request wrote or found at its key is committed**, and only
@@ -270,8 +271,8 @@ Consequences:
   digits, under the lineage's prefix, so the
   lineage's forget sweeps it. If an item for the request's key appears between E0's lookup and its
   registration, the registration rolls back, commits a new item for the object it wrote or found,
-  and E0 starts again from the lookup, at most three times in all; past that the ingest fails
-  with a server error, after committing nothing but discard items. Storage capture (D152) classifies an
+  and E0 starts again from the lookup, at most three times in all; past that the ingest raises a
+  `RuntimeError` (HTTP `500`), after committing nothing but discard items. Storage capture (D152) classifies an
   unregistered fresh key as an unregistered original, like the first key.
 - `ingest_stored` of a key with an item is refused with `StoredObjectRefusedError` wrapping
   `RawKeyDiscardedError` (upload again under a new key) after committing a new item for the object,
@@ -287,11 +288,14 @@ Each forget sweep (D159 §3.3) reads the unfinished (not yet succeeded) discard 
 hash is one of the record's or unknown, or whose key is under the forgotten document's prefix, and
 purges those exact keys with the document's objects. Because a key with an item is never kept,
 purging it needs no check, and the keys are never written to the record. After the purge the sweep
-marks those items succeeded (setting `finished_at`) and clears their keys and error text, so the
+marks those items succeeded (setting `finished_at`, clearing `defer_reason` and `lease_until`)
+and clears their keys and error text, so the
 ledger keeps no forgotten document ID or file extension once the forget completes; a worker still
 running such an item then finds its attempt finished and records only the usual lease-lost
 warning. A sweep that removes such bytes has found residue, so the
-record completes only after a sweep after the quiet period finds none. Later bytes of forgotten
+record completes only after a sweep after the quiet period finds none; bytes of an unknown-hash
+item outside the document's prefix (an abandoned upload) are purged in every sweep but are not
+counted as residue, so unrelated uploads cannot keep a forget from completing. Later bytes of forgotten
 content come only from an ingest that passed the first guard before the hide and still runs after
 the quiet period (the existing D159 limit); a direct upload after the hide is refused at a guard
 check and gets an item. Refused uploads therefore leave no forgotten bytes.
@@ -377,4 +381,5 @@ The public [errors reference](../../website/src/app/docs/reference/errors/page.m
    - A key with a discard item is never made a kept object: a byte-ingest retry after a refusal writes a fresh key and registers it, and `ingest_stored` of that key is refused and records a new item, also after the earlier item finished.
    - A forget of content whose refused copy is still pending deletion (the store failing for the item), of content in a `discard_unregistered` object, and of a lineage with a refused draft of other bytes leaves no object with those bytes and no discard item holding a key when the forget completes.
    - Storage capture classifies an unregistered fresh key as an unregistered original.
+   - A refused first ingest of a new lineage leaves no `documents` row and binds no pending references; a resent request refused for a version key, a period start or the versioning mode writes nothing and records nothing.
    - PostgreSQL-backed tests run the registration, refusal, item and forget paths against the real catalog.
