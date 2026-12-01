@@ -2438,8 +2438,8 @@ def test_registration_starts_over_when_the_lookup_was_overtaken(
     ``retired``: the content looked kept, so nothing was written, but no live
     row keeps it by registration (a forget retired it): E0 writes and
     registers again. ``discarded``: the key looked clean, but an item for it
-    committed before registration: the waiting item covers what E0 wrote,
-    and E0 registers a fresh key.
+    committed before registration: E0 records a new item for what it wrote
+    and registers a fresh key.
     """
     raw = LocalFSObjectStore(root=tmp_path / f"raw-{race}")
     catalog = DocumentCatalog(engine=database_engine)
@@ -2495,8 +2495,12 @@ def test_registration_starts_over_when_the_lookup_was_overtaken(
         assert items == []
     else:
         assert kept != base and kept.startswith(f"{doc_id}/{content_hash}/")
-        # The waiting item already covers what this request wrote there.
-        assert items == [("pending", content_hash, base)]
+        # What this request wrote there gets a new item; the earlier waiting
+        # one is superseded.
+        assert items == [
+            ("succeeded", content_hash, None),
+            ("pending", content_hash, base),
+        ]
 
 
 def test_a_period_conflict_is_refused_before_the_write(

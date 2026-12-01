@@ -88,7 +88,7 @@ def key_discarded_on(*, connection: Connection, deployment_id: UUID, key: str) -
 
 
 def raw_key_kept_on(*, connection: Connection, deployment_id: UUID, key: str) -> bool:
-    """Whether any content (retired ones included) records ``key`` as its object."""
+    """Whether any content records ``key`` as its object (retired rows name none)."""
     return bool(
         connection.execute(
             _KEPT, {"deployment_id": deployment_id, "key": key}
@@ -101,19 +101,19 @@ def record_discard_on(
 ) -> bool:
     """Record a new discard item for ``key`` unless a content keeps it.
 
-    Returns whether the key is discarded (an item was recorded, or one for
-    this exact key is still waiting to run, which deletes whatever the key
-    then holds). The caller's transaction commits it; the item is woken when
-    it does.
+    Returns whether an item was recorded. An item for this exact key that is
+    still waiting to run is superseded (marked succeeded, its key cleared),
+    so at most one waits per key, and a forget that read the old item and
+    finishes it by ID cannot finish the new one. The caller's transaction
+    commits it; the item is woken when it does.
     """
     lock_raw_key_on(connection=connection, deployment_id=deployment_id, key=key)
     if raw_key_kept_on(connection=connection, deployment_id=deployment_id, key=key):
         return False
     target_id = discard_target_id(deployment_id=deployment_id, key=key)
-    if connection.execute(
-        _WAITING, {"deployment_id": deployment_id, "target_id": target_id, "key": key}
-    ).scalar_one():
-        return True
+    connection.execute(
+        _SUPERSEDE, {"deployment_id": deployment_id, "target_id": target_id, "key": key}
+    )
     enqueue_on(
         connection=connection,
         work=EnqueueWork(
@@ -193,14 +193,14 @@ _DISCARDED = text(
     """
 )
 
-_WAITING = text(
+_SUPERSEDE = text(
     """
-    SELECT EXISTS (
-        SELECT 1 FROM processing_state
-        WHERE target_kind = 'raw_object' AND target_id = :target_id
-          AND deployment_id = :deployment_id AND stage = 'discard_object'
-          AND status IN ('pending', 'failed') AND payload->>'key' = :key
-    )
+    UPDATE processing_state
+    SET status = 'succeeded', finished_at = now(), payload = '{}'::jsonb,
+        last_error = NULL, defer_reason = NULL, lease_until = NULL
+    WHERE target_kind = 'raw_object' AND target_id = :target_id
+      AND deployment_id = :deployment_id AND stage = 'discard_object'
+      AND status IN ('pending', 'failed') AND payload->>'key' = :key
     """
 )
 

@@ -489,24 +489,34 @@ class UploadIngestor:
         if exceeds_reading_limit(mime=detected, byte_size=received):
             routable = routable | {detected}
         try:
+            record = UploadRecord(
+                deployment_id=deployment_id,
+                doc_id=doc_id,
+                source_kind=UPLOAD_SOURCE_KIND,
+                source_ref=content_hash,
+                source_uri=None,
+                title=title or PurePosixPath(filename).stem,
+                content_hash=content_hash,
+                mime=detected,
+                byte_size=received,
+                raw_uri=key.root,
+                ingested_by=ingested_by,
+                file_name=filename,
+                declared_title=title,
+                source_path=source_path,
+                allow_forgotten=allow_forgotten,
+            )
+        except ValueError as refusal:
+            # Invalid metadata: refused before registration.
+            raise self._refused(
+                deployment_id=deployment_id,
+                key=key,
+                content_hash=content_hash,
+                refusal=refusal,
+            ) from refusal
+        try:
             return self._catalog.record_upload(
-                record=UploadRecord(
-                    deployment_id=deployment_id,
-                    doc_id=doc_id,
-                    source_kind=UPLOAD_SOURCE_KIND,
-                    source_ref=content_hash,
-                    source_uri=None,
-                    title=title or PurePosixPath(filename).stem,
-                    content_hash=content_hash,
-                    mime=detected,
-                    byte_size=received,
-                    raw_uri=key.root,
-                    ingested_by=ingested_by,
-                    file_name=filename,
-                    declared_title=title,
-                    source_path=source_path,
-                    allow_forgotten=allow_forgotten,
-                ),
+                record=record,
                 convert_component_version=E0_CONVERT_VERSION,
                 lane=lane,
                 metered=self._meter_scope is not None,
@@ -526,14 +536,6 @@ class UploadIngestor:
                 raw_object_deleted=not self._catalog.raw_object_registered(
                     deployment_id=deployment_id, key=key.root
                 ),
-            ) from refusal
-        except ValueError as refusal:
-            # Invalid metadata: refused before registration took the object.
-            raise self._refused(
-                deployment_id=deployment_id,
-                key=key,
-                content_hash=content_hash,
-                refusal=refusal,
             ) from refusal
 
     def _refused(

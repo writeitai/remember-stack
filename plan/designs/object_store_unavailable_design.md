@@ -235,10 +235,11 @@ is keyed by a forget record. The ledger does the rest: the item commits with the
 decided it, is woken on commit (a host that delivers work by push announces the request's new work
 even when the route then raises a refusal), claimed under a lease and retried; an object-store
 outage takes §5's dependency backoff, and there is no practical attempt cap (as for forget), so an
-outage delays the delete but never drops it. A recording inserts a new item (its component version
-carries a fresh ID) unless an item for that exact key is still waiting to run, which deletes
-whatever the key holds when it does; so a key discarded again after an earlier item finished or
-started is deleted again, and repeated recordings during an outage add no rows. The stage is served by the `llm` worker class with the other unlaned stages. An expand-only
+outage delays the delete but never drops it. Every recording inserts a new item (its component
+version carries a fresh ID, so a key discarded again after an earlier item finished is deleted
+again) and supersedes an item for the same key still waiting to run (marks it succeeded with its key
+cleared), so at most one item waits per key, and a forget that read the old item cannot finish the
+new one. The stage is served by the `llm` worker class with the other unlaned stages. An expand-only
 migration (D160) adds the stage and target labels and builds, concurrently (D161), a partial index of
 unfinished items by deployment and content hash and an index of `content_objects` by deployment and
 raw key, for the "does any content keep this key" check.

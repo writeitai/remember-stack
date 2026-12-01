@@ -10,6 +10,7 @@ from collections.abc import Iterator
 import hashlib
 from pathlib import Path
 from uuid import UUID
+from uuid import uuid4
 
 from alembic import command
 from alembic.config import Config
@@ -39,6 +40,7 @@ from rememberstack.spine import DocumentCatalog
 from rememberstack.spine import ForgetCatalog
 from rememberstack.spine import WorkLedger
 from rememberstack.spine import WorkLedgerSettings
+from rememberstack.spine.discards import pending_discards_on
 from rememberstack.spine.settings import load_database_settings
 from rememberstack.workers import ConvertHandler
 from rememberstack.workers import HandlerRegistry
@@ -592,7 +594,7 @@ def test_a_refused_object_is_deleted_unless_a_content_keeps_it(
 
     # The sweeper's entry point applies the same rule to abandoned uploads.
     abandoned = _put(raw, "uploads/aaaaaaaaaaaaaaaa", b"never registered\n")
-    for _ in range(2):  # a sweeper repeating itself adds no second waiting item
+    for _ in range(2):  # a sweeper repeating itself leaves one item waiting
         assert (
             ingestor.discard_unregistered(deployment_id=_DEPLOYMENT_ID, key=abandoned)
             is True
@@ -617,3 +619,42 @@ def test_a_refused_object_is_deleted_unless_a_content_keeps_it(
         ingestor.discard_unregistered(
             deployment_id=_DEPLOYMENT_ID, key=ObjectKey("a/b/original.md")
         )
+
+
+def test_a_forget_cannot_finish_a_discard_recorded_after_it_read_the_items(
+    database_engine: Engine, tmp_path: Path
+) -> None:
+    """Forget reads, purges, then finishes by ID; a re-recording in between wins."""
+    raw = LocalFSObjectStore(root=tmp_path / "raw")
+    catalog = DocumentCatalog(engine=database_engine)
+    key = _put(raw, "uploads/relanded000000001", _BODY)
+    assert catalog.record_discard(
+        deployment_id=_DEPLOYMENT_ID, key=key.root, content_hash=""
+    )
+    with database_engine.connect() as connection:
+        read = pending_discards_on(
+            connection=connection,
+            deployment_id=_DEPLOYMENT_ID,
+            content_hashes=(),
+            doc_id=uuid4(),
+        )
+    assert [item_key for _, item_key in read] == [key.root]
+    raw.purge_objects(keys=(key,), prefixes=())  # the forget's purge
+    _put(raw, key.root, b"landed again\n")  # the client puts the key again
+    assert catalog.record_discard(
+        deployment_id=_DEPLOYMENT_ID,
+        key=key.root,
+        content_hash=hashlib.sha256(b"landed again\n").hexdigest(),
+    )
+    ForgetCatalog(engine=database_engine).finish_discards(
+        processing_ids=tuple(item for item, _ in read)
+    )
+    # The new item still names the key, with the new bytes' hash.
+    assert [
+        (status, key_held)
+        for status, _, key_held in discard_items(engine=database_engine)
+        if status != "succeeded"
+    ] == [("pending", key.root)]
+    run_discards(engine=database_engine, raw_store=raw, deployment_id=_DEPLOYMENT_ID)
+    with pytest.raises(FileNotFoundError):
+        raw.read_bytes(key=key)

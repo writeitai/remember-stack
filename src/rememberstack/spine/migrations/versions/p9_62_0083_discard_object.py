@@ -59,7 +59,10 @@ def _ready(*, row: RowMapping, name: str, table: str, columns: str) -> bool:
         or f"ON public.{table} " not in row["definition"]
         or columns not in row["definition"]
         or (table == "processing_state")
-        != ("discard_object" in row["definition"] and "succeeded" in row["definition"])
+        != (
+            "discard_object" in row["definition"]
+            and "<> 'succeeded'" in row["definition"]
+        )
     ):
         raise RuntimeError(f"D165 index name {name} collides with another object")
     return bool(row["indisvalid"] and row["indisready"] and row["indislive"])
