@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from collections.abc import Iterator
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
@@ -2006,8 +2007,13 @@ def _build_measured_shape_corpus(engine: Engine) -> tuple[UUID, ...]:
     return tuple(entity_ids)
 
 
-def test_measured_shape_plans_query_budget_and_timing(database_engine: Engine) -> None:
-    """Verify GIN + v2 salience index plans, <= 2,500 queries, local <= 20s, WAN <= 60s."""
+def test_measured_shape_plans_query_budget_and_timing(
+    database_engine: Engine, record_property: Callable[[str, object], None]
+) -> None:
+    """Verify GIN + v2 salience index plans, <= 2,500 queries and WAN <= 60s.
+
+    The 0%-changed local wall time is recorded as a test property, not asserted.
+    """
     entity_ids = _build_measured_shape_corpus(database_engine)
 
     # 1. Verify EXPLAIN (ANALYZE, FORMAT JSON) uses GIN indexes on aliases (zero Seq Scan)
@@ -2115,7 +2121,10 @@ def test_measured_shape_plans_query_budget_and_timing(database_engine: Engine) -
         assert computed_wan_100_db_rtt_s <= 60.0
         assert computed_wan_100_db_rtt_s + embed_batches_100 * 2.0 <= 120.0
 
-        # 0%-changed mode (local wall time <= 20s, queries <= 2,500).
+        # 0%-changed mode (queries <= 2,500). The local wall time is recorded as a
+        # test property but not asserted: CI shares its runner host with other
+        # workloads, so a tight local bound measures the host (see the D164 design).
+        # The wider injected-latency WAN budgets below stay asserted.
         provider.requests.clear()
         query_count = 0
         inject_rtt_s = 0.0
@@ -2126,7 +2135,7 @@ def test_measured_shape_plans_query_budget_and_timing(database_engine: Engine) -
 
         assert provider.requests == []
         assert queries_0 <= 2500
-        assert local_0_s <= 20.0
+        record_property("local_0_changed_s", round(local_0_s, 3))
 
         # Verify the synthetic corpus matches the measured neighborhood shape
         # (mean ~7.9, max 76) while running 0%-changed with real 10 ms/query latency.

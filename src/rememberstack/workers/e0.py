@@ -62,6 +62,8 @@ from rememberstack.core import storage_class_for
 from rememberstack.core import UrlConverter
 from rememberstack.core import UrlPageCountingConverter
 from rememberstack.core import with_content_hashes
+from rememberstack.core.blockizer import BLOCKIZER_VERSION_07C
+from rememberstack.core.blockizer import LEGACY_LINE_GRID_VERSIONS
 from rememberstack.core.content_detection import detect_content_mime
 from rememberstack.core.content_detection import sniffed_text_mimes
 from rememberstack.core.extraction_eligibility import block_eligibility
@@ -919,11 +921,16 @@ class ConvertHandler:
             self._catalog.mark_version_failed(version_id=source.version_id, error=error)
             raise NonRetryableHandlerError(error)
         cost_class = self._admission(work=work, source=source, converter=converter)
+        # A pre-upgrade attempt may have committed conversion before handoff.
+        # Admission parking can refund the attempt, so replay by toolchain.
         existing = self._catalog.existing_representation(
             version_id=source.version_id,
             route=converter.name,
             converter_version=converter.version,
             blockizer_version=BLOCKIZER_VERSION,
+            compatible_blockizer_versions=LEGACY_LINE_GRID_VERSIONS
+            if BLOCKIZER_VERSION == BLOCKIZER_VERSION_07C
+            else (),
         )
         if existing is not None:
             if cost_class == "doc-text":
