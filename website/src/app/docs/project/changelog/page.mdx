@@ -26,29 +26,30 @@ release. What it serves is on
 
 ## 0.22.10 (December 2026)
 
-**Embedding jobs retry provider error replies.** When the hosted embedding
-provider answers with an error and returns neither vectors nor usage, for
-example a request timeout reported inside an otherwise successful response,
-the job now retries within the worker's retry budget. Previously it was
-dead-lettered on its first attempt. Replies that report usage are still
-accounted for normally, and inputs the provider explicitly rejects are still
-dead-lettered.
+**Embedding jobs retry provider error replies.** On the hosted embedding route
+used for hosted chunk splitting (OpenRouter's `qwen/qwen3-embedding-8b` pinned
+to Nebius with fallbacks off and zero data retention), when the provider
+answers with an error and returns neither vectors nor usage, for example a
+request timeout reported inside an otherwise successful response, the job now
+retries within the worker's retry budget. Previously it was dead-lettered on
+its first attempt. Replies that report usage are still accounted for normally,
+and inputs the provider explicitly rejects are still dead-lettered.
 
 **Markdown with Unicode line separators keeps all its text.** A Unicode line
 or paragraph separator (such as U+2028), a form feed or a similar control
 character anywhere in a Markdown document shifted the converter's line
-offsets. Blocks after it could be truncated or left out of every embedding
-input; a table could lose its last row. Markdown is now converted with
-blockizer generation `07c`, which counts lines exactly as the Markdown parser
-does. Documents without these characters convert byte-for-byte as before and
-keep their existing extraction and embedding results, so the upgrade starts
-no reprocessing. Documents already converted keep their stored conversion: a
-document containing these characters stays incomplete until you ingest a new
-version of it. That version reprocesses the blocks after the first such
-character: the changed chunks, the claim extraction around them and the
-summaries of affected sections. If a corrected block makes a chunk too
-large for the embedding model and it is split, that version reuses no earlier
-results and is processed in full.
+offsets. The block containing it and the blocks after it could be truncated or
+left out of every embedding input; a table could lose its last row. Markdown
+is now converted with blockizer generation `07c`, which counts lines exactly
+as the Markdown parser does. Documents without these characters convert
+byte-for-byte as before and keep their existing extraction and embedding
+results, so the upgrade starts no reprocessing. Documents already converted
+keep their stored conversion: a document containing these characters stays
+incomplete until you ingest a new version of it. That version reprocesses the
+blocks from the first such character onward: the changed chunks, the claim
+extraction around them and the summaries of affected sections. If a corrected
+block makes a chunk too large for the embedding model and it is split, that
+version reuses no earlier results and is processed in full.
 
 **Action needed (self-hosted): drain before upgrading.** Previous-release
 workers must not handle work written with blockizer `07c`. Pause ingestion,
