@@ -163,15 +163,17 @@ jobs:
             --env REMEMBERSTACK_SELFHOST_API_PORT="8000" \
             "${{ steps.engine.outputs.image }}" api
 
-          export RS_ENGINE_URL="http://$(docker port "$name" 8000/tcp)"
+          engine_endpoint="$(docker port "$name" 8000/tcp)"
+          temporal_endpoint="$(docker port "$name" 8001/tcp)"
+          export RS_ENGINE_URL="http://$engine_endpoint"
           {
             echo "RS_ENGINE_CONTAINER=$name"
             echo "RS_ENGINE_URL=$RS_ENGINE_URL"
-            echo "RS_TEMPORAL_URL=http://$(docker port "$name" 8001/tcp)"
+            echo "RS_TEMPORAL_URL=http://$temporal_endpoint"
           } >> "$GITHUB_ENV"
           for attempt in $(seq 1 30); do
             if curl -s -f "$RS_ENGINE_URL/healthz" >/dev/null 2>&1; then
-              echo "Engine API is healthy at http://127.0.0.1:8000/healthz"
+              echo "Engine API is healthy at $RS_ENGINE_URL/healthz"
               break
             fi
             sleep 1

@@ -3,6 +3,7 @@ set -euo pipefail
 
 # shellcheck source=.github/ci/docker-scope.sh
 source "$(dirname "${BASH_SOURCE[0]}")/docker-scope.sh"
+env_file="${GITHUB_ENV:-${RS_DOCKER_ENV_FILE:?Set RS_DOCKER_ENV_FILE for local testing}}"
 container_name="${RS_DOCKER_JOB}-postgres"
 
 # PostgreSQL 18 is the sole server baseline (D157). POSTGRES_IMAGE may select
@@ -32,14 +33,14 @@ docker run --detach --name "$container_name" "${rs_docker_labels[@]}" "${network
   -c pg_partman_bgw.role=rememberstack
 
 for _ in {1..60}; do
-  if docker exec "${container_name}" \
+  if docker exec --env PGPASSWORD=rememberstack_test "${container_name}" \
     psql --host 127.0.0.1 --username rememberstack --dbname rememberstack_test \
       --tuples-only --command 'SELECT 1' >/dev/null 2>&1; then
     endpoint="$(docker port "$container_name" 5432/tcp)"
     {
       echo "REMEMBERSTACK_DATABASE_URL=postgresql+psycopg://rememberstack:rememberstack_test@${endpoint}/rememberstack_test"
       echo "REMEMBERSTACK_TEST_PG_DUMP=docker exec ${container_name} pg_dump -U rememberstack -d rememberstack_test"
-    } >> "$GITHUB_ENV"
+    } >> "$env_file"
     exit 0
   fi
   sleep 1

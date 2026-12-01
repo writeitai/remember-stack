@@ -5,6 +5,7 @@ set -euo pipefail
 
 # shellcheck source=.github/ci/docker-scope.sh
 source "$(dirname "${BASH_SOURCE[0]}")/docker-scope.sh"
+env_file="${GITHUB_ENV:-${RS_DOCKER_ENV_FILE:?Set RS_DOCKER_ENV_FILE for local testing}}"
 name="${RS_DOCKER_JOB}-minio"
 image="${RS_DOCKER_JOB}:minio"
 release=RELEASE.2025-09-07T16-13-09Z
@@ -45,4 +46,4 @@ docker run --detach --name "$name" "${rs_docker_labels[@]}" \
 endpoint="http://$(docker port "$name" 9000/tcp)"
 curl --fail --silent --show-error --retry 30 --retry-all-errors --retry-delay 1 \
   --max-time 3 "$endpoint/minio/health/live"
-echo "REMEMBERSTACK_TEST_MINIO_ENDPOINT_URL=$endpoint" >> "$GITHUB_ENV"
+echo "REMEMBERSTACK_TEST_MINIO_ENDPOINT_URL=$endpoint" >> "$env_file"

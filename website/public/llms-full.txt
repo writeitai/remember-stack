@@ -24597,12 +24597,18 @@ Two rules the linters enforce:
 
 Tests live in `src/tests/`. Unit tests run without a database. Integration
 tests need PostgreSQL 18 with the project's extensions, built from
-`Dockerfile.postgres`. The CI script starts one on port 5432:
+`Dockerfile.postgres`. The CI helper publishes PostgreSQL on a
+Docker-allocated loopback port and writes the connection settings to a
+temporary file.
 
 ```bash
+export RS_DOCKER_JOB="rs-local-$(uuidgen | tr '[:upper:]' '[:lower:]')"
+export RS_DOCKER_ENV_FILE="$(mktemp)"
 .github/ci/start-postgres.sh
-export REMEMBERSTACK_DATABASE_URL=postgresql+psycopg://rememberstack:rememberstack_test@localhost:5432/rememberstack_test
+while IFS= read -r assignment; do export "$assignment"; done < "$RS_DOCKER_ENV_FILE"
 uv run pytest src/tests/spine -q
+.github/ci/docker-cleanup.sh
+rm "$RS_DOCKER_ENV_FILE"
 ```
 
 Every test file must be listed in exactly one of
