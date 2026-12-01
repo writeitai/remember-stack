@@ -224,8 +224,8 @@ CREATE TYPE pipeline_component     AS ENUM (
   'extractor','grounder','resolver','normalizer','adjudicator','embedder','fact_labeler',
   'profile_summarizer','corpus_publisher','knowledge_planner',
   'knowledge_writer','knowledge_reflector','knowledge_linter','judge','forgetter');
-CREATE TYPE processing_target      AS ENUM ('forget','document','document_section','chunk','claim','relation','observation','entity','knowledge_artifact','document_version','knowledge_dispatch','corpus_publication','identity_convergence');
-CREATE TYPE pipeline_stage         AS ENUM ('ingest','convert','structure','crossref','chunk','embed_chunk','extract_claims','embed_claim','ground_claims','resolve_entities','normalize_relations','adjudicate_supersession','adjudicate_observations','embed_relation','label_relation','embed_observation','label_observation','refresh_profile','publish_corpus','compile_knowledge','reflect_knowledge','lint_knowledge','reconcile','dispatch_knowledge','forget','review_fact_windows','converge_identities');
+CREATE TYPE processing_target      AS ENUM ('forget','document','document_section','chunk','claim','relation','observation','entity','knowledge_artifact','document_version','knowledge_dispatch','corpus_publication','identity_convergence','raw_object');
+CREATE TYPE pipeline_stage         AS ENUM ('ingest','convert','structure','crossref','chunk','embed_chunk','extract_claims','embed_claim','ground_claims','resolve_entities','normalize_relations','adjudicate_supersession','adjudicate_observations','embed_relation','label_relation','embed_observation','label_observation','refresh_profile','publish_corpus','compile_knowledge','reflect_knowledge','lint_knowledge','reconcile','dispatch_knowledge','forget','review_fact_windows','converge_identities','discard_object');
 CREATE TYPE processing_status      AS ENUM ('pending','running','succeeded','failed','dead_letter','skipped');
 -- D67: only plane-E routes use operational lanes. K/P (and other scheduled aggregate) jobs
 -- represent their single unlaned route with SQL NULL, never a synthetic third enum value.
@@ -535,6 +535,8 @@ COMMENT ON TABLE processing_state IS
   'Per-(target,stage,version) idempotency and work-truth ledger (D12/D67). Route is deployment+stage+lane; not_before/defer_reason govern scheduling, retry backoff, and no-attempt budget parking. The DLQ is status=dead_letter rows; delivery-provider metadata is never authoritative.';
 CREATE INDEX ix_procstate_dlq      ON processing_state (deployment_id, stage) WHERE status = 'dead_letter';
 CREATE INDEX ix_procstate_due      ON processing_state (deployment_id, stage, lane, not_before, enqueued_at, processing_id) WHERE status IN ('pending','failed');
+-- D165: unfinished discard items, read by every forget sweep.
+CREATE INDEX ix_procstate_discard_pending ON processing_state (deployment_id, content_hash) WHERE stage = 'discard_object' AND status <> 'succeeded';
 CREATE INDEX ix_procstate_target   ON processing_state (target_kind, target_id);
 CREATE INDEX ix_procstate_running_lease ON processing_state (deployment_id, stage, lease_until) WHERE status = 'running';  -- D145 reaper
 
@@ -1268,11 +1270,13 @@ CREATE TABLE content_objects (
   content_hash    text NOT NULL,               -- sha256 of raw bytes — THE idempotency key (D12)
   mime            text NOT NULL,               -- detected MIME, drives the conversion router (D38)
   byte_size       bigint,
-  raw_uri         text NOT NULL,               -- gs://…-raw/<doc_id-of-first-observer>/<content_hash>/original.<ext> (D155 private source store; corpus serves copies)
+  raw_uri         text NOT NULL,               -- gs://…-raw/<doc_id-of-first-observer>/<content_hash>/[<32 hex>/]original.<ext> (the hex segment after a D165 discard), or uploads/<id> (D147); D155 private source store, corpus serves copies
   first_seen_at   timestamptz NOT NULL DEFAULT now(),
   purged_at       timestamptz,                 -- forget: bytes erased when no surviving version references this object (§13.2)
   PRIMARY KEY (deployment_id, content_hash)
 );
+-- D165: is a raw key kept by any content (discard recording and its handler).
+CREATE INDEX ix_content_objects_raw_uri ON content_objects (deployment_id, raw_uri);
 COMMENT ON TABLE content_objects IS
   'Deduplicated immutable bytes (D55/D56): one row per distinct content per deployment; versions reference these, so identical bytes across lineages are stored and converted once. content_hash idempotency (D12) lives here.';
 
@@ -3123,6 +3127,7 @@ Labs."*
 | D23/D94 partition the big tables; btree-only; GIN on registry targets | §12's eight parents (6 monthly RANGE via `pg_partman`, 2 static HASH-64); claims are non-partitioned for one global current-testimony BM25/HNSW corpus; single-column `ix_entities_name_trgm`, `ix_aliases_lemma_trgm`, `ix_aliases_lemma_dm` |
 | D24 cluster review queue | `review_queue` (band boundaries in `resolver_versions.tier_config`) |
 | D166 periodic identity convergence | `identity_check_requests`, `identity_pair_verdicts`, `identity_convergence_generations`, `merge_consolidation_items`; outcomes `consolidated_into`/`reopened_unmerge`; `resolution_exclusions.basis = 'pair_different'`; stage `converge_identities` / target `identity_convergence` |
+| D165 durable discard | stage `discard_object` / target `raw_object` (one work-ledger item per discarded raw key); `ix_procstate_discard_pending`, `ix_content_objects_raw_uri` |
 | D25 no value gate | non-goal §15 |
 | D31/D32 Claimify staged extraction + grounding | `claims` (`source_span`, `added_context`, grounding flags + gate CHECK), `grounding_audits` |
 | D33 extraction decision ledger | `claim_extraction_decisions` |

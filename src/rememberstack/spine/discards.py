@@ -51,17 +51,27 @@ def discard_target_id(*, deployment_id: UUID, key: str) -> UUID:
     that differ only in that segment share it, which only makes a registration
     treat more keys as discarded.
     """
+    return uuid5(_DISCARD_NAMESPACE, f"{deployment_id}:{_scope(key)}")
+
+
+def _scope(key: str) -> str:
+    """The key without a byte-ingest original's ``original<suffix>`` segment."""
     owner, _, name = key.rpartition("/")
     original = (
-        not key.startswith("uploads/") and _ORIGINAL_NAME.fullmatch(name) is not None
+        bool(owner)
+        and not key.startswith("uploads/")
+        and _ORIGINAL_NAME.fullmatch(name) is not None
     )
-    scope = f"{owner}/" if original else key
-    return uuid5(_DISCARD_NAMESPACE, f"{deployment_id}:{scope}")
+    return f"{owner}/" if original else key
 
 
 def lock_raw_key_on(*, connection: Connection, deployment_id: UUID, key: str) -> None:
-    """Serialize recording a discard and keeping ``key``, until this transaction ends."""
-    connection.execute(_LOCK_KEY, {"deployment_id": deployment_id, "key": key})
+    """Serialize recording a discard and keeping ``key``, until this transaction ends.
+
+    The lock covers the same scope as the discard target, so keys that share
+    a target (differing only in ``original<suffix>``) are serialized too.
+    """
+    connection.execute(_LOCK_KEY, {"deployment_id": deployment_id, "key": _scope(key)})
 
 
 def key_discarded_on(*, connection: Connection, deployment_id: UUID, key: str) -> bool:
@@ -91,18 +101,25 @@ def record_discard_on(
 ) -> bool:
     """Record a new discard item for ``key`` unless a content keeps it.
 
-    Returns whether an item was recorded. The caller's transaction commits
-    it; the item is woken when it does.
+    Returns whether the key is discarded (an item was recorded, or one for
+    this exact key is still waiting to run, which deletes whatever the key
+    then holds). The caller's transaction commits it; the item is woken when
+    it does.
     """
     lock_raw_key_on(connection=connection, deployment_id=deployment_id, key=key)
     if raw_key_kept_on(connection=connection, deployment_id=deployment_id, key=key):
         return False
+    target_id = discard_target_id(deployment_id=deployment_id, key=key)
+    if connection.execute(
+        _WAITING, {"deployment_id": deployment_id, "target_id": target_id, "key": key}
+    ).scalar_one():
+        return True
     enqueue_on(
         connection=connection,
         work=EnqueueWork(
             deployment_id=deployment_id,
             target_kind=ProcessingTarget.RAW_OBJECT,
-            target_id=discard_target_id(deployment_id=deployment_id, key=key),
+            target_id=target_id,
             stage=PipelineStage.DISCARD_OBJECT,
             # Each recording is a new item: a key discarded again after an
             # earlier item finished is deleted again.
@@ -176,6 +193,17 @@ _DISCARDED = text(
     """
 )
 
+_WAITING = text(
+    """
+    SELECT EXISTS (
+        SELECT 1 FROM processing_state
+        WHERE target_kind = 'raw_object' AND target_id = :target_id
+          AND deployment_id = :deployment_id AND stage = 'discard_object'
+          AND status IN ('pending', 'failed') AND payload->>'key' = :key
+    )
+    """
+)
+
 _KEPT = text(
     """
     SELECT EXISTS (
@@ -187,12 +215,19 @@ _KEPT = text(
 
 _PENDING = text(
     """
-    SELECT processing_id, payload->>'key' AS key FROM processing_state
-    WHERE deployment_id = :deployment_id AND stage = 'discard_object'
-      AND status <> 'succeeded'
-      AND (content_hash = ANY(CAST(:hashes AS text[]))
-           OR starts_with(payload->>'key', :prefix))
-    ORDER BY processing_id
+    SELECT p.processing_id, p.payload->>'key' AS key FROM processing_state p
+    WHERE p.deployment_id = :deployment_id AND p.stage = 'discard_object'
+      AND p.status <> 'succeeded'
+      AND (p.content_hash = ANY(CAST(:hashes AS text[]))
+           OR starts_with(p.payload->>'key', :prefix))
+      -- Defensive: a previous-release process (D160 rollout) does not know
+      -- discard items and could have kept the key since.
+      AND NOT EXISTS (
+          SELECT 1 FROM content_objects c
+          WHERE c.deployment_id = p.deployment_id
+            AND c.raw_uri = p.payload->>'key'
+      )
+    ORDER BY p.processing_id
     """
 )
 

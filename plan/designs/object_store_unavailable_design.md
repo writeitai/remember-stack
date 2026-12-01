@@ -235,9 +235,10 @@ is keyed by a forget record. The ledger does the rest: the item commits with the
 decided it, is woken on commit (a host that delivers work by push announces the request's new work
 even when the route then raises a refusal), claimed under a lease and retried; an object-store
 outage takes §5's dependency backoff, and there is no practical attempt cap (as for forget), so an
-outage delays the delete but never drops it. Every recording inserts a new item (its component
-version carries a fresh ID), so a key discarded again after an earlier item finished is deleted
-again. The stage is served by the `llm` worker class with the other unlaned stages. An expand-only
+outage delays the delete but never drops it. A recording inserts a new item (its component version
+carries a fresh ID) unless an item for that exact key is still waiting to run, which deletes
+whatever the key holds when it does; so a key discarded again after an earlier item finished or
+started is deleted again, and repeated recordings during an outage add no rows. The stage is served by the `llm` worker class with the other unlaned stages. An expand-only
 migration (D160) adds the stage and target labels and builds, concurrently (D161), a partial index of
 unfinished items by deployment and content hash and an index of `content_objects` by deployment and
 raw key, for the "does any content keep this key" check.
@@ -256,8 +257,9 @@ classification reads; never a traceback or an exception message, which could quo
 **A discarded key is never reused.** "Check unregistered, then delete" could race a registration of
 the same key: a retry's conditional create finds the object still there and its registration commits
 just before the delete. Recording an item and making a key the kept object both take a
-transaction-scoped PostgreSQL advisory lock on a hash of a fixed prefix, the deployment and the key
-(released at commit or rollback), and:
+transaction-scoped PostgreSQL advisory lock on a hash of a fixed prefix, the deployment and the key's
+target scope (the key without an `original<suffix>` segment, so keys sharing a target are serialized
+too; released at commit or rollback), and:
 
 - an item is recorded only while no content keeps the key;
 - a registration never makes a key that has an item (in any status; an item for a key that differs
@@ -305,13 +307,17 @@ check and gets an item. Refused uploads therefore leave no forgotten bytes.
 ### 6.5 Stated limits
 
 - An ingest that wrote its original and failed before its commit (database failure, crash) leaves the
-  original unregistered until a retry registers it or is refused; a retry that finds the content
-  kept meanwhile skips its write and leaves it too. Never retried, it is swept with its
+  original unregistered until a retry registers it; a retry that is refused before writing, or
+  finds the content kept meanwhile, skips its write and leaves it too. Never retried, it is swept with its
   lineage's prefix if that lineage is forgotten; under a never-registered lineage it stays until an
   operator removes it, and an abandoned direct upload until the host discards it. A retry that has to
   write a fresh key (§6.3) leaves the failed attempt's fresh key the same way. Storage capture counts
   these as unregistered originals.
 - §6.1's exactly-once limit when the commit outcome is unknown.
+- During a rolling upgrade (D160) a previous-release process does not know discard items and can
+  keep a discarded key. The handler and the forget purge skip a key some content keeps (the handler
+  logs `discard_object_key_kept`), but a registration landing between that check and the delete in
+  that window can lose its original.
 
 Other HTTP store mutations are unchanged: references (`PUT …/references`) are content-addressed and
 replace the set idempotently; archive and unarchive commit their change and durable `publish_corpus`

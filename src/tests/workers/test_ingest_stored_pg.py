@@ -592,10 +592,16 @@ def test_a_refused_object_is_deleted_unless_a_content_keeps_it(
 
     # The sweeper's entry point applies the same rule to abandoned uploads.
     abandoned = _put(raw, "uploads/aaaaaaaaaaaaaaaa", b"never registered\n")
-    assert (
-        ingestor.discard_unregistered(deployment_id=_DEPLOYMENT_ID, key=abandoned)
-        is True
-    )
+    for _ in range(2):  # a sweeper repeating itself adds no second waiting item
+        assert (
+            ingestor.discard_unregistered(deployment_id=_DEPLOYMENT_ID, key=abandoned)
+            is True
+        )
+    assert [
+        key
+        for status, _, key in discard_items(engine=database_engine)
+        if status == "pending"
+    ] == [abandoned.root]
     run_discards(engine=database_engine, raw_store=raw, deployment_id=_DEPLOYMENT_ID)
     with pytest.raises(FileNotFoundError):
         raw.read_bytes(key=abandoned)
