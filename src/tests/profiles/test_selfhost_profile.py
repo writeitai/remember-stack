@@ -84,6 +84,7 @@ def test_selfhost_composes_every_implemented_continuous_route() -> None:
         PipelineStage.PUBLISH_CORPUS,
         PipelineStage.RECONCILE_CORPUS,
         PipelineStage.FORGET,
+        PipelineStage.DISCARD_OBJECT,
     )
     # crossref work is per reference generation and window reviews per lineage
     # and fact (D140), so readiness never waits on either
@@ -97,6 +98,7 @@ def test_selfhost_composes_every_implemented_continuous_route() -> None:
             PipelineStage.PUBLISH_CORPUS,
             PipelineStage.RECONCILE_CORPUS,
             PipelineStage.FORGET,
+            PipelineStage.DISCARD_OBJECT,
         )
     )
 

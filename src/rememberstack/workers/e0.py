@@ -527,6 +527,14 @@ class UploadIngestor:
                     deployment_id=deployment_id, key=key.root
                 ),
             ) from refusal
+        except ValueError as refusal:
+            # Invalid metadata: refused before registration took the object.
+            raise self._refused(
+                deployment_id=deployment_id,
+                key=key,
+                content_hash=content_hash,
+                refusal=refusal,
+            ) from refusal
 
     def _refused(
         self,

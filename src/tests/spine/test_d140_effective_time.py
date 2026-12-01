@@ -116,6 +116,8 @@ def _ingest(
             effective_until=effective_until,
         ),
         convert_component_version="d140-test",
+        # These proofs store no raw objects, so no refusal has one to discard.
+        original_written=False,
     )
 
 

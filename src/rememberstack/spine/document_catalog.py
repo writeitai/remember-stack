@@ -529,16 +529,20 @@ class DocumentCatalog:
                 .mappings()
                 .one_or_none()
             )
-            if lineage is None:
-                return
-            if (
-                record.effective_from is not None
-                and lineage["versioning_mode"] != "snapshot"
-            ):
+            # A new lineage takes the request's mode (first write wins).
+            mode = (
+                record.versioning_mode
+                if lineage is None
+                else lineage["versioning_mode"]
+            )
+            if record.effective_from is not None and mode != "snapshot":
                 raise EffectiveTimeNotSupportedError(
                     "effective periods require a snapshot lineage;"
-                    f" {lineage['doc_id']} is {lineage['versioning_mode']}"
+                    f" {record.doc_id if lineage is None else lineage['doc_id']}"
+                    f" is {mode}"
                 )
+            if lineage is None:
+                return
             latest = (
                 connection.execute(
                     _SELECT_LATEST_VERSION,

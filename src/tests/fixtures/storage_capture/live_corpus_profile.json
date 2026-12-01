@@ -515,13 +515,13 @@
           "purpose": "truth_provenance"
         }
       ],
-      "schema_profile_digest": "ffc8ae38f8875cc4c132d716cc08239b61cc1772b4c48ffc43b3e7cf11819f0f",
-      "source_digest": "2bf0b4a6ca804413bf70384da82c42508e8f60c4611792c6e37fa303d997e687"
+      "schema_profile_digest": "d74f8c50068c679553c64ca7c7fef85a25fa0395e50568e01afa1db9ea3ab7bb",
+      "source_digest": "2415073190817ed3688fcb8f7ffd38634dded28de26852305081cdc67304a9ba"
     },
     "contract": "rememberstack.managed_storage_profile.v1",
     "managed_runtime_source_digest": "6666666666666666666666666666666666666666666666666666666666666666",
     "mapping": {
-      "classification_digest": "c04e9abb958c1e81e15ba6d7615264399d66ca242dd71a264b981cdae0f95b80",
+      "classification_digest": "049ccb5b9912d525a3b6cad0a8c8e9957b34ca73801afadc0c1de117342bbe8a",
       "contract": "rememberstack.storage_mapping.v1",
       "rules": [
         {
@@ -1150,24 +1150,24 @@
     "native": {
       "clock_error_us": "1000",
       "clock_profile_digest": "5555555555555555555555555555555555555555555555555555555555555555",
-      "profile_digest": "289d597d538ca0d55f36db2969c34eba63419953bdbbe54195f1ad274427b98c",
+      "profile_digest": "dab38f780051c935269e61891b3bfe6ddf13c809fd786c8dd7b1fca715bbe3e7",
       "release_margin_us": 500000,
-      "schema_digest": "723904add18802abf8374bfb0f19098288cec43018e7026c76daec978e3ee8cc",
-      "schema_profile_digest": "ffc8ae38f8875cc4c132d716cc08239b61cc1772b4c48ffc43b3e7cf11819f0f",
-      "source_digest": "2bf0b4a6ca804413bf70384da82c42508e8f60c4611792c6e37fa303d997e687",
+      "schema_digest": "653a061b8ead71e50014f68da7100f83e943833b9fd2973437710f4f1a38d8c9",
+      "schema_profile_digest": "d74f8c50068c679553c64ca7c7fef85a25fa0395e50568e01afa1db9ea3ab7bb",
+      "source_digest": "2415073190817ed3688fcb8f7ffd38634dded28de26852305081cdc67304a9ba",
       "view_lifetime_ms": 30000
     },
     "provider_clock_profile_digest": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
     "provider_profile_digest": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
   },
   "request": {
-    "classification_digest": "c04e9abb958c1e81e15ba6d7615264399d66ca242dd71a264b981cdae0f95b80",
+    "classification_digest": "049ccb5b9912d525a3b6cad0a8c8e9957b34ca73801afadc0c1de117342bbe8a",
     "contract": "rememberstack.storage_capture_request.v1",
     "cut_at_unix_us": "1800000000000000",
     "deployment_id": "00000000000000000000000000000001",
-    "native_capture_profile_digest": "289d597d538ca0d55f36db2969c34eba63419953bdbbe54195f1ad274427b98c",
-    "operator_mapping_digest": "988355d02806e85d8b394bd25a67f898675bf74315d8fe16fdf80ce773384833",
-    "schema_profile_digest": "ffc8ae38f8875cc4c132d716cc08239b61cc1772b4c48ffc43b3e7cf11819f0f",
+    "native_capture_profile_digest": "dab38f780051c935269e61891b3bfe6ddf13c809fd786c8dd7b1fca715bbe3e7",
+    "operator_mapping_digest": "1f2be01a87e4c7fadd9e1cfde8b605589d05eb20028cf5d2bbaf0c840ad54611",
+    "schema_profile_digest": "d74f8c50068c679553c64ca7c7fef85a25fa0395e50568e01afa1db9ea3ab7bb",
     "store_binding_digest": "50fe01daa1cae64852cf6628bcccaac1e966d1c7d7a190f425e05577bcde3fc7"
   },
   "schema": {
@@ -1702,7 +1702,7 @@
       "p9_59_0080_chunk_span_kind.py": "f5005b8dbec535622981f2ea42b28a334de35b6db9a8b38fb1723f08da4fbdbd",
       "p9_60_0081_split_version_index.py": "88fbaafce0cdf50bdad5ef356afc7c051ccdce34be96b7aa2d1ecaed3f2c0bfa",
       "p9_61_0082_profile_salience_indexes_v2.py": "da3e8c376d11275edb5b5d5563abd148c18b49e35265cc8cd5091a0926052914",
-      "p9_62_0083_discard_object.py": "888804ffa65e80e3f8145a6c48df2ca033dbc8e165fbb3fddc537b0ce681baa1"
+      "p9_62_0083_discard_object.py": "58d481872dde520caf0b8b98e4c92fda31ef78f77417e1404ff2ab71ef98663b"
     },
     "records": {
       "NativeCatalogAcquisition": {
