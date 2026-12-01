@@ -37,7 +37,13 @@ function tagFilter(args: Arguments): DocumentSearchFilters['tags'] {
   const all = args.get<string[]>('tag');
   const any = args.get<string[]>('any_tag');
   const none = args.get<string[]>('not_tag');
-  return all.length || any.length || none.length ? { all, any, none } : undefined;
+  if (!(all.length || any.length || none.length)) return undefined;
+  try {
+    return validateModel({ name: 'DocumentTagFilter', value: { all, any, none } });
+  } catch (error) {
+    if (error instanceof InputValidationError) throw new UsageError(error.message);
+    throw error;
+  }
 }
 
 function parameters(args: Arguments): JsonValue[] {

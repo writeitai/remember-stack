@@ -18,6 +18,10 @@ export function failure(code: string, detail: string, agentAction: string, exitC
   return new CommandFailure({ code, detail, status_code: null, retryable: false, agent_action: agentAction }, exitCode);
 }
 
+export function interrupted(): CommandFailure {
+  return failure('interrupted', 'Command interrupted.', "Check the operation's outcome before rerunning it.", 130);
+}
+
 export function json(value: unknown, indent?: number): void {
   process.stdout.write(JSON.stringify(value, null, indent) + '\n');
 }

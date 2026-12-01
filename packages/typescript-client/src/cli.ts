@@ -2,10 +2,10 @@
 import { nodeHttp, type HttpTransport } from './http';
 import { accountCommands, runAccountCommand } from './cli/account';
 import { authCommands, recoverSignIn } from './cli/auth';
-import { mountCommands } from './cli/mount';
+import { interruptMount, mountCommands } from './cli/mount';
 import { type Arguments, parseArguments, rootHelp, UsageError, wantsJson } from './cli/arguments';
 import { memoryCommands, runMemoryCommand } from './cli/memory';
-import { failure, json, report } from './cli/output';
+import { failure, interrupted, json, report } from './cli/output';
 import { pythonCommands, runPythonTool } from './cli/python-tools';
 import rawGrammar from './cli/grammar.generated.json';
 import { version } from './version.generated';
@@ -59,8 +59,8 @@ async function main(argv: string[]): Promise<number> {
 }
 
 const argv = process.argv.slice(2);
-function interrupt(): never {
-  process.exit(report(failure('interrupted', 'Command interrupted.', "Check the operation's outcome before rerunning it.", 130), wantsJson(argv)));
+function interrupt(): void {
+  if (!interruptMount()) process.exit(report(interrupted(), wantsJson(argv)));
 }
 process.on('SIGINT', interrupt);
 process.exitCode = await main(argv);

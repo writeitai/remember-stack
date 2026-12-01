@@ -498,12 +498,10 @@ hint), exactly like Python MemoryApiError(status_code=0). Cancellation uses
 the existing cancelled code to describe the caller stopping work, without an
 HTTP status or retry hint; unsafe response precision uses local_backend_error.
 
-No MCP host or interactive login is pulled into the base library.
-The CLI library owns device login/logout, credential writing/locking and the
-pending-revocation journal. It consumes exported schemas/security read helpers
-rather than reaching into client internals. MCP depends only on public client
-and catalogue APIs. Their full designs and reviews are mandatory build-order
-gates, recorded separately; this PR does not implement those libraries.
+The SDK import entry points load the client and schema helpers. The CLI
+entry point owns interactive login, credential writes, locking and journal
+recovery. The MCP host depends on public client and catalogue APIs and keeps
+a separate runtime and delivery contract.
 
 ## 8. Alternatives, operational consequences and release
 

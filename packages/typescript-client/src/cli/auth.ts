@@ -2,9 +2,9 @@ import { setTimeout as sleep } from 'node:timers/promises';
 import { AccountApi } from '../client';
 import { environmentIssuer, resolveConnection, resolveProject } from '../connection';
 import { loadCredentials, SecretString, type StoredCredentials } from '../credentials';
-import { CredentialError, InputValidationError, MemoryApiError, RequestTimeoutError } from '../errors';
+import { CredentialError, InputValidationError, IssuerError, MemoryApiError, RequestTimeoutError } from '../errors';
 import type { OutputDeviceAuthorization, OutputPendingRevocation, OutputTokenResponse } from '../generated';
-import { bounded, nodeHttp, responseJson, type HttpTransport } from '../http';
+import { bounded, nodeHttp, redactDiagnostic, responseJson, type HttpTransport } from '../http';
 import { fetchIssuerMetadata, normalizeIssuer, requireSecureUrl, sendSameOrigin, signedKeyClaims, type IssuerMetadata } from '../issuer';
 import { validateModel } from '../validation';
 import type { Arguments } from './arguments';
@@ -20,6 +20,11 @@ const DEVICE_GRANT_TYPE = 'urn:ietf:params:oauth:grant-type:device_code';
 
 function grantFailure(detail: string) {
   return failure('device_grant_failed', detail, 'Run `remember login` again and approve the request in the browser.');
+}
+
+function transientNetworkError(error: unknown): boolean {
+  return error instanceof MemoryApiError && !(error instanceof IssuerError)
+    && error.statusCode === 0 && error.retryable === true;
 }
 
 function expiry(value: string | null): string | null {
@@ -43,30 +48,27 @@ function form(
 
 async function startDevice(http: HttpTransport, metadata: IssuerMetadata): Promise<OutputDeviceAuthorization> {
   const url = metadata.endpoint({ name: 'device_authorization_endpoint' });
-  return bounded({ timeoutMs: 30000, work: async signal => {
-    let response: Response;
-    try {
-      response = await form(http, url, {}, signal);
-    } catch (error) {
-      if (error instanceof RequestTimeoutError || error instanceof TypeError || (error instanceof Error && 'code' in error)) {
-        throw grantFailure('device authorization failed: network request failed');
+  try {
+    return await bounded({ timeoutMs: 30000, work: async signal => {
+      const response = await form(http, url, {}, signal);
+      if (response.status !== 200) {
+        await response.body?.cancel();
+        throw grantFailure(`device authorization failed with HTTP ${response.status}`);
       }
-      throw error;
-    }
-    if (response.status !== 200) {
-      await response.body?.cancel();
-      throw grantFailure(`device authorization failed with HTTP ${response.status}`);
-    }
-    try {
-      const device = validateModel<OutputDeviceAuthorization>({ name: 'DeviceAuthorization', value: await responseJson({ response }) });
-      for (const uri of [device.verification_uri, device.verification_uri_complete]) {
-        if (uri) requireSecureUrl({ url: uri, what: 'verification URL' });
+      try {
+        const device = validateModel<OutputDeviceAuthorization>({ name: 'DeviceAuthorization', value: await responseJson({ response }) });
+        for (const uri of [device.verification_uri, device.verification_uri_complete]) {
+          if (uri) requireSecureUrl({ url: uri, what: 'verification URL' });
+        }
+        return device;
+      } catch {
+        throw grantFailure('the issuer returned an unusable device authorization');
       }
-      return device;
-    } catch {
-      throw grantFailure('the issuer returned an unusable device authorization');
-    }
-  } });
+    } });
+  } catch (error) {
+    if (transientNetworkError(error)) throw grantFailure('device authorization failed: network request failed');
+    throw error;
+  }
 }
 
 async function tokenReply(http: HttpTransport, url: string, deviceCode: string, timeoutMs: number) {
@@ -99,7 +101,7 @@ async function pollDevice(
         delay = Math.min(delay + 5, 30);
         continue;
       }
-      if (error instanceof Error && typeof (error as NodeJS.ErrnoException).errno === 'number') continue;
+      if (transientNetworkError(error)) continue;
       throw error;
     }
     if (response.status === 200) {
@@ -227,15 +229,17 @@ export async function signIn(http: HttpTransport, requestedIssuer: string | unde
 
     let stored: StoredCredentials;
     let durable = true;
+    let keyId = token.key_id;
     try {
       const claims = signedKeyClaims({ key: token.access_token });
       if (!claims || claims.iss.replace(/\/+$/, '') !== normalizedIssuer) {
         throw grantFailure(`the issuer returned a key that is not a signed key issued by ${normalizedIssuer}`);
       }
+      keyId ||= claims.jti;
       const expiresAt = claims.expiresAt ?? (token.expires_in === null ? null : new Date(Date.now() + token.expires_in * 1000).toISOString());
       stored = {
         version: 2, issuer: normalizedIssuer, api_url: null, key: new SecretString({ value: token.access_token }),
-        key_id: token.key_id || claims.jti, expires_at: expiry(expiresAt), default_project: token.default_project,
+        key_id: keyId, expires_at: expiry(expiresAt), default_project: token.default_project,
       };
       try {
         await writeCredentials(stored);
@@ -245,12 +249,12 @@ export async function signIn(http: HttpTransport, requestedIssuer: string | unde
         warn(`${error.message} The previous key stays live for now.`);
       }
     } catch (error) {
-      const unrecorded = { issuer: normalizedIssuer, key: token.access_token, key_id: token.key_id };
+      const unrecorded = { issuer: normalizedIssuer, key: token.access_token, key_id: keyId };
       if (!await revoke(http, unrecorded)) {
         try {
           await journalKey(unrecorded);
         } catch {
-          warn(`a new key (${token.key_id || 'unknown id'}) could be neither stored nor revoked; revoke it with ${normalizedIssuer}`);
+          warn(`a new key (${keyId || 'unknown id'}) could be neither stored nor revoked; revoke it with ${normalizedIssuer}`);
         }
       }
       if (old) await forgetJournalledKey(old.key);
@@ -338,7 +342,7 @@ async function whoami(http: HttpTransport, machine: boolean): Promise<void> {
       }
     } catch (error) {
       if (!(error instanceof MemoryApiError)) throw error;
-      warn(`the issuer's account view is unavailable: ${error.message}`);
+      warn(`the issuer's account view is unavailable: ${redactDiagnostic({ value: error.message, authorization: key })}`);
     }
   }
   if (machine) json({ ...identity, ...(account === undefined ? {} : { account }) });

@@ -6,12 +6,15 @@ import argparse
 import base64
 from collections.abc import Iterator
 from contextlib import contextmanager
+from contextlib import suppress
 from http.server import BaseHTTPRequestHandler
 from http.server import ThreadingHTTPServer
 import json
 import os
 from pathlib import Path
+import select
 import shlex
+import signal
 import subprocess
 import sys
 from tempfile import TemporaryDirectory
@@ -44,7 +47,11 @@ def serve(probe: WireProbe) -> Iterator[str]:
                 headers=dict(self.headers.items()),
                 content=self.rfile.read(size),
             )
-            response = probe.answer(request)
+            try:
+                response = probe.answer(request)
+            except httpx.RemoteProtocolError:
+                self.close_connection = True
+                return
             self.send_response(response.status_code)
             self.send_header("Content-Type", "application/json")
             self.send_header("Content-Length", str(len(response.content)))
@@ -231,7 +238,17 @@ def usage_cases(commands: tuple[list[str], list[str]], directory: Path) -> None:
                 and result[2]["error"]["code"] == code
             ), (argv, results)
         assert results[0] == results[1], (argv, results)
-    print(f"CLI usage and preflight parity passed for {len(cases)} cases.")
+    for command in commands:
+        invalid_tag = observed(
+            invoke(
+                command,
+                ["documents", "search", "--tag", "dup", "--tag", "dup", "--json"],
+                env,
+            )
+        )
+        assert invalid_tag[0] == 2 and invalid_tag[1] is None, invalid_tag
+        assert invalid_tag[2]["error"]["code"] == "invalid_arguments"
+    print(f"CLI usage and preflight parity passed for {len(cases) + 1} cases.")
 
 
 def signed_fixture(issuer: str, key_id: str) -> str:
@@ -271,6 +288,9 @@ class IssuerProbe(WireProbe):
         self.revoked = []
         self.token_key_id = "test-key"
         self.refuse_revocation = False
+        self.drop_token_once = False
+        self.rate_limit_identity = False
+        self.redirect_device = False
 
     def answer(self, request: httpx.Request) -> httpx.Response:
         path = request.url.path
@@ -287,6 +307,14 @@ class IssuerProbe(WireProbe):
                 },
             )
         if path == "/device":
+            if self.redirect_device:
+                return httpx.Response(
+                    302,
+                    headers={
+                        "location": self.origin.replace("127.0.0.1", "localhost")
+                        + "/device"
+                    },
+                )
             assert parse_qs(request.content.decode()) == {"client_id": ["remember-cli"]}
             return httpx.Response(
                 200,
@@ -299,6 +327,11 @@ class IssuerProbe(WireProbe):
                 },
             )
         if path == "/token":
+            if self.drop_token_once:
+                self.drop_token_once = False
+                raise httpx.RemoteProtocolError(
+                    "fixture disconnected before sending headers"
+                )
             assert parse_qs(request.content.decode()) == {
                 "client_id": ["remember-cli"],
                 "device_code": ["only-for-local-tests"],
@@ -338,6 +371,9 @@ class IssuerProbe(WireProbe):
                     "expires_at": "2032-01-01T00:00:00Z",
                 },
             )
+        if path == "/account/v1/keys/self" and self.rate_limit_identity:
+            key = signed_fixture(self.origin, "test-key")
+            return httpx.Response(429, json={"detail": f"retry later: {key}"})
         if path.startswith("/account/"):
             assert (
                 request.headers.get("authorization")
@@ -426,7 +462,9 @@ def device_cases(commands: tuple[list[str], list[str]], directory: Path) -> None
         for index, command in enumerate(commands):
             store = directory / f"credentials-{index}"
             env = environment(store)
+            probe.drop_token_once = True
             login = invoke(command, ["login", "--json", "--issuer", origin], env)
+            assert not probe.drop_token_once
             receipt = observed(login)
             assert receipt[0] == 0 and receipt[1]["key_id"] == "test-key", receipt
             assert "Waiting for approval" in login.stderr and key not in (
@@ -439,6 +477,12 @@ def device_cases(commands: tuple[list[str], list[str]], directory: Path) -> None
             assert switched == (0, {"project": ID, "name": "fixture"}, None), switched
             who = observed(invoke(other, ["whoami", "--json"], env))
             assert who[0] == 0 and who[1]["default_project"] == ID, who
+            if index == 0:
+                probe.rate_limit_identity = True
+                limited = invoke(other, ["whoami", "--json"], env)
+                probe.rate_limit_identity = False
+                assert limited.returncode == 0 and key not in limited.stderr
+                assert "[redacted]" in limited.stderr
             removed = observed(invoke(other, ["logout", "--json"], env))
             assert removed == (0, {"removed": True}, None), removed
             assert not (store / "credentials.json").exists(), store
@@ -497,8 +541,12 @@ if [ "$1" = unmount ]; then exit 0; fi
 if [ "$1" != mount ] || [ "$2" != --ticket-stdin ] || [ "$3" != --json ]; then exit 90; fi
 IFS= read -r ticket
 if [ "$ticket" != fixture-private-ticket ]; then exit 91; fi
+trap 'printf "fixture mount cleanup finished\\n" >&2; exit 0' INT
 printf '{"event":"mounted","path":"%s","echo":"%s"}\n' "$4" "$ticket"
 printf '%s\\n' '{"diagnostic":"fixture-private-\\u0074icket"}' >&2
+if [ "$REMEMBER_TEST_MOUNT_INTERRUPT" = yes ]; then
+    while sleep 0.1; do :; done
+fi
 """,
         encoding="utf-8",
     )
@@ -525,7 +573,85 @@ printf '%s\\n' '{"diagnostic":"fixture-private-\\u0074icket"}' >&2
             assert observed(
                 invoke(command, ["unmount", "--json", str(directory)], env)
             ) == (0, {"unmounted": True}, None)
-    print("Mount and unmount parity passed with one-time ticket redaction.")
+        # Signal only the parent. It owns the child until the child finishes cleanup.
+        env["REMEMBER_TEST_MOUNT_INTERRUPT"] = "yes"
+        with subprocess.Popen(
+            [*commands[1], "mount", "--json", str(directory)],
+            env=env,
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            encoding="utf-8",
+            start_new_session=True,
+        ) as process:
+            try:
+                assert process.stdout is not None
+                assert select.select([process.stdout], [], [], 10)[0], (
+                    "no mounted event"
+                )
+                assert json.loads(process.stdout.readline())["event"] == "mounted"
+                process.send_signal(signal.SIGINT)
+                stdout, stderr = process.communicate(timeout=10)
+                assert process.returncode == 130 and not stdout
+                assert "fixture mount cleanup finished" in stderr
+                assert (
+                    json.loads(stderr.splitlines()[-1])["error"]["code"]
+                    == "interrupted"
+                )
+            finally:
+                with suppress(ProcessLookupError):
+                    os.killpg(process.pid, signal.SIGKILL)
+    print(
+        "Mount and unmount parity passed with ticket redaction and foreground interrupt cleanup."
+    )
+
+
+def windows_mount_shim(node: list[str], directory: Path) -> None:
+    """Exercise npm's Windows mountable layout without evaluating its command shim."""
+    if sys.platform != "win32":
+        return
+    (directory / "mountable.cmd").write_text("@exit 97\n", encoding="utf-8")
+    bin_path = directory / "node_modules/mountable-cli/bin/mountable.js"
+    bin_path.parent.mkdir(parents=True)
+    bin_path.write_text(
+        """const [command, useTicket, machine, path] = process.argv.slice(2);
+if (command !== "unmount") {
+  let ticket = "";
+  process.stdin.on("data", bytes => { ticket += bytes; });
+  process.stdin.on("end", () => {
+    if (useTicket !== "--ticket-stdin" || machine !== "--json" || ticket.trim() !== "fixture-private-ticket") {
+      process.exitCode = 91;
+      return;
+    }
+    console.log(JSON.stringify({event: "mounted", path}));
+  });
+}
+""",
+        encoding="utf-8",
+    )
+    probe = IssuerProbe()
+    with serve(probe) as origin:
+        probe.origin = origin
+        env = environment(directory)
+        env["PATH"] = str(directory) + os.pathsep + env["PATH"]
+        env["REMEMBER_API_KEY"] = signed_fixture(origin, "test-key")
+        env["REMEMBER_PROJECT"] = ID
+        result = observed(invoke(node, ["mount", "--json", str(directory)], env))
+        assert result == (
+            0,
+            {
+                "event": "mounted",
+                "path": str(directory.resolve()),
+                "session_id": "fixture-mount-session",
+            },
+            None,
+        ), result
+        assert observed(invoke(node, ["unmount", "--json", str(directory)], env)) == (
+            0,
+            {"unmounted": True},
+            None,
+        )
+    print("The Windows npm mountable launcher accepted the one-time stdin ticket.")
 
 
 def main() -> None:
@@ -542,6 +668,7 @@ def main() -> None:
         device_cases(commands, directory)
         credential_recovery(commands, directory)
         mount_cases(commands, directory)
+        windows_mount_shim(commands[1], directory)
 
 
 if __name__ == "__main__":

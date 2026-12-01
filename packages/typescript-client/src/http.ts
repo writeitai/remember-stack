@@ -297,10 +297,11 @@ async function decodeApiBody({response, authorization}: {response: Response; aut
 }
 
 /** Decode the engine's admission refusal once the reserved error is ruled out. */
-function rateLimited({response, envelope, fields}: {
+function rateLimited({response, envelope, fields, authorization}: {
   response: Response;
   envelope: Record<string, unknown> | undefined;
   fields: Record<string, unknown> | undefined;
+  authorization: string;
 }): RateLimited {
   const hint = response.headers.get('retry-after');
   const retryAfter = hint !== null && hint.trim() !== '' && Number.isFinite(Number(hint)) ? Number(hint) : undefined;
@@ -310,14 +311,18 @@ function rateLimited({response, envelope, fields}: {
     const value = diagnosticValue({value: fields.message}) ? fields.message : code || detail;
     detail = diagnosticText({value});
   }
-  return new RateLimited({detail, code, retryAfter});
+  return new RateLimited({
+    detail: redactDiagnostic({value: detail, authorization}),
+    code: code === undefined ? undefined : redactDiagnostic({value: code, authorization}),
+    retryAfter,
+  });
 }
 
 /** Decode issuer-account errors independently of engine-specific query envelopes. */
 export async function checkedAccountResponse({response, authorization}:{response:Response; authorization:string}):Promise<unknown> {
   const {text, payload, envelope: body, fields} = await decodeApiBody({response, authorization});
   if (response.ok) return payload;
-  if (response.status === 429) throw rateLimited({response, envelope: body, fields});
+  if (response.status === 429) throw rateLimited({response, envelope: body, fields, authorization});
   const envelope = body?.detail;
   const code = typeof fields?.code === 'string' ? fields.code
     : response.status === 403 && envelope === 'owner_only' ? envelope : undefined;
@@ -345,7 +350,7 @@ export async function checkedResponse({response, path, authorization = ''}: {
 }): Promise<unknown> {
   const {text, payload, envelope, fields: detailObject} = await decodeApiBody({response, authorization});
   if (response.ok) return payload;
-  if (response.status === 429) throw rateLimited({response, envelope, fields: detailObject});
+  if (response.status === 429) throw rateLimited({response, envelope, fields: detailObject, authorization});
   let detail = text;
   let code: string | undefined;
   const readinessFailure = path === '/readiness' && response.status >= 500 && response.status < 600;

@@ -11,22 +11,40 @@ import { fetchIssuerMetadata, sameOrigin } from '../issuer';
 import { utcTimestamp } from '../timestamps';
 import type { Arguments } from './arguments';
 import { warnIfExpiring } from './memory';
-import { failure, json } from './output';
+import { failure, interrupted, json } from './output';
 
 function invalid(detail: string): never {
   throw new InputValidationError({ detail });
 }
 
-async function mountable(): Promise<string> {
-  const filenames = process.platform === 'win32' ? ['mountable.exe'] : ['mountable'];
+interface Launcher {
+  executable: string;
+  prefix: string[];
+}
+
+async function regularFile(path: string, mode: number): Promise<boolean> {
+  try {
+    await access(path, mode);
+    return (await stat(path)).isFile();
+  } catch {
+    return false;
+  }
+}
+
+async function mountable(): Promise<Launcher> {
+  const windows = process.platform === 'win32';
   for (const directory of (process.env.PATH ?? '').split(delimiter).filter(Boolean)) {
-    for (const name of filenames) {
-      const file = resolve(directory, name);
-      try {
-        await access(file, constants.X_OK);
-        if ((await stat(file)).isFile()) return file;
-      } catch {
-        // Search the next entry.
+    const executable = resolve(directory, windows ? 'mountable.exe' : 'mountable');
+    if (await regularFile(executable, constants.X_OK)) return { executable, prefix: [] };
+    if (windows && await regularFile(join(directory, 'mountable.cmd'), constants.R_OK)) {
+      // npm wraps this JavaScript bin with cmd.exe. Launch the bin directly so
+      // Windows cannot interpret the mount directory as shell syntax.
+      const bins = [
+        resolve(directory, 'node_modules/mountable-cli/bin/mountable.js'),
+        resolve(directory, '../mountable-cli/bin/mountable.js'),
+      ];
+      for (const bin of bins) {
+        if (await regularFile(bin, constants.R_OK)) return { executable: process.execPath, prefix: [bin] };
       }
     }
   }
@@ -104,14 +122,27 @@ function safeLine(line: string, ticket: string): string {
   return line.replaceAll(ticket, '[redacted]').replaceAll(encoded, '[redacted]');
 }
 
+let stopMountChild: (() => void) | undefined;
+
+/** Give an active mount time to unmount and drain its output after Ctrl-C. */
+export function interruptMount(): boolean {
+  if (!stopMountChild) return false;
+  stopMountChild();
+  return true;
+}
+
 async function mount(a: Arguments, http: HttpTransport): Promise<void> {
   warnIfExpiring();
-  const executable = await mountable();
+  const { executable, prefix } = await mountable();
   const directory = await localPath(a.get('directory'));
   const { session_id, ticket } = await session(a, http);
-  const child = spawn(executable, ['mount', '--ticket-stdin', '--json', directory], { stdio: 'pipe' });
-  const forwardInterrupt = () => child.kill('SIGINT');
-  process.prependListener('SIGINT', forwardInterrupt);
+  const child = spawn(executable, [...prefix, 'mount', '--ticket-stdin', '--json', directory], { stdio: 'pipe' });
+  let forcedExit: ReturnType<typeof setTimeout> | undefined;
+  stopMountChild = () => {
+    if (forcedExit) return;
+    child.kill('SIGINT');
+    forcedExit = setTimeout(() => child.kill('SIGKILL'), 10000);
+  };
   const exited = childExit(child);
   // A spawn failure can arrive while the output streams are still being read.
   void exited.catch(() => undefined);
@@ -139,26 +170,30 @@ async function mount(a: Arguments, http: HttpTransport): Promise<void> {
       process.stdout.write(safeLine(JSON.stringify(event), ticket) + '\n');
     }
     const code = await exited;
+    if (forcedExit) throw interrupted();
     if (code) throw failure('mount_failed', `mountable exited with status ${code}.`, 'Check the mount diagnostics and local mountpoint before retrying.', code);
     if (!mounted) throw failure('mount_failed', `mountable exited without a mounted event for ${directory}.`, 'Check the local mountpoint and mount diagnostics before retrying.');
   } finally {
-    process.off('SIGINT', forwardInterrupt);
     output.close();
-    if (child.exitCode === null && child.signalCode === null) {
-      child.kill();
-      const timer = setTimeout(() => child.kill('SIGKILL'), 10000);
-      try {
+    try {
+      if (child.exitCode === null && child.signalCode === null) {
+        if (!forcedExit) {
+          child.kill();
+          forcedExit = setTimeout(() => child.kill('SIGKILL'), 10000);
+        }
         await exited.catch(() => undefined);
-      } finally {
-        clearTimeout(timer);
       }
+    } finally {
+      clearTimeout(forcedExit);
+      stopMountChild = undefined;
+      diagnostics.close();
     }
-    diagnostics.close();
   }
 }
 
 async function unmount(a: Arguments, _http: HttpTransport, machine: boolean): Promise<void> {
-  const child = spawn(await mountable(), ['unmount', await localPath(a.get('directory'))],
+  const { executable, prefix } = await mountable();
+  const child = spawn(executable, [...prefix, 'unmount', await localPath(a.get('directory'))],
     { stdio: ['ignore', machine ? 'ignore' : 'inherit', 'inherit'] });
   const code = await childExit(child);
   if (code) throw failure('unmount_failed', `mountable exited with status ${code}.`, 'Check that the directory is a mountpoint and rerun unmount.', code);
