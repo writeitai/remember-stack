@@ -197,6 +197,10 @@ def test_legacy_sidecars_keep_the_offsets_their_sections_reference() -> None:
     )
     old_grid = (heading, truncated)
     assert (
+        blockize(document_md=source, blockizer_version=BLOCKIZER_VERSION_07B)
+        == old_grid
+    )
+    assert (
         blocks_from_sidecar(
             blocks_doc={
                 "blockizer_version": BLOCKIZER_VERSION_07B,

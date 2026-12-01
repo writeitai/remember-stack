@@ -545,9 +545,11 @@ reuse_identity_hash)`.
    `reuse_identity_hash`, belongs to a version that is non-deleted at this moment, and has a
    known `text_origin_at` that is **not later than `d`**. Both versions must also pass the
    [D162 reuse gate](split_oversized_chunks_design.md#3-version-wide-reuse-gate).
-   For a `07c` receiver, inspect the [legacy windows](split_oversized_chunks_design.md#text-origin-across-the-offset-correction).
-   The target block run and its immediate same-section neighbour runs must have the
-   same spans and hashes in the saved grid and the corrected parse of that representation.
+   Every [legacy window](split_oversized_chunks_design.md#text-origin-across-the-offset-correction)
+   involved in a transfer must be exact. The target block run and its immediate
+   same-section neighbour runs must have the same spans and hashes in the saved
+   grid and the corrected parse of that representation. This applies to saved
+   legacy conversions reaching CHUNK for the first time.
    A legacy donor's date also requires an exact legacy occurrence of that identity
    whose stored `text_origin_at` equals its own version date. This evidence can
    come from a retained row of a deleted or split version. The donor itself must
@@ -555,7 +557,9 @@ reuse_identity_hash)`.
    If `d` is unknown there is no eligible match;
 3. with eligible matches, the new chunk's `text_origin_at` is the smallest of their
    `text_origin_at` (ties prefer `07c`, then `version_no` and `ordinal`). Otherwise `text_origin_at = d`
-   (possibly `NULL`, today's "date unknown"). E2 applies its own reuse lookups.
+   (possibly `NULL`, today's "date unknown"). If the leading legacy match still
+   needs validation after the final locked check, retry CHUNK before recording
+   a date. E2 applies its own reuse lookups.
 
 `text_origin_at` is **recorded once and immutable**, like the `asserted_at` it feeds. It is
 extraction input: replay (D7) uses the recorded value and never recomputes it. Deleting the

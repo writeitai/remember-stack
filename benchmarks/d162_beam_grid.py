@@ -139,17 +139,20 @@ def _artifacts(
     digest = hashlib.sha256(markdown).hexdigest()
     if digest != source["content_hash"] or digest != source["markdown_hash"]:
         raise ValueError("Markdown does not match the frozen BEAM representation")
-    if (
-        source["converter_name"] != "passthrough"
-        or source["blockizer_version"] != BLOCKIZER_VERSION
-    ):
-        raise ValueError("unexpected BEAM converter or blockizer")
+    if source["converter_name"] != "passthrough":
+        raise ValueError("unexpected BEAM converter")
+    blockizer_version = source["blockizer_version"]
     document = markdown.decode()
-    blocks = blockize(document_md=document)
+    # The historical baseline only supports its own generation.
+    blocks = (
+        blockize(document_md=document)
+        if blockizer_version == BLOCKIZER_VERSION
+        else blockize(document_md=document, blockizer_version=blockizer_version)
+    )
     manifest = {
         "route": "passthrough",
         "converter": {"name": "passthrough", "version": source["converter_version"]},
-        "blockizer_version": BLOCKIZER_VERSION,
+        "blockizer_version": blockizer_version,
         "execution": "library-local",
         "markdown_sha256": digest,
         "source_map": None,
@@ -166,7 +169,7 @@ def _artifacts(
     ).encode()
     sidecar = json.dumps(
         {
-            "blockizer_version": BLOCKIZER_VERSION,
+            "blockizer_version": blockizer_version,
             "block_count": len(blocks),
             "markdown_chars": len(document),
             "blocks": [

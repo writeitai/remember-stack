@@ -9230,19 +9230,20 @@ stage, how many attempts, and what went wrong last. Workers claim these
 rows, retry failures, and set aside work that keeps failing. This page shows
 how to see that state and act on it.
 
-## Upgrading E0 and E1 workers
+## Upgrading to blockizer 07c
 
-Moving to blockizer `07c` is a deliberate D160 rolling-upgrade exception for
-E0/E1 workers and section-entry readers. Pause new `STRUCTURE` claims, then
-retire every previous-release `STRUCTURE` and `CHUNK` worker and every
-previous-release reader serving section history or resolved document references
-before starting this release's workers and readers. This applies even to
-deployments that already enabled hosted chunk splitting.
+Pause ingestion and drain the previous release's `STRUCTURE`, `CHUNK`,
+Selection (`EXTRACT_CLAIMS`) and Claimify (`GROUND_CLAIMS`) stages. Retire
+all previous-release workers for those stages and every previous-release
+reader serving section history or resolved document references before starting
+the `07c` release. This applies even if your deployment already uses hosted
+chunk splitting.
 
-Previous-release processes can rebuild a `07c` block grid with legacy offsets.
-If the releases overlap, affected documents can have inconsistent section and
-chunk spans until re-conversion. Follow the
-[E0 and E1 cutover steps](https://remember.dev/docs/self-hosting/upgrades#e0-and-e1-worker-cutover).
+If a previous-release worker is still running when `07c` work is queued,
+pause ingestion and claims and retire it. Resume untouched work on the new
+release. If an old process may have handled the work, restore the pre-cutover
+database and object store together and repeat the upgrade.
+[Blockizer cutover and rollback steps](https://remember.dev/docs/self-hosting/upgrades#blockizer-07c-cutover).
 
 ## Running operator commands
 
@@ -10462,7 +10463,7 @@ documents again. Keep your source files for this reason. See
 
 4. **Stop the old processes**, so no old worker runs against a database
    that is being migrated. When moving to blockizer `07c`, follow the
-   [E0 and E1 worker cutover](#e0-and-e1-worker-cutover). When enabling
+   [blockizer cutover](#blockizer-07c-cutover). When enabling
    hosted chunk splitting, also follow the
    [splitting cutover](#hosted-chunk-splitting-cutover).
 
@@ -10495,23 +10496,32 @@ documents again. Keep your source files for this reason. See
     `build_revision` in `/deployment` names the source commit of the image
     now serving.
 
-### E0 and E1 worker cutover
+### Blockizer 07c cutover
 
 The release that writes blockizer `07c` is a deliberate exception to
-D160 rolling compatibility for E0/E1 workers and section-entry readers.
-The cutover applies even if your deployment already uses hosted chunk splitting.
-Previous-release processes can rebuild the `07c` block grid with legacy offsets.
-If the releases overlap, affected documents can have inconsistent section and
-chunk spans until you re-convert them.
+D160 rolling compatibility. Previous-release processes can rebuild the
+`07c` block grid with legacy offsets, producing inconsistent section and
+chunk spans or incomplete source passages for extraction. The cutover applies
+even if your deployment already uses hosted chunk splitting.
 
-1. Pause new `STRUCTURE` claims and let in-flight work and its handoffs finish.
-   In Compose, pause ingest submissions and drain the ingestion queue before
-   stopping the old services. The `worker-llm` service runs both `STRUCTURE`
-   and `CHUNK`.
-2. Retire every previous-release `STRUCTURE` and `CHUNK` worker and every
+1. Pause ingest submissions and drain `STRUCTURE`, `CHUNK`, Selection
+   (`EXTRACT_CLAIMS`) and Claimify (`GROUND_CLAIMS`) work and handoffs on the
+   previous release. In Compose, `worker-llm` runs all four stages. Keep
+   the `07c` writers stopped during this drain.
+2. Retire every previous-release worker for those stages and every
    previous-release reader serving section history or resolved document
-   references, including API processes serving those reads.
+   references, including API processes that serve those reads.
 3. After migration, start this release's workers and readers, then resume ingestion.
+
+If you find a previous-release worker after `07c` work is queued, pause
+ingestion and claims and retire the old process. If you can verify that the
+previous release left the `07c` work untouched, finish the cutover and let
+the new workers run the queue. If an old process may have handled it, restore
+the database and object store together from [the pre-cutover backup](#back-up).
+Repeat the cutover and resubmit work received since the backup from its sources.
+Normal retries replay committed outputs, including their recorded spans and
+claims. To roll back to the previous release after any `07c` representations
+have been written, use the same paired restore, even for unsplit grids.
 
 ### Hosted chunk splitting cutover
 

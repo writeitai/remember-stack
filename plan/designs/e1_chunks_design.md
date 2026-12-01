@@ -334,9 +334,10 @@ Both versions must pass the [D162 reuse gate](split_oversized_chunks_design.md#3
   block hashes, non-date header facts, consumed converter-origin hashes,
   blockizer reuse generation and the structurer/extractor versions, indexed per
   lineage. Under [D162](split_oversized_chunks_design.md#text-origin-across-the-offset-correction),
-  `07c` shares the `07b` seed. A legacy donor's target and same-section neighbour windows
-  must be exact, and an exact legacy occurrence of that identity must establish the
-  date by recording its own version date.
+  `07c` shares the `07b` seed. Every legacy side of the transfer must have exact
+  target and same-section neighbour blocks. An exact legacy occurrence of the
+  same identity must establish a legacy donor's date by recording its own
+  version date.
   Without an eligible donor, use this version's `source_modified_at` or `published_at`.
   Origins are immutable and replay uses the recorded date. The E2 header
   shows the same value and fresh claims take it as `asserted_at`, so relative dates

@@ -102,7 +102,7 @@ class ChunkCatalog:
         """Freeze a complete grid and its text origins under the lineage lock."""
         version_date = source.source_modified_at or source.published_at
         params = None
-        legacy_exactness: dict[UUID, bool] | None = None
+        legacy_exactness: dict[UUID, bool] = {}
         if version_date is not None and not has_split and identities:
             params = _text_origin_params(
                 deployment_id=source.deployment_id,
@@ -111,14 +111,12 @@ class ChunkCatalog:
                 reuse_identity_hashes=identities,
                 not_after=version_date,
             )
-            if source.blockizer_version == BLOCKIZER_VERSION_07C:
-                legacy_exactness = {}
 
         validation_params = params
-        # A corrected donor can disappear after preflight. Give newly needed
-        # legacy windows one validation pass before using only checked dates.
-        for retry_legacy in (True, False):
-            if validation_params is not None and legacy_exactness is not None:
+        # A corrected donor can disappear after preflight. Allow one fallback
+        # read per attempt, then use the worker retry budget if donors change again.
+        for can_recheck in (True, False):
+            if validation_params is not None:
                 self._check_legacy_origins(
                     params=validation_params,
                     legacy_exactness=legacy_exactness,
@@ -148,12 +146,16 @@ class ChunkCatalog:
                         connection=connection,
                         params=params,
                         legacy_exactness=legacy_exactness,
-                        retry_legacy=retry_legacy,
                     )
                     if params is not None
                     else ({}, [])
                 )
                 if unchecked:
+                    if not can_recheck:
+                        raise RuntimeError(
+                            "Legacy text-origin windows need another validation pass "
+                            f"for representation {source.representation_id}"
+                        )
                     assert params is not None
                     validation_params = {**params, "hashes": unchecked}
                     continue
@@ -222,7 +224,7 @@ class ChunkCatalog:
         Eligible: same lineage and ``reuse_identity_hash``, a version that is
         not deleted now, and a known origin not later than ``not_after`` (the
         new version's own date). Ties favor 07c, then version number and ordinal.
-        Grid creation for 07c also validates legacy donors.
+        Grid creation validates legacy windows before using a match.
         """
         if not reuse_identity_hashes:
             return {}
@@ -558,7 +560,6 @@ def _text_origin_matches_on(
     connection: Connection,
     params: dict[str, object],
     legacy_exactness: dict[UUID, bool] | None = None,
-    retry_legacy: bool = False,
 ) -> tuple[dict[str, TextOriginMatch], list[str]]:
     checked = legacy_exactness or {}
     rows = connection.execute(
@@ -566,7 +567,6 @@ def _text_origin_matches_on(
         {
             **params,
             "check_legacy": legacy_exactness is not None,
-            "retry_legacy": retry_legacy and legacy_exactness is not None,
             "checked_chunk_ids": list(checked),
             "legacy_exactness": list(checked.values()),
         },
@@ -651,9 +651,7 @@ _SELECT_TEXT_ORIGIN_MATCHES = text(
     f"""
     WITH candidates AS ({_TEXT_ORIGIN_CANDIDATES}),
     checked AS (
-        SELECT c.*,
-               CASE WHEN :retry_legacy THEN inspected.exact
-                    ELSE coalesce(inspected.exact, false) END AS exact
+        SELECT c.*, inspected.exact
         FROM candidates c
         LEFT JOIN unnest(CAST(:checked_chunk_ids AS uuid[]),
                          CAST(:legacy_exactness AS boolean[])) AS inspected(chunk_id, exact)

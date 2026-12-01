@@ -25,6 +25,7 @@ from rememberstack.core import ChunkerParams
 from rememberstack.core import extraction_input_hash
 from rememberstack.core import pack_blocks
 from rememberstack.core.blockizer import legacy_block_exactness
+from rememberstack.core.blockizer import LEGACY_LINE_GRID_VERSIONS
 from rememberstack.core.embedding_input_policy import EMBEDDING_INPUT_POLICY_VERSION
 from rememberstack.core.embedding_input_policy import EmbeddingInputRender
 from rememberstack.core.embedding_input_policy import location_facts_json
@@ -202,14 +203,28 @@ class ChunkHandler:
             )
             for index in range(len(packed))
         )
+        version_date = source.source_modified_at or source.published_at
+        has_split = any(chunk.span_kind == "split" for chunk in packed)
+        inexact_windows: set[int] = set()
+        if (
+            version_date is not None
+            and identities
+            and not has_split
+            and source.blockizer_version in LEGACY_LINE_GRID_VERSIONS
+        ):
+            inexact_windows = _inexact_legacy_windows(
+                packed=packed,
+                exact_blocks=legacy_block_exactness(
+                    blocks_doc=blocks_doc, document_md=document_md
+                ),
+            )
 
         def build_records(
             matches: dict[str, TextOriginMatch],
         ) -> tuple[ChunkRecord, ...]:
-            version_date = source.source_modified_at or source.published_at
             records = []
             for index, identity in enumerate(identities):
-                match = matches.get(identity)
+                match = None if index in inexact_windows else matches.get(identity)
                 records.append(
                     _chunk_record(
                         source=source,
@@ -229,8 +244,12 @@ class ChunkHandler:
         self._catalog.save_grid(
             source=source,
             chunker_version=self._chunker_version,
-            identities=identities,
-            has_split=any(chunk.span_kind == "split" for chunk in packed),
+            identities=tuple(
+                identity
+                for index, identity in enumerate(identities)
+                if index not in inexact_windows
+            ),
+            has_split=has_split,
             build_records=build_records,
             load_legacy_block_exactness=self._legacy_block_exactness,
         )
@@ -904,37 +923,62 @@ def _chunk_record(
     )
 
 
+def _same_section_neighbors(
+    *, packed: tuple[PackedChunk, ...], index: int
+) -> tuple[int | None, int | None]:
+    """Positions of the immediately adjacent chunks in the target's section."""
+    chunk = packed[index]
+    return (
+        index - 1
+        if index > 0 and packed[index - 1].section_id == chunk.section_id
+        else None,
+        index + 1
+        if index + 1 < len(packed) and packed[index + 1].section_id == chunk.section_id
+        else None,
+    )
+
+
+def _inexact_legacy_windows(
+    *, packed: tuple[PackedChunk, ...], exact_blocks: tuple[bool, ...]
+) -> set[int]:
+    """Exclude each inexact chunk and the neighbors that consume its blocks."""
+    inexact = {
+        index
+        for index, chunk in enumerate(packed)
+        if chunk.block_end >= len(exact_blocks)
+        or not all(exact_blocks[chunk.block_start : chunk.block_end + 1])
+    }
+    return inexact | {
+        neighbor
+        for index in inexact
+        for neighbor in _same_section_neighbors(packed=packed, index=index)
+        if neighbor is not None
+    }
+
+
 def _neighbor_hashes(*, packed: tuple[PackedChunk, ...], index: int) -> tuple[str, str]:
     """Previous and next same-section chunk hashes; "" where there is none."""
-    chunk = packed[index]
-    previous_hash = (
-        packed[index - 1].chunk_content_hash
-        if index > 0 and packed[index - 1].section_id == chunk.section_id
-        else ""
+    previous, following = _same_section_neighbors(packed=packed, index=index)
+    return (
+        packed[previous].chunk_content_hash if previous is not None else "",
+        packed[following].chunk_content_hash if following is not None else "",
     )
-    next_hash = (
-        packed[index + 1].chunk_content_hash
-        if index + 1 < len(packed) and packed[index + 1].section_id == chunk.section_id
-        else ""
-    )
-    return previous_hash, next_hash
 
 
 def _consumed_origin_hashes(
     *, packed: tuple[PackedChunk, ...], index: int, ranges: tuple[DerivationRange, ...]
 ) -> tuple[str, ...]:
     """Origins for exactly the target and same-section neighbors E2 consumes."""
-    target = packed[index]
+    previous, following = _same_section_neighbors(packed=packed, index=index)
     return tuple(
         origin_input_hash(
             start=packed[position].char_start,
             end=packed[position].char_end,
             ranges=ranges,
         )
-        if 0 <= position < len(packed)
-        and packed[position].section_id == target.section_id
+        if position is not None
         else ""
-        for position in (index - 1, index, index + 1)
+        for position in (previous, index, following)
     )
 
 

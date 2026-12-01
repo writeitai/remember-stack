@@ -7353,8 +7353,9 @@ tests cover born-digital, scanned and mixed PDFs without a text-layer escape.
 
 > [D162](#d162-split-oversized-chunks-before-embedding) amends text-origin eligibility in
 > item 5. Both versions must pass the split-version gate. The offset correction allows
-> `07c` to share the `07b` identity seed. An exact legacy donor's date requires an exact
-> occurrence of that identity stamped with its own version date.
+> `07c` to share the `07b` identity seed. Both legacy donors and legacy receivers must
+> have exact windows. A legacy donor's date requires an exact occurrence of that
+> identity stamped with its own version date.
 > The existing identity, date and lineage checks still apply.
 
 > **D142 refinement (2026-10-21, proposed).** "Scoping is a predicate inside the ranked
@@ -8825,8 +8826,8 @@ barrier, restore replay and stop-and-remount clauses.
 ## D160. Keep the previous release working through migrations
 
 > [D162's worker cutover](plan/designs/split_oversized_chunks_design.md#4-rollout)
-> is a deliberate exception for E0/E1 workers and section-entry readers. The
-> `span_kind` migration is additive.
+> is a deliberate exception for STRUCTURE, CHUNK, Selection, Claimify and
+> section-entry readers. The `span_kind` migration is additive.
 
 **Decision (2026-11-26, binding on merge).** A release's migrations must
 preserve the reads and writes of the previous release while it runs. Add
@@ -8893,22 +8894,26 @@ Blockizer `07c` uses the parser's LF, CRLF and CR boundaries to recover exact so
 spans. CONVERT retries replay committed readings with their recorded grids.
 `07c` shares the `07b` seed for text origin. `07` has its own seed and remains
 eligible for saved-grid replay. Compare legacy target and consumed same-section
-neighbour blocks against a corrected parse of the saved Markdown. An exact
-legacy donor's date requires an exact legacy window of that identity with
+neighbour blocks on both sides of any date transfer against a corrected parse
+of each representation's saved Markdown. An inexact legacy receiver takes its
+own date. An exact legacy donor's date requires an exact window of that identity with
 `text_origin_at` equal to its own version's source modification or publication
 date. Corrected donors win date ties. Validate artifacts outside the lineage
 lock and recheck eligibility under it. If the leading legacy match still
-needs validation, release the lock for one more validation pass and resolve
-only checked legacy dates on the final pass. Replay uses saved dates. Reuse
-follows the per-stage keys and the split-version gate.
+needs validation, release the lock for one more validation pass. If the final
+check still needs validation, retry CHUNK under the existing attempt limit
+before saving a grid. Replay uses saved dates. Reuse follows the per-stage keys
+and the split-version gate.
 
-**Worker cutover.** This release is a deliberate D160 exception for E0/E1
-workers and section-entry readers, including deployments that already enabled
-splitting. Pause new STRUCTURE claims, retire every previous-release STRUCTURE
-and CHUNK worker and all section-entry readers, then start this release's
-workers and readers. Older processes re-blockize `07c` sidecars with legacy
-offsets, so overlapping releases can leave affected documents with inconsistent
-section and chunk spans until re-conversion. Follow the
+**Worker cutover.** Every `07c` cutover drains and retires previous-release
+STRUCTURE, CHUNK, Selection and Claimify workers and retires previous-release
+section-entry readers before `07c` writers start. Older processes rebuild
+`07c` sidecars with legacy offsets, which can corrupt spans and omit source
+passages even on unsplit grids. If an old worker is found with `07c` work
+queued, retire it and resume untouched work on the new release. If an old
+process may have handled `07c` work, restore the pre-cutover database and
+object store and repeat the cutover. The same restore is required to roll back
+to the previous release after any `07c` writes. Follow the
 [rollout procedure](plan/designs/split_oversized_chunks_design.md#4-rollout).
 
 [Design](plan/designs/split_oversized_chunks_design.md) ·

@@ -69,12 +69,7 @@ def blocks_from_sidecar(
         assert isinstance(payloads, list)
         return tuple(Block.model_validate(payload) for payload in payloads)
     if blocks_doc.get("blockizer_version") == BLOCKIZER_VERSION_07:
-        return _blockize_at_offsets(
-            document_md=document_md,
-            line_offsets=tuple(
-                accumulate(map(len, document_md.splitlines(keepends=True)), initial=0)
-            ),
-        )
+        return blockize(document_md=document_md, blockizer_version=BLOCKIZER_VERSION_07)
     return blockize(document_md=document_md)
 
 
@@ -86,24 +81,38 @@ def legacy_block_exactness(
     assert isinstance(stored, list)
     # Both generations emit the same parser tokens in the same order. Read
     # only the coordinate and hash fields shared by 07 and 07b sidecars.
+    corrected = blockize(
+        document_md=document_md, blockizer_version=BLOCKIZER_VERSION_07C
+    )
     return tuple(
         (old["ordinal"], old["char_start"], old["char_end"], old["block_hash"])
         == (new.ordinal, new.char_start, new.char_end, new.block_hash)
-        for old, new in zip(stored, blockize(document_md=document_md), strict=False)
+        for old, new in zip(stored, corrected, strict=False)
     )
 
 
-def blockize(*, document_md: str) -> tuple[Block, ...]:
+def blockize(
+    *, document_md: str, blockizer_version: str = BLOCKIZER_VERSION
+) -> tuple[Block, ...]:
     """Derive the deterministic block sequence from a document.md rendering.
 
     Blocks are CommonMark block-level elements: paragraphs, headings, list
     items, atomic tables, code fences, and block quotes. Offsets slice
     `document_md` exactly; the hash is over the normalized text, so a pure
     reflow (hard-wrap change) does not change identity.
+
+    An explicit generation selects its historical offsets. The generated grid
+    always carries heading metadata, including when rebuilding ``07``.
     """
-    return _blockize_at_offsets(
-        document_md=document_md, line_offsets=_line_offsets(document_md=document_md)
-    )
+    if blockizer_version == BLOCKIZER_VERSION_07C:
+        line_offsets = _line_offsets(document_md=document_md)
+    elif blockizer_version in LEGACY_LINE_GRID_VERSIONS:
+        line_offsets = tuple(
+            accumulate(map(len, document_md.splitlines(keepends=True)), initial=0)
+        )
+    else:
+        raise ValueError(f"unsupported blockizer generation: {blockizer_version}")
+    return _blockize_at_offsets(document_md=document_md, line_offsets=line_offsets)
 
 
 def _blockize_at_offsets(

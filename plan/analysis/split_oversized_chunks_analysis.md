@@ -114,3 +114,40 @@ the version, route and converter on retry lets E0 replay the original reading
 and use its stored coordinates. Admission parking refunds the attempt counter
 for a text conversion that has already saved its reading, so the lookup must
 also find that committed representation when the approved work resumes.
+
+## Saved conversions and an interrupted cutover
+
+A saved February `07b` conversion can reach CHUNK for the first time after
+the upgrade. Checking dates only for `07c` receivers leaves the January
+truncation collision above possible on that path. The reverse also matters:
+an exact `07c` donor can match a truncated `07b` receiver. Check every legacy
+side of the transfer. CHUNK already holds the receiver's Markdown and sidecar,
+so this uses the same block comparison without another object read. Checking
+per occurrence keeps an exact window eligible when an inexact window shares
+its identity. The saved coordinates and existing paid-work keys still apply.
+
+Two corrected donors can disappear in the same CHUNK attempt. If one goes
+away before the first lock and another goes away while the newly needed legacy
+window is read, the final locked statement can expose a second exact legacy
+fallback. Skipping it records a new date and repeats paid extraction for
+unchanged text. More in-handler passes would increase the work an attempt can
+hold on to under churn. An ordinary worker retry releases the lock, starts
+again with current eligibility, and bounds the total effort through the
+existing attempt limit.
+
+Selection and Claimify also load the block grid for their source passages.
+An old E2 worker rebuilt a `07c` grid and dropped the last row from a table
+with U+2028 in a cell. It can commit that result even on a grid with no split.
+Draining just STRUCTURE and CHUNK therefore leaves incompatible readers of
+the grid active. Retire both E2 stages at every `07c` cutover. If work has
+already been queued, completing it on the new release preserves the existing
+work when old workers have left it untouched. When they may have persisted
+inconsistent spans or extraction results, normal replay keeps those results.
+Restoring the pre-cutover database and object store together restores both
+the ledger and the artifacts needed to run the handoff again.
+
+The frozen BEAM manifest includes the recorded blockizer generation in its
+hash. Using the live generation as an admission check prevents replay as soon
+as it changes. Using it to reconstruct and stamp the sidecar would also
+compare different block grids. Rebuilding with the archived generation keeps
+the frozen offsets, manifest hash and requests available for comparison.
