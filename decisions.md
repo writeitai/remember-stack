@@ -7947,7 +7947,7 @@ deployment's values into another's work.
      object unless a content keeps the key as its raw object (only the engine knows; a
      refused re-registration of a registered key keeps it), so refused uploads do not stay
      in storage unbilled. Storage and database failures delete nothing, so a retry can
-     succeed. `UploadIngestor.discard_unregistered(deployment_id, key) -> bool` applies the
+     succeed (*amended 2026-12-01, [D165 §6.1](plan/designs/object_store_unavailable_design.md#61-what-a-retry-guarantees-and-what-it-does-not): before the catalog commit only. A storage failure during post-commit cleanup can follow deletion of the given key; the registration completed, the registered version is authoritative, and a retry of the same key raises `FileNotFoundError`*). `UploadIngestor.discard_unregistered(deployment_id, key) -> bool` applies the
      same rule on its own, for a host sweeping uploads that were abandoned before
      registration (unregistered bytes would escape hard forget): it deletes the object
      unless a content keeps the key and returns whether it did. The caller serializes
@@ -8961,7 +8961,9 @@ is recorded separately as an unchosen proposal with its adoption trigger.
 
 ## D165. Classify transient object-store failures as `ObjectStoreUnavailableError`
 
-**Status:** accepted; implemented; 2026-12-01 retry-contract amendment proposed. **Date:** 2026-11-29.
+**Status:** accepted; implemented. **Date:** 2026-11-29. **Amended 2026-12-01 (proposed):** the
+"retrying `POST /ingest` is safe" clause below holds only within the retry contract in the note at
+the end of this entry (no duplicate version from a replay; concurrent writers are not ordered).
 **Extends:** D158 (adds the HTTP and in-process MCP `object_store_unavailable` boundaries).
 **Refines:** D155 / E0 object-store adapter contract.
 
@@ -9011,12 +9013,15 @@ and component versions are unchanged.
 > **Amended 2026-12-01 (retry contract; proposed).** The "retrying a failed `POST /ingest` is
 > safe" clause above is qualified: a replay never duplicates a version, but concurrent writers
 > are not ordered. A keyless retry converges only while the version it committed is still the
-> lineage's non-deleted latest (one writer per lineage). Callers with concurrent writers use a
+> lineage's non-deleted latest (one serialized writer per lineage). Callers with concurrent writers use a
 > `version_key` (D140) per logical ingest; a keyed retry creates the version once, is a no-op
 > while it is latest, and otherwise answers `409` `version_key_conflict` naming the version the
-> first attempt committed. A no-op retry still applies its declarations. Every catalog refusal
-> after `write_bytes` removes an unregistered original, and both SDKs decode
-> `VersionKeyConflict` with the owner `version_id`. No request-receipt table.
+> first attempt committed. The guarantee lasts while the `doc_id` is retained (a hard forget
+> ends it). Every branch still runs the ingest's usual validation, and a no-op retry still
+> applies its declarations. Both SDKs decode `VersionKeyConflict` with the owner `version_id`.
+> No request-receipt table and no new cleanup: a copy left by a refused retry stays under the
+> lineage prefix, which D159 forget purges. D147's "storage failures delete nothing" is
+> qualified to pre-commit failures.
 > [Design §6.1](plan/designs/object_store_unavailable_design.md#61-what-a-retry-guarantees-and-what-it-does-not)
 
 ## D166. Periodic identity convergence decided by Jev with a pair decision log
