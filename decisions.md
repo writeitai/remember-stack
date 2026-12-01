@@ -8951,7 +8951,7 @@ legacy indexes in the same migration with `DROP INDEX CONCURRENTLY IF EXISTS` af
 validation (D160; zero `ACCESS EXCLUSIVE` locks). Batch neighborhood attestation over up to 64
 slots / 256 entities per transaction in exact `_SELECT_ENTITY_LEMMAS` SQL collation order
 (re-normalising each row and returning one `NeighborhoodReport` per input slot), using pre-sorted
-`text[]` `:obs:` locks, waiting `ORDER BY entity_id FOR UPDATE` on surviving entities in both
+`text[]` `:obs:` locks, waiting `ORDER BY entity_id FOR NO KEY UPDATE` (corrected from `FOR UPDATE`, see the note above) on surviving entities in both
 modes (deferring only on failed `:obs:` try-locks in proposal-only mode), one
 `_load_salient_facts_many` call over deduplicated surviving entities, and immediate commit + base
 refresh on any `auto_merge_enabled=True` mutation.

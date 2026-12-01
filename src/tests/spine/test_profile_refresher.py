@@ -737,58 +737,85 @@ def test_refresh_does_not_deadlock_with_a_multi_entity_fact_writer(
 ) -> None:
     """Reproduce the D166 fixture shape against the real refresher.
 
-    The writer inserts a fact row for the higher entity id, the refresher then
-    locks both entities in ascending order, and the writer inserts a fact row
-    for the lower id before committing. With a FOR UPDATE entity lock the
-    refresher holds the lower row while waiting for the higher one, the writer
-    waits for the lower one, and PostgreSQL aborts one side with 40P01.
+    Both entities have committed evidence, so the refresh runs its prepare and
+    commit transactions, including the profile UPDATEs. The writer inserts a
+    fact row for the higher entity id, the refresher then locks both entities
+    in ascending order, and the writer inserts a fact row for the lower id
+    before committing. With a FOR UPDATE entity lock the refresher holds the
+    lower row while waiting for the higher one, the writer waits for the lower
+    one, and PostgreSQL aborts one side with 40P01.
     """
     assert _FIRST_ENTITY < _SECOND_ENTITY
+    with database_engine.begin() as seed:
+        _insert_observation(
+            connection=seed, entity_id=_FIRST_ENTITY, statement="Jan plays chess"
+        )
+        _insert_observation(
+            connection=seed, entity_id=_SECOND_ENTITY, statement="Jan rides a bike"
+        )
     refresher = EntityProfileRefresher(
         engine=database_engine,
         model_provider=FakeModelProvider(),
         embedding_model="profile-embed-test",
     )
     errors: list[BaseException] = []
+    results: list[tuple[bool, ...]] = []
 
     def refresh() -> None:
         try:
-            refresher.refresh_many(
+            refreshed = refresher.refresh_many(
                 deployment_id=_DEPLOYMENT_ID, entity_ids=(_FIRST_ENTITY, _SECOND_ENTITY)
             )
+            results.append(tuple(result.updated for result in refreshed))
         except BaseException as error:  # noqa: BLE001 - reported by the assertion
             errors.append(error)
 
-    with database_engine.begin() as writer:
-        writer_pid = writer.execute(text("SELECT pg_backend_pid()")).scalar_one()
-        _insert_observation(
-            connection=writer, entity_id=_SECOND_ENTITY, statement="Jan lives in Brno"
-        )
-        thread = threading.Thread(target=refresh)
-        thread.start()
-        deadline = time.monotonic() + 10.0
-        with database_engine.connect() as monitor:
-            while thread.is_alive() and time.monotonic() < deadline:
-                waiting = monitor.execute(
-                    text(
-                        "SELECT count(*) FROM pg_stat_activity"
-                        " WHERE wait_event_type = 'Lock' AND pid <> :writer"
-                    ),
-                    {"writer": writer_pid},
-                ).scalar_one()
-                monitor.commit()
-                if waiting:
-                    break
-                time.sleep(0.05)
-        try:
+    thread = threading.Thread(target=refresh)
+    try:
+        with database_engine.begin() as writer:
+            writer_pid = writer.execute(text("SELECT pg_backend_pid()")).scalar_one()
             _insert_observation(
                 connection=writer,
-                entity_id=_FIRST_ENTITY,
-                statement="Jan lives in Prague",
+                entity_id=_SECOND_ENTITY,
+                statement="Jan lives in Brno",
             )
-        except BaseException as error:  # noqa: BLE001 - reported by the assertion
-            errors.append(error)
-            raise
-    thread.join(timeout=30.0)
+            thread.start()
+            # Proceed once the refresher has either finished or is blocked by
+            # this writer; anything else within the deadline fails the proof.
+            deadline = time.monotonic() + 15.0
+            blocked_by_writer = False
+            with database_engine.connect() as monitor:
+                while thread.is_alive():
+                    blocked_by_writer = bool(
+                        monitor.execute(
+                            text(
+                                "SELECT EXISTS (SELECT 1 FROM pg_stat_activity"
+                                " WHERE datname = current_database()"
+                                " AND :writer = ANY(pg_blocking_pids(pid)))"
+                            ),
+                            {"writer": writer_pid},
+                        ).scalar_one()
+                    )
+                    monitor.commit()
+                    if blocked_by_writer:
+                        break
+                    assert time.monotonic() < deadline, (
+                        "refresher neither ran nor waited"
+                    )
+                    time.sleep(0.05)
+            try:
+                _insert_observation(
+                    connection=writer,
+                    entity_id=_FIRST_ENTITY,
+                    statement="Jan lives in Prague",
+                )
+            except BaseException as error:  # noqa: BLE001 - reported by the assertion
+                errors.append(error)
+                raise
+    finally:
+        if thread.ident is not None:
+            thread.join(timeout=30.0)
     assert not thread.is_alive()
     assert errors == []
+    assert not blocked_by_writer
+    assert results == [(True, True)]
