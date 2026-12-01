@@ -235,21 +235,17 @@ class ReviewQueue:
                         request_identity_checks_on(
                             connection=connection,
                             deployment_id=deployment_id,
-                            entity_ids=tuple(
-                                sorted(
+                            # the request writer sorts and de-duplicates
+                            entity_ids=[
+                                UUID(str(root))
+                                for root in connection.execute(
+                                    _SELECT_MERGE_SURVIVORS,
                                     {
-                                        UUID(str(root))
-                                        for root in connection.execute(
-                                            _SELECT_MERGE_SURVIVORS,
-                                            {
-                                                "deployment_id": deployment_id,
-                                                "merge_ids": list(events),
-                                            },
-                                        ).scalars()
+                                        "deployment_id": deployment_id,
+                                        "merge_ids": list(events),
                                     },
-                                    key=str,
-                                )
-                            ),
+                                ).scalars()
+                            ],
                             interval_s=IdentityConvergenceSettings().interval_s,
                         )
                 self._close(

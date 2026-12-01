@@ -78,8 +78,7 @@ claims it, is retried, and goes to the dead letters: while checks are queued,
 one slot dead-letters per interval. `remember ops inspect` lists them under
 `dead_letters` with stage `converge_identities`. Configure the route, then
 replay one with `remember ops replay`; the queued checks are kept and run
-then. A later release refuses to build the deployment profile without a
-routable System One model instead.
+then.
 
 A check whose Jev call fails is retried later, after one interval at first
 and doubling up to six hours (`REMEMBERSTACK_IDENTITY_MAX_BACKOFF_S`); other
@@ -106,8 +105,10 @@ one JSON report: `runs`, `checks`, `completed`, `healed`
 (missing or stale profiles it published), `pairs` (`nominated`, `cached`, `asked`),
 `verdicts` (`merge_worthy`, `different`, `no_action`), `merges`,
 `cannot_links`, `proposals`, `failed`, `parked`, `jev_calls`, `cost_usd`,
+`stopped_early` (a run stopped at its time budget or because Jev was
+unreachable), `released_parked` (checks `--retry-parked` released),
 `remaining` (`requests`, `due`, `parked`), `settled` and `stopped_because`.
-With `--until-settled` it exits 1 when parked checks remain
+With `--until-settled` it exits 1 when only parked checks remain
 (`parked_requests_remain`), when a run makes no progress
 (`no_progress`, for example while Jev is unreachable) or after
 `--max-wait-s` seconds (`max_wait_exceeded`). Its Jev calls are recorded on

@@ -514,9 +514,15 @@ def test_settle_stops_on_parked_rows_and_on_no_progress() -> None:
     assert single.exit_code == 0 and not single.settled
 
 
-def test_the_reverse_order_is_not_asked_after_the_forward_order_failed() -> None:
-    """§4.2: with both orders and one call in flight, a pair whose forward
-    order failed is not asked in the reverse order."""
+@pytest.mark.parametrize("concurrency", [1, 8])
+def test_the_reverse_order_is_not_asked_after_the_forward_order_failed(
+    concurrency: int,
+) -> None:
+    """§4.2: with both orders, the reverse order of a pair is queued only once
+    its forward answer was collected and valid, at any concurrency: a pair
+    whose forward order failed is asked once, the others twice."""
+    from collections.abc import Mapping
+    from typing import Any
     from typing import cast
     from uuid import uuid4
 
@@ -529,47 +535,81 @@ def test_the_reverse_order_is_not_asked_after_the_forward_order_failed() -> None
     from rememberstack.spine.identity_convergence import IdentityConvergence
     from rememberstack.spine.identity_convergence import IdentityRunReport
 
-    jev = RecordingSystemOne(
-        script=lambda state: ProviderInvalidResponseError("malformed")
-    )
+    def script(state: Mapping[str, Any]) -> Any:
+        names = {state["entity_a"]["names"][0], state["entity_b"]["names"][0]}
+        if "Bad" in names:
+            return ProviderInvalidResponseError("malformed")
+        return identity_answer(
+            choice="insufficient", p_same=0.1, p_different=0.1, p_insufficient=0.8
+        )
+
+    jev = RecordingSystemOne(script=script)
     job = IdentityConvergence(
         engine=cast(Engine, None),
         systemone=jev,
         model="jev-latest",
         profile_refresher=None,
         embedding_model="embed",
-        settings=IdentityConvergenceSettings(ask_both_orders=True, jev_concurrency=1),
+        settings=IdentityConvergenceSettings(
+            ask_both_orders=True, jev_concurrency=concurrency
+        ),
     )
-    low, high = canonical_pair(uuid4(), uuid4())
+    names = ["Bad", "Caroline", "Carolina", "Melanie", "Melania"]
+    ids = {name: uuid4() for name in names}
     roots = {
-        root: _Root(
-            entity_id=root,
+        ids[name]: _Root(
+            entity_id=ids[name],
             created_at=datetime(2026, 1, 1, tzinfo=UTC),
             canonical_name=name,
             profile_summary="p",
             profile_hash=f"h-{name}",
             profiled=True,
-            members=(root,),
+            members=(ids[name],),
         )
-        for root, name in ((low, "Caroline"), (high, "Carolina"))
+        for name in names
     }
-    entity = {"names": ["x"], "profile": "p", "facts": [], "sources": []}
+
+    def entity(name: str) -> dict[str, object]:
+        return {"names": [name], "profile": "p", "facts": [], "sources": []}
+
+    keys = [
+        canonical_pair(ids[left], ids[right])
+        for left, right in (
+            ("Bad", "Caroline"),
+            ("Caroline", "Carolina"),
+            ("Melanie", "Melania"),
+        )
+    ]
+    name_of = {value: name for name, value in ids.items()}
     state = _RunState(
         report=IdentityRunReport(), meter=NoopCostMeter(), deadline=math.inf
     )
     verdicts, failures, stop, accounting = job._ask(  # pyright: ignore[reportPrivateUsage]
-        keys=[(low, high)],
+        keys=keys,
         roots=roots,
         states={
-            (low, high): render_state(entity_a=entity, entity_b=entity, linking=[])
+            key: render_state(
+                entity_a=entity(name_of[key[0]]),
+                entity_b=entity(name_of[key[1]]),
+                linking=[],
+            )
+            for key in keys
         },
-        decision_states={(low, high): "decision"},
+        decision_states={key: f"decision-{index}" for index, key in enumerate(keys)},
         meter=NoopCostMeter(),
         state=state,
     )
-    assert len(jev.calls) == 1  # the forward order only
-    assert verdicts == {} and stop is False and accounting is None
-    assert failures == {(low, high): "identity_jev_invalid_response"}
+    bad_calls = [
+        call
+        for call in jev.calls
+        if "Bad"
+        in {call.state["entity_a"]["names"][0], call.state["entity_b"]["names"][0]}
+    ]
+    assert len(bad_calls) == 1  # the forward order only
+    assert len(jev.calls) == 5  # 1 + 2 + 2
+    assert set(verdicts) == set(keys[1:])
+    assert stop is False and accounting is None
+    assert failures == {keys[0]: "identity_jev_invalid_response"}
 
 
 def test_the_post_merge_refresh_raises_an_accounting_error_and_logs_others() -> None:

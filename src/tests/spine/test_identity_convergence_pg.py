@@ -100,10 +100,11 @@ class _VectorProvider(FakeModelProvider):
         super().__init__()
         self._vectors = dict(vectors)
         self.fail_next = False
+        self.failing = False
         self.embedded = 0
 
     def embed(self, *, request: EmbeddingRequest) -> EmbeddingResponse:
-        if self.fail_next:
+        if self.fail_next or self.failing:
             self.fail_next = False
             raise ProviderCallError("simulated embedding outage")
         self.embedded += len(request.texts)
@@ -2071,7 +2072,7 @@ def _shape_stems() -> list[str]:
 
 
 def _seed_measured_shape(engine: Engine) -> tuple[list[UUID], list[UUID]]:
-    """The hosted shape: 1,364 active / 1,133 profiled entities, 4,128 lemmas,
+    """The measured shape (design §15): 1,364 active / 1,133 profiled entities, 4,128 lemmas,
     lemma neighbourhoods of mean 7.9 and max 76 roots (asserted by
     :func:`_assert_measured_shape`)."""
     stems = _shape_stems()
@@ -4322,35 +4323,124 @@ def test_decide_merge_locks_entities_before_its_review_row(
     assert accepted["review_id"] == proposal["review_id"]
 
 
-def test_a_failed_heal_of_a_stale_candidate_backs_off_its_source(
-    database_engine: Engine,
-) -> None:
-    """§4.3: a candidate this run did not take is stale and its heal fails
-    with a provider error. The source whose pair waits on it backs off (one
-    failed attempt, retry later), and the final check arms no immediate slot."""
-    world = _World(database_engine)
-    caroline = world.entity("Caroline")
-    carolina = world.entity("Carolina")
-    world.publish()
-    with database_engine.begin() as connection:
+def _stale_candidate(world: _World, *, name: str) -> UUID:
+    """Make ``name`` a stale candidate: no request, a fact its profile lacks."""
+    entity_id = world.ids[name]
+    with world.engine.begin() as connection:
         connection.execute(
             text("DELETE FROM identity_check_requests WHERE entity_id = :e"),
-            {"e": carolina},
+            {"e": entity_id},
         )
-    _add_observation(database_engine, carolina, "Carolina adopted a dog")
+    _add_observation(world.engine, entity_id, f"{name} adopted a dog")
     world.support_facts()  # supported, not yet in the published profile
-    world.clear_slots()
-    world.provider.fail_next = True  # the heal's embedding call fails
-    world.run()
+    return entity_id
+
+
+def _one_batch_per_run(monkeypatch: pytest.MonkeyPatch, batches: int) -> Any:
+    """A fake clock that spends the run budget after ``batches`` batches."""
+    from rememberstack.spine import identity_convergence as module
+
+    clock = _Clock()
+    monkeypatch.setattr(module, "time", clock)
+    original = IdentityConvergence._process_batch  # pyright: ignore[reportPrivateUsage]
+    seen = {"n": 0}
+
+    def process(self: IdentityConvergence, **kwargs: Any) -> Any:
+        stop = original(self, **kwargs)
+        seen["n"] += 1
+        if seen["n"] % batches == 0:
+            clock.now += 10_000.0  # no further batch in this run
+        return stop
+
+    monkeypatch.setattr(IdentityConvergence, "_process_batch", process)
+    return clock
+
+
+def test_a_stale_candidate_is_queued_not_healed_and_its_source_completes(
+    database_engine: Engine, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """§4.2 step 2: a stale candidate C the run did not take is never refreshed
+    by that run, even with a failing embedder: it keeps its published profile
+    and gets a request, and the source S completes. A later run takes C,
+    heals it, and the run after asks the pair on C's new profile."""
+    world = _World(database_engine)
+    caroline = world.entity("Caroline")
+    world.entity("Carolina")
+    world.publish()
+    carolina = _stale_candidate(world, name="Carolina")
+    published = _profile_hash(database_engine, carolina)
+    clock = _one_batch_per_run(monkeypatch, batches=1)
+    world.provider.fail_next = True  # any refresh of C would fail
+    world.run()  # takes S only
+    assert world.provider.fail_next is True  # the refresher never embedded
+    assert _profile_hash(database_engine, carolina) == published  # not cleared
     assert world.jev.calls == []
     requests = world.requests()
-    assert set(requests) == {caroline}
-    now = world.db_now()
-    assert requests[caroline]["failed_attempts"] == 1
-    assert requests[caroline]["retry_after"] > now
-    immediate = next_slot(now_epoch_s=now.timestamp(), interval_s=_HOUR) * _HOUR
-    slots = world.slots()
-    assert slots and all(slot.timestamp() > immediate for slot in slots)
+    assert set(requests) == {carolina}  # S completed; C queued
+    assert requests[carolina]["failed_attempts"] == 0
+    world.provider.fail_next = False
+    clock.now = 0.0
+    assert world.run().healed == 1  # takes C and heals it
+    assert _profile_hash(database_engine, carolina) != published
+    clock.now = 0.0
+    world.run()
+    (call,) = world.jev.calls
+    sides = (call.state["entity_a"], call.state["entity_b"])
+    assert any("Carolina adopted a dog" in side["facts"] for side in sides)
+    assert caroline not in world.requests()
+
+
+def test_a_failing_embedder_backs_off_and_parks_the_candidate_only(
+    database_engine: Engine,
+) -> None:
+    """§4.3: with the embedder down, the stale candidate C is queued and its
+    own heal fails under its own request, which backs off and parks after
+    ``max_attempts``; the source S completes untouched."""
+    world = _World(database_engine, max_attempts=2)
+    caroline = world.entity("Caroline")
+    world.entity("Carolina")
+    world.publish()
+    carolina = _stale_candidate(world, name="Carolina")
+    world.provider.failing = True
+    world.run()
+    requests = world.requests()
+    assert caroline not in requests  # S completed in the first batch
+    assert requests[carolina]["failed_attempts"] == 1
+    assert requests[carolina]["retry_after"] > world.db_now()
+    world.run(ignore_retry_after=True)
+    row = world.requests()[carolina]
+    assert row["failed_attempts"] == 2 and row["parked_at"] is not None
+    assert caroline not in world.requests()
+    assert world.jev.calls == []
+
+
+def test_two_sources_in_different_batches_queue_one_candidate_request(
+    database_engine: Engine, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """§4.2: two sources taken in different batches both wait on one stale
+    candidate C; C gets one request, written once and not re-bumped, and
+    neither source is held."""
+    world = _World(database_engine, batch_entities=1)
+    world.entity("Caroline")
+    world.entity("Carolyn")
+    world.entity("Carolina")
+    world.publish()
+    carolina = _stale_candidate(world, name="Carolina")
+    seqs: list[int | None] = []
+    original = IdentityConvergence._process_batch  # pyright: ignore[reportPrivateUsage]
+
+    def process(self: IdentityConvergence, **kwargs: Any) -> Any:
+        stop = original(self, **kwargs)
+        found = world.requests().get(carolina)
+        seqs.append(None if found is None else int(found["request_seq"]))
+        return stop
+
+    monkeypatch.setattr(IdentityConvergence, "_process_batch", process)
+    _one_batch_per_run(monkeypatch, batches=2)
+    world.run()
+    assert len(seqs) == 2 and seqs[0] is not None and seqs[0] == seqs[1], seqs
+    assert set(world.requests()) == {carolina}  # both sources completed
+    assert world.requests()[carolina]["failed_attempts"] == 0
 
 
 def test_a_raised_merge_threshold_retires_a_cached_same_proposal(
@@ -4508,3 +4598,103 @@ def test_overlapping_slots_ask_each_pair_once(database_engine: Engine) -> None:
         pool.shutdown(wait=True)
     assert len(world.jev.calls) == 1
     assert world.requests() == {}
+
+
+# --- review round 6 -----------------------------------------------------------
+
+
+def _add_alias(engine: Engine, entity_id: UUID, spelling: str) -> None:
+    with engine.begin() as connection:
+        connection.execute(
+            text(
+                "INSERT INTO aliases (alias_id, deployment_id, entity_id,"
+                " alias_text, normalized_lemma, provenance)"
+                " VALUES (:a, :d, :e, :t, lower(:t), 'source')"
+            ),
+            {"a": uuid4(), "d": _DEPLOYMENT, "e": entity_id, "t": spelling},
+        )
+        request_identity_checks_on(
+            connection=connection,
+            deployment_id=_DEPLOYMENT,
+            entity_ids=(entity_id,),
+            interval_s=_HOUR,
+        )
+
+
+def test_a_proposal_retired_after_an_alias_reask_is_proposed_again(
+    database_engine: Engine,
+) -> None:
+    """§8.3: the review id includes the decision state. A same is proposed; an
+    alias-only change re-asks it as insufficient, which retires the proposal;
+    another alias change re-asks it as same, which writes a new pending
+    proposal instead of colliding with the retired one."""
+    world = _World(database_engine, auto_merge_enabled=False)
+    caroline = world.entity("Caroline")
+    world.entity("Carolina")
+    world.publish()
+    world.script.set("Caroline", "Carolina", _answer("same", 0.97))
+    world.run()
+    (first,) = world.proposals()
+    world.script.set("Caroline", "Carolina", _answer("insufficient", 0.8))
+    _add_alias(database_engine, caroline, "Carrie")
+    world.run()
+    assert world.proposals() == []
+    world.script.set("Caroline", "Carolina", _answer("same", 0.97))
+    _add_alias(database_engine, caroline, "Caro")
+    world.run()
+    assert len(world.jev.calls) == 3
+    (second,) = world.proposals()
+    assert second["review_id"] != first["review_id"]
+    (retired,) = world.proposals(status="auto_resolved")
+    assert retired["review_id"] == first["review_id"]
+
+
+def test_decide_merge_refuses_a_candidate_changed_before_the_claim(
+    database_engine: Engine,
+) -> None:
+    """§8.4: ``decide_merge`` reads the item without a lock, locks the
+    entities, then claims the review row. A candidate changed in between is
+    refused; nothing is merged and the item stays pending."""
+    from rememberstack.model import ReviewDecisionError
+
+    world = _World(database_engine, auto_merge_enabled=False)
+    world.entity("Caroline")
+    world.entity("Carolina")
+    world.publish()
+    world.script.set("Caroline", "Carolina", _answer("same", 0.97))
+    world.run()
+    (proposal,) = world.proposals()
+    review = ReviewQueue(
+        engine=database_engine, profile_refresher=RecordingProfileRefresher()
+    )
+
+    def decide(pause: _Pause) -> Any:
+        pause.thread = threading.get_ident()
+        return review.decide_merge(
+            deployment_id=_DEPLOYMENT,
+            review_id=proposal["review_id"],
+            verdict="merge",
+            reviewer="t",
+        )
+
+    with (
+        ThreadPoolExecutor(max_workers=1) as pool,
+        _Pause(database_engine, marker="FOR NO KEY UPDATE", after=True) as pause,
+    ):
+        decided = pool.submit(decide, pause)
+        assert pause.reached.wait(60)  # entities locked, review row not yet
+        with database_engine.begin() as connection:
+            connection.execute(
+                text(
+                    "UPDATE review_queue SET candidate ="
+                    " jsonb_set(candidate, '{p_same}', '0.5'::jsonb)"
+                    " WHERE review_id = :r"
+                ),
+                {"r": proposal["review_id"]},
+            )
+        pause.release.set()
+        with pytest.raises(ReviewDecisionError, match="changed while it was being"):
+            decided.result(timeout=60)
+    assert world.merges() == []
+    (pending,) = world.proposals()
+    assert pending["review_id"] == proposal["review_id"]

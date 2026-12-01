@@ -44,6 +44,7 @@ class SelfHostForget:
         model_provider: ModelProviderPort,
         embedding_model: str,
         object_purgers: tuple[ObjectPurgePort, ...],
+        identity_interval_s: float | None = None,
         corpus_store: ObjectPurgePort,
         publisher: CorpusPublisher,
         k_git: KGitPurgePort | None = None,
@@ -73,6 +74,7 @@ class SelfHostForget:
                 engine=engine,
                 model_provider=model_provider,
                 embedding_model=embedding_model,
+                identity_interval_s=identity_interval_s,
             ),
             object_purgers=object_purgers,
             projection_purger=SelfHostProjectionPurger(

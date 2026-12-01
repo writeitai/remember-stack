@@ -266,8 +266,7 @@ The stage belongs to the `llm` worker class (D146) and runs only when the facts 
 is enabled (D143). A deployment whose System One account or routing cannot be resolved
 fails each slot's task when it is claimed; the ledger retries it under its policy and
 dead-letters it, so such a deployment gains one dead-lettered slot per interval in
-which work is due. The operating guide says how to inspect and replay them; slice 2
-makes the profile refuse to build without a routable Jev instead.
+which work is due. The operating guide says how to inspect and replay them.
 
 ### 4.2 One run
 
@@ -288,17 +287,25 @@ run's start) is spent, or a provider-availability failure occurs:
    debounced): if it publishes a profile, the publication bumps the request and the
    entity is processed by the next run; if the entity has no evidence, the request is
    completed in this run (an emptied profile is cleared, which does not count as
-   healed); contention leaves the request for the next run. A root whose published
-   profile no longer attests its facts (§7.1) is repaired the same way after the batch's
-   writes, whether it is a source or a candidate, while the run budget lasts; past it,
-   the run stops early and the root stays queued and held for the next run. This covers
-   a profile that went stale without any new ingestion — for example a third root whose
-   relation renders the name of an entity a merge redirected — so its checks do not
-   stay held forever. A provider failure of a heal backs off (§4.3) every taken request
-   it concerns: the healed entities this run took, and every source whose pairs wait on
-   a healed candidate it did not take, so a failing embedder never re-arms the
-   immediate slot. Each heal of a run carries its own ordinal in its call key, so two
-   heals of the same entity in one work attempt are two ledger receipts.
+   healed); contention leaves the request for the next run; a provider failure backs
+   the request off (§4.3). Only requests this run took are healed. A root whose
+   published profile no longer attests its facts (§7.1) is repaired under its own
+   request after the batch's writes: one this run took (a source, or a candidate taken
+   earlier in the run) is refreshed the same way while the run budget lasts (past it,
+   the run stops early and the root stays queued and held for the next run); a
+   candidate this run did not take is never refreshed by it. It is queued instead, in
+   one coalescing insert that keeps an existing request as it is (so a candidate whose
+   own heal keeps failing still backs off and parks), followed by the slot (§4.1 writer
+   order), and it keeps its published profile until its own request is taken. A pair
+   held only by stale roots does not hold a source that is not itself stale: that
+   source completes if nothing else holds it, and the stale root's publication
+   re-queues it as a source, which nominates its pairs again. This covers a profile
+   that went stale without any new ingestion — for example a third root whose relation
+   renders the name of an entity a merge redirected — so its checks do not stay held
+   forever. **Residual:** such a pair is re-checked from the healed root's side, so a
+   pair found only among the other source's nearest neighbours (§5) waits for that
+   source's next change. Each heal of a run carries its own ordinal in its call key, so
+   two heals of the same entity in one work attempt are two ledger receipts.
 3. **Nominate** candidates for the whole batch (§5).
 4. **Look up cached verdicts** for all nominated pairs in one statement and keep the
    pairs whose verdict key differs (§6).
@@ -819,8 +826,12 @@ guard or closure guard — the job writes one `review_queue` row:
 
 - `item_kind = 'merge_cluster'` (the existing kind; `ReviewQueue.decide_merge` already
   handles a one-element `absorbed_ids`).
-- `review_id = uuid5(NAMESPACE_URL, "rememberstack:identity-pair:{deployment}:{low}:{high}:{verdict_key_hash}")`,
-  inserted `ON CONFLICT DO NOTHING`, so a replayed run never duplicates it.
+- `review_id = uuid5(NAMESPACE_URL, "rememberstack:identity-pair:{deployment}:{low}:{high}:{verdict_key_hash}:{state_hash}")`,
+  inserted `ON CONFLICT DO NOTHING`, so a replayed run never duplicates it. The
+  decision state (`state_hash`, §6) is part of the id because the verdict key omits
+  the alias digests: a proposal retired after a re-ask on a changed alias set gets a
+  new id, so a later `same` proposes it again instead of colliding with the retired
+  row.
 - `candidate = {"origin": "identity_pair", "survivor_id", "absorbed_ids": [id],
   "p_same", "served_model", "question_version", "blocked_by": "auto_merge_disabled" |
   "hub_guard" | "closure_guard"}`; `confidence = p_same`; `blast_radius` = the combined
@@ -836,7 +847,9 @@ guard or closure guard — the job writes one `review_queue` row:
   pending or deferred item, so a retired proposal can no longer be applied.
 - A batch writes its proposals inside the apply statement of §4.2 step 6: its common
   table expressions compute every pair's blast radius, insert the proposals and close
-  the older pending ones, inserting and locking rows in review-id order. Keeping the
+  the older pending ones, inserting and locking rows in review-id order. A pair's
+  pending proposals are matched with two equi-joins, one per orientation (survivor
+  the low root, or the high one), combined with `UNION ALL`. Keeping the
   whole apply to one statement holds a batch within its statement budget (§15).
 
 Human review therefore remains only where it adds value: in deployments that choose a
@@ -1191,11 +1204,15 @@ Operations (`remember ops`, D159 pattern):
      Those are the label and profile repairs of §8.5.3 and §8.5.4. The ordinary
      workers run them, and their profile refreshes can re-queue survivors, so the
      command waits for them and then re-runs the loop.
-  It exits non-zero when a run completes nothing and applies no merge while
-  unparked work remains, when parked rows remain, as soon as any such repair row is
-  `dead_letter`, or after `--max-wait-s` (default 1,800) of waiting on repairs. It prints a JSON report: runs, checks, pairs nominated,
-  cached and asked, verdicts by outcome, merges, cannot-links, proposals, consolidation
-  outcomes, parked rows, Jev calls and cost, and what remains.
+  It exits non-zero when a run completes nothing, heals nothing and applies no merge
+  while unparked work remains, when only parked rows remain, as soon as any such repair
+  row is `dead_letter`, or after `--max-wait-s` (default 1,800) of waiting on repairs.
+  It prints a JSON report: runs, checks, completed and healed requests, pairs
+  nominated, cached and asked, verdicts by outcome, merges, cannot-links, proposals,
+  consolidation outcomes, failed and parked rows, Jev calls and cost,
+  `stopped_early` (a run stopped at its budget or on a Jev outage),
+  `released_parked` (rows `--retry-parked` released), what remains, `settled` and
+  `stopped_because`.
   The loop terminates. Every merge reduces the number of roots, and every other verdict
   completes a request. The star rule's refused-anchor recursion (§8.2) means a run either
   merges in a component or turns its remaining pairs into proposals, so no component is
@@ -1453,7 +1470,7 @@ decision already causes.
 **Unit.** Canonical pair ordering; state rendering is byte-deterministic for fixed
 inputs and truncates as specified; verdict-key, decision-state (exactly the tuple of
 §6, the alias digest independent of order and repeats) and generation hashing; the reverse order is not asked after the forward order
-failed; the post-merge refresh raises a `ProviderAccountingError` and logs any other
+failed, at any concurrency; the post-merge refresh raises a `ProviderAccountingError` and logs any other
 failure; Choice answer
 validation (unknown option, missing or non-finite probability, sum ≠ 1, choice not the
 argmax are all invalid); outcome table at threshold boundaries; component and anchor
@@ -1491,8 +1508,9 @@ selection, and the star rule's choice and fallback order; hub and closure guard 
    commit, then re-queues the entity, and a later run asks on the new hash. A human
    `decide_merge` paused after claiming its proposal holds the proposal's entities, so
    the apply statement retiring that proposal waits on them holding nothing and both
-   finish. Two cadence slots running concurrently against one backlog ask each pair
-   once: the newer one takes no batch. A run
+   finish, and a review row whose candidate changes between the unlocked read and the
+   claim is refused. Two cadence slots running concurrently against one backlog ask
+   each pair once: the newer one takes no batch. A run
    whose answer lost the write race to another run's newer verdict writes neither
    verdict nor cannot-link. A downgrade that waits for an uncommitted request writer
    sees its commit and refuses.
@@ -1516,11 +1534,15 @@ selection, and the star rule's choice and fallback order; hub and closure guard 
    answers writes no verdict, cannot-link or proposal and keeps both requests; a
    delayed answer on a pair another run has since decided writes nothing. A root that
    needs healing past the run deadline is not refreshed; the run stops early and the
-   next run heals it. A stale candidate whose heal fails with a provider error backs
-   off the source waiting on it, and no immediate slot is armed. A taken root that lost
+   next run heals it. A stale candidate the run did not take is never refreshed by it,
+   even with a failing embedder: it keeps its profile and gets one request (also when
+   sources in two batches wait on it), the source completes, and a later run heals it
+   and asks the pair; with the embedder down its own request backs off and parks while
+   the source is unaffected. A taken root that lost
    every fact completes in the same run, not counted as healed. Two heals of one entity
    in one work attempt are two ledger receipts. A cached `same` below a raised merge
-   threshold retires its pending proposal with no provider call. A profile republished
+   threshold retires its pending proposal with no provider call. A proposal retired
+   after an alias-only re-ask is proposed again, under a new id, by a later `same`. A profile republished
    between the batch's apply and the merge transaction skips the merge, and a later
    run asks again and merges. A fact committed before its
    profile refresh is never asked; a fact supported only by a document whose archive is
@@ -1624,7 +1646,7 @@ selection, and the star rule's choice and fallback order; hub and closure guard 
 22. Order rule: with `ask_both_orders` set, disagreeing orders yield `insufficient` and
     a merge needs both orders above threshold.
 
-**Measured-shape load test.** On a synthetic store with the hosted shape (1,364 active
+**Measured-shape load test.** On a synthetic store with the measured shape (1,364 active
 / 1,133 profiled entities, 4,128 lemmas, neighbourhoods mean 7.9 / max 76) and a
 recording System One fake: (a) re-processing a 609-entity document with no profile
 change makes zero Jev calls and zero convergence statements; (b) with every profile

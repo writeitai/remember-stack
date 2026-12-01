@@ -62,6 +62,9 @@ supersession would fight the job's pair proposals).
 - Setup generation seeding and HAC-proposal retirement (§9).
 - Retire merged rows' member-local profiles: the refresher keeps profiles on active
   roots and clears merged rows without provider calls (§13).
+- Refuse to build the profile without a routable Jev, so a deployment whose System One
+  account or routing cannot be resolved fails at startup instead of dead-lettering one
+  identity slot per interval (design §4.1).
 - Tests: design §15 PostgreSQL items 11, 12 and 14.
 
 ## 3. Fact consolidation and the default flip

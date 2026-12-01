@@ -983,6 +983,7 @@ class SelfHostProfile:
         """
         self._settings = settings
         self._engine = engine
+        self._identity_interval_s: float | None = None
         self._graph_engine = graph_engine or engine
         self._retrieval_engine = retrieval_engine or engine
         self._raw_store = raw_store
@@ -1115,6 +1116,7 @@ class SelfHostProfile:
             )
         embedding_model = P1Settings.model_validate({}).embedding_model
         settings = IdentityConvergenceSettings.model_validate({})
+        self._identity_interval_s = settings.interval_s
         return IdentityConvergence(
             engine=self._engine,
             systemone=TypeSafeSystemOneClient(
@@ -1130,6 +1132,23 @@ class SelfHostProfile:
             embedding_model=embedding_model,
             settings=settings,
         )
+
+    def _identity_interval(self) -> float:
+        """The identity cadence interval, read from the environment once.
+
+        Every profile refresher this profile composes queues identity checks
+        on this interval (D166 §3.2); reading it once keeps an invalid
+        ``REMEMBERSTACK_IDENTITY_*`` value from being parsed per refresher.
+        """
+        if self._identity_interval_s is None:
+            from rememberstack.spine.identity_convergence import (
+                IdentityConvergenceSettings,
+            )
+
+            self._identity_interval_s = IdentityConvergenceSettings.model_validate(
+                {}
+            ).interval_s
+        return self._identity_interval_s
 
     @classmethod
     def from_settings(
@@ -1355,6 +1374,7 @@ class SelfHostProfile:
                     engine=self._engine,
                     model_provider=self._model_provider,
                     embedding_model=p1_settings.embedding_model,
+                    identity_interval_s=self._identity_interval(),
                 ).backfill(
                     deployment_id=self._settings.deployment_id, meter=profile_meter
                 )
@@ -1568,6 +1588,7 @@ class SelfHostProfile:
                 engine=self._engine,
                 model_provider=self._model_provider,
                 embedding_model=embedding_model,
+                identity_interval_s=self._identity_interval(),
                 publisher=self.corpus_publisher(),
             ),
             forget=SelfHostForgetRequests(engine=self._engine),
@@ -1797,6 +1818,7 @@ class SelfHostProfile:
             engine=self._engine,
             model_provider=self._model_provider,
             embedding_model=P1Settings().embedding_model,
+            identity_interval_s=self._identity_interval(),
             object_purgers=(self._raw_store, self._artifact_store),
             corpus_store=self._corpusfs_store,
             publisher=self.corpus_publisher(),
@@ -1885,6 +1907,7 @@ class SelfHostProfile:
             engine=self._engine,
             model_provider=self._model_provider,
             embedding_model=p1_settings.embedding_model,
+            identity_interval_s=self._identity_interval(),
         )
         index = PostgresP1Index(
             engine=self._engine, embedding_model=p1_settings.embedding_model
@@ -2222,6 +2245,7 @@ class _SelfHostDocumentArchive:
         engine: Engine,
         model_provider: ModelProviderPort,
         embedding_model: str,
+        identity_interval_s: float,
         publisher: CorpusPublisher,
     ) -> None:
         """Compose the archiver and the profile projection it touches."""
@@ -2236,6 +2260,7 @@ class _SelfHostDocumentArchive:
                 engine=engine,
                 model_provider=model_provider,
                 embedding_model=embedding_model,
+                identity_interval_s=identity_interval_s,
             ),
         )
 

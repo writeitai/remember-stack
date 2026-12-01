@@ -36,6 +36,7 @@ writers from their transaction-id locks in ``pg_locks`` before reading the
 work sets with a newer snapshot (§4.1).
 """
 
+from collections import deque
 from collections.abc import Callable
 from collections.abc import Iterable
 from collections.abc import Mapping
@@ -177,19 +178,23 @@ def request_identity_checks_on(
     deployment_id: UUID,
     entity_ids: Iterable[UUID],
     interval_s: float,
+    keep_existing: bool = False,
 ) -> None:
     """Queue entities for an identity check, then the next cadence slot.
 
     The request upsert runs first so this transaction holds a transaction id
     before the slot row exists (§4.1 writer order). A new request resets any
-    backoff and releases a parked one. Rows are written in ``entity_id``
-    order, so concurrent writers lock them in one global order.
+    backoff and releases a parked one; with ``keep_existing`` an existing
+    request is left as it is (the identity job queueing a stale candidate,
+    §4.2). Rows are written in ``entity_id`` order, so concurrent writers
+    lock them in one global order.
     """
     ids = sorted(set(entity_ids), key=lambda value: value.int)
     if not ids:
         return
     connection.execute(
-        _UPSERT_REQUESTS, {"deployment_id": deployment_id, "entity_ids": ids}
+        _INSERT_REQUESTS if keep_existing else _UPSERT_REQUESTS,
+        {"deployment_id": deployment_id, "entity_ids": ids},
     )
     enqueue_identity_slot_on(
         connection=connection, deployment_id=deployment_id, interval_s=interval_s
@@ -923,17 +928,48 @@ class IdentityConvergence:
             meter=meter,
         )
         # A root whose published profile no longer attests its facts (for
-        # example a relation to an entity a merge renamed) is refreshed like a
-        # missing profile; the publication re-queues it (§4.2 step 2).
-        stale = tuple(sorted(state.stale - state.repaired, key=lambda v: v.int))
-        if stale and time.monotonic() >= state.deadline:
+        # example a relation to an entity a merge renamed) is repaired under
+        # its own request (§4.2 step 2): one this run took is refreshed like a
+        # missing profile, and the publication re-queues it; a candidate it
+        # did not take is only queued, keeping its published profile until
+        # its own request is taken.
+        stale = sorted(state.stale, key=lambda value: value.int)
+        state.stale.clear()
+        self._queue_candidates(
+            deployment_id=deployment_id,
+            entity_ids=tuple(root for root in stale if root not in state.taken),
+        )
+        repair = tuple(
+            root for root in stale if root in state.taken and root not in state.repaired
+        )
+        if repair and time.monotonic() >= state.deadline:
             # the budget is spent: the stale roots stay held and are found
             # again by the next run (§4.2)
             state.report.stopped_early = True
-        elif stale:
-            state.repaired.update(stale)
-            self._heal(deployment_id=deployment_id, entity_ids=stale, state=state)
+        elif repair:
+            state.repaired.update(repair)
+            self._heal(deployment_id=deployment_id, entity_ids=repair, state=state)
         return stop
+
+    def _queue_candidates(
+        self, *, deployment_id: UUID, entity_ids: tuple[UUID, ...]
+    ) -> None:
+        """Queue stale candidates this run did not take for their own check (§4.2).
+
+        One coalescing insert, then the slot (the §4.1 writer order). An
+        existing request is kept as it is, so a candidate whose own heal keeps
+        failing still backs off and parks.
+        """
+        if not entity_ids:
+            return
+        with self._engine.begin() as connection:
+            request_identity_checks_on(
+                connection=connection,
+                deployment_id=deployment_id,
+                entity_ids=entity_ids,
+                interval_s=self._settings.interval_s,
+                keep_existing=True,
+            )
 
     def _an_older_slot_runs(self, *, processing_id: UUID) -> bool:
         """Whether an older cadence slot of the same deployment is running (§4.1)."""
@@ -947,17 +983,15 @@ class IdentityConvergence:
     def _heal(
         self, *, deployment_id: UUID, entity_ids: tuple[UUID, ...], state: _RunState
     ) -> None:
-        """Publish missing or stale profiles through the base refresher (§4.2 step 2).
+        """Publish missing or stale profiles of taken roots (§4.2 step 2).
 
-        A publication bumps the entity's request (and creates one for a root
-        this run did not take), so the next run checks the new profile; a
-        taken entity without evidence has nothing to compare and its request
+        Only entities this run took are healed. A publication bumps the
+        entity's request, so the next run checks the new profile; a taken
+        entity without evidence has nothing to compare and its request
         completes in this run; contention leaves the request for the next run.
         Unchanged profiles are skipped by the refresher. A provider failure
-        backs off every taken entity it concerns: the healed ones and every
-        source whose pairs wait on them, so a failing heal never re-arms the
-        immediate slot (§4.3). Each heal of a run has its own call-key ordinal,
-        so two heals of one attempt are two ledger receipts.
+        backs off the healed requests (§4.3). Each heal of a run has its own
+        call-key ordinal, so two heals of one attempt are two ledger receipts.
         """
         state.heals += 1
         try:
@@ -970,15 +1004,8 @@ class IdentityConvergence:
         except ProfileRefreshContendedError:  # error-contract: expected retry next run
             return
         except ProviderCallError:  # error-contract: expected per-request backoff
-            healing = frozenset(entity_ids)
-            for entity_id in sorted(state.taken, key=lambda value: value.int):
-                waiting = any(
-                    node in healing
-                    for key in state.pending_pairs.get(entity_id, ())
-                    for node in key
-                )
-                if entity_id in healing or waiting:
-                    state.failed.setdefault(entity_id, "identity_profile_heal_failed")
+            for entity_id in entity_ids:
+                state.failed.setdefault(entity_id, "identity_profile_heal_failed")
             return
         by_id = {result.entity_id: result for result in results}
         for entity_id in entity_ids:
@@ -1194,8 +1221,19 @@ class IdentityConvergence:
         # current facts waits for its refresh (which this batch requests,
         # §4.2 step 2), and one with a salient fact awaiting an archive's
         # withdrawal waits for that. Their pairs are not asked and stay
-        # unreached.
+        # unreached. A pair held only by stale roots is left to those roots'
+        # own requests (a taken one is healed below, one this run did not take
+        # is queued), which re-nominate it once healed (§4.2), so it does not
+        # hold a source that is not itself stale.
         state.stale.update(built.unattested)
+        deferred = {
+            key
+            for key in to_ask
+            if (held := [node for node in key if node in built.held])
+            and all(
+                node in built.unattested and node not in built.pending for node in held
+            )
+        }
         to_ask = [
             key
             for key in to_ask
@@ -1262,6 +1300,10 @@ class IdentityConvergence:
         writing = {(verdict.low, verdict.high) for verdict in writes}
         for key in keys:
             verdict = usable.get(key)
+            if verdict is None and key in deferred:
+                for source in pairs[key].sources:
+                    if source not in built.held:
+                        state.pending_pairs.get(source, set()).discard(key)
             if verdict is None or (key in writing and key not in written):
                 # No usable verdict (the call failed or was never made) or one
                 # whose apply was refused (a root changed or another run wrote
@@ -1355,11 +1397,13 @@ class IdentityConvergence:
             )
             survivor = min(key, key=lambda root: (roots[root].created_at, root.int))
             absorbed = verdict.high if survivor == verdict.low else verdict.low
+            # the decision state is part of the id: a proposal retired after a
+            # re-ask on a changed alias set can be proposed again (§8.3)
             review_ids.append(
                 uuid5(
                     NAMESPACE_URL,
                     f"rememberstack:identity-pair:{deployment_id}:{verdict.low}"
-                    f":{verdict.high}:{verdict.key_hash}",
+                    f":{verdict.high}:{verdict.key_hash}:{verdict.state_hash}",
                 )
             )
             candidates.append(
@@ -1460,9 +1504,12 @@ class IdentityConvergence:
         submitted once the run budget is spent, after an availability failure
         or after an accounting error; calls already in flight are collected.
         Each order is its own call and is submitted only while those
-        conditions allow. A pair not completely submitted is left without a
-        verdict and without a failure, so its sources keep their requests for
-        the next run.
+        conditions allow; the reverse order is queued only once the forward
+        answer was collected and validated, ahead of pairs not yet started, so
+        a failed forward order is never followed by its reverse, whatever the
+        concurrency. A pair not completely submitted is left without a verdict
+        and without a failure, so its sources keep their requests for the next
+        run.
         Returns the verdicts, the failure code per failed pair, whether the
         run must stop, and an accounting error to raise after the writes.
         """
@@ -1490,12 +1537,10 @@ class IdentityConvergence:
             Future[tuple[Mapping[str, Any], ProviderCallUsage] | Exception],
             tuple[tuple[UUID, UUID], int, str],
         ] = {}
-        calls = [
-            (key, index, call_keys[index])
-            for key, _, _, call_keys in queue
-            for index in range(width)
-        ]
-        position = 0
+        reverse_keys = {key: call_keys[-1] for key, _, _, call_keys in queue}
+        calls: deque[tuple[tuple[UUID, UUID], int, str]] = deque(
+            (key, 0, call_keys[0]) for key, _, _, call_keys in queue
+        )
         with ThreadPoolExecutor(max_workers=limit) as pool:
             while True:
                 # each order is one call, submitted only while a slot is free,
@@ -1503,16 +1548,13 @@ class IdentityConvergence:
                 while (
                     not stop
                     and accounting_error is None
-                    and position < len(calls)
+                    and calls
                     and len(pending) < limit
                 ):
                     if time.monotonic() >= state.deadline:
                         stop = True
                         break
-                    key, index, call_key = calls[position]
-                    position += 1
-                    if key in failures:
-                        continue  # the forward order already failed: no reverse
+                    key, index, call_key = calls.popleft()
                     state.invoked.add(call_key)
                     if index == 0:
                         state.report.pairs_asked += 1
@@ -1569,6 +1611,9 @@ class IdentityConvergence:
                         failures[key] = "identity_jev_invalid_response"
                         continue
                     answers.setdefault(key, {})[index] = (parsed, usage.model_name)
+                    if index == 0 and width == 2:
+                        # the reverse order follows only a valid forward answer
+                        calls.appendleft((key, 1, reverse_keys[key]))
         verdicts: dict[tuple[UUID, UUID], _Verdict] = {}
         for key, key_hash, pair_state_hash, _ in queue:
             found = answers.get(key, {})
@@ -2493,6 +2538,17 @@ _UPSERT_REQUESTS = text(
     """
 )
 
+_INSERT_REQUESTS = text(
+    """
+    INSERT INTO identity_check_requests (deployment_id, entity_id)
+    SELECT :deployment_id, ids.entity_id
+    FROM unnest(CAST(:entity_ids AS uuid[])) AS ids(entity_id)
+    ORDER BY ids.entity_id
+    ON CONFLICT (deployment_id, entity_id) DO NOTHING
+    """
+)
+"""Coalescing request insert: an existing request keeps its state."""
+
 _TAKE_AND_RESOLVE_SQL = """
     WITH RECURSIVE taken AS MATERIALIZED (
       SELECT entity_id, request_seq, requested_at
@@ -2868,36 +2924,43 @@ def _apply_verdicts_sql() -> str:
              applied.high::text AS high, inserted.created_at
       FROM inserted
       JOIN applied ON applied.review_id = inserted.review_id
+    ), replacement_ends AS (
+      -- either root may be the proposal's survivor: one equi-join per side
+      SELECT keep_id, created_at, low AS survivor, high AS absorbed
+      FROM replacement
+      UNION ALL
+      SELECT keep_id, created_at, high, low
+      FROM replacement
     ), older AS (
       SELECT q.review_id,
-             'superseded by identity pair proposal ' || min(replacement.keep_id::text)
+             'superseded by identity pair proposal ' || min(ends.keep_id::text)
                AS note
-      FROM review_queue q
-      JOIN replacement
-        ON q.review_id <> replacement.keep_id
-       AND q.created_at < replacement.created_at
-       AND (
-         (q.candidate ->> 'survivor_id' = replacement.low
-          AND q.candidate -> 'absorbed_ids' = jsonb_build_array(replacement.high))
-         OR (q.candidate ->> 'survivor_id' = replacement.high
-             AND q.candidate -> 'absorbed_ids' = jsonb_build_array(replacement.low))
-       )
+      FROM replacement_ends ends
+      JOIN review_queue q
+        ON q.candidate ->> 'survivor_id' = ends.survivor
+       AND q.candidate -> 'absorbed_ids' = jsonb_build_array(ends.absorbed)
       WHERE q.deployment_id = :deployment_id
         AND q.item_kind = 'merge_cluster'
         AND q.status = 'pending'
         AND q.candidate ->> 'origin' = 'identity_pair'
+        AND q.review_id <> ends.keep_id
+        AND q.created_at < ends.created_at
       GROUP BY q.review_id
+    ), retiring_ends AS (
+      SELECT applied.low::text AS survivor, applied.high::text AS absorbed,
+             applied.retire_note
+      FROM applied
+      WHERE applied.retire_note IS NOT NULL
+      UNION ALL
+      SELECT applied.high::text, applied.low::text, applied.retire_note
+      FROM applied
+      WHERE applied.retire_note IS NOT NULL
     ), retiring AS (
-      SELECT q.review_id, min(applied.retire_note) AS note
-      FROM review_queue q
-      JOIN applied
-        ON applied.retire_note IS NOT NULL
-       AND (
-         (q.candidate ->> 'survivor_id' = applied.low::text
-          AND q.candidate -> 'absorbed_ids' = jsonb_build_array(applied.high::text))
-         OR (q.candidate ->> 'survivor_id' = applied.high::text
-             AND q.candidate -> 'absorbed_ids' = jsonb_build_array(applied.low::text))
-       )
+      SELECT q.review_id, min(ends.retire_note) AS note
+      FROM retiring_ends ends
+      JOIN review_queue q
+        ON q.candidate ->> 'survivor_id' = ends.survivor
+       AND q.candidate -> 'absorbed_ids' = jsonb_build_array(ends.absorbed)
       WHERE q.deployment_id = :deployment_id
         AND q.item_kind = 'merge_cluster'
         AND q.status = 'pending'

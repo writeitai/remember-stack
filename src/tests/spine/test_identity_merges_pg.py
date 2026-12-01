@@ -468,3 +468,21 @@ def test_merge_is_reversible_by_snapshot_replay(database_engine: Engine) -> None
             deployment_id=_DEPLOYMENT_ID,
             merge_id=merge_id,
         )
+
+
+def test_merge_redirect_walks_are_anchored() -> None:
+    """Ported from the removed clustering suite: the merge path's redirect
+    walks start from the given entity and never materialize the
+    deployment-wide survivor view."""
+    from rememberstack.spine import identity_merges
+
+    for statement in (
+        identity_merges._SELECT_SURVIVOR_ROOT,  # pyright: ignore[reportPrivateUsage]
+        identity_merges._SELECT_ENTITY_ROOT_AND_STATUS,  # pyright: ignore[reportPrivateUsage]
+    ):
+        sql = str(statement)
+        assert "WITH RECURSIVE" in sql
+        assert "entity.entity_id = :entity_id" in sql  # anchored at one entity
+        assert "v_memory_entity_survivor" not in sql
+    gather = str(identity_merges.GATHER_NEIGHBORHOOD_MANY)
+    assert "WITH RECURSIVE" in gather and "v_memory_entity_survivor" not in gather
