@@ -34,17 +34,29 @@ dead-lettered on its first attempt. Replies that report usage are still
 accounted for normally, and inputs the provider explicitly rejects are still
 dead-lettered.
 
-**Markdown tables keep their last row.** A table cell containing a Unicode
-line or paragraph separator (such as U+2028) or a similar control character
-could shift the converter's line offsets, leaving the table's last row out of
-every embedding input. Markdown is now converted with blockizer generation
-`07c`, which counts lines exactly as the Markdown parser does. Documents
-without these characters convert byte-for-byte as before and keep their
-existing extraction and embedding results, so the upgrade starts no
-reprocessing. Where the fix changes a block, only the affected chunks and
-their neighbours are reprocessed, when the document's next version is
-ingested. Documents already converted keep their stored conversion until
-their next version or until they are converted again.
+**Markdown with Unicode line separators keeps all its text.** A Unicode line
+or paragraph separator (such as U+2028), a form feed or a similar control
+character anywhere in a Markdown document shifted the converter's line
+offsets. Blocks after it could be truncated or left out of every embedding
+input; a table could lose its last row. Markdown is now converted with
+blockizer generation `07c`, which counts lines exactly as the Markdown parser
+does. Documents without these characters convert byte-for-byte as before and
+keep their existing extraction and embedding results, so the upgrade starts
+no reprocessing. Documents already converted keep their stored conversion: a
+document containing these characters stays incomplete until you ingest a new
+version of it. That version reprocesses the blocks after the first such
+character: the changed chunks, the claim extraction around them and the
+summaries of affected sections. If a corrected block makes a chunk too
+large for the embedding model and it is split, that version reuses no earlier
+results and is processed in full.
+
+**Action needed (self-hosted): drain before upgrading.** Previous-release
+workers must not handle work written with blockizer `07c`. Pause ingestion,
+let in-flight conversion, structure, chunking and claim work finish, and stop
+every previous-release worker and `setup` run before starting this release's.
+Rolling back after the upgrade has written any `07c` conversion requires
+restoring the database and object store together. See
+[Blockizer 07c cutover](/docs/self-hosting/upgrades#blockizer-07c-cutover).
 
 **Entity profile refreshes no longer deadlock with fact writes.** A profile
 refresh could deadlock with a concurrent write that recorded facts about
