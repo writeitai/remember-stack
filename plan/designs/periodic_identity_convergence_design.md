@@ -1,6 +1,6 @@
 # Periodic identity convergence decided by Jev (D166)
 
-**Status:** D166, accepted 2026-11-30; binding when merged; not implemented.
+**Status:** D166, accepted 2026-11-30; binding when merged; slice 1 implemented.
 **Decision:** [D166](../../decisions.md#d166-periodic-identity-convergence-decided-by-jev-with-a-pair-decision-log).
 **Analysis:** [`periodic_identity_convergence_analysis.md`](../analysis/periodic_identity_convergence_analysis.md)
 (evidence, alternatives, cost model, calibration plan).
@@ -239,8 +239,35 @@ provider accounting error, §7.3) does not perform its final check. The rows sta
 durable, `remember ops inspect` shows them, and the next
 profile change, merge, unmerge or deployment setup enqueues a slot.
 
+**Overlapping slots.** A run can outlast its interval, so a later slot can be claimed
+while an earlier one still runs. Requests are taken by a plain read, so two runs would
+both take the same backlog and ask its pairs twice. The work ledger has no per-stage
+or per-deployment concurrency limit, so the run checks its own: at its start, if
+another `converge_identities` slot of the same deployment is `running` under a live
+lease (`lease_until > now()`) with an earlier `(not_before, processing_id)`, the run
+takes no batch and goes straight to its final check, which re-arms the next slot
+because work is due. The oldest running slot always proceeds, so two concurrent runs
+never both yield, and no lock or column is added. The check reads the ledger's own
+rows; a slot whose attempt died without releasing its lease holds later slots off only
+until the lease expires.
+
+**Never-idle residuals.** Two cases keep re-arming slots without new work:
+
+- A request held at ask time (its root's published profile does not attest its facts,
+  or a salient fact waits for an archive's withdrawal, §7.1) is neither completed nor
+  backed off, so it stays due and every final check re-arms the next slot, one empty
+  run per interval, until the hold clears (the heal publishes, or the withdrawal's
+  recount and refresh re-queue the entity).
+- Deployments that share a PostgreSQL instance share `pg_locks` (above) and compute
+  their slots from the same clock, so their empty runs fall on the same slot
+  boundaries.
+
 The stage belongs to the `llm` worker class (D146) and runs only when the facts layer
-is enabled (D143).
+is enabled (D143). A deployment whose System One account or routing cannot be resolved
+fails each slot's task when it is claimed; the ledger retries it under its policy and
+dead-letters it, so such a deployment gains one dead-lettered slot per interval in
+which work is due. The operating guide says how to inspect and replay them; slice 2
+makes the profile refuse to build without a routable Jev instead.
 
 ### 4.2 One run
 
@@ -260,12 +287,18 @@ run's start) is spent, or a provider-availability failure occurs:
    whose profile columns are empty, call the base `refresh_many` on them (D164 batched,
    debounced): if it publishes a profile, the publication bumps the request and the
    entity is processed by the next run; if the entity has no evidence, the request is
-   completed; contention leaves the request for the next run. A root whose published
+   completed in this run (an emptied profile is cleared, which does not count as
+   healed); contention leaves the request for the next run. A root whose published
    profile no longer attests its facts (§7.1) is repaired the same way after the batch's
    writes, whether it is a source or a candidate, while the run budget lasts; past it,
-   the run stops early and the root stays queued and held for the next run. This covers a profile that went stale
-   without any new ingestion — for example a third root whose relation renders the name
-   of an entity a merge redirected — so its checks do not stay held forever.
+   the run stops early and the root stays queued and held for the next run. This covers
+   a profile that went stale without any new ingestion — for example a third root whose
+   relation renders the name of an entity a merge redirected — so its checks do not
+   stay held forever. A provider failure of a heal backs off (§4.3) every taken request
+   it concerns: the healed entities this run took, and every source whose pairs wait on
+   a healed candidate it did not take, so a failing embedder never re-arms the
+   immediate slot. Each heal of a run carries its own ordinal in its call key, so two
+   heals of the same entity in one work attempt are two ledger receipts.
 3. **Nominate** candidates for the whole batch (§5).
 4. **Look up cached verdicts** for all nominated pairs in one statement and keep the
    pairs whose verdict key differs (§6).
@@ -417,7 +450,7 @@ CREATE TABLE identity_pair_verdicts (
   served_model       text NOT NULL,   -- model the provider reported, recorded verbatim
   question_version   text NOT NULL,   -- IDENTITY_PAIR_QUESTION_VERSION
   state_fingerprint  text NOT NULL,   -- hash of the state-building settings (§7.1)
-  state_hash         text NOT NULL,   -- SHA-256 of the decision state (below)
+  state_hash         text NOT NULL,   -- SHA-256 of the decision state: roots, profile hashes, alias digests, settings and question (below)
   choice             text NOT NULL CHECK (choice IN ('same','different','insufficient')),
   p_same             double precision NOT NULL,  -- the precision thresholds compare at
   p_different        double precision NOT NULL,
@@ -774,7 +807,10 @@ Each merge is one transaction:
    refresh that fails before it clears anything, or a crash between commit and
    refresh, still leaves an unprofiled survivor for the heal step rather than a stale
    profile hash that cached pre-merge verdicts would match. A human `decide_merge`
-   goes through the same `apply_merge` and queues the live root it merged into.
+   goes through the same `apply_merge` and queues the live root it merged into. A
+   `ProviderAccountingError` from this refresh is not swallowed: it reaches the worker
+   boundary like any other accounting error (§7.3), so the next heal never repeats a
+   paid call whose usage was missing.
 
 ### 8.3 Review proposals
 
@@ -794,8 +830,9 @@ guard or closure guard — the job writes one `review_queue` row:
   `auto_resolved` with a note naming the replacement. A slower writer therefore never
   closes a newer pending proposal.
 - When a pair's current (fenced) verdict no longer qualifies — re-asked as `different` or
-  `insufficient` — the same apply statement marks every pending proposal of that
-  pair `auto_resolved` with a note naming that verdict. `decide_merge` accepts only a
+  `insufficient`, or a cached `same` below a raised `merge_threshold` (applied again
+  with no provider call) — the same apply statement marks every pending proposal of
+  that pair `auto_resolved` with a note naming that verdict. `decide_merge` accepts only a
   pending or deferred item, so a retired proposal can no longer be applied.
 - A batch writes its proposals inside the apply statement of §4.2 step 6: its common
   table expressions compute every pair's blast radius, insert the proposals and close
@@ -816,7 +853,12 @@ hub merges. Applying a proposal is the existing `decide_merge`.
   cleared. Only the automatic rules above refuse to overwrite.
   `decide_merge(verdict="merge")` applies the merge with `decided_by = 'human'` and
   queues the survivor, the consolidation items and the next cadence slot exactly as §8.2
-  step 4 does, so a decision on an idle deployment is still processed.
+  step 4 does, so a decision on an idle deployment is still processed. It follows the
+  lock order of §12: after the identity epoch it reads the item without a lock, locks
+  every entity row the merge updates (the survivor's root and each absorbed id) in
+  ascending id order `FOR NO KEY UPDATE`, and only then claims the review row `FOR
+  UPDATE` and re-validates it; an item whose status or candidate changed in between is
+  refused, as a closed item is today.
 - Unmerge (kept as the reversible undo, moved to the identity module) replays the
   membership snapshot, writes an effective `human` cannot-link between the two
   entities (same upsert), and reverses the merge's fact consolidation (§8.5.4).
@@ -1277,7 +1319,10 @@ merges per run, cannot-links per run, share of `insufficient`, and review propos
   rows in the same order, and the later foreign-key checks find the locks already
   held. `apply_merge` locks its survivor and absorbed rows `ORDER BY entity_id FOR NO
   KEY UPDATE` before updating either, so a human merge, which updates the absorbed row
-  and then the survivor, never holds one root while waiting for the other. The merge
+  and then the survivor, never holds one root while waiting for the other. A human
+  `decide_merge` takes those entity locks for every absorbed id in one ascending pass
+  before it claims its review row (§8.4), so it never holds a proposal the apply
+  statement waits for while waiting on a root the apply statement holds. The merge
   transaction re-reads its two entities
   `ORDER BY entity_id FOR NO KEY UPDATE` under the identity-epoch exclusive lock (a
   merge rewrites `status` and `merged_into`, not a key column, so foreign-key inserts
@@ -1408,7 +1453,8 @@ decision already causes.
 **Unit.** Canonical pair ordering; state rendering is byte-deterministic for fixed
 inputs and truncates as specified; verdict-key, decision-state (exactly the tuple of
 §6, the alias digest independent of order and repeats) and generation hashing; the reverse order is not asked after the forward order
-failed; Choice answer
+failed; the post-merge refresh raises a `ProviderAccountingError` and logs any other
+failure; Choice answer
 validation (unknown option, missing or non-finite probability, sum ≠ 1, choice not the
 argmax are all invalid); outcome table at threshold boundaries; component and anchor
 selection, and the star rule's choice and fallback order; hub and closure guard arithmetic.
@@ -1442,7 +1488,11 @@ selection, and the star rule's choice and fallback order; hub and closure guard 
    committed after Jev answered and before the apply statement drops the pair (no
    verdict, no cannot-link, both requests kept) and a later run asks on the new hash;
    a publication attempted while the apply statement holds its locks waits for its
-   commit, then re-queues the entity, and a later run asks on the new hash. A run
+   commit, then re-queues the entity, and a later run asks on the new hash. A human
+   `decide_merge` paused after claiming its proposal holds the proposal's entities, so
+   the apply statement retiring that proposal waits on them holding nothing and both
+   finish. Two cadence slots running concurrently against one backlog ask each pair
+   once: the newer one takes no batch. A run
    whose answer lost the write race to another run's newer verdict writes neither
    verdict nor cannot-link. A downgrade that waits for an uncommitted request writer
    sees its commit and refuses.
@@ -1466,7 +1516,13 @@ selection, and the star rule's choice and fallback order; hub and closure guard 
    answers writes no verdict, cannot-link or proposal and keeps both requests; a
    delayed answer on a pair another run has since decided writes nothing. A root that
    needs healing past the run deadline is not refreshed; the run stops early and the
-   next run heals it. A fact committed before its
+   next run heals it. A stale candidate whose heal fails with a provider error backs
+   off the source waiting on it, and no immediate slot is armed. A taken root that lost
+   every fact completes in the same run, not counted as healed. Two heals of one entity
+   in one work attempt are two ledger receipts. A cached `same` below a raised merge
+   threshold retires its pending proposal with no provider call. A profile republished
+   between the batch's apply and the merge transaction skips the merge, and a later
+   run asks again and merges. A fact committed before its
    profile refresh is never asked; a fact supported only by a document whose archive is
    committed but not yet finalized never reaches Jev, in facts, profile or sources. A
    merge that changes how a third root renders its relation, with no ingestion after it,
@@ -1474,8 +1530,11 @@ selection, and the star rule's choice and fallback order; hub and closure guard 
    answers `different` retires its pending proposal, which `decide_merge` then refuses. A claim carried by a live version of a periodised
    lineage can be a source. Probabilities round-trip exactly at both thresholds.
 5. `different` above threshold writes an effective `pair_different` row and the pair is
-   never nominated again; an automatic write never overwrites a `human` row, and a human
-   write upgrades an automatic row to `human`.
+   never nominated again; an automatic write never overwrites a `human` row — effective,
+   or ineffective so that only the basis guard protects it — even one committed after
+   nomination while Jev answers, and a human write upgrades an automatic row to
+   `human`. An ineffective `legacy_binary` row leaves a pair nominable; an effective
+   `supported_different` row is a cannot-link.
 6. Anti-chaining and star absorption: with A~B `same`, B~C `same` and A~C
    `insufficient` (A oldest), one run merges only A with B, and C merges only after a
    direct `same` against the survivor. Eight single-document fragments that are all

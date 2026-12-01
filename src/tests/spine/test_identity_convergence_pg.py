@@ -67,7 +67,6 @@ from rememberstack.spine.identity_convergence import next_slot
 from rememberstack.spine.identity_convergence import PairAnswer
 from rememberstack.spine.identity_convergence import request_identity_checks_on
 from rememberstack.spine.identity_merges import GATHER_NEIGHBORHOOD_MANY
-from rememberstack.spine.identity_merges import SET_SIMILARITY_THRESHOLD
 from rememberstack.spine.settings import load_database_settings
 from tests.database_reset import reset_database
 from tests.surfaces.lineage_seed import seed_live_document_lineage
@@ -1132,7 +1131,10 @@ def test_publication_between_read_and_completion_keeps_the_request(
 
 
 def test_spelling_and_vector_nomination_with_filters(database_engine: Engine) -> None:
-    """Both nominators surface candidates; closure, profile-less and cannot-linked drop."""
+    """Both nominators surface candidates; same-closure, profile-less and
+    cannot-linked candidates drop. An ineffective ``legacy_binary`` exclusion
+    leaves a pair nominable; an effective ``supported_different`` one is a
+    cannot-link."""
     close = _unit(key="", basis=(1.0, 0.05))
     world = _World(
         database_engine,
@@ -1151,7 +1153,15 @@ def test_spelling_and_vector_nomination_with_filters(database_engine: Engine) ->
     caro_root = world.entity("Root Person")
     caro_member = world.entity("Carolin")
     world.merge_member(caro_root, caro_member)
-    world.publish(nate, world.ids["Mr Jones"], carolina, melanie, caro_root)
+    # A member of Carolina's own closure with a near spelling: same root.
+    own_member = world.entity("Carolinas")
+    world.merge_member(carolina, own_member)
+    # Exclusion bases: legacy (ineffective) stays nominable; supported is a link.
+    legacy = world.entity("Carolyna")
+    supported = world.entity("Karolina")
+    world.publish(
+        nate, world.ids["Mr Jones"], carolina, melanie, caro_root, legacy, supported
+    )
     with database_engine.begin() as connection:
         connection.execute(
             text(
@@ -1169,6 +1179,23 @@ def test_spelling_and_vector_nomination_with_filters(database_engine: Engine) ->
             ),
             {"d": _DEPLOYMENT, "l": low, "h": high},
         )
+        for other, basis, effective in (
+            (legacy, "legacy_binary", False),
+            (supported, "supported_different", True),
+        ):
+            low, high = sorted((carolina, other), key=lambda value: value.int)
+            connection.execute(
+                text(
+                    "INSERT INTO resolution_exclusions (deployment_id, entity_id_low,"
+                    " entity_id_high, reason, created_by, basis, is_effective,"
+                    " source_decision_id, source_resolver_version)"
+                    " VALUES (:d, :l, :h, 'test', 'auto',"
+                    " CAST(:b AS resolution_exclusion_basis), :e,"
+                    " CASE WHEN :e THEN gen_random_uuid() END,"
+                    " CASE WHEN :e THEN 'resolver-test' END)"
+                ),
+                {"d": _DEPLOYMENT, "l": low, "h": high, "b": basis, "e": effective},
+            )
         connection.execute(text("DELETE FROM identity_check_requests"))
         request_identity_checks_on(
             connection=connection,
@@ -1184,6 +1211,11 @@ def test_spelling_and_vector_nomination_with_filters(database_engine: Engine) ->
     assert "Caroline-Ann" not in names_asked  # profile-less dropped
     assert "Root Person" not in names_asked  # cannot-link through absorbed member
     assert "Carolin" not in names_asked and "Mel Garden" not in names_asked
+    assert frozenset(("Carolina", "Carolyna")) in asked  # legacy: nominable
+    assert "Karolina" not in names_asked  # supported_different: a cannot-link
+    # the own closure member's spelling resolves to Carolina: no self pair
+    assert "Carolinas" not in names_asked
+    assert all(len(pair) == 2 for pair in asked)
     with database_engine.connect() as connection:
         nominated = {
             str(value)
@@ -1204,13 +1236,19 @@ def test_spelling_and_vector_nomination_with_filters(database_engine: Engine) ->
 def test_cached_verdicts_and_every_key_component_reask_once(
     database_engine: Engine,
 ) -> None:
-    """Equal key: zero calls; changed hash, model, question or state config: one."""
+    """Equal key: zero calls; changed hash, model, question or state config: one.
+    The call carries the configured model and the §7.2 question."""
+    from rememberstack.spine.identity_convergence import identity_question
+
     world = _World(database_engine)
     caroline = world.entity("Caroline")
     world.entity("Carolina")
     world.publish()
     world.run()
     assert len(world.jev.calls) == 1
+    (call,) = world.jev.calls
+    assert call.model == "jev-latest"
+    assert call.questions == identity_question()
 
     def requeue() -> None:
         with database_engine.begin() as connection:
@@ -1366,51 +1404,72 @@ def test_only_a_published_change_reasks_a_cached_same(database_engine: Engine) -
 def test_different_writes_pair_different_and_never_overwrites_human(
     database_engine: Engine,
 ) -> None:
-    """A confident different is permanent; an automatic write keeps a human row."""
+    """§8.1: a confident different is permanent; an automatic write keeps a
+    human row. The human rows are committed after nomination, while Jev
+    answers, so the apply statement's conflict rule (not the nomination
+    filter) keeps them: an effective one, and an ineffective one that only
+    the ``basis <> 'human'`` guard protects. After a republication neither
+    cannot-linked pair is asked again."""
     world = _World(database_engine)
     caroline = world.entity("Caroline")
-    world.entity("Carolina")
-    world.entity("Caroline Smith")
+    carolina = world.entity("Carolina")
+    smith = world.entity("Caroline Smith")
+    carol = world.entity("Carol")
     world.publish()
-    world.script.set("Caroline", "Carolina", _answer("different", 0.95))
-    world.script.set("Caroline", "Caroline Smith", _answer("different", 0.95))
-    smith = world.ids["Caroline Smith"]
-    low, high = sorted((caroline, smith), key=lambda value: value.int)
-    with database_engine.begin() as connection:
-        connection.execute(
-            text(
-                "INSERT INTO resolution_exclusions (deployment_id, entity_id_low,"
-                " entity_id_high, reason, created_by, basis, is_effective)"
-                " VALUES (:d, :l, :h, 'reviewer', 'human', 'human', true)"
-            ),
-            {"d": _DEPLOYMENT, "l": low, "h": high},
-        )
-    world.run()
+    for other in ("Carolina", "Caroline Smith", "Carol"):
+        world.script.set("Caroline", other, _answer("different", 0.95))
+    human = {
+        frozenset(("Caroline", "Caroline Smith")): (smith, True),
+        frozenset(("Caroline", "Carol")): (carol, False),
+    }
+
+    def review(left: str, right: str) -> None:
+        found = human.pop(frozenset((left, right)), None)
+        if found is None:
+            return
+        other, effective = found
+        low, high = sorted((caroline, other), key=lambda value: value.int)
+        with database_engine.begin() as connection:
+            connection.execute(
+                text(
+                    "INSERT INTO resolution_exclusions (deployment_id, entity_id_low,"
+                    " entity_id_high, reason, created_by, basis, is_effective,"
+                    " retired_at, retired_by_decision_id)"
+                    " VALUES (:d, :l, :h, 'reviewer', 'human', 'human', :e,"
+                    " CASE WHEN :e THEN NULL ELSE now() END,"
+                    " CASE WHEN :e THEN NULL ELSE gen_random_uuid() END)"
+                ),
+                {"d": _DEPLOYMENT, "l": low, "h": high, "e": effective},
+            )
+
+    world.script.side_effect = review
+    report = world.run()
+    assert not human  # both rows were committed while Jev answered
     with database_engine.connect() as connection:
         rows = {
-            frozenset((UUID(str(row[0])), UUID(str(row[1])))): (str(row[2]), row[3])
+            frozenset((UUID(str(row[0])), UUID(str(row[1])))): (
+                str(row[2]),
+                row[3],
+                row[4],
+            )
             for row in connection.execute(
                 text(
-                    "SELECT entity_id_low, entity_id_high, basis::text, is_effective"
-                    " FROM resolution_exclusions"
+                    "SELECT entity_id_low, entity_id_high, basis::text, is_effective,"
+                    " reason FROM resolution_exclusions"
                 )
             )
         }
-    assert rows[frozenset((caroline, world.ids["Carolina"]))] == (
-        "pair_different",
-        True,
-    )
-    assert rows[frozenset((caroline, smith))] == ("human", True)
+    assert rows[frozenset((caroline, carolina))][:2] == ("pair_different", True)
+    assert rows[frozenset((caroline, smith))] == ("human", True, "reviewer")
+    assert rows[frozenset((caroline, carol))] == ("human", False, "reviewer")
+    assert report.cannot_links == 1
+    _add_observation(database_engine, caroline, "Caroline adopted a dog")
+    world.publish(caroline)
     calls = len(world.jev.calls)
-    with database_engine.begin() as connection:
-        request_identity_checks_on(
-            connection=connection,
-            deployment_id=_DEPLOYMENT,
-            entity_ids=tuple(world.ids.values()),
-            interval_s=_HOUR,
-        )
     world.run()
-    assert len(world.jev.calls) == calls  # cannot-linked pairs are never nominated
+    asked = set(_pair_calls(world.jev)[calls:])
+    assert frozenset(("Caroline", "Carolina")) not in asked
+    assert frozenset(("Caroline", "Caroline Smith")) not in asked
 
 
 # --- 6. anti-chaining and the star rule ---------------------------------------
@@ -1609,29 +1668,40 @@ def test_guard_that_starts_refusing_before_the_merge_proposes(
 
 
 def test_profile_hash_change_between_verdict_and_merge_skips(
-    database_engine: Engine,
+    database_engine: Engine, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """The merge transaction re-reads both hashes; a changed one skips the pair."""
+    """§8.2 step 2: the merge transaction re-reads both hashes. A profile
+    republished after the batch applied its verdict and before the merge
+    transaction skips the merge; the request stays and a later run asks
+    again on the new profile and merges."""
     world = _World(database_engine)
     a = world.entity("Caroline")
     world.entity("Carolina")
     world.publish()
     world.script.set("Caroline", "Carolina", _answer("same", 0.99))
+    original = IdentityConvergence._merge_pair  # pyright: ignore[reportPrivateUsage]
+    drifted: list[bool] = []
 
-    def drift(left: str, right: str) -> None:
-        del left, right
-        with database_engine.begin() as connection:
-            connection.execute(
-                text(
-                    "UPDATE entities SET embedding_text_hash = 'drifted' WHERE entity_id = :e"
-                ),
-                {"e": a},
-            )
+    def merge_after_a_publication(self: IdentityConvergence, **kwargs: Any) -> Any:
+        if not drifted:
+            drifted.append(True)
+            _add_observation(database_engine, a, "Caroline adopted a dog")
+            world.publish(a)
+        return original(self, **kwargs)
 
-    world.script.side_effect = drift
+    monkeypatch.setattr(IdentityConvergence, "_merge_pair", merge_after_a_publication)
     world.run()
-    assert world.merges() == []
+    assert drifted and world.merges() == []
+    assert len(world.jev.calls) == 1
     assert a in world.requests()  # not completed: re-checked later
+    world.run()
+    assert len(world.jev.calls) == 2  # asked again on the new profile
+    sides = (
+        world.jev.calls[-1].state["entity_a"],
+        world.jev.calls[-1].state["entity_b"],
+    )
+    assert any("Caroline adopted a dog" in side["facts"] for side in sides)
+    assert len(world.merges()) == 1
 
 
 # --- 9. failed survivor refresh is healed --------------------------------------
@@ -2099,7 +2169,7 @@ def _assert_measured_shape(engine: Engine, *, active: list[UUID]) -> None:
             ),
             {"d": _DEPLOYMENT},
         ).one()
-        connection.execute(SET_SIMILARITY_THRESHOLD)
+        connection.execute(_SET_NOMINATION_SETTINGS)
         sizes: dict[str, int] = {}
         for lemma, _root, _similarity in connection.execute(
             GATHER_NEIGHBORHOOD_MANY, {"deployment_id": _DEPLOYMENT, "lemmas": lemmas}
@@ -2188,15 +2258,28 @@ def test_measured_shape_load(database_engine: Engine) -> None:
         if threading.get_ident() == run_thread:  # not the lease renewal
             captured.append(statement)
 
+    original_nominate = IdentityConvergence._nominate  # pyright: ignore[reportPrivateUsage]
+    per_source: dict[UUID, int] = {}
+
+    def count_nominations(self: IdentityConvergence, **kwargs: Any) -> Any:
+        roots, pairs = original_nominate(self, **kwargs)
+        for pair in pairs.values():
+            for source in pair.sources:
+                per_source[source] = per_source.get(source, 0) + 1
+        return roots, pairs
+
     event.listen(database_engine, "before_cursor_execute", capture)
+    IdentityConvergence._nominate = count_nominations  # type: ignore[method-assign]
     try:
         result = _worker_run(world)
     finally:
+        IdentityConvergence._nominate = original_nominate  # type: ignore[method-assign]
         event.remove(database_engine, "before_cursor_execute", capture)
     assert str(result.outcome) == "succeeded", result
     assert world.requests() == {}  # every changed root was checked
     assert world.merges() == []
-    assert len(world.jev.calls) <= 15 * len(profiled)
+    # §5: at most name_candidates + vector_candidates = 15 per changed root
+    assert per_source and max(per_source.values()) <= 15, max(per_source.values())
     assert world.proposals()
     assert _count(database_engine, "SELECT count(*) FROM resolution_exclusions") > 0
     with database_engine.connect() as connection:
@@ -2271,7 +2354,7 @@ def test_nomination_plans_use_the_indexes(database_engine: Engine) -> None:
             )
         ]
         assert len(lemmas) > 500  # every spelling of a full batch
-        connection.execute(SET_SIMILARITY_THRESHOLD)
+        connection.execute(_SET_NOMINATION_SETTINGS)
         gather_plan = connection.execute(
             text("EXPLAIN (FORMAT JSON) " + str(GATHER_NEIGHBORHOOD_MANY)),
             {"deployment_id": _DEPLOYMENT, "lemmas": lemmas},
@@ -2316,6 +2399,33 @@ def test_nomination_plans_use_the_indexes(database_engine: Engine) -> None:
     assert hnsw
     # A root with no neighbour above the floor stops after k + 1 index rows.
     assert all(node["Actual Rows"] <= 6 for node in hnsw)
+    # ... because the floor is applied outside the lateral limit: no node at
+    # or under the Limit above the HNSW scan applies the ">=" floor (only the
+    # cheap equality filters sit there), and a node above that Limit does.
+
+    def limit_paths(plan: Any, path: list[dict[str, Any]]) -> list[list[Any]]:
+        here = [*path, plan]
+        if plan.get("Index Name") == "ix_entities_embedding_hnsw":
+            return [here]
+        return [
+            found
+            for child in plan.get("Plans", ())
+            for found in limit_paths(child, here)
+        ]
+
+    for path in limit_paths(vector_plan[0]["Plan"], []):
+        limit_at = max(
+            index for index, node in enumerate(path) if node["Node Type"] == "Limit"
+        )
+        inside = nodes(path[limit_at])
+        assert not any(">=" in str(node.get("Filter", "")) for node in inside), [
+            (n["Node Type"], n.get("Filter")) for n in inside
+        ]
+        outside = path[:limit_at]
+        assert any(
+            ">=" in str(node.get("Filter", "")) + str(node.get("Join Filter", ""))
+            for node in outside
+        ), [(n["Node Type"], n.get("Filter"), n.get("Join Filter")) for n in outside]
     assert not any(
         node["Node Type"] == "Seq Scan" and node.get("Relation Name") == "entities"
         for node in vector_nodes
@@ -2632,7 +2742,7 @@ def _claimable_slot(engine: Engine) -> None:
         )
 
 
-def _worker_run(world: _World) -> Any:
+def _worker_run(world: _World, job: IdentityConvergence | None = None) -> Any:
     from rememberstack.model import PipelineStage
     from rememberstack.spine import WorkLedger
     from rememberstack.spine import WorkLedgerSettings
@@ -2641,7 +2751,7 @@ def _worker_run(world: _World) -> Any:
     from rememberstack.workers import Worker
 
     registry = HandlerRegistry()
-    job = world.job()
+    job = job or world.job()
     registry.register(
         stage=PipelineStage.CONVERGE_IDENTITIES,
         handler=ConvergeIdentitiesHandler(build=lambda: job),
@@ -3037,7 +3147,7 @@ def test_gather_matches_a_per_lemma_oracle(database_engine: Engine) -> None:
         }
         connection.commit()
         with connection.begin():
-            connection.execute(SET_SIMILARITY_THRESHOLD)
+            connection.execute(_SET_NOMINATION_SETTINGS)
             gathered = {
                 (str(lemma), UUID(str(root_id)), float(similarity))
                 for lemma, root_id, similarity in connection.execute(
@@ -3102,16 +3212,20 @@ def test_probabilities_round_trip_at_the_thresholds(database_engine: Engine) -> 
     assert again.merge_worthy == 1  # the reloaded p_same still qualifies
 
 
-def test_settle_refuses_while_the_stored_facts_layer_is_off(
-    database_engine: Engine,
-) -> None:
-    """§10: the command reads the same stored configuration the ledger claim does."""
-    from rememberstack.spine.identity_convergence import converge_identities
-    from rememberstack.spine.identity_convergence import IdentityConvergenceHeldError
+def test_the_hold_reads_the_stored_facts_layer(database_engine: Engine) -> None:
+    """§10: the operations command's hold check reads the same stored
+    configuration the ledger claim does."""
+    from rememberstack.model import PipelineStage
+    from rememberstack.spine import WorkLedger
+    from rememberstack.spine import WorkLedgerSettings
+    from rememberstack.spine.identity_convergence import identity_convergence_held
 
     world = _World(database_engine)
-    caroline = world.entity("Caroline")
+    world.entity("Caroline")
     world.publish()
+    assert not identity_convergence_held(
+        engine=database_engine, deployment_id=_DEPLOYMENT
+    )
     with database_engine.begin() as connection:
         connection.execute(
             text(
@@ -3121,19 +3235,20 @@ def test_settle_refuses_while_the_stored_facts_layer_is_off(
             ),
             {"d": _DEPLOYMENT},
         )
-        connection.execute(text("UPDATE identity_check_requests SET parked_at = now()"))
     try:
-        with pytest.raises(IdentityConvergenceHeldError, match="facts layer"):
-            converge_identities(
-                convergence=world.job(),
+        assert identity_convergence_held(
+            engine=database_engine, deployment_id=_DEPLOYMENT
+        )
+        _claimable_slot(database_engine)
+        ledger = WorkLedger(engine=database_engine, settings=WorkLedgerSettings())
+        assert (
+            ledger.claim_one(
                 deployment_id=_DEPLOYMENT,
-                meter=NoopCostMeter(),
-                until_settled=True,
-                retry_parked=True,
-                max_wait_s=60.0,
+                stage=PipelineStage.CONVERGE_IDENTITIES,
+                lane=None,
             )
-        assert world.requests()[caroline]["parked_at"] is not None  # not released
-        assert world.jev.calls == []
+            is None
+        )
     finally:
         with database_engine.begin() as connection:
             connection.execute(
@@ -4141,3 +4256,255 @@ def test_the_stale_root_heal_waits_for_a_run_with_budget(
     world.script.side_effect = None
     world.run()
     assert _profile_hash(database_engine, caroline) != published  # healed
+
+
+# --- review round 5 -----------------------------------------------------------
+
+
+def test_decide_merge_locks_entities_before_its_review_row(
+    database_engine: Engine,
+) -> None:
+    """§12 lock order: ``decide_merge(P)`` locks the entities it merges before
+    claiming P. Paused after the claim, it holds A, B and P; the apply
+    statement retiring P then waits on A holding nothing, and both finish.
+    Claiming P first would let the apply statement take A and B ``FOR SHARE``
+    and wait on P while the merge waits on A: 40P01."""
+    world = _World(database_engine, auto_merge_enabled=False)
+    a = world.entity("Caroline")
+    b = world.entity("Carolina")
+    world.publish()
+    world.script.set("Caroline", "Carolina", _answer("same", 0.97))
+    world.run()
+    (proposal,) = world.proposals()
+    job = world.job()
+    key = canonical_pair(a, b)
+    roots, verdicts = _verdicts_on_current_state(
+        engine=database_engine, job=job, keys=[key], choice="different"
+    )
+    with database_engine.connect() as connection:
+        decided_at = connection.execute(
+            text("SELECT decided_at FROM identity_pair_verdicts")
+        ).scalar_one()
+    review = ReviewQueue(
+        engine=database_engine, profile_refresher=RecordingProfileRefresher()
+    )
+
+    def decide(pause: _Pause) -> Any:
+        pause.thread = threading.get_ident()
+        return review.decide_merge(
+            deployment_id=_DEPLOYMENT,
+            review_id=proposal["review_id"],
+            verdict="merge",
+            reviewer="t",
+        )
+
+    with (
+        ThreadPoolExecutor(max_workers=2) as pool,
+        _Pause(database_engine, marker="FOR UPDATE", after=True) as pause,
+    ):
+        decided = pool.submit(decide, pause)
+        assert pause.reached.wait(60)  # the review row is claimed, uncommitted
+        applied = pool.submit(
+            _apply_verdicts,
+            engine=database_engine,
+            job=job,
+            verdicts=verdicts,
+            roots=roots,
+            observed={key: decided_at},
+        )
+        _wait_for_a_lock_wait(database_engine)
+        assert not applied.done()
+        pause.release.set()
+        assert len(decided.result(timeout=60)) == 1
+        assert applied.result(timeout=60) == frozenset()  # a root was merged
+    assert len(world.merges()) == 1
+    (accepted,) = world.proposals(status="accepted")
+    assert accepted["review_id"] == proposal["review_id"]
+
+
+def test_a_failed_heal_of_a_stale_candidate_backs_off_its_source(
+    database_engine: Engine,
+) -> None:
+    """§4.3: a candidate this run did not take is stale and its heal fails
+    with a provider error. The source whose pair waits on it backs off (one
+    failed attempt, retry later), and the final check arms no immediate slot."""
+    world = _World(database_engine)
+    caroline = world.entity("Caroline")
+    carolina = world.entity("Carolina")
+    world.publish()
+    with database_engine.begin() as connection:
+        connection.execute(
+            text("DELETE FROM identity_check_requests WHERE entity_id = :e"),
+            {"e": carolina},
+        )
+    _add_observation(database_engine, carolina, "Carolina adopted a dog")
+    world.support_facts()  # supported, not yet in the published profile
+    world.clear_slots()
+    world.provider.fail_next = True  # the heal's embedding call fails
+    world.run()
+    assert world.jev.calls == []
+    requests = world.requests()
+    assert set(requests) == {caroline}
+    now = world.db_now()
+    assert requests[caroline]["failed_attempts"] == 1
+    assert requests[caroline]["retry_after"] > now
+    immediate = next_slot(now_epoch_s=now.timestamp(), interval_s=_HOUR) * _HOUR
+    slots = world.slots()
+    assert slots and all(slot.timestamp() > immediate for slot in slots)
+
+
+def test_a_raised_merge_threshold_retires_a_cached_same_proposal(
+    database_engine: Engine,
+) -> None:
+    """§6/§8.3: thresholds are not in the key. A cached same proposed at
+    p_same 0.96 no longer qualifies once the threshold is 0.98; the next check
+    retires its pending proposal without a provider call."""
+    world = _World(database_engine, auto_merge_enabled=False)
+    caroline = world.entity("Caroline")
+    world.entity("Carolina")
+    world.publish()
+    world.script.set("Caroline", "Carolina", _answer("same", 0.96))
+    world.run()
+    (proposal,) = world.proposals()
+    world.settings = world.settings.model_copy(update={"merge_threshold": 0.98})
+    with database_engine.begin() as connection:
+        request_identity_checks_on(
+            connection=connection,
+            deployment_id=_DEPLOYMENT,
+            entity_ids=(caroline,),
+            interval_s=_HOUR,
+        )
+    report = world.run()
+    assert len(world.jev.calls) == 1  # the cached verdict, no new call
+    assert report.no_action == 1
+    assert world.proposals() == []
+    (retired,) = world.proposals(status="auto_resolved")
+    assert retired["review_id"] == proposal["review_id"]
+    assert "retired by identity pair verdict same" in retired["verdict_note"]
+
+
+def test_an_emptied_taken_entity_completes_in_the_same_run(
+    database_engine: Engine,
+) -> None:
+    """§4.2 step 2: a taken root that lost every fact is cleared by the heal,
+    which is not counted as healed, and its request completes in this run."""
+    world = _World(database_engine)
+    caroline = world.entity("Caroline")
+    world.entity("Carolina")
+    world.publish()
+    with database_engine.begin() as connection:
+        connection.execute(
+            text(
+                "DELETE FROM observation_evidence WHERE observation_id IN"
+                " (SELECT observation_id FROM observations"
+                " WHERE subject_entity_id = :e)"
+            ),
+            {"e": caroline},
+        )
+        connection.execute(
+            text("DELETE FROM observations WHERE subject_entity_id = :e"),
+            {"e": caroline},
+        )
+    report = world.run()
+    assert world.jev.calls == []
+    assert report.healed == 0
+    assert caroline not in world.requests()
+    assert _profile_hash(database_engine, caroline) is None
+
+
+def test_two_heals_of_one_entity_in_one_attempt_are_two_receipts(
+    database_engine: Engine,
+) -> None:
+    """§7.3: each heal of a run has its own call-key ordinal. Batch 1 heals
+    an unprofiled Caroline; a fact then arrives without a publication, so
+    batch 2 heals her again as a stale candidate. Both embedding calls are
+    receipts of the one work attempt."""
+    world = _World(database_engine, batch_entities=1)
+    caroline = world.entity("Caroline")
+    with database_engine.begin() as connection:
+        request_identity_checks_on(
+            connection=connection,
+            deployment_id=_DEPLOYMENT,
+            entity_ids=(caroline,),
+            interval_s=_HOUR,
+        )
+    carolina = world.entity("Carolina")
+    world.publish(carolina)
+    world.support_facts()
+    job = world.job()
+    added: list[bool] = []
+
+    class _AddsAFact(EntityProfileRefresher):
+        def refresh_many(self, **kwargs: Any) -> Any:  # type: ignore[override]
+            results = super().refresh_many(**kwargs)
+            if not added:
+                added.append(True)
+                _add_observation(database_engine, caroline, "Caroline adopted a dog")
+            return results
+
+    job._profile_refresher = _AddsAFact(  # pyright: ignore[reportPrivateUsage]
+        engine=database_engine,
+        model_provider=world.provider,
+        embedding_model=_EMBED_MODEL,
+        identity_interval_s=_HOUR,
+    )
+    world.clear_slots()
+    _claimable_slot(database_engine)
+    result = _worker_run(world, job)
+    assert str(result.outcome) == "succeeded", result
+    with database_engine.connect() as connection:
+        keys = list(
+            connection.execute(
+                text(
+                    "SELECT call_key FROM cost_ledger WHERE processing_id = :p"
+                    " AND call_key LIKE 'profile:identity_heal:%'"
+                ),
+                {"p": result.processing_id},
+            ).scalars()
+        )
+    assert len(keys) == 2 and len(set(keys)) == 2, keys
+    assert all(f":batch:{caroline}:" in key for key in keys), keys
+
+
+def test_overlapping_slots_ask_each_pair_once(database_engine: Engine) -> None:
+    """§4.1: two cadence slots run concurrently against one backlog. The
+    newer slot sees the older one running and takes no batch, so Jev is
+    asked each pair once."""
+    world = _World(database_engine)
+    world.entity("Caroline")
+    world.entity("Carolina")
+    world.publish()
+    world.clear_slots()
+    now = world.db_now()
+    current = next_slot(now_epoch_s=now.timestamp(), interval_s=_HOUR) - 1
+    with database_engine.begin() as connection:
+        for slot in (current - 1, current):
+            enqueue_identity_slot_on(
+                connection=connection,
+                deployment_id=_DEPLOYMENT,
+                interval_s=_HOUR,
+                slot=slot,
+            )
+    first_asked, newer_done = threading.Event(), threading.Event()
+
+    def script(state: Mapping[str, Any]) -> ScriptedAnswer:
+        del state
+        if not first_asked.is_set():
+            first_asked.set()
+            assert newer_done.wait(60)  # the older run waits while the newer runs
+        return _answer("insufficient", 0.8)
+
+    world.jev = RecordingSystemOne(script=script)
+    pool = ThreadPoolExecutor(max_workers=1)
+    try:
+        older = pool.submit(_worker_run, world)
+        assert first_asked.wait(60)
+        newer = _worker_run(world)
+        newer_done.set()
+        assert str(newer.outcome) == "succeeded", newer
+        assert str(older.result(timeout=60).outcome) == "succeeded"
+    finally:
+        newer_done.set()
+        pool.shutdown(wait=True)
+    assert len(world.jev.calls) == 1
+    assert world.requests() == {}

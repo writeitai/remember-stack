@@ -808,3 +808,150 @@ def test_profile_refresher_prepare_lock_timeout_continues_remaining_chunks(
     assert chunk_0 <= cleared
     assert chunk_2 <= cleared
     assert chunk_1.isdisjoint(cleared)
+
+
+# ---------------------------------------------------------------------------
+# Measured shape (ported from the D164 suite on origin/main): plans and budget
+# ---------------------------------------------------------------------------
+
+
+def _collect_plan_nodes(
+    plan: dict[str, Any],
+) -> list[tuple[str, str | None, str | None]]:
+    """Flatten every (Node Type, Relation Name, Index Name) in an EXPLAIN JSON tree."""
+    nodes: list[tuple[str, str | None, str | None]] = [
+        (
+            str(plan.get("Node Type", "")),
+            str(plan["Relation Name"]) if "Relation Name" in plan else None,
+            str(plan["Index Name"]) if "Index Name" in plan else None,
+        )
+    ]
+    for child in plan.get("Plans", ()):
+        nodes.extend(_collect_plan_nodes(child))
+    return nodes
+
+
+def _build_measured_shape_corpus(engine: Engine) -> tuple[UUID, ...]:
+    """1,364 active entities, 1,133 of them with evidence (the D164 measured shape).
+
+    Each entity with evidence has one observation and one relation to the
+    next such entity, as in the D164 suite; the spelling clusters that suite
+    also built only mattered to the removed neighbourhood clustering.
+    """
+    _reset_deployment(engine)
+    total_entities = 1364
+    profiled_entities = 1133
+    entity_ids = [
+        _deterministic_uuid(f"scale-ent-{i:04d}") for i in range(total_entities)
+    ]
+    profiled = entity_ids[:profiled_entities]
+    with engine.begin() as connection:
+        connection.execute(
+            text(
+                "INSERT INTO entities (entity_id, deployment_id, canonical_name,"
+                " normalized_name) VALUES (:entity_id, :deployment_id, :name, :name)"
+            ),
+            [
+                {
+                    "entity_id": entity_id,
+                    "deployment_id": _DEPLOYMENT_ID,
+                    "name": f"entity {index:04d}",
+                }
+                for index, entity_id in enumerate(entity_ids)
+            ],
+        )
+        connection.execute(
+            text(
+                "INSERT INTO observations (observation_id, deployment_id,"
+                " subject_entity_id, statement, evidence_count, normalizer_version)"
+                " VALUES (:observation_id, :deployment_id, :subject, :statement,"
+                " :evidence, 'd164-scale')"
+            ),
+            [
+                {
+                    "observation_id": _deterministic_uuid(f"scale-obs-{index:04d}"),
+                    "deployment_id": _DEPLOYMENT_ID,
+                    "subject": entity_id,
+                    "statement": f"Entity {index:04d} operates in sector {index % 19}",
+                    "evidence": (index % 5) + 1,
+                }
+                for index, entity_id in enumerate(profiled)
+            ],
+        )
+        connection.execute(
+            text(
+                "INSERT INTO relations (relation_id, deployment_id,"
+                " subject_entity_id, predicate, object_entity_id, evidence_count,"
+                " normalizer_version) VALUES (:relation_id, :deployment_id,"
+                " :subject, 'works_for', :object, :evidence, 'd164-scale')"
+            ),
+            [
+                {
+                    "relation_id": _deterministic_uuid(f"scale-rel-{index:04d}"),
+                    "deployment_id": _DEPLOYMENT_ID,
+                    "subject": entity_id,
+                    "object": profiled[(index + 1) % profiled_entities],
+                    "evidence": (index % 4) + 1,
+                }
+                for index, entity_id in enumerate(profiled)
+            ],
+        )
+    with engine.connect().execution_options(isolation_level="AUTOCOMMIT") as conn:
+        conn.exec_driver_sql("ANALYZE entities, observations, relations")
+    return tuple(entity_ids)
+
+
+def test_measured_shape_salient_plan_and_refresh_budget(
+    database_engine: Engine,
+) -> None:
+    """D164 measured shape: ``_SELECT_SALIENT_FACTS`` plans through all three
+    ``*_v2`` salience indexes; refreshing 1,364 entities (1,133 with evidence)
+    embeds in at most 18 batches and issues at most 2,500 statements, and an
+    unchanged second pass embeds nothing within the same statement budget."""
+    import json
+
+    from sqlalchemy import event
+
+    from rememberstack.spine.profile_refresher import _SELECT_SALIENT_FACTS
+
+    entity_ids = _build_measured_shape_corpus(database_engine)
+    with database_engine.begin() as connection:
+        raw = connection.execute(
+            text("EXPLAIN (ANALYZE, FORMAT JSON) " + str(_SELECT_SALIENT_FACTS)),
+            {
+                "deployment_id": _DEPLOYMENT_ID,
+                "entity_ids": list(entity_ids[:64]),
+                "limit": 16,
+            },
+        ).scalar_one()
+    plan = json.loads(raw) if isinstance(raw, str) else raw
+    nodes = _collect_plan_nodes(plan[0]["Plan"])
+    indexes = {index for _, _, index in nodes if index is not None}
+    assert "ix_observations_profile_salience_v2" in indexes, nodes
+    assert "ix_relations_profile_subject_salience_v2" in indexes, nodes
+    assert "ix_relations_profile_object_salience_v2" in indexes, nodes
+
+    statements = 0
+
+    def count(*args: Any) -> None:
+        nonlocal statements
+        del args
+        statements += 1
+
+    provider = _RecordingHashProvider()
+    refresher = EntityProfileRefresher(
+        engine=database_engine, model_provider=provider, embedding_model=_EMBED_MODEL
+    )
+    event.listen(database_engine, "before_cursor_execute", count)
+    try:
+        refresher.refresh_many(deployment_id=_DEPLOYMENT_ID, entity_ids=entity_ids)
+        changed_statements = statements
+        assert len(provider.requests) <= 18  # ceil(1,133 / 64) == 18
+        assert changed_statements <= 2500
+        provider.requests.clear()
+        statements = 0
+        refresher.refresh_many(deployment_id=_DEPLOYMENT_ID, entity_ids=entity_ids)
+        assert provider.requests == []
+        assert statements <= 2500
+    finally:
+        event.remove(database_engine, "before_cursor_execute", count)

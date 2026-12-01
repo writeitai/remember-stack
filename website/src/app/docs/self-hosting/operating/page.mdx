@@ -72,7 +72,14 @@ Identity convergence ([Entities and identity](/docs/concepts/entities#merges-and
 runs as the `converge_identities` stage of the `llm` worker, once a minute
 while entity checks are queued and the facts layer is on. It asks Jev through
 the deployment's System One route; the optional OpenAI Decisions backup is
-never used for it.
+never used for it. If that route cannot be resolved (no System One account or
+routing configured), each identity-convergence slot fails when the worker
+claims it, is retried, and goes to the dead letters: while checks are queued,
+one slot dead-letters per interval. `remember ops inspect` lists them under
+`dead_letters` with stage `converge_identities`. Configure the route, then
+replay one with `remember ops replay`; the queued checks are kept and run
+then. A later release refuses to build the deployment profile without a
+routable System One model instead.
 
 A check whose Jev call fails is retried later, after one interval at first
 and doubling up to six hours (`REMEMBERSTACK_IDENTITY_MAX_BACKOFF_S`); other
@@ -96,7 +103,7 @@ The command runs in the container and refuses to start (exit 1,
 `identity_convergence_held`) while the facts layer is off, the same rule the
 worker follows. It takes checks that are still waiting out a retry, and prints
 one JSON report: `runs`, `checks`, `completed`, `healed`
-(missing profiles it published), `pairs` (`nominated`, `cached`, `asked`),
+(missing or stale profiles it published), `pairs` (`nominated`, `cached`, `asked`),
 `verdicts` (`merge_worthy`, `different`, `no_action`), `merges`,
 `cannot_links`, `proposals`, `failed`, `parked`, `jev_calls`, `cost_usd`,
 `remaining` (`requests`, `due`, `parked`), `settled` and `stopped_because`.

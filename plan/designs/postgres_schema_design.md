@@ -1109,7 +1109,7 @@ CREATE TABLE identity_pair_verdicts (
   served_model       text NOT NULL,   -- serving model reported by the provider
   question_version   text NOT NULL,
   state_fingerprint  text NOT NULL,
-  state_hash         text NOT NULL,   -- SHA-256 of the canonical state sent; re-checked before a cached verdict acts (D166 §8.1)
+  state_hash         text NOT NULL,   -- SHA-256 of the decision state: roots, profile hashes, alias digests, settings and question (D166 §6)
   choice             text NOT NULL CHECK (choice IN ('same','different','insufficient')),
   p_same             double precision NOT NULL,  -- the precision thresholds compare at (D166 §6)
   p_different        double precision NOT NULL,

@@ -31,5 +31,9 @@ class ConvergeIdentitiesHandler:
         """Run the loop; Jev failures back off per request instead of failing."""
         if self._convergence is None:
             self._convergence = self._build()
-        self._convergence.run(deployment_id=work.deployment_id, meter=meter)
+        self._convergence.run(
+            deployment_id=work.deployment_id,
+            meter=meter,
+            processing_id=work.processing_id,
+        )
         return HandlerOutcome()

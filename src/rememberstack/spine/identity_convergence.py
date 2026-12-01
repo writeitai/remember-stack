@@ -168,26 +168,6 @@ class IdentityConvergenceSettings(BaseSettings):
         }
 
 
-def convergence_generation(*, settings: IdentityConvergenceSettings, model: str) -> str:
-    """The convergence generation of §9: everything that changes asking or applying."""
-    return _sha256_json(
-        {
-            "version": IDENTITY_CONVERGENCE_VERSION,
-            "question_version": IDENTITY_PAIR_QUESTION_VERSION,
-            "model": model,
-            "state_fingerprint": settings.state_fingerprint(),
-            "merge_threshold": settings.merge_threshold,
-            "different_threshold": settings.different_threshold,
-            "hub_document_cap": settings.hub_document_cap,
-            "max_closure_members": settings.max_closure_members,
-            "name_candidates": settings.name_candidates,
-            "vector_candidates": settings.vector_candidates,
-            "vector_min_similarity": settings.vector_min_similarity,
-            "auto_merge_enabled": settings.auto_merge_enabled,
-        }
-    )
-
-
 # --- requests and cadence slots (§3.2, §4.1) ---------------------------------
 
 
@@ -496,12 +476,19 @@ def render_state(
     entity_b: Mapping[str, object],
     linking: list[str],
 ) -> dict[str, object]:
-    """The canonical state JSON of §7.1 (``entity_a`` is the lower id)."""
+    """The canonical state JSON of §7.1 (``entity_a`` is the lower id).
+
+    Each entity's fields are emitted in the fixed order of §7.1, so the
+    serialized state is byte-identical however the mapping was assembled.
+    """
     return {
-        "entity_a": dict(entity_a),
-        "entity_b": dict(entity_b),
+        "entity_a": {field: entity_a[field] for field in _ENTITY_FIELDS},
+        "entity_b": {field: entity_b[field] for field in _ENTITY_FIELDS},
         "facts_linking_a_and_b": list(linking),
     }
+
+
+_ENTITY_FIELDS: Final = ("names", "profile", "facts", "sources")
 
 
 def decision_state_hash(
@@ -762,6 +749,7 @@ class _RunState:
     candidates: dict[tuple[UUID, UUID], _Verdict] = field(default_factory=dict)
     ages: dict[UUID, tuple[datetime, int]] = field(default_factory=dict)
     unreached: set[tuple[UUID, UUID]] = field(default_factory=set)
+    heals: int = 0
 
 
 class IdentityConvergence:
@@ -804,11 +792,17 @@ class IdentityConvergence:
         deployment_id: UUID,
         meter: CostMeterPort,
         ignore_retry_after: bool = False,
+        processing_id: UUID | None = None,
     ) -> IdentityRunReport:
         """One run (§4.2): batches, the run-wide merge phase, completion, final check.
 
         ``ignore_retry_after`` takes backing-off requests too (the operations
         settle does not sleep through backoff); parked requests are never taken.
+        ``processing_id`` names the cadence slot a worker runs (§4.1): when an
+        older slot of the deployment is still running under a live lease, this
+        run takes no batch and goes straight to its final check, so two
+        overlapping runs never ask the same backlog twice. The oldest running
+        slot always proceeds.
         A ``ProviderAccountingError`` propagates after the answers already
         received are written: the worker boundary records it as non-retryable,
         and nothing re-arms the paid call automatically (§7.3).
@@ -818,7 +812,10 @@ class IdentityConvergence:
             meter=meter,
             deadline=time.monotonic() + self._settings.run_budget_s,
         )
-        stop = False
+        yielded = processing_id is not None and self._an_older_slot_runs(
+            processing_id=processing_id
+        )
+        stop = yielded
         while not stop and time.monotonic() < state.deadline:
             batch = self._take_batch(
                 deployment_id=deployment_id,
@@ -834,7 +831,9 @@ class IdentityConvergence:
             stop = self._process_batch(
                 deployment_id=deployment_id, batch=batch, state=state, meter=meter
             )
-        state.report.stopped_early = state.report.stopped_early or stop
+        state.report.stopped_early = state.report.stopped_early or (
+            stop and not yielded
+        )
         if state.candidates:
             self._merge_phase(deployment_id=deployment_id, state=state)
         self._finish_requests(deployment_id=deployment_id, state=state)
@@ -936,6 +935,15 @@ class IdentityConvergence:
             self._heal(deployment_id=deployment_id, entity_ids=stale, state=state)
         return stop
 
+    def _an_older_slot_runs(self, *, processing_id: UUID) -> bool:
+        """Whether an older cadence slot of the same deployment is running (§4.1)."""
+        with self._engine.connect() as connection:
+            return bool(
+                connection.execute(
+                    _AN_OLDER_SLOT_RUNS, {"processing_id": processing_id}
+                ).scalar_one()
+            )
+
     def _heal(
         self, *, deployment_id: UUID, entity_ids: tuple[UUID, ...], state: _RunState
     ) -> None:
@@ -944,27 +952,38 @@ class IdentityConvergence:
         A publication bumps the entity's request (and creates one for a root
         this run did not take), so the next run checks the new profile; a
         taken entity without evidence has nothing to compare and its request
-        completes; contention leaves the request for the next run. Unchanged
-        profiles are skipped by the refresher.
+        completes in this run; contention leaves the request for the next run.
+        Unchanged profiles are skipped by the refresher. A provider failure
+        backs off every taken entity it concerns: the healed ones and every
+        source whose pairs wait on them, so a failing heal never re-arms the
+        immediate slot (§4.3). Each heal of a run has its own call-key ordinal,
+        so two heals of one attempt are two ledger receipts.
         """
+        state.heals += 1
         try:
             results = self._profile_refresher.refresh_many(
                 deployment_id=deployment_id,
                 entity_ids=entity_ids,
                 meter=state.meter,
-                call_key="profile:identity_heal",
+                call_key=f"profile:identity_heal:{state.heals}",
             )
         except ProfileRefreshContendedError:  # error-contract: expected retry next run
             return
         except ProviderCallError:  # error-contract: expected per-request backoff
-            for entity_id in entity_ids:
-                if entity_id in state.taken:
+            healing = frozenset(entity_ids)
+            for entity_id in sorted(state.taken, key=lambda value: value.int):
+                waiting = any(
+                    node in healing
+                    for key in state.pending_pairs.get(entity_id, ())
+                    for node in key
+                )
+                if entity_id in healing or waiting:
                     state.failed.setdefault(entity_id, "identity_profile_heal_failed")
             return
         by_id = {result.entity_id: result for result in results}
         for entity_id in entity_ids:
             result = by_id.get(entity_id)
-            if result is not None and result.updated:
+            if result is not None and result.updated and result.has_evidence:
                 state.report.healed += 1
             elif entity_id in state.taken and (
                 result is None or not result.has_evidence
@@ -1213,6 +1232,11 @@ class IdentityConvergence:
                 key in asked
                 or outcomes[key] == "different"
                 or (outcomes[key] == "merge_worthy" and not settings.auto_merge_enabled)
+                # a cached same below a raised merge threshold: its pending
+                # proposals are retired (§8.3), with no provider call
+                or (
+                    outcomes[key] == "no_action" and usable[key].answer.choice == "same"
+                )
             )
         ]
         written: dict[tuple[UUID, UUID], datetime] = {}
@@ -1319,14 +1343,16 @@ class IdentityConvergence:
         member_sets: list[list[UUID]] = []
         for verdict in ordered:
             key = (verdict.low, verdict.high)
-            member_sets.append(
-                [*roots[verdict.low].members, *roots[verdict.high].members]
-            )
             reason = blocked_by.get(key)
             if reason is None:
+                # no proposal: no blast radius to compute for this pair
+                member_sets.append([])
                 review_ids.append(None)
                 candidates.append(None)
                 continue
+            member_sets.append(
+                [*roots[verdict.low].members, *roots[verdict.high].members]
+            )
             survivor = min(key, key=lambda root: (roots[root].created_at, root.int))
             absorbed = verdict.high if survivor == verdict.low else verdict.low
             review_ids.append(
@@ -1713,15 +1739,13 @@ class IdentityConvergence:
         }
 
         def attempt(key: tuple[UUID, UUID], anchor: UUID) -> StarStatus:
+            del anchor  # the survivor is the older root, which the anchor always is
             if time.monotonic() >= state.deadline:
                 # the budget is spent: untried pairs stay queued (§4.2)
                 state.report.stopped_early = True
                 return "skipped"
             return self._merge_pair(
-                deployment_id=deployment_id,
-                verdict=state.candidates[key],
-                anchor=anchor,
-                state=state,
+                deployment_id=deployment_id, verdict=state.candidates[key], state=state
             )
 
         statuses = apply_star_rule(edges=edges, age=state.ages, attempt=attempt)
@@ -1730,7 +1754,7 @@ class IdentityConvergence:
                 state.unreached.add(key)
 
     def _merge_pair(
-        self, *, deployment_id: UUID, verdict: _Verdict, anchor: UUID, state: _RunState
+        self, *, deployment_id: UUID, verdict: _Verdict, state: _RunState
     ) -> StarStatus:
         """One merge transaction (§8.2): re-check, guard, merge, queue, refresh.
 
@@ -1746,7 +1770,6 @@ class IdentityConvergence:
             profile_refresh_targets,
         )
 
-        del anchor  # the survivor is the older root, which the anchor always is
         merge_id: UUID | None = None
         with self._engine.begin() as connection:
             connection.execute(
@@ -1876,19 +1899,43 @@ class IdentityConvergence:
             # transaction, so the next run heals it (§4.2 step 2).
             state.report.stopped_early = True
             return "merged"
+        self._refresh_after_merge(
+            deployment_id=deployment_id,
+            targets=targets,
+            merge_id=merge_id,
+            meter=state.meter,
+        )
+        return "merged"
+
+    def _refresh_after_merge(
+        self,
+        *,
+        deployment_id: UUID,
+        targets: tuple[UUID, ...],
+        merge_id: UUID | None,
+        meter: CostMeterPort,
+    ) -> None:
+        """Refresh the merged closure's profiles outside the merge (§8.2 step 5).
+
+        A failure is logged: the survivor is queued and unprofiled, so the
+        next run heals it (§4.2 step 2). A ``ProviderAccountingError`` is
+        raised to the worker boundary instead, so a paid call whose usage is
+        missing is never repeated by that heal (§7.3).
+        """
         try:
             self._profile_refresher.refresh_many(
                 deployment_id=deployment_id,
                 entity_ids=targets,
-                meter=state.meter,
+                meter=meter,
                 call_key=f"profile:identity_merge:{merge_id}",
             )
+        except ProviderAccountingError:  # error-contract: raised later at the worker
+            raise
         except Exception:  # noqa: BLE001 — the queued survivor is healed by §4.2 step 2
             _logger.exception(
                 "survivor profile refresh after an identity merge failed",
                 extra={"error_code": "identity_merge_refresh_failed"},
             )
-        return "merged"
 
     def _guard(
         self,
@@ -2075,12 +2122,6 @@ class IdentityConvergence:
         """Request-set size, due and parked counts and the oldest request."""
         return identity_backlog(engine=self._engine, deployment_id=deployment_id)
 
-    def held(self, *, deployment_id: UUID) -> bool:
-        """Whether the stored facts-layer configuration holds the job (§10)."""
-        return identity_convergence_held(
-            engine=self._engine, deployment_id=deployment_id
-        )
-
 
 class IdentityConvergenceHeldError(Exception):
     """Identity convergence does not run while the facts layer is disabled."""
@@ -2173,12 +2214,10 @@ def converge_identities(
     parked requests remain, when a run makes no progress while unparked
     requests remain, or after ``max_wait_s`` seconds.
 
-    Raises :class:`IdentityConvergenceHeldError`, before releasing or taking
-    any request, while the deployment's facts layer is disabled: the worker
-    never claims a slot then, and the command applies the same rule.
+    The caller checks the facts-layer hold first
+    (:func:`identity_convergence_held`, before composing a profile), as the
+    operations command does.
     """
-    if convergence.held(deployment_id=deployment_id):
-        raise IdentityConvergenceHeldError(deployment_id=deployment_id)
     released = (
         convergence.release_parked(deployment_id=deployment_id) if retry_parked else 0
     )
@@ -2421,6 +2460,25 @@ def _member_set_arrays(member_sets: list[list[UUID]]) -> dict[str, list[Any]]:
 
 
 # --- SQL ---------------------------------------------------------------------
+
+_AN_OLDER_SLOT_RUNS = text(
+    """
+    SELECT EXISTS (
+      SELECT 1
+      FROM processing_state mine
+      JOIN processing_state other
+        ON other.deployment_id = mine.deployment_id
+       AND other.stage = mine.stage
+       AND other.processing_id <> mine.processing_id
+      WHERE mine.processing_id = :processing_id
+        AND other.status = 'running'
+        AND other.lease_until > now()
+        AND (other.not_before, other.processing_id)
+            < (mine.not_before, mine.processing_id)
+    )
+    """
+)
+"""A claimed, live attempt of an earlier slot of this deployment's stage (§4.1)."""
 
 _UPSERT_REQUESTS = text(
     """

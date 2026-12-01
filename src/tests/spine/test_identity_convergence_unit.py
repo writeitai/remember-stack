@@ -3,6 +3,7 @@
 from datetime import datetime
 from datetime import timedelta
 from datetime import UTC
+import json
 import math
 from uuid import UUID
 
@@ -17,7 +18,6 @@ from rememberstack.spine.identity_convergence import canonical_pair
 from rememberstack.spine.identity_convergence import closure_guard_refuses
 from rememberstack.spine.identity_convergence import combine_orders
 from rememberstack.spine.identity_convergence import connected_components
-from rememberstack.spine.identity_convergence import convergence_generation
 from rememberstack.spine.identity_convergence import decision_state_hash
 from rememberstack.spine.identity_convergence import hub_guard_refuses
 from rememberstack.spine.identity_convergence import identity_slot_target
@@ -62,7 +62,8 @@ def test_state_rendering_is_deterministic_and_hash_ignores_key_order() -> None:
     entity_b = dict(reversed(list(entity_a.items())))
     first = render_state(entity_a=entity_a, entity_b=entity_a, linking=["x"])
     second = render_state(entity_a=entity_b, entity_b=entity_b, linking=["x"])
-    assert first == second
+    # byte-identical as serialized, key order included (no sort_keys)
+    assert json.dumps(first).encode("utf-8") == json.dumps(second).encode("utf-8")
     assert list(first) == ["entity_a", "entity_b", "facts_linking_a_and_b"]
 
 
@@ -127,8 +128,8 @@ def test_verdict_key_hash_changes_with_every_component() -> None:
         assert verdict_key_hash(**{**base, name: value}) != reference  # type: ignore[arg-type]
 
 
-def test_state_fingerprint_and_generation_hashing() -> None:
-    """State limits and the order rule re-key; thresholds only change the generation."""
+def test_state_fingerprint_hashing() -> None:
+    """State limits and the order rule re-key; thresholds do not."""
     settings = IdentityConvergenceSettings()
     assert settings.auto_merge_enabled is False  # sequencing rule (slices 1-2)
     fingerprint = settings.state_fingerprint()
@@ -144,20 +145,6 @@ def test_state_fingerprint_and_generation_hashing() -> None:
         settings.model_copy(update={"merge_threshold": 0.9}).state_fingerprint()
         == fingerprint
     )
-    generation = convergence_generation(settings=settings, model="jev-latest")
-    for update in (
-        {"merge_threshold": 0.9},
-        {"different_threshold": 0.8},
-        {"hub_document_cap": 5},
-        {"max_closure_members": 10},
-        {"auto_merge_enabled": True},
-        {"name_candidates": 3},
-    ):
-        changed = settings.model_copy(update=update)
-        assert (
-            convergence_generation(settings=changed, model="jev-latest") != generation
-        )
-    assert convergence_generation(settings=settings, model="jev-x") != generation
 
 
 def test_settings_read_the_identity_prefix(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -441,21 +428,10 @@ def test_identity_readiness_bindings_are_a_fixed_target() -> None:
 class _StubConvergence:
     """Scripted runs and backlogs for the settle loop."""
 
-    def __init__(
-        self,
-        *,
-        runs: list[dict[str, int]],
-        backlogs: list[tuple[int, int]],
-        held: bool = False,
-    ):
+    def __init__(self, *, runs: list[dict[str, int]], backlogs: list[tuple[int, int]]):
         self._runs = runs
         self._backlogs = backlogs
-        self._held = held
         self.released = 0
-
-    def held(self, *, deployment_id: UUID) -> bool:
-        del deployment_id
-        return self._held
 
     def release_parked(self, *, deployment_id: UUID) -> int:
         del deployment_id
@@ -538,16 +514,6 @@ def test_settle_stops_on_parked_rows_and_on_no_progress() -> None:
     assert single.exit_code == 0 and not single.settled
 
 
-def test_settle_refuses_while_the_facts_layer_is_off() -> None:
-    """The command applies the worker's facts-layer hold before touching requests."""
-    from rememberstack.spine.identity_convergence import IdentityConvergenceHeldError
-
-    stub = _StubConvergence(runs=[], backlogs=[], held=True)
-    with pytest.raises(IdentityConvergenceHeldError, match="facts layer"):
-        _settle(stub, until_settled=True, retry_parked=True)
-    assert stub.released == 0  # nothing released, no run taken
-
-
 def test_the_reverse_order_is_not_asked_after_the_forward_order_failed() -> None:
     """§4.2: with both orders and one call in flight, a pair whose forward
     order failed is not asked in the reverse order."""
@@ -604,3 +570,55 @@ def test_the_reverse_order_is_not_asked_after_the_forward_order_failed() -> None
     assert len(jev.calls) == 1  # the forward order only
     assert verdicts == {} and stop is False and accounting is None
     assert failures == {(low, high): "identity_jev_invalid_response"}
+
+
+def test_the_post_merge_refresh_raises_an_accounting_error_and_logs_others() -> None:
+    """§7.3/§8.2 step 5: a ProviderAccountingError in the post-merge refresh
+    reaches the worker boundary; any other failure is logged for the heal."""
+    from typing import Any
+    from typing import cast
+    from uuid import uuid4
+
+    from sqlalchemy.engine import Engine
+
+    from rememberstack.adapters.testing import NoopCostMeter
+    from rememberstack.adapters.testing import RecordingSystemOne
+    from rememberstack.model import ProviderAccountingError
+    from rememberstack.spine.identity_convergence import IdentityConvergence
+
+    class _Failing:
+        def __init__(self, error: Exception) -> None:
+            self.error = error
+            self.calls = 0
+
+        def refresh_many(self, **kwargs: Any) -> Any:
+            del kwargs
+            self.calls += 1
+            raise self.error
+
+    def job(refresher: _Failing) -> IdentityConvergence:
+        return IdentityConvergence(
+            engine=cast(Engine, None),
+            systemone=RecordingSystemOne(script=lambda state: None),  # type: ignore[arg-type,return-value]
+            model="jev-latest",
+            profile_refresher=refresher,  # type: ignore[arg-type]
+            embedding_model="embed",
+            settings=IdentityConvergenceSettings(),
+        )
+
+    accounting = _Failing(ProviderAccountingError("usage missing"))
+    with pytest.raises(ProviderAccountingError):
+        job(accounting)._refresh_after_merge(  # pyright: ignore[reportPrivateUsage]
+            deployment_id=uuid4(),
+            targets=(uuid4(),),
+            merge_id=uuid4(),
+            meter=NoopCostMeter(),
+        )
+    other = _Failing(RuntimeError("embedder down"))
+    job(other)._refresh_after_merge(  # pyright: ignore[reportPrivateUsage]
+        deployment_id=uuid4(),
+        targets=(uuid4(),),
+        merge_id=uuid4(),
+        meter=NoopCostMeter(),
+    )
+    assert accounting.calls == 1 and other.calls == 1

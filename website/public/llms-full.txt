@@ -2550,10 +2550,11 @@ at a time, with some stages running in parallel:
 | `ground_claims` | **Claimify** plus the grounding gate, per chunk, once every chunk has been through Selection: writes standalone claims and checks every one against the source. | Yes |
 | `normalize_relations` | Per claim: turns it into relations and observations, and resolves their entities. | Yes |
 | `adjudicate_observations` | Per entity: decides how each new assertion changes the facts (add, confirm, adjust, supersede, contradict). | Yes, when the entity already has facts |
-| `adjudicate_supersession` | Refreshes the profiles of entities whose facts changed, and re-examines their identity. | Yes (profiles) |
+| `adjudicate_supersession` | Refreshes the profiles of entities whose facts changed, and queues each changed profile for an identity check. | Yes (profiles) |
 | `embed_claim` | Computes a vector for each claim for semantic search. | Embedding model |
 | `reconcile` | Updates which claims are current testimony, recounts every affected fact's evidence, and retracts or flags facts that lost all support. | No |
 | `label_relation` | Writes each fact's readable label and computes its vector. | Embedding model |
+| `converge_identities` | Per deployment, on a cadence rather than per document: checks the entities whose profiles changed against similar entities and records whether each pair is one referent ([Entities](https://remember.dev/docs/concepts/entities)). | Yes (the System One model) |
 
 The details of each step are in [Claims](https://remember.dev/docs/concepts/claims), [Facts](https://remember.dev/docs/concepts/facts),
 [Entities](https://remember.dev/docs/concepts/entities) and [Updating a source](https://remember.dev/docs/concepts/updating-sources).
@@ -2570,7 +2571,7 @@ The stages fall into three layers, each built from the one before:
 |---|---|---|
 | `sources` | `convert`, `structure`, `chunk`, `embed_chunk` | Documents, sections and chunks. Always on. |
 | `claims` | `extract_claims`, `ground_claims`, `embed_claim`, `reconcile` | Claims and claim search. |
-| `facts` | `normalize_relations`, `adjudicate_observations`, `adjudicate_supersession`, `label_relation`, and the full `reconcile` | Entities, facts, the entity graph and knowledge pages. |
+| `facts` | `normalize_relations`, `adjudicate_observations`, `adjudicate_supersession`, `label_relation`, `converge_identities`, and the full `reconcile` | Entities, facts, the entity graph and knowledge pages. |
 
 Every layer is on by default. A self-hosted operator can switch the facts
 layer off, or both the claims and the facts layer, with
@@ -2580,9 +2581,10 @@ for example to load a large corpus as searchable sources first and decide
 later whether it needs facts. `setup` applies the change:
 
 - **Off.** New versions stop at the layer's boundary. Work already started
-  finishes. Retrieval stops reading the layer at once; its data is kept, not
+  finishes. Identity checks (`converge_identities`) wait while the facts layer
+  is off; their queue is kept. Retrieval stops reading the layer at once; its data is kept, not
   deleted.
-- **On again.** Versions that missed the layer are processed in the
+- **On again.** Identity checks resume. Versions that missed the layer are processed in the
   background, on the backfill lane, oldest first within each document. Work
   that was done before is reused, so nothing is chunked or embedded twice.
   A document that is replaced in place (a living source) is processed at its
@@ -9324,7 +9326,14 @@ Identity convergence ([Entities and identity](https://remember.dev/docs/concepts
 runs as the `converge_identities` stage of the `llm` worker, once a minute
 while entity checks are queued and the facts layer is on. It asks Jev through
 the deployment's System One route; the optional OpenAI Decisions backup is
-never used for it.
+never used for it. If that route cannot be resolved (no System One account or
+routing configured), each identity-convergence slot fails when the worker
+claims it, is retried, and goes to the dead letters: while checks are queued,
+one slot dead-letters per interval. `remember ops inspect` lists them under
+`dead_letters` with stage `converge_identities`. Configure the route, then
+replay one with `remember ops replay`; the queued checks are kept and run
+then. A later release refuses to build the deployment profile without a
+routable System One model instead.
 
 A check whose Jev call fails is retried later, after one interval at first
 and doubling up to six hours (`REMEMBERSTACK_IDENTITY_MAX_BACKOFF_S`); other
@@ -9348,7 +9357,7 @@ The command runs in the container and refuses to start (exit 1,
 `identity_convergence_held`) while the facts layer is off, the same rule the
 worker follows. It takes checks that are still waiting out a retry, and prints
 one JSON report: `runs`, `checks`, `completed`, `healed`
-(missing profiles it published), `pairs` (`nominated`, `cached`, `asked`),
+(missing or stale profiles it published), `pairs` (`nominated`, `cached`, `asked`),
 `verdicts` (`merge_worthy`, `different`, `no_action`), `merges`,
 `cannot_links`, `proposals`, `failed`, `parked`, `jev_calls`, `cost_usd`,
 `remaining` (`requests`, `due`, `parked`), `settled` and `stopped_because`.

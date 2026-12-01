@@ -54,7 +54,7 @@ CREATE TABLE identity_pair_verdicts (
   served_model       text NOT NULL,                    -- Model the provider reported as serving the answer, recorded verbatim.
   question_version   text NOT NULL,                    -- Version of the exact question wording and state renderer.
   state_fingerprint  text NOT NULL,                    -- Hash of the state-building limits, the order rule and the renderer version.
-  state_hash         text NOT NULL,                    -- SHA-256 of the canonical state sent, re-checked before a cached verdict acts.
+  state_hash         text NOT NULL,                    -- SHA-256 of the decision state: roots, profile hashes, alias digests, settings and question (D166 §6).
   choice             text NOT NULL CHECK (choice IN ('same','different','insufficient')), -- The option Jev chose (both orders combined when both were asked).
   p_same             double precision NOT NULL,        -- Probability Jev gave to same, at the precision thresholds compare.
   p_different        double precision NOT NULL,        -- Probability Jev gave to different.

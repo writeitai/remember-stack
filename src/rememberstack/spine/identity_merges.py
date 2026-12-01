@@ -12,6 +12,7 @@ The gather statement nominates spelling neighbours for identity convergence
 the alias indexes, resolved to current roots.
 """
 
+from collections.abc import Iterable
 from uuid import UUID
 from uuid import uuid4
 
@@ -28,6 +29,33 @@ from rememberstack.ports.profile_refresher import ProfileRefresherPort
 from rememberstack.spine.document_bindings import DOCUMENT_BINDING_GENERATION
 from rememberstack.spine.entity_registry import normalized_lemma
 from rememberstack.spine.profile_refresher import profile_refresh_targets
+
+
+def lock_merge_entities(
+    *,
+    connection: Connection,
+    deployment_id: UUID,
+    survivor_id: UUID,
+    absorbed_ids: Iterable[UUID],
+) -> None:
+    """Lock every entity row a merge of ``absorbed_ids`` into ``survivor_id`` updates.
+
+    The survivor's live root and each absorbed entity, in one statement, in
+    ascending id order, ``FOR NO KEY UPDATE`` (D166 §12). A caller that also
+    locks review rows takes these first, as the identity job's verdict apply
+    does; :func:`apply_merge` re-locks rows already held, which is harmless.
+    """
+    survivor_root = connection.execute(
+        _SELECT_SURVIVOR_ROOT,
+        {"deployment_id": deployment_id, "entity_id": survivor_id},
+    ).scalar_one_or_none()
+    connection.execute(
+        _LOCK_MERGE_ROWS,
+        {
+            "deployment_id": deployment_id,
+            "entity_ids": [UUID(str(survivor_root or survivor_id)), *absorbed_ids],
+        },
+    )
 
 
 def apply_merge(
@@ -326,11 +354,6 @@ def _membership_snapshot(
     return {"mentions_by_entity": snapshot}
 
 
-SET_SIMILARITY_THRESHOLD = text(
-    "SELECT set_config('pg_trgm.similarity_threshold', '0.3', true)"
-)
-"""Pin the trigram operator's threshold for the transaction (D164 §2.1)."""
-
 GATHER_NEIGHBORHOOD_MANY = text(
     """
     WITH RECURSIVE input_lemmas AS MATERIALIZED (
@@ -392,8 +415,8 @@ GATHER_NEIGHBORHOOD_MANY = text(
 """Spelling neighbours of each input lemma as current roots with best similarity.
 
 Trigram similarity ≥ 0.3 through ``ix_aliases_lemma_trgm`` (the ``%``
-operator, which needs :data:`SET_SIMILARITY_THRESHOLD` in the same
-transaction), or a shared Daitch–Mokotoff code through ``ix_aliases_lemma_dm``.
+operator, which needs ``pg_trgm.similarity_threshold`` pinned to 0.3 in the
+same transaction, as D166 nomination does), or a shared Daitch–Mokotoff code through ``ix_aliases_lemma_dm``.
 A phonetic-only match still reports its trigram similarity, which may be
 below 0.3; it ranks behind every spelling match.
 """
