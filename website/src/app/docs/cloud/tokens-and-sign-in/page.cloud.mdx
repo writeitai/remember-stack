@@ -1,6 +1,6 @@
 export const metadata = {
   title: "API keys and sign-in",
-  description: "The one remember.dev API key: what it covers, what it may do, how to create, use and revoke it, how remember login stores it, and how agents and the browser sign in.",
+  description: "The one remember.dev API key: what it covers, what it may do, how to create, use and revoke it, how remember login stores it, how agents and the browser sign in, and how to stop product news.",
 };
 
 # API keys and sign-in
@@ -18,7 +18,7 @@ holding a key.
 |---|---|---|---|---|
 | API key | `rmb_…` | The deployments of the projects it covers, the account API, and `https://remember.dev/mcp` | Any member, for themselves | 90 days by default; 7, 30, 90, 180 or 365 |
 | MCP connection | tokens held by your agent | `https://remember.dev/mcp` only | Any member who approves an agent | Access token 1 hour, refreshed; the connection lasts at most 180 days |
-| Browser session | cookie | The console and the account API | Anyone who signs in | Until you sign out |
+| Browser session | cookie | The console and the account API | Anyone who signs in | 60 days, or until you sign out |
 
 ## The API key
 
@@ -50,7 +50,7 @@ create a new key and revoke the old one.
 | `memory:read` | Every read of a project's memory: search, the assured operations, the graph, SQL queries, the document list, readiness |
 | `memory:write` | Ingest, archiving and unarchiving documents, and changing tags. It includes reading, so choosing it also adds `memory:read` |
 | `account:read` | Who am I, projects and their status, usage and billing links; for owners also the balance, ledger and statements |
-| `account:manage` | Create, list and revoke keys. Owners can also create and activate projects and change project caps through the CLI and account API. [Hosted MCP](/docs/cloud/hosted-mcp#account-tools) offers owner tools for member invitations and removal. |
+| `account:manage` | Create, list and revoke keys. Owners can also create and activate projects and change project caps through the CLI and account API, unless an owner switched that off in **Settings → Agent permissions**. [Hosted MCP](/docs/cloud/hosted-mcp#account-tools) offers owner tools for member invitations and removal. |
 
 A key never has more authority than its person has now. If you lose a
 project assignment or leave the organisation, your keys lose that access
@@ -225,23 +225,47 @@ connections and disconnects them.
 
 ## Browser sign-in
 
-You sign in to the console at `https://remember.dev/app` with:
+You sign in to the console at `https://remember.dev/app`. There are no
+passwords. Signing in for the first time creates your account. You can use:
 
-- **Email and password.** Passwords need at least 8 characters with an
-  upper-case letter, a lower-case letter and a digit. You must verify your
-  email address before you can use the console; the verification link is
-  valid for 48 hours. A password reset link is valid for 2 hours.
-- **Google.** Sign in with a Google account.
+- **An email link.** Enter your address and remember.dev emails you a
+  sign-in link. The link works once and is valid for 15 minutes. Opening it
+  shows a **Continue** button; you are signed in only when you choose it.
+  If you open the link in a different browser from the one that asked for
+  it, type the address the link was sent to. A wrong address uses up the
+  link, so a forwarded link cannot sign anyone into your account.
+- **Google.** Sign in with a Google account. remember.dev accepts a Google
+  account only for an `@gmail.com` address or a Google Workspace address.
+  For any other address, use the email link.
 
-The session is an HTTP-only cookie. **Settings → Security → Log out** signs
-out and ends your sessions on every device. It does not end MCP
-connections or revoke API keys.
+Your account is your email address. Both methods reach the same account
+when they prove the same address.
+
+The session is an HTTP-only cookie. It ends 60 days after you sign in; then
+you sign in again. In **Settings → Security**, **Sign out** ends the session
+in this browser and **Sign out everywhere** ends every browser session of
+your account. Neither ends MCP connections or revokes API keys. If you
+sign out before `remember login` or an agent has picked up an approval you
+gave, that approval fails.
 
 When the console shows your memory, it asks the account API for a
 short-lived, read-only credential for that one deployment (10 minutes; 3
 minutes and upload-only when you upload a file) and calls the deployment
 directly. Signing out does not reach those credentials; they expire on
 their own.
+
+## Product news
+
+A new account gets occasional remember.dev product news by email. To stop
+it:
+
+- choose **Don't send me product news** in **Settings → Product news**;
+- use the unsubscribe link in any product news email; or
+- enter your address at `https://remember.dev/newsletter/unsubscribe`,
+  without signing in.
+
+Any of these stops the news for your address. Sign-in links, invitations and
+other account email do not depend on this choice.
 
 ## The credential file
 
