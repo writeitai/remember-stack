@@ -92,6 +92,14 @@ render the public build; pass `--cloud` for the cloud build. The committed
 `generate_docs_llms.py --cloud`. Pagefind indexes the exported HTML, so search
 follows the build. CI builds both variants and deploys the public one.
 
+The cloud build is deployed from writeitai/ultimate-memory-cloud, not from
+here. Its deploy workflow checks out this repository at the engine revision
+UMC pins (`git_commit_sha` in `infra/fleet-worker/engine-pin.json`), builds
+the website with `DOCS_CLOUD=1` (`web/scripts/bundle-cloud-docs.sh`) and
+serves it at `https://sandbox.remember.dev/docs`, which is not indexed. A
+cloud docs change merged here reaches the sandbox only when UMC's engine pin
+advances to a commit that contains it.
+
 Writing a page, keep the public text complete without the hosted-service
 parts: a `<Cloud>` passage adds to the page, and the text around it must read
 naturally when it is gone. Public pages never link to a `page.cloud.mdx`
