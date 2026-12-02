@@ -50,4 +50,4 @@ jobs:
         env:
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
-        run: bash .github/ci/changed-scope.sh
+        run: exit 1 # Intentional probe-only classifier failure
