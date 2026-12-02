@@ -133,7 +133,14 @@ def test_release_publishes_immutable_image_receipts_to_umc() -> None:
     """UMC receives only release-attached image digests bound to one source."""
     root = Path(__file__).resolve().parents[3]
     workflow = (root / ".github/workflows/release.yml").read_text(encoding="utf-8")
-    notification = workflow.split("\n  notify-umc:\n", maxsplit=1)[1]
+    release_jobs = workflow.split("\n  github-release:\n", maxsplit=1)[1]
+    publication, notification = release_jobs.split("\n  notify-umc:\n", maxsplit=1)
+    for job in (publication, notification):
+        assert "umc-release-automation-github-app-private-key" in job
+        assert "private-key: ${{ steps.app-key.outputs.pem }}" in job
+        assert "id-token: write" in job
+        assert "github.ref == 'refs/heads/main'" in job
+        assert "secrets.REMEMBER_RELEASE_AUTOMATION_APP_PRIVATE_KEY" not in job
     assert "&& needs.prepare.outputs.tag != ''" in notification
     assert "application-image-digest.json" in workflow
     assert "postgres-image-digests.json" in workflow
