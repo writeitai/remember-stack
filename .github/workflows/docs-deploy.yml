@@ -64,8 +64,10 @@ jobs:
         with:
           path: website/out
 
-  # The hosted-service pages (DOCS_CLOUD=1) are not deployed; build them so
-  # they keep compiling and their links keep resolving.
+  # The hosted-service build (DOCS_CLOUD=1) is not deployed from here.
+  # writeitai/ultimate-memory-cloud builds it at its engine pin and serves it
+  # at sandbox.remember.dev/docs.
+  # Build it here so it keeps compiling and its links keep resolving.
   build-cloud:
     runs-on: ubuntu-latest
     defaults:

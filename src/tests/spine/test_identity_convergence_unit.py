@@ -1,0 +1,974 @@
+"""Unit tests for D166 identity convergence's pure decision helpers (§15 unit)."""
+
+from datetime import datetime
+from datetime import timedelta
+from datetime import UTC
+import json
+import math
+from uuid import UUID
+
+import pytest
+
+from rememberstack.adapters.testing import identity_answer
+from rememberstack.model import ProviderInvalidResponseError
+from rememberstack.spine.identity_convergence import alias_digest
+from rememberstack.spine.identity_convergence import apply_star_rule
+from rememberstack.spine.identity_convergence import backoff_slot
+from rememberstack.spine.identity_convergence import canonical_pair
+from rememberstack.spine.identity_convergence import closure_guard_refuses
+from rememberstack.spine.identity_convergence import combine_orders
+from rememberstack.spine.identity_convergence import connected_components
+from rememberstack.spine.identity_convergence import decision_state_hash
+from rememberstack.spine.identity_convergence import hub_guard_refuses
+from rememberstack.spine.identity_convergence import identity_slot_target
+from rememberstack.spine.identity_convergence import IdentityConvergenceSettings
+from rememberstack.spine.identity_convergence import next_slot
+from rememberstack.spine.identity_convergence import PairAnswer
+from rememberstack.spine.identity_convergence import render_state
+from rememberstack.spine.identity_convergence import StarStatus
+from rememberstack.spine.identity_convergence import validate_answer
+from rememberstack.spine.identity_convergence import verdict_key_hash
+from rememberstack.spine.identity_convergence import verdict_outcome
+
+_A = UUID("00000000-0000-0000-0000-00000000000a")
+_B = UUID("00000000-0000-0000-0000-00000000000b")
+_C = UUID("00000000-0000-0000-0000-00000000000c")
+_D = UUID("00000000-0000-0000-0000-00000000000d")
+_DEPLOYMENT = UUID("d1660000-0000-0000-0000-000000000001")
+_T0 = datetime(2026, 1, 1, tzinfo=UTC)
+
+
+def _age(*nodes: UUID) -> dict[UUID, tuple[datetime, int]]:
+    """Ages in the given order: the first node is the oldest."""
+    return {
+        node: (_T0 + timedelta(seconds=index), node.int)
+        for index, node in enumerate(nodes)
+    }
+
+
+def test_canonical_pair_orders_like_postgres_uuid() -> None:
+    """(A, B) and (B, A) are one pair; byte order, not string case, decides."""
+    low = UUID("0fffffff-ffff-ffff-ffff-ffffffffffff")
+    high = UUID("f0000000-0000-0000-0000-000000000000")
+    assert canonical_pair(high, low) == (low, high)
+    assert canonical_pair(low, high) == (low, high)
+    with pytest.raises(ValueError):
+        canonical_pair(low, low)
+
+
+def test_state_rendering_is_deterministic_and_hash_ignores_key_order() -> None:
+    """A fixed state renders identically however it was assembled."""
+    entity_a = {"names": ["Caroline"], "profile": "p", "facts": ["f"], "sources": []}
+    entity_b = dict(reversed(list(entity_a.items())))
+    first = render_state(entity_a=entity_a, entity_b=entity_a, linking=["x"])
+    second = render_state(entity_a=entity_b, entity_b=entity_b, linking=["x"])
+    # byte-identical as serialized, key order included (no sort_keys)
+    assert json.dumps(first).encode("utf-8") == json.dumps(second).encode("utf-8")
+    assert list(first) == ["entity_a", "entity_b", "facts_linking_a_and_b"]
+
+
+def test_decision_state_is_exactly_the_published_tuple() -> None:
+    """§6: the decision state hashes the two roots, their published profile
+    hashes and alias digests, the settings fingerprint and the question
+    version, nothing else; the alias digest ignores order and repeats."""
+    low, high = canonical_pair(UUID(int=7), UUID(int=3))
+    base = {
+        "low": low,
+        "high": high,
+        "low_profile_hash": "h-low",
+        "high_profile_hash": "h-high",
+        "low_alias_digest": "a-low",
+        "high_alias_digest": "a-high",
+        "state_fingerprint": "f",
+        "question_version": "q",
+    }
+    reference = decision_state_hash(**base)  # type: ignore[arg-type]
+    assert decision_state_hash(**dict(base)) == reference  # type: ignore[arg-type]
+    for field_name, other in (
+        ("low", UUID(int=1)),
+        ("high", UUID(int=9)),
+        ("low_profile_hash", "h-low-2"),
+        ("high_profile_hash", "h-high-2"),
+        ("low_alias_digest", "a-low-2"),
+        ("high_alias_digest", "a-high-2"),
+        ("state_fingerprint", "f2"),
+        ("question_version", "q2"),
+    ):
+        assert decision_state_hash(**{**base, field_name: other}) != reference  # type: ignore[arg-type]
+    assert alias_digest(spellings=["Carrie", "Caroline", "Carrie"]) == alias_digest(
+        spellings=["Caroline", "Carrie"]
+    )
+    assert alias_digest(spellings=["Caroline"]) != alias_digest(
+        spellings=["Caroline", "Carrie"]
+    )
+
+
+def test_verdict_key_hash_changes_with_every_component() -> None:
+    """Each verdict-key component re-keys the pair; equal keys hash equally."""
+    base = {
+        "low": _A,
+        "high": _B,
+        "low_profile_hash": "h1",
+        "high_profile_hash": "h2",
+        "model": "jev-latest",
+        "question_version": "q1",
+        "state_fingerprint": "s1",
+    }
+    reference = verdict_key_hash(**base)  # type: ignore[arg-type]
+    assert verdict_key_hash(**base) == reference  # type: ignore[arg-type]
+    for name, value in (
+        ("low", _C),
+        ("high", _D),
+        ("low_profile_hash", "h9"),
+        ("high_profile_hash", "h9"),
+        ("model", "jev-2026"),
+        ("question_version", "q2"),
+        ("state_fingerprint", "s2"),
+    ):
+        assert verdict_key_hash(**{**base, name: value}) != reference  # type: ignore[arg-type]
+
+
+def test_state_fingerprint_hashing() -> None:
+    """State limits and the order rule re-key; thresholds do not."""
+    settings = IdentityConvergenceSettings()
+    assert settings.auto_merge_enabled is False  # sequencing rule (slices 1-2)
+    fingerprint = settings.state_fingerprint()
+    assert IdentityConvergenceSettings().state_fingerprint() == fingerprint
+    for update in (
+        {"ask_both_orders": True},
+        {"aliases_per_entity": 3},
+        {"sources_per_entity": 1},
+        {"max_chars_per_text": 100},
+    ):
+        assert settings.model_copy(update=update).state_fingerprint() != fingerprint
+    assert (
+        settings.model_copy(update={"merge_threshold": 0.9}).state_fingerprint()
+        == fingerprint
+    )
+
+
+def test_settings_read_the_identity_prefix(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Every setting is configurable as REMEMBERSTACK_IDENTITY_*."""
+    monkeypatch.setenv("REMEMBERSTACK_IDENTITY_AUTO_MERGE_ENABLED", "true")
+    monkeypatch.setenv("REMEMBERSTACK_IDENTITY_INTERVAL_S", "30")
+    settings = IdentityConvergenceSettings()
+    assert settings.auto_merge_enabled is True
+    assert settings.interval_s == 30.0
+    bindings = settings.bindings(model="jev-latest")
+    assert bindings["identity_convergence_model"] == "jev-latest"
+    assert bindings["identity_pair_question_version"] == "identity-pair-2026.11a"
+    assert '"auto_merge_enabled":true' in bindings["identity_convergence_settings"]
+
+
+def test_valid_answer_is_accepted() -> None:
+    """A well-formed Choice answer becomes a verdict."""
+    answer = validate_answer(
+        answers=identity_answer(
+            choice="same", p_same=0.96, p_different=0.01, p_insufficient=0.03
+        )
+    )
+    assert answer == PairAnswer(
+        choice="same",
+        p_same=0.96,
+        p_different=0.01,
+        p_insufficient=0.03,
+        confidence=0.96,
+    )
+
+
+@pytest.mark.parametrize(
+    "mutate",
+    (
+        lambda a: a["identity"].update(choice="maybe"),
+        lambda a: a["identity"]["probabilities"].pop("insufficient"),
+        lambda a: a["identity"]["probabilities"].update(same=math.nan),
+        lambda a: a["identity"]["probabilities"].update(same=math.inf),
+        lambda a: a["identity"]["probabilities"].update(same=1.4, different=-0.44),
+        lambda a: a["identity"]["probabilities"].update(same=0.5),
+        lambda a: a["identity"].update(choice="different"),
+        lambda a: a["identity"]["probabilities"].update(same="0.96"),
+        lambda a: a.pop("identity"),
+        lambda a: a["identity"].update(probabilities=[0.96, 0.01, 0.03]),
+    ),
+    ids=(
+        "unknown_option",
+        "missing_probability",
+        "nan_probability",
+        "infinite_probability",
+        "out_of_range",
+        "sum_not_one",
+        "choice_not_argmax",
+        "string_probability",
+        "missing_answer",
+        "probabilities_not_a_mapping",
+    ),
+)
+def test_invalid_answers_are_failures_never_verdicts(mutate: object) -> None:
+    """Every malformed answer raises ProviderInvalidResponseError (§7.2)."""
+    answers = identity_answer(
+        choice="same", p_same=0.96, p_different=0.01, p_insufficient=0.03
+    )
+    mutate(answers)  # type: ignore[operator]
+    with pytest.raises(ProviderInvalidResponseError):
+        validate_answer(answers=answers)
+
+
+def test_outcome_table_at_threshold_boundaries() -> None:
+    """Merge at p_same >= 0.95, cannot-link at p_different >= 0.90, else nothing."""
+    settings = IdentityConvergenceSettings()
+    assert (
+        verdict_outcome(choice="same", p_same=0.95, p_different=0.0, settings=settings)
+        == "merge_worthy"
+    )
+    assert (
+        verdict_outcome(
+            choice="same", p_same=0.9499, p_different=0.0, settings=settings
+        )
+        == "no_action"
+    )
+    assert (
+        verdict_outcome(
+            choice="different", p_same=0.0, p_different=0.90, settings=settings
+        )
+        == "different"
+    )
+    assert (
+        verdict_outcome(
+            choice="different", p_same=0.0, p_different=0.8999, settings=settings
+        )
+        == "no_action"
+    )
+    assert (
+        verdict_outcome(
+            choice="insufficient", p_same=0.99, p_different=0.99, settings=settings
+        )
+        == "no_action"
+    )
+
+
+def test_both_orders_combine_conservatively() -> None:
+    """Disagreeing orders yield insufficient; probabilities take the smaller value."""
+    same = PairAnswer("same", 0.97, 0.01, 0.02, 0.97)
+    weaker = PairAnswer("same", 0.93, 0.02, 0.05, 0.93)
+    different = PairAnswer("different", 0.05, 0.92, 0.03, 0.92)
+    combined = combine_orders(first=same, second=weaker)
+    assert combined.choice == "same"
+    assert combined.p_same == 0.93
+    settings = IdentityConvergenceSettings()
+    assert (
+        verdict_outcome(
+            choice=combined.choice,
+            p_same=combined.p_same,
+            p_different=combined.p_different,
+            settings=settings,
+        )
+        == "no_action"
+    )
+    assert combine_orders(first=same, second=different).choice == "insufficient"
+
+
+def test_components_are_connected_and_deterministic() -> None:
+    """Edges group by connectivity regardless of input order."""
+    edges = [(_C, _D), (_A, _B)]
+    assert connected_components(edges=edges) == [[(_A, _B)], [(_C, _D)]]
+    assert connected_components(edges=[(_B, _C), (_A, _B)]) == [[(_A, _B), (_B, _C)]]
+
+
+def test_star_rule_merges_one_anchor_pair_per_component() -> None:
+    """A~B, B~C qualifying with A oldest: only A merges with B; B~C waits."""
+    attempts: list[tuple[UUID, UUID]] = []
+
+    def attempt(edge: tuple[UUID, UUID]) -> StarStatus:
+        attempts.append(edge)
+        return "merged"
+
+    status = apply_star_rule(
+        edges={(_A, _B): 0.97, (_B, _C): 0.99}, age=_age(_A, _B, _C), attempt=attempt
+    )
+    assert attempts == [(_A, _B)]  # the anchor A is the oldest root
+    assert status == {(_A, _B): "merged", (_B, _C): "waiting"}
+
+
+def test_star_rule_tries_anchor_pairs_best_first_then_next_best() -> None:
+    """A refused best pair becomes a proposal and the next-best anchor pair merges."""
+    attempts: list[tuple[UUID, UUID]] = []
+
+    def attempt(edge: tuple[UUID, UUID]) -> StarStatus:
+        attempts.append(edge)
+        return "refused" if edge == (_A, _C) else "merged"
+
+    status = apply_star_rule(
+        edges={(_A, _B): 0.96, (_A, _C): 0.99, (_A, _D): 0.96},
+        age=_age(_A, _B, _C, _D),
+        attempt=attempt,
+    )
+    assert attempts == [(_A, _C), (_A, _B)]  # ties by the other root's id
+    assert status == {(_A, _C): "refused", (_A, _B): "merged", (_A, _D): "waiting"}
+
+
+def test_star_rule_recurses_past_a_fully_refused_anchor() -> None:
+    """{A, B, C}: (A, B) refused, (B, C) qualifying merges C into B in one run."""
+
+    def attempt(edge: tuple[UUID, UUID]) -> StarStatus:
+        return "refused" if _A in edge else "merged"
+
+    status = apply_star_rule(
+        edges={(_A, _B): 0.99, (_B, _C): 0.96}, age=_age(_A, _B, _C), attempt=attempt
+    )
+    assert status == {(_A, _B): "refused", (_B, _C): "merged"}
+
+
+def test_star_rule_waits_when_an_anchor_pair_is_stale() -> None:
+    """A skipped (stale) anchor pair keeps the anchor: (B, C) must not merge
+    beside the star in the same run; the rest of the component waits."""
+    tried: list[tuple[UUID, UUID]] = []
+
+    def attempt(edge: tuple[UUID, UUID]) -> StarStatus:
+        tried.append(edge)
+        return "skipped" if _A in edge else "merged"
+
+    status = apply_star_rule(
+        edges={(_A, _B): 0.99, (_B, _C): 0.96}, age=_age(_A, _B, _C), attempt=attempt
+    )
+    assert tried == [(_A, _B)]
+    assert status == {(_A, _B): "skipped", (_B, _C): "waiting"}
+
+
+def test_star_rule_with_every_pair_refused_reaches_every_pair() -> None:
+    """All refused: every pair becomes a proposal; nothing is left waiting."""
+    status = apply_star_rule(
+        edges={(_A, _B): 0.99, (_B, _C): 0.96, (_A, _C): 0.97},
+        age=_age(_A, _B, _C),
+        attempt=lambda edge: "refused",
+    )
+    assert set(status.values()) == {"refused"}
+    assert len(status) == 3
+
+
+def test_star_rule_converges_eight_fragments_in_seven_runs() -> None:
+    """Eight pairwise-same fragments merge into the oldest, one per run."""
+    nodes = [UUID(int=index + 1) for index in range(8)]
+    age = _age(*nodes)
+    roots = set(nodes)
+    runs = 0
+    while len(roots) > 1:
+        runs += 1
+        edges = {
+            canonical_pair(left, right): 0.99
+            for left in roots
+            for right in roots
+            if left.int < right.int
+        }
+        merged: list[tuple[UUID, UUID]] = []
+
+        def attempt(
+            edge: tuple[UUID, UUID], merged: list[tuple[UUID, UUID]] = merged
+        ) -> StarStatus:
+            # the older root of the pair is the anchor and survives
+            anchor = min(edge, key=lambda root: age[root])
+            merged.append((anchor, edge[1] if edge[0] == anchor else edge[0]))
+            return "merged"
+
+        apply_star_rule(edges=edges, age=age, attempt=attempt)
+        assert len(merged) == 1
+        anchor, absorbed = merged[0]
+        assert anchor == nodes[0]
+        roots.discard(absorbed)
+    assert runs == 7
+    assert roots == {nodes[0]}
+
+
+def test_hub_and_closure_guards_refuse_only_when_both_sides_are_large() -> None:
+    """A single-document fragment always passes the hub guard; so does a small closure."""
+    assert hub_guard_refuses(survivor_documents=4, absorbed_documents=4, cap=3)
+    assert not hub_guard_refuses(survivor_documents=4, absorbed_documents=3, cap=3)
+    assert not hub_guard_refuses(survivor_documents=100, absorbed_documents=1, cap=3)
+    assert closure_guard_refuses(survivor_members=51, absorbed_members=51, cap=50)
+    assert not closure_guard_refuses(survivor_members=51, absorbed_members=50, cap=50)
+    assert not closure_guard_refuses(survivor_members=500, absorbed_members=1, cap=50)
+
+
+def test_slots_never_wake_before_the_earliest_retry() -> None:
+    """A row backing off until 305 s with a 60 s interval wakes at 360 s, not 300 s."""
+    assert next_slot(now_epoch_s=100.0, interval_s=60.0) == 2
+    assert backoff_slot(now_epoch_s=100.0, interval_s=60.0, retry_after_s=305.0) == 6
+    assert backoff_slot(now_epoch_s=100.0, interval_s=60.0, retry_after_s=300.0) == 5
+    # a retry inside the next slot still waits for the next slot's start
+    assert backoff_slot(now_epoch_s=100.0, interval_s=60.0, retry_after_s=110.0) == 2
+
+
+def test_slot_targets_coalesce_within_an_interval() -> None:
+    """One deterministic row per (deployment, interval, slot)."""
+    first = identity_slot_target(deployment_id=_DEPLOYMENT, interval_s=60, slot=5)
+    assert first == identity_slot_target(
+        deployment_id=_DEPLOYMENT, interval_s=60.0, slot=5
+    )
+    assert first != identity_slot_target(
+        deployment_id=_DEPLOYMENT, interval_s=60, slot=6
+    )
+
+
+def test_identity_readiness_bindings_are_a_fixed_target() -> None:
+    """These keys join _model_bindings with the next LoCoMo protocol identity.
+
+    Slice 1 keeps them out of the readiness bindings because adding them
+    would break the frozen full-v47 ingest pin; this pins the exact keys so
+    that later addition cannot silently drop one.
+    """
+    assert set(IdentityConvergenceSettings().bindings(model="jev-latest")) == {
+        "identity_convergence_model",
+        "identity_pair_question_version",
+        "identity_convergence_settings",
+    }
+
+
+class _StubConvergence:
+    """Scripted runs and backlogs for the settle loop."""
+
+    def __init__(self, *, runs: list[dict[str, int]], backlogs: list[tuple[int, int]]):
+        self._runs = runs
+        self._backlogs = backlogs
+        self.released = 0
+
+    def release_parked(self, *, deployment_id: UUID) -> int:
+        del deployment_id
+        self.released += 1
+        return 2
+
+    def run(self, *, deployment_id: UUID, meter: object, ignore_retry_after: bool):
+        del deployment_id, meter
+        assert ignore_retry_after is True
+        from rememberstack.spine.identity_convergence import IdentityRunReport
+
+        report = IdentityRunReport(runs=1)
+        for name, value in self._runs.pop(0).items():
+            setattr(report, name, value)
+        return report
+
+    def backlog(self, *, deployment_id: UUID):
+        del deployment_id
+        from rememberstack.spine.identity_convergence import IdentityBacklog
+
+        requests, parked = self._backlogs.pop(0)
+        return IdentityBacklog(
+            requests=requests, due=requests - parked, parked=parked, oldest_age_s=None
+        )
+
+
+def _settle(stub: _StubConvergence, *, until_settled: bool, retry_parked: bool):
+    from typing import cast
+
+    from rememberstack.adapters.testing import NoopCostMeter
+    from rememberstack.spine.identity_convergence import converge_identities
+    from rememberstack.spine.identity_convergence import IdentityConvergence
+
+    return converge_identities(
+        convergence=cast(IdentityConvergence, stub),
+        deployment_id=_DEPLOYMENT,
+        meter=NoopCostMeter(),
+        until_settled=until_settled,
+        retry_parked=retry_parked,
+        max_wait_s=1800.0,
+    )
+
+
+def test_settle_repeats_until_no_request_remains() -> None:
+    """Settled means no request, parked or not; progress keeps the loop going."""
+    stub = _StubConvergence(
+        runs=[{"completed": 3}, {"merges": 1}, {"completed": 1}],
+        backlogs=[(2, 0), (1, 0), (0, 0)],
+    )
+    result = _settle(stub, until_settled=True, retry_parked=True)
+    assert result.settled and result.exit_code == 0
+    assert result.report.runs == 3 and result.report.completed == 4
+    assert result.released_parked == 2
+    assert result.as_dict()["remaining"] == {"requests": 0, "due": 0, "parked": 0}
+
+
+def test_settle_stops_on_parked_rows_and_on_no_progress() -> None:
+    """Only parked rows left, or a run that changes nothing, exits non-zero."""
+    parked = _settle(
+        _StubConvergence(runs=[{"completed": 1}], backlogs=[(2, 2)]),
+        until_settled=True,
+        retry_parked=False,
+    )
+    assert parked.stopped_because == "parked_requests_remain"
+    assert parked.exit_code == 1
+    stuck = _settle(
+        _StubConvergence(runs=[{"failed": 2}], backlogs=[(2, 0)]),
+        until_settled=True,
+        retry_parked=False,
+    )
+    assert stuck.stopped_because == "no_progress"
+    single = _settle(
+        _StubConvergence(runs=[{"completed": 1}], backlogs=[(5, 0)]),
+        until_settled=False,
+        retry_parked=False,
+    )
+    assert single.exit_code == 0 and not single.settled
+
+
+@pytest.mark.parametrize("concurrency", [1, 8])
+def test_the_reverse_order_is_not_asked_after_the_forward_order_failed(
+    concurrency: int,
+) -> None:
+    """§4.2: with both orders, the reverse order of a pair is queued only once
+    its forward answer was collected and valid, at any concurrency: a pair
+    whose forward order failed is asked once, the others twice."""
+    from collections.abc import Mapping
+    from typing import Any
+    from typing import cast
+    from uuid import uuid4
+
+    from sqlalchemy.engine import Engine
+
+    from rememberstack.adapters.testing import NoopCostMeter
+    from rememberstack.adapters.testing import RecordingSystemOne
+    from rememberstack.spine.identity_convergence import _Root
+    from rememberstack.spine.identity_convergence import _RunState
+    from rememberstack.spine.identity_convergence import IdentityConvergence
+    from rememberstack.spine.identity_convergence import IdentityRunReport
+
+    def script(state: Mapping[str, Any]) -> Any:
+        names = {state["entity_a"]["names"][0], state["entity_b"]["names"][0]}
+        if "Bad" in names:
+            return ProviderInvalidResponseError("malformed")
+        return identity_answer(
+            choice="insufficient", p_same=0.1, p_different=0.1, p_insufficient=0.8
+        )
+
+    jev = RecordingSystemOne(script=script)
+    job = IdentityConvergence(
+        engine=cast(Engine, None),
+        systemone=jev,
+        model="jev-latest",
+        profile_refresher=None,
+        embedding_model="embed",
+        settings=IdentityConvergenceSettings(
+            ask_both_orders=True, jev_concurrency=concurrency
+        ),
+    )
+    names = ["Bad", "Caroline", "Carolina", "Melanie", "Melania"]
+    ids = {name: uuid4() for name in names}
+    roots = {
+        ids[name]: _Root(
+            entity_id=ids[name],
+            created_at=datetime(2026, 1, 1, tzinfo=UTC),
+            canonical_name=name,
+            profile_summary="p",
+            profile_hash=f"h-{name}",
+            profiled=True,
+            members=(ids[name],),
+        )
+        for name in names
+    }
+
+    def entity(name: str) -> dict[str, object]:
+        return {"names": [name], "profile": "p", "facts": [], "sources": []}
+
+    keys = [
+        canonical_pair(ids[left], ids[right])
+        for left, right in (
+            ("Bad", "Caroline"),
+            ("Caroline", "Carolina"),
+            ("Melanie", "Melania"),
+        )
+    ]
+    name_of = {value: name for name, value in ids.items()}
+    state = _RunState(
+        report=IdentityRunReport(), meter=NoopCostMeter(), deadline=math.inf
+    )
+    verdicts, failures, stop, accounting = job._ask(  # pyright: ignore[reportPrivateUsage]
+        keys=keys,
+        roots=roots,
+        states={
+            key: render_state(
+                entity_a=entity(name_of[key[0]]),
+                entity_b=entity(name_of[key[1]]),
+                linking=[],
+            )
+            for key in keys
+        },
+        decision_states={key: f"decision-{index}" for index, key in enumerate(keys)},
+        meter=NoopCostMeter(),
+        state=state,
+    )
+    bad_calls = [
+        call
+        for call in jev.calls
+        if "Bad"
+        in {call.state["entity_a"]["names"][0], call.state["entity_b"]["names"][0]}
+    ]
+    assert len(bad_calls) == 1  # the forward order only
+    assert len(jev.calls) == 5  # 1 + 2 + 2
+    assert set(verdicts) == set(keys[1:])
+    assert stop is False and accounting is None
+    assert failures == {keys[0]: "identity_jev_invalid_response"}
+
+
+def test_the_post_merge_refresh_raises_an_accounting_error_and_logs_others() -> None:
+    """§7.3/§8.2 step 5: a ProviderAccountingError in the post-merge refresh
+    reaches the worker boundary; any other failure is logged for the heal."""
+    from typing import Any
+    from typing import cast
+    from uuid import uuid4
+
+    from sqlalchemy.engine import Engine
+
+    from rememberstack.adapters.testing import NoopCostMeter
+    from rememberstack.adapters.testing import RecordingSystemOne
+    from rememberstack.model import ProviderAccountingError
+    from rememberstack.spine.identity_convergence import IdentityConvergence
+
+    class _Failing:
+        def __init__(self, error: Exception) -> None:
+            self.error = error
+            self.calls = 0
+
+        def refresh_many(self, **kwargs: Any) -> Any:
+            del kwargs
+            self.calls += 1
+            raise self.error
+
+    def job(refresher: _Failing) -> IdentityConvergence:
+        return IdentityConvergence(
+            engine=cast(Engine, None),
+            systemone=RecordingSystemOne(script=lambda state: None),  # type: ignore[arg-type,return-value]
+            model="jev-latest",
+            profile_refresher=refresher,  # type: ignore[arg-type]
+            embedding_model="embed",
+            settings=IdentityConvergenceSettings(),
+        )
+
+    accounting = _Failing(ProviderAccountingError("usage missing"))
+    with pytest.raises(ProviderAccountingError):
+        job(accounting)._refresh_after_merge(  # pyright: ignore[reportPrivateUsage]
+            deployment_id=uuid4(),
+            targets=(uuid4(),),
+            merge_id=uuid4(),
+            meter=NoopCostMeter(),
+        )
+    other = _Failing(RuntimeError("embedder down"))
+    job(other)._refresh_after_merge(  # pyright: ignore[reportPrivateUsage]
+        deployment_id=uuid4(),
+        targets=(uuid4(),),
+        merge_id=uuid4(),
+        meter=NoopCostMeter(),
+    )
+    assert accounting.calls == 1 and other.calls == 1
+
+
+def test_a_rejected_embedding_input_backs_off_only_its_entity() -> None:
+    """§4.2 step 2: when the embedder rejects one input of a multi-entity
+    heal, each entity is healed alone, so only the rejected one backs off."""
+    from typing import Any
+    from typing import cast
+    from uuid import uuid4
+
+    from sqlalchemy.engine import Engine
+
+    from rememberstack.adapters.testing import NoopCostMeter
+    from rememberstack.adapters.testing import RecordingSystemOne
+    from rememberstack.model.model_provider import ProviderEmbeddingInputRejected
+    from rememberstack.spine.identity_convergence import _RunState
+    from rememberstack.spine.identity_convergence import IdentityConvergence
+    from rememberstack.spine.identity_convergence import IdentityRunReport
+    from rememberstack.spine.profile_refresher import ProfileRefreshResult
+
+    good, bad, other = uuid4(), uuid4(), uuid4()
+
+    class _Rejecting:
+        def __init__(self) -> None:
+            self.calls: list[tuple[Any, ...]] = []
+
+        def refresh_many(self, **kwargs: Any) -> Any:
+            ids = tuple(kwargs["entity_ids"])
+            self.calls.append(ids)
+            if bad in ids:
+                raise ProviderEmbeddingInputRejected(
+                    code="embedding.input_rejected", status_code=400
+                )
+            return [
+                ProfileRefreshResult(
+                    entity_id=entity_id,
+                    updated=True,
+                    has_evidence=True,
+                    input_hash="h",
+                    salient_facts=(),
+                )
+                for entity_id in ids
+            ]
+
+    refresher = _Rejecting()
+    job = IdentityConvergence(
+        engine=cast(Engine, None),
+        systemone=RecordingSystemOne(script=lambda state: None),  # type: ignore[arg-type,return-value]
+        model="jev-latest",
+        profile_refresher=refresher,  # type: ignore[arg-type]
+        embedding_model="embed",
+        settings=IdentityConvergenceSettings(),
+    )
+    state = _RunState(
+        report=IdentityRunReport(), meter=NoopCostMeter(), deadline=math.inf
+    )
+    state.taken.update({good, bad, other})
+    job._heal(  # pyright: ignore[reportPrivateUsage]
+        deployment_id=uuid4(), entity_ids=(good, bad, other), state=state
+    )
+    assert refresher.calls == [(good, bad, other), (good,), (bad,), (other,)]
+    assert state.failed == {bad: "identity_profile_heal_failed"}
+    assert state.report.healed == 2
+
+
+def test_the_heal_refreshes_one_embedding_batch_at_a_time() -> None:
+    """§4.2 step 2: the heal calls the refresher once per
+    ``PROFILE_EMBED_BATCH_SIZE`` chunk; a rejected input is retried entity by
+    entity within its own chunk only, so committed chunks are not re-checked
+    and keep their results."""
+    from typing import Any
+    from typing import cast
+    from uuid import uuid4
+
+    from sqlalchemy.engine import Engine
+
+    from rememberstack.adapters.testing import NoopCostMeter
+    from rememberstack.adapters.testing import RecordingSystemOne
+    from rememberstack.model.model_provider import ProviderEmbeddingInputRejected
+    from rememberstack.spine.identity_convergence import _RunState
+    from rememberstack.spine.identity_convergence import IdentityConvergence
+    from rememberstack.spine.identity_convergence import IdentityRunReport
+    from rememberstack.spine.profile_refresher import PROFILE_EMBED_BATCH_SIZE
+    from rememberstack.spine.profile_refresher import ProfileRefreshResult
+
+    size = PROFILE_EMBED_BATCH_SIZE
+    entity_ids = tuple(uuid4() for _ in range(2 * size + 2))
+    bad = entity_ids[size + 3]  # in the second chunk
+
+    class _Rejecting:
+        def __init__(self) -> None:
+            self.calls: list[tuple[Any, ...]] = []
+            self.call_keys: list[str] = []
+
+        def refresh_many(self, **kwargs: Any) -> Any:
+            ids = tuple(kwargs["entity_ids"])
+            self.calls.append(ids)
+            self.call_keys.append(kwargs["call_key"])
+            if bad in ids:
+                raise ProviderEmbeddingInputRejected(
+                    code="embedding.input_rejected", status_code=400
+                )
+            return [
+                ProfileRefreshResult(
+                    entity_id=entity_id,
+                    updated=True,
+                    has_evidence=True,
+                    input_hash="h",
+                    salient_facts=(),
+                )
+                for entity_id in ids
+            ]
+
+    refresher = _Rejecting()
+    job = IdentityConvergence(
+        engine=cast(Engine, None),
+        systemone=RecordingSystemOne(script=lambda state: None),  # type: ignore[arg-type,return-value]
+        model="jev-latest",
+        profile_refresher=refresher,  # type: ignore[arg-type]
+        embedding_model="embed",
+        settings=IdentityConvergenceSettings(),
+    )
+    state = _RunState(
+        report=IdentityRunReport(), meter=NoopCostMeter(), deadline=math.inf
+    )
+    state.taken.update(entity_ids)
+    job._heal(  # pyright: ignore[reportPrivateUsage]
+        deployment_id=uuid4(), entity_ids=entity_ids, state=state
+    )
+    first, second, third = (
+        entity_ids[:size],
+        entity_ids[size : 2 * size],
+        entity_ids[2 * size :],
+    )
+    assert refresher.calls == [
+        first,
+        second,
+        *((entity_id,) for entity_id in second),
+        third,
+    ]
+    assert len(set(refresher.call_keys)) == len(refresher.call_keys)
+    assert state.failed == {bad: "identity_profile_heal_failed"}
+    assert state.report.healed == len(entity_ids) - 1
+
+
+def test_a_rejected_lone_heal_is_not_asked_twice() -> None:
+    """A single-entity chunk whose input is rejected fails at once."""
+    from typing import Any
+    from typing import cast
+    from uuid import uuid4
+
+    from sqlalchemy.engine import Engine
+
+    from rememberstack.adapters.testing import NoopCostMeter
+    from rememberstack.adapters.testing import RecordingSystemOne
+    from rememberstack.model.model_provider import ProviderEmbeddingInputRejected
+    from rememberstack.spine.identity_convergence import _RunState
+    from rememberstack.spine.identity_convergence import IdentityConvergence
+    from rememberstack.spine.identity_convergence import IdentityRunReport
+
+    calls: list[Any] = []
+
+    class _Rejecting:
+        def refresh_many(self, **kwargs: Any) -> Any:
+            calls.append(kwargs["entity_ids"])
+            raise ProviderEmbeddingInputRejected(
+                code="embedding.input_too_large", status_code=400
+            )
+
+    job = IdentityConvergence(
+        engine=cast(Engine, None),
+        systemone=RecordingSystemOne(script=lambda state: None),  # type: ignore[arg-type,return-value]
+        model="jev-latest",
+        profile_refresher=_Rejecting(),  # type: ignore[arg-type]
+        embedding_model="embed",
+        settings=IdentityConvergenceSettings(),
+    )
+    state = _RunState(
+        report=IdentityRunReport(), meter=NoopCostMeter(), deadline=math.inf
+    )
+    lone = uuid4()
+    job._heal(  # pyright: ignore[reportPrivateUsage]
+        deployment_id=uuid4(), entity_ids=(lone,), state=state
+    )
+    assert len(calls) == 1
+    assert state.failed == {lone: "identity_profile_heal_failed"}
+
+
+@pytest.mark.parametrize(
+    ("status_code", "outage"),
+    [
+        (None, True),
+        (408, True),
+        (429, True),
+        (500, True),
+        (503, True),
+        (529, True),
+        (401, True),
+        (402, True),
+        (403, True),
+        (404, True),
+        (400, False),
+        (413, False),
+        (422, False),
+    ],
+)
+def test_jev_outages_are_everything_but_a_refusal_of_the_request(
+    status_code: int | None, outage: bool
+) -> None:
+    """§7.3: only an outage stops the run and backs off without counting."""
+    from rememberstack.model import ProviderCallError
+    from rememberstack.spine.identity_convergence import jev_unavailable
+
+    error = ProviderCallError("failed", status_code=status_code)
+    assert jev_unavailable(error=error) is outage
+
+
+@pytest.mark.parametrize(
+    ("status_code", "code", "stops"),
+    [(400, "identity_jev_rejected", False), (503, "identity_jev_unavailable", True)],
+)
+def test_a_refused_jev_call_fails_only_its_pair(
+    status_code: int, code: str, stops: bool
+) -> None:
+    """§7.3: a refusal of the request (400) fails that pair alone and the run goes on; an
+    outage stops submitting."""
+    from collections.abc import Mapping
+    from typing import Any
+    from typing import cast
+    from uuid import uuid4
+
+    from sqlalchemy.engine import Engine
+
+    from rememberstack.adapters.testing import NoopCostMeter
+    from rememberstack.adapters.testing import RecordingSystemOne
+    from rememberstack.model import ProviderCallError
+    from rememberstack.spine.identity_convergence import _Root
+    from rememberstack.spine.identity_convergence import _RunState
+    from rememberstack.spine.identity_convergence import IdentityConvergence
+    from rememberstack.spine.identity_convergence import IdentityRunReport
+
+    def script(state: Mapping[str, Any]) -> Any:
+        names = {state["entity_a"]["names"][0], state["entity_b"]["names"][0]}
+        if "Bad" in names:
+            return ProviderCallError("refused", status_code=status_code)
+        return identity_answer(
+            choice="insufficient", p_same=0.1, p_different=0.1, p_insufficient=0.8
+        )
+
+    jev = RecordingSystemOne(script=script)
+    job = IdentityConvergence(
+        engine=cast(Engine, None),
+        systemone=jev,
+        model="jev-latest",
+        profile_refresher=None,
+        embedding_model="embed",
+        settings=IdentityConvergenceSettings(ask_both_orders=False, jev_concurrency=1),
+    )
+    names = ["Bad", "Caroline", "Carolina"]
+    ids = {name: uuid4() for name in names}
+    roots = {
+        ids[name]: _Root(
+            entity_id=ids[name],
+            created_at=datetime(2026, 1, 1, tzinfo=UTC),
+            canonical_name=name,
+            profile_summary="p",
+            profile_hash=f"h-{name}",
+            profiled=True,
+            members=(ids[name],),
+        )
+        for name in names
+    }
+    keys = [
+        canonical_pair(ids["Bad"], ids["Caroline"]),
+        canonical_pair(ids["Caroline"], ids["Carolina"]),
+    ]
+    name_of = {value: name for name, value in ids.items()}
+    # the failing pair is submitted first
+    keys.sort(key=lambda key: "Bad" not in {name_of[key[0]], name_of[key[1]]})
+
+    def entity(name: str) -> dict[str, object]:
+        return {"names": [name], "profile": "p", "facts": [], "sources": []}
+
+    state = _RunState(
+        report=IdentityRunReport(), meter=NoopCostMeter(), deadline=math.inf
+    )
+    verdicts, failures, stop, accounting = job._ask(  # pyright: ignore[reportPrivateUsage]
+        keys=keys,
+        roots=roots,
+        states={
+            key: render_state(
+                entity_a=entity(name_of[key[0]]),
+                entity_b=entity(name_of[key[1]]),
+                linking=[],
+            )
+            for key in keys
+        },
+        decision_states={key: f"decision-{index}" for index, key in enumerate(keys)},
+        meter=NoopCostMeter(),
+        state=state,
+    )
+    assert failures == {keys[0]: code}
+    assert stop is stops and accounting is None
+    assert set(verdicts) == (set() if stops else {keys[1]})
+
+
+def test_the_in_flight_check_reads_only_writers_of_this_database() -> None:
+    """§4.1: a writer counts only when its backend is connected to this
+    database (or it is a prepared transaction of this database)."""
+    from rememberstack.spine.identity_convergence import _WRITERS_IN_FLIGHT
+
+    sql = " ".join(str(_WRITERS_IN_FLIGHT).split())
+    assert "JOIN pg_stat_activity a ON a.pid = l.pid" in sql
+    assert "a.datname = current_database()" in sql
+    assert "l.locktype = 'transactionid'" in sql and "l.granted" in sql
+    assert "l.pid <> pg_backend_pid()" in sql
+    assert "FROM pg_prepared_xacts WHERE database = current_database()" in sql

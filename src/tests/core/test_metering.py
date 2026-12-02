@@ -5,6 +5,8 @@ from __future__ import annotations
 import pytest
 
 from rememberstack.core.conversion import STOCK_CONVERSION_ROUTE_NAMES
+from rememberstack.core.managed_tokens import normalize_token_input
+from rememberstack.core.managed_tokens import processed_input_tokens
 from rememberstack.core.metering import cost_class_for_route
 from rememberstack.core.metering import FREE_ROUTES
 from rememberstack.core.metering import normalized_character_count
@@ -37,3 +39,32 @@ def test_whitespace_runs_count_once() -> None:
     assert normalized_character_count(text="a  b\n\n\tc") == 5
     assert normalized_character_count(text="  é") == 2
     assert normalized_character_count(text="") == 0
+
+
+@pytest.mark.parametrize(
+    ("sections", "quantity"),
+    [
+        pytest.param(
+            ("before <|endoftext|>", "<|endofprompt|> after"), 16, id="markers"
+        ),
+        pytest.param(("中文測試", "日本語のメモ。", "한국어 메모"), 13, id="CJK"),
+        pytest.param(
+            ("\u3000hi\t\nthere\u00a0", "\u0085\u1680\u202f世界\u2029\u200a"),
+            3,
+            id="whitespace",
+        ),
+        pytest.param(('def f(x):\n\treturn {"count": x + 1}',), 13, id="code"),
+        pytest.param((" \t", "\u2009"), 0, id="empty"),
+        pytest.param(("line 42 中文 foo()\n" * 8192,), 49152, id="long"),
+    ],
+)
+def test_d123_offline_token_vectors(sections: tuple[str, ...], quantity: int) -> None:
+    assert processed_input_tokens(sections=sections) == quantity
+
+
+def test_d123_normalization_uses_only_the_pinned_unicode_property() -> None:
+    assert normalize_token_input(sections=(" \u001cA\u200bB\u001f", "\u00a0")) == (
+        "\u001cA\u200bB\u001f"
+    )
+    with pytest.raises(UnicodeEncodeError):
+        processed_input_tokens(sections=("\ud800",))

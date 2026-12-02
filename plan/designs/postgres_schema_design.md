@@ -1081,7 +1081,7 @@ CREATE INDEX ix_review_pending ON review_queue (deployment_id, expected_impact D
 -- decision log (latest Jev verdict per pair, reused while its key is unchanged);
 -- identity_convergence_generations records the generation whose setup seed completed.
 -- None of them stores source text. Multi-row writes order their input by key; no
--- identity lock exists (D166 §4.1 wake-up reads the snapshot's in-progress list).
+-- identity lock exists (D166 §4.1 wake-up reads in-flight transaction-id locks).
 -- identity_check_requests.entity_id is a logical reference (no FK, D166 §3.1/§12).
 -- ─────────────────────────────────────────────────────────────────────────
 CREATE SEQUENCE identity_check_request_seq;
@@ -1109,12 +1109,12 @@ CREATE TABLE identity_pair_verdicts (
   served_model       text NOT NULL,   -- serving model reported by the provider
   question_version   text NOT NULL,
   state_fingerprint  text NOT NULL,
-  state_hash         text NOT NULL,   -- SHA-256 of the canonical state sent; re-checked before a cached verdict acts (D166 §8.1)
+  state_hash         text NOT NULL,   -- SHA-256 of the decision state: roots, profile hashes, alias digests, settings and question (D166 §6)
   choice             text NOT NULL CHECK (choice IN ('same','different','insufficient')),
-  p_same             real NOT NULL,
-  p_different        real NOT NULL,
-  p_insufficient     real NOT NULL,
-  confidence         real NOT NULL,
+  p_same             double precision NOT NULL,  -- the precision thresholds compare at (D166 §6)
+  p_different        double precision NOT NULL,
+  p_insufficient     double precision NOT NULL,
+  confidence         double precision NOT NULL,
   orders_asked       smallint NOT NULL DEFAULT 1 CHECK (orders_asked IN (1, 2)),
   nominated_by       text[] NOT NULL,
   decided_at         timestamptz NOT NULL DEFAULT now(),

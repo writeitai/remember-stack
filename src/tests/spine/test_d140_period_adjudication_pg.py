@@ -1820,6 +1820,7 @@ def test_a_review_whose_window_leaves_profiles_unchanged_embeds_nothing(
             {"id": vat["old_fact"]},
         )
     profiles = EntityProfileRefresher(
+        identity_interval_s=60.0,
         engine=rig.engine,
         model_provider=rig.provider,
         embedding_model=P1Settings().embedding_model,

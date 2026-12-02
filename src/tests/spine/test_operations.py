@@ -322,6 +322,52 @@ def test_bounded_inspection_replay_and_original_exception(
         )
 
 
+def test_inspect_reports_the_identity_check_backlog(database_engine: Engine) -> None:
+    """D166 §10: inspect reports the needs-check set; an empty set has no age,
+    and a request newer than the inspection's own clock never yields a
+    negative age (a writer that began after the inspection committed first)."""
+    catalog = OperationalCatalog(
+        engine=database_engine, settings=OperationalSettings(sample_limit=1)
+    )
+    empty = catalog.inspect(deployment_id=_DEPLOYMENT_ID).identity_convergence
+    assert (empty.requests, empty.due, empty.parked) == (0, 0, 0)
+    assert empty.oldest_request_age_s is None
+
+    with database_engine.begin() as connection:
+        connection.execute(
+            text(
+                "INSERT INTO identity_check_requests"
+                " (deployment_id, entity_id, requested_at, retry_after, parked_at)"
+                " VALUES (:d, :e, now() + interval '1 hour', now(), NULL)"
+            ),
+            {"d": _DEPLOYMENT_ID, "e": uuid4()},
+        )
+    future_only = catalog.inspect(deployment_id=_DEPLOYMENT_ID).identity_convergence
+    assert future_only.oldest_request_age_s == 0.0
+
+    with database_engine.begin() as connection:
+        connection.execute(
+            text(
+                "INSERT INTO identity_check_requests"
+                " (deployment_id, entity_id, requested_at, retry_after, parked_at)"
+                " VALUES (:d, :due, now() - interval '10 minutes', now(), NULL),"
+                " (:d, :parked, now() - interval '20 minutes', now(), now()),"
+                " (:d, :waiting, now() - interval '5 minutes',"
+                "  now() + interval '1 hour', NULL)"
+            ),
+            {
+                "d": _DEPLOYMENT_ID,
+                "due": uuid4(),
+                "parked": uuid4(),
+                "waiting": uuid4(),
+            },
+        )
+    status = catalog.inspect(deployment_id=_DEPLOYMENT_ID).identity_convergence
+    assert (status.requests, status.due, status.parked) == (4, 2, 1)
+    assert status.oldest_request_age_s is not None
+    assert status.oldest_request_age_s >= 20 * 60
+
+
 def test_currency_audit_uses_the_lifecycle_invariant(database_engine: Engine) -> None:
     """A no-event claim must retain the schema's initial current=true state."""
     doc_id, claim_id = uuid4(), uuid4()

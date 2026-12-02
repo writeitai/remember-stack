@@ -425,8 +425,8 @@ pip install remember
 This installs the Python client and the `remember` command. It needs
 Python 3.12 or later.
 The current release is
-[v0.22.10](https://github.com/writeitai/remember-stack/releases/tag/v0.22.10)
-([on PyPI](https://pypi.org/project/remember/0.22.10/)).
+[v0.22.11](https://github.com/writeitai/remember-stack/releases/tag/v0.22.11)
+([on PyPI](https://pypi.org/project/remember/0.22.11/)).
 
 ## 3. Point the client at your endpoint
 
@@ -1602,23 +1602,63 @@ descriptions stayed unchanged until the match was recorded.
 
 ## Merges and reversibility
 
-Identity is revisited as knowledge grows. When an entity's profile is
-refreshed, RememberStack re-examines its neighbourhood: entities that share
-aliases or similar profiles are grouped by profile similarity, never by
-chaining pairwise guesses, so the result does not depend on the order in
-which documents arrived.
+Recognition sometimes creates two entities for one thing, for example a
+second "Caroline" minted before anything was known about her. A periodic
+background job, **identity convergence**, notices such pairs later and decides
+them one pair at a time:
+
+1. **Record what changed.** Whenever an entity's profile is published for the
+   first time or changes, the entity is queued for an identity check. Many
+   changes to one entity collapse into one queued check, and an unchanged
+   profile queues nothing.
+2. **Nominate a few candidates.** Each queued entity is compared with at most
+   15 others: entities with a similar or sound-alike spelling (its merged
+   members' spellings included), and entities whose profile embeddings are
+   close. Nomination never decides anything.
+3. **Ask Jev.** For each candidate pair, Jev (the System One model fact
+   adjudication uses) answers one question: are the two records the `same`
+   referent, `different` referents, or is the evidence `insufficient`? Jev
+   sees each record's names, profile, eight salient facts, a few source
+   sentences, and those salient facts that link the two records.
+4. **Remember the verdict.** Verdicts are stored per pair together with both
+   profiles' content hashes, both records' sets of spellings, the model and
+   the question version. A pair is asked again, the next time either record
+   is checked, when one of those changes. An answer is recorded only if both
+   profiles are still the ones it was given on. A new source sentence is shown
+   to Jev at the pair's next question. An unchanged pair costs nothing however
+   often the job runs.
+5. **Act conservatively.** A confident `different` (probability at least
+   0.90) records a permanent "not the same" link, and the pair is never
+   proposed again. A confident `same` (at least 0.95) becomes a merge
+   proposal in the review queue. Anything else waits until either entity's
+   profile or spellings change.
 
 A merge, when applied, is a redirect from the absorbed entity to the
 survivor, stored with a snapshot of the state before the merge. Undoing it
-replays that snapshot. Nothing is overwritten. Merges that would touch many
-facts, and entity groups that grow suspiciously large, are held back rather
-than applied.
+replays that snapshot. Nothing is overwritten. Merges are never chained: two
+entities merge only on a direct `same` verdict between them.
 
 **Note:**
 
-Automatic merging is off by default. Merge proposals are recorded for
-review instead of applied, and there is no user-facing command to review
-them yet. In practice the write-time cascade above decides identity.
+Automatic merging is off (`REMEMBERSTACK_IDENTITY_AUTO_MERGE_ENABLED=false`):
+every confident `same` becomes a proposal and no stored identity changes. There
+is no user-facing command to review proposals yet. Turning automatic merging on
+is not recommended in this release, because the merged entities' facts are not
+yet consolidated: duplicate facts from both sides would stay visible under the
+survivor.
+
+**What it costs.** The job runs only when something is queued, and only while
+the facts layer is on. Each newly nominated pair costs one Jev call, or two
+with `REMEMBERSTACK_IDENTITY_ASK_BOTH_ORDERS` (one per record order); an
+unchanged pair costs none. In practice the calls follow the profiles that
+change: one ingested document that adds facts about 50 entities asks at most
+15 questions for each of them the first time, and only the questions whose
+profiles changed afterwards. The job's calls are metered with the rest of the
+pipeline under the `identity_pair_jev` tier.
+See [operating the pipeline](https://remember.dev/docs/self-hosting/operating#identity-convergence)
+for running it on demand and reading its state, and
+[configuration](https://remember.dev/docs/reference/configuration#identity-convergence) for its
+settings.
 
 ## Resolving a name at query time
 
@@ -2523,10 +2563,11 @@ at a time, with some stages running in parallel:
 | `ground_claims` | **Claimify** plus the grounding gate, per chunk, once every chunk has been through Selection: writes standalone claims and checks every one against the source. | Yes |
 | `normalize_relations` | Per claim: turns it into relations and observations, and resolves their entities. | Yes |
 | `adjudicate_observations` | Per entity: decides how each new assertion changes the facts (add, confirm, adjust, supersede, contradict). | Yes, when the entity already has facts |
-| `adjudicate_supersession` | Refreshes the profiles of entities whose facts changed, and re-examines their identity. | Yes (profiles) |
+| `adjudicate_supersession` | Refreshes the profiles of entities whose facts changed, and queues each changed profile for an identity check. | Yes (profiles) |
 | `embed_claim` | Computes a vector for each claim for semantic search. | Embedding model |
 | `reconcile` | Updates which claims are current testimony, recounts every affected fact's evidence, and retracts or flags facts that lost all support. | No |
 | `label_relation` | Writes each fact's readable label and computes its vector. | Embedding model |
+| `converge_identities` | Per deployment, on a cadence rather than per document: checks the entities whose profiles changed against similar entities and records whether each pair is one referent ([Entities](https://remember.dev/docs/concepts/entities)). | Yes (the System One model) |
 
 The details of each step are in [Claims](https://remember.dev/docs/concepts/claims), [Facts](https://remember.dev/docs/concepts/facts),
 [Entities](https://remember.dev/docs/concepts/entities) and [Updating a source](https://remember.dev/docs/concepts/updating-sources).
@@ -2543,7 +2584,7 @@ The stages fall into three layers, each built from the one before:
 |---|---|---|
 | `sources` | `convert`, `structure`, `chunk`, `embed_chunk` | Documents, sections and chunks. Always on. |
 | `claims` | `extract_claims`, `ground_claims`, `embed_claim`, `reconcile` | Claims and claim search. |
-| `facts` | `normalize_relations`, `adjudicate_observations`, `adjudicate_supersession`, `label_relation`, and the full `reconcile` | Entities, facts, the entity graph and knowledge pages. |
+| `facts` | `normalize_relations`, `adjudicate_observations`, `adjudicate_supersession`, `label_relation`, `converge_identities`, and the full `reconcile` | Entities, facts, the entity graph and knowledge pages. |
 
 Every layer is on by default. A self-hosted operator can switch the facts
 layer off, or both the claims and the facts layer, with
@@ -2553,9 +2594,10 @@ for example to load a large corpus as searchable sources first and decide
 later whether it needs facts. `setup` applies the change:
 
 - **Off.** New versions stop at the layer's boundary. Work already started
-  finishes. Retrieval stops reading the layer at once; its data is kept, not
+  finishes. Identity checks (`converge_identities`) wait while the facts layer
+  is off; their queue is kept. Retrieval stops reading the layer at once; its data is kept, not
   deleted.
-- **On again.** Versions that missed the layer are processed in the
+- **On again.** Identity checks resume. Versions that missed the layer are processed in the
   background, on the backfill lane, oldest first within each document. Work
   that was done before is reused, so nothing is chunked or embedded twice.
   A document that is replaced in place (a living source) is processed at its
@@ -7412,8 +7454,8 @@ Graviton, Ampere) runs them natively, without emulation:
 
 | Image | Used by |
 |---|---|
-| `ghcr.io/writeitai/remember-stack:0.22.10` | The API, the workers and `setup` |
-| `ghcr.io/writeitai/remember-stack-postgres:18-0.22.10` | PostgreSQL |
+| `ghcr.io/writeitai/remember-stack:0.22.11` | The API, the workers and `setup` |
+| `ghcr.io/writeitai/remember-stack-postgres:18-0.22.11` | PostgreSQL |
 
 Compose pulls both from GitHub Container Registry. It builds an image from
 source (`Dockerfile` or `Dockerfile.postgres`) only when the pull fails, or
@@ -7523,7 +7565,7 @@ objects are absent. This does not verify immediate erasure of unfinished parts.
 | OpenRouter API key (`REMEMBERSTACK_OPENROUTER_API_KEY`) | Yes | Every model call: structure, claim extraction, entity resolution, fact adjudication, and all embeddings, including query embeddings for search |
 | Mistral API key (`REMEMBERSTACK_MISTRAL_OCR_API_KEY`) | Required to read PDFs, or images routed to OCR | The `mistral_ocr` and `image_ocr_description` converters |
 | A second OpenRouter key (`REMEMBERSTACK_IMAGE_DESCRIPTION_API_KEY`) | Only if you route images to `image_ocr_description` | The vision-model description of an image |
-| TypeSafe AI key (`REMEMBERSTACK_TYPESAFE_API_KEY`) | Only with `REMEMBERSTACK_TYPESAFE_ROUTE=typesafe`; the default `openrouter` route serves Jev with the OpenRouter key | The Jev fact adjudicator on TypeSafe's own API |
+| TypeSafe AI key (`REMEMBERSTACK_TYPESAFE_API_KEY`) | Only with `REMEMBERSTACK_TYPESAFE_ROUTE=typesafe`; the default `openrouter` route serves Jev with the OpenRouter key | Jev on TypeSafe's own API: the Jev fact adjudicator, and identity convergence whichever fact engine is selected |
 
 The engine starts with the placeholder OpenRouter key from `.env.example`,
 but the first document or search fails at the first model call. The model
@@ -7609,7 +7651,7 @@ that ship in the repository. Check [Requirements](https://remember.dev/docs/self
 ```bash
 git clone https://github.com/writeitai/remember-stack.git
 cd remember-stack
-git checkout v0.22.10
+git checkout v0.22.11
 cp .env.example .env
 printf 'REMEMBERSTACK_POSTGRES_PASSWORD=%s\nREMEMBERSTACK_MINIO_ACCESS_KEY=%s\nREMEMBERSTACK_MINIO_SECRET_KEY=%s\nREMEMBERSTACK_SELFHOST_DEPLOYMENT_ID=%s\n' \
   "$(openssl rand -hex 32)" "$(openssl rand -hex 12)" "$(openssl rand -hex 32)" \
@@ -7621,7 +7663,7 @@ credentials and the deployment id (a random UUID); `.env.example` ships
 none of them, and Compose refuses to start without them.
 
 Checking out a release tag keeps `compose.yaml` in step with the image tag
-it names (`ghcr.io/writeitai/remember-stack:0.22.10`). Each GitHub release
+it names (`ghcr.io/writeitai/remember-stack:0.22.11`). Each GitHub release
 also attaches `compose.yaml` and `.env.example`. GitHub renames the second
 one on download, so it appears as `default.env.example`.
 
@@ -7955,12 +7997,15 @@ settings:
 | `REMEMBERSTACK_FACT_ADJUDICATION_ENGINE` | `jev` | `jev` asks TypeSafe AI's System One model Jev, through OpenRouter by default. `prompt` asks `REMEMBERSTACK_FACT_MODEL` through OpenRouter instead. |
 | `REMEMBERSTACK_FACT_CONFIDENCE_FLOOR` | `0.75` | Below this confidence the adjudicator does not replace or contradict anything: the new statement and the existing fact are both kept. |
 
-The `jev` engine has its own settings:
+The `jev` engine has its own settings. [Identity
+convergence](https://remember.dev/docs/concepts/entities#merges-and-reversibility) asks Jev with
+the same settings whichever fact engine is selected, so they apply to it even
+with the `prompt` engine:
 
 | Variable | Default |
 |---|---|
 | `REMEMBERSTACK_TYPESAFE_ROUTE` | `openrouter`: Jev is called through OpenRouter with your OpenRouter key (see below). Set `typesafe` to call TypeSafe's own API instead. |
-| `REMEMBERSTACK_TYPESAFE_API_KEY` | none (required only on the `typesafe` route; the fact workers refuse to start without it there) |
+| `REMEMBERSTACK_TYPESAFE_API_KEY` | none (required only on the `typesafe` route, by the `jev` engine and by identity convergence; the fact workers refuse to start without it there, and identity convergence runs fail without it) |
 | `REMEMBERSTACK_TYPESAFE_MODEL` | `jev-latest` |
 | `REMEMBERSTACK_TYPESAFE_BASE_URL` | `https://api.typesafe.ai/v1` |
 | `REMEMBERSTACK_TYPESAFE_TIMEOUT_S` | `30.0` |
@@ -7988,7 +8033,10 @@ cannot be held to zero data retention, refuses a
 (the default, `https://openrouter.ai/api/v1`, is fine; `provider.zdr` binds
 only OpenRouter), and refuses the OpenAI Decisions backup
 below, because it would send the same content outside OpenRouter; keep
-`REMEMBERSTACK_TYPESAFE_BACKUP=none`.
+`REMEMBERSTACK_TYPESAFE_BACKUP=none`. Identity convergence follows the same ZDR
+rules whichever fact engine is selected: with ZDR on, it refuses the direct
+`typesafe` route and its runs fail until the route is `openrouter`. It never
+uses the backup.
 
 The request flag alone does not guarantee strict zero retention. OpenRouter
 combines `zdr: true` with your account's policy (or the policy of the
@@ -9299,6 +9347,7 @@ Pipe it through `python3 -m json.tool` to read it.
 | `remember ops resume-no-route --deployment ID` | Release conversions parked for lack of a route |
 | `remember ops graph-catalog ensure` | Check and repair the PostgreSQL graph views and functions |
 | `remember ops cost-export --deployment ID` | Print one page of the cost ledger ([Observability](https://remember.dev/docs/self-hosting/observability#cost-export)) |
+| `remember ops converge-identities --deployment ID` | Run identity convergence now ([below](#identity-convergence)) |
 
 ## Inspect the pipeline
 
@@ -9307,7 +9356,7 @@ docker compose exec -T api \
   remember ops inspect --deployment "$DEPLOYMENT_ID" | python3 -m json.tool
 ```
 
-The report has five parts:
+The report has these parts:
 
 | Field | Contents |
 |---|---|
@@ -9316,9 +9365,58 @@ The report has five parts:
 | `poison_targets` | Items that dead-lettered under two or more component versions: an upgrade did not fix them. |
 | `latest_projections` | Historical projection metadata; live corpus readiness is checked per requested document through `/readiness`. |
 | `currency` | A consistency check between each claim's cached "current" flag and the ledger it is derived from. `mismatch_total` should be 0. |
+| `identity_convergence` | The entities queued for an identity check: `requests` (all), `due` (taken by the next run), `parked` (stopped after repeated failures) and `oldest_request_age_s`. |
 
 Lists in the report are capped at `REMEMBERSTACK_OPERATIONAL_SAMPLE_LIMIT`
 entries (default 20).
+
+## Identity convergence
+
+Identity convergence ([Entities and identity](https://remember.dev/docs/concepts/entities#merges-and-reversibility))
+runs as the `converge_identities` stage of the `llm` worker, once a minute
+while entity checks are queued and the facts layer is on. It asks Jev through
+the deployment's System One route; the optional OpenAI Decisions backup is
+never used for it. If that route cannot be resolved (no System One account or
+routing configured), each identity-convergence slot fails when the worker
+claims it, is retried, and goes to the dead letters: while checks are queued,
+one slot dead-letters per interval. `remember ops inspect` lists them under
+`dead_letters` with stage `converge_identities`. Configure the route, then
+replay one with `remember ops replay`; the queued checks are kept and run
+then.
+
+A check whose Jev call fails is retried later, after one interval at first
+and doubling up to six hours (`REMEMBERSTACK_IDENTITY_MAX_BACKOFF_S`); other
+checks are not held up behind it. After 8 failed attempts the check is
+**parked** and logged at ERROR with `identity_check_parked`. A parked check
+is released by the entity's next profile change, or by hand:
+
+```bash
+docker compose exec -T api \
+  remember ops converge-identities --deployment "$DEPLOYMENT_ID" --retry-parked
+```
+
+To run convergence to the end now, for example after a large import:
+
+```bash
+docker compose exec -T api \
+  remember ops converge-identities --deployment "$DEPLOYMENT_ID" --until-settled
+```
+
+The command runs in the container and refuses to start (exit 1,
+`identity_convergence_held`) while the facts layer is off, the same rule the
+worker follows. It takes checks that are still waiting out a retry, and prints
+one JSON report: `runs`, `checks`, `completed`, `healed`
+(missing or stale profiles it published), `pairs` (`nominated`, `cached`, `asked`),
+`verdicts` (`merge_worthy`, `different`, `no_action`), `merges`,
+`cannot_links`, `proposals`, `failed`, `parked`, `jev_calls`, `cost_usd`,
+`stopped_early` (a run stopped at its time budget or because Jev was
+unreachable), `released_parked` (checks `--retry-parked` released),
+`remaining` (`requests`, `due`, `parked`), `settled` and `stopped_because`.
+With `--until-settled` it exits 1 when only parked checks remain
+(`parked_requests_remain`), when a run makes no progress
+(`no_progress`, for example while Jev is unreachable) or after
+`--max-wait-s` seconds (`max_wait_exceeded`). Its Jev calls are recorded on
+the operational cost ledger.
 
 ## Retries and dead letters
 
@@ -10978,7 +11076,7 @@ space, `memory_v1`, a fixed set of prepared, read-only views and functions.
 The engine validates every statement against the query space before running it.
 
 The machine-readable schema is attached to every GitHub release:
-[openapi.json](https://github.com/writeitai/remember-stack/releases/download/v0.22.10/openapi.json).
+[openapi.json](https://github.com/writeitai/remember-stack/releases/download/v0.22.11/openapi.json).
 
 ## Base URL
 
@@ -20438,7 +20536,7 @@ Source: https://remember.dev/docs/reference/cli
 
 Pagination follows the shared [Pagination and truncation](https://remember.dev/docs/reference/http-api#pagination-and-truncation) contract (D154).
 
-This page describes the `remember` CLI (v0.22.10), installed by `pip install remember`.
+This page describes the `remember` CLI (v0.22.11), installed by `pip install remember`.
 
 The `remember` command stores documents, asks the memory questions and
 connects coding agents. It
@@ -21237,6 +21335,7 @@ docker compose exec api \
 | `inspect` | `--deployment ID` | A bounded report of the pipeline: work in progress, dead letters, projections and freshness. | JSON |
 | `cost-export` | `--deployment ID`, `--cursor CURSOR`, `--limit N` (default 100, max 500) | One page of the cost export, which holds no document content. Exit 2 when `--deployment` does not match the engine or the cursor is invalid. | JSON |
 | `resume-no-route` | `--deployment ID` | Releases documents that were parked because no converter handled their media type, once a route now covers them. | `{"released": [...]}` |
+| `converge-identities` | `--deployment ID`, `--until-settled`, `--retry-parked`, `--max-wait-s N` (default 1800) | Runs [identity convergence](https://remember.dev/docs/self-hosting/operating#identity-convergence) now, in the container. `--retry-parked` first releases parked checks; `--until-settled` repeats runs until no check is queued. Exit 1 when a settle stops unsettled. | JSON |
 | `replay` | `PROCESSING_ID`, `--deployment ID`, `--attempts N` (default 1), `--lane {steady,backfill}`, `--not-before ISO8601` | Reopens one dead-lettered work item with N more attempts. | JSON |
 | `graph-catalog ensure` | none | Checks the database's graph metadata and repairs it when needed. | `{"ready", "changed", "problems_before", "problems_after", "definitions"}` |
 
@@ -21253,7 +21352,7 @@ orchestration.
 |---|---|
 | `setup` | Applies database migrations and prepares the deployment. Runs once; the other services start after it succeeds. |
 | `api` | The HTTP API. Listens on `REMEMBERSTACK_SELFHOST_API_HOST` (default `0.0.0.0`) and `REMEMBERSTACK_SELFHOST_API_PORT` (default `8000`). This is the image's default command. |
-| `worker --class CLASS [--concurrency N]` | One pipeline worker for a class of stages. `convert` runs the `convert` stage; `llm` runs every other stage (`structure`, `crossref`, `chunk`, `embed_chunk`, `extract_claims`, `ground_claims`, `normalize_relations`, `adjudicate_observations`, `adjudicate_supersession`, `embed_claim`, `reconcile`, `label_relation`, `review_fact_windows`). `N` is how many items it runs at once (default `1` for `convert`, `20` for `llm`). Run one process per class; add processes to add capacity. |
+| `worker --class CLASS [--concurrency N]` | One pipeline worker for a class of stages. `convert` runs the `convert` stage; `llm` runs every other stage (`structure`, `crossref`, `chunk`, `embed_chunk`, `extract_claims`, `ground_claims`, `normalize_relations`, `adjudicate_observations`, `adjudicate_supersession`, `embed_claim`, `reconcile`, `label_relation`, `review_fact_windows`, `converge_identities`). `N` is how many items it runs at once (default `1` for `convert`, `20` for `llm`). Run one process per class; add processes to add capacity. |
 | `project --plane p3` | Verifies and reconciles the live corpus once. In `compose.yaml` it belongs to the `operations` profile. |
 
 The pipeline stages are explained in
@@ -22352,7 +22451,7 @@ default; see [Processing layers](https://remember.dev/docs/concepts/pipeline#pro
 | Variable | Default | Type | Purpose |
 |---|---|---|---|
 | `REMEMBERSTACK_OPENROUTER_API_KEY` | required | string | OpenRouter key for every model call. |
-| `REMEMBERSTACK_TYPESAFE_BACKUP` | `none` | `none`, `openai_decisions` | Optional availability backup for the Jev adjudication engine. |
+| `REMEMBERSTACK_TYPESAFE_BACKUP` | `none` | `none`, `openai_decisions` | Optional availability backup for the Jev adjudication engine. Identity convergence never uses it. |
 | `REMEMBERSTACK_OPENAI_DECISIONS_API_KEY` | unset | secret | Native OpenAI key, required only when the backup is enabled; `OPENAI_API_KEY` is also accepted outside Compose. |
 | `REMEMBERSTACK_OPENAI_DECISIONS_MODEL` | `gpt-6-luna` | `gpt-6-luna` | Currently supported native Decisions model. |
 | `REMEMBERSTACK_OPENAI_DECISIONS_BASE_URL` | `https://api.openai.com/v1` | HTTPS URL | Native endpoint; URLs containing credentials are rejected. |
@@ -22374,15 +22473,15 @@ transports. Run a small live API check before enabling this default-off backup.
 | `REMEMBERSTACK_OPENROUTER_EMBEDDING_PROVIDER_ORDER` | unset | comma-separated or JSON list | Preferred embedding providers, with fallback. |
 | `REMEMBERSTACK_OPENROUTER_EMBEDDING_PROVIDER_ONLY` | unset | comma-separated or JSON list | Only these embedding providers. Two or more allow fallback within the set; one disables fallback. An embedding order used with it must name the same unique slugs. Not combinable with `REMEMBERSTACK_OPENROUTER_EMBEDDING_PROVIDER`. |
 | `REMEMBERSTACK_OPENROUTER_EMBEDDING_PROVIDER` | unset | string | The one embedding provider, no fallback. The order wins if both are set. |
-| `REMEMBERSTACK_OPENROUTER_ZDR` | `false` | bool | Only zero-data-retention endpoints for chat and embeddings, and for Jev on `REMEMBERSTACK_TYPESAFE_ROUTE=openrouter` (which it then requires when Jev is the adjudication engine) (`zdr: true`, `data_collection: deny`). What counts as ZDR follows the OpenRouter account or key policy: strict zero retention needs it to enforce ZDR for each model group used, with Safety Retention excluded; see [models](https://remember.dev/docs/self-hosting/models). |
+| `REMEMBERSTACK_OPENROUTER_ZDR` | `false` | bool | Only zero-data-retention endpoints for chat and embeddings, and for Jev on `REMEMBERSTACK_TYPESAFE_ROUTE=openrouter` (`zdr: true`, `data_collection: deny`). With it on, Jev must use the `openrouter` route: the `typesafe` route is refused for the `jev` fact engine, and for [identity convergence](#identity-convergence) whichever fact engine is selected (its runs then fail until the route is changed). What counts as ZDR follows the OpenRouter account or key policy: strict zero retention needs it to enforce ZDR for each model group used, with Safety Retention excluded; see [models](https://remember.dev/docs/self-hosting/models). |
 | `REMEMBERSTACK_OPENROUTER_REASONING_EFFORT` | unset | `none`, `minimal`, `low`, `medium`, `high`, `xhigh`, `max` | Reasoning effort for every chat call. |
 | `REMEMBERSTACK_OPENROUTER_REASONING_EFFORT_MAP` | unset | JSON object | Reasoning effort per model id; wins over the global value. |
 | `REMEMBERSTACK_OPENROUTER_CHAT_THROTTLE_RETRIES` | `3` | int ≥ 0 | Retries of a chat call after HTTP 429, outside the work attempts. |
 | `REMEMBERSTACK_OPENROUTER_CHAT_UPSTREAM_OVERLOAD_MAX_RETRY_AFTER_S` | `30.0` | float > 0 | Longest wait before retrying an overloaded provider. |
 | `REMEMBERSTACK_OPENROUTER_INVALID_COMPLETION_CAPTURE_DIR` | unset | absolute path | Debug only: keep schema-invalid model answers as files. |
-| `REMEMBERSTACK_TYPESAFE_ROUTE` | `openrouter` | `openrouter`, `typesafe` | Who serves the `jev` fact engine. `openrouter` calls OpenRouter's System One endpoint with the deployment's OpenRouter key, base URL and ZDR setting, and ignores the TypeSafe key and base URL. `typesafe` calls TypeSafe's own API with the TypeSafe key. |
-| `REMEMBERSTACK_TYPESAFE_API_KEY` | unset | string | TypeSafe AI key, required with the `jev` fact engine on the `typesafe` route. Also read as `TYPESAFE_AI_API_KEY`. |
-| `REMEMBERSTACK_TYPESAFE_MODEL` | `jev-latest` | string | TypeSafe model. |
+| `REMEMBERSTACK_TYPESAFE_ROUTE` | `openrouter` | `openrouter`, `typesafe` | Who serves Jev, for the `jev` fact engine and for [identity convergence](#identity-convergence) whatever the fact engine. `openrouter` calls OpenRouter's System One endpoint with the deployment's OpenRouter key, base URL and ZDR setting, and ignores the TypeSafe key and base URL. `typesafe` calls TypeSafe's own API with the TypeSafe key. |
+| `REMEMBERSTACK_TYPESAFE_API_KEY` | unset | string | TypeSafe AI key, required on the `typesafe` route by the `jev` fact engine and by [identity convergence](#identity-convergence), whichever fact engine is selected. Also read as `TYPESAFE_AI_API_KEY`. |
+| `REMEMBERSTACK_TYPESAFE_MODEL` | `jev-latest` | string | TypeSafe model, also used by identity convergence. |
 | `REMEMBERSTACK_TYPESAFE_BASE_URL` | `https://api.typesafe.ai/v1` | URL | TypeSafe API address. |
 | `REMEMBERSTACK_TYPESAFE_TIMEOUT_S` | `30.0` | float | TypeSafe request timeout. |
 
@@ -22442,6 +22541,43 @@ See [File formats and converters](https://remember.dev/docs/self-hosting/convert
 | `REMEMBERSTACK_IMAGE_DESCRIPTION_MAX_DESCRIPTION_CHARS` | `16000` | int > 0 | Longest description. |
 | `REMEMBERSTACK_IMAGE_DESCRIPTION_MAX_TOKENS` | `4096` | int ≥ 1 | Output allowance of the description call. |
 | `REMEMBERSTACK_IMAGE_DESCRIPTION_LANE_CONCURRENCY` | `2` | int 1–2 | OCR and description in parallel (2) or in turn (1). |
+
+## Identity convergence
+
+The background job that decides whether two entities are one referent
+([Entities and identity](https://remember.dev/docs/concepts/entities#merges-and-reversibility)).
+It asks Jev through the System One route above, whatever
+`REMEMBERSTACK_FACT_ADJUDICATION_ENGINE` is, and runs only while the facts
+layer is on. Every number is a starting point.
+
+| Variable | Default | Type | Purpose |
+|---|---|---|---|
+| `REMEMBERSTACK_IDENTITY_AUTO_MERGE_ENABLED` | `false` | bool | Apply confident `same` verdicts as merges. Off: they become review proposals and no stored identity changes. Merged entities' facts are not consolidated in this release. |
+| `REMEMBERSTACK_IDENTITY_ASK_BOTH_ORDERS` | `false` | bool | Ask each pair in both record orders and keep only an answer both agree on. Each pair then takes two Jev calls instead of one. Changing it asks each pair again when it is next checked. |
+| `REMEMBERSTACK_IDENTITY_MERGE_THRESHOLD` | `0.95` | float 0–1 | Smallest probability of `same` that merges or proposes a merge. |
+| `REMEMBERSTACK_IDENTITY_DIFFERENT_THRESHOLD` | `0.90` | float 0–1 | Smallest probability of `different` that records a permanent "not the same" link. |
+| `REMEMBERSTACK_IDENTITY_HUB_DOCUMENT_CAP` | `3` | int ≥ 1 | An automatic merge is refused, and proposed instead, when both entities are mentioned in more than this many documents. |
+| `REMEMBERSTACK_IDENTITY_MAX_CLOSURE_MEMBERS` | `50` | int ≥ 1 | An automatic merge is refused, and proposed instead, when both entities' merged groups already hold more than this many entities. |
+| `REMEMBERSTACK_IDENTITY_NAME_CANDIDATES` | `10` | int ≥ 0 | Candidates nominated by similar or sound-alike spelling, per changed entity. |
+| `REMEMBERSTACK_IDENTITY_VECTOR_CANDIDATES` | `5` | int ≥ 0 | Candidates nominated by profile-embedding similarity, per changed entity. |
+| `REMEMBERSTACK_IDENTITY_VECTOR_MIN_SIMILARITY` | `0.80` | float | Cosine similarity a vector-nominated candidate needs. |
+| `REMEMBERSTACK_IDENTITY_ALIASES_PER_ENTITY` | `10` | int ≥ 0 | Alias spellings shown to Jev per record. |
+| `REMEMBERSTACK_IDENTITY_SOURCES_PER_ENTITY` | `3` | int ≥ 0 | Source sentences shown to Jev per record. |
+| `REMEMBERSTACK_IDENTITY_MAX_CHARS_PER_TEXT` | `400` | int ≥ 1 | Longest text shown to Jev; longer text is cut. |
+| `REMEMBERSTACK_IDENTITY_INTERVAL_S` | `60` | float > 0 | Seconds between runs while work is queued. |
+| `REMEMBERSTACK_IDENTITY_BATCH_ENTITIES` | `256` | int ≥ 1 | Queued entities checked per batch. |
+| `REMEMBERSTACK_IDENTITY_RUN_BUDGET_S` | `900` | float > 0 | A run opens no new batch and starts no new Jev call after this many seconds; pairs it did not ask wait for the next run. |
+| `REMEMBERSTACK_IDENTITY_JEV_CONCURRENCY` | `8` | int ≥ 1 | Jev calls in flight per run. |
+| `REMEMBERSTACK_IDENTITY_MAX_ATTEMPTS` | `8` | int ≥ 1 | Failed checks before a queued entity is parked. |
+| `REMEMBERSTACK_IDENTITY_MAX_BACKOFF_S` | `21600` | float > 0 | Longest wait before retrying a failed check; the wait starts at the interval and doubles. |
+
+Setting changes reach a pair when it is next checked, that is when one of
+its two entities' profiles next changes; this release does not re-check every
+pair when a setting changes. Changing the aliases, sources, text length or the
+order setting, the Jev model or the question version asks a pair again at that
+check. Changing a threshold, a guard or `AUTO_MERGE_ENABLED` asks nothing
+again: the stored probabilities are judged against the new values at that
+check.
 
 ## Operations
 
@@ -23333,6 +23469,33 @@ published as `rememberstack`.
 The engine is pre-1.0. A minor version can change the API; changes that
 need action from you are marked **Action needed**.
 
+## 0.22.11 (December 2026)
+
+**Object-store outages are reported more strictly.** The Python and
+TypeScript SDKs now validate the `object_store_unavailable` error envelope on
+every route before decoding anything else, including `/readiness`. A malformed
+envelope keeps its real HTTP status and gets no retry hint. On the server, the
+engine no longer follows S3 region redirects for any read or write, so a
+guarded write is sent at most once; `REMEMBERSTACK_MINIO_REGION` must match the
+region of every bucket. A conditional-write `409` is now reported as a
+transient `object_store_unavailable` outage, which the caller or the worker
+retries, instead of being treated as an object that already exists. A failed
+multipart-upload cleanup no longer hides the original error. Logs for
+forgetting, mount invalidation, archives and corpus publication and
+reconciliation no longer include provider messages or file names. For
+object-store outages and for failures in forgetting, corpus publication and
+corpus reconciliation, `remember ops inspect` (`last_error`) and Sentry show
+the exception class and metadata only; other failures still show the
+traceback.
+
+**Managed processing receipts can count tokens.** The engine can report
+processed input to a metered managed host as `o200k_base` token counts,
+without any document text. The tokenizer data ships with the engine and its
+image, so counting needs no network access. This reporting is off unless a
+managed deployment enables it; self-hosted processing and its results are
+unchanged. The release adds the `p9_62_0083` database migration, which
+`setup` applies as usual.
+
 ## 0.22.10 (December 2026)
 
 **Embedding jobs retry provider error replies.** On the hosted embedding route
@@ -24117,6 +24280,15 @@ absent from the current release; nothing here has a date.
   operation returns a whole original or historical representation; agents read passages through search and `adjacent_chunks`
   (a self-hosted engine can publish its sources as files, see
   [Filesystem views](https://remember.dev/docs/self-hosting/filesystem-views)).
+
+## Identity
+
+- **Reviewing identity proposals.** Identity convergence records merge
+  proposals in the review queue, but no API, CLI or MCP command lists or
+  decides them, or undoes a merge.
+- **Fact consolidation after a merge.** When two entities merge, their facts
+  are not compared with each other, so duplicates from both sides stay
+  visible under the survivor. Automatic merging is therefore off by default.
 
 ## Clients
 

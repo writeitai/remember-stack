@@ -56,6 +56,15 @@ absent from the current release; nothing here has a date.
   (a self-hosted engine can publish its sources as files, see
   [Filesystem views](/docs/self-hosting/filesystem-views)).
 
+## Identity
+
+- **Reviewing identity proposals.** Identity convergence records merge
+  proposals in the review queue, but no API, CLI or MCP command lists or
+  decides them, or undoes a merge.
+- **Fact consolidation after a merge.** When two entities merge, their facts
+  are not compared with each other, so duplicates from both sides stay
+  visible under the survivor. Automatic merging is therefore off by default.
+
 ## Clients
 
 - **Async Python client.** The `remember` package is synchronous only.

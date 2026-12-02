@@ -432,8 +432,10 @@ def test_typesafe_client_http_errors_raise_typesafe_provider_error() -> None:
         settings=TypeSafeSettings(route="typesafe", api_key="test-key"), client=client
     )
 
-    with pytest.raises(TypeSafeProviderError, match="TypeSafe returned 401"):
+    with pytest.raises(TypeSafeProviderError, match="TypeSafe returned 401") as error:
         ts_client.evaluate(model="jev-latest", state={}, questions={})
+    # the status tells a refusal of this request from an outage (D166 §7.3)
+    assert error.value.status_code == 401
 
 
 def test_typesafe_client_retries_on_429_then_succeeds(
@@ -489,11 +491,12 @@ def test_typesafe_client_retries_exhaustion_on_429_raises(
         settings=TypeSafeSettings(route="typesafe", api_key="test-key"), client=client
     )
 
-    with pytest.raises(TypeSafeProviderError, match="TypeSafe returned 429"):
+    with pytest.raises(TypeSafeProviderError, match="TypeSafe returned 429") as error:
         ts_client.evaluate(state={}, questions={})
 
     # Initial attempt + 3 retries = 4 attempts total
     assert call_count == 4
+    assert error.value.status_code == 429
 
 
 def test_typesafe_client_default_model_honored() -> None:

@@ -43,6 +43,9 @@ from rememberstack.model import UploadRecord
 from rememberstack.model.document_metadata import DocumentMetadata
 from rememberstack.model.documents import IngestPrincipal
 from rememberstack.model.documents import IngestPrincipalKind
+from rememberstack.model.metering import ManagedConversionEvidence
+from rememberstack.model.metering import ManagedDispatchAuthorization
+from rememberstack.model.metering import ManagedIngestMeasurementV4
 from rememberstack.model.metering import ManagedMeasurementDraft
 from rememberstack.spine.document_metadata import merge_converter_metadata_on
 from rememberstack.spine.document_metadata import observe_names_on
@@ -52,8 +55,10 @@ from rememberstack.spine.effective_time import declare_at_ingest_on
 from rememberstack.spine.effective_time import resolve_version_key_on
 from rememberstack.spine.forget import guard_forgotten_on
 from rememberstack.spine.forget import release_forgotten_on
+from rememberstack.spine.managed_metering import accepted_token_measurement_on
 from rememberstack.spine.managed_metering import measurement_state_on
 from rememberstack.spine.managed_metering import record_managed_measurement_on
+from rememberstack.spine.managed_metering import record_v4_conversion_on
 from rememberstack.spine.period_adjudication import request_window_review_on
 from rememberstack.spine.references import activate_extracted_on
 from rememberstack.spine.references import bind_pending_references_on
@@ -84,6 +89,15 @@ class DocumentCatalog:
         """The version's managed-meter delivery state; None before measurement."""
         with self._engine.connect() as connection:
             return measurement_state_on(connection=connection, version_id=version_id)
+
+    def accepted_token_measurement(
+        self, *, version_id: UUID
+    ) -> tuple[ManagedIngestMeasurementV4, ManagedDispatchAuthorization] | None:
+        """The version's immutable v4 approval, or None for a legacy version."""
+        with self._engine.connect() as connection:
+            return accepted_token_measurement_on(
+                connection=connection, version_id=version_id
+            )
 
     def record_measurement(
         self,
@@ -529,7 +543,11 @@ class DocumentCatalog:
             )
 
     def record_representation(
-        self, *, record: RepresentationRecord, metadata: DocumentMetadata | None = None
+        self,
+        *,
+        record: RepresentationRecord,
+        metadata: DocumentMetadata | None = None,
+        metering_evidence: ManagedConversionEvidence | None = None,
     ) -> None:
         """Insert one immutable conversion output and advance the version (D65).
 
@@ -541,6 +559,12 @@ class DocumentCatalog:
         identity as its mapping version.
         """
         with self._engine.begin() as connection:
+            if metering_evidence is not None:
+                record_v4_conversion_on(
+                    connection=connection,
+                    version_id=record.version_id,
+                    evidence=metering_evidence,
+                )
             connection.execute(_INSERT_REPRESENTATION, record.model_dump(mode="json"))
             connection.execute(
                 _MARK_VERSION_STRUCTURING,

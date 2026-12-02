@@ -486,3 +486,52 @@ def test_readiness_reports_the_checked_fact_settings(
 
     assert bindings["systemone_route"] == "openrouter"
     assert bindings["fact_adjudication"] == "jev-latest"
+
+
+@pytest.mark.parametrize("engine", ("jev", "prompt"))
+def test_identity_convergence_uses_the_primary_jev_client_only(
+    monkeypatch: pytest.MonkeyPatch, engine: str
+) -> None:
+    """D166 §7.3: identity asks Jev whatever the fact engine, never the backup."""
+    from rememberstack.adapters.typesafe import TypeSafeSystemOneClient
+    from rememberstack.workers import ConvergeIdentitiesHandler
+
+    monkeypatch.setenv("REMEMBERSTACK_FACT_ADJUDICATION_ENGINE", engine)
+    monkeypatch.setenv("REMEMBERSTACK_TYPESAFE_ROUTE", "openrouter")
+    monkeypatch.setenv("REMEMBERSTACK_TYPESAFE_BACKUP", "openai_decisions")
+    monkeypatch.setenv("REMEMBERSTACK_OPENAI_DECISIONS_API_KEY", "native-key")
+    profile = SelfHostProfile.from_settings(_settings())
+    try:
+        convergence = profile.identity_convergence()
+        handler = profile._handler(stage=PipelineStage.CONVERGE_IDENTITIES)  # noqa: SLF001
+    finally:
+        profile.close()
+    systemone = convergence._systemone  # noqa: SLF001
+    assert type(systemone) is TypeSafeSystemOneClient
+    systemone.close()
+    assert isinstance(handler, ConvergeIdentitiesHandler)
+    assert convergence.settings.auto_merge_enabled is False
+
+
+def test_identity_without_a_known_route_fails_its_task_not_the_profile() -> None:
+    """A provider whose OpenRouter policy is unknown still serves other stages."""
+    from unittest.mock import MagicMock
+
+    import sqlalchemy
+
+    from rememberstack.adapters.typesafe import ConfigurationError
+
+    engine = sqlalchemy.create_engine("postgresql+psycopg://unused@127.0.0.1:1/none")
+    try:
+        profile = SelfHostProfile(
+            settings=SelfHostSettings(deployment_id=UUID(int=149)),
+            engine=engine,
+            raw_store=MagicMock(),
+            artifact_store=MagicMock(),
+            corpusfs_store=MagicMock(),
+            model_provider=MagicMock(),
+        )
+        with pytest.raises(ConfigurationError, match="OpenRouter settings"):
+            profile.identity_convergence()
+    finally:
+        engine.dispose()

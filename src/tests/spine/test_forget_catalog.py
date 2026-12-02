@@ -427,6 +427,9 @@ _OTHER_TABLES: dict[str, str] = {
     "review_queue": "swept: reviews of the document's facts deleted",
     "fact_window_review_attempts": "swept: attempts on swept facts deleted",
     "resolution_exclusions": "swept: reasons of touched entity pairs cleared",
+    "identity_check_requests": "kept: content-free entity ids awaiting a D166 identity check",
+    "identity_pair_verdicts": "kept: content-free D166 pair verdicts (ids, hashes, probabilities)",
+    "identity_convergence_generations": "unrelated: D166 convergence generation hash",
     "content_objects": "swept: originals no surviving version uses are retired",
     "knowledge_artifacts": "swept: citing compiled pages marked stale and rebuilt",
     "knowledge_compilations": "swept: compilations of rebuilt pages deleted",
@@ -740,7 +743,7 @@ def test_shared_survivor_profile_rebuild_removes_forgotten_phrase(
     seeded_engine: Engine,
 ) -> None:
     """A shared entity's profile is cleared and rebuilt from what survives."""
-    from rememberstack.spine.clustering import apply_merge
+    from rememberstack.spine.identity_merges import apply_merge
 
     old_input = f"Shared\n{_TOKEN}\nshared observation"
     with seeded_engine.begin() as connection:
@@ -785,7 +788,10 @@ def test_shared_survivor_profile_rebuild_removes_forgotten_phrase(
     assert {_SHARED_ENTITY_ID, _MERGED_SURVIVOR_ID} <= set(findings.profile_entity_ids)
     provider = FakeModelProvider()
     refresh = EntityProfileRefresher(
-        engine=seeded_engine, model_provider=provider, embedding_model="profile-test"
+        identity_interval_s=60.0,
+        engine=seeded_engine,
+        model_provider=provider,
+        embedding_model="profile-test",
     ).refresh_many(
         deployment_id=_DEPLOYMENT_ID,
         entity_ids=findings.profile_entity_ids,
@@ -2784,3 +2790,118 @@ def test_a_fresh_rationale_is_cleared_without_keeping_the_forget_erasing(
             {"d": decision},
         ).scalar_one()
     assert "rationale" not in features
+
+
+def _wait_for_an_advisory_lock_wait(engine: Engine) -> None:
+    """Return once some backend waits for an advisory lock (no timing assumption)."""
+    import time
+
+    limit = time.monotonic() + 30.0
+    while time.monotonic() < limit:
+        with engine.connect() as connection:
+            if connection.execute(
+                text(
+                    "SELECT EXISTS (SELECT 1 FROM pg_locks"
+                    " WHERE locktype = 'advisory' AND NOT granted)"
+                )
+            ).scalar_one():
+                return
+        time.sleep(0.02)
+    raise AssertionError("no backend started waiting for the identity epoch")
+
+
+def test_a_merge_and_a_sweep_serialize_on_the_identity_epoch(
+    seeded_engine: Engine,
+) -> None:
+    """D166 §12: the sweep takes the identity epoch shared after the lineage's
+    forget record and before any entity or review row; a merge takes it
+    exclusively. Either order completes without 40P01: a sweep started under
+    an open merge waits for it holding no entity row, and a merge started
+    while the sweep holds the epoch waits for the sweep."""
+    from concurrent.futures import ThreadPoolExecutor
+    import threading
+
+    from sqlalchemy import event
+
+    from rememberstack.model import MergeApplicationError
+    from rememberstack.spine.identity_merges import apply_merge
+
+    forget = _hide(engine=seeded_engine)
+    catalog = ForgetCatalog(engine=seeded_engine)
+
+    def merge(connection: Connection, *, absorbed: UUID) -> None:
+        apply_merge(
+            connection=connection,
+            deployment_id=_DEPLOYMENT_ID,
+            survivor_id=_SHARED_ENTITY_ID,
+            absorbed_id=absorbed,
+            trigger_lemmas=[],
+            evidence={"basis": "test"},
+            blast_radius=1,
+            decided_by="human",
+        )
+
+    # 1. A merge (the absorbed entity is the one the sweep retires) holds the
+    # epoch: the sweep waits for it.
+    # On a failed assertion the open merge is rolled back before the pool is
+    # joined, so a sweep blocked on its rows fails fast instead of hanging.
+    with seeded_engine.connect() as merging:
+        merge(merging, absorbed=_EXCLUSIVE_ENTITY_ID)
+        pool = ThreadPoolExecutor(max_workers=1)
+        try:
+            swept = pool.submit(catalog.sweep_postgres, forget=forget)
+            _wait_for_an_advisory_lock_wait(seeded_engine)
+            assert not swept.done()
+            merging.commit()
+            swept.result(timeout=60)
+        finally:
+            if merging.in_transaction():
+                merging.rollback()
+            pool.shutdown(wait=True)
+
+    # 2. The sweep holds the epoch: a merge waits for it.
+    reached, release = threading.Event(), threading.Event()
+    sweeper: list[int] = []
+
+    def pause(conn: object, cursor: object, statement: str, *args: object) -> None:
+        del conn, cursor, args
+        if (
+            sweeper
+            and threading.get_ident() == sweeper[0]
+            and "identity-epoch" not in statement
+            and "pg_advisory_xact_lock_shared" not in statement
+            and not reached.is_set()
+            and "forgets" not in statement
+        ):
+            reached.set()
+            assert release.wait(60)
+
+    def sweep() -> object:
+        sweeper.append(threading.get_ident())
+        return catalog.sweep_postgres(forget=forget)
+
+    event.listen(seeded_engine, "before_cursor_execute", pause)
+    pool = ThreadPoolExecutor(max_workers=2)
+    try:
+        swept = pool.submit(sweep)
+        assert reached.wait(60)  # past its epoch lock, before entity rows
+
+        def merge_control() -> None:
+            with seeded_engine.begin() as connection:
+                merge(connection, absorbed=_CONTROL_ENTITY_ID)
+
+        merged = pool.submit(merge_control)
+        _wait_for_an_advisory_lock_wait(seeded_engine)
+        assert not merged.done()
+        release.set()
+        swept.result(timeout=60)
+        try:
+            merged.result(timeout=60)
+        except MergeApplicationError:  # the sweep may have retired an entity
+            pass
+    finally:
+        # Released before the pool is joined: a paused sweep never outlives a
+        # failed assertion.
+        release.set()
+        pool.shutdown(wait=True)
+        event.remove(seeded_engine, "before_cursor_execute", pause)

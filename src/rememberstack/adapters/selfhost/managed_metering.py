@@ -5,16 +5,19 @@ from __future__ import annotations
 import httpx
 from pydantic import SecretStr
 
+from rememberstack.core.metering import canonical_v4_receipt_bytes
 from rememberstack.model.metering import ManagedDocumentVersionOutcome
 from rememberstack.model.metering import ManagedIngestMeasurement
+from rememberstack.model.metering import MeasurementReceipt
 from rememberstack.model.metering import MeterAdmissionResult
 from rememberstack.model.metering import MeterReceiptConflict
 from rememberstack.model.metering import MeterReceiptUnauthorized
 from rememberstack.model.metering import MeterReceiptUnavailable
+from rememberstack.model.metering import OutcomeReceipt
 
 
 class ControlPlaneMeterReceipts:
-    """Deliver v3 receipts with a deployment-scoped ``umc_mi_`` bearer."""
+    """Deliver immutable receipts with a deployment-scoped ``umc_mi_`` bearer."""
 
     def __init__(
         self,
@@ -30,13 +33,10 @@ class ControlPlaneMeterReceipts:
         self._client = httpx.Client(timeout=timeout_s, transport=transport)
 
     def admit_measurement(
-        self, *, measurement: ManagedIngestMeasurement
+        self, *, measurement: MeasurementReceipt
     ) -> MeterAdmissionResult:
         """Post one canonical measurement and validate its stable decision."""
-        body = self._post(
-            path="/processed-input/measurements",
-            payload=measurement.model_dump(mode="json"),
-        )
+        body = self._post(path="/processed-input/measurements", receipt=measurement)
         try:
             return MeterAdmissionResult.model_validate(body)
         except ValueError as error:
@@ -44,24 +44,28 @@ class ControlPlaneMeterReceipts:
                 "meter admission returned an invalid decision"
             ) from error
 
-    def acknowledge_outcome(self, *, outcome: ManagedDocumentVersionOutcome) -> None:
+    def acknowledge_outcome(self, *, outcome: OutcomeReceipt) -> None:
         """Post one terminal receipt and require an explicit acknowledgement."""
-        body = self._post(
-            path="/processed-input/outcomes", payload=outcome.model_dump(mode="json")
-        )
+        body = self._post(path="/processed-input/outcomes", receipt=outcome)
         if body.get("acknowledged") is not True:
             raise MeterReceiptUnavailable("meter outcome returned no acknowledgement")
 
-    def _post(self, *, path: str, payload: dict[str, object]) -> dict[str, object]:
+    def _post(
+        self, *, path: str, receipt: MeasurementReceipt | OutcomeReceipt
+    ) -> dict[str, object]:
         """Post an allowlisted receipt shape without logging request material."""
-        forbidden = {"content", "text", "filename", "source_uri", "content_hash"}
-        if forbidden.intersection(payload):
-            raise RuntimeError("meter receipt contains a forbidden content field")
+        legacy = isinstance(
+            receipt, (ManagedIngestMeasurement, ManagedDocumentVersionOutcome)
+        )
         try:
             response = self._client.post(
                 f"{self._base_url}{path}",
-                headers={"Authorization": self._authorization},
-                json=payload,
+                headers={
+                    "Authorization": self._authorization,
+                    "Content-Type": "application/json",
+                },
+                json=receipt.model_dump(mode="json") if legacy else None,
+                content=None if legacy else canonical_v4_receipt_bytes(receipt=receipt),
             )
         except (httpx.TimeoutException, httpx.HTTPError) as error:
             raise MeterReceiptUnavailable("meter ingest unavailable") from error

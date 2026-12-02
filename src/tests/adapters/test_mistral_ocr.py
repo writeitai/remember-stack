@@ -28,6 +28,7 @@ from rememberstack.model import ConversionError
 from rememberstack.model import ConversionResult
 from rememberstack.model import ConverterLaneError
 from rememberstack.model import ProviderCallError
+from rememberstack.model.metering import ManagedPdfMeterProfile
 from tests.adapters.test_document_family_converters import _pdf
 
 _PNG_BYTES = b"\x89PNG-fake-payload"
@@ -101,11 +102,16 @@ _RAW_RESPONSE: dict[str, object] = {
 
 
 def _converter(
-    handler: httpx.MockTransport | None = None, **overrides: object
+    handler: httpx.MockTransport | None = None,
+    *,
+    managed_pdf_profile: ManagedPdfMeterProfile | None = None,
+    **overrides: object,
 ) -> MistralOcrConverter:
     """One converter over a mock transport — no network, no env key."""
     settings = MistralOcrSettings(api_key="test-key", **overrides)  # type: ignore[arg-type]
-    converter = MistralOcrConverter(settings=settings)
+    converter = MistralOcrConverter(
+        settings=settings, managed_pdf_profile=managed_pdf_profile
+    )
     if handler is not None:
         converter._client = httpx.Client(  # noqa: SLF001 - test seam
             base_url=settings.base_url, transport=handler
@@ -315,6 +321,34 @@ def test_pdf_metering_uses_source_pages_and_empty_page_has_status() -> None:
         for entry in result.source_map
         if entry.locators[0].kind == "page"
     } == {1, 2}  # pyright: ignore[reportAttributeAccessIssue]
+
+
+def test_managed_pdf_response_cap_preserves_landed_provider_cost() -> None:
+    calls = []
+
+    def handle(request: httpx.Request) -> httpx.Response:
+        calls.append(request)
+        assert request.headers["Accept-Encoding"] == "identity"
+        return httpx.Response(200, content=b" " * 513)
+
+    converter = _converter(
+        httpx.MockTransport(handle),
+        managed_pdf_profile=ManagedPdfMeterProfile(
+            max_source_bytes=100_000,
+            max_pages=2,
+            max_tokens_per_page=32,
+            max_ocr_response_bytes=512,
+        ),
+    )
+    with pytest.raises(
+        ConverterLaneError, match="d123_ocr_response_byte_limit"
+    ) as failure:
+        converter.convert(
+            content=_pdf(pages=["text layer", None]), mime="application/pdf"
+        )
+    assert len(calls) == 1
+    assert not failure.value.retryable
+    assert failure.value.usage_events[0].usage.cost_usd == Decimal("0.002")
 
 
 def test_missing_pdf_ocr_page_is_typed_and_preserves_metered_usage() -> None:
