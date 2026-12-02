@@ -436,7 +436,9 @@ write a cannot-link) until measured:
    surname) and hard positives (nickname, possessive, inflection, abbreviation,
    thin-profile fragment). Labels are human-adjudicated, never produced by Jev
    (D22's circularity rule). Starting size: ≥ 200 pairs, ≥ 60 `same`, ≥ 100 hard
-   `different`. Public-content pairs are checked in as a benchmark fixture; a private
+   `different` (*superseded by design §11 items 1 and 4*: ≥ 300 pairs with ≥ 150
+   `same`, and the guarded stratum's own sizes, because a 0.97 Wilson bound needs at
+   least 125 qualifying pairs). Public-content pairs are checked in as a benchmark fixture; a private
    deployment may add its own labels to its `golden_pairs` table, and only aggregate
    results leave it.
 2. **Measure.** Run the exact question version and model over every labelled pair,
@@ -570,10 +572,12 @@ alternatives; each line names the choice and why.
 - **Rename the stored actor `human` vs keep it.** Keep `human`, redefined as "an
   explicit decision recorded by a principal": a rename breaks D160 expand-only
   compatibility and rolls the `memory_v1` surface hash for a wording change.
-- **Reinstate retired explicit links by writes vs read them as standing.** Read-time
-  standing: a retired explicit link binds again whenever its entities lie in different
-  closures. Reinstatement writes missed entities split off earlier, could re-effect a
-  link inside a closure a later merge joined, and raced with automatic rewrites.
+- **Reinstate retired explicit links by writes, or read them as standing, vs never
+  retire explicit rows.** Never retire them: an explicit merge retires only automatic
+  rows, and no row is consulted inside one closure, so an explicit keep-apart binds
+  again by itself once explicit reversals separate its entities — with neither
+  reinstatement writes nor a retired-row read rule, and no downgrade or rolling-upgrade
+  residual.
 - **LIFO-only unmerge vs reversing any merge.** Any merge is reversible, sibling and
   interior alike: LIFO would refuse the common sibling case the star rule produces.
   Its fact consolidation scope is kept to the reversed merge's own items. A rule that

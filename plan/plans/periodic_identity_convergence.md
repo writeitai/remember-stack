@@ -84,11 +84,14 @@ waits for review.
 - **Standing cannot-links** (the full rule is design §2; used by §5 step 3 and
   §8.1–§8.3): nomination, the merge transaction, the dry run and the guard-refusal
   query probe two different closures and treat as excluding an explicit (`human`) row
-  whether effective or retired by an explicit merge, an effective `supported_different`
-  row, and an effective automatic `pair_different` row only while its verdict stands
-  (`choice = different`, `p_different ≥` the current threshold, the current `model`,
-  `question_version` and `state_fingerprint`, both profile hashes current, both
-  entities active). Read-time only: no write, lock or constraint, and it covers
+  (always effective: explicit rows are never retired) and an effective
+  `supported_different` row; **nomination alone** also excludes on an effective
+  automatic `pair_different` row while its verdict stands (`choice = different`,
+  `p_different ≥` the current threshold, the current `model`, `question_version` and
+  `state_fingerprint`, both profile hashes current, both entities active) — the other
+  readers only ever see a pair whose verdict says `same`, where that arm cannot hold.
+  An explicit merge retires only automatic rows (`supported_different`,
+  `pair_different`). Read-time only: no write, lock or constraint, and it covers
   slice-1 verdict rows. Automatic upserts keep slice 1's predicate (`basis <> 'human'
   AND (NOT is_effective OR basis = 'legacy_binary')`), so automation never rewrites a
   `human` row; a `different` on such a pair records its outcome with no link write.
@@ -125,8 +128,8 @@ waits for review.
   (`_RESTORE_ABSORBED` must match exactly one row); it locks its entities and the live
   root ascending `FOR NO KEY UPDATE`, stamps `principal_id` on the reversal row, clears
   the live root's and the restored entity's profiles in its transaction, writes its
-  `(survivor, absorbed)` explicit cannot-link (explicit rows the reversed merge
-  retired need no write: they stand again once their entities are separate), queues
+  `(survivor, absorbed)` explicit cannot-link (explicit rows are never retired, so they
+  bind again with no write once their entities are separate), queues
   the live roots, returns the existing reversal (`already_reversed: true`) for a reversed
   merge, refuses a reversal row's id, reports `snapshot_erased: true` for a snapshot
   forget scrubbed, and records kept cross-identity supersessions
@@ -134,12 +137,11 @@ waits for review.
   review items: remove `_flag_ripple` and its `split_cluster` writes. Forget's
   merge-event scrub strips `kept_supersessions` entries that name a fact it erases
   (design §12, test 17's case). Its consolidation
-  reversals — of the reversed merge's own items only (§8.4, §8.5.4) — and the merge
-  list's read-time `kept_by_other_merges` have nothing to act on until slice 3 creates
-  consolidation items. Every `merge_events` insert (`apply_merge`, the reversal row)
+  reversals — of the reversed merge's own items only (§8.4, §8.5.4) — have nothing to
+  act on until slice 3 creates consolidation items. Every `merge_events` insert (`apply_merge`, the reversal row)
   writes `decided_at = clock_timestamp()` after taking the identity epoch, the merge
   order the frozen sides use (design §8.5.1). Automatic writers never rewrite an
-  explicit row, effective or retired. The HTTP, CLI and MCP surface is slice 4.
+  explicit row, and explicit rows are never retired. The HTTP, CLI and MCP surface is slice 4.
 - **Remove `ReviewQueue.decide_merge`** and its `merge_cluster` handling. No public
   surface calls it (checked: no HTTP route, CLI command, MCP tool, Python SDK method or
   TypeScript contract), so nothing is removed from the public surface.
@@ -198,15 +200,13 @@ waits for review.
   own table (the two principal ones take `ingest_principals` first, then their table,
   since dropping the foreign key also locks it; a decision in flight may meet them in a
   `40P01`, retried by its caller, the downgrade rerun): the `merge_events` one refuses
-  while a `principal_id` is recorded, the
-  `resolution_exclusions` one while a `principal_id` is recorded or any retired
-  `human` row exists (in the style of `0084`'s fenced guard); both predicates are
-  first checked read-only by the autocommit revision's downgrade, the first one run, so
-  a refused store is left untouched; otherwise each drops what it added
-  and restores the previous comments. No change to the migration runner.
+  while a `principal_id` is recorded, and so does the `resolution_exclusions` one (in
+  the style of `0084`'s fenced guard; an operator clears a refusal by nulling the
+  principals with an explicit statement, or does not downgrade); otherwise each drops
+  what it added and restores the previous comments. No change to the migration runner.
 - Tests (§15): add the outcome-table and failure-precedence unit items, the in-flight
-  metering and release-mapping unit items, PostgreSQL items 5 (effective vs retired
-  explicit rows, standing links), 6 (star rule with the outcome log), 7 (guarded merge,
+  metering and release-mapping unit items, PostgreSQL items 5 (explicit rows never retired
+  or rewritten, standing links), 6 (star rule with the outcome log), 7 (guarded merge,
   dry run, refusal query), 8 (skips, the verdict-row lock and compare-and-set, the
   reached set), 11(a) (explicit decisions and unmerge at the spine), 12 (retirement and
   reseed), 14, the `kept_supersessions` case of item 17 (the rest of 17 needs
@@ -238,8 +238,8 @@ waits for review.
   resetting `failed_attempts`, `last_error_code`, `retry_after` and `parked_at`,
   enqueues a slot), then per-item reversals of its own items, newest completed first,
   with single-fact repairs, within the in-call budget; the job drains the rest, reported
-  as `pending` (§8.5.4). The merge list derives `kept_by_other_merges` at read time,
-  capped with `truncated`. Sides are frozen to the merge event (§8.5.1) for candidates and
+  as `pending` (§8.5.4); a run drains due requested reversals before open items
+  (§4.2). Sides are frozen to the merge event (§8.5.1) for candidates and
   the guard; the item apply's side guard (§8.5.3 step 1) drops an open item whose
   incoming fact an unmerge of another merge detached (`dropped`, `side_detached`) and
   re-asks one whose stored target alone left; a per-item reversal locks its item row,
@@ -253,7 +253,7 @@ waits for review.
 - `--until-settled` waits for open and parked items, requested reversals and
   pending, running or failed consolidation repairs, and fails on a dead-lettered one; `inspect` reports them.
 - Tests: design §15 PostgreSQL items 11(b), 15, 16 (own-items-only reversal, the
-  retry-state reset, the read-time `kept_by_other_merges`, the side guard and the
+  retry-state reset, other merges' items left unchanged, the side guard and the
   object-side `kept` rule), 17
   (consolidation-item erasure in every order) and 18, and load test (c);
   `test_reuse_lifecycle.py` stays green.

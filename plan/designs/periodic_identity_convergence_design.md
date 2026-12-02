@@ -104,10 +104,10 @@ of 15 measured proposals were related-but-distinct pairs). See the
   entities' closures apart. It is only ever consulted between two different closures
   (nomination, the merge transaction and the §8.3 query probe the cross product of two
   roots' members), and there:
-  - an explicit (`human`) row always stands, whether it is effective or was retired by
-    an explicit merge: an explicit merge retires the links between the closures it
-    joins, and once their entities lie in different closures again — which only
-    explicit reversals can bring about — the older explicit decision binds again;
+  - an explicit (`human`) row always stands: explicit rows are never retired (§8.4),
+    so it is always effective; inside one closure no row is consulted, so an explicit
+    merge of its two closures needs no change to it, and once explicit reversals put
+    its entities in different closures again it binds again;
   - a `supported_different` row stands while it is effective;
   - an automatic `pair_different` row stands only while it is effective and its verdict
     stands. This arm is evaluated by **nomination only** (§5 step 3): a standing
@@ -462,9 +462,11 @@ against its richer profile, which is the point of the rule. A pair the guards re
 (`guard_refused`, §8.2) has reached its outcome. A request whose check had any failed
 Jev call is not completed either; it is retried under §4.3.
 
-After its verdict batches, and under the same budget, the run drains due fact
-consolidation items, oldest first (§8.5.2–8.5.3), then due requested reversals of
-unmerged merges (§8.5.4), then performs the §4.1 final check.
+After its verdict batches, and under the same budget, the run drains due requested
+reversals of unmerged merges first (§8.5.4), then due fact consolidation items, oldest
+first (§8.5.2–8.5.3), then performs the §4.1 final check. Reversals go first so a run
+never folds another merge's open item onto a fact whose earlier fold a pending
+reversal is about to undo (the chained-fold residual, §8.5.4).
 
 If any Jev call fails with a provider-availability error after the adapter's bounded
 retries, the run submits no further call, finishes the current batch's writes and
@@ -544,8 +546,7 @@ Nomination is recall-oriented, cheap and indexed. It never decides.
    without a current published profile, and pairs with a **standing cannot-link**
    (§2) between **any member of one closure and any member of the other**.
    Cannot-links are recorded between the entities that existed when they were written;
-   after one of them is absorbed into another root, an explicit link (effective, or
-   retired by an explicit merge whose closures were separated again) or an effective
+   after one of them is absorbed into another root, an explicit link or an effective
    `supported_different` link still binds the whole closure, while an automatic
    `pair_different` link stops standing once either entity's profile changes, the
    verdict key changes or either entity is absorbed (it is no longer `active`, and its
@@ -932,8 +933,8 @@ current state. A superseded answer therefore never overwrites a newer verdict or
 a cannot-link. (A profile publication also bumps the changed entity's own
 request.)
 
-Automatic `pair_different` cannot-links never rewrite an explicit (`human`) row,
-effective or retired, and never an effective row of any basis; they may revalidate only
+Automatic `pair_different` cannot-links never rewrite an explicit (`human`) row, and
+never an effective row of any basis; they may revalidate only
 an ineffective automatic or legacy row (the upsert's predicate: `basis <> 'human' AND
 (NOT is_effective OR basis = 'legacy_binary')`). A `different` verdict on a
 pair whose row is explicit records its `pair_different` outcome with no link write: the
@@ -1060,9 +1061,8 @@ The merge phase works on the run's merge-worthy pairs with these rules:
    closure sizes — can change without any profile or alias change (a document added
    to a root's closure whose facts change nothing salient, or a forget); a refusal is
    not re-evaluated until the next check of either root reuses the cached verdict.
-6. **Explicit cannot-links.** The job never merges across a standing explicit
-   cannot-link — effective, or retired by an explicit merge whose closures were later
-   separated (§2, §8.4); like every standing cannot-link it removes the pair from
+6. **Explicit cannot-links.** The job never merges across an explicit cannot-link
+   (§2, §8.4); like every standing cannot-link it removes the pair from
    nomination (§5 step 3), and the merge transaction re-checks it.
 
 Each merge is one transaction:
@@ -1182,7 +1182,7 @@ WITH RECURSIVE refused AS MATERIALIZED (
     AND v.choice = 'same'                -- still a merge-worthy verdict
     AND v.p_same >= :merge_threshold
     AND (CAST(:guarded_merge_accept AS double precision) IS NULL
-         OR v.p_same < :guarded_merge_accept)
+         OR v.p_same < CAST(:guarded_merge_accept AS double precision))
     AND v.model = :model                 -- under the current verdict key
     AND v.question_version = :question_version
     AND v.state_fingerprint = :state_fingerprint
@@ -1210,8 +1210,8 @@ WHERE NOT EXISTS (                    -- a standing cannot-link (§2) settles th
    AND x.entity_id_low = least(low_member.entity_id, high_member.entity_id)
    AND x.entity_id_high = greatest(low_member.entity_id, high_member.entity_id)
   WHERE low_member.root_id = refused.entity_id_low
-    AND (x.basis = 'human'                -- effective or retired: different closures here
-         OR (x.basis = 'supported_different' AND x.is_effective))
+    AND x.is_effective                    -- explicit rows are always effective
+    AND x.basis IN ('human', 'supported_different')
     -- no pair_different arm: a refused pair's verdict says `same`, so it cannot hold (§2)
 );
 ```
@@ -1269,31 +1269,25 @@ cannot-link and merge also records the caller's `principal_id`, NULL without tru
 attribution (below).
 
 **The newest explicit decision wins; automatic decisions never overwrite an explicit
-one, effective or retired.** The rules that make this hold:
+one.** The rules that make this hold:
 
 - Explicit cannot-links are written with an **unconditional** upsert: an existing row
   for the pair, automatic (`supported_different`, `pair_different`, `legacy_binary`) or
   explicit, becomes `basis = human`, `created_by = human`, effective, with the new
   `principal_id` and reason; its retirement columns and its automatic provenance
   (`source_decision_id`, `source_resolver_version`) are cleared.
-- Automatic cannot-link writers never rewrite an explicit row, effective or retired,
-  and never an effective row of any basis (§8.1).
-- The job never merges across a standing explicit cannot-link (§8.2 rule 6).
-- An explicit merge retires every **effective** cannot-link between the two closures
-  it joins (`WHERE is_effective`), explicit ones included (`is_effective = false`,
-  `retired_at`, `retired_by_decision_id` naming the merge event): the merge is the
-  newer explicit decision. Rows already retired keep their earlier retirement, and
-  ineffective legacy rows are not touched.
-- **A retired explicit row binds again once its entities are separate.** Nothing
-  re-effects it: it is read as standing (§2) whenever its two entities lie in different
-  closures. While the merge that joined them stands they share one closure and the row
-  is not consulted; they can be separated again only by explicit reversals — an unmerge
-  or a `keep_apart`, of that merge or of another merge on the path between them — and
-  from then on the older explicit decision keeps their closures apart, with no write,
-  whatever order the reversals ran in and whichever entity was split off first. A
-  later explicit merge that joins them again overrides it again the same way. Because
-  automatic writers never rewrite an explicit row (§8.1), no automatic decision can
-  erase it while it is retired.
+- Automatic cannot-link writers never rewrite an explicit row, and never an effective
+  row of any basis (§8.1).
+- The job never merges across an explicit cannot-link (§8.2 rule 6).
+- An explicit merge retires every **effective automatic** cannot-link
+  (`supported_different`, `pair_different`) between the two closures it joins
+  (`is_effective = false`, `retired_at`, `retired_by_decision_id` naming the merge
+  event). **Explicit rows are never retired:** they stay effective. Inside the merged
+  closure no row is consulted (§2), so the merge overrides an explicit keep-apart
+  between its closures without touching it; if explicit reversals later put the two
+  entities in different closures again, the older explicit decision binds again, with
+  no write, whatever order the reversals ran in. Rows already retired keep their
+  retirement, and ineffective legacy rows are not touched.
 
 **`decide_pair`.** One spine operation records an explicit pair decision:
 
@@ -1412,8 +1406,9 @@ member-local profile, reverses fact consolidation (below), and queues the
 **live roots** of both sides — the survivor's live root and the absorbed entity, never
 a merged row. Without the cannot-link the job would re-ask the pair, receive `same`
 again and re-merge what the caller just undid. `keep_apart` reuses all of this except
-that cannot-link (above). Explicit rows the reversed merge retired need no write: once
-the reversal separates their entities they stand again (§2, above).
+that cannot-link (above). Explicit rows between the two sides need no write: they were
+never retired, so once the reversal separates their entities they bind again (§2,
+above).
 
 **One rule for every merge shape.** The reversed merge need not be the newest merge of
 its component, nor its survivor a root: a sibling merge (the anchor absorbed B, then
@@ -1434,10 +1429,8 @@ needed. Two consequences are named residuals, reported rather than repaired:
 - **Another merge's completed folds.** Another merge's completed folds and caps that
   touched a fact of D — a sibling's (A later absorbs C and folds C's fact into B's) or
   a later absorber's (Z absorbs A∪B and caps B's fact) — stay where they are when B is
-  split off. Nothing is stored for them: the merge list derives them when it reads the
-  reversed merge's entry, as `kept_by_other_merges` (§8.5.4), so the report always
-  reflects the current state. They are undone only if that other merge is itself
-  reversed.
+  split off. They are undone only if that other merge is itself reversed; nothing
+  records them beyond that merge's own per-item state (§8.5.4).
 - **Chained folds** (§8.5.4): the reversed merge's own item whose applications a later
   fold moved on records `kept`.
 
@@ -1491,18 +1484,10 @@ attribution obtains it (ingest principal design §2.3–§2.4): the
 request carries full `write` authority; the pair is upserted to its typed
 `ingest_principals` row in **its own short transaction, committed before** the
 decision's transaction takes the identity epoch, and the decision then carries only
-the resulting `principal_id`. The read-only refusals run first, before the upsert, so
-a refused call leaves no principal row behind: `decide_pair`'s identical, unknown,
-retired and unrooted ids and its eventless path edge, and unmerge's unknown id,
-reversal row, already-reversed merge (which returns the existing reversal) and check
-3 (the absorbed entity's redirect to the survivor and the survivor's live root). The
-same checks run again inside the decision under the epoch. **Residual:** when a
-concurrent decision changes the answer between the read-only pass and the epoch — a
-merge reversed, an entity retired — the decision is refused under the epoch after the
-upsert committed, and the principal row it upserted stays without a reference; it is
-the caller's own principal, carries no document content, and is reused by its next
-call. The upsert's exclusive row
-lock is therefore never held together with the epoch or any entity, verdict or
+the resulting `principal_id`. **Residual:** a decision refused after the
+upsert leaves the upserted principal row without a reference; it is the caller's own
+principal, carries no document content, and is reused by its next call. The upsert's
+exclusive row lock is never held together with the epoch or any entity, verdict or
 exclusion lock; inside the decision only the foreign key's `FOR KEY SHARE` on the
 principal row is taken, with the first principal-bearing write (§12). A
 principal deleted in between makes the decision fail on the foreign key, writing
@@ -1516,8 +1501,7 @@ person-grain forget: there is no forget record, sweep or re-ingest guard for pri
 row is removed only by a raw `DELETE` outside the engine; its `ON DELETE SET NULL`
 cascade updates exclusion and merge-event rows in no key order and without the
 identity epoch, so it may meet a decision in a lock cycle and end in `40P01`, and its
-caller retries it. An engine delete path, if one is added, nulls these references
-itself first, under the identity epoch with exclusion rows in key order.
+caller retries it.
 
 **Schema and migration.** Separate revisions, so a retry never re-runs committed DDL
 (D161) and **no revision waits for a lock on one hot table while holding a lock on
@@ -1585,22 +1569,19 @@ Ingest attribution stalls while that lock is held. An explicit decision in fligh
 has written the table and then takes its principal key share takes the two in the
 other order, so it can meet such a downgrade in a cycle and one of them ends in
 `40P01`: the decision's caller retries, and the downgrade, a rare operator action that
-rolls back whole, is run again. The `merge_events` downgrade refuses while
-any of its rows records a `principal_id`; the `resolution_exclusions` downgrade
-refuses while any of its rows records a `principal_id` and while **any** retired
-`human` row exists, whatever its entities' closures are now — the previous release
-reads only effective rows and writes no cannot-link on unmerge, so after a later
-unmerge it would merge a pair an explicit decision keeps apart. **Both refusal
-predicates are also evaluated read-only, without a lock, in the first downgrade
-executed** — the autocommit index revision, the highest — before it drops anything, so
-a store that would be refused is refused untouched rather than after its indexes and
-comments were already reverted; each table's own downgrade then re-checks its
-predicate under its fence, for a write that lands in between. A refusal leaves the
-store at that revision. The guard covers downgrading only: running the previous
-release against the upgraded schema without downgrading is the rolling-upgrade case,
-and its residual is stated in §9. Otherwise each is a plain drop of what its revision added,
-restoring the previous comments; the comment-only downgrades restore the previous
-texts.
+rolls back whole, is run again. Each of the two principal downgrades, under its fence,
+refuses while any row of its table records a `principal_id`: dropping the column
+would lose attribution. A refusal leaves the store at that revision; the revisions
+above it, already downgraded, only rebuild their indexes and comments on the next
+upgrade. An operator who wants the downgrade clears the refusal deliberately — by
+nulling the recorded principals with an explicit statement (`UPDATE … SET principal_id
+= NULL`) on that table, accepting the loss of attribution — or does not downgrade.
+Explicit rows are never retired (§8.4), so the previous release, which reads only
+effective rows, respects every explicit decision and needs no guard for them; the
+guard covers downgrading only, and running the previous release without downgrading
+is the rolling-upgrade case of §9. Otherwise each is a plain drop of what its revision
+added, restoring the previous comments; the comment-only downgrade restores the
+previous texts.
 
 ### 8.5 Fact consolidation after a merge
 
@@ -1881,20 +1862,15 @@ A failure keeps the item open under §4.3.
    forget erased before a reversal of them finished, whatever they had decided — and
    `pending`, the items whose reversal is requested and not yet finished
    (`reversal_requested_at` set, `reversed_at` NULL), so a caller can tell "restored"
-   from "not yet done". The same entry reports the "another merge's completed folds"
-   residual (§8.4) as `kept_by_other_merges`, **derived when the list is read**, not
-   stored: the completed `folded` and `capped` items whose effect still stands (not
-   reversed, or reversed with `reversal_result = 'kept'`; an item reversed as
-   `restored` is left out) of the component's other merges that are not wholly inside
-   the reversed merge's absorbed subtree D and whose incoming or target fact touches D
-   (its side entity in D: the subject, or the object for an object-side item), and that
-   completed before the reversal — so items of a merge that later joined D again are not
-   reported as left behind. The probe reads the component's merges through
-   `ix_merge_survivor`/`ix_merge_absorbed` and their items by the item primary key's
-   `(deployment_id, merge_id)` prefix, holds no lock, and is capped at 100 items per
-   entry: the entry reports their number and merge ids, and `truncated: true` when the
-   cap was reached. So a caller can see what an unmerge could not restore without any
-   review item, and the unmerge itself does no scan beyond its own merge.
+   from "not yet done". So a caller can see what an unmerge could not restore without
+   any review item.
+
+**Residual: another merge's completed folds.** A reversal undoes only its own merge's
+items. Completed folds and caps of other merges that touched a fact of the detached
+subtree — a sibling's, or a later absorber's (§8.4) — stay where they are, and no list
+or count of them is kept: each such item's own state (its outcome, transcript and
+`reversal_result`) already records what it did, and it is undone if its own merge is
+reversed.
 
 **Residual: chained folds.** Folds can chain across the merges of one component:
 merge 1 folds B's fact `fB` into A's fact `fA`, and merge 2 then folds `fA`, which now
@@ -1906,6 +1882,10 @@ only (§8.4). B's applications therefore stay on
 Z's fact (whose window may be `fB`'s, carried through `fA`) until merge 2 is itself
 reversed, which moves them back to `fA`, not to `fB`, which stays closed; reversing
 merge 2 first and merge 1 second restores both, so the end state depends on the order.
+A run drains requested reversals before open items (§4.2), so the job itself never
+builds such a chain while a reversal is pending; the one remaining concurrent case is
+an unmerge's in-call reversal loop running while a job, at the same time, applies the
+later merge's open item onto the fact the reversal has not reached yet.
 Following the chain was weighed and not taken: undoing merge 2's fold whole would leave
 A's and Z's duplicate facts under a merge that still stands, with its item already
 completed and no way to queue it again, and moving single applications back along the
@@ -2006,11 +1986,9 @@ root misses the cache, because the verdict key's model differs, re-asks the pair
 its own key (paid, within the once-per-pair re-key of §13; an old worker re-asking a
 new row repeats this only until the rollout ends) and replaces the row with its
 outcome; proposals an old worker writes after the last new process's setup stay
-pending, unread by any surface, until the next setup retires them. **Residual,
-bounded by the rollout:** a previous-release worker reads only effective cannot-links,
-so it ignores a retired `human` row whose entities explicit reversals have separated
-again (§2) and could nominate and, with auto-merge on, merge that pair while it still
-runs; an explicit unmerge undoes such a merge, and no new-release process does it.
+pending, unread by any surface, until the next setup retires them. Explicit rows are
+never retired, so a previous-release worker, which reads only effective cannot-links,
+respects every explicit decision.
 
 ## 10. Settings and operations
 
@@ -2122,7 +2100,7 @@ exist for an agent or person who knows better.
 
 | Operation | HTTP | CLI | MCP tool | Authority |
 |---|---|---|---|---|
-| List recent merges (newest first; survivor, absorbed, `decided_by`, principal, `decided_at`, `p_same`, guard facts, its reversal if any, and for a reversed merge its own items' `restored`/`kept`/`erased`/`pending` counts and the number and merge ids of its `kept_by_other_merges`, derived at read time and capped with `truncated` (§8.4, §8.5.4)) | `GET /identity/merges` | `remember identity merges` | `list_identity_merges` | read |
+| List recent merges (newest first; survivor, absorbed, `decided_by`, principal, `decided_at`, `p_same`, guard facts, its reversal if any, and for a reversed merge its own items' `restored`/`kept`/`erased`/`pending` counts (§8.5.4)) | `GET /identity/merges` | `remember identity merges` | `list_identity_merges` | read |
 | Unmerge one merge event | `POST /identity/merges/{merge_id}/unmerge` | `remember identity unmerge MERGE_ID` | `unmerge_identity` | write |
 | Decide a pair (`merge` or `keep_apart`) | `POST /identity/pairs/decision` with `{entity_a, entity_b, decision}` | `remember identity decide ENTITY_A ENTITY_B --merge\|--keep-apart` | `decide_identity_pair` | write |
 
@@ -2611,8 +2589,8 @@ arithmetic; the release → wire-model mapping for both System One routes.
    entity re-opens the pair (a cached verdict re-applied with
    zero Jev calls), including for a verdict row written before outcomes existed
    (`outcome` NULL), while an explicit or `supported_different` row keeps excluding
-   whole closures; an automatic write never rewrites an explicit (`human`) row,
-   effective or retired, even one committed after nomination while Jev answers — a
+   whole closures; an automatic write never rewrites an explicit (`human`) row, even
+   one committed after nomination while Jev answers — a
    `different` on such a pair records `pair_different` with no link write — and
    revalidates an ineffective automatic or legacy row; an explicit write upgrades an automatic row to `human`, clearing its
    automatic provenance. An ineffective `legacy_binary` row leaves a pair nominable; an effective
@@ -2680,7 +2658,8 @@ arithmetic; the release → wire-model mapping for both System One routes.
     automatic one before an explicit one, then the newest by `decided_at`, then
     `merge_id` — on two branches under `c` and on a single path alike. **Single path
     (t0–t3):** t0 `keep_apart(A, X)`; t1 X absorbs Y automatically; t2 an explicit
-    `merge(A, X)` absorbs X into A and retires the A–X link; t3 `keep_apart(A, Y)`
+    `merge(A, X)` absorbs X into A, leaving the A–X link effective but unconsulted
+    inside the merged closure; t3 `keep_apart(A, Y)`
     reverses the automatic X←Y edge, leaving A∪X merged and the A–X keep-apart
     overridden, and does not reverse the explicit A←X merge; a path edge with no merge
     event is refused naming the edge; the separating-merge lookup and unmerge
@@ -2688,8 +2667,8 @@ arithmetic; the release → wire-model mapping for both System One routes.
     newest forward event of a re-merged edge; it refuses identical, unknown and retired
     ids; `decide_pair(merge)` merges across a guard, a `different` verdict and an
     automatic or explicit cannot-link into the older root, retiring only the effective
-    cannot-links (an already retired row keeps its retirement, a legacy row is
-    untouched), with `decided_by = human` and the principal, and queues the survivor;
+    automatic cannot-links (an explicit row stays effective, an already retired row
+    keeps its retirement, a legacy row is untouched), with `decided_by = human` and the principal, and queues the survivor;
     repeating either decision changes nothing; unmerge (newest, sibling and interior
     merges alike) locks its entities in ascending order, writes an explicit
     `(survivor, absorbed)` cannot-link and the reversal row with the principal, clears
@@ -2699,32 +2678,25 @@ arithmetic; the release → wire-model mapping for both System One routes.
     absorbed entity was retired or forgotten or no longer redirects to the survivor,
     and a merge whose survivor was retired or no longer ends in an active root;
     unmerging an already reversed merge returns the existing reversal with
-    `already_reversed: true`, and a reversal row's id is refused; **retired explicit
-    links bind again:** `keep_apart(X, Y)`, then an explicit merge M of their roots
-    (retiring the link, which stays `is_effective = false`), then any explicit reversal
-    that separates X and Y — unmerging M, a `keep_apart` that reverses M, or unmerging
-    the merge that brought X into its side — and in either order when both happen,
-    leaves the job unable to nominate or merge X's and Y's closures, with no write to
-    the row; an automatic `different` between X and Y while the link is retired records
-    its outcome and leaves the row explicit; while M stands the row is not consulted;
-    after an explicit `merge` of X and Y the row stays retired and the job treats them
-    as one closure; reversing C-into-B and B-into-A in
+    `already_reversed: true`, and a reversal row's id is refused; **explicit links bind
+    again:** `keep_apart(X, Y)`, then an explicit merge M of their roots (the link stays
+    effective and is not consulted inside the merged closure), then any explicit
+    reversal that separates X and Y — unmerging M, a `keep_apart` that reverses M, or
+    unmerging the merge that brought X into its side — and in either order when both
+    happen, leaves the job unable to nominate or merge X's and Y's closures, with no
+    write to the row; an automatic `different` between X and Y records its outcome and
+    leaves the row explicit; reversing C-into-B and B-into-A in
     either order ends in the same identity state; unmerge and `keep_apart` of a merge
     whose snapshot forget scrubbed reverse it and report `snapshot_erased: true`; the
     job does not re-merge an unmerged pair; a non-explicit row with a principal is
-    refused by the check; deleting a principal nulls `principal_id`; a decision or unmerge
-    refused by a read-only check (identical, unknown or retired id, eventless edge,
-    already reversed, and unmerge's check 3: an absorbed entity no longer redirected
-    to its survivor, or a survivor not ending in an active root) leaves no
-    `ingest_principals` row behind.
+    refused by the check; deleting a principal nulls `principal_id`.
     (b) Consolidation: `keep_apart` on one root and unmerge run the reversed merge's
     own consolidation reversals after commit, and reversing a sibling or interior
-    merge leaves the other merges' items touching the detached subtree unchanged, which
-    the merge list reports as `kept_by_other_merges` (item 16).
+    merge leaves the other merges' items touching the detached subtree unchanged
+    (item 16).
     (c) Surface: the merge list shows forward events only, with their reversals, and
     reports on a reversed merge's entry its own items' `restored`/`kept`/`erased`/
-    `pending` counts and the number and merge ids of its read-time
-    `kept_by_other_merges`, with `truncated: true` past 100 items; the
+    `pending` counts; the
     unmerge response carries the same counts, with `pending` for the requested
     reversals not yet finished; `already_reversed: true` over every
     surface; a decision request carrying any free-text field is refused by the schema.
@@ -2758,11 +2730,7 @@ arithmetic; the release → wire-model mapping for both System One routes.
     before completing reverses with a full set of attempts and no stale error code),
     and enqueues a slot, and an in-flight item apply then drops its work; reversing a
     sibling merge (A absorbs B, then C; B split off) reverses only its own items and
-    leaves the other merge's items unchanged, and the merge list derives its completed
-    folds and caps that touch B's facts as `kept_by_other_merges` (an item of theirs
-    already reversed as `restored` is not reported; one reversed as `kept` is; items
-    completed after the reversal are not reported; nothing is stored on the reversal
-    event); **side guard:** an open item of the other merge whose incoming
+    leaves the other merge's items, completed or not, unchanged by the reversal; **side guard:** an open item of the other merge whose incoming
     fact is B's completes as `dropped` with `side_detached` and writes nothing to the
     facts, also when it was taken just before the unmerge committed and applies just
     after, while one whose stored target alone was B's is asked again against its
@@ -2822,11 +2790,10 @@ arithmetic; the release → wire-model mapping for both System One routes.
     with `55P03` and is retried) and no `40P01` occurs; the comment-only revisions set
     exactly the schema design's texts in one revision, and the catalog contract test
     passes on the upgraded schema; a principal revision takes `ingest_principals` before
-    its table while an explicit decision with a principal is in flight, and neither
-    waits on the other; the `resolution_exclusions` downgrade refuses while any retired
-    `human` row exists (also when its entities share one closure) or a `principal_id`
-    is recorded, the `merge_events` downgrade refuses while a `principal_id` is
-    recorded, and each drops cleanly otherwise; the autocommit revision builds its two
+    its table while an explicit decision with a principal is in flight, and the decision
+    never waits on the migration's `ingest_principals` lock; each principal downgrade
+    refuses while its table records a `principal_id`, drops cleanly after an explicit
+    `UPDATE … SET principal_id = NULL`, and drops cleanly otherwise; the autocommit revision builds its two
     indexes `CONCURRENTLY`, resumes after interruption, replaces an invalid leftover,
     drops them `CONCURRENTLY IF EXISTS` on downgrade and refuses offline `--sql` mode
     both ways; a previous-release worker keeps working against the upgraded schema.

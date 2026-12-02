@@ -9184,7 +9184,7 @@ copy under the attempted lineage's prefix. [D159 stated limits](plan/designs/arc
 > label `human`, now defined as "an explicit decision recorded by a principal"; no
 > enum value changes. Explicit cannot-links and merges record the caller's
 > `principal_id` (a foreign key to `ingest_principals`), the newest explicit decision
-> wins and automatic decisions never overwrite an explicit one, effective or retired, and a spine
+> wins and automatic decisions never overwrite an explicit one, and a spine
 > operation `decide_pair` (merge / keep apart, linking the named ids) replaces
 > `ReviewQueue.decide_merge`, whose `merge_cluster` path is removed; unmerge records
 > kept cross-identity supersessions instead of raising `split_cluster` review items,
@@ -9193,9 +9193,10 @@ copy under the attempted lineage's prefix. [D159 stated limits](plan/designs/arc
 > safe System One refuses to build, whatever its facts layer says. Unmerge's fact consolidation
 > reversal records steps a later decision changed instead of raising review rows.
 > Cannot-links are read by a **standing** rule (design §2) with no write: an explicit
-> link binds whenever its entities lie in different closures, including after an
-> explicit merge retired it and explicit reversals separated them again; automation
-> never rewrites an explicit link; an automatic `pair_different` link binds only while
+> link is never retired and binds whenever its entities lie in different closures
+> (an explicit merge of the two closures leaves it unconsulted inside the merged
+> closure, and explicit reversals that separate them again make it bind again);
+> automation never rewrites an explicit link; an automatic `pair_different` link binds only while
 > its verdict stands (threshold met, same verdict key, both profiles unchanged, both
 > entities active).
 > This supersedes the original entry's proposal path and its "lists and decides
@@ -9228,9 +9229,9 @@ rows add no deadlock edge. Failed requests back off and park after a bounded num
 profile change, reseed or operator release. The job nominates candidate roots by
 spelling over each root's whole closure (D164's indexed trigram/phonetic gather) and by
 profile-vector nearest neighbours (the existing HNSW index), drops pairs with any
-standing cannot-link between the two closures (an explicit link, effective or retired by
-an explicit merge; an effective recognition-era link; an automatic `pair_different` link
-while its verdict stands, design §2), and never lets similarity decide. For each pair Jev answers one Choice —
+standing cannot-link between the two closures (an explicit link, which is never
+retired; an effective recognition-era link; an automatic `pair_different` link while
+its verdict stands, design §2), and never lets similarity decide. For each pair Jev answers one Choice —
 `same`, `different` or `insufficient` — over both entities' names, profile summaries,
 salient facts, source claims and linking facts. Every verdict is stored in
 `identity_pair_verdicts` and reused while its key — both entity ids, both profile input

@@ -549,7 +549,7 @@ superseding decision may retire a row with `is_effective=false`, `retired_at`,
 and the retiring decision id. Identity convergence (D166) reads only standing rows
 (D166 design §2): effective `supported_different` rows, effective `pair_different`
 rows (its own Jev `different` verdicts) while their verdict stands, and `human`
-(explicit-decision) rows whether effective or retired by an explicit merge, whenever
+(explicit-decision) rows, which are never retired, whenever
 their entities lie in different closures; recognition adds none. The append-only decisions retain both the
 original and later evidence.
 

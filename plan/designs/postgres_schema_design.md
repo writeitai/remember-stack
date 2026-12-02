@@ -914,12 +914,12 @@ CREATE TABLE resolution_exclusions (
   created_by      decision_actor NOT NULL,     -- auto | human (an explicit decision recorded by a principal)
   basis           resolution_exclusion_basis NOT NULL, -- D99/D100 historical recognition rows, human (explicit decision), or pre-D99 binary legacy; D166: pair_different from the identity_pair_verdicts row of the same pair; D167 recognition writes none
   principal_id    uuid,                        -- D166: the trusted principal of an explicit decision; NULL when attribution was untrusted or absent, before principals were recorded, or after the principal was deleted
-  is_effective    boolean NOT NULL,             -- D166 consults standing rows only (§2): effective supported_different; effective pair_different while its verdict stands; human whether effective or retired by an explicit merge, between different closures
+  is_effective    boolean NOT NULL,             -- D166 consults standing rows only (§2): effective supported_different; effective pair_different while its verdict stands; effective human (explicit rows are never retired)
   source_decision_id uuid,                      -- LOGICAL FK: append-only resolution decision supporting an automatic edge
   source_resolver_version text,                 -- resolver generation that produced supported_different
   created_at      timestamptz NOT NULL DEFAULT now(),
   retired_at      timestamptz,
-  retired_by_decision_id uuid,                  -- LOGICAL FK: later decision that withdrew this constraint — a resolution decision, or (D166) the merge_events.merge_id of the explicit merge that joined the two closures
+  retired_by_decision_id uuid,                  -- LOGICAL FK: later decision that withdrew this constraint — a resolution decision, or (D166) the merge_events.merge_id of the explicit merge that joined the two closures (automatic rows only; explicit rows are never retired)
   PRIMARY KEY (deployment_id, entity_id_low, entity_id_high),
   CHECK (entity_id_low < entity_id_high),
   CHECK (basis <> 'legacy_binary' OR NOT is_effective),
@@ -936,7 +936,7 @@ CREATE TABLE resolution_exclusions (
     REFERENCES ingest_principals (deployment_id, principal_id) ON DELETE SET NULL (principal_id)
 );
 COMMENT ON TABLE resolution_exclusions IS
-  'Adjudicated positive-difference constraints (D21/D99/D100/D166/D167). Identity convergence consults only standing rows (D166 §2): effective supported_different rows, effective pair_different rows while their pair verdict stands, and human rows whether effective or retired by an explicit merge, whenever their entities lie in different closures; human means an explicit decision recorded by a principal, automatic writers never rewrite a human row, and the newest explicit decision wins. Migration classifies pre-D99 auto rows as ineffective legacy_binary until a new supported-different or explicit decision revalidates the pair. Since D167 recognition writes no row; historical D99/D100 T4 new rows constrained only candidates supplied to their decision. Withdrawal retains the append-only supporting/retiring decision ids.';
+  'Adjudicated positive-difference constraints (D21/D99/D100/D166/D167). Identity convergence consults only standing rows (D166 §2): effective supported_different and human rows, and effective pair_different rows while their pair verdict stands; explicit (human) rows are never retired; human means an explicit decision recorded by a principal, automatic writers never rewrite a human row, and the newest explicit decision wins. Migration classifies pre-D99 auto rows as ineffective legacy_binary until a new supported-different or explicit decision revalidates the pair. Since D167 recognition writes no row; historical D99/D100 T4 new rows constrained only candidates supplied to their decision. Withdrawal retains the append-only supporting/retiring decision ids.';
 
 -- ─────────────────────────────────────────────────────────────────────────
 -- resolver_versions — per-version tier config + one global threshold set (D17/D22/D96).
