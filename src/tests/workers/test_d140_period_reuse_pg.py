@@ -289,6 +289,7 @@ def test_periodised_new_version_reextracts_only_the_edit_and_a_period_change_non
     # the fact's entity has a current production profile (its embedded text
     # includes the fact's window annotation)
     profiles = EntityProfileRefresher(
+        identity_interval_s=60.0,
         engine=rig.engine,
         model_provider=rig.provider,
         embedding_model=P1Settings().embedding_model,

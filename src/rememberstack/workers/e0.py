@@ -75,6 +75,10 @@ from rememberstack.core.format_registry import detect_mime
 from rememberstack.core.format_registry import exceeds_reading_limit
 from rememberstack.core.format_registry import family_for_mime
 from rememberstack.core.format_registry import FORMAT_MIMES
+from rememberstack.core.managed_tokens import ENCODER_SHA256
+from rememberstack.core.managed_tokens import NORMALIZER_VERSION
+from rememberstack.core.managed_tokens import processed_input_tokens
+from rememberstack.core.managed_tokens import TOKENIZER_VERSION
 from rememberstack.core.metering import cost_class_for_route
 from rememberstack.core.metering import DOC_SCAN_ALGORITHM_VERSION
 from rememberstack.core.metering import DOC_TEXT_ALGORITHM_VERSION
@@ -83,6 +87,7 @@ from rememberstack.core.metering import IMAGE_ALGORITHM_VERSION
 from rememberstack.core.metering import METERING_CLASSIFIER_VERSION
 from rememberstack.core.metering import normalized_character_count
 from rememberstack.core.metering import UnmeteredRouteError
+from rememberstack.core.metering import v4_receipt_digest
 from rememberstack.core.storage_routing import storage_class_for_derived
 from rememberstack.model import Block
 from rememberstack.model import ClaimedWork
@@ -124,8 +129,14 @@ from rememberstack.model import StructureSource
 from rememberstack.model import UnroutableMimeError
 from rememberstack.model import UploadRecord
 from rememberstack.model.metering import CostClass
+from rememberstack.model.metering import ManagedConversionEvidence
+from rememberstack.model.metering import ManagedDispatchAuthorization
+from rememberstack.model.metering import ManagedIngestMeasurementV4
 from rememberstack.model.metering import ManagedMeasurementDraft
 from rememberstack.model.metering import ManagedMeterScope
+from rememberstack.model.metering import ManagedPdfMeterProfile
+from rememberstack.model.metering import ManagedTokenOperands
+from rememberstack.model.metering import MeterReceiptConflict
 from rememberstack.model.object_store import object_store_outage_metadata
 from rememberstack.model.occurrence_provenance import (
     parse_persisted_conversion_manifest,
@@ -868,6 +879,14 @@ class ConvertHandler:
         self._router = router
         self._meter_scope = meter_scope
 
+    @property
+    def _token_profile(self) -> ManagedPdfMeterProfile | None:
+        return (
+            self._meter_scope.pdf_token_profile
+            if self._meter_scope is not None
+            else None
+        )
+
     def handle(self, *, work: ClaimedWork, meter: CostMeterPort) -> HandlerOutcome:
         """Convert one document version and record its representation.
 
@@ -875,11 +894,10 @@ class ConvertHandler:
         already produced for the version is re-chained as-is — the converter
         is never re-called on a retried or replayed attempt.
 
-        Metered (D139, cloud D94): a PDF is measured in pages before OCR and a
-        locally read file in characters of its ``document.md``; either way
-        the version's work parks until the measurement is approved, and only
-        then is OCR called or structure chained. A card reads nothing and is
-        not measured; any other route is refused.
+        Managed work parks for admission before OCR or structure. D123 adds
+        an exact local count or a PDF ceiling, then proves the complete count
+        of the converted input. A card reads nothing and has no processing
+        measurement.
         """
         source = self._catalog.convert_source(
             version_id=_payload_uuid(work=work, field="version_id")
@@ -934,17 +952,32 @@ class ConvertHandler:
         )
         if existing is not None:
             if cost_class == "doc-text":
+                if self._token_profile is not None:
+                    error = "d123_prior_conversion_unmeasured"
+                    self._catalog.mark_version_failed(
+                        version_id=source.version_id, error=error
+                    )
+                    raise NonRetryableHandlerError(error)
                 # A reading made before its measurement was recorded.
                 markdown = self._artifact_store.read_bytes(
                     key=ObjectKey(
                         f"{source.doc_id}/{source.content_hash}/{existing}/document.md"
                     )
                 ).decode("utf-8")
-                self._measure_text(work=work, source=source, markdown=markdown)
+                self._measure_text(
+                    work=work, source=source, converter=converter, markdown=markdown
+                )
             return self._structure_follow_up(
                 work=work, version_id=source.version_id, representation_id=existing
             )
         lane_meter = _ConvertLaneMeter(meter=meter, converter_name=converter.name)
+        token_approval = (
+            self._catalog.accepted_token_measurement(version_id=source.version_id)
+            if self._meter_scope is not None
+            and converter.name not in FREE_ROUTES
+            and cost_class is None
+            else None
+        )
         hints = FileHints(file_name=source.file_name, source_path=source.source_path)
         # D138/D147: an oversized file's card is metadata only, so its bytes
         # are never read, whatever the store.
@@ -955,14 +988,32 @@ class ConvertHandler:
         )
         by_url = (
             not unread
-            and isinstance(converter, UrlConverter)
-            and isinstance(self._raw_store, PresignedReadPort)
+            and self._reads_by_url(converter)
             and source.byte_size is not None
         )
         uses_lane_checkpoints = (
             not by_url and not unread and isinstance(converter, LaneCheckpointConverter)
         )
+        metering_evidence = None
         try:
+            if token_approval is not None:
+                self._require_v4_approval(
+                    source=source, converter=converter, approval=token_approval
+                )
+            if (
+                self._token_profile is not None
+                and converter.name not in FREE_ROUTES
+                and cost_class is None
+                and token_approval is None
+            ):
+                raise ConversionError("d123_legacy_admission_requires_drain")
+            if (
+                self._token_profile is not None
+                and converter.name in FREE_ROUTES
+                and self._catalog.measurement_state(version_id=source.version_id)
+                is not None
+            ):
+                raise ConversionError("d123_paid_measurement_cannot_dispatch_as_card")
             if unread:
                 assert isinstance(converter, CardConverter)
                 assert source.byte_size is not None
@@ -984,9 +1035,29 @@ class ConvertHandler:
                     hints=hints,
                 )
             else:
+                content = (
+                    self._verified_source_bytes(source=source)
+                    if token_approval is not None
+                    or (cost_class == "doc-text" and self._token_profile is not None)
+                    else self._raw_store.read_bytes(key=ObjectKey(source.raw_uri))
+                )
+                if (
+                    token_approval is not None
+                    and token_approval[0].cost_class == "doc-scan"
+                ):
+                    if not isinstance(converter, PageCountingConverter) or (
+                        converter.count_pages(content=content)
+                        != token_approval[0].source_quantity
+                    ):
+                        raise ConversionError("d123_accepted_pdf_page_count_changed")
+                    # Check the dispatch clock again after local input inspection.
+                    if token_approval[1].dispatch_expires_at <= datetime.now(
+                        timezone.utc
+                    ):
+                        raise ConversionError("d123_dispatch_authorization_expired")
                 result = _convert_with_lane_checkpoints(
                     converter=converter,
-                    content=self._raw_store.read_bytes(key=ObjectKey(source.raw_uri)),
+                    content=content,
                     mime=source.mime,
                     hints=hints,
                     checkpoint_store=self._artifact_store,
@@ -1005,6 +1076,22 @@ class ConvertHandler:
                         usage=event.usage,
                     )
             _require_coherent_envelope(result=result)
+            if token_approval is not None:
+                metering_evidence = _v4_conversion_evidence(
+                    measurement=token_approval[0], result=result
+                )
+                if token_approval[0].cost_class == "doc-text" and token_approval[
+                    1
+                ].dispatch_expires_at <= datetime.now(timezone.utc):
+                    raise ConversionError("d123_dispatch_authorization_expired")
+            elif cost_class == "doc-text" and self._token_profile is not None:
+                _require_v4_text(result=result)
+                self._measure_text(
+                    work=work,
+                    source=source,
+                    converter=converter,
+                    markdown=result.document_md,
+                )
         except ConverterLaneError as err:
             if not uses_lane_checkpoints:
                 _record_lane_usage(
@@ -1142,26 +1229,40 @@ class ConvertHandler:
                 storage_class=storage_class_for_derived(),
             )
 
-        self._catalog.record_representation(
-            record=RepresentationRecord(
-                representation_id=representation_id,
-                deployment_id=source.deployment_id,
-                version_id=source.version_id,
-                route=converter.name,
-                converter_name=converter.name,
-                converter_version=converter.version,
-                blockizer_version=BLOCKIZER_VERSION,
-                markdown_uri=f"{base}/document.md",
-                blocks_uri=f"{base}/blocks.json",
-                conversion_uri=f"{base}/conversion.json",
-                meta_uri=f"{base}/meta.json",
-                markdown_hash=markdown_hash,
-                manifest_hash=hashlib.sha256(manifest_bytes).hexdigest(),
-            ),
-            metadata=result.metadata,
+        record = RepresentationRecord(
+            representation_id=representation_id,
+            deployment_id=source.deployment_id,
+            version_id=source.version_id,
+            route=converter.name,
+            converter_name=converter.name,
+            converter_version=converter.version,
+            blockizer_version=BLOCKIZER_VERSION,
+            markdown_uri=f"{base}/document.md",
+            blocks_uri=f"{base}/blocks.json",
+            conversion_uri=f"{base}/conversion.json",
+            meta_uri=f"{base}/meta.json",
+            markdown_hash=markdown_hash,
+            manifest_hash=hashlib.sha256(manifest_bytes).hexdigest(),
         )
+        try:
+            self._catalog.record_representation(
+                record=record,
+                metadata=result.metadata,
+                metering_evidence=metering_evidence,
+            )
+        except MeterReceiptConflict as error:
+            reason = "d123_conflicting_conversion_proof"
+            self._catalog.mark_version_failed(
+                version_id=source.version_id, error=reason
+            )
+            raise NonRetryableHandlerError(reason) from error
         if cost_class == "doc-text":
-            self._measure_text(work=work, source=source, markdown=result.document_md)
+            self._measure_text(
+                work=work,
+                source=source,
+                converter=converter,
+                markdown=result.document_md,
+            )
         return self._structure_follow_up(
             work=work, version_id=source.version_id, representation_id=representation_id
         )
@@ -1194,6 +1295,12 @@ class ConvertHandler:
         if cost_class == "doc-text":
             return cost_class
         if cost_class == "image":
+            if self._token_profile is not None:
+                error = "d123_image_processing_unavailable"
+                self._catalog.mark_version_failed(
+                    version_id=source.version_id, error=error
+                )
+                raise NonRetryableHandlerError(error)
             self._record_measurement(
                 work=work,
                 source=source,
@@ -1202,11 +1309,8 @@ class ConvertHandler:
                 algorithm_version=IMAGE_ALGORITHM_VERSION,
             )
             raise AdmissionPendingError("measured one image before provider calls")
-        by_url = (
-            isinstance(converter, UrlConverter)
-            and isinstance(self._raw_store, PresignedReadPort)
-            and source.byte_size is not None
-        )
+        by_url = self._reads_by_url(converter) and source.byte_size is not None
+        token_operands = None
         try:
             if by_url and isinstance(converter, UrlPageCountingConverter):
                 assert isinstance(converter, UrlConverter)
@@ -1219,9 +1323,30 @@ class ConvertHandler:
                     size=source.byte_size,
                 )
             elif not by_url and isinstance(converter, PageCountingConverter):
-                pages = converter.count_pages(
-                    content=self._raw_store.read_bytes(key=ObjectKey(source.raw_uri))
+                profile = self._token_profile
+                if profile is not None and (
+                    source.byte_size is None
+                    or source.byte_size > profile.max_source_bytes
+                ):
+                    raise ConversionError("d123_pdf_source_byte_limit")
+                content = (
+                    self._verified_source_bytes(source=source)
+                    if profile is not None
+                    else self._raw_store.read_bytes(key=ObjectKey(source.raw_uri))
                 )
+                pages = converter.count_pages(content=content)
+                if profile is not None:
+                    if not 1 <= pages <= profile.max_pages:
+                        raise ConversionError("d123_pdf_page_limit")
+                    token_operands = ManagedTokenOperands(
+                        converter_version=converter.version,
+                        tokenizer_version=TOKENIZER_VERSION,
+                        normalizer_version=NORMALIZER_VERSION,
+                        encoder_sha256=ENCODER_SHA256,
+                        source_unit="page",
+                        source_quantity=pages,
+                        max_tokens=pages * profile.max_tokens_per_page,
+                    )
             else:
                 error = f"route {converter.name!r} cannot count pages before OCR"
                 self._catalog.mark_version_failed(
@@ -1239,21 +1364,39 @@ class ConvertHandler:
             cost_class=cost_class,
             native_quantity=pages,
             algorithm_version=DOC_SCAN_ALGORITHM_VERSION,
+            token_operands=token_operands,
         )
         raise AdmissionPendingError("measured pages before OCR")
 
     def _measure_text(
-        self, *, work: ClaimedWork, source: ConvertSource, markdown: str
+        self,
+        *,
+        work: ClaimedWork,
+        source: ConvertSource,
+        converter: Converter,
+        markdown: str,
     ) -> NoReturn:
-        """Record a reading's character count and park until it is approved."""
+        """Measure the whole local reading before release to any paid stage."""
+        token_operands = None
+        if self._token_profile is not None:
+            token_operands = ManagedTokenOperands(
+                converter_version=converter.version,
+                tokenizer_version=TOKENIZER_VERSION,
+                normalizer_version=NORMALIZER_VERSION,
+                encoder_sha256=ENCODER_SHA256,
+                measured_tokens=_d123_count(sections=(markdown,)),
+            )
         self._record_measurement(
             work=work,
             source=source,
             cost_class="doc-text",
-            native_quantity=normalized_character_count(text=markdown),
+            native_quantity=0
+            if token_operands is not None
+            else normalized_character_count(text=markdown),
             algorithm_version=DOC_TEXT_ALGORITHM_VERSION,
+            token_operands=token_operands,
         )
-        raise AdmissionPendingError("measured characters before paid stages")
+        raise AdmissionPendingError("measured local text before paid stages")
 
     def _record_measurement(
         self,
@@ -1263,6 +1406,7 @@ class ConvertHandler:
         cost_class: CostClass,
         native_quantity: int,
         algorithm_version: str,
+        token_operands: ManagedTokenOperands | None = None,
     ) -> None:
         """Record the version's one content-free measurement."""
         scope = self._meter_scope
@@ -1277,13 +1421,26 @@ class ConvertHandler:
                 cost_class=cost_class,
                 native_quantity=native_quantity,
                 canonical_source_bytes=source.byte_size or 0,
-                classifier_version=METERING_CLASSIFIER_VERSION,
-                measurement_algorithm_version=algorithm_version,
-                processing_profile_id=self._catalog.processing_profile_id(
-                    deployment_id=source.deployment_id, cost_class=cost_class
+                classifier_version=(
+                    "route-cost-class-d123-v1"
+                    if token_operands is not None
+                    else METERING_CLASSIFIER_VERSION
+                ),
+                measurement_algorithm_version=(
+                    "d123-canonical-tokens-v1"
+                    if token_operands is not None
+                    else algorithm_version
+                ),
+                processing_profile_id=self._processing_profile_id(
+                    source=source,
+                    cost_class=cost_class,
+                    converter_version=token_operands.converter_version
+                    if token_operands is not None
+                    else None,
                 ),
                 measured_at=datetime.now(timezone.utc),
                 identity_key=scope.identity_key,
+                token_operands=token_operands,
             ),
             deployment_id=source.deployment_id,
             doc_id=source.doc_id,
@@ -1291,6 +1448,107 @@ class ConvertHandler:
             convert_component_version=work.component_version,
             lane=(work.lane or ProcessingLane.STEADY).value,
         )
+
+    def _processing_profile_id(
+        self,
+        *,
+        source: ConvertSource,
+        cost_class: CostClass,
+        converter_version: str | None,
+    ) -> str:
+        """Bind v4 dispatch to the same converter, layers and finite PDF profile."""
+        layer_profile = self._catalog.processing_profile_id(
+            deployment_id=source.deployment_id, cost_class=cost_class
+        )
+        if converter_version is None:
+            return layer_profile
+        profile = self._token_profile if cost_class == "doc-scan" else None
+        pins = {
+            "converter_version": converter_version,
+            "encoder_sha256": ENCODER_SHA256,
+            "normalizer_version": NORMALIZER_VERSION,
+            "pdf_limits": profile.model_dump(mode="json")
+            if profile is not None
+            else None,
+            "tokenizer_version": TOKENIZER_VERSION,
+        }
+        digest = hashlib.sha256(
+            json.dumps(
+                pins, ensure_ascii=True, sort_keys=True, separators=(",", ":")
+            ).encode("utf-8")
+        ).hexdigest()
+        # Keep the existing layer suffix so terminal readiness certifies those same layers.
+        return f"d123-{digest}:{layer_profile}"
+
+    def _require_v4_approval(
+        self,
+        *,
+        source: ConvertSource,
+        converter: Converter,
+        approval: tuple[ManagedIngestMeasurementV4, ManagedDispatchAuthorization],
+    ) -> None:
+        """Refuse changed pins, scope or an expired quote before conversion."""
+        measurement, authorization = approval
+        scope = self._meter_scope
+        profile = self._token_profile
+        assert scope is not None
+        if (
+            profile is None
+            or measurement.org_id != scope.org_id
+            or measurement.project_id != scope.project_id
+            or measurement.deployment_id != source.deployment_id
+            or measurement.canonical_source_bytes != source.byte_size
+            or measurement.converter_version != converter.version
+            or measurement.tokenizer_version != TOKENIZER_VERSION
+            or measurement.normalizer_version != NORMALIZER_VERSION
+            or measurement.encoder_sha256 != ENCODER_SHA256
+            or measurement.cost_class != cost_class_for_route(route=converter.name)
+            or measurement.processing_profile_id
+            != self._processing_profile_id(
+                source=source,
+                cost_class=measurement.cost_class,
+                converter_version=converter.version,
+            )
+            or authorization.measurement_digest
+            != v4_receipt_digest(receipt=measurement)
+        ):
+            raise ConversionError("d123_dispatch_measurement_mismatch")
+        if measurement.source_quantity is not None and (
+            measurement.canonical_source_bytes > profile.max_source_bytes
+            or measurement.source_quantity > profile.max_pages
+            or measurement.max_tokens
+            != measurement.source_quantity * profile.max_tokens_per_page
+        ):
+            raise ConversionError("d123_dispatch_pdf_limit_mismatch")
+        if authorization.dispatch_expires_at <= datetime.now(timezone.utc):
+            raise ConversionError("d123_dispatch_authorization_expired")
+
+    def _verified_source_bytes(self, *, source: ConvertSource) -> bytes:
+        """Bind local inspection and dispatch to the immutable source version."""
+        key = ObjectKey(source.raw_uri)
+        if source.byte_size is None:
+            raise ConversionError("d123_canonical_source_size_missing")
+        if isinstance(self._raw_store, StreamingReadPort):
+            chunks = self._raw_store.iter_bytes(key=key, chunk_size=_STORED_CHUNK_BYTES)
+            collected = bytearray()
+            try:
+                for chunk in chunks:
+                    if len(collected) + len(chunk) > source.byte_size:
+                        raise ConversionError("d123_canonical_source_changed")
+                    collected.extend(chunk)
+            finally:
+                close = getattr(chunks, "close", None)
+                if close is not None:
+                    close()
+            content = bytes(collected)
+        else:
+            content = self._raw_store.read_bytes(key=key)
+        if (
+            source.byte_size != len(content)
+            or source.content_hash != hashlib.sha256(content).hexdigest()
+        ):
+            raise ConversionError("d123_canonical_source_changed")
+        return content
 
     def _converter_for(self, *, source: ConvertSource) -> Converter:
         """The routed converter, or a card for an oversized non-PDF file.
@@ -1300,6 +1558,10 @@ class ConvertHandler:
         route that fetches its input by URL from a presigning store reads
         nothing here, so an oversized file goes to that route (D147).
         """
+        if self._token_profile is not None and source.mime.startswith(
+            ("image/", "audio/", "video/")
+        ):
+            return CardConverter()
         if (
             source.mime != "application/pdf"
             and source.byte_size is not None
@@ -1314,8 +1576,10 @@ class ConvertHandler:
 
     def _reads_by_url(self, converter: Converter) -> bool:
         """Whether this route would fetch its input by URL instead of bytes."""
-        return isinstance(converter, UrlConverter) and isinstance(
-            self._raw_store, PresignedReadPort
+        return (
+            self._token_profile is None
+            and isinstance(converter, UrlConverter)
+            and isinstance(self._raw_store, PresignedReadPort)
         )
 
     def _fail_oversized_pdf(self, *, source: ConvertSource) -> NoReturn:
@@ -2606,6 +2870,51 @@ def _record_lane_usage(
             usage=event.usage,
             outcome="provider_error" if event.call_key in failed else "ok",
         )
+
+
+def _d123_count(*, sections: tuple[str, ...]) -> int:
+    try:
+        return processed_input_tokens(sections=sections)
+    except UnicodeEncodeError as error:
+        raise ConversionError("d123_invalid_unicode_scalar") from error
+
+
+def _require_v4_text(*, result: ConversionResult) -> None:
+    if not result.manifest.coverage.complete:
+        raise ConversionError("d123_incomplete_text_conversion")
+    if result.usage_events:
+        raise ConversionError("d123_text_conversion_must_be_provider_free")
+
+
+def _v4_conversion_evidence(
+    *, measurement: ManagedIngestMeasurementV4, result: ConversionResult
+) -> ManagedConversionEvidence:
+    """Prove all canonical text or accepted OCR pages before starting structure."""
+    completed_pages = None
+    if measurement.cost_class == "doc-text":
+        _require_v4_text(result=result)
+        final_tokens = _d123_count(sections=(result.document_md,))
+    else:
+        pages = result.ocr_page_text
+        assert measurement.source_quantity is not None
+        if (
+            not result.manifest.coverage.complete
+            or pages is None
+            or tuple(number for number, _ in pages)
+            != tuple(range(1, measurement.source_quantity + 1))
+        ):
+            raise ConversionError("d123_incomplete_ocr_page_coverage")
+        completed_pages = len(pages)
+        final_tokens = _d123_count(sections=tuple(text for _, text in pages))
+    if not measurement.matches_conversion(
+        final_tokens=final_tokens, completed_pages=completed_pages
+    ):
+        raise ConversionError("d123_token_quantity_outside_measurement")
+    return ManagedConversionEvidence(
+        measurement_id=measurement.measurement_id,
+        final_tokens=final_tokens,
+        completed_pages=completed_pages,
+    )
 
 
 def _require_coherent_envelope(*, result: ConversionResult) -> None:

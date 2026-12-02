@@ -2,6 +2,9 @@
 
 from datetime import datetime
 from datetime import UTC
+import hashlib
+import json
+from pathlib import Path
 from uuid import UUID
 
 import httpx
@@ -16,6 +19,8 @@ from rememberstack.model import MeterAdmissionResult
 from rememberstack.model import MeterReceiptConflict
 from rememberstack.model import MeterReceiptUnauthorized
 from rememberstack.model import MeterReceiptUnavailable
+from rememberstack.model.metering import ManagedDocumentVersionOutcomeV4
+from rememberstack.model.metering import ManagedIngestMeasurementV4
 
 _ORG = UUID("10000000-0000-0000-0000-000000000001")
 _PROJECT = UUID("20000000-0000-0000-0000-000000000001")
@@ -43,6 +48,43 @@ def _measurement() -> ManagedIngestMeasurement:
         processing_profile_id="doc-scan-standard-v1",
         measured_at=datetime(2026, 9, 1, tzinfo=UTC),
     )
+
+
+def test_v4_uses_authenticated_canonical_bytes_for_both_receipts() -> None:
+    fixture_path = (
+        Path(__file__).resolve().parents[3] / "docs/development/d123-meter-vectors.json"
+    )
+    fixture = json.loads(fixture_path.read_bytes())
+    measurement = fixture["measurements"]["pdf"]
+    terminal = fixture["outcomes"]["pdf_dense"]
+    vectors = {"measurements": measurement, "outcomes": terminal}
+    received = []
+
+    def handle(request: httpx.Request) -> httpx.Response:
+        resource = request.url.path.rsplit("/", 1)[-1]
+        received.append(resource)
+        assert request.headers["Authorization"] == "Bearer umc_mi_fixture"
+        assert request.headers["Content-Type"] == "application/json"
+        assert (
+            hashlib.sha256(request.content).hexdigest() == vectors[resource]["sha256"]
+        )
+        assert json.loads(request.content) == vectors[resource]["body"]
+        if resource == "outcomes":
+            return httpx.Response(200, json={"acknowledged": True})
+        return httpx.Response(200, json={"decision": "parked"})
+
+    adapter = ControlPlaneMeterReceipts(
+        base_url="https://meter.example.test/v1/meter",
+        token=SecretStr("umc_mi_fixture"),
+        transport=httpx.MockTransport(handle),
+    )
+    adapter.admit_measurement(
+        measurement=ManagedIngestMeasurementV4.model_validate(measurement["body"])
+    )
+    adapter.acknowledge_outcome(
+        outcome=ManagedDocumentVersionOutcomeV4.model_validate(terminal["body"])
+    )
+    assert received == ["measurements", "outcomes"]
 
 
 def test_adapter_sends_only_content_free_receipt_and_reads_both_holds() -> None:

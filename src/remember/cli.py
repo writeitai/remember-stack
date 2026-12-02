@@ -689,6 +689,29 @@ def _run_ops(args: argparse.Namespace) -> int:
             reapplied = operations.forget_reapply(deployment_id=args.deployment)
             print(json.dumps({"reapplied": [str(item) for item in reapplied]}))
             return 0
+        if args.ops_command == "converge-identities":
+            from rememberstack.spine.identity_convergence import (
+                IdentityConvergenceHeldError,
+            )
+
+            try:
+                settled = operations.converge_identities(
+                    deployment_id=args.deployment,
+                    until_settled=args.until_settled,
+                    retry_parked=args.retry_parked,
+                    max_wait_s=args.max_wait_s,
+                )
+            except IdentityConvergenceHeldError as error:
+                raise failure(
+                    code="identity_convergence_held",
+                    detail=str(error),
+                    action=(
+                        "Identity convergence runs only while the facts layer is on;"
+                        " enable it with REMEMBERSTACK_SELFHOST_FACTS_LAYER=true."
+                    ),
+                ) from error
+            print(json.dumps(settled.as_dict(), sort_keys=True))
+            return settled.exit_code
         if args.ops_command == "replay":
             replayed = operations.replay(
                 deployment_id=args.deployment,
@@ -1909,6 +1932,27 @@ def _build_parser(
             help="re-run every forget's sweeps after restoring a store from backup",
         )
         forget_reapply.add_argument("--deployment", type=UUID, required=True)
+        converge = ops_commands.add_parser(
+            "converge-identities",
+            help="run identity convergence now, optionally until settled",
+        )
+        converge.add_argument("--deployment", type=UUID, required=True)
+        converge.add_argument(
+            "--until-settled",
+            action="store_true",
+            help="repeat runs until no identity check request remains",
+        )
+        converge.add_argument(
+            "--retry-parked",
+            action="store_true",
+            help="release parked requests before running",
+        )
+        converge.add_argument(
+            "--max-wait-s",
+            type=float,
+            default=1800.0,
+            help="stop an unsettled --until-settled loop after this many seconds",
+        )
         replay = ops_commands.add_parser("replay", help="reopen one dead-letter row")
         replay.add_argument("processing_id", type=UUID)
         replay.add_argument("--deployment", type=UUID, required=True)

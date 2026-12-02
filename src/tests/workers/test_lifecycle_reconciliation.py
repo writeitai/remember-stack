@@ -242,6 +242,7 @@ class _LifecycleRig:
         artifact_store = LocalFSObjectStore(root=root / "artifacts")
         self.provider = FakeModelProvider(generate_router=_canned)
         self.profile_refresher = EntityProfileRefresher(
+            identity_interval_s=60.0,
             engine=engine,
             model_provider=self.provider,
             embedding_model=P1Settings().embedding_model,
@@ -251,7 +252,9 @@ class _LifecycleRig:
         claim_catalog = ClaimCatalog(engine=engine)
         self.lifecycle = LifecycleCatalog(engine=engine)
         self.review = ReviewQueue(
-            engine=engine, profile_refresher=self.profile_refresher
+            identity_interval_s=60.0,
+            engine=engine,
+            profile_refresher=self.profile_refresher,
         )
         self.sync = SyncCatalog(engine=engine)
         self.finalizer = CycleFinalizer(catalog=self.lifecycle)

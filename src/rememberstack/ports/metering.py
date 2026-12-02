@@ -2,20 +2,20 @@
 
 from typing import Protocol
 
-from rememberstack.model.metering import ManagedDocumentVersionOutcome
-from rememberstack.model.metering import ManagedIngestMeasurement
+from rememberstack.model.metering import MeasurementReceipt
 from rememberstack.model.metering import MeterAdmissionResult
+from rememberstack.model.metering import OutcomeReceipt
 
 
 class MeterReceiptPort(Protocol):
     """Deliver content-free receipts to a commercial authority."""
 
     def admit_measurement(
-        self, *, measurement: ManagedIngestMeasurement
+        self, *, measurement: MeasurementReceipt
     ) -> MeterAdmissionResult:
         """Return the stable two-hold admission decision for a measurement."""
         ...
 
-    def acknowledge_outcome(self, *, outcome: ManagedDocumentVersionOutcome) -> None:
+    def acknowledge_outcome(self, *, outcome: OutcomeReceipt) -> None:
         """Acknowledge a terminal outcome or raise so it remains replayable."""
         ...

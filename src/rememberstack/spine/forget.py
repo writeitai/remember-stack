@@ -750,12 +750,27 @@ class _Sweep:
             FOR UPDATE"""),
             {"d": forget.deployment_id, "f": forget.forget_id},
         )
+        # After the lineage's record and before any entity or review row: the
+        # identity epoch shared, which every merge takes exclusively, so a
+        # merge and a sweep never hold entity rows the other waits for
+        # (D166 §12: lineage, identity epoch, entity rows, review and
+        # exclusion rows).
+        self._c.execute(
+            text("SELECT pg_advisory_xact_lock_shared(hashtextextended(:key, 0))"),
+            {"key": f"{forget.deployment_id}:identity-epoch"},
+        )
         collected = _collected(
             connection=self._c,
             deployment_id=forget.deployment_id,
             forget_id=forget.forget_id,
         )
         p = self._collect(collected=collected)
+        # Every entity row the sweep can update, in one ascending pass before
+        # the first update: the statements below update them in plan order,
+        # and an apply statement or a profile refresher locks them in id
+        # order, so a sweep holding one root while waiting for another would
+        # close a cycle (D166 §12).
+        self._c.execute(_LOCK_ENTITIES, p)
         self._c.execute(
             text("""UPDATE forgets SET collected = CAST(:collected AS jsonb)
             WHERE deployment_id = :d AND forget_id = :f"""),
@@ -1548,10 +1563,8 @@ _REPLACE_SHARED_STATEMENTS = text(
     """
 )
 
-# Surviving entities the document touched lose their profile and vector until
-# ordinary work recomputes them from what survives.
-_CLEAR_PROFILES = text(
-    """
+# The entities the document resolved to and every survivor they redirect into.
+_TOUCHED_ENTITIES = """
     WITH RECURSIVE touched(entity_id) AS (
       SELECT entity_id FROM entities
       WHERE deployment_id=:deployment_id
@@ -1560,6 +1573,32 @@ _CLEAR_PROFILES = text(
       SELECT e.merged_into FROM entities e JOIN touched t USING (entity_id)
       WHERE e.deployment_id=:deployment_id AND e.merged_into IS NOT NULL
     )
+"""
+
+_LOCK_ENTITIES = text(
+    _TOUCHED_ENTITIES
+    + """
+    SELECT x.entity_id FROM entities x
+    WHERE x.deployment_id=:deployment_id
+      AND (x.entity_id IN (SELECT entity_id FROM touched)
+           OR x.entity_id=ANY(CAST(:exclusive_entity_ids AS uuid[])))
+    ORDER BY x.entity_id
+    FOR NO KEY UPDATE OF x
+    """
+)
+"""Lock every entity row the sweep can update, ascending, in one statement.
+
+``_CLEAR_PROFILES`` updates the touched entities and their survivors,
+``_ENTITY_STATEMENTS`` retires the exclusive entities and renames resolved
+ones: this set covers all three. The identity epoch, held shared, keeps
+``merged_into`` fixed until the sweep commits, so the set cannot grow.
+"""
+
+# Surviving entities the document touched lose their profile and vector until
+# ordinary work recomputes them from what survives.
+_CLEAR_PROFILES = text(
+    _TOUCHED_ENTITIES
+    + """
     UPDATE entities SET profile_summary=NULL, embedding=NULL, embedding_model=NULL,
       embedding_input_policy_version=NULL, embedding_text_hash=NULL, updated_at=now()
     WHERE deployment_id=:deployment_id
@@ -1681,6 +1720,32 @@ _SURVIVING_FORMS = """
       AND v.form IS NOT NULL
 """
 
+_SCRUB_EXCLUSION_REASONS = text(
+    """
+    WITH locked AS (
+      SELECT x.deployment_id, x.entity_id_low, x.entity_id_high
+      FROM resolution_exclusions x
+      WHERE x.deployment_id=:deployment_id AND x.reason IS NOT NULL
+        AND (x.entity_id_low=ANY(CAST(:resolved_entity_ids AS uuid[]))
+             OR x.entity_id_high=ANY(CAST(:resolved_entity_ids AS uuid[])))
+      ORDER BY x.entity_id_low, x.entity_id_high
+      FOR UPDATE OF x
+    )
+    UPDATE resolution_exclusions x SET reason = NULL
+    FROM locked
+    WHERE x.deployment_id = locked.deployment_id
+      AND x.entity_id_low = locked.entity_id_low
+      AND x.entity_id_high = locked.entity_id_high
+      AND x.reason IS NOT NULL
+    """
+)
+"""Clear exclusion reasons that may quote the document, locking in pair order.
+
+Every other writer of these rows (the resolver's and identity convergence's
+cannot-link upserts) takes them in ``(entity_id_low, entity_id_high)`` order;
+a plain ``UPDATE`` would take them in heap order and could form a cycle.
+"""
+
 _ENTITY_STATEMENTS = (
     # Exclusive entities: content-free retired rows (merge logs reference them).
     text(
@@ -1781,14 +1846,7 @@ _ENTITY_STATEMENTS = (
                OR pre_merge_membership_snapshot <> '{}'::jsonb)
         """
     ),
-    text(
-        """
-        UPDATE resolution_exclusions SET reason = NULL
-        WHERE deployment_id=:deployment_id AND reason IS NOT NULL
-          AND (entity_id_low=ANY(CAST(:resolved_entity_ids AS uuid[]))
-               OR entity_id_high=ANY(CAST(:resolved_entity_ids AS uuid[])))
-        """
-    ),
+    _SCRUB_EXCLUSION_REASONS,
 )
 
 # A surviving decision's T4 rationale may quote a candidate this document
@@ -1865,6 +1923,35 @@ _COMPILED_ARTIFACT_STATEMENTS = (
 # The document's subtree, children before parents. Foreign-key cascades that
 # exist inside the subtree (representations, sections, metadata, tags, ...)
 # do part of the work when the versions and the document row go.
+_DELETE_REVIEW_ITEMS = text(
+    """
+    WITH locked AS (
+      SELECT review.review_id
+      FROM review_queue review
+      WHERE review.deployment_id=:deployment_id
+        AND (review.candidate::text LIKE '%' || CAST(:doc_id AS text) || '%'
+             OR EXISTS (
+               SELECT 1 FROM unnest(CAST(:claim_ids AS uuid[])
+                 || CAST(:mention_ids AS uuid[])
+                 || CAST(:exclusive_fact_ids AS uuid[])
+                 || CAST(:exclusive_entity_ids AS uuid[])) AS ids(value)
+               WHERE review.candidate::text
+                     LIKE '%' || CAST(ids.value AS text) || '%'))
+      ORDER BY review.review_id
+      FOR UPDATE OF review
+    )
+    DELETE FROM review_queue review
+    USING locked
+    WHERE review.review_id = locked.review_id
+    """
+)
+"""Delete review items that name the document, locking them in review-id order.
+
+The identity job's verdict apply locks review rows in review-id order too
+(D166 §12); a plain ``DELETE`` would take them in heap order and could hold
+one row while waiting for another.
+"""
+
 _SUBTREE = (
     text(
         "DELETE FROM selection_results WHERE deployment_id=:deployment_id"
@@ -2031,20 +2118,7 @@ _SUBTREE = (
                OR payload->>'version_id'=ANY(CAST(CAST(:version_ids AS uuid[]) AS text[])))
         """
     ),
-    text(
-        """
-        DELETE FROM review_queue review
-        WHERE review.deployment_id=:deployment_id
-          AND (review.candidate::text LIKE '%' || CAST(:doc_id AS text) || '%'
-               OR EXISTS (
-                 SELECT 1 FROM unnest(CAST(:claim_ids AS uuid[])
-                   || CAST(:mention_ids AS uuid[])
-                   || CAST(:exclusive_fact_ids AS uuid[])
-                   || CAST(:exclusive_entity_ids AS uuid[])) AS ids(value)
-                 WHERE review.candidate::text
-                       LIKE '%' || CAST(ids.value AS text) || '%'))
-        """
-    ),
+    _DELETE_REVIEW_ITEMS,
 )
 
 # Raw originals no surviving version uses are retired; their keys are kept on

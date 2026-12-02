@@ -170,6 +170,9 @@ def test_revision_graph_is_one_linear_structural_chain() -> None:
         "p9_59_0080",
         "p9_60_0081",
         "p9_61_0082",
+        "p9_62_0083",
+        "p9_63_0084",
+        "p9_64_0085",
     )
     assert len(script.get_heads()) == 1
 
@@ -291,7 +294,7 @@ def test_upgrade_retries_contended_revision_after_autocommit() -> None:
                 reader.rollback()
                 resume.set()
             pending.result(timeout=15)
-        assert _head_revision(database_url=database_url) == "p9_61_0082"
+        assert _head_revision(database_url=database_url) == "p9_64_0085"
     finally:
         logger.removeHandler(notice)
         engine.dispose()
@@ -751,7 +754,7 @@ def test_postgresql_fresh_downgrade_reupgrade_mutation_and_noop_lifecycle() -> N
         "observation_evidence": 64,
         "relation_evidence": 64,
     }
-    assert len(fresh_inventory.tables) == 87
+    assert len(fresh_inventory.tables) == 90
     assert fresh_inventory.empty_tables == ("deployments", "entity_types", "predicates")
 
     engine = create_engine(database_url)
@@ -773,7 +776,7 @@ def test_postgresql_fresh_downgrade_reupgrade_mutation_and_noop_lifecycle() -> N
     head_before_noop = _head_revision(database_url=database_url)
     command.upgrade(config=config, revision="head")
     head_after_noop = _head_revision(database_url=database_url)
-    assert head_before_noop == head_after_noop == "p9_61_0082"
+    assert head_before_noop == head_after_noop == "p9_64_0085"
     assert _inventory(database_url=database_url) == restored_inventory
 
 
@@ -1391,7 +1394,7 @@ def test_fresh_setup_runs_on_a_server_without_sql_pgq() -> None:
             assert graph_catalog_problems(connection=connection) == ()
     finally:
         engine.dispose()
-    assert _head_revision(database_url=database_url) == "p9_61_0082"
+    assert _head_revision(database_url=database_url) == "p9_64_0085"
 
 
 def test_citation_projection_migration_round_trips_graph_metadata() -> None:
@@ -1544,7 +1547,7 @@ def test_d122_refuses_a_populated_store() -> None:
         engine.dispose()
         reset_database(config=config)
         command.upgrade(config=config, revision="head")
-    assert _head_revision(database_url=database_url) == "p9_61_0082"
+    assert _head_revision(database_url=database_url) == "p9_64_0085"
 
 
 def test_d150_refuses_to_drop_staged_originals() -> None:
@@ -1588,7 +1591,7 @@ def test_d150_refuses_to_drop_staged_originals() -> None:
         engine.dispose()
         reset_database(config=config)
         command.upgrade(config=config, revision="head")
-    assert _head_revision(database_url=database_url) == "p9_61_0082"
+    assert _head_revision(database_url=database_url) == "p9_64_0085"
 
 
 _BACKFILL_MIMES = (
@@ -1797,7 +1800,7 @@ def test_d134_backfills_metadata_and_names_for_existing_versions() -> None:
         engine.dispose()
         reset_database(config=config)
         command.upgrade(config=config, revision="head")
-    assert _head_revision(database_url=database_url) == "p9_61_0082"
+    assert _head_revision(database_url=database_url) == "p9_64_0085"
 
 
 def test_d134_own_document_name_span_downgrade_guard() -> None:
@@ -1856,7 +1859,7 @@ def test_d134_own_document_name_span_downgrade_guard() -> None:
         engine.dispose()
         reset_database(config=config)
         command.upgrade(config=config, revision="head")
-    assert _head_revision(database_url=database_url) == "p9_61_0082"
+    assert _head_revision(database_url=database_url) == "p9_64_0085"
 
 
 def test_d138_downgrade_guard_protects_search_only_readings() -> None:
@@ -1991,7 +1994,7 @@ def test_d138_downgrade_guard_protects_search_only_readings() -> None:
         engine.dispose()
         reset_database(config=config)
         command.upgrade(config=config, revision="head")
-    assert _head_revision(database_url=database_url) == "p9_61_0082"
+    assert _head_revision(database_url=database_url) == "p9_64_0085"
 
 
 def test_d159_upgrade_turns_d74_manifests_into_forget_records() -> None:
@@ -2145,7 +2148,7 @@ def test_d159_upgrade_turns_d74_manifests_into_forget_records() -> None:
         engine.dispose()
         reset_database(config=config)
         command.upgrade(config=config, revision="head")
-    assert _head_revision(database_url=database_url) == "p9_61_0082"
+    assert _head_revision(database_url=database_url) == "p9_64_0085"
 
 
 def test_d159_upgrade_guards_a_preparing_named_upload() -> None:
@@ -2230,7 +2233,7 @@ def test_d159_upgrade_guards_a_preparing_named_upload() -> None:
         engine.dispose()
         reset_database(config=config)
         command.upgrade(config=config, revision="head")
-    assert _head_revision(database_url=database_url) == "p9_61_0082"
+    assert _head_revision(database_url=database_url) == "p9_64_0085"
 
 
 _INSERT_D162_SPLIT_CHUNK = text("""
@@ -2390,6 +2393,310 @@ def test_d162_downgrade_sees_split_committed_during_lock_wait() -> None:
             )
     finally:
         engine.dispose()
+        command.upgrade(
+            config=_alembic_config(database_url=database_url), revision="head"
+        )
+
+
+def test_d166_hub_guard_index_builds_online_resumes_and_refuses_offline_sql() -> None:
+    """The partitioned membership index is built per leaf, resumes and rebuilds.
+
+    An interrupted run is simulated by a parent created ``ON ONLY`` with one
+    leaf already attached and another leaf left invalid by a failed concurrent
+    build; the migration reuses the first, rebuilds the second and attaches
+    every leaf, which makes the parent valid. Offline ``--sql`` is refused.
+    """
+    from sqlalchemy.exc import DBAPIError
+
+    database_url = _database_url()
+    config = _alembic_config(database_url=database_url)
+    reset_database(config=config)
+    command.upgrade(config=config, revision="p9_63_0084")
+    with pytest.raises(RuntimeError, match="requires an online migration"):
+        command.upgrade(config=config, revision="p9_63_0084:p9_64_0085", sql=True)
+    engine = create_engine(database_url)
+    quote = engine.dialect.identifier_preparer.quote
+    columns = "(deployment_id, entity_id, doc_id)"
+    try:
+        with engine.connect() as connection:
+            leaves = connection.execute(
+                text("""
+                SELECT c.oid, c.relname FROM pg_inherits i
+                JOIN pg_class c ON c.oid = i.inhrelid
+                WHERE i.inhparent = 'public.document_entity_bindings'::regclass
+                ORDER BY c.oid
+            """)
+            ).all()
+        (done_oid, done_leaf), (stuck_oid, stuck_leaf) = leaves[0], leaves[1]
+        with engine.connect().execution_options(
+            isolation_level="AUTOCOMMIT"
+        ) as builder:
+            builder.exec_driver_sql(
+                "CREATE INDEX ix_document_entity_bindings_entity"
+                f" ON ONLY public.document_entity_bindings {columns}"
+            )
+            done_index = f"ix_document_entity_bindings_entity_{done_oid}"
+            builder.exec_driver_sql(
+                f"CREATE INDEX CONCURRENTLY {quote(done_index)}"
+                f" ON public.{quote(done_leaf)} {columns}"
+            )
+            builder.exec_driver_sql(
+                "ALTER INDEX public.ix_document_entity_bindings_entity"
+                f" ATTACH PARTITION public.{quote(done_index)}"
+            )
+            stuck_index = f"ix_document_entity_bindings_entity_{stuck_oid}"
+            with engine.begin() as writer:
+                writer.exec_driver_sql(
+                    f"LOCK TABLE public.{quote(stuck_leaf)} IN ROW EXCLUSIVE MODE"
+                )
+                builder.exec_driver_sql("SET lock_timeout = '100ms'")
+                with pytest.raises(DBAPIError) as blocked:
+                    builder.exec_driver_sql(
+                        f"CREATE INDEX CONCURRENTLY {quote(stuck_index)}"
+                        f" ON public.{quote(stuck_leaf)} {columns}"
+                    )
+                assert getattr(blocked.value.orig, "sqlstate", None) == "55P03"
+        with engine.connect() as connection:
+            assert (
+                connection.execute(
+                    text(
+                        "SELECT indisvalid FROM pg_index"
+                        " WHERE indexrelid = to_regclass(:name)"
+                    ),
+                    {"name": f"public.{stuck_index}"},
+                ).scalar_one()
+                is False
+            )
+        command.upgrade(config=config, revision="head")
+        with engine.connect() as connection:
+            assert (
+                connection.execute(
+                    text("""
+                    SELECT i.indisvalid AND i.indisready FROM pg_index i
+                    WHERE indexrelid =
+                      'public.ix_document_entity_bindings_entity'::regclass
+                """)
+                ).scalar_one()
+                is True
+            )
+            attached = connection.execute(
+                text("""
+                SELECT count(*) FROM pg_inherits
+                WHERE inhparent =
+                  'public.ix_document_entity_bindings_entity'::regclass
+            """)
+            ).scalar_one()
+            assert attached == len(leaves) == 64
+            assert (
+                connection.execute(
+                    text(
+                        "SELECT indisvalid FROM pg_index"
+                        " WHERE indexrelid = to_regclass(:name)"
+                    ),
+                    {"name": f"public.{stuck_index}"},
+                ).scalar_one()
+                is True
+            )
+        command.downgrade(config=config, revision="p9_63_0084")
+        with engine.connect() as connection:
+            assert (
+                connection.execute(
+                    text(
+                        "SELECT to_regclass('public.ix_document_entity_bindings_entity')"
+                    )
+                ).scalar_one()
+                is None
+            )
+        command.upgrade(config=config, revision="head")
+    finally:
+        engine.dispose()
+    assert _head_revision(database_url=database_url) == "p9_64_0085"
+
+
+def test_d166_downgrade_refuses_persisted_identity_work() -> None:
+    """An empty store rolls back to p9_62_0083; recorded identity work refuses.
+
+    The previous release reads every processing stage into its closed enum, so
+    even a succeeded ``converge_identities`` slot would break it, and requests
+    or verdicts cannot be re-derived without paid calls.
+    """
+    database_url = _database_url()
+    config = _alembic_config(database_url=database_url)
+    reset_database(config=config)
+    command.upgrade(config=config, revision="head")
+    command.downgrade(config=config, revision="p9_62_0083")
+    assert _head_revision(database_url=database_url) == "p9_62_0083"
+    command.upgrade(config=config, revision="head")
+    engine = create_engine(database_url)
+    deployment_id = uuid4()
+    rows = {
+        "slot": (
+            "INSERT INTO processing_state (processing_id, deployment_id,"
+            " target_kind, target_id, stage, lane, component_version, content_hash,"
+            " status) VALUES (:id, :d, 'identity_convergence', :id,"
+            " 'converge_identities', NULL, 'v', 'v', 'succeeded')"
+        ),
+        "request": (
+            "INSERT INTO identity_check_requests (deployment_id, entity_id)"
+            " VALUES (:d, :id)"
+        ),
+        "generation": (
+            "INSERT INTO identity_convergence_generations (deployment_id,"
+            " generation, seeded_at) VALUES (:d, 'g', now())"
+        ),
+        "verdict": (
+            "INSERT INTO identity_pair_verdicts (deployment_id, entity_id_low,"
+            " entity_id_high, low_profile_hash, high_profile_hash, model,"
+            " served_model, question_version, state_fingerprint, state_hash,"
+            " choice, p_same, p_different, p_insufficient, confidence,"
+            " nominated_by) VALUES (:d, :low, :high, 'h', 'h', 'jev-latest',"
+            " 'jev', 'q', 'f', 's', 'insufficient', 0.1, 0.1, 0.8, 0.8,"
+            " ARRAY['spelling'])"
+        ),
+    }
+    low, high = sorted((uuid4(), uuid4()), key=lambda value: value.int)
+    try:
+        with engine.begin() as connection:
+            connection.execute(
+                text(
+                    "INSERT INTO deployments (deployment_id, slug, name, raw_bucket,"
+                    " artifacts_bucket, corpusfs_bucket) VALUES"
+                    " (:d, 'd166-downgrade', 'D166 downgrade', 'mem://raw',"
+                    " 'mem://artifacts', 'mem://corpusfs')"
+                ),
+                {"d": deployment_id},
+            )
+            for entity_id in (low, high):
+                connection.execute(
+                    text(
+                        "INSERT INTO entities (entity_id, deployment_id,"
+                        " canonical_name, normalized_name)"
+                        " VALUES (:e, :d, 'Caroline', 'caroline')"
+                    ),
+                    {"e": entity_id, "d": deployment_id},
+                )
+        for label, statement in rows.items():
+            with engine.begin() as connection:
+                connection.execute(
+                    text(statement),
+                    {"d": deployment_id, "id": uuid4(), "low": low, "high": high},
+                )
+            with pytest.raises(
+                RuntimeError, match="D166 downgrade refuses.*run `upgrade head` again"
+            ):
+                command.downgrade(config=config, revision="p9_62_0083")
+            # each revision commits on its own: the index revision rolled back,
+            # the identity revision refused and kept its tables and rows
+            assert _head_revision(database_url=database_url) == "p9_63_0084", label
+            with engine.connect() as connection:
+                assert (
+                    connection.execute(
+                        text(
+                            "SELECT (SELECT count(*) FROM processing_state)"
+                            " + (SELECT count(*) FROM identity_check_requests)"
+                            " + (SELECT count(*) FROM identity_convergence_generations)"
+                            " + (SELECT count(*) FROM identity_pair_verdicts)"
+                        )
+                    ).scalar_one()
+                    == 1
+                ), label
+            with engine.begin() as connection:
+                for table in (
+                    "processing_state",
+                    "identity_check_requests",
+                    "identity_convergence_generations",
+                    "identity_pair_verdicts",
+                ):
+                    connection.execute(text(f"DELETE FROM {table}"))
+        command.downgrade(config=config, revision="p9_62_0083")
+        assert _head_revision(database_url=database_url) == "p9_62_0083"
+    finally:
+        engine.dispose()
+        reset_database(config=config)
+        command.upgrade(config=config, revision="head")
+    assert _head_revision(database_url=database_url) == "p9_64_0085"
+
+
+def test_d166_downgrade_sees_a_request_committed_during_its_lock_wait() -> None:
+    """The guard fences request writers, then reads a fresh snapshot: a refresher
+    whose request and slot were uncommitted when the downgrade started, and
+    commit while it waits, refuse the downgrade instead of being dropped."""
+    database_url = _database_url()
+    config = _alembic_config(database_url=database_url)
+    reset_database(config=config)
+    command.upgrade(config=config, revision="head")
+    config.set_main_option("sqlalchemy.isolation_level", "REPEATABLE READ")
+    config.set_main_option("migration_lock_timeout_seconds", "15")
+    engine = create_engine(database_url)
+    deployment_id, entity_id = uuid4(), uuid4()
+    blocked_by_writer = text("""
+        SELECT EXISTS (
+            SELECT 1 FROM pg_locks
+            WHERE relation = 'public.identity_check_requests'::regclass
+              AND mode = 'AccessExclusiveLock' AND NOT granted
+              AND :writer_pid = ANY(pg_blocking_pids(pid))
+        )
+    """)
+    try:
+        with engine.begin() as connection:
+            connection.execute(
+                text(
+                    "INSERT INTO deployments (deployment_id, slug, name, raw_bucket,"
+                    " artifacts_bucket, corpusfs_bucket) VALUES"
+                    " (:d, 'd166-race', 'D166 race', 'mem://raw',"
+                    " 'mem://artifacts', 'mem://corpusfs')"
+                ),
+                {"d": deployment_id},
+            )
+        # the index revision rolls back on its own first
+        command.downgrade(config=config, revision="p9_63_0084")
+        with ThreadPoolExecutor(max_workers=1) as executor:
+            with engine.connect() as writer, engine.connect() as observer:
+                writer_pid = writer.exec_driver_sql(
+                    "SELECT pg_backend_pid()"
+                ).scalar_one()
+                # a refresher's commit transaction: request first, then the slot
+                writer.execute(
+                    text(
+                        "INSERT INTO identity_check_requests (deployment_id,"
+                        " entity_id) VALUES (:d, :e)"
+                    ),
+                    {"d": deployment_id, "e": entity_id},
+                )
+                writer.execute(
+                    text(
+                        "INSERT INTO processing_state (processing_id, deployment_id,"
+                        " target_kind, target_id, stage, lane, component_version,"
+                        " content_hash) VALUES (:p, :d, 'identity_convergence', :p,"
+                        " 'converge_identities', NULL, 'v', 'v')"
+                    ),
+                    {"p": uuid4(), "d": deployment_id},
+                )
+                pending = executor.submit(
+                    command.downgrade, config=config, revision="p9_62_0083"
+                )
+                deadline = monotonic() + 5
+                while not observer.execute(
+                    blocked_by_writer, {"writer_pid": writer_pid}
+                ).scalar_one():
+                    assert monotonic() < deadline, (
+                        "downgrade did not wait for the writer"
+                    )
+                    sleep(0.01)
+                writer.commit()
+            with pytest.raises(RuntimeError, match="D166 downgrade refuses"):
+                pending.result(timeout=10)
+        assert _head_revision(database_url=database_url) == "p9_63_0084"
+        with engine.connect() as connection:
+            assert (
+                connection.execute(
+                    text("SELECT count(*) FROM identity_check_requests")
+                ).scalar_one()
+                == 1
+            )
+    finally:
+        engine.dispose()
+        reset_database(config=_alembic_config(database_url=database_url))
         command.upgrade(
             config=_alembic_config(database_url=database_url), revision="head"
         )

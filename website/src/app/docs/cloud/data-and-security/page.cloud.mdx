@@ -54,10 +54,10 @@ CLI and plain HTTP requests do not take this path.
 
 ## What remember.dev's control plane holds
 
-The control plane keeps account and billing data: your email address, name
-and password hash (or Google link), organisations, members, projects,
-API key and MCP connection metadata, the credit ledger, statements and
-support records.
+The control plane keeps account and billing data: your email address and
+name, your product news choice, organisations, members, projects, API key
+and MCP connection metadata, the credit ledger, statements and support
+records. There are no passwords.
 
 For billing it receives measurements from each deployment: character
 counts, byte counts, timestamps, outcomes and opaque identifiers. These
@@ -86,7 +86,7 @@ replication.
 | OpenRouter, and the model providers it routes to | Document text and questions, as model input, while the pipeline processes documents and answers retrieval that uses models | Language models and embeddings |
 | Stripe | Your billing email, payment details and the amounts you buy | Payments and tax |
 | Google | Your sign-in, if you use Google sign-in | Authentication |
-| Brevo | Your email address and the transactional message | Verification, reset and invitation emails |
+| Brevo | Your email address and the transactional message. Your address on the product news list, unless you stopped product news | Sign-in links, invitation emails and product news |
 | Cloudflare | Traffic to the website, the console and the account API. On hosted MCP, the content of tool calls and their results. Not traffic to your deployment's hostname | DNS, the website, the console's front door and hosted MCP |
 
 Each project has its own OpenRouter key with its own spending limit.
