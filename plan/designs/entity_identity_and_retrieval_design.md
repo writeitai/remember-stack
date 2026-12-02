@@ -671,7 +671,8 @@ this section states how it meets recognition and profiles.
   otherwise stays separate, recorded as a guard refusal.
   Auto-merge is on by default; switched off, the job is a dry run that only logs what
   it would merge. No outcome waits for review. `different` above its threshold writes
-  a permanent `pair_different` cannot-link. Anything else waits for either profile to
+  a standing `pair_different` cannot-link, which holds while its verdict does (the
+  threshold met, both profiles unchanged). Anything else waits for either profile to
   change.
 - **Reversibility.** Merges use the existing `apply_merge` redirect, snapshot and
   append-only `merge_events`; unmerge replays the snapshot and now also records an

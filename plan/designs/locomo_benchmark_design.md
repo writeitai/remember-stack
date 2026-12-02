@@ -41,7 +41,7 @@ and spend ceiling.
 ## 2. Fixed protocol
 
 ```text
-protocol                 RS-LoCoMo-Full-v46 (full-v46)
+protocol                 RS-LoCoMo-Full-v47 (full-v47)
 dataset commit           3eb6f2c585f5e1699204e3c3bdf7adc5c28cb376
 dataset SHA-256           79fa87e90f04081343b8c8debecb80a9a6842b76a7aa537dc9fdf651ea698ff4
 categories               1, 2, 3, 4
@@ -254,6 +254,10 @@ Full-v46 inherits the Full-v45 reader, including the PR593 completeness update,
 and adds `desc-prompt-v2` image readings. It requires new visual products;
 ingested representations can differ. The document-adapter format stays at the
 reader-catalog-v45 generation because that wire/rendering format is unchanged.
+Full-v47, the current protocol, keeps Full-v46's models and reader, attests
+per-version corpus markers and frozen ready-folder inventories, and tells the answer
+agent that the P3 mount is a live corpus with frozen run inventories (adapter
+generation `locomo-full-adapter-2026.11-corpus-markers-v47`).
 
 ## 3. Ingestion mapping
 
@@ -485,13 +489,12 @@ while it is still working. The protocol therefore:
    `remember ops converge-identities --deployment "$REMEMBERSTACK_SELFHOST_DEPLOYMENT_ID" --until-settled --max-wait-s <pinned>`,
    where the `--max-wait-s` value is fixed by the protocol and part of its
    fingerprint, and answers only when the command's JSON reports `settled = true`,
-   `remaining.parked = 0` and `stopped_because = null`. `remaining` is the object
-   `{requests, due, parked}`; `settled` already requires that no identity request
-   remains, parked or not, and, under D166's definition of settled (design §10), that
-   no consolidation item is open, no requested reversal is unfinished, and no
-   consolidation label/profile repair is pending, running, failed or dead-lettered;
-3. stores the settlement report (merges, cannot-links, outcomes by kind including
-   current guard refusals by guard, Jev calls and cost) and its SHA-256 in
+   `stopped_because = null` and every count in `remaining` equal to zero.
+   `remaining` is the object D166 defines once (design §10): `unparked` and `parked`
+   counts for identity requests, open consolidation items, requested reversals and
+   consolidation repairs;
+3. stores the settlement report (merges, cannot-links, outcomes by kind, the report's
+   `current_guard_refusals` by guard, Jev calls and cost) and its SHA-256 in
    `run.json`, and repeats the readiness check before answering; and
 4. records no explicit decision: the job decides every pair itself (D166 has no
    review queue), and the identity administration operations (list merges, unmerge,
@@ -603,7 +606,7 @@ before any final answer. The first two remain prompt discipline. D99 makes
 only the content-before-`Unknown` rule a harness guard as specified above; the
 harness does not try to judge whether evidence was subjectively “useful.”
 
-Full-v46 requires the best-supported answer to each scored question, including
+Full-v46 (and Full-v47, which inherits it) requires the best-supported answer to each scored question, including
 an inference when the conclusion is not stated verbatim. Prefer direct statements,
 then clear conversational implications, then the most plausible interpretation
 of retrieved clues using ordinary general knowledge. For a relative-date question,
@@ -736,12 +739,12 @@ uv run --extra benchmark python -m benchmarks.locomo prepare-images \
 uv run --extra benchmark python -m benchmarks.locomo prepare \
   --dataset /absolute/path/locomo10.json \
   --tier smoke \
-  --protocol full-v46 \
+  --protocol full-v47 \
   --images /private/locomo-image-inputs \
   --output .benchmark-runs/locomo-smoke
 ```
 
-`--protocol` exists only on `prepare`. Execution uses `full-v46`; later stages
+`--protocol` exists only on `prepare`. Execution uses `full-v47`; later stages
 read the immutable current choice from the saved run. Historical protocols are
 read-only and cannot be selected as an execution fallback.
 

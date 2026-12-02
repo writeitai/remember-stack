@@ -271,7 +271,7 @@ recognition is unsure it mints, and D166's periodic convergence merges later
   enrichment and peer-anchor changes alone do not repeat completed matches. Exact
   T0 writes a normal mention and decision with its source decision id. T1/T2
   never accept, and a different document never inherits the binding.
-- Human re-decision and unmerge restoration use the same transactional binding
+- Explicit re-decision and unmerge restoration use the same transactional binding
   writer before exposing changed membership. Merge status filters inactive
   rows. Removing a version, archiving a lineage or forgetting it clears the
   entire document binding prefix. Setup and
@@ -804,7 +804,8 @@ System One model D126 already uses for fact adjudication — answers one typed q
 `same`, `different` or `insufficient`, over both entities' names, profile summaries,
 salient facts, source claims and any facts that relate them to each other. The answer
 carries a probability per option. Only `same` above a calibrated threshold can merge;
-`different` above its threshold records a permanent cannot-link; everything else waits.
+`different` above its threshold records a cannot-link that stands while its verdict does
+(the same threshold, both profiles unchanged); everything else waits.
 
 Why not cluster profile vectors (the earlier D21 design, HAC with a cosine cut)? A profile
 embedding describes what an entity is *about*. Two closely related but distinct

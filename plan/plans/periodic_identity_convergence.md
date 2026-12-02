@@ -15,7 +15,8 @@ leave duplicate and stale facts on every survivor, so slices 1–3 ship
 and lands as soon as calibration exists: the calibration fixture and harness (slice 5)
 start alongside slice 3, the modest paid calibration run follows as soon as they work,
 and the pull request that flips the default to `true` (slice 6) carries the
-calibration record, or immediately follows the one that does. Releases keep their
+calibration record, or immediately follows the one that does, and lands only after the
+agent surface (slice 4), the reversibility path of automatic merges. Releases keep their
 normal cadence; nothing here holds a release.
 
 ## 1. Replace inline convergence with the trigger and the job
@@ -75,15 +76,25 @@ waits for review.
   `_APPLY_VERDICTS` and the merge transaction. A guard refusal records `guard_refused`
   while the new setting `guarded_merge_accept` is unset (its default: no guarded merge
   until a passing guarded-stratum record sets it); once set, it merges as
-  `guard_merged` at `p_same ≥ max(guarded_merge_accept, merge_threshold)`, computed at
-  use with no cross-setting validation (not in the verdict key, in the generation).
-  Auto-merge off is a dry run recording `would_merge`; it still writes `pair_different`
-  links, which a raised `different_threshold` retires at the reseed (§9).
+  `guard_merged` at `p_same ≥ guarded_merge_accept`, with no cross-setting validation
+  (in (0, 1], not in the verdict key, in the generation). A merge transaction that
+  skips a pair whose verdict row is unchanged records `no_action`. Auto-merge off is a
+  dry run recording `would_merge`; it still writes `pair_different` links.
+- **Standing cannot-links** (§2, §5 step 3, §8.1–§8.3): nomination, the merge
+  transaction and the guard-refusal query treat an automatic `pair_different` link as
+  excluding only while its verdict stands (`choice = different`, `p_different ≥` the
+  current threshold, both profile hashes current); explicit and `supported_different`
+  links always exclude. Read-time only: no write, lock or constraint, and it covers
+  slice-1 verdict rows.
 - **Outcome log** (§6, §8.3): `outcome`, `guard_kind`, `guard_bar`, `outcome_at` on
   `identity_pair_verdicts`, written by the apply statement and the merge transaction;
   the guard facts in `merge_events.evidence`; the outcome/guard check; the
   current-guard-refusals query with its path cycle guard and its partial index;
-  `inspect` and the settle report count outcomes by kind.
+  `inspect` and the settle report count outcomes by kind and report
+  `current_guard_refusals` by guard. The settle report's `remaining` becomes the §10
+  object (`requests`, `consolidation_items`, `requested_reversals`, `repairs`, each
+  `unparked`/`parked`; the consolidation counts are zero until slice 3), replacing
+  slice 1's `{requests, due, parked}`, and `stopped_because` takes the §10 values.
 - **Explicit decisions** (§8.4): the stored label stays `human`, documented as "an
   explicit decision recorded by a principal (an agent, an operator or a user)" in the
   prose of the `memory_v1` query-space reference and catalog docs, the schema comments
@@ -93,13 +104,19 @@ waits for review.
   the named-ids cannot-link; the separating-merge rule over forward merge events
   (a reversal is a row another row's `reversed_by` names, through the new partial index
   `ix_merge_events_reversed_by`; newest match; an edge with no event refuses); the
-  explicit merge into the older root; post-commit reversals and refresh as unmerge
-  does; the §12 lock order; the bounded `note`. Explicit cannot-link upserts clear
+  branch comparison by `(decided_at, merge_id)` and its refusal when a branch edge has
+  no event; the explicit merge into the older root, retiring only effective links;
+  post-commit reversals and refresh as unmerge does; the §12 lock order; the bounded
+  `note`. Explicit cannot-link upserts clear
   automatic provenance. Unmerge applies one rule to every merge shape (newest,
-  sibling, interior): it locks its entities and the live root ascending `FOR NO KEY
-  UPDATE`, stamps `principal_id` on the reversal row, clears the live root's profile in
-  its transaction, writes its `(survivor, absorbed)` explicit cannot-link, queues the
-  live roots, returns the existing reversal (`already_reversed: true`) for a reversed
+  sibling, interior): it refuses, writing nothing, a merge whose absorbed entity is no
+  longer `merged` into its survivor or whose survivor does not end in an active root
+  (`_RESTORE_ABSORBED` must match exactly one row); it locks its entities and the live
+  root ascending `FOR NO KEY UPDATE`, stamps `principal_id` on the reversal row, clears
+  the live root's and the restored entity's profiles in its transaction, writes its
+  `(survivor, absorbed)` explicit cannot-link and re-effects the explicit rows the
+  reversed merge retired (one key-ordered statement; `keep_apart` re-effects them too),
+  queues the live roots, returns the existing reversal (`already_reversed: true`) for a reversed
   merge, refuses a reversal row's id, and records kept cross-identity supersessions
   (against the live root's whole closure) on its reversal event instead of raising
   review items: remove `_flag_ripple` and its `split_cluster` writes. Its consolidation
@@ -113,8 +130,7 @@ waits for review.
   TypeScript contract), so nothing is removed from the public surface.
 - **Setup** (§9): every setup retires, unconditionally and idempotently, every pending
   or deferred `merge_cluster` item (HAC-era and `identity_pair`) and ripple
-  `split_cluster` item; on a generation change, retire automatic `pair_different`
-  links below a raised `different_threshold` (zero calls), then seed as before. Bump
+  `split_cluster` item; generation seeding as before. Bump
   `IDENTITY_CONVERGENCE_VERSION` for the new outcome semantics.
 - **Member-local profile retirement** (§13): the refresher keeps profiles on active
   roots and clears merged rows without provider calls.
@@ -123,7 +139,11 @@ waits for review.
   `TypeSafeSettings.model` for identity and consolidation;
   `TypeSafeSystemOneClient.wire_model_id(release)` maps it per route (shared with
   D167); the profile refuses to build when the facts layer is on and the System One
-  route is missing, unsafe or the release unmapped. **Release notes and docs** declare
+  route is missing, unsafe or the release unmapped. Verify `jev-1.14`'s two wire ids
+  against both routes' model catalogues (free listing calls; D167's WP-R.1 makes the
+  same check) and record the result in the PR. Classify a 404 naming the model as
+  unknown as `identity_jev_model_unknown`, a counting refusal that parks and surfaces,
+  not an outage (§7.3). **Release notes and docs** declare
   this upgrade break: such a deployment, API included, no longer starts (§13). They
   also declare the paid re-key (§13): the verdict key's model changes from the System
   One model setting to the release name and the release enters the generation, so the
@@ -145,8 +165,9 @@ waits for review.
   added.
 - Tests (§15): add the outcome-table and failure-precedence unit items, the in-flight
   metering and release-mapping unit items, PostgreSQL items 5 (effective vs retired
-  explicit rows), 7 (guarded merge, dry run, refusal query), 11 (explicit decisions,
-  unmerge), 12 (retirement and reseed), 14, 23 (migrations) and 24 (routing), the
+  explicit rows, standing links), 7 (guarded merge, dry run, refusal query), 11(a)
+  (explicit decisions and unmerge at the spine), 12 (retirement and reseed), 14, 18's
+  `remaining` shape, 23 (migrations) and 24 (routing, unknown model), the
   prepared-transaction case of item 1 and the heal-outage case of item 4. Remove the
   slice-1 proposal tests (proposal writing, supersession, retirement, re-proposal after
   an alias re-ask, the `decide_merge` lock interleaving and its changed-candidate
@@ -180,7 +201,7 @@ waits for review.
   records `reversal_result = kept` instead of a review row.
 - `--until-settled` waits for open and parked items, requested reversals and
   pending, running or failed consolidation repairs, and fails on a dead-lettered one; `inspect` reports them.
-- Tests: design §15 PostgreSQL items 15–18 and load test (c);
+- Tests: design §15 PostgreSQL items 11(b), 15–18 and load test (c);
   `test_reuse_lifecycle.py` stays green.
 
 ## 4. Agent surface
@@ -200,7 +221,7 @@ waits for review.
   `principal_id` on the explicit cannot-link and merge event.
 - `ix_merge_events_recent` on `merge_events (deployment_id, decided_at DESC, merge_id
   DESC)`, built `CONCURRENTLY` (plain table).
-- Tests: design §15 item 21 and the client/parity contract checks.
+- Tests: design §15 items 11(c) and 21 and the client/parity contract checks.
 
 ## 5. Calibration fixture and harness (alongside slice 3)
 
@@ -211,7 +232,7 @@ waits for review.
   `same` and 100 hard `different` — and the guarded-pair stratum — at least 200 hub/hub
   and large-closure/large-closure pairs, at least 130 `same` and 60 hard `different`,
   synthesized where the stores have too few (a zero-error Wilson bound of 0.97 needs
-  125 qualifying pairs); labels;
+  125 qualifying pairs, at least 50 of them real pairs from the stores); labels;
   a harness that runs the exact question over the fixture in both orders and computes
   the Wilson bounds, including the guarded stratum's bound for
   `guarded_merge_accept`.
@@ -220,11 +241,16 @@ waits for review.
   `ask_both_orders` above the 2 % tolerance), the three thresholds, and — once slice 3
   exists — the consolidation decision sample. Record `benchmarks/d166.md` with the
   release, served model and question version. `guarded_merge_accept` stays unset
-  unless the guarded stratum passes (design §11 item 4).
+  unless the guarded stratum passes, including its real-pair minimum (design §11
+  item 4).
 
 ## 6. The default flip
 
 **Delivery state:** not started.
+
+Requires slice 4 merged: auto-merge on changes stored identity without review, so the
+agent surface that lists, unmerges and decides merges — the reversibility path — must
+be reachable before it is the default.
 
 - Set the threshold defaults to the record's values (`guarded_merge_accept` only if the
   guarded stratum passed) and flip `auto_merge_enabled` to

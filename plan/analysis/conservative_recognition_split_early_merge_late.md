@@ -412,9 +412,12 @@ be disabled for that name forever, and every later mention lacking profile
 evidence would mint again. Deleting v1 rows would avoid that, but D166's hub
 guard counts the distinct documents per entity from these same rows; deleting
 them would make long-established hubs look small and let two of them
-auto-merge. So rows stay, carry `recorded_contract`, and only `v2` and `human`
-rows take part in replay and conflict detection. Human rows are relabelled, so
-a split recorded by a person still blocks replay.
+auto-merge. So rows stay, carry `recorded_contract`, and only `v2` and `explicit`
+rows take part in replay and conflict detection. Rows derived from explicit
+decisions (stored `decided_by = 'human'`, an explicit decision recorded by a
+principal) are relabelled `explicit`, so a split an agent, operator or user
+recorded still blocks replay. (Named `human` when this analysis was written; renamed
+by D167's 2026-12-02 amendment.)
 
 **One-time cost on existing lineages.** After the rebuild, the first mention of
 each name in the changed content of an existing lineage pays a full

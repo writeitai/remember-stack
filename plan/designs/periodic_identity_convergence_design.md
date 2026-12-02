@@ -53,7 +53,7 @@ The engine converges identity like this:
    Two guards protect large, established entities; a guarded pair merges only above a
    higher bar, which is unset until its own calibration passes, and otherwise stays
    separate, with the refusal recorded. `different`
-   above its threshold records a permanent cannot-link. Anything else waits for either
+   above its threshold records a cannot-link that stands while its verdict does. Anything else waits for either
    profile to change. No outcome waits for a person: there is no proposal queue.
    With auto-merge switched off the job is a dry run that only logs what it would
    merge.
@@ -100,6 +100,14 @@ of 15 measured proposals were related-but-distinct pairs). See the
   component equals the current value.
 - **Convergence generation.** A hash of everything that changes how verdicts are
   asked or applied (§9). A new generation re-checks every profiled root once.
+- **Standing cannot-link.** An effective `resolution_exclusions` row that currently
+  keeps its two entities' closures apart. An explicit (`human`) or `supported_different`
+  row always stands. An automatic `pair_different` row stands only while its verdict
+  does: the pair's `identity_pair_verdicts` row has `choice = different`, `p_different
+  ≥` the current `different_threshold`, and both profile hashes equal the two
+  entities' current `embedding_text_hash`. A raised threshold or a changed profile
+  therefore re-opens the pair at the next check of either entity, with no write and,
+  while the verdict is cached, no provider call.
 - **Outcome.** What applying a pair's latest verdict did, recorded on its verdict row
   (§8.3): `merged`, `guard_merged`, `guard_refused`, `would_merge`, `pair_different`
   or `no_action`.
@@ -444,7 +452,8 @@ every minute forever, and it never blocks healthy work behind it:
   yet), but does not increment `failed_attempts`, so an outage never parks a request:
   the rows stay queued until the provider returns. Every other failure counts: a
   refusal of that request's content (`identity_jev_rejected`,
-  `identity_heal_rejected`) and an invalid answer (`identity_jev_invalid_response`).
+  `identity_heal_rejected`), an unknown model (`identity_jev_model_unknown`, §7.3) and
+  an invalid answer (`identity_jev_invalid_response`).
 - **One code per request and run.** A request can meet several failures in one run
   (two of its pairs, or a pair and its heal). It records one: a counting failure
   takes precedence over an outage, so a request whose content was refused counts that
@@ -497,13 +506,17 @@ Nomination is recall-oriented, cheap and indexed. It never decides.
    at `vector_candidates` per source, nearest first, then by entity id. This
    catches duplicates whose names do not resemble each other, such as a nickname.
 3. **Filter.** Drop the root itself, candidates in the same closure, candidates
-   without a current published profile, and pairs with an **effective cannot-link**
-   (`resolution_exclusions.is_effective` with basis `supported_different`,
-   `pair_different` or `human`) between **any member of one closure and any member of
-   the other**. Cannot-links are recorded between the entities that existed when they
-   were written; after one of them is absorbed into another root, the constraint still
-   binds the whole closure. The check is one indexed lookup over the cross product of
-   both closures' member ids, and §8.2 repeats it inside the merge transaction.
+   without a current published profile, and pairs with a **standing cannot-link**
+   (§2) between **any member of one closure and any member of the other**.
+   Cannot-links are recorded between the entities that existed when they were written;
+   after one of them is absorbed into another root, an explicit or
+   `supported_different` link still binds the whole closure, while an automatic
+   `pair_different` link stops standing once either entity's profile changes (an
+   absorbed entity's profile is cleared), so the new roots are asked again. The check
+   is one indexed lookup over the cross product of both closures' member ids, plus a
+   primary-key probe of the verdict row and the two entities' hashes for each
+   `pair_different` hit, and §8.2 repeats it inside the merge transaction. It writes
+   nothing and takes no lock.
 
 The union is at most 15 candidates per changed root. Nomination asymmetry does not
 lose pairs: when a candidate's own profile later changes, its own check nominates by
@@ -541,10 +554,13 @@ CREATE TABLE identity_pair_verdicts (
   PRIMARY KEY (deployment_id, entity_id_low, entity_id_high),
   CHECK (entity_id_low < entity_id_high),
   -- outcome/guard consistency: a guard kind exactly on guard outcomes, a bar only
-  -- with a guard kind, a time exactly with an outcome (all-NULL rows pass)
+  -- with a guard kind and always on guard_merged, in (0, 1], a time exactly with an
+  -- outcome (all-NULL rows pass)
   CONSTRAINT ck_identity_pair_verdicts_outcome_guard CHECK (
     COALESCE(outcome IN ('guard_merged','guard_refused'), false) = (guard_kind IS NOT NULL)
     AND (guard_kind IS NOT NULL OR guard_bar IS NULL)
+    AND (outcome IS DISTINCT FROM 'guard_merged' OR guard_bar IS NOT NULL)
+    AND (guard_bar IS NULL OR (guard_bar > 0 AND guard_bar <= 1))
     AND (outcome IS NULL) = (outcome_at IS NULL)),
   FOREIGN KEY (deployment_id, entity_id_low)  REFERENCES entities (deployment_id, entity_id),
   FOREIGN KEY (deployment_id, entity_id_high) REFERENCES entities (deployment_id, entity_id)
@@ -737,7 +753,11 @@ the optional D126 availability backup (`REMEMBERSTACK_TYPESAFE_BACKUP=openai_dec
 is never used for identity or consolidation. Its probabilities are not calibrated
 against these thresholds and would be cached under the Jev model key. There is no
 generative fallback. The job asks the pinned release `jev_release` (§6), which the
-client maps to its route's wire model id. A deployment whose facts layer is enabled and
+client maps to its route's wire model id. Each pinned release's two wire ids
+(`jev-1.14.0` on TypeSafe's own API, `typesafe/jev-1.14` on OpenRouter) are checked
+against both routes' model catalogues when the release is pinned — a free listing
+call, the same check D167's WP-R.1 makes for recognition — so a release that one route
+does not serve is never configured as a default. A deployment whose facts layer is enabled and
 whose System One account or route is missing, unsafe under its ZDR setting (D126's
 routing checks), or whose `jev_release` cannot be mapped refuses to build its
 deployment profile at startup (an upgrade break declared in §13), so no deployment
@@ -748,9 +768,16 @@ status:
 - **Refusal.** A status that blames that request's content: 400, 413 or 422. Only
   that pair's sources fail, with code `identity_jev_rejected`, counting an attempt
   like an invalid response; the run goes on asking other pairs.
+- **Unknown model.** A 404 whose provider error says the requested model does not
+  exist: the configured release is not served on this route, which no amount of
+  waiting fixes. It is handled as a refusal with its own code,
+  `identity_jev_model_unknown`: the pair's sources count an attempt and park after
+  `max_attempts`, and `inspect` and the settle report surface the code, instead of
+  backing off forever as an outage would.
 - **Outage.** Every other failure: no status (a connection failure or timeout after
   the client's retries), 408, 429, 5xx, and the deployment-wide refusals (401, 402,
-  403, 404: an invalid key, exhausted credits, a forbidden or missing route). The run
+  403, and any other 404: an invalid key, exhausted credits, a forbidden or missing
+  route). The run
   submits no new call, and the sources of the pairs that failed back off without
   counting an attempt (§4.3), so rows stay queued until the route works again instead
   of parking the whole backlog while a key or credit problem lasts.
@@ -785,8 +812,8 @@ sibling call failed.
 
 | Verdict | Condition (starting thresholds) | Action and recorded outcome (§8.3) |
 |---|---|---|
-| merge-worthy `same` | `choice = same` and `p_same ≥ merge_threshold` (0.95) | auto-merge on: the merge phase (§8.2) merges the pair (`merged`); when a guard refuses, it merges only when `guarded_merge_accept` is set and `p_same` reaches the guarded bar (§8.2 rule 5) (`guard_merged`), otherwise the pair stays separate (`guard_refused`). Auto-merge off: nothing changes (`would_merge`, a dry run) |
-| `different` | `choice = different` and `p_different ≥ different_threshold` (0.90) | permanent cannot-link: `resolution_exclusions` row, basis `pair_different`, effective (`pair_different`) |
+| merge-worthy `same` | `choice = same` and `p_same ≥ merge_threshold` (0.95) | auto-merge on: the merge phase (§8.2) merges the pair (`merged`); when a guard refuses, it merges only when `guarded_merge_accept` is set and `p_same ≥ guarded_merge_accept` (§8.2 rule 5) (`guard_merged`), otherwise the pair stays separate (`guard_refused`). Auto-merge off: nothing changes (`would_merge`, a dry run) |
+| `different` | `choice = different` and `p_different ≥ different_threshold` (0.90) | standing cannot-link while the verdict stands (§2): `resolution_exclusions` row, basis `pair_different`, effective (`pair_different`) |
 | anything else | — | nothing (`no_action`); the pair is re-asked only when either profile hash or alias set, the model, question or state configuration changes |
 
 No outcome is a request for review: every row of this table is final until the pair's
@@ -806,22 +833,26 @@ while the pair's verdict row is still the one seen at lookup (or still absent). 
 that fails writes nothing — no verdict row, no outcome, no cannot-link — and counts
 as not reached, so its sources keep their requests and the next run decides the
 current state. A superseded answer therefore never overwrites a newer verdict or writes
-a permanent cannot-link. (A profile publication also bumps the changed entity's own
+a cannot-link. (A profile publication also bumps the changed entity's own
 request.)
 
 Automatic `pair_different` cannot-links never overwrite an **effective** row of any
 basis, and above all never an effective explicit (`human`) row; they may revalidate an
 ineffective one — a legacy row, or a retired one (§8.4 explains when an explicit row
-is retired and why revalidating it is safe). So a `pair_different` outcome always
-comes with an effective cannot-link for the pair. `reason` records
+is retired and why revalidating it is safe). So when the apply statement records a
+`pair_different` outcome, the pair has an effective cannot-link; a later explicit merge
+of the two closures may retire it (§8.4). `reason` records
 `identity-pair:{question_version}:{served_model}:p_different={p}` (ids and versions
-only). Because the pair is filtered out of nomination from then on, it is not asked
-again while the link stands. A link stands on the `different_threshold` it was written
-under: when a generation reseed (§9) finds a raised threshold, it retires every
-effective automatic `pair_different` link whose pair's stored `p_different` is now
-below it and records `no_action` on their verdict rows, with zero provider calls, and
-the reseed's re-check re-applies those pairs' cached verdicts under the current
-thresholds.
+only). The link removes the pair from nomination only while it **stands** (§2): while
+its verdict keeps `choice = different` at or above the current `different_threshold`
+on both entities' current profile hashes. Nothing retires it when that stops being
+true — a raised threshold, a republished profile or an absorbed entity simply re-opens
+the pair at the next check of either entity, where a cached verdict is re-applied
+with zero provider calls and a changed profile is asked again. The rule is read-time
+only: it adds no write, no lock and no check constraint, and it covers verdict rows
+written before outcomes were recorded, which carry their hashes and probabilities
+like any other. Recognition never reads `resolution_exclusions` (the resolver only
+writes historical rows), so it is unaffected.
 
 ### 8.2 Merges: direct, one step at a time, guarded
 
@@ -909,13 +940,13 @@ The merge phase works on the run's merge-worthy pairs with these rules:
 5. **Guarded merge acceptance.** A guard refusal is not a stop for review; it raises
    the bar. `guarded_merge_accept` is unset (NULL) until a passing guarded-stratum
    calibration record (§11 item 4) sets it; while it is unset every guard refusal holds.
-   Once set, the **guarded bar** is `max(guarded_merge_accept, merge_threshold)`,
-   computed where it is applied, and a pair a guard refuses merges anyway when its
-   `p_same` reaches that bar, recorded `guard_merged`, with the guard facts — which guard fired, both
+   Once set, a pair a guard refuses merges anyway when its `p_same ≥
+   guarded_merge_accept`, recorded `guard_merged`, with the guard facts — which guard fired, both
    sides' document counts or closure sizes, the cap and the bar — in the merge event's
    evidence. Below the bar the pair stays separate, recorded `guard_refused` with the
    guard and the bar on its verdict row (§8.3; the bar is NULL while the setting is
-   unset). A refusal is not a cannot-link: it
+   unset). A pair reaches a guard only as a merge-worthy verdict, already at or above
+   `merge_threshold`, so a value below `merge_threshold` needs no special case. A refusal is not a cannot-link: it
    holds only while the verdict and the guard facts hold. When either root's profile
    changes the pair is asked again; when a re-check reuses the cached verdict
    (unchanged decision state), the merge phase evaluates the guards again at no
@@ -928,21 +959,24 @@ The merge phase works on the run's merge-worthy pairs with these rules:
    to a root's closure whose facts change nothing salient, or a forget); a refusal is
    not re-evaluated until the next check of either root reuses the cached verdict.
 6. **Explicit cannot-links.** The job never merges across an effective explicit
-   cannot-link (§8.4); like every effective cannot-link it removes the pair from
+   cannot-link (§8.4); like every standing cannot-link it removes the pair from
    nomination (§5 step 3), and the merge transaction re-checks it.
 
 Each merge is one transaction:
 
 1. Take `{deployment}:identity-epoch` exclusive (as `apply_merge` already does).
 2. Re-read both entities `ORDER BY entity_id FOR NO KEY UPDATE` (a merge rewrites `status` and `merged_into`, not a key column, so foreign-key inserts that hold `FOR KEY SHARE` on either entity are not blocked and cannot deadlock with it; see the `entities` row lock in [bounded profile convergence](bounded_profile_convergence_design.md)); require both active roots,
-   both `embedding_text_hash` values equal to the verdict's, and no effective
+   both `embedding_text_hash` values equal to the verdict's, and no standing
    cannot-link between any member of one closure and any member of the other (§5 step
    3). Then require that the pair's `identity_pair_verdicts` row is still the one the
    merge phase read: the same `decided_at` and `state_hash` (an overlapping run may
    have replaced it). This is the apply statement's predicate, checked under the
    exclusive epoch on the locked rows; no state is rebuilt. Any mismatch skips the
    pair; it stays not reached, its sources keep their requests, and the next run asks
-   again on the current state. Recompute both guards; a guard that now refuses applies
+   again on the current state. When the verdict row is still the one read, the skip
+   records `no_action` on it, so a merge-worthy verdict's `outcome` is never left NULL
+   by a skip (a late standing cannot-link, a root merged elsewhere or a republished
+   profile); a replaced verdict carries its own outcome. Recompute both guards; a guard that now refuses applies
    rule 5 on this transaction: below the bar the transaction records `guard_refused`
    on the verdict row and commits nothing else.
 3. Call the existing `apply_merge` (survivor = the older root by `created_at`, then id;
@@ -980,14 +1014,14 @@ the pair's **outcome log**: the outcome of the pair's *latest* verdict as last a
 | `outcome` | Written by | Meaning |
 |---|---|---|
 | `merged` | the merge transaction (§8.2 step 4) | merged with no guard firing |
-| `guard_merged` | the merge transaction | a guard fired and `p_same` reached the guarded bar (§8.2 rule 5); merged |
-| `guard_refused` | the merge transaction | a guard fired and `p_same` is below the guarded bar, or `guarded_merge_accept` is unset; kept separate |
+| `guard_merged` | the merge transaction | a guard fired and `p_same ≥ guarded_merge_accept` (§8.2 rule 5); merged |
+| `guard_refused` | the merge transaction | a guard fired and `guarded_merge_accept` is unset or above `p_same`; kept separate |
 | `would_merge` | the apply statement (§6), auto-merge off | merge-worthy; nothing changed (dry run) |
 | `pair_different` | the apply statement | `different` above its threshold; cannot-link written |
 | `no_action` | the apply statement | anything else, including a cached `same` below a raised `merge_threshold` |
 
 `guard_kind` (`hub` or `closure`) is set exactly when a guard fired (`guard_merged`,
-`guard_refused`) and is NULL otherwise; `guard_bar` is the guarded bar applied, set
+`guard_refused`) and is NULL otherwise; `guard_bar` is the `guarded_merge_accept` applied, set
 only with `guard_kind` and NULL while `guarded_merge_accept` is unset; `outcome_at` is
 set exactly when `outcome` is. The §6 check
 `ck_identity_pair_verdicts_outcome_guard` enforces both. A merge-worthy verdict with
@@ -1033,7 +1067,7 @@ WITH RECURSIVE refused AS MATERIALIZED (
 )
 SELECT refused.*
 FROM refused
-WHERE NOT EXISTS (                    -- an effective cannot-link settles the pair
+WHERE NOT EXISTS (                    -- a standing cannot-link (§2) settles the pair
   SELECT 1
   FROM members low_member
   JOIN members high_member ON high_member.root_id = refused.entity_id_high
@@ -1042,23 +1076,36 @@ WHERE NOT EXISTS (                    -- an effective cannot-link settles the pa
    AND x.is_effective
    AND x.entity_id_low = least(low_member.entity_id, high_member.entity_id)
    AND x.entity_id_high = greatest(low_member.entity_id, high_member.entity_id)
+  LEFT JOIN identity_pair_verdicts pv
+    ON pv.deployment_id = x.deployment_id
+   AND pv.entity_id_low = x.entity_id_low
+   AND pv.entity_id_high = x.entity_id_high
+  LEFT JOIN entities x_low
+    ON x_low.deployment_id = x.deployment_id AND x_low.entity_id = x.entity_id_low
+  LEFT JOIN entities x_high
+    ON x_high.deployment_id = x.deployment_id AND x_high.entity_id = x.entity_id_high
   WHERE low_member.root_id = refused.entity_id_low
+    AND (x.basis IN ('human', 'supported_different')
+         OR (x.basis = 'pair_different'
+             AND pv.choice = 'different'
+             AND pv.p_different >= :different_threshold
+             AND x_low.embedding_text_hash = pv.low_profile_hash
+             AND x_high.embedding_text_hash = pv.high_profile_hash))
 );
 ```
 
 It reads the partial index `ix_identity_pair_verdicts_guard_refused`, two primary-key
 probes per refused pair, the refused roots' closures and the exclusion primary key over
-their cross product — the same lookup nomination uses (§5 step 3). A refusal whose
-roots were merged or republished since is not current: the pair is re-decided. A pair
-with an effective cannot-link between its closures — an explicit `keep_apart`, or one
-committed between the batch's apply and the merge transaction, which then skips the
-pair (§8.2 step 2) and leaves its outcome as the apply wrote it — is settled and is not
+their cross product with the standing probe — the same lookup nomination uses (§5
+step 3). A refusal whose roots were merged or republished since is not current: the
+pair is re-decided. A pair with a standing cannot-link between its closures — an
+explicit `keep_apart` recorded after the refusal, say — is settled and is not
 reported. "Involves a speaker" is answered by joining the speaker's closure members to
 either id.
 
 **Dry run.** With `auto_merge_enabled` off the job asks and records verdicts exactly as
-with it on, writes `pair_different` cannot-links (a later threshold change revisits
-them, §8.1 and §9), and records `would_merge` for every merge-worthy pair, which completes its requests. It merges nothing and writes nothing
+with it on, writes `pair_different` cannot-links (which stand only while their
+verdicts do, so a later threshold or profile change re-opens them, §8.1), and records `would_merge` for every merge-worthy pair, which completes its requests. It merges nothing and writes nothing
 else, so no stored identity changes; the outcome log shows what switching auto-merge
 on would merge. Switching it on changes the generation (§9), so the reseed re-checks
 every root and the merge phase acts on the cached `same` verdicts with zero provider
@@ -1085,16 +1132,27 @@ explicit one.** The rules that make this hold:
   (`source_decision_id`, `source_resolver_version`) are cleared.
 - Automatic cannot-link writers never overwrite an effective row (§8.1).
 - The job never merges across an effective explicit cannot-link (§8.2 rule 6).
-- An explicit merge retires every cannot-link between the two closures it joins,
-  explicit ones included (`is_effective = false`, `retired_at`,
-  `retired_by_decision_id` naming the merge event): the merge is the newer explicit
-  decision. A retired explicit row is therefore one a newer explicit merge overrode.
-  The two entities it names can only become separate roots again through a later
-  explicit decision — an unmerge or a `keep_apart` — which writes its own effective
-  explicit cannot-link where it separates them. When the job later meets a retired
-  explicit row between two separate roots, no explicit decision stands on that pair,
-  so an automatic `different` may revalidate it, and `pair_different` keeps meaning
-  that an effective link exists. The automatic upsert then rewrites the row wholly as
+- An explicit merge retires every **effective** cannot-link between the two closures
+  it joins (`WHERE is_effective`), explicit ones included (`is_effective = false`,
+  `retired_at`, `retired_by_decision_id` naming the merge event): the merge is the
+  newer explicit decision. Rows already retired keep their earlier retirement, and
+  ineffective legacy rows are not touched.
+- **Reversing a merge reinstates what it overrode.** When a merge event is reversed —
+  by unmerge or by `keep_apart` — the same transaction re-effects, in exclusion-key
+  order, every explicit row between the two sides whose `retired_by_decision_id` is
+  that merge's id (`is_effective = true`, retirement columns cleared), found through
+  the exclusion primary key over the cross product of the two sides' members, as the
+  merge's retirement found them, so no new index is needed: the decision that overrode
+  them is withdrawn, so the older explicit decision stands again. A row an automatic
+  or explicit upsert rewrote since no longer names the merge and is not touched.
+- A retired explicit row is therefore one whose overriding explicit merge still
+  stands. Its two entities can still become separate roots while that merge stands,
+  when an explicit decision reverses a different merge on the path between them (an
+  unmerge or `keep_apart` of a merge inside one side); that decision writes its own
+  explicit cannot-link where it separates, and the retired row stays retired, because
+  the newer explicit merge that overrode it was not withdrawn. When the job meets such
+  a retired explicit row between two separate roots, no explicit decision stands on
+  that pair, so an automatic `different` may revalidate it. The automatic upsert then rewrites the row wholly as
   its own: `basis = pair_different`, `created_by = auto`, its own reason, `principal_id
   = NULL`, and the retirement columns cleared, so no automatic link is ever attributed
   to a principal. (The alternative, recording `pair_different` only
@@ -1127,12 +1185,14 @@ roots under the epoch, then:
   from the redirect tree: let `c` be the deepest entity whose closure holds both ids.
   If `c` is one of the two ids, it is the merge by which `c` absorbed the child on the
   path to the other id; otherwise it is the newer of the two merges by which `c`
-  absorbed the child on each path. The edge's event is the newest unreversed
-  **forward merge event** with `survivor_id = c` and `absorbed_id = child` (below); an
-  edge can also carry reversed events from an earlier unmerge and re-merge, and a
-  reversal row with the same two ids. An edge with no such event — a redirect older
-  than merge events — is refused with an error naming the edge, because it has no
-  snapshot to replay. `decide_pair` reverses the event exactly as unmerge does
+  absorbed the child on each path, compared by `(decided_at, merge_id)` descending. An
+  edge's event is the newest unreversed **forward merge event** with `survivor_id = c`
+  and `absorbed_id = child` (below); an edge can also carry reversed events from an
+  earlier unmerge and re-merge, and a reversal row with the same two ids. An edge with
+  no such event — a redirect older than merge events — has no snapshot to replay and no
+  time to compare, so `decide_pair` refuses, naming the edge, when the separating edge
+  has none, and also when either of the two branch edges under `c` has none, because
+  then which merge is newer cannot be determined. `decide_pair` reverses the event exactly as unmerge does
   (below), which detaches the child's whole subtree, and writes the explicit
   cannot-link between the **two named ids** in the same transaction — and only that
   one: the reversal itself writes no `(survivor, absorbed)` link here, so a caller who
@@ -1141,8 +1201,8 @@ roots under the epoch, then:
   not choose the survivor: it is the older root by `created_at`, then id — the same
   root the job's star rule makes the anchor and `apply_merge` receives as its
   survivor. The merge is recorded with `decided_by = human`, the `principal_id`, and
-  the note in the merge event's evidence; it retires every cannot-link between the
-  two closures (above); and it queues the survivor, inserts the consolidation items
+  the note in the merge event's evidence; it retires every effective cannot-link
+  between the two closures (above); and it queues the survivor, inserts the consolidation items
   and enqueues the next slot exactly as §8.2 step 4 does, so a decision on an idle
   deployment is still processed. Merging two ids that are already one root returns
   that root and changes nothing.
@@ -1180,8 +1240,12 @@ definition: the list shows forward merge events only, each with its reversal joi
 through `reversed_by`, and the lookup, when an edge has several unreversed forward
 events, takes the newest by `decided_at`, then `merge_id`.
 
-**Unmerge** by merge id (kept as the reversible undo) refuses an unknown id and a
-reversal row. Unmerging a forward merge event that is already reversed returns the
+**Unmerge** by merge id (kept as the reversible undo) refuses, writing nothing, an
+unknown id, a reversal row, a merge whose `absorbed_id` is not currently `status =
+merged` with `merged_into = survivor_id` (a retired or forgotten absorbed entity, or a
+stale redirect), and a merge whose survivor is retired or whose redirect chain does not
+end in an active root; the restore of the absorbed entity must then update exactly one
+row (`status = merged AND merged_into = survivor_id`), or the transaction fails. Unmerging a forward merge event that is already reversed returns the
 existing reversal (`already_reversed: true`), at the spine and at every surface, so a
 retried call is safe; like the first call it then runs the merge's requested per-item
 reversals that are still unfinished (§8.5.4 part 2) before returning, and whatever
@@ -1189,13 +1253,18 @@ still fails is finished by the job. Otherwise, under the identity epoch exclusiv
 the merge's survivor, absorbed entity and the survivor's live root in ascending id
 order `FOR NO KEY UPDATE`, replays the membership snapshot, writes the reversal row
 with the caller's `principal_id`, writes an effective explicit cannot-link between the
-merge's survivor and absorbed entity with the same principal (same upsert), clears the
-profile columns of the root the absorbed subtree leaves (the survivor's live root, as
-`apply_merge` clears a survivor's), reverses fact consolidation (below), and queues the
+merge's survivor and absorbed entity with the same principal (same upsert), re-effects
+the explicit rows the merge retired (above), clears the profile columns of the root the
+absorbed subtree leaves (the survivor's live root, as `apply_merge` clears a
+survivor's) and of the restored absorbed entity, whose columns may still hold a stale
+member-local profile, reverses fact consolidation (below), and queues the
 **live roots** of both sides — the survivor's live root and the absorbed entity, never
 a merged row. Without the cannot-link the job would re-ask the pair, receive `same`
 again and re-merge what the caller just undid. `keep_apart` reuses all of this except
-that cannot-link (above).
+that cannot-link (above). Its exclusion writes — the new link and the reinstated rows
+— are one statement over their union in exclusion-key order (the apply statement's
+`pair_different` upserts also lock exclusions in key order); where the new link names a
+reinstated row, the new link's values win.
 
 **One rule for every merge shape.** The reversed merge need not be the newest merge of
 its component, nor its survivor a root: a sibling merge (the anchor absorbed B, then
@@ -1203,7 +1272,8 @@ C, and B is split off) and an interior merge (C into B, then B into A, and C is 
 off) are handled alike. Reversing a merge detaches the absorbed entity's subtree D: its
 members' redirects end at the absorbed entity again, and every other merge is left in
 place. Every unreversed consolidation item, of **any** merge in the component, whose
-incoming fact or target fact has its subject in D is reversed too, through the same
+incoming fact or target fact touches D — its subject in D, or for an object-side item
+its object (§8.5.4) — is reversed too, through the same
 requested-reversal mechanism (§8.5.4), so no later merge's consolidation keeps a
 detached fact folded or capped across the split. The snapshot replay needs nothing
 else. Only an active root ever absorbs, so once the absorbed entity was redirected
@@ -1490,7 +1560,11 @@ A failure keeps the item open under §4.3.
      decision was made on newer evidence and stands. The item completes its reversal
      with `reversal_result = kept`, recording the later decision's id in its
      transcript; nobody needs to act on it, because the fact is already in a state a
-     decision chose. A restored step records `reversal_result = restored`;
+     decision chose. An item records `reversal_result = restored` only when every part
+     of it was restored — for a fold, every recorded application moved back, the
+     recorded window restored where the fold wrote one, and the incoming fact
+     reopened; when any part was not (an application since moved or removed, a window
+     since changed), the item records `kept`, with the parts kept in its transcript;
    - every fact a reversal changed gets the same single-fact repair as §8.5.3 step 4
      (`target_id = uuid5(item key, fact id, "reverse")`, `origin =
      merge_consolidation`), including facts of an outside subject such as Melanie, so
@@ -1564,20 +1638,11 @@ zero provider calls.
 
 Setup then compares the recorded generation with the current one. If they differ, it:
 
-1. under `{deployment}:identity-epoch` exclusive, in exclusion-key order, retires
-   (`is_effective = false`, `retired_at = now()`) every effective automatic
-   `pair_different` cannot-link (`created_by = auto`) whose pair's verdict row records
-   `outcome = pair_different` with a stored `p_different` below the current
-   `different_threshold` — links written under a lower threshold, by the job or by a
-   dry run — and records `no_action` on those verdict rows, so a `pair_different`
-   outcome keeps meaning an effective link (§8.1); zero provider calls. The re-check
-   below re-applies those pairs' cached verdicts under the current thresholds when
-   they are nominated again;
-2. inserts every active root with a published profile into `identity_check_requests`
+1. inserts every active root with a published profile into `identity_check_requests`
    in keyset pages of 10,000 ordered by entity id (the §3.2 statement, which also
    releases parked requests); if `MERGE_CONSOLIDATION_VERSION` changed, it also releases
    parked consolidation items;
-3. enqueues a slot, then records the new generation.
+2. enqueues a slot, then records the new generation.
 
 An interrupted seed simply runs again at the next setup. Because thresholds and
 `auto_merge_enabled` are part of the generation but not of the verdict key, enabling
@@ -1585,6 +1650,22 @@ auto-merge or changing a threshold re-applies cached verdicts across the registr
 **zero provider calls**. A change of outcome semantics bumps
 `IDENTITY_CONVERGENCE_VERSION`, so it reseeds once. A new question version or model
 re-asks every nominated pair once (§13).
+
+A raised `different_threshold` needs no write either: an automatic `pair_different`
+link stops standing as soon as its verdict's `p_different` is below the threshold
+(§2), so the re-check re-opens its pair and re-applies the cached verdict.
+
+**Rolling upgrade.** Cadence slots carry no generation, so a previous-release worker
+still running during a rolling upgrade can claim a slot enqueued by the new release and
+run its own job. Its writes stay valid under the new schema (D160): verdict rows keyed
+by its own model value with `outcome` NULL (the check allows an all-NULL outcome),
+`pair_different` links, and, from a release that still writes them, pair proposals in
+the review queue. **Residual, self-healing:** the new release's next check of either
+root misses the cache, because the verdict key's model differs, re-asks the pair under
+its own key (paid, within the once-per-pair re-key of §13; an old worker re-asking a
+new row repeats this only until the rollout ends) and replaces the row with its
+outcome; proposals an old worker writes after the last new process's setup stay
+pending, unread by any surface, until the next setup retires them.
 
 ## 10. Settings and operations
 
@@ -1597,8 +1678,8 @@ re-asks every nominated pair once (§13).
 | `ask_both_orders` | `false` | §7.2 order rule; set when calibration shows order disagreement above tolerance |
 | `jev_release` | `jev-1.14` | Pinned Jev release identity asks (§6); never an alias; mapped per route |
 | `merge_threshold` | 0.95 | Minimum `p_same` for a merge |
-| `guarded_merge_accept` | unset (NULL) | Minimum `p_same` for a merge a guard refuses (§8.2 rule 5). Unset, every guard refusal holds; it is set only from a passing guarded-stratum record (§11 item 4). It is not validated against `merge_threshold`: the bar applied is `max(guarded_merge_accept, merge_threshold)` |
-| `different_threshold` | 0.90 | Minimum `p_different` for a cannot-link |
+| `guarded_merge_accept` | unset (NULL) | Minimum `p_same` for a merge a guard refuses (§8.2 rule 5), in (0, 1] when set. Unset, every guard refusal holds; it is set only from a passing guarded-stratum record (§11 item 4). It is not validated against `merge_threshold`: a guard sees only merge-worthy verdicts |
+| `different_threshold` | 0.90 | Minimum `p_different` for a cannot-link, and for an automatic one to keep standing (§2) |
 | `hub_document_cap` | 3 | §8.2 hub guard: distinct documents per root, refused only when both roots exceed it |
 | `max_closure_members` | 50 | §8.2 closure guard (both closures larger) |
 | `name_candidates` / `vector_candidates` / `vector_min_similarity` | 10 / 5 / 0.80 | §5 |
@@ -1637,18 +1718,37 @@ Operations (`remember ops`, D159 pattern):
   `guard_refused`, `would_merge`, `pair_different`, `no_action`), merges,
   cannot-links, consolidation outcomes, failed and parked rows, Jev calls and cost,
   `stopped_early` (a run stopped at its budget or on a Jev outage),
-  `released_parked` (rows `--retry-parked` released), `remaining` (an object of the
-  counts still open: requests, open consolidation items, requested reversals and
-  pending repairs, each split into parked and unparked), `settled` and
-  `stopped_because`.
+  `released_parked` (rows `--retry-parked` released), `current_guard_refusals` (the
+  §8.3 query's count after the last run, by guard: `{"hub": n, "closure": n}`),
+  `remaining`, `settled` and `stopped_because`. `remaining` is exactly this object,
+  one entry per kind of work that keeps a deployment from being settled, each split
+  into rows still workable (`unparked`) and rows that need a release (`parked`):
+
+  ```json
+  "remaining": {
+    "requests":            {"unparked": 0, "parked": 0},
+    "consolidation_items": {"unparked": 0, "parked": 0},
+    "requested_reversals": {"unparked": 0, "parked": 0},
+    "repairs":             {"unparked": 0, "parked": 0}
+  }
+  ```
+
+  `requests` counts `identity_check_requests` rows; `consolidation_items` open
+  `merge_consolidation_items` (`completed_at IS NULL`); `requested_reversals` items
+  with `reversal_requested_at` set and `reversed_at` NULL; `repairs` the
+  `label_relation` work rows with `origin = merge_consolidation`, `unparked` being
+  `pending`, `running` or `failed` and `parked` being `dead_letter`. `settled` is
+  true exactly when every count is zero; `stopped_because` is null when the command
+  ended settled (or after a single run it was not asked to settle) and otherwise names
+  why it stopped (`no_progress`, `parked_work_remains`, `repair_dead_lettered` or
+  `max_wait_exceeded`).
   The loop terminates. Every merge reduces the number of roots, and every other verdict
   completes a request. The star rule's refused-anchor recursion (§8.2) means a run either
   merges in a component or records its remaining pairs `guard_refused`, so no component
   is re-derived unchanged forever. Each merge queues a finite set of items. A survivor that
   is re-queued with unchanged pairs completes from cached verdicts.
-- `remember ops inspect` reports the request set size and oldest age, open and parked
-  consolidation items, parked requests, pending consolidation repairs, and the number
-  of current guard refusals (§8.3).
+- `remember ops inspect` reports the request set size and oldest age, the same
+  `remaining` object, and `current_guard_refusals` (§8.3).
 
 ### 10.1 Agent surface (D136, D141, D154)
 
@@ -1671,9 +1771,12 @@ exist for an agent or person who knows better.
   source text.
 - Unmerge of an already reversed merge returns the existing reversal
   (`already_reversed: true`) instead of an error, as the spine does (§8.4), so a
-  retried call is safe; an unknown id or a reversal row's id is an error. A pair
-  decision is idempotent in effect (§8.4): repeating it returns the state it already
-  produced. A `keep_apart` whose separating edge has no merge event returns an error
+  retried call is safe. An unknown id, a reversal row's id, a merge whose absorbed
+  entity is no longer redirected to its survivor (retired, forgotten or a stale
+  redirect) and a merge whose survivor no longer ends in an active root are errors
+  that change nothing (§8.4). A pair decision is idempotent in effect (§8.4):
+  repeating it returns the state it already produced. A `keep_apart` whose separating
+  edge, or either branch edge it must compare, has no merge event returns an error
   naming the edge. A `note` longer than 280 characters is refused (§8.4); the merge
   list returns each merge's note.
 - The principal recorded on pair decisions and unmerges (`principal_id`, §8.4) is the
@@ -1708,10 +1811,14 @@ Thresholds are measured, not assumed:
    where they are too few, synthesized (two established entities sharing a name, one
    entity's many-document fragments). The stratum holds at least 200 labelled pairs,
    at least 130 `same` and at least 60 hard `different`. Choose the smallest value at
-   which the stratum's pairs at or above it number at least 125, the Wilson 95 % lower
-   bound on their `same` precision is ≥ 0.97 (with no error, n ≥ 125), and no hard
-   negative is among them. Without such a record the setting stays unset and every
-   guard refusal holds (§8.2 rule 5); it is never set on less evidence.
+   which the stratum's pairs at or above it number at least 125, at least 50 of them
+   real pairs drawn from the retained stores rather than synthesized, the Wilson 95 %
+   lower bound on their `same` precision is ≥ 0.97 (with no error, n ≥ 125), and no
+   hard negative is among them. Synthetic pairs show the failure classes but not how
+   often real guarded pairs look like them, so a value resting mostly on them is not
+   accepted. Without such a record — including when the stores cannot supply the real
+   pairs — the setting stays unset and every guard refusal holds (§8.2 rule 5); it is
+   never set on less evidence.
 5. **Record** in `benchmarks/d166.md` with the release and served model id. The
    thresholds' defaults are the values of the latest passing record for the current
    question version and release; a new question version or release needs a new
@@ -1839,7 +1946,7 @@ including `guard_merged` and current `guard_refused` pairs by guard.
   in a locking CTE, before it updates them; a plain `UPDATE` would visit them in heap
   order and could hold one row while waiting for the other.
 - **Review rows in one order.** D166 writes no review rows. Setup's retirement of the
-  queue's `merge_cluster` items (§9) and forget's subtree deletion lock the items they
+  queue's `merge_cluster` and ripple `split_cluster` items (§9) and forget's subtree deletion lock the items they
   change `ORDER BY review_id FOR UPDATE` in a CTE before changing them, so the two never
   hold one item while waiting for another.
 - **Accepted residual: aliases between ask and apply.** The apply statement and the
@@ -2052,7 +2159,12 @@ arithmetic; the release → wire-model mapping for both System One routes.
    counts. A claim carried by a live version of a periodised
    lineage can be a source. Probabilities round-trip exactly at both thresholds.
 5. `different` above threshold writes an effective `pair_different` row and the pair is
-   never nominated again; an automatic write never overwrites an effective explicit
+   not nominated while the link stands; with no write, a raised `different_threshold`
+   above the stored `p_different`, a republished profile of either entity or the
+   absorption of either entity re-opens the pair (a cached verdict re-applied with
+   zero Jev calls), including for a verdict row written before outcomes existed
+   (`outcome` NULL), while an explicit or `supported_different` row keeps excluding
+   whole closures; an automatic write never overwrites an effective explicit
    (`human`) row, even one committed after nomination while Jev answers, and revalidates
    a retired one; an explicit write upgrades an automatic row to `human`, clearing its
    automatic provenance. An ineffective `legacy_binary` row leaves a pair nominable; an effective
@@ -2070,12 +2182,13 @@ arithmetic; the release → wire-model mapping for both System One routes.
    nothing more. No run writes a `review_queue` row.
 7. Guards: a pair of roots each spanning more than `hub_document_cap` documents, and a
    large-closure/large-closure pair, are recorded `guard_refused` at any `p_same` while
-   `guarded_merge_accept` is unset (bar NULL); with it set, below the guarded bar
-   `max(guarded_merge_accept, merge_threshold)` they are recorded `guard_refused` with
-   their guard and bar, and at or above it merge as `guard_merged` with the guard facts
-   in the merge event's evidence; a `guarded_merge_accept` below `merge_threshold` is
-   accepted and applies `merge_threshold`; a row breaking the outcome/guard check is
-   refused; two single-document fragments with over
+   `guarded_merge_accept` is unset (bar NULL); with it set, below it they are recorded
+   `guard_refused` with their guard and bar, and at or above it merge as
+   `guard_merged` with the guard facts in the merge event's evidence; a
+   `guarded_merge_accept` below `merge_threshold` is accepted; a row breaking the
+   outcome/guard check (a guard outcome without a guard kind, `guard_merged` without a
+   bar, a bar outside (0, 1]) is refused; a merge transaction that skips a pair whose
+   verdict row is unchanged records `no_action`; two single-document fragments with over
    100 mentions each, and a multi-document root with a single-document fragment, merge
    automatically (`merged`); a guard that starts refusing between verdict and merge
    transaction records `guard_refused`, not a silent skip; a re-check that reuses the
@@ -2094,39 +2207,52 @@ arithmetic; the release → wire-model mapping for both System One routes.
     merge or post-merge refresh starts after it either.
     Every invocation has its own ledger receipt within one work attempt, and an
     accounting error dead-letters the slot after the received answers are written.
-11. Explicit decisions: `decide_pair(keep_apart)` on two roots writes an effective
-    explicit cannot-link between the two named ids (not their roots) with the
-    principal, upgrading an automatic row, and the job never merges their closures —
-    also after one named id is later unmerged from its root; on one root it reverses
-    exactly the separating merge (an ancestor path, a sibling-subtree case and an
-    interior merge whose survivor is not the root), writes only the named-ids
-    cannot-link (no `(survivor, absorbed)` link), runs the reversals and refresh after
-    commit, and leaves the other merges in place; an edge with no merge event is
-    refused naming the edge; the separating-merge lookup, unmerge and the merge list
+11. Explicit decisions, in three parts by what they need.
+    (a) Spine: `decide_pair(keep_apart)` on two roots writes an effective explicit
+    cannot-link between the two named ids (not their roots) with the principal,
+    upgrading an automatic row, and the job never merges their closures — also after
+    one named id is later unmerged from its root; on one root it reverses exactly the
+    separating merge (an ancestor path, a sibling-subtree case and an interior merge
+    whose survivor is not the root), writes only the named-ids cannot-link (no
+    `(survivor, absorbed)` link), refreshes after commit, and leaves the other merges
+    in place; of two branch merges it reverses the newer by `(decided_at, merge_id)`,
+    including an equal-time tie; a separating edge, or either branch edge, with no
+    merge event is refused naming the edge; the separating-merge lookup and unmerge
     never take a reversal row, also after forget cleared its evidence, and take the
     newest forward event of a re-merged edge; it refuses identical, unknown and retired
     ids; `decide_pair(merge)` merges across a guard, a `different` verdict and an
-    automatic or explicit cannot-link into the older root, retiring those
-    cannot-links, with `decided_by = human` and the principal, and queues the
-    survivor; repeating either decision changes nothing; unmerge (newest, sibling and
-    interior merges alike) locks its entities in ascending order, writes an explicit
+    automatic or explicit cannot-link into the older root, retiring only the effective
+    cannot-links (an already retired row keeps its retirement, a legacy row is
+    untouched), with `decided_by = human` and the principal, and queues the survivor;
+    repeating either decision changes nothing; unmerge (newest, sibling and interior
+    merges alike) locks its entities in ascending order, writes an explicit
     `(survivor, absorbed)` cannot-link and the reversal row with the principal, clears
-    the live root's profile in its transaction, queues the live roots, records kept
-    cross-identity supersessions against the live root's whole closure and writes no
-    review row; unmerging an already reversed merge returns the existing reversal with
-    `already_reversed: true`, and a reversal row's id is refused; reversing C-into-B
-    and B-into-A in either order ends in the same state; the job does not re-merge an
-    unmerged pair; an automatic `different` revalidating a retired explicit row leaves
-    `principal_id` NULL and `created_by = auto`, and a non-explicit row with a principal
-    is refused by the check; a note over 280 characters is refused, and forget clears
-    notes with the reasons and evidence it scrubs; deleting a principal nulls
-    `principal_id`.
+    the live root's and the restored entity's profiles in its transaction, queues the
+    live roots, records kept cross-identity supersessions against the live root's whole
+    closure and writes no review row; unmerge refuses, writing nothing, a merge whose
+    absorbed entity was retired or forgotten or no longer redirects to the survivor,
+    and a merge whose survivor was retired or no longer ends in an active root;
+    unmerging an already reversed merge returns the existing reversal with
+    `already_reversed: true`, and a reversal row's id is refused; **reinstatement:**
+    `keep_apart(X, Y)`, then an explicit merge of their roots (retiring the link), then
+    an unmerge or `keep_apart` that reverses that merge leaves the `(X, Y)` link
+    effective again and the job never merges X's and Y's closures, while reversing a
+    different merge between them leaves it retired; reversing C-into-B and B-into-A in
+    either order ends in the same state; the job does not re-merge an unmerged pair; an
+    automatic `different` revalidating a retired explicit row leaves `principal_id`
+    NULL and `created_by = auto`, and a non-explicit row with a principal is refused by
+    the check; deleting a principal nulls `principal_id`.
+    (b) Consolidation: `keep_apart` on one root and unmerge run the reversed merge's
+    consolidation reversals after commit, and reversing a sibling or interior merge
+    also reverses the component's other merges' items touching the detached subtree
+    (item 16).
+    (c) Surface: the merge list shows forward events only, with their reversals and
+    notes; `already_reversed: true` over every surface; a note over 280 characters is
+    refused, and forget clears notes with the reasons and evidence it scrubs.
 12. Every setup retires every pending or deferred `merge_cluster` item (HAC-era and
     `identity_pair`) and ripple `split_cluster` item, idempotently, and reseeds on a
-    generation change, re-applying changed thresholds with zero Jev calls; a raised
-    `different_threshold` retires the automatic `pair_different` links (including a dry
-    run's) whose stored `p_different` is below it, records `no_action` on their verdict
-    rows, and leaves explicit links untouched.
+    generation change, re-applying changed thresholds with zero Jev calls and writing
+    no `resolution_exclusions` row.
 13. Stages: `adjudicate_supersession`, `reconcile`, `label_relation` and the
     observation flush issue no gather, attestation or clustering statement; their outputs
     and component versions equal `main`'s on a fixture document.
@@ -2195,7 +2321,9 @@ arithmetic; the release → wire-model mapping for both System One routes.
 24. Routing: a deployment with the facts layer on and no routable System One, or an
     unmapped `jev_release`, refuses to build its profile; with it routable the job asks
     `jev_release` through its route's wire id, whatever `REMEMBERSTACK_TYPESAFE_MODEL`
-    says.
+    says; a 404 naming the model as unknown counts an attempt with
+    `identity_jev_model_unknown` and parks at `max_attempts`, while any other 404 is an
+    outage that never counts.
 
 **Measured-shape load test.** On a synthetic store with the measured shape (1,364 active
 / 1,133 profiled entities, 4,128 lemmas, neighbourhoods mean 7.9 / max 76) and a

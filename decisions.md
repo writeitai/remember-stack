@@ -9174,7 +9174,7 @@ copy under the attempted lineage's prefix. [D159 stated limits](plan/designs/arc
 > depend on human review: the job writes **no review proposals**. A merge-worthy
 > `same` that a hub or closure guard refuses stays separate as `guard_refused`, which
 > is not a cannot-link, unless `guarded_merge_accept` is set and `p_same` reaches
-> `max(guarded_merge_accept, merge_threshold)`; the setting is unset until a passing
+> it; the setting is unset until a passing
 > calibration record on the guarded stratum sets it, so no guarded merge happens on an
 > uncalibrated value (not in the verdict key); with auto-merge off the job is a dry run recording `would_merge`. Each
 > verdict row records its last applied outcome, guard and bar (the outcome log
@@ -9191,6 +9191,9 @@ copy under the attempted lineage's prefix. [D159 stated limits](plan/designs/arc
 > pinned release `jev_release` (`jev-1.14`), and a deployment that can run the job
 > but has no routable System One refuses to build. Unmerge's fact consolidation
 > reversal records steps a later decision changed instead of raising review rows.
+> An automatic `pair_different` link keeps a pair apart only while its verdict stands
+> (same threshold met, both profiles unchanged), read at nomination with no write;
+> reversing an explicit merge reinstates the explicit cannot-links it retired.
 > This supersedes the original entry's proposal path and its "lists and decides
 > pending pair proposals" surface (now: list merges, unmerge, decide a pair).
 
@@ -9221,7 +9224,8 @@ rows add no deadlock edge. Failed requests back off and park after a bounded num
 profile change, reseed or operator release. The job nominates candidate roots by
 spelling over each root's whole closure (D164's indexed trigram/phonetic gather) and by
 profile-vector nearest neighbours (the existing HNSW index), drops pairs with any
-effective cannot-link between the two closures, and never lets similarity decide. For each pair Jev answers one Choice —
+standing cannot-link between the two closures (explicit and recognition-era links always;
+an automatic `pair_different` link while its verdict stands), and never lets similarity decide. For each pair Jev answers one Choice —
 `same`, `different` or `insufficient` — over both entities' names, profile summaries,
 salient facts, source claims and linking facts. Every verdict is stored in
 `identity_pair_verdicts` and reused while its key — both entity ids, both profile input
@@ -9239,7 +9243,8 @@ each mentioned in more than `hub_document_cap` = 3 documents — or both closure
 exceed 50 members, re-checking both profile hashes inside the
 merge transaction; a refused pair merges only at the calibrated guarded bar and
 otherwise stays separate as `guard_refused`, writing no review item);
-`different` at `p_different ≥ 0.90` writes a permanent `pair_different` cannot-link;
+`different` at `p_different ≥ 0.90` writes a `pair_different` cannot-link that stands
+while its verdict does (threshold met, both profiles unchanged);
 anything else waits for a profile change. Thresholds and guards are starting points
 calibrated on human-labelled pairs (Wilson lower bounds on precision) as part of
 release qualification; if swapping the two entities changes more than 2 % of labelled
@@ -9313,6 +9318,14 @@ retirement; fact consolidation after merges. Jev latency remains to be measured.
 [Delivery order](plan/plans/periodic_identity_convergence.md)
 
 ## D167. Conservative recognition: split early, merge late
+
+> **Amended 2026-12-02 (with D166's autonomous-identity amendment; lead decision).**
+> The binding contract value for rows derived from explicit decisions is named
+> `explicit`, not `human`, and their partial index is `ix_resdec_explicit`, not
+> `ix_resdec_human`. Only names change, before anything was built: `explicit` names the
+> binding contract, while the decision it is derived from keeps its stored actor value
+> `decided_by = 'human'`, which D166 defines as an explicit decision recorded by a
+> principal (an agent, an operator or a user).
 
 **Status:** accepted 2026-11-30 (owner direction), binding when merged.
 **Date:** 2026-11-30.

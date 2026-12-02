@@ -1065,10 +1065,11 @@ set), and the **eval-run history** (per-tier metrics with Wilson confidence inte
 
 ```sql
 -- ─────────────────────────────────────────────────────────────────────────
--- review_queue — the thin Postgres-backed CLUSTER review queue (D24). An action here appends to
--- resolution_decisions / merge_events (the verdict tables); the queue holds proposals + status.
--- Band boundaries (auto-accept ceiling / review band / hub-merge no-auto-accept floor) live,
--- versioned, in resolver_versions.tier_config (so routing thresholds are auditable per version).
+-- review_queue — the thin Postgres-backed review queue (D24) for non-identity kinds
+-- (contradiction, support_withdrawn); the queue holds proposals + status, and a verdict appends
+-- a reversible, provenance-stamped row. Its historical identity items (merge_cluster, ripple
+-- split_cluster) appended to resolution_decisions / merge_events and are retired at setup;
+-- D166 decides identity without review (no identity band boundaries).
 -- ─────────────────────────────────────────────────────────────────────────
 CREATE TABLE review_queue (
   review_id       uuid PRIMARY KEY,             -- historical merge_cluster rows (HAC, D99; earlier identity_pair proposals, D166) and unmerge ripple split_cluster rows are retired at setup; D166 writes none
@@ -1136,13 +1137,15 @@ CREATE TABLE identity_pair_verdicts (
   outcome            text CHECK (outcome IN ('merged','guard_merged','guard_refused',
                                              'would_merge','pair_different','no_action')), -- D166 §8.3 outcome log
   guard_kind         text CHECK (guard_kind IN ('hub','closure')),
-  guard_bar          double precision,  -- the guarded bar applied when a guard fired; NULL while guarded_merge_accept is unset (D166 §8.2 rule 5)
+  guard_bar          double precision,  -- guarded_merge_accept applied when a guard fired; NULL while it is unset (D166 §8.2 rule 5)
   outcome_at         timestamptz,
   PRIMARY KEY (deployment_id, entity_id_low, entity_id_high),
   CHECK (entity_id_low < entity_id_high),
   CONSTRAINT ck_identity_pair_verdicts_outcome_guard CHECK (   -- D166 §6
     COALESCE(outcome IN ('guard_merged','guard_refused'), false) = (guard_kind IS NOT NULL)
     AND (guard_kind IS NOT NULL OR guard_bar IS NULL)
+    AND (outcome IS DISTINCT FROM 'guard_merged' OR guard_bar IS NOT NULL)
+    AND (guard_bar IS NULL OR (guard_bar > 0 AND guard_bar <= 1))
     AND (outcome IS NULL) = (outcome_at IS NULL)),
   FOREIGN KEY (deployment_id, entity_id_low)  REFERENCES entities (deployment_id, entity_id),
   FOREIGN KEY (deployment_id, entity_id_high) REFERENCES entities (deployment_id, entity_id)
@@ -3153,7 +3156,7 @@ Labs."*
 | D21 clustering, reversibility (generic-id guard removed by D103) | `merge_events` (+ `trigger_lemmas`), `resolution_exclusions`, `superseded_by` |
 | D22 golden set + eval | `golden_pairs` (+ `expected_blocking_tier`), `golden_claim_labels`, `eval_runs`, `canary_cases` |
 | D23/D94 partition the big tables; btree-only; GIN on registry targets | §12's eight parents (6 monthly RANGE via `pg_partman`, 2 static HASH-64); claims are non-partitioned for one global current-testimony BM25/HNSW corpus; single-column `ix_entities_name_trgm`, `ix_aliases_lemma_trgm`, `ix_aliases_lemma_dm` |
-| D24 cluster review queue | `review_queue` (band boundaries in `resolver_versions.tier_config`) |
+| D24 review queue (non-identity kinds since D166) | `review_queue` |
 | D166 periodic identity convergence | `identity_check_requests`, `identity_pair_verdicts`, `identity_convergence_generations`, `merge_consolidation_items`; outcomes `consolidated_into`/`reopened_unmerge`; `resolution_exclusions.basis = 'pair_different'`; stage `converge_identities` / target `identity_convergence` |
 | D25 no value gate | non-goal §15 |
 | D31/D32 Claimify staged extraction + grounding | `claims` (`source_span`, `added_context`, grounding flags + gate CHECK), `grounding_audits` |
