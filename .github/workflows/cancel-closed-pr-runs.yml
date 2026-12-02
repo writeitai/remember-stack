@@ -1,0 +1,52 @@
+name: Cancel closed PR runs
+
+on:
+  pull_request:
+    types: [closed]
+
+permissions:
+  actions: write
+
+jobs:
+  cancel:
+    if: github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.head.ref != 'main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Cancel active checks for this PR revision
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          HEAD_REF: ${{ github.event.pull_request.head.ref }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          [[ "$HEAD_SHA" =~ ^[0-9a-f]{40}$ ]]
+          [[ "$PR_NUMBER" =~ ^[0-9]+$ ]]
+          [[ -n "$HEAD_REF" && "$HEAD_REF" != main ]]
+
+          # Only ordinary PR checks are eligible. Docs Site PRs build artifacts
+          # and cannot deploy. Push, dispatch, Pages deployments and releases
+          # never match the event and workflow allowlist below.
+          for workflow in ci.yml compatibility-matrix.yml typescript-client.yml docs-deploy.yml; do
+            runs=$(gh api --paginate --method GET \
+              "repos/$GITHUB_REPOSITORY/actions/workflows/$workflow/runs" \
+              -f "branch=$HEAD_REF" -f "head_sha=$HEAD_SHA" -f event=pull_request -f per_page=100)
+            candidates=$(jq -r --argjson pr "$PR_NUMBER" --arg repo "$GITHUB_REPOSITORY_ID" \
+              --arg branch "$HEAD_REF" --arg sha "$HEAD_SHA" '
+                .workflow_runs[]
+                | select(.event == "pull_request" and .head_branch == $branch and .head_sha == $sha
+                    and (.head_repository.id | tostring) == $repo
+                    and any(.pull_requests[]?; .number == $pr)
+                    and (.status | IN("queued", "in_progress", "pending", "requested", "waiting")))
+                | .id
+              ' <<< "$runs")
+            while IFS= read -r run_id; do
+              [[ -n "$run_id" ]] || continue
+              if ! gh run cancel "$run_id" --repo "$GITHUB_REPOSITORY"; then
+                # Completion can win the race with a cancellation request.
+                status=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run_id" --jq .status)
+                [[ "$status" == completed ]]
+              fi
+            done <<< "$candidates"
+          done

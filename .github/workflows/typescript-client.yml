@@ -6,12 +6,21 @@ on:
   workflow_dispatch:
 permissions:
   contents: read
+
 concurrency:
-  group: typescript-client-${{ github.ref }}
-  cancel-in-progress: true
+  group: typescript-client-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
+  changes:
+    uses: ./.github/workflows/changes.yml
+
   conformance:
     name: SDK (${{ matrix.os }}, Node ${{ matrix.node }})
+    needs: changes
+    if: >-
+      !cancelled() &&
+      (needs.changes.result != 'success' || needs.changes.outputs.typescript != 'false')
     runs-on: ${{ matrix.os }}
     timeout-minutes: 15
     strategy:

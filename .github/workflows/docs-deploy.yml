@@ -3,26 +3,26 @@ name: Docs Site
 on:
   push:
     branches: ["main"]
-    paths:
-      - "website/**"
-      - ".github/workflows/docs-deploy.yml"
-      - "scripts/check_docs_seo.py"
   pull_request:
     branches: ["main"]
-    paths:
-      - "website/**"
-      - ".github/workflows/docs-deploy.yml"
-      - "scripts/check_docs_seo.py"
   workflow_dispatch:
 
-# Allow GITHUB_TOKEN to deploy to GitHub Pages.
 permissions:
   contents: read
-  pages: write
-  id-token: write
+
+concurrency:
+  group: docs-site-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
+  changes:
+    uses: ./.github/workflows/changes.yml
+
   build:
+    needs: changes
+    if: >-
+      !cancelled() &&
+      (needs.changes.result != 'success' || needs.changes.outputs.website != 'false')
     runs-on: ubuntu-latest
     defaults:
       run:
@@ -69,6 +69,10 @@ jobs:
   # at sandbox.remember.dev/docs.
   # Build it here so it keeps compiling and its links keep resolving.
   build-cloud:
+    needs: changes
+    if: >-
+      !cancelled() &&
+      (needs.changes.result != 'success' || needs.changes.outputs.website != 'false')
     runs-on: ubuntu-latest
     defaults:
       run:
@@ -105,19 +109,37 @@ jobs:
         run: python ../scripts/check_docs_seo.py
 
   deploy:
-    # Only publish from main; PRs run the build job above as a check.
-    if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+    if: github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
     needs: build
     runs-on: ubuntu-latest
-    # Serialize production deployments only, so PR build-checks stay concurrent.
+    permissions:
+      contents: read
+      pages: write
+      id-token: write
+    # Check the tip inside the queue, after any previous deploy finishes.
     concurrency:
       group: "pages-deploy"
       cancel-in-progress: false
+      queue: max
     environment:
       name: github-pages
       url: ${{ steps.deployment.outputs.page_url }}
     steps:
+      - name: Skip an obsolete main revision
+        id: tip
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          tip=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq .object.sha)
+          [[ "$tip" =~ ^[0-9a-f]{40}$ ]]
+          if [[ "$tip" != "$GITHUB_SHA" ]]; then
+            echo "Skipping $GITHUB_SHA. The current main revision is $tip." >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          echo "current=true" >> "$GITHUB_OUTPUT"
+
       - name: Verify docs origin hostname
+        if: steps.tip.outputs.current == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -128,5 +150,6 @@ jobs:
           fi
 
       - name: Deploy to GitHub Pages
+        if: steps.tip.outputs.current == 'true'
         id: deployment
         uses: actions/deploy-pages@v4

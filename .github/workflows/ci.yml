@@ -8,38 +8,25 @@ on:
   push:
     branches: ["main"]
   pull_request:
-
-concurrency:
-  group: ci-${{ github.ref }}
-  cancel-in-progress: true
+  workflow_dispatch:
 
 env:
   UV_PYTHON: "3.13"
 
+concurrency:
+  group: ci-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   changes:
-    name: Path filters
-    runs-on: ubuntu-latest
-    permissions:
-      contents: read
-      pull-requests: read
-    outputs:
-      workers: ${{ steps.filter.outputs.workers }}
-      surfaces: ${{ steps.filter.outputs.surfaces }}
-      adapters: ${{ steps.filter.outputs.adapters }}
-      compose: ${{ steps.filter.outputs.compose }}
-      docs_client: ${{ steps.filter.outputs.docs_client }}
-      shared_core: ${{ steps.filter.outputs.shared_core }}
-      ci_control: ${{ steps.filter.outputs.ci_control }}
-    steps:
-      - uses: actions/checkout@v4
-      - uses: dorny/paths-filter@v3
-        id: filter
-        with:
-          filters: .github/ci/path-filters.yml
+    uses: ./.github/workflows/changes.yml
 
   quality:
     name: Quality
+    needs: changes
+    if: >-
+      !cancelled() &&
+      (needs.changes.result != 'success' || needs.changes.outputs.python != 'false')
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
@@ -60,6 +47,8 @@ jobs:
         run: uv sync --locked --python "$UV_PYTHON"
       - name: Test inventory drift check
         run: python3 .github/ci/check_test_inventory.py
+      - name: Check change classification
+        run: python3 .github/ci/test_changed_scope.py
       - name: Architecture dependency check
         run: uv run lint-imports
       - name: Ruff lint
@@ -71,6 +60,10 @@ jobs:
 
   unit:
     name: Unit
+    needs: changes
+    if: >-
+      !cancelled() &&
+      (needs.changes.result != 'success' || needs.changes.outputs.python != 'false')
     runs-on: ubuntu-latest
     timeout-minutes: 30
     permissions:
@@ -101,6 +94,10 @@ jobs:
 
   contract-smoke:
     name: Contract smoke
+    needs: changes
+    if: >-
+      !cancelled() &&
+      (needs.changes.result != 'success' || needs.changes.outputs.python != 'false')
     runs-on: ubuntu-latest
     timeout-minutes: 20
     permissions:
@@ -129,10 +126,8 @@ jobs:
     name: Integration (workers)
     needs: changes
     if: >-
-      github.event_name == 'push'
-      || needs.changes.outputs.workers == 'true'
-      || needs.changes.outputs.shared_core == 'true'
-      || needs.changes.outputs.ci_control == 'true'
+      !cancelled() &&
+      (needs.changes.result != 'success' || needs.changes.outputs.workers != 'false')
     runs-on: ubuntu-latest
     timeout-minutes: 45
     permissions:
@@ -159,10 +154,8 @@ jobs:
     name: Integration (surfaces)
     needs: changes
     if: >-
-      github.event_name == 'push'
-      || needs.changes.outputs.surfaces == 'true'
-      || needs.changes.outputs.shared_core == 'true'
-      || needs.changes.outputs.ci_control == 'true'
+      !cancelled() &&
+      (needs.changes.result != 'success' || needs.changes.outputs.surfaces != 'false')
     runs-on: ubuntu-latest
     timeout-minutes: 50
     permissions:
@@ -189,10 +182,8 @@ jobs:
     name: Integration (adapters)
     needs: changes
     if: >-
-      github.event_name == 'push'
-      || needs.changes.outputs.adapters == 'true'
-      || needs.changes.outputs.shared_core == 'true'
-      || needs.changes.outputs.ci_control == 'true'
+      !cancelled() &&
+      (needs.changes.result != 'success' || needs.changes.outputs.adapters != 'false')
     runs-on: ubuntu-latest
     timeout-minutes: 30
     permissions:
@@ -222,10 +213,8 @@ jobs:
     name: Compose quickstart
     needs: changes
     if: >-
-      github.event_name == 'push'
-      || needs.changes.outputs.compose == 'true'
-      || needs.changes.outputs.docs_client == 'true'
-      || needs.changes.outputs.ci_control == 'true'
+      !cancelled() &&
+      (needs.changes.result != 'success' || needs.changes.outputs.compose != 'false')
     runs-on: ubuntu-latest
     timeout-minutes: 25
     permissions:
@@ -548,9 +537,8 @@ jobs:
     name: Engine image (linux/arm64)
     needs: changes
     if: >-
-      github.event_name == 'push'
-      || needs.changes.outputs.compose == 'true'
-      || needs.changes.outputs.ci_control == 'true'
+      !cancelled() &&
+      (needs.changes.result != 'success' || needs.changes.outputs.arm64 != 'false')
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 45
     permissions:
@@ -586,20 +574,26 @@ jobs:
     needs: [changes, quality, unit, contract-smoke, engine-image-arm64]
     if: always()
     steps:
-      - name: Require hard lanes (incl. path selector)
+      - name: Require applicable hard lanes
+        shell: bash
+        env:
+          SCOPE_RESULT: ${{ needs.changes.result }}
+          PYTHON_SCOPE: ${{ needs.changes.outputs.python }}
+          ARM64_SCOPE: ${{ needs.changes.outputs.arm64 }}
+          QUALITY_RESULT: ${{ needs.quality.result }}
+          UNIT_RESULT: ${{ needs.unit.result }}
+          CONTRACT_RESULT: ${{ needs.contract-smoke.result }}
+          ARM64_RESULT: ${{ needs.engine-image-arm64.result }}
         run: |
-          echo "changes=${{ needs.changes.result }}"
-          echo "quality=${{ needs.quality.result }}"
-          echo "unit=${{ needs.unit.result }}"
-          echo "contract-smoke=${{ needs.contract-smoke.result }}"
-          echo "engine-image-arm64=${{ needs.engine-image-arm64.result }}"
-          test "${{ needs.changes.result }}" = "success"
-          test "${{ needs.quality.result }}" = "success"
-          test "${{ needs.unit.result }}" = "success"
-          test "${{ needs.contract-smoke.result }}" = "success"
-          # Path-selected: skipped when no image input changed, but a run
-          # that happened must have passed.
-          case "${{ needs.engine-image-arm64.result }}" in
-            success|skipped) ;;
-            *) exit 1 ;;
-          esac
+          require_check() {
+            local name=$1 result=$2 scope=$3
+            echo "$name: $result"
+            [[ "$result" == success ]] ||
+              [[ "$result" == skipped && "$SCOPE_RESULT" == success && "$scope" == false ]]
+          }
+
+          echo "changes: $SCOPE_RESULT"
+          require_check quality "$QUALITY_RESULT" "$PYTHON_SCOPE"
+          require_check unit "$UNIT_RESULT" "$PYTHON_SCOPE"
+          require_check contract-smoke "$CONTRACT_RESULT" "$PYTHON_SCOPE"
+          require_check engine-image-arm64 "$ARM64_RESULT" "$ARM64_SCOPE"

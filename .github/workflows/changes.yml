@@ -1,0 +1,53 @@
+name: Changed paths
+
+on:
+  workflow_call:
+    outputs:
+      python:
+        value: ${{ jobs.classify.outputs.python }}
+      workers:
+        value: ${{ jobs.classify.outputs.workers }}
+      surfaces:
+        value: ${{ jobs.classify.outputs.surfaces }}
+      adapters:
+        value: ${{ jobs.classify.outputs.adapters }}
+      compose:
+        value: ${{ jobs.classify.outputs.compose }}
+      arm64:
+        value: ${{ jobs.classify.outputs.arm64 }}
+      compatibility:
+        value: ${{ jobs.classify.outputs.compatibility }}
+      typescript:
+        value: ${{ jobs.classify.outputs.typescript }}
+      website:
+        value: ${{ jobs.classify.outputs.website }}
+
+permissions:
+  contents: read
+
+jobs:
+  classify:
+    name: Classify paths
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      python: ${{ steps.scope.outputs.python }}
+      workers: ${{ steps.scope.outputs.workers }}
+      surfaces: ${{ steps.scope.outputs.surfaces }}
+      adapters: ${{ steps.scope.outputs.adapters }}
+      compose: ${{ steps.scope.outputs.compose }}
+      arm64: ${{ steps.scope.outputs.arm64 }}
+      compatibility: ${{ steps.scope.outputs.compatibility }}
+      typescript: ${{ steps.scope.outputs.typescript }}
+      website: ${{ steps.scope.outputs.website }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          # Pull request checkouts are merge commits whose first parent is the base.
+          fetch-depth: ${{ github.event_name == 'pull_request' && 2 || 1 }}
+          persist-credentials: false
+      - id: scope
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: bash .github/ci/changed-scope.sh

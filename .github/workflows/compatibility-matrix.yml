@@ -9,9 +9,20 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: client-engine-compatibility-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
+  changes:
+    uses: ./.github/workflows/changes.yml
+
   matrix:
     name: Client vs Engine (${{ matrix.engine-version }})
+    needs: changes
+    if: >-
+      !cancelled() &&
+      (needs.changes.result != 'success' || needs.changes.outputs.compatibility != 'false')
     runs-on: ubuntu-latest
     timeout-minutes: 20
     env:
