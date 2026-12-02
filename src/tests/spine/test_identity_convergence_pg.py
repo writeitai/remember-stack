@@ -1949,7 +1949,7 @@ def test_a_jev_outage_backs_off_without_counting_and_never_parks(
 def test_a_refused_jev_call_fails_its_pair_and_the_run_goes_on(
     database_engine: Engine,
 ) -> None:
-    """§7.3: a 4xx refusal is not an outage: the refused pair's sources back
+    """§7.3: a refusal of the request (400) is not an outage: the refused pair's sources back
     off and count an attempt, and later batches are still asked."""
     world = _World(database_engine, batch_entities=1)
     caroline = world.entity("Caroline")

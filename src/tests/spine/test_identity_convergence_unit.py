@@ -852,13 +852,16 @@ def test_a_rejected_lone_heal_is_not_asked_twice() -> None:
         (500, True),
         (503, True),
         (529, True),
+        (401, True),
+        (402, True),
+        (403, True),
+        (404, True),
         (400, False),
-        (401, False),
-        (404, False),
+        (413, False),
         (422, False),
     ],
 )
-def test_jev_outages_are_connection_failures_timeouts_429_and_5xx(
+def test_jev_outages_are_everything_but_a_refusal_of_the_request(
     status_code: int | None, outage: bool
 ) -> None:
     """§7.3: only an outage stops the run and backs off without counting."""
@@ -876,7 +879,7 @@ def test_jev_outages_are_connection_failures_timeouts_429_and_5xx(
 def test_a_refused_jev_call_fails_only_its_pair(
     status_code: int, code: str, stops: bool
 ) -> None:
-    """§7.3: a 4xx refusal fails that pair alone and the run goes on; an
+    """§7.3: a refusal of the request (400) fails that pair alone and the run goes on; an
     outage stops submitting."""
     from collections.abc import Mapping
     from typing import Any

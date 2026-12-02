@@ -300,13 +300,14 @@ run's start) is spent, or a provider-availability failure occurs:
    sources: a needs-heal root's own nominations are dropped. A needs-heal root is
    healed through the base `refresh_many` (D164 batched, debounced; an unprofiled one
    before nomination, a stale one after the batch's writes, while the run budget
-   lasts):
+   lasts), one `PROFILE_EMBED_BATCH_SIZE` chunk per call, so a failure affects only
+   its own chunk:
    - **success:** the publication bumps the request, so the next run checks the new
      profile; a root without evidence is cleared (not counted as healed) and its
      request completes in this run;
-   - **provider failure:** the request backs off (§4.3). When the embedder rejects one
-     input of a multi-entity heal, each entity is healed alone, so only the rejected
-     one backs off;
+   - **provider failure:** the chunk's requests back off (§4.3). When the embedder
+     rejects one input of a multi-entity chunk, each entity of that chunk is healed
+     alone, so only the rejected one backs off;
    - **contention, or the budget spent:** the request is left untouched and due, like
      the other holds; past the budget the run reports `stopped_early`.
 
@@ -411,8 +412,9 @@ every minute forever, and it never blocks healthy work behind it:
   (starting points). Batches take only due rows, so a failing row never occupies the
   head of the queue.
 - **Outages do not count.** A Jev outage (§7.3, code `identity_jev_unavailable`)
-  records its code and sets `retry_after` from the current `failed_attempts` by the
-  same formula, but does not increment `failed_attempts`, so an outage never parks a
+  records its code and sets `retry_after = now() + min(interval_s × 2^failed_attempts,
+  6 h)` (one interval when nothing has counted yet), but does not increment
+  `failed_attempts`, so an outage never parks a
   request: the rows stay queued until Jev returns. Every other failure counts.
 - **Parking.** At `max_attempts` failures (starting 8) the row is **parked**
   (`parked_at` set) and logged once at ERROR with code `identity_check_parked` or
@@ -676,13 +678,15 @@ is never used for identity or consolidation. Its probabilities are not calibrate
 against these thresholds and would be cached under the Jev model key. There is no
 generative fallback. A failed Jev call is classified by its HTTP status:
 
-- **Outage.** No status (a connection failure or timeout after the client's retries),
-  408, 429 or 5xx. The run submits no new call, and the sources of the pairs that
-  failed back off without counting an attempt (§4.3), so rows stay queued until Jev
-  returns.
-- **Refusal.** Any other status (a 4xx refusal of that request). Only that pair's
-  sources fail, with code `identity_jev_rejected`, counting an attempt like an invalid
-  response; the run goes on asking other pairs.
+- **Refusal.** A status that blames that request's content: 400, 413 or 422. Only
+  that pair's sources fail, with code `identity_jev_rejected`, counting an attempt
+  like an invalid response; the run goes on asking other pairs.
+- **Outage.** Every other failure: no status (a connection failure or timeout after
+  the client's retries), 408, 429, 5xx, and the deployment-wide refusals (401, 402,
+  403, 404: an invalid key, exhausted credits, a forbidden or missing route). The run
+  submits no new call, and the sources of the pairs that failed back off without
+  counting an attempt (§4.3), so rows stay queued until the route works again instead
+  of parking the whole backlog while a key or credit problem lasts.
 
 Each call is metered on the run's work-attempt meter with `tier = "identity_pair_jev"` and
 `call_key = "identity_pair:{low}:{high}:{verdict_key_hash[:16]}:{state_hash[:16]}:{order}"`,

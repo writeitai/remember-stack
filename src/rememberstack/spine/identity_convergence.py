@@ -275,16 +275,21 @@ def backoff_slot(*, now_epoch_s: float, interval_s: float, retry_after_s: float)
 # --- pure decision helpers (§6, §7, §8) -------------------------------------
 
 
+JEV_REQUEST_REFUSALS: Final = frozenset({400, 413, 422})
+"""HTTP statuses that refuse one request's content rather than the route (§7.3)."""
+
+
 def jev_unavailable(*, error: ProviderCallError) -> bool:
     """Whether a failed Jev call is a provider outage (§7.3).
 
-    An outage is a call with no HTTP status (a connection failure or timeout
-    after the client's retries), a timeout or rate-limit status (408, 429), or
-    a server error (5xx). Any other status (a 4xx refusal of this request) is
-    a failure of the pair alone.
+    Only a status that blames this request's content (400, 413, 422) is a
+    failure of the pair alone. Everything else is an outage of the route: no
+    HTTP status (a connection failure or timeout after the client's retries),
+    a timeout or rate limit, a server error, and the deployment-wide refusals
+    (an invalid key, exhausted credits, a forbidden or missing route), which
+    would otherwise fail and park every pair until an operator acted.
     """
-    status = error.status_code
-    return status is None or status in (408, 429) or status >= 500
+    return error.status_code not in JEV_REQUEST_REFUSALS
 
 
 def canonical_pair(first: UUID, second: UUID) -> tuple[UUID, UUID]:
@@ -2226,9 +2231,9 @@ class IdentityConvergence:
         in flight on this database (every transaction that has written holds
         the lock on its own transaction id until it is visible as committed,
         and its backend is connected to the database it writes). Then a second
-        statement, with a newer snapshot, reads the unparked requests. A writer that enqueued before this run was claimed
-        is therefore either seen in flight by the first statement or seen
-        committed by the second. A due row or a writer in flight enqueues the
+        statement, with a newer snapshot, reads the unparked requests. A writer
+        that enqueued before this run was claimed is therefore either seen in
+        flight by the first statement or seen committed by the second. A due row or a writer in flight enqueues the
         immediate next slot; otherwise a backing-off row enqueues the first
         slot not before its ``retry_after``; otherwise nothing is enqueued.
 
