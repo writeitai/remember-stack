@@ -9178,8 +9178,9 @@ active entity (first profile or changed input hash) it records that entity, in t
 transaction, in the coalescing `identity_check_requests` set and enqueues the next
 deterministic cadence slot; an unchanged re-touch records nothing, and an idle
 deployment enqueues nothing. No lock is added: a writer upserts its request before
-enqueueing, and each run's final check re-arms the next slot if due work exists or the
-snapshot's in-progress transaction list is non-empty, which provably catches a writer
+enqueueing, and each run's final check re-arms the next slot if due work exists or any
+writing transaction is in flight (its transaction-id lock, read from `pg_locks` without
+locking), which provably catches a writer
 still uncommitted at the slot boundary; the request table has no foreign key, so the new
 rows add no deadlock edge. Failed requests back off and park after a bounded number of attempts until a
 profile change, reseed or operator release. The job nominates candidate roots by

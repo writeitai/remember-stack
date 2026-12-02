@@ -86,6 +86,7 @@ def test_selfhost_composes_every_implemented_continuous_route() -> None:
         PipelineStage.PUBLISH_CORPUS,
         PipelineStage.RECONCILE_CORPUS,
         PipelineStage.FORGET,
+        PipelineStage.CONVERGE_IDENTITIES,
     )
     # crossref work is per reference generation and window reviews per lineage
     # and fact (D140), so readiness never waits on either
@@ -99,6 +100,7 @@ def test_selfhost_composes_every_implemented_continuous_route() -> None:
             PipelineStage.PUBLISH_CORPUS,
             PipelineStage.RECONCILE_CORPUS,
             PipelineStage.FORGET,
+            PipelineStage.CONVERGE_IDENTITIES,
         )
     )
 
@@ -781,3 +783,54 @@ def test_compose_reads_the_retention_policy_only_from_dotenv(
     monkeypatch.setenv("REMEMBERSTACK_IMAGE_DESCRIPTION_ZDR", "")
     with pytest.raises(ValidationError, match="zdr"):
         ImageDescriptionSettings()  # pyright: ignore[reportCallIssue]
+
+
+def test_stages_compose_the_base_refresher_and_no_convergence(tmp_path: Path) -> None:
+    """D166 §15 item 13: every stage that publishes profiles is composed with
+    the base ``EntityProfileRefresher``. Nothing nominates, gathers, attests or
+    clusters inside a stage any more; identity work is the periodic job's."""
+    from sqlalchemy import create_engine
+
+    from rememberstack.adapters.openrouter import OpenRouterSettings
+    from rememberstack.adapters.selfhost.object_store import LocalFSObjectStore
+    from rememberstack.adapters.testing import FakeModelProvider
+    from rememberstack.profiles.selfhost import SelfHostProfile
+    from rememberstack.spine import EntityProfileRefresher
+    from rememberstack.spine import ReviewQueue
+
+    engine = create_engine(  # never connected: composition only
+        "postgresql+psycopg://unused:unused@127.0.0.1:1/unused"
+    )
+    stores = [
+        LocalFSObjectStore(root=tmp_path / name)
+        for name in ("raw", "artifacts", "corpus")
+    ]
+    profile = SelfHostProfile(
+        settings=SelfHostSettings(deployment_id=uuid4()),
+        engine=engine,
+        raw_store=stores[0],  # type: ignore[arg-type]
+        artifact_store=stores[1],  # type: ignore[arg-type]
+        corpusfs_store=stores[2],  # type: ignore[arg-type]
+        model_provider=FakeModelProvider(),
+        model_provider_settings=OpenRouterSettings(api_key="unused"),
+    )
+    for stage in (
+        PipelineStage.NORMALIZE_RELATIONS,
+        PipelineStage.ADJUDICATE_OBSERVATIONS,
+        PipelineStage.ADJUDICATE_SUPERSESSION,
+        PipelineStage.RECONCILE,
+        PipelineStage.LABEL_RELATION,
+    ):
+        handler = profile._handler(stage=stage)  # pyright: ignore[reportPrivateUsage]
+        refresher = vars(handler)["_profile_refresher"]
+        assert type(refresher) is EntityProfileRefresher, stage
+        review_queue = vars(handler).get("_review_queue")
+        if review_queue is not None:
+            assert isinstance(review_queue, ReviewQueue)
+            assert type(vars(review_queue)["_profile_refresher"]) is (
+                EntityProfileRefresher
+            )
+    import rememberstack.spine as spine
+
+    assert not hasattr(spine, "ConvergingProfileRefresher")
+    assert not hasattr(spine, "EntityClusterer")

@@ -316,6 +316,7 @@ class _LayerRig:
             engine=engine, embedding_model=P1Settings().embedding_model
         )
         profiles = EntityProfileRefresher(
+            identity_interval_s=60.0,
             engine=engine,
             model_provider=self.provider,
             embedding_model=P1Settings().embedding_model,
@@ -454,7 +455,9 @@ class _LayerRig:
             stage=PipelineStage.RECONCILE,
             handler=ReconcileHandler(
                 catalog=LifecycleCatalog(engine=engine),
-                review_queue=ReviewQueue(engine=engine, profile_refresher=profiles),
+                review_queue=ReviewQueue(
+                    identity_interval_s=60.0, engine=engine, profile_refresher=profiles
+                ),
                 profile_refresher=profiles,
                 chunker_version=generation,
             ),
@@ -1827,9 +1830,20 @@ def test_a_retained_claim_subset_runs_no_fact_work_before_its_facts_admission(
         )
         == 2
     )
+    # The rig does not run D166's deployment-level identity job either: the
+    # profiles v1's fact work published scheduled its pending cadence slot.
     assert (
         rig.scalar(
-            "SELECT count(*) FROM processing_state WHERE stage <> 'publish_corpus' AND status <> 'succeeded'"
+            "SELECT count(*) FROM processing_state"
+            " WHERE stage = 'converge_identities' AND status = 'pending'"
+        )
+        != 0
+    )
+    assert (
+        rig.scalar(
+            "SELECT count(*) FROM processing_state"
+            " WHERE stage NOT IN ('publish_corpus', 'converge_identities')"
+            " AND status <> 'succeeded'"
         )
         == 0
     )

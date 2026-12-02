@@ -31,7 +31,7 @@ supersession would fight the job's pair proposals).
   `_commit_if_current`) record written
   active entities in key order (design §3.2) and enqueue the next cadence slot (§4.1) in
   the same transaction, request statement first; the run's lock-free final check over
-  the snapshot's in-progress list (§4.1); backoff, parking and release (§4.3). The
+  in-flight transaction-id locks (§4.1); backoff, parking and release (§4.3). The
   request table has no foreign key (§3.1).
 - `spine/identity_convergence.py`: run loop with the run-wide merge phase (§4.2),
   nomination (§5), verdict lookup and upsert (§6), state rendering and question (§7),
@@ -40,8 +40,11 @@ supersession would fight the job's pair proposals).
 - `ConvergeIdentitiesHandler` in the `llm` worker class, held while the facts layer is
   off (D143); self-host wiring of the primary System One client only (no availability
   backup) for identity regardless of the fact engine (D126 routing checks).
-- `remember ops converge-identities [--until-settled] [--retry-parked]`, the `remember ops inspect`
-  fields, and readiness bindings for the identity settings (§10).
+- `remember ops converge-identities [--until-settled] [--retry-parked]` and the
+  `remember ops inspect` fields (§10). The identity readiness bindings are not added
+  here: the frozen `full-v47` LoCoMo protocol pins the complete ingest binding set,
+  so they arrive with slice 7. `IdentityConvergenceSettings.bindings()` already
+  returns them, and a unit test pins its exact keys.
 - Compose every stage, review queue, archive, forget and backfill with the base
   `EntityProfileRefresher`; delete `ConvergingProfileRefresher`, `recluster_entities`,
   HAC, split, `ClusterConfig`, `NeighborhoodReport`, `RECLUSTER_TXN_*` and the cluster
@@ -59,6 +62,9 @@ supersession would fight the job's pair proposals).
 - Setup generation seeding and HAC-proposal retirement (§9).
 - Retire merged rows' member-local profiles: the refresher keeps profiles on active
   roots and clears merged rows without provider calls (§13).
+- Refuse to build the profile without a routable Jev, so a deployment whose System One
+  account or routing cannot be resolved fails at startup instead of dead-lettering one
+  identity slot per interval (design §4.1).
 - Tests: design §15 PostgreSQL items 11, 12 and 14.
 
 ## 3. Fact consolidation and the default flip
@@ -121,6 +127,10 @@ supersession would fight the job's pair proposals).
 - New protocol identity after `full-v46` with the §5.1 settlement step of the
   [LoCoMo design](../designs/locomo_benchmark_design.md#51-identity-settlement-d166),
   identity bindings pinned, auto-merge on.
+- Add the identity settings, configured model and question version to the readiness
+  bindings (`_model_bindings`) in this same change, from
+  `IdentityConvergenceSettings.bindings()`. Slice 1 left them out because adding them
+  before a new protocol identity exists would break the frozen `full-v47` ingest pin.
 - Run conv-42 end to end (paid; explicit authorization), report judge accuracy against
   the `full-v46` conv-42 result and the settlement report.
 

@@ -105,3 +105,41 @@ def test_ops_resume_no_route_uses_configured_routes_and_prints_released_ids(
     ]
     assert json.loads(capsys.readouterr().out) == {"released": [str(_DEPLOYMENT_ID)]}
     assert engine.disposed
+
+
+def test_ops_converge_identities_refuses_while_the_facts_layer_is_off(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """D166 §10: the command exits 1 with a clear code when facts are disabled,
+    checking the stored gate before it composes the profile or a Jev client."""
+    from rememberstack.profiles import selfhost as selfhost_module
+    from rememberstack.spine import identity_convergence as convergence_module
+
+    engine = _Engine()
+    checked: list[UUID] = []
+    monkeypatch.setenv("REMEMBERSTACK_INTERNAL_OPS", "1")
+    monkeypatch.setattr(settings_module, "load_database_settings", lambda: _Settings())
+    monkeypatch.setattr(sqlalchemy, "create_engine", lambda _url: engine)
+
+    def held(*, engine: object, deployment_id: UUID) -> bool:
+        del engine
+        checked.append(deployment_id)
+        return True
+
+    def never(*_: object, **__: object) -> None:
+        raise AssertionError("a held deployment must not compose a profile")
+
+    monkeypatch.setattr(convergence_module, "identity_convergence_held", held)
+    monkeypatch.setattr(selfhost_module.EngineSettings, "from_env", never)
+    monkeypatch.setattr(selfhost_module.SelfHostProfile, "from_settings", never)
+    result = cli_main(
+        ["ops", "converge-identities", "--deployment", str(_DEPLOYMENT_ID)]
+    )
+    assert result == 1
+    assert checked == [_DEPLOYMENT_ID]
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    assert "facts layer of deployment" in captured.err
+    assert "identity_convergence_held" in captured.err
+    assert "REMEMBERSTACK_SELFHOST_FACTS_LAYER=true" in captured.err
+    assert engine.disposed

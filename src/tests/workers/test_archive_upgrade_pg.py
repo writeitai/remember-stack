@@ -94,6 +94,25 @@ def _bootstrap(engine: Engine) -> None:
     )
 
 
+def _downgrade_to_previous(*, config: Config, engine: Engine) -> None:
+    """Downgrade to the D135 store, first dropping identity convergence work.
+
+    The rig's profile publications queue D166 identity checks, which a D135
+    store could not hold; the D166 downgrade rightly refuses a store with
+    them, so the proof removes them as the store it simulates never had them.
+    """
+    with engine.begin() as connection:
+        for statement in (
+            "DELETE FROM identity_check_requests",
+            "DELETE FROM identity_pair_verdicts",
+            "DELETE FROM identity_convergence_generations",
+            "DELETE FROM processing_state WHERE stage::text = 'converge_identities'"
+            " OR target_kind::text = 'identity_convergence'",
+        ):
+            connection.execute(text(statement))
+    command.downgrade(config=config, revision=_PREVIOUS)
+
+
 def _scalar(engine: Engine, sql: str, **params: object) -> object:
     with engine.connect() as connection:
         return connection.execute(text(sql), params).scalar()
@@ -121,7 +140,7 @@ def test_d135_deletions_become_archives_that_unarchive_undoes(
     )
     assert isinstance(deleted_at, datetime)
 
-    command.downgrade(config=config, revision=_PREVIOUS)
+    _downgrade_to_previous(config=config, engine=engine)
     finalized, open_cycle, backfilled = uuid4(), uuid4(), uuid4()
     with engine.begin() as connection:
         # D135 tombstoned this source deletion; its cascade has not run yet
@@ -303,7 +322,7 @@ def test_a_closure_without_a_currency_event_and_older_tombstones(
     rig.deletion.delete_lineage(deployment_id=_DEPLOYMENT_ID, doc_id=first.doc_id)
     assert rig.relation()["invalidated_at"] is not None
 
-    command.downgrade(config=config, revision=_PREVIOUS)
+    _downgrade_to_previous(config=config, engine=engine)
     command.upgrade(config=config, revision="head")
 
     assert (
@@ -351,7 +370,7 @@ def test_the_upgrade_leaves_documents_live_inert_below_it(
     config, engine = migration_config
     reset_database(config=config)
     command.upgrade(config=config, revision="head")
-    command.downgrade(config=config, revision=_PREVIOUS)
+    _downgrade_to_previous(config=config, engine=engine)
     column = (
         "SELECT data_type FROM information_schema.columns"
         " WHERE table_schema = 'memory_v1' AND table_name = 'documents_live'"
@@ -401,7 +420,7 @@ def test_a_d135_caller_closure_rendered_in_a_session_offset_is_relabelled(
         f"rememberstack:delete-lineage:{added.doc_id}:"
         f"{deleted_at.astimezone(zone).isoformat()}",
     )
-    command.downgrade(config=config, revision=_PREVIOUS)
+    _downgrade_to_previous(config=config, engine=engine)
     with engine.begin() as connection:
         # the closure as D135's caller delete recorded it, without its event
         connection.execute(

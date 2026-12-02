@@ -227,6 +227,7 @@ class TypeSafeSystemOneClient(SystemOnePort):
                     raise TypeSafeProviderError(
                         "TypeSafe error response carried completion accounting",
                         usage=usage,
+                        status_code=response.status_code,
                     )
                 unavailable = response.status_code in (429, 529) and isinstance(
                     rejected, dict
@@ -238,7 +239,8 @@ class TypeSafeSystemOneClient(SystemOnePort):
                     else TypeSafeProviderError
                 )
                 last_error = error_type(
-                    f"TypeSafe returned {response.status_code}: {response.text}"
+                    f"TypeSafe returned {response.status_code}: {response.text}",
+                    status_code=response.status_code,
                 )
                 if attempt < len(retry_delays):
                     continue
@@ -246,7 +248,8 @@ class TypeSafeSystemOneClient(SystemOnePort):
 
             if response.status_code >= 400:
                 raise TypeSafeProviderError(
-                    f"TypeSafe returned {response.status_code}: {response.text}"
+                    f"TypeSafe returned {response.status_code}: {response.text}",
+                    status_code=response.status_code,
                 )
 
             elapsed_s = time.monotonic() - started_at

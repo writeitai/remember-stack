@@ -21,7 +21,9 @@ from rememberstack.model import PipelineRouteStatus
 from rememberstack.model import PoisonTargetRecord
 from rememberstack.model import PoisonTargetReport
 from rememberstack.model import ProjectionSnapshotState
+from rememberstack.model.operations import IdentityConvergenceStatus
 from rememberstack.model.operations import ProcessingLayersReport
+from rememberstack.spine.identity_convergence import IDENTITY_BACKLOG
 from rememberstack.spine.lifecycle import CURRENCY_CACHE_MISMATCH_SQL
 from rememberstack.spine.processing_layers import layer_states_on
 
@@ -78,6 +80,7 @@ class OperationalCatalog:
                 f"{row['layer']}_{row['kind']}": int(row["count"])
                 for row in connection.execute(_LAYER_GAPS, parameters).mappings()
             }
+            identity = connection.execute(IDENTITY_BACKLOG, parameters).mappings().one()
         return OperationalReport(
             deployment_id=deployment_id,
             generated_at=generated_at,
@@ -88,6 +91,12 @@ class OperationalCatalog:
             currency=currency,
             processing_layers=ProcessingLayersReport(
                 claims=states.claims, facts=states.facts, gaps=gaps
+            ),
+            identity_convergence=IdentityConvergenceStatus(
+                requests=identity["requests"],
+                due=identity["due"],
+                parked=identity["parked"],
+                oldest_request_age_s=identity["oldest_age_s"],
             ),
         )
 

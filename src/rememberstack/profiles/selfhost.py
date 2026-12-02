@@ -102,6 +102,7 @@ if TYPE_CHECKING:
     from rememberstack.ports.queue import TaskQueuePort
     from rememberstack.ports.telemetry import TelemetryPort
     from rememberstack.spine import WorkLedger
+    from rememberstack.spine.identity_convergence import IdentityConvergence
     from rememberstack.surfaces.http_api import ApiDeployment
     from rememberstack.workers import RunResult
     from rememberstack.workers import StageHandler
@@ -126,6 +127,7 @@ _SUPPORTED_WORKER_STAGES = (
     PipelineStage.PUBLISH_CORPUS,
     PipelineStage.RECONCILE_CORPUS,
     PipelineStage.FORGET,
+    PipelineStage.CONVERGE_IDENTITIES,
 )
 
 #: The worker classes (D146). ``convert`` is the one input-size-dependent,
@@ -1013,6 +1015,7 @@ class SelfHostProfile:
         """
         self._settings = settings
         self._engine = engine
+        self._identity_interval_s: float | None = None
         self._graph_engine = graph_engine or engine
         self._retrieval_engine = retrieval_engine or engine
         self._raw_store = raw_store
@@ -1029,8 +1032,32 @@ class SelfHostProfile:
         self._k_git = k_git
         self._systemone_settings: TypeSafeSettings | None = None
         self._systemone_openrouter: OpenRouterSettings | None = None
+        self._identity_systemone_error: str | None = None
         fact_settings = FactAdjudicationSettings.model_validate({})
         self._fact_settings = fact_settings
+        if fact_settings.engine != "jev":
+            # D166 §7.3: identity convergence asks Jev whatever the fact engine,
+            # through the same checked route. A deployment whose OpenRouter
+            # policy is unknown here still serves every other stage; its
+            # identity slots fail with this reason until it is configured.
+            # An unsafe route (for example the direct TypeSafe route under
+            # ZDR) is refused for identity alone; the availability backup is
+            # never composed for identity, so only the primary route is checked.
+            try:
+                openrouter = _jev_openrouter_settings(
+                    model_provider=model_provider,
+                    model_provider_settings=model_provider_settings,
+                )
+                systemone_settings = TypeSafeSettings.model_validate({})
+                validate_systemone_routing(
+                    settings=systemone_settings.model_copy(update={"backup": "none"}),
+                    openrouter=openrouter,
+                )
+            except ConfigurationError as error:
+                self._identity_systemone_error = str(error)
+            else:
+                self._systemone_settings = systemone_settings
+                self._systemone_openrouter = openrouter
         if fact_settings.engine == "jev":
             openrouter = _jev_openrouter_settings(
                 model_provider=model_provider,
@@ -1099,6 +1126,61 @@ class SelfHostProfile:
         return build_systemone_provider(
             settings=self._systemone_settings, openrouter=self._systemone_openrouter
         )
+
+    def identity_convergence(self) -> "IdentityConvergence":
+        """The D166 identity job over the primary Jev client only (§7.3).
+
+        The optional availability backup is never composed here: its
+        probabilities are not calibrated against the identity thresholds and
+        would be cached under the Jev model key. A Jev outage leaves requests
+        queued under backoff until Jev returns.
+        """
+        from rememberstack.adapters.typesafe import TypeSafeSystemOneClient
+        from rememberstack.spine import EntityProfileRefresher
+        from rememberstack.spine.identity_convergence import IdentityConvergence
+        from rememberstack.spine.identity_convergence import IdentityConvergenceSettings
+        from rememberstack.workers import P1Settings
+
+        if self._systemone_settings is None:
+            raise ConfigurationError(
+                self._identity_systemone_error
+                or "identity convergence needs the deployment's System One settings"
+            )
+        embedding_model = P1Settings.model_validate({}).embedding_model
+        settings = IdentityConvergenceSettings.model_validate({})
+        self._identity_interval_s = settings.interval_s
+        return IdentityConvergence(
+            engine=self._engine,
+            systemone=TypeSafeSystemOneClient(
+                settings=self._systemone_settings, openrouter=self._systemone_openrouter
+            ),
+            model=self._systemone_settings.model,
+            profile_refresher=EntityProfileRefresher(
+                engine=self._engine,
+                model_provider=self._model_provider,
+                embedding_model=embedding_model,
+                identity_interval_s=settings.interval_s,
+            ),
+            embedding_model=embedding_model,
+            settings=settings,
+        )
+
+    def _identity_interval(self) -> float:
+        """The identity cadence interval, read from the environment once.
+
+        Every profile refresher this profile composes queues identity checks
+        on this interval (D166 §3.2); reading it once keeps an invalid
+        ``REMEMBERSTACK_IDENTITY_*`` value from being parsed per refresher.
+        """
+        if self._identity_interval_s is None:
+            from rememberstack.spine.identity_convergence import (
+                IdentityConvergenceSettings,
+            )
+
+            self._identity_interval_s = IdentityConvergenceSettings.model_validate(
+                {}
+            ).interval_s
+        return self._identity_interval_s
 
     @classmethod
     def from_settings(
@@ -1324,6 +1406,7 @@ class SelfHostProfile:
                     engine=self._engine,
                     model_provider=self._model_provider,
                     embedding_model=p1_settings.embedding_model,
+                    identity_interval_s=self._identity_interval(),
                 ).backfill(
                     deployment_id=self._settings.deployment_id, meter=profile_meter
                 )
@@ -1537,6 +1620,7 @@ class SelfHostProfile:
                 engine=self._engine,
                 model_provider=self._model_provider,
                 embedding_model=embedding_model,
+                identity_interval_s=self._identity_interval(),
                 publisher=self.corpus_publisher(),
             ),
             forget=SelfHostForgetRequests(engine=self._engine),
@@ -1782,6 +1866,7 @@ class SelfHostProfile:
             engine=self._engine,
             model_provider=self._model_provider,
             embedding_model=P1Settings().embedding_model,
+            identity_interval_s=self._identity_interval(),
             object_purgers=(self._raw_store, self._artifact_store),
             corpus_store=self._corpusfs_store,
             publisher=self.corpus_publisher(),
@@ -1816,18 +1901,19 @@ class SelfHostProfile:
             )
         if stage is PipelineStage.FORGET:
             return self.forget().handler
+        if stage is PipelineStage.CONVERGE_IDENTITIES:
+            from rememberstack.workers import ConvergeIdentitiesHandler
+
+            return ConvergeIdentitiesHandler(build=self.identity_convergence)
         from rememberstack.adapters.postgres_p1 import PostgresP1Index
         from rememberstack.core import chunker_version
         from rememberstack.core import ChunkerParams
         from rememberstack.core import ConversionRouter
-        from rememberstack.model import ClusterConfig
         from rememberstack.model import ResolverConfig
         from rememberstack.spine import CascadeResolver
         from rememberstack.spine import ChunkCatalog
         from rememberstack.spine import ClaimCatalog
-        from rememberstack.spine import ConvergingProfileRefresher
         from rememberstack.spine import DocumentCatalog
-        from rememberstack.spine import EntityClusterer
         from rememberstack.spine import EntityProfileRefresher
         from rememberstack.spine import EntityRegistry
         from rememberstack.spine import FactCatalog
@@ -1865,22 +1951,14 @@ class SelfHostProfile:
         facts = FactCatalog(engine=self._engine)
 
         p1_settings = P1Settings.model_validate({})
-        base_profile_refresher = EntityProfileRefresher(
+        profile_refresher = EntityProfileRefresher(
             engine=self._engine,
             model_provider=self._model_provider,
             embedding_model=p1_settings.embedding_model,
+            identity_interval_s=self._identity_interval(),
         )
         index = PostgresP1Index(
             engine=self._engine, embedding_model=p1_settings.embedding_model
-        )
-        profile_refresher = ConvergingProfileRefresher(
-            refresher=base_profile_refresher,
-            clusterer=EntityClusterer(
-                engine=self._engine,
-                entity_index=index,
-                profile_refresher=base_profile_refresher,
-                config=ClusterConfig(),
-            ),
         )
         params = ChunkerParams()
         chunk_generation = chunker_version(params=params)
@@ -2020,7 +2098,9 @@ class SelfHostProfile:
             return ReconcileHandler(
                 catalog=LifecycleCatalog(engine=self._engine),
                 review_queue=ReviewQueue(
-                    engine=self._engine, profile_refresher=profile_refresher
+                    engine=self._engine,
+                    identity_interval_s=self._identity_interval(),
+                    profile_refresher=profile_refresher,
                 ),
                 profile_refresher=profile_refresher,
                 chunker_version=chunk_generation,
@@ -2215,6 +2295,7 @@ class _SelfHostDocumentArchive:
         engine: Engine,
         model_provider: ModelProviderPort,
         embedding_model: str,
+        identity_interval_s: float,
         publisher: CorpusPublisher,
     ) -> None:
         """Compose the archiver and the profile projection it touches."""
@@ -2229,6 +2310,7 @@ class _SelfHostDocumentArchive:
                 engine=engine,
                 model_provider=model_provider,
                 embedding_model=embedding_model,
+                identity_interval_s=identity_interval_s,
             ),
         )
 
