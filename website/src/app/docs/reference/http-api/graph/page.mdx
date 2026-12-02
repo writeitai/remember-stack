@@ -126,14 +126,14 @@ remember graph neighborhood "$BILLING_MIGRATION_ID" --hops 2 --limit 100 --inclu
 ```python
 from remember import Client
 
-memory = Client.from_env()
-page = memory.graph_neighborhood(entity_id=billing_migration_id, hops=2, limit=100, include_paths=True)
+client = Client.from_env()
+page = client.graph_neighborhood(entity_id=billing_migration_id, hops=2, limit=100, include_paths=True)
 while True:
     for node in page.nodes:
         print(node.hops, node.name)
     if page.next_cursor is None:
         break
-    page = memory.graph_neighborhood(
+    page = client.graph_neighborhood(
         entity_id=billing_migration_id,
         hops=2,
         limit=100,
@@ -213,7 +213,7 @@ remember graph path "$DANA_ID" "$JOHN_ID" --max-hops 3
 <ClientTab client="python">
 
 ```python
-envelope = memory.graph_path(from_entity_id=dana_id, to_entity_id=john_id, max_hops=3)
+envelope = client.graph_path(from_entity_id=dana_id, to_entity_id=john_id, max_hops=3)
 ```
 
 </ClientTab>
@@ -309,7 +309,7 @@ remember graph citation-path "$SPEC_DOC_ID" "$RFC_DOC_ID"
 <ClientTab client="python">
 
 ```python
-envelope = memory.graph_citation_path(from_doc_id=spec_doc_id, to_doc_id=rfc_doc_id)
+envelope = client.graph_citation_path(from_doc_id=spec_doc_id, to_doc_id=rfc_doc_id)
 ```
 
 </ClientTab>

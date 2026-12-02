@@ -238,7 +238,7 @@ remember query explain-sql 'SELECT count(*) FROM facts_current WHERE subject_ent
 <ClientTab client="python">
 
 ```python
-plan = memory.explain_query(
+plan = client.explain_query(
     "SELECT count(*) FROM facts_current WHERE subject_entity_id = $1::uuid",
     parameters=[str(dana_id)],
 )
@@ -330,7 +330,7 @@ remember query space --pattern 'facts_*' --include-examples
 <ClientTab client="python">
 
 ```python
-space = memory.describe_query_space(pattern="facts_*", include_examples=True)
+space = client.describe_query_space(pattern="facts_*", include_examples=True)
 ```
 
 </ClientTab>
@@ -407,7 +407,7 @@ remember query search-space "current facts" --k 5
 <ClientTab client="python">
 
 ```python
-hits = memory.search_query_space(query="current facts", k=5)
+hits = client.search_query_space(query="current facts", k=5)
 ```
 
 </ClientTab>
@@ -493,7 +493,7 @@ remember query list-saved --namespace examples
 <ClientTab client="python">
 
 ```python
-for saved in memory.list_saved_queries(namespace="examples"):
+for saved in client.list_saved_queries(namespace="examples"):
     print(saved["name"], saved["version"], saved["description"])
 ```
 
@@ -570,7 +570,7 @@ remember query describe-saved examples claims_about
 <ClientTab client="python">
 
 ```python
-detail = memory.describe_saved_query(namespace="examples", name="claims_about")
+detail = client.describe_saved_query(namespace="examples", name="claims_about")
 print(detail["sql"])
 ```
 
@@ -656,7 +656,7 @@ remember query run-saved examples claims_about --parameters "[\"$DANA_ID\"]" --m
 <ClientTab client="python">
 
 ```python
-result = memory.run_saved_query(
+result = client.run_saved_query(
     namespace="examples", name="claims_about", parameters=[str(dana_id)], max_rows=20
 )
 ```

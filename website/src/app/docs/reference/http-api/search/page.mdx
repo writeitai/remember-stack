@@ -178,8 +178,8 @@ remember search claims "billing migration cutover date" --k 20
 ```python
 from remember import Client
 
-memory = Client.from_env()
-envelope = memory.search_claims(query="billing migration cutover date", k=20)
+client = Client.from_env()
+envelope = client.search_claims(query="billing migration cutover date", k=20)
 for claim in envelope.evidence:
     print(claim.claim_text, claim.document_title)
 ```
@@ -320,7 +320,7 @@ remember search chunks "rollback plan" --channel bm25
 <ClientTab client="python">
 
 ```python
-envelope = memory.search_chunks(query="rollback plan", channel="bm25")
+envelope = client.search_chunks(query="rollback plan", channel="bm25")
 for chunk in envelope.chunks:
     print(chunk.document_title, chunk.char_start, chunk.chunk_text[:80])
 ```
@@ -494,7 +494,7 @@ remember query adjacent-chunks "$CHUNK_ID" --window 2
 <ClientTab client="python">
 
 ```python
-envelope = memory.adjacent_chunks(chunk_id=chunk_id, window=2)
+envelope = client.adjacent_chunks(chunk_id=chunk_id, window=2)
 ```
 
 </ClientTab>

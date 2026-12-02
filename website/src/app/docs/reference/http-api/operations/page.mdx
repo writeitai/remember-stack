@@ -74,8 +74,8 @@ remember operations list
 ```python
 from remember import Client
 
-memory = Client.from_env()
-for descriptor in memory.list_operations():
+client = Client.from_env()
+for descriptor in client.list_operations():
     print(descriptor.name, descriptor.version, descriptor.result_contract)
 ```
 

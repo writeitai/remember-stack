@@ -156,8 +156,8 @@ remember documents section-history "$DOC_ID" per-diem
 ```python
 from remember import Client
 
-memory = Client.from_env()
-page = memory.section_history(doc_id=doc_id, section_key="per-diem")
+client = Client.from_env()
+page = client.section_history(doc_id=doc_id, section_key="per-diem")
 for row in page.rows:
     changed = row.section.changed if row.section else None
     print(row.version_key, row.status, changed)
@@ -340,7 +340,7 @@ remember documents references --doc-id "$DOC_ID" --section-key approvals --direc
 <ClientTab client="python">
 
 ```python
-page = memory.document_references(
+page = client.document_references(
     doc_id=doc_id,
     section_key="approvals",
     direction="outgoing",

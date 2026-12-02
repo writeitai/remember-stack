@@ -36,11 +36,8 @@ unset.
 | Embeddings | `REMEMBERSTACK_P1_EMBEDDING_MODEL` | `qwen/qwen3-embedding-8b` | Every vector: chunks, claims, facts, entity profiles, and the query text of each search. |
 
 `GET /deployment` reports the models the running deployment is bound to
-under `model_bindings`, so you can check what is serving:
-
-```bash
-curl http://localhost:8000/deployment
-```
+under `model_bindings`. See [Deployment diagnostics](/docs/reference/http-api/deployment#get-deployment)
+for a check you can run with your client.
 
 ## Fact adjudication
 

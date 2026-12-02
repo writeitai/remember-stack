@@ -329,8 +329,8 @@ remember ingest billing-migration.md --source-kind notes --source-ref specs/bill
 ```python
 from remember import Client
 
-memory = Client.from_env()
-version = memory.ingest(
+client = Client.from_env()
+version = client.ingest(
     "billing-migration.md",
     source_kind="notes",
     source_ref="specs/billing-migration.md",
@@ -442,14 +442,14 @@ remember readiness 0f9e8d7c-6b5a-4c3d-2e1f-0a9b8c7d6e5f
 ```python
 from remember import Client, ReadinessRequirements
 
-memory = Client.from_env()
-report = memory.pipeline_readiness(
+client = Client.from_env()
+report = client.pipeline_readiness(
     version_ids=(version.version_id,),
     require=ReadinessRequirements(pipeline=True, p1=True, live_graph=True, p3=False),
 )
 
 # Or poll until ready (pipeline, p1 and live_graph required; p3 optional):
-report = memory.wait_for_readiness([version.version_id])
+report = client.wait_for_readiness([version.version_id])
 ```
 
 </ClientTab>
@@ -579,8 +579,8 @@ remember documents list --status failed --limit 20
 ```python
 from remember import Client
 
-memory = Client.from_env()
-page = memory.list_documents(status="failed", limit=20)
+client = Client.from_env()
+page = client.list_documents(status="failed", limit=20)
 for document in page.documents:
     print(document.doc_id, document.title, document.latest.error)
 # page.next_cursor is None on the last page; pass it back to read the next one.
@@ -835,8 +835,8 @@ remember documents search "q3 sales" --family spreadsheet --limit 5
 ```python
 from remember import Client, DocumentSearchFilters
 
-memory = Client.from_env()
-page = memory.search_documents("q3 sales", filters=DocumentSearchFilters(family=("spreadsheet",)), k=5, limit=5)
+client = Client.from_env()
+page = client.search_documents("q3 sales", filters=DocumentSearchFilters(family=("spreadsheet",)), k=5, limit=5)
 for result in page.documents:
     print(result.doc_id, result.file_name, result.matched_by)
 ```
@@ -999,8 +999,8 @@ remember documents archive a1f3e0b4-1c2d-5e6f-8a9b-0c1d2e3f4a5b
 ```python
 from remember import Client
 
-memory = Client.from_env()
-archive = memory.archive_document(doc_id="a1f3e0b4-1c2d-5e6f-8a9b-0c1d2e3f4a5b")
+client = Client.from_env()
+archive = client.archive_document(doc_id="a1f3e0b4-1c2d-5e6f-8a9b-0c1d2e3f4a5b")
 print(archive.archived_at, archive.claims_retired, archive.relations_closed)
 ```
 
@@ -1101,8 +1101,8 @@ remember documents unarchive a1f3e0b4-1c2d-5e6f-8a9b-0c1d2e3f4a5b
 ```python
 from remember import Client
 
-memory = Client.from_env()
-restored = memory.unarchive_document(doc_id="a1f3e0b4-1c2d-5e6f-8a9b-0c1d2e3f4a5b")
+client = Client.from_env()
+restored = client.unarchive_document(doc_id="a1f3e0b4-1c2d-5e6f-8a9b-0c1d2e3f4a5b")
 print(restored.claims_restored, restored.facts_reopened)
 ```
 
@@ -1218,8 +1218,8 @@ remember documents forget a1f3e0b4-1c2d-5e6f-8a9b-0c1d2e3f4a5b
 ```python
 from remember import Client
 
-memory = Client.from_env()
-forget = memory.forget_document(doc_id="a1f3e0b4-1c2d-5e6f-8a9b-0c1d2e3f4a5b")
+client = Client.from_env()
+forget = client.forget_document(doc_id="a1f3e0b4-1c2d-5e6f-8a9b-0c1d2e3f4a5b")
 print(forget.forget_id, forget.status)
 ```
 
@@ -1453,8 +1453,8 @@ from datetime import UTC, datetime
 
 from remember import Client, EffectivePeriodInput
 
-memory = Client.from_env()
-memory.set_effective_periods(
+client = Client.from_env()
+client.set_effective_periods(
     doc_id=doc_id,
     version_id=version_id,
     periods=[
@@ -1545,7 +1545,7 @@ remember documents clear-effective-periods "$DOC_ID"
 <ClientTab client="python">
 
 ```python
-cleared = memory.clear_effective_time(doc_id=doc_id)
+cleared = client.clear_effective_time(doc_id=doc_id)
 ```
 
 </ClientTab>
@@ -1800,7 +1800,7 @@ remember documents reference-generations "$DOC_ID" "$VERSION_ID"
 <ClientTab client="python">
 
 ```python
-for generation in memory.reference_generations(doc_id=doc_id, version_id=version_id).generations:
+for generation in client.reference_generations(doc_id=doc_id, version_id=version_id).generations:
     print(generation.status, generation.item_count, generation.errors)
 ```
 
@@ -1809,7 +1809,7 @@ for generation in memory.reference_generations(doc_id=doc_id, version_id=version
 <ClientTab client="typescript">
 
 ```typescript
-const result = await memory.referenceGenerations({ docId, versionId });
+const result = await client.referenceGenerations({ docId, versionId });
 for (const generation of result.generations) {
   console.log(generation.status, generation.item_count, generation.errors);
 }
@@ -1886,7 +1886,7 @@ remember tags list --query billing
 <ClientTab client="python">
 
 ```python
-for tag in memory.list_tags(query="billing").tags:
+for tag in client.list_tags(query="billing").tags:
     print(tag.tag_id, tag.name, tag.description)
 ```
 
@@ -1958,7 +1958,7 @@ remember tags create project:billing-migration --description 'Documents about mo
 <ClientTab client="python">
 
 ```python
-tag = memory.create_tag(
+tag = client.create_tag(
     name="project:billing-migration",
     description="Documents about moving invoicing to the new billing provider.",
 )
@@ -2038,7 +2038,7 @@ remember tags update 6b1d2f0e-8c4a-4f1e-9a3b-2d7c5e0f1a42 --name project:billing
 <ClientTab client="python">
 
 ```python
-memory.update_tag(tag="6b1d2f0e-8c4a-4f1e-9a3b-2d7c5e0f1a42", name="project:billing")
+client.update_tag(tag="6b1d2f0e-8c4a-4f1e-9a3b-2d7c5e0f1a42", name="project:billing")
 ```
 
 </ClientTab>
@@ -2103,7 +2103,7 @@ remember tags delete 6b1d2f0e-8c4a-4f1e-9a3b-2d7c5e0f1a42
 <ClientTab client="python">
 
 ```python
-memory.delete_tag(tag="6b1d2f0e-8c4a-4f1e-9a3b-2d7c5e0f1a42")
+client.delete_tag(tag="6b1d2f0e-8c4a-4f1e-9a3b-2d7c5e0f1a42")
 ```
 
 </ClientTab>

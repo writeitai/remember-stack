@@ -9818,48 +9818,18 @@ curl http://localhost:8000/healthz
 `/healthz` answers `{"status":"ok"}` when the API can reach PostgreSQL.
 It is the check Compose itself uses, and it never needs a token.
 
-```bash
-curl http://localhost:8000/deployment
-```
-
-`/deployment` reports the source revision the image was built from
+[Deployment diagnostics](https://remember.dev/docs/reference/http-api/deployment#get-deployment)
+reports the source revision the image was built from
 (`build_revision`, empty for a locally built image) and the model bound to
 each pipeline seat (`model_bindings`).
 
 ## 5. Send a first document
 
-Install the client on the machine you work from. It needs Python 3.12 or
-later.
+Use the [Quickstart](https://remember.dev/docs/start/quickstart#2-choose-a-client) to install a
+client, point it at this endpoint, upload the example and wait until it is
+ready to query.
 
-```bash
-pip install remember
-export REMEMBER_API_URL=http://localhost:8000
-```
-
-Save this as `standup.md`:
-
-```markdown
-# Stand-up, 17 September 2026
-
-John said the billing migration moves from June to October, because the
-invoice exporter needs a rewrite. Dana agreed and will tell finance.
-John owns the invoice exporter.
-```
-
-Send it and ask about it:
-
-```bash
-remember ingest standup.md \
-  --source-kind file --source-ref notes/standup.md \
-  --source-modified-at 2026-09-17T09:30:00+00:00
-
-remember query "Who owns the invoice exporter?"
-```
-
-`remember ingest` prints the new `version_id`. Processing takes minutes, so
-a query sent straight away may find nothing yet.
-[Wait until a document is queryable](https://remember.dev/docs/guides/wait-for-readiness) shows
-how to wait for a version. To watch the work happen:
+To watch processing in the worker logs:
 
 ```bash
 docker compose logs -f worker-llm
@@ -10056,11 +10026,8 @@ unset.
 | Embeddings | `REMEMBERSTACK_P1_EMBEDDING_MODEL` | `qwen/qwen3-embedding-8b` | Every vector: chunks, claims, facts, entity profiles, and the query text of each search. |
 
 `GET /deployment` reports the models the running deployment is bound to
-under `model_bindings`, so you can check what is serving:
-
-```bash
-curl http://localhost:8000/deployment
-```
+under `model_bindings`. See [Deployment diagnostics](https://remember.dev/docs/reference/http-api/deployment#get-deployment)
+for a check you can run with your client.
 
 ## Fact adjudication
 
@@ -11852,21 +11819,9 @@ Ingest returns as soon as the bytes are stored. Everything after that runs
 in the workers and takes minutes. Before you look for a fault, ask
 readiness about the `version_id` that ingest returned:
 
-```python
-import uuid
-
-import remember
-from remember import ReadinessRequirements
-
-client = remember.Client.from_env()
-report = client.pipeline_readiness(
-    version_ids=(uuid.UUID("6f1c2d0e-8a3b-4d5e-9f10-2a3b4c5d6e7f"),),
-    require=ReadinessRequirements(pipeline=True, p1=True, live_graph=True, p3=False),
-)
-for version in report.versions:
-    for stage in version.stages:
-        print(stage.stage, stage.status)
-```
+Run the [one-shot readiness example](https://remember.dev/docs/reference/http-api/ingest#post-readiness)
+with your version ID and inspect the `stage` and `status` for every entry
+in `versions[].stages`.
 
 | What readiness shows | Meaning | Next |
 |---|---|---|
@@ -12071,10 +12026,36 @@ back as an HTTP error. `POST /query/sql` answers `200` with
 is; it does not raise. Check `termination_reason` on every result before
 you read `rows`:
 
+**CLI**
+
+```bash
+remember query sql 'SELECT fact_label FROM facts_current LIMIT 5'
+```
+
+**Python SDK**
+
 ```python
 result = client.open_query("SELECT fact_label FROM facts_current LIMIT 5")
 if result["termination_reason"] != "completed":
     print(result["error_code"], result["error_message"])
+```
+
+**TypeScript SDK**
+
+```typescript
+const result = await client.openQuery({ sql: 'SELECT fact_label FROM facts_current LIMIT 5' });
+if (result.termination_reason !== 'completed') {
+  console.log(result.error_code, result.error_message);
+}
+```
+
+**curl**
+
+```bash
+curl -fsS "$REMEMBER_API_URL/query/sql" \
+  -H "Authorization: Bearer $REMEMBER_API_KEY" \
+  -H 'Content-Type: application/json' \
+  -d '{"sql": "SELECT fact_label FROM facts_current LIMIT 5"}'
 ```
 
 The codes you meet most often:
@@ -12710,11 +12691,10 @@ documents again. Keep your source files for this reason. See
     ```bash
     docker compose up -d --wait
     docker compose logs setup
-    curl http://localhost:8000/deployment
     ```
 
-    `build_revision` in `/deployment` names the source commit of the image
-    now serving.
+    Check `build_revision` in the [deployment diagnostics](https://remember.dev/docs/reference/http-api/deployment#get-deployment)
+    to see which source commit the new image serves.
 
 ### Blockizer 07c cutover
 
@@ -13829,8 +13809,8 @@ remember ingest billing-migration.md --source-kind notes --source-ref specs/bill
 ```python
 from remember import Client
 
-memory = Client.from_env()
-version = memory.ingest(
+client = Client.from_env()
+version = client.ingest(
     "billing-migration.md",
     source_kind="notes",
     source_ref="specs/billing-migration.md",
@@ -13930,14 +13910,14 @@ remember readiness 0f9e8d7c-6b5a-4c3d-2e1f-0a9b8c7d6e5f
 ```python
 from remember import Client, ReadinessRequirements
 
-memory = Client.from_env()
-report = memory.pipeline_readiness(
+client = Client.from_env()
+report = client.pipeline_readiness(
     version_ids=(version.version_id,),
     require=ReadinessRequirements(pipeline=True, p1=True, live_graph=True, p3=False),
 )
 
 # Or poll until ready (pipeline, p1 and live_graph required; p3 optional):
-report = memory.wait_for_readiness([version.version_id])
+report = client.wait_for_readiness([version.version_id])
 ```
 
 **TypeScript SDK**
@@ -14055,8 +14035,8 @@ remember documents list --status failed --limit 20
 ```python
 from remember import Client
 
-memory = Client.from_env()
-page = memory.list_documents(status="failed", limit=20)
+client = Client.from_env()
+page = client.list_documents(status="failed", limit=20)
 for document in page.documents:
     print(document.doc_id, document.title, document.latest.error)
 # page.next_cursor is None on the last page; pass it back to read the next one.
@@ -14299,8 +14279,8 @@ remember documents search "q3 sales" --family spreadsheet --limit 5
 ```python
 from remember import Client, DocumentSearchFilters
 
-memory = Client.from_env()
-page = memory.search_documents("q3 sales", filters=DocumentSearchFilters(family=("spreadsheet",)), k=5, limit=5)
+client = Client.from_env()
+page = client.search_documents("q3 sales", filters=DocumentSearchFilters(family=("spreadsheet",)), k=5, limit=5)
 for result in page.documents:
     print(result.doc_id, result.file_name, result.matched_by)
 ```
@@ -14451,8 +14431,8 @@ remember documents archive a1f3e0b4-1c2d-5e6f-8a9b-0c1d2e3f4a5b
 ```python
 from remember import Client
 
-memory = Client.from_env()
-archive = memory.archive_document(doc_id="a1f3e0b4-1c2d-5e6f-8a9b-0c1d2e3f4a5b")
+client = Client.from_env()
+archive = client.archive_document(doc_id="a1f3e0b4-1c2d-5e6f-8a9b-0c1d2e3f4a5b")
 print(archive.archived_at, archive.claims_retired, archive.relations_closed)
 ```
 
@@ -14541,8 +14521,8 @@ remember documents unarchive a1f3e0b4-1c2d-5e6f-8a9b-0c1d2e3f4a5b
 ```python
 from remember import Client
 
-memory = Client.from_env()
-restored = memory.unarchive_document(doc_id="a1f3e0b4-1c2d-5e6f-8a9b-0c1d2e3f4a5b")
+client = Client.from_env()
+restored = client.unarchive_document(doc_id="a1f3e0b4-1c2d-5e6f-8a9b-0c1d2e3f4a5b")
 print(restored.claims_restored, restored.facts_reopened)
 ```
 
@@ -14646,8 +14626,8 @@ remember documents forget a1f3e0b4-1c2d-5e6f-8a9b-0c1d2e3f4a5b
 ```python
 from remember import Client
 
-memory = Client.from_env()
-forget = memory.forget_document(doc_id="a1f3e0b4-1c2d-5e6f-8a9b-0c1d2e3f4a5b")
+client = Client.from_env()
+forget = client.forget_document(doc_id="a1f3e0b4-1c2d-5e6f-8a9b-0c1d2e3f4a5b")
 print(forget.forget_id, forget.status)
 ```
 
@@ -14845,8 +14825,8 @@ from datetime import UTC, datetime
 
 from remember import Client, EffectivePeriodInput
 
-memory = Client.from_env()
-memory.set_effective_periods(
+client = Client.from_env()
+client.set_effective_periods(
     doc_id=doc_id,
     version_id=version_id,
     periods=[
@@ -14925,7 +14905,7 @@ remember documents clear-effective-periods "$DOC_ID"
 **Python SDK**
 
 ```python
-cleared = memory.clear_effective_time(doc_id=doc_id)
+cleared = client.clear_effective_time(doc_id=doc_id)
 ```
 
 **TypeScript SDK**
@@ -15156,14 +15136,14 @@ remember documents reference-generations "$DOC_ID" "$VERSION_ID"
 **Python SDK**
 
 ```python
-for generation in memory.reference_generations(doc_id=doc_id, version_id=version_id).generations:
+for generation in client.reference_generations(doc_id=doc_id, version_id=version_id).generations:
     print(generation.status, generation.item_count, generation.errors)
 ```
 
 **TypeScript SDK**
 
 ```typescript
-const result = await memory.referenceGenerations({ docId, versionId });
+const result = await client.referenceGenerations({ docId, versionId });
 for (const generation of result.generations) {
   console.log(generation.status, generation.item_count, generation.errors);
 }
@@ -15230,7 +15210,7 @@ remember tags list --query billing
 **Python SDK**
 
 ```python
-for tag in memory.list_tags(query="billing").tags:
+for tag in client.list_tags(query="billing").tags:
     print(tag.tag_id, tag.name, tag.description)
 ```
 
@@ -15290,7 +15270,7 @@ remember tags create project:billing-migration --description 'Documents about mo
 **Python SDK**
 
 ```python
-tag = memory.create_tag(
+tag = client.create_tag(
     name="project:billing-migration",
     description="Documents about moving invoicing to the new billing provider.",
 )
@@ -15358,7 +15338,7 @@ remember tags update 6b1d2f0e-8c4a-4f1e-9a3b-2d7c5e0f1a42 --name project:billing
 **Python SDK**
 
 ```python
-memory.update_tag(tag="6b1d2f0e-8c4a-4f1e-9a3b-2d7c5e0f1a42", name="project:billing")
+client.update_tag(tag="6b1d2f0e-8c4a-4f1e-9a3b-2d7c5e0f1a42", name="project:billing")
 ```
 
 **TypeScript SDK**
@@ -15411,7 +15391,7 @@ remember tags delete 6b1d2f0e-8c4a-4f1e-9a3b-2d7c5e0f1a42
 **Python SDK**
 
 ```python
-memory.delete_tag(tag="6b1d2f0e-8c4a-4f1e-9a3b-2d7c5e0f1a42")
+client.delete_tag(tag="6b1d2f0e-8c4a-4f1e-9a3b-2d7c5e0f1a42")
 ```
 
 **TypeScript SDK**
@@ -15659,8 +15639,8 @@ remember documents section-history "$DOC_ID" per-diem
 ```python
 from remember import Client
 
-memory = Client.from_env()
-page = memory.section_history(doc_id=doc_id, section_key="per-diem")
+client = Client.from_env()
+page = client.section_history(doc_id=doc_id, section_key="per-diem")
 for row in page.rows:
     changed = row.section.changed if row.section else None
     print(row.version_key, row.status, changed)
@@ -15831,7 +15811,7 @@ remember documents references --doc-id "$DOC_ID" --section-key approvals --direc
 **Python SDK**
 
 ```python
-page = memory.document_references(
+page = client.document_references(
     doc_id=doc_id,
     section_key="approvals",
     direction="outgoing",
@@ -15930,8 +15910,8 @@ remember operations list
 ```python
 from remember import Client
 
-memory = Client.from_env()
-for descriptor in memory.list_operations():
+client = Client.from_env()
+for descriptor in client.list_operations():
     print(descriptor.name, descriptor.version, descriptor.result_contract)
 ```
 
@@ -16157,8 +16137,8 @@ remember resolve Dana
 ```python
 from remember import Client
 
-memory = Client.from_env()
-envelope = memory.resolve(name="Dana")
+client = Client.from_env()
+envelope = client.resolve(name="Dana")
 for candidate in envelope.entities:
     print(candidate.entity_id, candidate.canonical_name, candidate.tier)
 ```
@@ -16241,8 +16221,8 @@ remember lookup relations --subject-entity-id "$JOHN_ID" --valid-at 2026-06-01T0
 from datetime import datetime, UTC
 from remember import Client
 
-memory = Client.from_env()
-envelope = memory.lookup_relations(
+client = Client.from_env()
+envelope = client.lookup_relations(
     subject_entity_id=john_id,
     valid_at=datetime(2026, 6, 1, tzinfo=UTC),
 )
@@ -16314,7 +16294,7 @@ remember lookup observations "$BILLING_MIGRATION_ID" --property-query schedule -
 **Python SDK**
 
 ```python
-envelope = memory.lookup_observations(
+envelope = client.lookup_observations(
     entity_id=billing_migration_id, property_query="schedule", k=10
 )
 ```
@@ -16379,7 +16359,7 @@ remember relation hydrate "$RELATION_ID"
 **Python SDK**
 
 ```python
-envelope = memory.hydrate_relation(relation_id=relation_id)
+envelope = client.hydrate_relation(relation_id=relation_id)
 ```
 
 **TypeScript SDK**
@@ -16431,7 +16411,7 @@ remember relation transcript "$RELATION_ID"
 **Python SDK**
 
 ```python
-envelope = memory.transcript_relation(relation_id=relation_id)
+envelope = client.transcript_relation(relation_id=relation_id)
 for decision in envelope.transcript:
     print(decision.decided_at, decision.outcome, decision.method)
 ```
@@ -16621,8 +16601,8 @@ remember search claims "billing migration cutover date" --k 20
 ```python
 from remember import Client
 
-memory = Client.from_env()
-envelope = memory.search_claims(query="billing migration cutover date", k=20)
+client = Client.from_env()
+envelope = client.search_claims(query="billing migration cutover date", k=20)
 for claim in envelope.evidence:
     print(claim.claim_text, claim.document_title)
 ```
@@ -16739,7 +16719,7 @@ remember search chunks "rollback plan" --channel bm25
 **Python SDK**
 
 ```python
-envelope = memory.search_chunks(query="rollback plan", channel="bm25")
+envelope = client.search_chunks(query="rollback plan", channel="bm25")
 for chunk in envelope.chunks:
     print(chunk.document_title, chunk.char_start, chunk.chunk_text[:80])
 ```
@@ -16877,7 +16857,7 @@ remember query adjacent-chunks "$CHUNK_ID" --window 2
 **Python SDK**
 
 ```python
-envelope = memory.adjacent_chunks(chunk_id=chunk_id, window=2)
+envelope = client.adjacent_chunks(chunk_id=chunk_id, window=2)
 ```
 
 **TypeScript SDK**
@@ -17067,14 +17047,14 @@ remember graph neighborhood "$BILLING_MIGRATION_ID" --hops 2 --limit 100 --inclu
 ```python
 from remember import Client
 
-memory = Client.from_env()
-page = memory.graph_neighborhood(entity_id=billing_migration_id, hops=2, limit=100, include_paths=True)
+client = Client.from_env()
+page = client.graph_neighborhood(entity_id=billing_migration_id, hops=2, limit=100, include_paths=True)
 while True:
     for node in page.nodes:
         print(node.hops, node.name)
     if page.next_cursor is None:
         break
-    page = memory.graph_neighborhood(
+    page = client.graph_neighborhood(
         entity_id=billing_migration_id,
         hops=2,
         limit=100,
@@ -17142,7 +17122,7 @@ remember graph path "$DANA_ID" "$JOHN_ID" --max-hops 3
 **Python SDK**
 
 ```python
-envelope = memory.graph_path(from_entity_id=dana_id, to_entity_id=john_id, max_hops=3)
+envelope = client.graph_path(from_entity_id=dana_id, to_entity_id=john_id, max_hops=3)
 ```
 
 **TypeScript SDK**
@@ -17226,7 +17206,7 @@ remember graph citation-path "$SPEC_DOC_ID" "$RFC_DOC_ID"
 **Python SDK**
 
 ```python
-envelope = memory.graph_citation_path(from_doc_id=spec_doc_id, to_doc_id=rfc_doc_id)
+envelope = client.graph_citation_path(from_doc_id=spec_doc_id, to_doc_id=rfc_doc_id)
 ```
 
 **TypeScript SDK**
@@ -17452,7 +17432,7 @@ remember query explain-sql 'SELECT count(*) FROM facts_current WHERE subject_ent
 **Python SDK**
 
 ```python
-plan = memory.explain_query(
+plan = client.explain_query(
     "SELECT count(*) FROM facts_current WHERE subject_entity_id = $1::uuid",
     parameters=[str(dana_id)],
 )
@@ -17526,7 +17506,7 @@ remember query space --pattern 'facts_*' --include-examples
 **Python SDK**
 
 ```python
-space = memory.describe_query_space(pattern="facts_*", include_examples=True)
+space = client.describe_query_space(pattern="facts_*", include_examples=True)
 ```
 
 **TypeScript SDK**
@@ -17585,7 +17565,7 @@ remember query search-space "current facts" --k 5
 **Python SDK**
 
 ```python
-hits = memory.search_query_space(query="current facts", k=5)
+hits = client.search_query_space(query="current facts", k=5)
 ```
 
 **TypeScript SDK**
@@ -17653,7 +17633,7 @@ remember query list-saved --namespace examples
 **Python SDK**
 
 ```python
-for saved in memory.list_saved_queries(namespace="examples"):
+for saved in client.list_saved_queries(namespace="examples"):
     print(saved["name"], saved["version"], saved["description"])
 ```
 
@@ -17712,7 +17692,7 @@ remember query describe-saved examples claims_about
 **Python SDK**
 
 ```python
-detail = memory.describe_saved_query(namespace="examples", name="claims_about")
+detail = client.describe_saved_query(namespace="examples", name="claims_about")
 print(detail["sql"])
 ```
 
@@ -17780,7 +17760,7 @@ remember query run-saved examples claims_about --parameters "[\"$DANA_ID\"]" --m
 **Python SDK**
 
 ```python
-result = memory.run_saved_query(
+result = client.run_saved_query(
     namespace="examples", name="claims_about", parameters=[str(dana_id)], max_rows=20
 )
 ```
@@ -21340,22 +21320,43 @@ The `examples` namespace belongs to the platform: seeding refuses to
 overwrite a query of yours with the same name, and never re-enables a shipped
 query you disabled. Copies you make must use another namespace.
 
+**CLI**
+
 ```bash
-curl -s -X POST "$REMEMBER_API_URL/query/saved/examples/changed_since/run" \
-  -H "Authorization: Bearer $REMEMBER_API_KEY" \
-  -H "Content-Type: application/json" \
-  -d '{"parameters": ["2026-09-20T00:00:00Z"]}'
+remember query run-saved examples changed_since --parameters '["2026-09-20T00:00:00Z"]'
 ```
+
+**Python SDK**
 
 ```python
 from remember import Client
 
-memory = Client()
+memory = Client.from_env()
 result = memory.run_saved_query(
     namespace="examples", name="changed_since", parameters=["2026-09-20T00:00:00Z"]
 )
 for object_kind, object_id, occurred_at, label in result["rows"]:
     print(occurred_at, object_kind, label)
+```
+
+**TypeScript SDK**
+
+```typescript
+const result = await client.runSavedQuery({
+  namespace: 'examples', name: 'changed_since', parameters: ['2026-09-20T00:00:00Z'],
+});
+for (const [objectKind, objectId, occurredAt, label] of result.rows) {
+  console.log(occurredAt, objectKind, label);
+}
+```
+
+**curl**
+
+```bash
+curl -s -X POST "$REMEMBER_API_URL/query/saved/examples/changed_since/run" \
+  -H "Authorization: Bearer $REMEMBER_API_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{"parameters": ["2026-09-20T00:00:00Z"]}'
 ```
 
 ---
