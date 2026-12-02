@@ -143,19 +143,13 @@ curl -s -X DELETE https://remember.dev/app/api/v1/keys/self \
 Repeating the request is harmless. `POST /oauth/revoke` with the form field
 `token=<the key>` does the same (RFC 7009).
 
-When a revoked key stops working:
+Once revocation completes, the next request with that key is refused by the
+account API, hosted MCP and the hosted project deployment. The same applies
+when your access is removed from the project or organisation.
 
-- **At remember.dev** (the account API and hosted MCP): on its next
-  request.
-- **At a deployment**, on requests that reserve spend (ingest and every
-  memory read): within about a second, because the deployment asks
-  remember.dev before the work starts.
-- **At a deployment**, on the few requests that reserve none (such as
-  readiness, deployment information and archiving a document): when the
-  deployment next fetches remember.dev's revocation list, which it does
-  about once a minute. If it cannot reach remember.dev, a revoked key keeps
-  working there for at most one hour; a deployment that has had no fresh
-  list for an hour refuses every key until it gets one.
+If the deployment cannot reach the account service, otherwise valid requests
+return `503`. On an active project, ingest and upload start or completion
+can still proceed with the last signed revocation list until it expires.
 
 Keys are also revoked for you:
 
