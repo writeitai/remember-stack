@@ -133,9 +133,11 @@ waits for review.
   review items: remove `_flag_ripple` and its `split_cluster` writes. Forget's
   merge-event scrub strips `kept_supersessions` entries that name a fact it erases
   (design §12, test 17's case). Its consolidation
-  reversals — of the reversed merge's own items only (§8.4, §8.5.4) — and the
-  `kept_by_other_merges` record have nothing to act on until slice 3 creates
-  consolidation items. Automatic writers never rewrite an
+  reversals — of the reversed merge's own items only (§8.4, §8.5.4) — and the merge
+  list's read-time `kept_by_other_merges` have nothing to act on until slice 3 creates
+  consolidation items. Every `merge_events` insert (`apply_merge`, the reversal row)
+  writes `decided_at = clock_timestamp()` after taking the identity epoch, the merge
+  order the frozen sides use (design §8.5.1). Automatic writers never rewrite an
   explicit row, effective or retired. The HTTP, CLI and MCP surface is slice 4.
 - **Remove `ReviewQueue.decide_merge`** and its `merge_cluster` handling. No public
   surface calls it (checked: no HTTP route, CLI command, MCP tool, Python SDK method or
@@ -145,7 +147,7 @@ waits for review.
   `split_cluster` item; enqueues a slot whenever unparked identity work exists,
   generation change or not (work a dead-lettered slot stranded resumes at the next
   start); generation seeding as before. Forget deletes the verdict rows of entities it
-  retires (§12). Bump
+  retires and of surviving entities whose profile it clears (§12). Bump
   `IDENTITY_CONVERGENCE_VERSION` for the new outcome semantics.
 - **Member-local profile retirement** (§13): the refresher keeps profiles on active
   roots and clears merged rows without provider calls, and `apply_merge` clears the
@@ -197,7 +199,7 @@ waits for review.
   `40P01`, retried by its caller, the downgrade rerun): the `merge_events` one refuses
   while a `principal_id` is recorded, the
   `resolution_exclusions` one while a `principal_id` is recorded or any retired
-  `human` row exists (as `0084`'s guard refuses); otherwise each drops what it added
+  `human` row exists (in the style of `0084`'s fenced guard); otherwise each drops what it added
   and restores the previous comments. No change to the migration runner.
 - Tests (§15): add the outcome-table and failure-precedence unit items, the in-flight
   metering and release-mapping unit items, PostgreSQL items 5 (effective vs retired
@@ -231,14 +233,15 @@ waits for review.
 - Unmerge in two parts: the marker transaction (deletes the reversed merge's open
   items, sets `reversal_requested_at` on its own completed folds and caps while
   resetting `failed_attempts`, `last_error_code`, `retry_after` and `parked_at`,
-  records `kept_by_other_merges`, enqueues a slot), then per-item reversals of its own
-  items, newest completed first, with single-fact repairs; the job drains requested
-  reversals (§8.5.4). Sides are frozen to the merge event (§8.5.1) for candidates and
+  enqueues a slot), then per-item reversals of its own items, newest completed first,
+  with single-fact repairs, within the in-call budget; the job drains the rest, reported
+  as `pending` (§8.5.4). The merge list derives `kept_by_other_merges` at read time,
+  capped with `truncated`. Sides are frozen to the merge event (§8.5.1) for candidates and
   the guard; the item apply's side guard (§8.5.3 step 1) drops an open item whose
   incoming fact an unmerge of another merge detached (`dropped`, `side_detached`) and
   re-asks one whose stored target alone left; a per-item reversal locks its item row,
-  requires `reversed_at IS NULL`, and completes as `kept` when its two facts are in one
-  closure again.
+  requires `reversed_at IS NULL`, and completes as `kept` when its two facts' side
+  entities (subject, or object for an object-side item) are in one closure again.
 - Forget sweep step 1 erases (scrubs to a terminal `outcome = erased`,
   `reversal_result = erased`, scoped to the sweep's `_MERGE_COMPONENT` merges)
   consolidation items touching the forgotten document; no review row in any order
@@ -247,7 +250,8 @@ waits for review.
 - `--until-settled` waits for open and parked items, requested reversals and
   pending, running or failed consolidation repairs, and fails on a dead-lettered one; `inspect` reports them.
 - Tests: design §15 PostgreSQL items 11(b), 15, 16 (own-items-only reversal, the
-  retry-state reset, `kept_by_other_merges` and the side guard), 17
+  retry-state reset, the read-time `kept_by_other_merges`, the side guard and the
+  object-side `kept` rule), 17
   (consolidation-item erasure in every order) and 18, and load test (c);
   `test_reuse_lifecycle.py` stays green.
 

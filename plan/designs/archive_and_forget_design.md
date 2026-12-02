@@ -203,7 +203,7 @@ success, so a sweep can be interrupted and run again at any point.
      profile built with the document; a retired entity's pair is never asked again, a
      cleared one is asked again when its profile republishes. They are locked in pair
      order before any exclusion row the sweep touches (D166 §12). A reversal event's
-     `kept_supersessions` and `kept_by_other_merges` entries that name an erased fact are
+     `kept_supersessions` entries that name an erased fact are
      stripped, the events locked in `merge_id` order first. Principal attribution (ingest versions, and D166's
      `principal_id` on explicit cannot-links and merge events) is not document content and
      is not touched by a document forget; deleting a principal nulls every such reference

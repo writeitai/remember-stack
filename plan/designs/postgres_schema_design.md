@@ -1034,7 +1034,7 @@ CREATE TABLE merge_events (
   survivor_id     uuid NOT NULL,               -- the entity that absorbed the other
   absorbed_id     uuid NOT NULL,               -- the entity redirected into survivor (keeps its id, status=merged)
   trigger_lemmas  text[] NOT NULL DEFAULT '{}',-- the blocking lemma(s) that drove this merge — general merge-audit metadata: enumerate merges by the lemma that caused them when one is later called into question (D21; the automatic guard re-evaluation was removed by D103)
-  evidence        jsonb,                       -- why the merge fired (verdict, guard facts; for an explicit decision its kind; for a reversal kept_supersessions and kept_by_other_merges) — ids and probabilities only
+  evidence        jsonb,                       -- why the merge fired (verdict, guard facts; for an explicit decision its kind; for a reversal kept_supersessions) — ids and probabilities only
   blast_radius    integer,                     -- combined mention_count+degree at merge time (registries §6), recorded for audit
   pre_merge_membership_snapshot jsonb NOT NULL,-- which mentions belonged to which entity BEFORE the merge — replay to un-merge (D21)
   decided_by      decision_actor NOT NULL DEFAULT 'auto', -- auto (the D166 job) | human (an explicit decision recorded by a principal)
