@@ -54,8 +54,9 @@ The engine converges identity like this:
    separate, with the refusal recorded. `different`
    above its threshold records a cannot-link that stands while its verdict does. Anything else waits for either
    profile to change. No outcome waits for a person: there is no proposal queue.
-   With auto-merge switched off the job is a dry run that only logs what it would
-   merge.
+   With auto-merge switched off the job is a dry run: it changes no entity or merge
+   and records what it would merge; it still records `pair_different` links and
+   drains explicit merges' consolidation work.
 7. **Consolidate the merged facts.** The two entities' facts were adjudicated
    separately, so a merge can leave duplicate facts, or an old state still open beside
    a newer one, under one survivor. Each merge therefore queues **fact consolidation**:
@@ -612,7 +613,7 @@ CREATE TABLE identity_pair_verdicts (
   FOREIGN KEY (deployment_id, entity_id_high) REFERENCES entities (deployment_id, entity_id)
 );
 COMMENT ON TABLE identity_pair_verdicts IS
-  'D166 pair decision log: the latest Jev identity verdict per entity pair and the outcome of applying it. Reused while both profile hashes, model, question version and state fingerprint are unchanged. Holds ids, hashes, probabilities and outcomes only, never source text.';
+  'D166 pair decision log: the latest Jev identity verdict per entity pair and the outcome of applying it. Reused while both profile hashes, model, question version, state fingerprint and decision state are unchanged. Holds ids, hashes, probabilities and outcomes only, never source text.';
 CREATE INDEX ix_identity_pair_verdicts_guard_refused
   ON identity_pair_verdicts (deployment_id, entity_id_low, entity_id_high)
   WHERE outcome = 'guard_refused';
@@ -1317,22 +1318,22 @@ roots under the epoch, then:
   (§3.2). Nothing else changes.
 - **`keep_apart`, one root:** the two ids were merged. The **separating merge** is read
   from the redirect tree: let `c` be the deepest entity whose closure holds both ids.
-  If `c` is one of the two ids, it is the merge by which `c` absorbed the child on the
-  path to the other id; otherwise it is one of the two merges by which `c` absorbed
-  the child on each path, chosen **by authority first**: when exactly one of the two is
-  automatic (`decided_by = 'auto'`), that one is reversed; only between two merges of
-  the same actor is the newer reversed, compared by `(decided_at, merge_id)`
-  descending. The automatic merge is the likelier mistake, and reversing the explicit
-  one instead would undo a principal's decision — and, through the standing rule (§2),
-  bring back any keep-apart that explicit merge had overridden — while leaving the
-  automatic merge that put the two ids together in place. An
-  edge's event is the newest unreversed **forward merge event** with `survivor_id = c`
-  and `absorbed_id = child` (below); an edge can also carry reversed events from an
-  earlier unmerge and re-merge, and a reversal row with the same two ids. An edge with
-  no such event — a redirect older than merge events — has no snapshot to replay and no
-  time to compare, so `decide_pair` refuses, naming the edge, when the separating edge
-  has none, and also when either of the two branch edges under `c` has none, because
-  then which merge is newer cannot be determined. `decide_pair` reverses the event exactly as unmerge does
+  Every merge edge on the redirect-tree path between the two ids is a **candidate** —
+  the edges from each id up to `c` (only one path when `c` is one of the ids, both
+  paths under `c` otherwise) — because reversing any one of them separates the two
+  ids. An edge's event is the newest unreversed **forward merge event** with
+  `survivor_id` the parent and `absorbed_id` the child (below); an edge can also carry
+  reversed events from an earlier unmerge and re-merge, and a reversal row with the
+  same two ids. The candidate reversed is chosen **by authority first**: an automatic
+  edge (`decided_by = 'auto'`) before an explicit one; then the newest by the
+  epoch-assigned `decided_at` (§8.5.1, merge order); then `merge_id`. The automatic
+  merge is the likelier mistake, and reversing an explicit one instead would undo a
+  principal's decision — and, through the standing rule (§2), bring back any keep-apart
+  that explicit merge had overridden — while leaving the automatic merge that put the
+  two ids together in place; among merges of one actor the newest is the one whose
+  undo disturbs least. A path edge with no event — a redirect older than merge events
+  — has no snapshot to replay and no actor or time to compare, so `decide_pair`
+  refuses, naming the edge, when any path edge has none. `decide_pair` reverses the event exactly as unmerge does
   (below), which detaches the child's whole subtree, and writes the explicit
   cannot-link between the **two named ids** in the same transaction — and only that
   one: the reversal itself writes no `(survivor, absorbed)` link here, so a caller who
@@ -1492,9 +1493,15 @@ request carries full `write` authority; the pair is upserted to its typed
 decision's transaction takes the identity epoch, and the decision then carries only
 the resulting `principal_id`. The read-only refusals run first, before the upsert, so
 a refused call leaves no principal row behind: `decide_pair`'s identical, unknown,
-retired and unrooted ids and its eventless edge, and unmerge's unknown id, reversal
-row and already-reversed merge (which returns the existing reversal). The checks that
-need the epoch (§8.4 above) run again inside the decision. The upsert's exclusive row
+retired and unrooted ids and its eventless path edge, and unmerge's unknown id,
+reversal row, already-reversed merge (which returns the existing reversal) and check
+3 (the absorbed entity's redirect to the survivor and the survivor's live root). The
+same checks run again inside the decision under the epoch. **Residual:** when a
+concurrent decision changes the answer between the read-only pass and the epoch — a
+merge reversed, an entity retired — the decision is refused under the epoch after the
+upsert committed, and the principal row it upserted stays without a reference; it is
+the caller's own principal, carries no document content, and is reused by its next
+call. The upsert's exclusive row
 lock is therefore never held together with the epoch or any entity, verdict or
 exclusion lock; inside the decision only the foreign key's `FOR KEY SHARE` on the
 principal row is taken, with the first principal-bearing write (§12). A
@@ -1583,8 +1590,15 @@ any of its rows records a `principal_id`; the `resolution_exclusions` downgrade
 refuses while any of its rows records a `principal_id` and while **any** retired
 `human` row exists, whatever its entities' closures are now — the previous release
 reads only effective rows and writes no cannot-link on unmerge, so after a later
-unmerge it would merge a pair an explicit decision keeps apart. A refusal leaves the
-store at that revision. Otherwise each is a plain drop of what its revision added,
+unmerge it would merge a pair an explicit decision keeps apart. **Both refusal
+predicates are also evaluated read-only, without a lock, in the first downgrade
+executed** — the autocommit index revision, the highest — before it drops anything, so
+a store that would be refused is refused untouched rather than after its indexes and
+comments were already reverted; each table's own downgrade then re-checks its
+predicate under its fence, for a write that lands in between. A refusal leaves the
+store at that revision. The guard covers downgrading only: running the previous
+release against the upgraded schema without downgrading is the rolling-upgrade case,
+and its residual is stated in §9. Otherwise each is a plain drop of what its revision added,
 restoring the previous comments; the comment-only downgrades restore the previous
 texts.
 
@@ -1916,6 +1930,8 @@ deletes, every consolidation item whose `fact_id`, moved applications or recorde
 claims belong to the forgotten document. One rule covers every state the item can be
 in, so forget and unmerge can run in either order:
 
+- Order. The erase locks its items (in primary-key order) before the sweep deletes or
+  rewrites any fact or application row (§12).
 - Scope. Only items of the merges that `forget.py`'s existing `_MERGE_COMPONENT` already
   collects (every merge event linked to an entity the document touched) are examined,
   through `ix_merge_survivor`/`ix_merge_absorbed` and the item primary key's
@@ -2085,7 +2101,14 @@ Operations (`remember ops`, D159 pattern):
   completes a request. The star rule's refused-anchor recursion (§8.2) means a run either
   merges in a component or records its remaining pairs `guard_refused`, so no component
   is re-derived unchanged forever. Each merge queues a finite set of items. A survivor that
-  is re-queued with unchanged pairs completes from cached verdicts.
+  is re-queued with unchanged pairs completes from cached verdicts. A pair the merge
+  transaction (or the dry run) skips keeps its request, but a skip happens only because
+  the state it was decided on changed under it — a root merged elsewhere (one root
+  fewer), a standing cannot-link (the next run does not nominate the pair, and its
+  request completes), a republished profile (a publication, of which a settling
+  deployment makes finitely many, each triggered by evidence or a merge) or a newer
+  verdict another run wrote — so skips cannot repeat without such a change, and they
+  stop once the changes do.
 - `remember ops inspect` reports the request set size and oldest age, the same
   `remaining` object, `error_codes` (as above) and `current_guard_refusals` (§8.3).
 
@@ -2116,17 +2139,17 @@ exist for an agent or person who knows better.
   that change nothing (§8.4). A pair decision is idempotent in effect (§8.4):
   repeating it returns the state it already produced. Unmerge and `keep_apart` report
   `snapshot_erased: true` when forget had scrubbed the reversed merge's snapshot
-  (§8.4). A `keep_apart` whose separating
-  edge, or either branch edge it must compare, has no merge event returns an error
+  (§8.4). A `keep_apart` for which any
+  merge edge on the path between the two ids has no merge event returns an error
   naming the edge.
 - The principal recorded on pair decisions and unmerges (`principal_id`, §8.4) comes
   from the ingest-attribution header pair under the same trusted-perimeter rule, and is
   NULL when attribution is untrusted or absent; it is never derived from the
   credential. Responses — the merge list, unmerge and pair decisions — carry only
   `principal_id`, whatever the caller's authority; the principal's `kind` and
-  `external_ref` (erasable PII) are never returned by the identity surface — a caller
-  that needs them reads the principal through the ingest-principal read path (ingest
-  principal design §2). The engine records who decided; it does not ask anyone to.
+  `external_ref` (erasable PII) are never returned by the identity surface:
+  `principal_id` is an opaque correlation id — equal ids mean the same principal —
+  and no identity operation resolves it. The engine records who decided; it does not ask anyone to.
 - These are administrative operations: benchmark answer catalogues, which expose only
   read paths, do not include them.
 
@@ -2298,7 +2321,15 @@ including `guard_merged` and current `guard_refused` pairs by guard.
     each per-item reversal (both after their identity-epoch share and `:obs:` locks,
     §8.5.3 step 1, §8.5.4 part 2), and in
     primary-key order by unmerge's delete and marker statements (§8.5.4 part 1), which
-    run under the identity epoch exclusive and so never interleave with an apply.
+    run under the identity epoch exclusive and so never interleave with an apply, and
+    by forget's erase (§8.5.5), which holds the epoch shared and locks its items in
+    primary-key order **before** it deletes or rewrites any fact or application row.
+    An apply and a reversal lock their item before they write any fact or application
+    row too, so neither holds a fact or application row while waiting for an item that
+    forget holds, and forget never holds an item while an apply that holds that item
+    waits for a row forget holds: whichever takes the item first finishes, and the other
+    then sees its result (an erased item is no longer work; an applied one is erased
+    with its now-current transcript).
 - **Idempotent by construction.**
   - Requests coalesce on their primary key and are deleted only at the sequence that
     was checked.
@@ -2461,7 +2492,8 @@ decision already causes.
 - No automatic split of an applied merge (analysis §5.8); reversal is explicit unmerge
   or an explicit `keep_apart` (§8.4).
 - No identity outcome waits for review, and no setting turns review back on: the
-  dry run (`auto_merge_enabled` off) only logs.
+  dry run (`auto_merge_enabled` off) changes no entity or merge; it still records
+  `pair_different` links and drains explicit merges' consolidation work.
 - No transitive merging and no full-registry sweep except the generation seed.
 - No generative or prompt fallback for identity verdicts.
 - Entities that never had a published profile are not compared. Under D167 recognition
@@ -2644,11 +2676,14 @@ arithmetic; the release → wire-model mapping for both System One routes.
     separating merge (an ancestor path, a sibling-subtree case and an interior merge
     whose survivor is not the root), writes only the named-ids cannot-link (no
     `(survivor, absorbed)` link), refreshes after commit, and leaves the other merges
-    in place; of two branch merges it reverses the automatic one when exactly one is
-    automatic — an explicit merge newer than an automatic one on the other branch
-    stays, and a keep-apart it overrode stays overridden — and otherwise the newer by
-    `(decided_at, merge_id)`, including an equal-time tie; a separating edge, or either branch edge, with no
-    merge event is refused naming the edge; the separating-merge lookup and unmerge
+    in place; among all merge edges on the path between the two ids it reverses an
+    automatic one before an explicit one, then the newest by `decided_at`, then
+    `merge_id` — on two branches under `c` and on a single path alike. **Single path
+    (t0–t3):** t0 `keep_apart(A, X)`; t1 X absorbs Y automatically; t2 an explicit
+    `merge(A, X)` absorbs X into A and retires the A–X link; t3 `keep_apart(A, Y)`
+    reverses the automatic X←Y edge, leaving A∪X merged and the A–X keep-apart
+    overridden, and does not reverse the explicit A←X merge; a path edge with no merge
+    event is refused naming the edge; the separating-merge lookup and unmerge
     never take a reversal row, also after forget cleared its evidence, and take the
     newest forward event of a re-merged edge; it refuses identical, unknown and retired
     ids; `decide_pair(merge)` merges across a guard, a `different` verdict and an
@@ -2679,7 +2714,9 @@ arithmetic; the release → wire-model mapping for both System One routes.
     job does not re-merge an unmerged pair; a non-explicit row with a principal is
     refused by the check; deleting a principal nulls `principal_id`; a decision or unmerge
     refused by a read-only check (identical, unknown or retired id, eventless edge,
-    already reversed) leaves no `ingest_principals` row behind.
+    already reversed, and unmerge's check 3: an absorbed entity no longer redirected
+    to its survivor, or a survivor not ending in an active root) leaves no
+    `ingest_principals` row behind.
     (b) Consolidation: `keep_apart` on one root and unmerge run the reversed merge's
     own consolidation reversals after commit, and reversing a sibling or interior
     merge leaves the other merges' items touching the detached subtree unchanged, which
@@ -2755,7 +2792,9 @@ arithmetic; the release → wire-model mapping for both System One routes.
     between unmerge part 1 and part 2, end with `reversal_result = erased`, reported by
     the unmerge response and the merge list; forget after a finished unmerge erases the
     item's content (`outcome = erased`) and keeps the finished `reversal_result`
-    (`restored` or `kept`); no review row is written in any order. Forget of a
+    (`restored` or `kept`); no review row is written in any order; a forget running
+    while an item apply or a per-item reversal of the same item is in flight completes
+    without `40P01`, in either order of their item locks, and the item ends erased. Forget of a
     document whose fact is named in a reversal event's `kept_supersessions` strips that
     entry and keeps the others. Forget that retires an
     entity, or clears a surviving entity's profile, deletes every

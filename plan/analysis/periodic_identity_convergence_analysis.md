@@ -445,7 +445,8 @@ write a cannot-link) until measured:
    lower bound on precision of `same` is ≥ 0.97 and no hard negative merges; the
    cannot-link threshold is the smallest value at which the Wilson lower bound on
    precision of `different` is ≥ 0.95 (a cannot-link is permanent, so it needs high
-   precision too). Report recall at both thresholds and the order-swap disagreement
+   precision too; *superseded by §12*: an automatic `pair_different` link now stands
+   only while its verdict does, design §2). Report recall at both thresholds and the order-swap disagreement
    rate.
 4. **Record** the result with the served model id and question version in
    `benchmarks/d166.md`. The record is part of release qualification (auto-merge is on

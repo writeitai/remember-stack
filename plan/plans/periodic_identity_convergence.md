@@ -113,8 +113,9 @@ waits for review.
   the named-ids cannot-link; the separating-merge rule over forward merge events
   (a reversal is a row another row's `reversed_by` names, through the new partial index
   `ix_merge_events_reversed_by`; newest match; an edge with no event refuses); the
-  branch choice — the automatic edge when exactly one is automatic, else
-  `(decided_at, merge_id)` — and its refusal when a branch edge has no event; the
+  edge choice over every merge edge on the path between the two ids — automatic before
+  explicit, then newest `decided_at`, then `merge_id` — and its refusal when a path
+  edge has no event; the
   explicit merge into the older root, retiring only effective links; post-commit
   reversals and refresh as unmerge does; the §12 lock order; fixed content-free
   `reason` strings. Explicit cannot-link upserts clear
@@ -199,7 +200,9 @@ waits for review.
   `40P01`, retried by its caller, the downgrade rerun): the `merge_events` one refuses
   while a `principal_id` is recorded, the
   `resolution_exclusions` one while a `principal_id` is recorded or any retired
-  `human` row exists (in the style of `0084`'s fenced guard); otherwise each drops what it added
+  `human` row exists (in the style of `0084`'s fenced guard); both predicates are
+  first checked read-only by the autocommit revision's downgrade, the first one run, so
+  a refused store is left untouched; otherwise each drops what it added
   and restores the previous comments. No change to the migration runner.
 - Tests (§15): add the outcome-table and failure-precedence unit items, the in-flight
   metering and release-mapping unit items, PostgreSQL items 5 (effective vs retired
@@ -273,8 +276,8 @@ waits for review.
   cannot-link and merge event; untrusted or absent attribution stores NULL and is not
   rejected. No principal is derived from the credential. The principal upsert runs in
   its own transaction before the decision takes the identity epoch (design §12).
-  Identity responses carry `principal_id` only; the principal's `kind` and
-  `external_ref` are read through the ingest-principal read path, never returned here.
+  Identity responses carry `principal_id` only, as an opaque correlation id; this
+  slice adds no principal read path.
 - `ix_merge_events_recent` on `merge_events (deployment_id, decided_at DESC, merge_id
   DESC)`, built `CONCURRENTLY` (plain table).
 - Tests: design §15 items 11(c) and 21 and the client/parity contract checks.

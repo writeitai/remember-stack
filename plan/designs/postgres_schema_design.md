@@ -1162,7 +1162,7 @@ CREATE TABLE identity_pair_verdicts (
   FOREIGN KEY (deployment_id, entity_id_high) REFERENCES entities (deployment_id, entity_id)
 );
 COMMENT ON TABLE identity_pair_verdicts IS
-  'D166 pair decision log: the latest Jev identity verdict per entity pair and the outcome of applying it. Reused while both profile hashes, model, question version and state fingerprint are unchanged. Holds ids, hashes, probabilities and outcomes only, never source text.';
+  'D166 pair decision log: the latest Jev identity verdict per entity pair and the outcome of applying it. Reused while both profile hashes, model, question version, state fingerprint and decision state are unchanged. Holds ids, hashes, probabilities and outcomes only, never source text.';
 -- D166 §8.3: current guard refusals (read by D167's qualification gate); built CONCURRENTLY.
 CREATE INDEX ix_identity_pair_verdicts_guard_refused
   ON identity_pair_verdicts (deployment_id, entity_id_low, entity_id_high)
