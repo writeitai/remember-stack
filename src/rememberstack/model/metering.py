@@ -19,7 +19,6 @@ from pydantic import model_validator
 from pydantic import SecretStr
 
 METER_MEASUREMENT_V4 = "rememberstack.ingest_measurement.v4"
-METER_OUTCOME_V3 = "rememberstack.document_version_outcome.v3"
 METER_OUTCOME_V4 = "rememberstack.document_version_outcome.v4"
 
 CostClass = Literal["doc-text", "doc-scan", "image", "audio", "video"]

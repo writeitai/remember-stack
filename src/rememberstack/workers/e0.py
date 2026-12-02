@@ -996,6 +996,10 @@ class ConvertHandler:
         )
         metering_evidence = None
         try:
+            if token_approval is not None:
+                self._require_v4_approval(
+                    source=source, converter=converter, approval=token_approval
+                )
             if (
                 self._token_profile is not None
                 and converter.name not in FREE_ROUTES
@@ -1031,10 +1035,6 @@ class ConvertHandler:
                     hints=hints,
                 )
             else:
-                if token_approval is not None:
-                    self._require_v4_approval(
-                        source=source, converter=converter, approval=token_approval
-                    )
                 content = (
                     self._verified_source_bytes(source=source)
                     if token_approval is not None

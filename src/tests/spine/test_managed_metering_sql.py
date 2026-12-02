@@ -38,6 +38,7 @@ from rememberstack.core.metering import v4_receipt_digest
 from rememberstack.model import ConversionResult
 from rememberstack.model import DeploymentBootstrapInput
 from rememberstack.model import DocumentUpload
+from rememberstack.model import FileHints
 from rememberstack.model import ObjectKey
 from rememberstack.model import PipelineStage
 from rememberstack.model import ProcessingLane
@@ -385,6 +386,27 @@ class FakePdf:
         )
 
 
+class UrlPdf(FakePdf):
+    """A managed test route that would use presigned reads in legacy mode."""
+
+    accepts_url = True
+    url_ttl_s = 60
+
+    def convert_from_url(
+        self, *, url: str, size: int, mime: str, hints: FileHints
+    ) -> ConversionResult:
+        del url, size, hints
+        return self.convert(content=b"", mime=mime)
+
+
+class PresignedFixtureStore(LocalFSObjectStore):
+    """A fixture supporting the legacy presign path without network access."""
+
+    def presign_get(self, *, key: ObjectKey, ttl_s: int) -> str:
+        del key, ttl_s
+        return "https://source.example.test/fixture.pdf"
+
+
 _PNG = (
     b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR\x00\x00\x00\x01\x00\x00\x00\x01"
     b"\x08\x02\x00\x00\x00\x90wS\xde\x00\x00\x00\x0cIDATx\x9cc```\x00\x00\x00"
@@ -481,11 +503,12 @@ def _rig(
     tmp_path: Path,
     routes: dict[str, Converter],
     scope: ManagedMeterScope = _SCOPE,
+    raw_store: LocalFSObjectStore | None = None,
 ) -> Rig:
     """Compose a metered deployment over the real SQL spine."""
     receipts = ControlledReceipts()
     readiness = ControlledReadiness()
-    raw_store = LocalFSObjectStore(root=tmp_path / "raw")
+    raw_store = raw_store or LocalFSObjectStore(root=tmp_path / "raw")
     catalog = DocumentCatalog(engine=engine)
     ledger = WorkLedger(engine=engine, settings=WorkLedgerSettings())
     registry = HandlerRegistry()
@@ -908,6 +931,32 @@ def test_v4_pdf_holds_alone_or_expired_quote_cannot_dispatch(
     assert rig.convert() is (
         RunResultOutcome.NO_WORK if missing else RunResultOutcome.DEAD_LETTERED
     )
+    assert pdf.ocr_calls == 0
+    assert _structure_count(engine=database_engine, version_id=version_id) == 0
+
+
+def test_v4_approval_cannot_dispatch_through_legacy_url_route(
+    database_engine: Engine, tmp_path: Path
+) -> None:
+    pdf = UrlPdf(pages=2)
+    routes: dict[str, Converter] = {"application/pdf": pdf}
+    store = PresignedFixtureStore(root=tmp_path / "raw")
+    current = _rig(
+        engine=database_engine,
+        tmp_path=tmp_path,
+        routes=routes,
+        scope=_V4_SCOPE,
+        raw_store=store,
+    )
+    version_id = current.upload(
+        name="input.pdf", mime="application/pdf", content=_pdf(pages=[None, None])
+    )
+    assert current.convert() is RunResultOutcome.ADMISSION_PARKED
+    assert current.meter.drain_once().measurements_accepted == 1
+    legacy = _rig(
+        engine=database_engine, tmp_path=tmp_path, routes=routes, raw_store=store
+    )
+    assert legacy.convert() is RunResultOutcome.DEAD_LETTERED
     assert pdf.ocr_calls == 0
     assert _structure_count(engine=database_engine, version_id=version_id) == 0
 
