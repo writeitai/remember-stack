@@ -23478,7 +23478,7 @@ and asks Jev whether each pair is the `same` referent, `different` referents or
 `insufficient` evidence. A confident `different` records a permanent "not the
 same" link; a confident `same` becomes a merge proposal in the review queue.
 Automatic merging stays off (`REMEMBERSTACK_IDENTITY_AUTO_MERGE_ENABLED=false`),
-so no stored identity changes in this release. It replaces the earlier
+so no entities are merged in this release. It replaces the earlier
 profile-similarity merge grouping. Verdicts are remembered per pair, so an
 unchanged pair is never asked twice. The job runs only while checks are queued
 and the facts layer is on; its Jev calls are metered under the
@@ -23489,19 +23489,24 @@ and `remember ops inspect` reports its queue under `identity_convergence`. See
 
 The job asks Jev through the deployment's System One route: by default
 through OpenRouter with your existing OpenRouter key, so most deployments need
-no change. **Action needed** only if you set `REMEMBERSTACK_TYPESAFE_ROUTE=typesafe`
-without `REMEMBERSTACK_TYPESAFE_API_KEY` (possible with the `prompt` fact
-engine): add the key, or each identity slot dead-letters while checks are
-queued; then replay one with `remember ops replay`.
+no change. **Action needed** if the `prompt` fact engine left that route
+unusable for Jev: `REMEMBERSTACK_TYPESAFE_ROUTE=typesafe` without
+`REMEMBERSTACK_TYPESAFE_API_KEY`, or `REMEMBERSTACK_OPENROUTER_ZDR=true` with
+the `typesafe` route or with a `REMEMBERSTACK_OPENROUTER_BASE_URL` outside
+OpenRouter. Until the route works, each identity slot dead-letters while
+checks are queued. Afterwards replay one with `remember ops replay`.
 
-**Provider outages back off longer.** A System One (TypeSafe) call that still
-fails with a rate limit or server error after its own retries is now treated as
-a provider outage in every stage, so its task waits for the outage cooldown
-instead of retrying within seconds.
+**Provider outages back off longer.** When a System One (TypeSafe) call still
+fails with a rate limit or server error after its own retries and that fails
+the task (fact adjudication without a fallback or backup), the task is now
+treated as a provider outage: it retries after about a minute, then after
+about 20 minutes, instead of within seconds.
 
 The release adds the `p9_63_0084` and `p9_64_0085` database migrations, which
-`setup` applies as usual. Downgrading below 0.22.12 is refused once identity
-convergence has recorded any work.
+`setup` applies as usual. Downgrading below 0.22.12 is refused once the
+deployment holds any identity convergence work, including a queued check,
+which any profile change writes; run `upgrade head` again after a refused
+downgrade.
 
 ## 0.22.11 (December 2026)
 
