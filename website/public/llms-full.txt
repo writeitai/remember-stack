@@ -23477,7 +23477,7 @@ profile is published or changes, compares it with at most 15 similar entities,
 and asks Jev whether each pair is the `same` referent, `different` referents or
 `insufficient` evidence. A confident `different` records a permanent "not the
 same" link; a confident `same` becomes a merge proposal in the review queue.
-Automatic merging stays off (`REMEMBERSTACK_IDENTITY_AUTO_MERGE_ENABLED=false`),
+Automatic merging stays off by default (`REMEMBERSTACK_IDENTITY_AUTO_MERGE_ENABLED=false`),
 so no entities are merged in this release. It replaces the earlier
 profile-similarity merge grouping. Verdicts are remembered per pair, so an
 unchanged pair is never asked twice. The job runs only while checks are queued
