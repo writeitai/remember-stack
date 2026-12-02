@@ -79,7 +79,7 @@ class NativeRelationGuardSample(_NativeRecord):
 
     contract: Literal["rememberstack.native_relation_guard.v1"]
     deployment_id: str
-    schema_head: Literal["p9_61_0082", "p9_62_0083"]
+    schema_head: Literal["p9_62_0083"]
     session_login: str
     definer_role: str
     backend_pid: _POSITIVE

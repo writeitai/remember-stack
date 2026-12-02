@@ -515,13 +515,13 @@
           "purpose": "truth_provenance"
         }
       ],
-      "schema_profile_digest": "7ba4bb9dade1d51618401c115a8a4d8faffe4d7375e80ec3f246c646749a2141",
-      "source_digest": "73337fa39226f508a61dee90b2d2ae2547f9e8b0f1d6190d12c912fd89bb93c5"
+      "schema_profile_digest": "a1e1af4ac4725970aaecc6d499f29f3840d0226f26789c3e906ae8bbde2c0aa8",
+      "source_digest": "8aef5a054d64c84078927524287fd9309ad2f4b51b1fc4265d3abc035fce7de8"
     },
     "contract": "rememberstack.managed_storage_profile.v1",
     "managed_runtime_source_digest": "6666666666666666666666666666666666666666666666666666666666666666",
     "mapping": {
-      "classification_digest": "aa40283e7c38f30732d12b912d1e83a8a4a692a328daf3bf8b6582015fd6cab5",
+      "classification_digest": "b8ae062786ec98dbec5dee43570badbbb5be86c4130b1c9a779eca93ad3da984",
       "contract": "rememberstack.storage_mapping.v1",
       "rules": [
         {
@@ -1150,24 +1150,24 @@
     "native": {
       "clock_error_us": "1000",
       "clock_profile_digest": "5555555555555555555555555555555555555555555555555555555555555555",
-      "profile_digest": "564d6e34cc001530284b0c8d0bf9173f0c56fd1613181ab17c15fad174570ad0",
+      "profile_digest": "1dc0156f423c571de4c8302e5fd46b323e6099e9fe0165b1e028f3176ef7f615",
       "release_margin_us": 500000,
-      "schema_digest": "725ed2e6ede76b5236936228f1ea186caa5090569780db6a1cd3092f44f6b09c",
-      "schema_profile_digest": "7ba4bb9dade1d51618401c115a8a4d8faffe4d7375e80ec3f246c646749a2141",
-      "source_digest": "73337fa39226f508a61dee90b2d2ae2547f9e8b0f1d6190d12c912fd89bb93c5",
+      "schema_digest": "940c0db0aca8ccdbc594c59d111191cb6454240b48bcc7b9c6da6bb6a490f770",
+      "schema_profile_digest": "a1e1af4ac4725970aaecc6d499f29f3840d0226f26789c3e906ae8bbde2c0aa8",
+      "source_digest": "8aef5a054d64c84078927524287fd9309ad2f4b51b1fc4265d3abc035fce7de8",
       "view_lifetime_ms": 30000
     },
     "provider_clock_profile_digest": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
     "provider_profile_digest": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
   },
   "request": {
-    "classification_digest": "aa40283e7c38f30732d12b912d1e83a8a4a692a328daf3bf8b6582015fd6cab5",
+    "classification_digest": "b8ae062786ec98dbec5dee43570badbbb5be86c4130b1c9a779eca93ad3da984",
     "contract": "rememberstack.storage_capture_request.v1",
     "cut_at_unix_us": "1800000000000000",
     "deployment_id": "00000000000000000000000000000001",
-    "native_capture_profile_digest": "564d6e34cc001530284b0c8d0bf9173f0c56fd1613181ab17c15fad174570ad0",
-    "operator_mapping_digest": "acdd5908bfc614d8766e46163a578ecae1d66d0a0864d5fcbac252a186c2bac5",
-    "schema_profile_digest": "7ba4bb9dade1d51618401c115a8a4d8faffe4d7375e80ec3f246c646749a2141",
+    "native_capture_profile_digest": "1dc0156f423c571de4c8302e5fd46b323e6099e9fe0165b1e028f3176ef7f615",
+    "operator_mapping_digest": "50c158c44074c5a9cf35c40f65157279511eaf532e167516b50590880e5dc290",
+    "schema_profile_digest": "a1e1af4ac4725970aaecc6d499f29f3840d0226f26789c3e906ae8bbde2c0aa8",
     "store_binding_digest": "50fe01daa1cae64852cf6628bcccaac1e966d1c7d7a190f425e05577bcde3fc7"
   },
   "schema": {
@@ -1700,7 +1700,7 @@
       "p9_59_0080_chunk_span_kind.py": "f5005b8dbec535622981f2ea42b28a334de35b6db9a8b38fb1723f08da4fbdbd",
       "p9_60_0081_split_version_index.py": "88fbaafce0cdf50bdad5ef356afc7c051ccdce34be96b7aa2d1ecaed3f2c0bfa",
       "p9_61_0082_profile_salience_indexes_v2.py": "da3e8c376d11275edb5b5d5563abd148c18b49e35265cc8cd5091a0926052914",
-      "p9_62_0083_meter_v4.py": "2dfffb642d8e498a9caa1d4f0fa10631bd2bd1cf02dc1cab78e09fcd0d2660f6"
+      "p9_62_0083_meter_v4.py": "f17175c8ed36f7a8e6f97e269290274bea288edf1db5742041d33480626a9cbc"
     },
     "records": {
       "NativeCatalogAcquisition": {
@@ -2436,10 +2436,7 @@
             "type": "string"
           },
           "schema_head": {
-            "enum": [
-              "p9_61_0082",
-              "p9_62_0083"
-            ],
+            "const": "p9_62_0083",
             "title": "Schema Head",
             "type": "string"
           },

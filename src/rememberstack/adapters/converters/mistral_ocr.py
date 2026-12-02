@@ -252,6 +252,7 @@ class MistralOcrConverter:
                 raw=raw,
                 settings=self._settings,
                 source_is_image=mime.startswith("image/"),
+                collect_pdf_text=self._managed_pdf_profile is not None,
             )
         except Exception as err:
             # the 200 was billed: carry the usage on the failure so every
@@ -538,7 +539,11 @@ def _usage(
 
 
 def _normalize(
-    *, raw: dict[str, Any], settings: MistralOcrSettings, source_is_image: bool
+    *,
+    raw: dict[str, Any],
+    settings: MistralOcrSettings,
+    source_is_image: bool,
+    collect_pdf_text: bool = False,
 ) -> ConversionResult:
     """Fold one raw OCR response into the D65 envelope, disclosing every gap."""
     document_parts: list[str] = []
@@ -579,7 +584,7 @@ def _normalize(
 
         confidence = _page_confidence(page=page)
         segments = _page_segments(page=page, body=body, last=position == len(pages) - 1)
-        if not source_is_image and isinstance(page.get("markdown"), str):
+        if collect_pdf_text and isinstance(page.get("markdown"), str):
             ocr_page_text.append((number, "".join(text for text, _ in segments)))
         if not segments and not source_is_image:
             segments = [
@@ -660,7 +665,7 @@ def _normalize(
         source_map=tuple(source_map) if source_map else None,
         derived_assets=tuple(assets),
         warnings=tuple(warnings),
-        ocr_page_text=tuple(sorted(ocr_page_text)) if not source_is_image else None,
+        ocr_page_text=tuple(ocr_page_text) if collect_pdf_text else None,
     )
 
 

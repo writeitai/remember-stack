@@ -136,6 +136,7 @@ from rememberstack.model.metering import ManagedMeasurementDraft
 from rememberstack.model.metering import ManagedMeterScope
 from rememberstack.model.metering import ManagedPdfMeterProfile
 from rememberstack.model.metering import ManagedTokenOperands
+from rememberstack.model.metering import MeterReceiptConflict
 from rememberstack.model.object_store import object_store_outage_metadata
 from rememberstack.model.occurrence_provenance import (
     parse_persisted_conversion_manifest,
@@ -987,9 +988,7 @@ class ConvertHandler:
         )
         by_url = (
             not unread
-            and self._token_profile is None
-            and isinstance(converter, UrlConverter)
-            and isinstance(self._raw_store, PresignedReadPort)
+            and self._reads_by_url(converter)
             and source.byte_size is not None
         )
         uses_lane_checkpoints = (
@@ -1230,25 +1229,33 @@ class ConvertHandler:
                 storage_class=storage_class_for_derived(),
             )
 
-        self._catalog.record_representation(
-            record=RepresentationRecord(
-                representation_id=representation_id,
-                deployment_id=source.deployment_id,
-                version_id=source.version_id,
-                route=converter.name,
-                converter_name=converter.name,
-                converter_version=converter.version,
-                blockizer_version=BLOCKIZER_VERSION,
-                markdown_uri=f"{base}/document.md",
-                blocks_uri=f"{base}/blocks.json",
-                conversion_uri=f"{base}/conversion.json",
-                meta_uri=f"{base}/meta.json",
-                markdown_hash=markdown_hash,
-                manifest_hash=hashlib.sha256(manifest_bytes).hexdigest(),
-            ),
-            metadata=result.metadata,
-            metering_evidence=metering_evidence,
+        record = RepresentationRecord(
+            representation_id=representation_id,
+            deployment_id=source.deployment_id,
+            version_id=source.version_id,
+            route=converter.name,
+            converter_name=converter.name,
+            converter_version=converter.version,
+            blockizer_version=BLOCKIZER_VERSION,
+            markdown_uri=f"{base}/document.md",
+            blocks_uri=f"{base}/blocks.json",
+            conversion_uri=f"{base}/conversion.json",
+            meta_uri=f"{base}/meta.json",
+            markdown_hash=markdown_hash,
+            manifest_hash=hashlib.sha256(manifest_bytes).hexdigest(),
         )
+        try:
+            self._catalog.record_representation(
+                record=record,
+                metadata=result.metadata,
+                metering_evidence=metering_evidence,
+            )
+        except MeterReceiptConflict as error:
+            reason = "d123_conflicting_conversion_proof"
+            self._catalog.mark_version_failed(
+                version_id=source.version_id, error=reason
+            )
+            raise NonRetryableHandlerError(reason) from error
         if cost_class == "doc-text":
             self._measure_text(
                 work=work,
@@ -1302,12 +1309,7 @@ class ConvertHandler:
                 algorithm_version=IMAGE_ALGORITHM_VERSION,
             )
             raise AdmissionPendingError("measured one image before provider calls")
-        by_url = (
-            self._token_profile is None
-            and isinstance(converter, UrlConverter)
-            and isinstance(self._raw_store, PresignedReadPort)
-            and source.byte_size is not None
-        )
+        by_url = self._reads_by_url(converter) and source.byte_size is not None
         token_operands = None
         try:
             if by_url and isinstance(converter, UrlPageCountingConverter):
@@ -1574,8 +1576,10 @@ class ConvertHandler:
 
     def _reads_by_url(self, converter: Converter) -> bool:
         """Whether this route would fetch its input by URL instead of bytes."""
-        return isinstance(converter, UrlConverter) and isinstance(
-            self._raw_store, PresignedReadPort
+        return (
+            self._token_profile is None
+            and isinstance(converter, UrlConverter)
+            and isinstance(self._raw_store, PresignedReadPort)
         )
 
     def _fail_oversized_pdf(self, *, source: ConvertSource) -> NoReturn:

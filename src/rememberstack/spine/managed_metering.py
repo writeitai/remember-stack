@@ -283,7 +283,6 @@ class ManagedMeterCatalog:
                     connection.execute(_ACCEPT_MEASUREMENT, acceptance)
                     _insert_terminal_on(
                         connection=connection,
-                        measurement_v4=current["v4_measurement"],
                         measurement_id=receipt.measurement_id,
                         version_id=str(current["version_id"]),
                         outcome="failed",
@@ -412,15 +411,12 @@ class ManagedMeterCatalog:
             with self._engine.begin() as connection:
                 created += _insert_terminal_on(
                     connection=connection,
-                    measurement_v4=row["v4_measurement"],
                     measurement_id=UUID(str(row["measurement_id"])),
                     version_id=str(version_id),
                     outcome=outcome,
                     completed_at=completed_at,
                     reason_code=reason_code,
                     sequence=sequence,
-                    final_tokens=row["v4_final_tokens"],
-                    completed_pages=row["v4_completed_pages"],
                 )
         return created
 
@@ -575,20 +571,28 @@ def _dispatch_authorization(
 def _insert_terminal_on(
     *,
     connection: Connection,
-    measurement_v4: dict[str, Any] | None,
     measurement_id: UUID,
     version_id: str,
     outcome: Literal["succeeded", "failed"],
     completed_at: datetime,
     reason_code: str | None,
     sequence: int | None = None,
-    final_tokens: int | None = None,
-    completed_pages: int | None = None,
 ) -> int:
     """Persist the original version's terminal body, once."""
+    # Read the conversion proof after readiness. A due-list read can precede
+    # both the commit of that proof and the success observed by readiness.
+    proof = (
+        connection.execute(
+            _TERMINAL_MEASUREMENT_PROOF, {"measurement_id": measurement_id}
+        )
+        .mappings()
+        .one()
+    )
     v4_outcome = None
-    if measurement_v4 is not None:
-        measurement = ManagedIngestMeasurementV4.model_validate(measurement_v4)
+    if proof["v4_measurement"] is not None:
+        measurement = ManagedIngestMeasurementV4.model_validate(proof["v4_measurement"])
+        final_tokens = proof["v4_final_tokens"]
+        completed_pages = proof["v4_completed_pages"]
         if outcome == "succeeded" and not measurement.matches_conversion(
             final_tokens=final_tokens, completed_pages=completed_pages
         ):
@@ -797,8 +801,7 @@ _QUARANTINE_MEASUREMENT = text(
 _AWAITING_OUTCOMES = text(
     """
     SELECT m.measurement_id, m.deployment_id, m.version_id,
-           m.processing_profile_id, m.v4_measurement, m.v4_final_tokens,
-           m.v4_completed_pages,
+           m.processing_profile_id,
            COALESCE(v.status::text, 'deleted') AS version_status
     FROM managed_ingest_measurements m
     LEFT JOIN document_versions v ON v.version_id = m.version_id
@@ -810,6 +813,14 @@ _AWAITING_OUTCOMES = text(
            OR COALESCE(v.status::text, 'deleted') IN ('failed', 'deleted'))
     ORDER BY m.accepted_at, m.measurement_id
     LIMIT :limit
+    """
+)
+
+_TERMINAL_MEASUREMENT_PROOF = text(
+    """
+    SELECT v4_measurement, v4_final_tokens, v4_completed_pages
+    FROM managed_ingest_measurements WHERE measurement_id = :measurement_id
+    FOR UPDATE
     """
 )
 

@@ -25,6 +25,7 @@ import pytest
 from sqlalchemy import create_engine
 from sqlalchemy import text
 from sqlalchemy.engine import Engine
+from sqlalchemy.exc import DBAPIError
 
 from rememberstack.adapters.converters.pdf import PdfConverter
 from rememberstack.adapters.selfhost import LocalFSObjectStore
@@ -705,6 +706,101 @@ def test_v4_exact_text_waits_for_quote_and_replays_immutable_terminal(
     )
     assert rig.convert() is RunResultOutcome.NO_WORK
     assert rig.meter.drain_once() == MeterDrainResult()
+
+
+def test_v4_terminal_reads_conversion_proof_committed_during_readiness(
+    database_engine: Engine, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    rig = _rig(
+        engine=database_engine,
+        tmp_path=tmp_path,
+        scope=_V4_SCOPE,
+        routes={"text/plain": MarkdownPassthroughConverter()},
+    )
+    version_id = rig.upload(name="input.txt", mime="text/plain", content=b"hello world")
+    assert rig.convert() is RunResultOutcome.ADMISSION_PARKED
+    inspect = rig.readiness.inspect
+
+    def finish_during_inspection(
+        *, version_ids: tuple[UUID, ...], **details: object
+    ) -> FakeReport:
+        assert rig.convert() is RunResultOutcome.SUCCEEDED
+        rig.readiness.ready.add(version_id)
+        return inspect(version_ids=version_ids, **details)
+
+    monkeypatch.setattr(rig.readiness, "inspect", finish_during_inspection)
+    assert rig.meter.drain_once().outcomes_accepted == 1
+    (outcome,) = rig.receipts.v4_outcome_attempts
+    assert outcome.outcome == "succeeded"
+    assert outcome.final_tokens == 2
+
+
+def test_v4_migration_round_trips_v3_and_refuses_to_drop_v4(
+    database_engine: Engine, tmp_path: Path
+) -> None:
+    routes: dict[str, Converter] = {"text/plain": MarkdownPassthroughConverter()}
+    legacy = _rig(engine=database_engine, tmp_path=tmp_path, routes=routes)
+    old_version = legacy.upload(
+        name="old.txt", mime="text/plain", content=b"old content"
+    )
+    assert legacy.convert() is RunResultOutcome.ADMISSION_PARKED
+    assert legacy.meter.drain_once().measurements_accepted == 1
+    assert legacy.convert() is RunResultOutcome.SUCCEEDED
+    legacy.readiness.ready.add(old_version)
+    _due(engine=database_engine)
+    assert legacy.meter.drain_once().outcomes_accepted == 1
+    (original,) = legacy.receipts.outcomes
+
+    config = Config(str(_ROOT / "alembic.ini"))
+    config.set_main_option("sqlalchemy.url", load_database_settings().sqlalchemy_url())
+    command.downgrade(config=config, revision="p9_61_0082")
+    command.upgrade(config=config, revision="head")
+    with database_engine.begin() as connection:
+        connection.execute(
+            text(
+                "UPDATE managed_ingest_outcomes SET delivery_state='pending', accepted_at=NULL "
+                "WHERE measurement_id=:id"
+            ),
+            {"id": original.measurement_id},
+        )
+    assert legacy.meter.drain_once().outcomes_accepted == 1
+    assert legacy.receipts.outcomes == [original, original]
+
+    current = _rig(
+        engine=database_engine, tmp_path=tmp_path, routes=routes, scope=_V4_SCOPE
+    )
+    current.upload(name="current.txt", mime="text/plain", content=b"current content")
+    assert current.convert() is RunResultOutcome.ADMISSION_PARKED
+    with pytest.raises(DBAPIError, match="downgrade would discard v4 meter evidence"):
+        command.downgrade(config=config, revision="p9_61_0082")
+    assert current.meter.drain_once().measurements_accepted == 1
+
+
+def test_v4_conflicting_conversion_proof_fails_without_a_retry(
+    database_engine: Engine, tmp_path: Path
+) -> None:
+    rig = _rig(
+        engine=database_engine,
+        tmp_path=tmp_path,
+        scope=_V4_SCOPE,
+        routes={"text/plain": MarkdownPassthroughConverter()},
+    )
+    version_id = rig.upload(name="input.txt", mime="text/plain", content=b"hello world")
+    assert rig.convert() is RunResultOutcome.ADMISSION_PARKED
+    assert rig.meter.drain_once().measurements_accepted == 1
+    with database_engine.begin() as connection:
+        connection.execute(
+            text(
+                "UPDATE managed_ingest_measurements SET v4_final_tokens=3 WHERE version_id=:id"
+            ),
+            {"id": version_id},
+        )
+    assert rig.convert() is RunResultOutcome.DEAD_LETTERED
+    assert rig.convert() is RunResultOutcome.NO_WORK
+    assert rig.meter.drain_once().outcomes_accepted == 1
+    (outcome,) = rig.receipts.v4_outcome_attempts
+    assert outcome.outcome == "failed"
+    assert outcome.final_tokens is None
 
 
 @pytest.mark.parametrize(

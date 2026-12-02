@@ -286,7 +286,7 @@ class SelfHostSettings(BaseSettings):
     meter_project_id: UUID | None = None
     require_metering: bool = False
     meter_receipt_version: Literal["v3", "v4"] = "v3"
-    meter_pdf_token_profile: ManagedPdfMeterProfile | None = None
+    meter_pdf_token_profile: Annotated[ManagedPdfMeterProfile | None, NoDecode] = None
     meter_receipt_timeout_s: float = Field(default=10.0, gt=0, le=60)
     meter_receipt_poll_s: float = Field(default=2.0, gt=0, le=300)
     graph_pool_size: int = Field(default=4, ge=1, le=32)
@@ -474,6 +474,20 @@ class SelfHostSettings(BaseSettings):
         """Treat an empty Compose interpolation as no managed meter endpoint."""
         if isinstance(value, str) and not value.strip():
             return None
+        return value
+
+    @field_validator("meter_receipt_version", mode="before")
+    @classmethod
+    def _blank_meter_version_is_legacy(cls, value: object) -> object:
+        """Treat an empty Compose interpolation as the default v3."""
+        return "v3" if isinstance(value, str) and not value.strip() else value
+
+    @field_validator("meter_pdf_token_profile", mode="before")
+    @classmethod
+    def _parse_meter_pdf_token_profile(cls, value: object) -> object:
+        """Decode only a supplied operator profile, including Compose env values."""
+        if isinstance(value, str):
+            return json.loads(value) if value.strip() else None
         return value
 
     @field_validator("meter_org_id", "meter_project_id", mode="before")

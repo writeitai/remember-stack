@@ -23,7 +23,13 @@ def upgrade() -> None:
         ADD COLUMN v4_measurement jsonb,
         ADD COLUMN v4_dispatch_authorization jsonb,
         ADD COLUMN v4_final_tokens bigint CHECK (v4_final_tokens >= 0),
-        ADD COLUMN v4_completed_pages integer CHECK (v4_completed_pages > 0);
+        ADD COLUMN v4_completed_pages integer CHECK (v4_completed_pages > 0),
+        ADD CONSTRAINT managed_v4_evidence_requires_measurement CHECK (
+          v4_measurement IS NOT NULL OR (
+            v4_dispatch_authorization IS NULL AND v4_final_tokens IS NULL
+            AND v4_completed_pages IS NULL
+          )
+        );
       ALTER TABLE managed_ingest_outcomes ADD COLUMN v4_outcome jsonb;
     """)
 
@@ -35,7 +41,8 @@ def downgrade() -> None:
         IN ACCESS EXCLUSIVE MODE;
       DO $$ BEGIN
         IF EXISTS (SELECT 1 FROM managed_ingest_measurements
-                   WHERE v4_measurement IS NOT NULL)
+                   WHERE v4_measurement IS NOT NULL OR v4_dispatch_authorization IS NOT NULL
+                      OR v4_final_tokens IS NOT NULL OR v4_completed_pages IS NOT NULL)
            OR EXISTS (SELECT 1 FROM managed_ingest_outcomes
                       WHERE v4_outcome IS NOT NULL) THEN
           RAISE EXCEPTION 'p9_62_0083 downgrade would discard v4 meter evidence';
@@ -43,6 +50,7 @@ def downgrade() -> None:
       END $$;
       ALTER TABLE managed_ingest_outcomes DROP COLUMN v4_outcome;
       ALTER TABLE managed_ingest_measurements
+        DROP CONSTRAINT managed_v4_evidence_requires_measurement,
         DROP COLUMN v4_measurement,
         DROP COLUMN v4_dispatch_authorization,
         DROP COLUMN v4_final_tokens,
