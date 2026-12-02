@@ -1,7 +1,7 @@
 # TypeScript Remember client
 
 **Status:** owner-selected direction; binding upon approved PR merge. No npm publication claim.
-**Date:** 2026-10-02. **Decision:** D141.
+**Decisions:** D141 (2026-10-02), D169 (2026-12-01).
 **Analysis:** [full Python inventory and alternatives](../analysis/typescript_client_parity.md),
 [npm distribution decision](../analysis/typescript_client_parity.md#npm-distribution-decision-2026-11-25).
 
@@ -23,14 +23,42 @@ forward the issuer's project and key results as JSON. Project creation and
 activation expose the issuer's payment fields through `ProjectActivationResult`,
 with optional `checkout` and support for issuer-specific fields in the JSON.
 
-CLI and MCP are separate library/distribution boundaries, intended coordinates
-`@rememberdev/cli` and `@rememberdev/mcp`; they depend on this client, not vice
-versa. The client package contains no `bin`, MCP host/transport, interactive
-login, token minting or credential-writing workflow. Its open-query dispatcher
-is a client method and can be called by an MCP library without requiring one.
-Building those executable packages is a separate deliverable; client completion
-does not require them. Connector implementations are also independent packages; the SDK retains
-the Python connector HTTP methods.
+The package includes the `remember` executable. The CLI entry point uses
+the same memory and account SDK, with interactive login and credential writes
+kept out of the SDK module entry points. Connector implementations and an MCP
+host are separate from the SDK. The SDK retains the Python connector HTTP
+methods and exposes the catalogue and its argument validators.
+
+### 1.1. Command, credentials and process contracts
+
+The single npm `bin` entry lets `npx @rememberdev/client` invoke `remember`.
+Python users run `uvx remember`. The command tree, flags and defaults are
+generated from the same-revision Python parser. Node handlers call existing
+client methods so the payload, idempotency behavior, destination checks and
+read retry behavior come from the SDK. A write with an unknown outcome is
+reconciled through a read or a documented idempotency key before retrying.
+
+The client reads API keys from the same arguments and environment as Python.
+On POSIX, device login, switch and logout use the same owner-only
+`credentials.json`, pending-revocation journal and crash-released kernel lock
+as Python (D136). The lock spans a sign-in or revocation and protects an
+atomic write and sync. If the replacement cannot be confirmed durable, the
+prior key stays live in the journal and a subsequent command settles it.
+Windows and platforms without an available lock use explicit API keys.
+
+`setup`, `doctor` and `mcp` launch the corresponding Python tooling through
+`uvx` using the Python version associated with the generated grammar. Setup
+therefore keeps the same supported harnesses and file formats, and MCP keeps
+the same framing, tool budget and transport behavior. A missing `uvx`
+produces an actionable failure. `mount` and `unmount` use the installed
+mountable program. `ops` uses the engine container's database and its
+bundled Python CLI.
+
+Every ordinary `--json` command emits one JSON value on stdout on success.
+Progress and structured errors use stderr. Python and Node contract tests
+exercise the same requests, response values and exit statuses through
+loopback HTTP. The package check invokes help from a clean tarball install.
+See the [distribution analysis](../analysis/typescript_cli_distribution.md).
 
 ## 2. Full client parity contract
 
@@ -352,9 +380,10 @@ Checks must answer different questions; one regenerate-and-diff is not enough.
    types, allowing provider additions. This has no two-repo snapshot deadlock.
 6. **Distributed package.** Typecheck, build and install the packed tarball into
    clean ESM and CommonJS consumers on supported Node versions. Verify exported
-   declarations, runtime dependencies, no missing files or Python requirement,
-   no executables, and no source credentials. Run Linux/Windows checks for
-   platform-sensitive file and configuration behavior.
+   declarations and runtime dependencies. The tarball has the `remember` bin
+   and excludes development files and credentials. Run the packed executable's
+   help, and verify core commands with Node alone. Run Linux and Windows checks
+   for platform-sensitive credential and configuration behavior.
 7. **Released-engine compatibility.** Add the TypeScript client to the existing
    compatibility-matrix workflow against 0.15.0, 0.16.0 and candidate. Run all
    methods each deployment profile actually serves; absent/new features have
@@ -469,18 +498,16 @@ hint), exactly like Python MemoryApiError(status_code=0). Cancellation uses
 the existing cancelled code to describe the caller stopping work, without an
 HTTP status or retry hint; unsafe response precision uses local_backend_error.
 
-No MCP host or interactive login is pulled into the base library.
-The CLI library owns device login/logout, credential writing/locking and the
-pending-revocation journal. It consumes exported schemas/security read helpers
-rather than reaching into client internals. MCP depends only on public client
-and catalogue APIs. Their full designs and reviews are mandatory build-order
-gates, recorded separately; this PR does not implement those libraries.
+The SDK import entry points load the client and schema helpers. The CLI
+entry point owns interactive login, credential writes, locking and journal
+recovery. The MCP host depends on public client and catalogue APIs and keeps
+a separate runtime and delivery contract.
 
 ## 8. Alternatives, operational consequences and release
 
 One active package avoids engine/cloud selection mistakes and lets both use
 the same facade. Handwritten DTOs, a generated-only API, a separate SDK repo,
-and bundling CLI/MCP/connectors are rejected for the reasons in the analysis.
+and bundling an MCP host or connector adapters are rejected for the reasons in the analysis.
 Node-only support makes the full local-file/credential contract honest. The
 chosen generator is unmaintained; locked dependencies, deterministic generation
 and union/nullable tests are the accepted cost, not permission to substitute

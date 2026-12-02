@@ -29,11 +29,10 @@
    "Require two-factor authentication and disallow tokens". Run the typed docs
    example and a controlled failure from a clean npm install before switching
    the docs to npm.
-7. CLI and MCP: each receives its own complete binding design and Opus review,
-   implementation/behavior tests and release approval. Their library boundaries
-   are decided; their implementation is not part of the client PR. CLI uses
-   public credential schemas/read helpers and owns locking, writes and journals;
-   MCP uses public tool definitions, validators and client routing.
+7. D169 puts the CLI binary in the SDK tarball. Review the shared executable
+   contracts, verify help and the sign-in/ingest/query workflow from the
+   distributed package, and then promote the npm launcher in public docs.
+   The MCP host keeps its own runtime and deployment contract.
 
 Contributor agreement: these changes are AI-authored under the owner instruction;
 no legal assent on an individual's/entity's behalf is inferred from this file.

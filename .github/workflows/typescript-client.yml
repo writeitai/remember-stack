@@ -46,6 +46,8 @@ jobs:
       - name: Typecheck and run API/wire/security/HTTP/HTTPS tests
         working-directory: packages/typescript-client
         run: node scripts/npm.mjs run typecheck && node scripts/npm.mjs test
+      - name: Compare Python and TypeScript CLI contracts
+        run: uv run --locked python scripts/check_cli_parity.py
       - name: Verify packed ESM and CommonJS consumers
         working-directory: packages/typescript-client
         run: node scripts/npm.mjs run check:package

@@ -36,8 +36,10 @@ npm install /absolute/path/rememberdev-client-0.1.0.tgz
 ```
 
 TypeScript consumers need their usual Node types installed (`@types/node`).
-The tarball exports the client and its types from `@rememberdev/client`; it has
-no command-line executable or MCP server.
+The tarball exports the client and its types from `@rememberdev/client` and
+installs the `remember` executable. In that project, run
+`npx @rememberdev/client --help`. See the [CLI reference](/docs/reference/cli)
+for the command and output contracts.
 
 ## Connecting
 
@@ -412,7 +414,7 @@ The optional `/connectors` routes are not part of the standard exported engine
 profile. They require a deployment composing connector ports; otherwise the
 client propagates that deployment's refusal.
 
-## Tool support and separate executable packages
+## Tool catalogue and client helpers
 
 The base package exports `ToolDefinition`, `Permission`, `memoryTools`, `tool`,
 `renderToolsList`, every catalogue name constant, and `PROJECT_ARGUMENT`.
@@ -443,9 +445,9 @@ package version; `pythonCompatibility` identifies its Python source/baseline.
 `signedKeyClaims` decodes routing claims without verification. KeyClaims supplies
 `covers`/`expiresAt`; IssuerMetadata supplies checked `endpoint` lookup.
 
-CLI/MCP hosts and connector adapter packages have separate design, execution,
-security and release contracts. This client exports their reusable client-side
-contracts, not backend protocols or a server implementation.
+MCP hosts and connector adapters can use these client-side contracts. The
+`remember mcp` command in the Node package starts the Python MCP host through
+`uvx`.
 
 ## Drift checks
 

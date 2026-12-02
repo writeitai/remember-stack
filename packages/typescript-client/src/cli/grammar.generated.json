@@ -1,0 +1,994 @@
+{
+  "pythonVersion": "0.22.12",
+  "actions": [
+    {"name": "help", "flags": ["-h", "--help"], "mode": "help", "help": "show this help message and exit"},
+    {"name": "json", "flags": ["--json"], "mode": "constant", "constant": true, "help": "emit machine-readable results and errors"},
+    {"name": "version", "flags": ["--version"], "mode": "version", "help": "show program's version number and exit"}
+  ],
+  "description": "Remember platform command-line interface",
+  "children": {
+    "operations": {
+      "summary": "list or run assured operations",
+      "actions": [
+        {"name": "help", "flags": ["-h", "--help"], "mode": "help", "help": "show this help message and exit"},
+        {"name": "json", "flags": ["--json"], "mode": "constant", "constant": true, "help": "emit machine-readable results and errors"}
+      ],
+      "children": {
+        "list": {
+          "summary": "list the four remote operations",
+          "actions": [
+            {"name": "help", "flags": ["-h", "--help"], "mode": "help", "help": "show this help message and exit"},
+            {"name": "api_url", "flags": ["--api-url"], "mode": "value", "help": "engine URL (overrides REMEMBER_API_URL and the stored file)"},
+            {"name": "api_key", "flags": ["--api-key"], "mode": "value", "help": "API key (overrides REMEMBER_API_KEY and the stored file)"},
+            {"name": "project", "flags": ["--project"], "mode": "value", "help": "project id or name for a signed key (overrides REMEMBER_PROJECT)"},
+            {"name": "timeout", "flags": ["--timeout"], "mode": "value", "type": "number", "help": "HTTP request timeout in seconds (overrides REMEMBER_TIMEOUT; default 300)"},
+            {"name": "json", "flags": ["--json"], "mode": "constant", "constant": true, "help": "emit machine-readable results and errors"}
+          ]
+        },
+        "run": {
+          "summary": "run one assured operation by name",
+          "actions": [
+            {"name": "help", "flags": ["-h", "--help"], "mode": "help", "help": "show this help message and exit"},
+            {"name": "api_url", "flags": ["--api-url"], "mode": "value", "help": "engine URL (overrides REMEMBER_API_URL and the stored file)"},
+            {"name": "api_key", "flags": ["--api-key"], "mode": "value", "help": "API key (overrides REMEMBER_API_KEY and the stored file)"},
+            {"name": "project", "flags": ["--project"], "mode": "value", "help": "project id or name for a signed key (overrides REMEMBER_PROJECT)"},
+            {"name": "timeout", "flags": ["--timeout"], "mode": "value", "type": "number", "help": "HTTP request timeout in seconds (overrides REMEMBER_TIMEOUT; default 300)"},
+            {"name": "json", "flags": ["--json"], "mode": "constant", "constant": true, "help": "emit machine-readable results and errors"},
+            {"name": "operation", "flags": [], "mode": "value", "required": true, "help": "the operation name"},
+            {"name": "arg", "flags": ["--arg"], "mode": "append", "default": [], "metavar": "KEY=VALUE", "help": "repeatable"},
+            {"name": "layers", "flags": ["--layers"], "mode": "value", "type": "layers", "help": "comma-separated processing layers to read (sources,claims,facts; D143)"}
+          ]
+        }
+      },
+      "subcommandDestination": "operation_command"
+    },
+    "query": {
+      "summary": "query knowledge or open retrieval space",
+      "actions": [
+        {"name": "help", "flags": ["-h", "--help"], "mode": "help", "help": "show this help message and exit"},
+        {"name": "json", "flags": ["--json"], "mode": "constant", "constant": true, "help": "emit machine-readable results and errors"}
+      ],
+      "children": {
+        "text": {
+          "summary": "run assured context retrieval (default if free text is provided)",
+          "actions": [
+            {"name": "help", "flags": ["-h", "--help"], "mode": "help", "help": "show this help message and exit"},
+            {"name": "api_url", "flags": ["--api-url"], "mode": "value", "help": "engine URL (overrides REMEMBER_API_URL and the stored file)"},
+            {"name": "api_key", "flags": ["--api-key"], "mode": "value", "help": "API key (overrides REMEMBER_API_KEY and the stored file)"},
+            {"name": "project", "flags": ["--project"], "mode": "value", "help": "project id or name for a signed key (overrides REMEMBER_PROJECT)"},
+            {"name": "timeout", "flags": ["--timeout"], "mode": "value", "type": "number", "help": "HTTP request timeout in seconds (overrides REMEMBER_TIMEOUT; default 300)"},
+            {"name": "json", "flags": ["--json"], "mode": "constant", "constant": true, "help": "emit machine-readable results and errors"},
+            {"name": "query_text", "flags": [], "mode": "value", "required": true, "help": "query text"},
+            {"name": "combined", "flags": ["--combined"], "mode": "constant", "default": false, "constant": true, "help": "run combined_context instead of facts_context"},
+            {"name": "layers", "flags": ["--layers"], "mode": "value", "type": "layers", "help": "comma-separated processing layers to read (sources,claims,facts; D143)"},
+            {"name": "tag", "flags": ["--tag"], "mode": "append", "default": [], "help": "the document has this registered tag (repeatable; all must hold)"},
+            {"name": "any_tag", "flags": ["--any-tag"], "mode": "append", "default": [], "help": "the document has at least one of these tags (repeatable)"},
+            {"name": "not_tag", "flags": ["--not-tag"], "mode": "append", "default": [], "help": "the document has none of these tags (repeatable)"}
+          ]
+        },
+        "sql": {
+          "summary": "run one sandboxed SQL statement",
+          "actions": [
+            {"name": "help", "flags": ["-h", "--help"], "mode": "help", "help": "show this help message and exit"},
+            {"name": "api_url", "flags": ["--api-url"], "mode": "value", "help": "engine URL (overrides REMEMBER_API_URL and the stored file)"},
+            {"name": "api_key", "flags": ["--api-key"], "mode": "value", "help": "API key (overrides REMEMBER_API_KEY and the stored file)"},
+            {"name": "project", "flags": ["--project"], "mode": "value", "help": "project id or name for a signed key (overrides REMEMBER_PROJECT)"},
+            {"name": "timeout", "flags": ["--timeout"], "mode": "value", "type": "number", "help": "HTTP request timeout in seconds (overrides REMEMBER_TIMEOUT; default 300)"},
+            {"name": "json", "flags": ["--json"], "mode": "constant", "constant": true, "help": "emit machine-readable results and errors"},
+            {"name": "statement", "flags": [], "mode": "value", "required": true, "help": "SQL text"},
+            {"name": "parameters", "flags": ["--parameters"], "mode": "value", "help": "JSON array of positional bound parameters"},
+            {"name": "max_rows", "flags": ["--max-rows"], "mode": "value", "type": "integer"},
+            {"name": "layers", "flags": ["--layers"], "mode": "value", "type": "layers", "help": "comma-separated processing layers to read (sources,claims,facts; D143)"}
+          ]
+        },
+        "explain-sql": {
+          "summary": "EXPLAIN one SQL statement without executing it",
+          "actions": [
+            {"name": "help", "flags": ["-h", "--help"], "mode": "help", "help": "show this help message and exit"},
+            {"name": "api_url", "flags": ["--api-url"], "mode": "value", "help": "engine URL (overrides REMEMBER_API_URL and the stored file)"},
+            {"name": "api_key", "flags": ["--api-key"], "mode": "value", "help": "API key (overrides REMEMBER_API_KEY and the stored file)"},
+            {"name": "project", "flags": ["--project"], "mode": "value", "help": "project id or name for a signed key (overrides REMEMBER_PROJECT)"},
+            {"name": "timeout", "flags": ["--timeout"], "mode": "value", "type": "number", "help": "HTTP request timeout in seconds (overrides REMEMBER_TIMEOUT; default 300)"},
+            {"name": "json", "flags": ["--json"], "mode": "constant", "constant": true, "help": "emit machine-readable results and errors"},
+            {"name": "statement", "flags": [], "mode": "value", "required": true, "help": "SQL text"},
+            {"name": "parameters", "flags": ["--parameters"], "mode": "value", "help": "JSON array of positional bound parameters"},
+            {"name": "layers", "flags": ["--layers"], "mode": "value", "type": "layers", "help": "comma-separated processing layers to read (sources,claims,facts; D143)"}
+          ]
+        },
+        "space": {
+          "summary": "describe the open query space (manifest discovery)",
+          "actions": [
+            {"name": "help", "flags": ["-h", "--help"], "mode": "help", "help": "show this help message and exit"},
+            {"name": "api_url", "flags": ["--api-url"], "mode": "value", "help": "engine URL (overrides REMEMBER_API_URL and the stored file)"},
+            {"name": "api_key", "flags": ["--api-key"], "mode": "value", "help": "API key (overrides REMEMBER_API_KEY and the stored file)"},
+            {"name": "project", "flags": ["--project"], "mode": "value", "help": "project id or name for a signed key (overrides REMEMBER_PROJECT)"},
+            {"name": "timeout", "flags": ["--timeout"], "mode": "value", "type": "number", "help": "HTTP request timeout in seconds (overrides REMEMBER_TIMEOUT; default 300)"},
+            {"name": "json", "flags": ["--json"], "mode": "constant", "constant": true, "help": "emit machine-readable results and errors"},
+            {"name": "pattern", "flags": ["--pattern"], "mode": "value", "help": "optional fnmatch filter over view names"},
+            {"name": "include_examples", "flags": ["--include-examples"], "mode": "constant", "default": false, "constant": true, "help": "include shipped examples.* names"}
+          ]
+        },
+        "search-space": {
+          "summary": "search checked-in manifest text",
+          "actions": [
+            {"name": "help", "flags": ["-h", "--help"], "mode": "help", "help": "show this help message and exit"},
+            {"name": "api_url", "flags": ["--api-url"], "mode": "value", "help": "engine URL (overrides REMEMBER_API_URL and the stored file)"},
+            {"name": "api_key", "flags": ["--api-key"], "mode": "value", "help": "API key (overrides REMEMBER_API_KEY and the stored file)"},
+            {"name": "project", "flags": ["--project"], "mode": "value", "help": "project id or name for a signed key (overrides REMEMBER_PROJECT)"},
+            {"name": "timeout", "flags": ["--timeout"], "mode": "value", "type": "number", "help": "HTTP request timeout in seconds (overrides REMEMBER_TIMEOUT; default 300)"},
+            {"name": "json", "flags": ["--json"], "mode": "constant", "constant": true, "help": "emit machine-readable results and errors"},
+            {"name": "query", "flags": [], "mode": "value", "required": true, "help": "free-text search over the manifest"},
+            {"name": "k", "flags": ["--k"], "mode": "value", "type": "integer", "default": 10}
+          ]
+        },
+        "list-saved": {
+          "summary": "list saved-query registry metadata",
+          "actions": [
+            {"name": "help", "flags": ["-h", "--help"], "mode": "help", "help": "show this help message and exit"},
+            {"name": "api_url", "flags": ["--api-url"], "mode": "value", "help": "engine URL (overrides REMEMBER_API_URL and the stored file)"},
+            {"name": "api_key", "flags": ["--api-key"], "mode": "value", "help": "API key (overrides REMEMBER_API_KEY and the stored file)"},
+            {"name": "project", "flags": ["--project"], "mode": "value", "help": "project id or name for a signed key (overrides REMEMBER_PROJECT)"},
+            {"name": "timeout", "flags": ["--timeout"], "mode": "value", "type": "number", "help": "HTTP request timeout in seconds (overrides REMEMBER_TIMEOUT; default 300)"},
+            {"name": "json", "flags": ["--json"], "mode": "constant", "constant": true, "help": "emit machine-readable results and errors"},
+            {"name": "namespace", "flags": ["--namespace"], "mode": "value"},
+            {"name": "status", "flags": ["--status"], "mode": "value"}
+          ]
+        },
+        "describe-saved": {
+          "summary": "describe one saved-query version",
+          "actions": [
+            {"name": "help", "flags": ["-h", "--help"], "mode": "help", "help": "show this help message and exit"},
+            {"name": "api_url", "flags": ["--api-url"], "mode": "value", "help": "engine URL (overrides REMEMBER_API_URL and the stored file)"},
+            {"name": "api_key", "flags": ["--api-key"], "mode": "value", "help": "API key (overrides REMEMBER_API_KEY and the stored file)"},
+            {"name": "project", "flags": ["--project"], "mode": "value", "help": "project id or name for a signed key (overrides REMEMBER_PROJECT)"},
+            {"name": "timeout", "flags": ["--timeout"], "mode": "value", "type": "number", "help": "HTTP request timeout in seconds (overrides REMEMBER_TIMEOUT; default 300)"},
+            {"name": "json", "flags": ["--json"], "mode": "constant", "constant": true, "help": "emit machine-readable results and errors"},
+            {"name": "namespace", "flags": [], "mode": "value", "required": true},
+            {"name": "name", "flags": [], "mode": "value", "required": true},
+            {"name": "version", "flags": ["--version"], "mode": "value", "type": "integer"}
+          ]
+        },
+        "run-saved": {
+          "summary": "run one active saved query",
+          "actions": [
+            {"name": "help", "flags": ["-h", "--help"], "mode": "help", "help": "show this help message and exit"},
+            {"name": "api_url", "flags": ["--api-url"], "mode": "value", "help": "engine URL (overrides REMEMBER_API_URL and the stored file)"},
+            {"name": "api_key", "flags": ["--api-key"], "mode": "value", "help": "API key (overrides REMEMBER_API_KEY and the stored file)"},
+            {"name": "project", "flags": ["--project"], "mode": "value", "help": "project id or name for a signed key (overrides REMEMBER_PROJECT)"},
+            {"name": "timeout", "flags": ["--timeout"], "mode": "value", "type": "number", "help": "HTTP request timeout in seconds (overrides REMEMBER_TIMEOUT; default 300)"},
+            {"name": "json", "flags": ["--json"], "mode": "constant", "constant": true, "help": "emit machine-readable results and errors"},
+            {"name": "namespace", "flags": [], "mode": "value", "required": true},
+            {"name": "name", "flags": [], "mode": "value", "required": true},
+            {"name": "version", "flags": ["--version"], "mode": "value", "type": "integer"},
+            {"name": "parameters", "flags": ["--parameters"], "mode": "value", "help": "JSON array of positional bound parameters"},
+            {"name": "max_rows", "flags": ["--max-rows"], "mode": "value", "type": "integer"},
+            {"name": "layers", "flags": ["--layers"], "mode": "value", "type": "layers", "help": "comma-separated processing layers to read (sources,claims,facts; D143)"}
+          ]
+        },
+        "adjacent-chunks": {
+          "summary": "fetch surrounding source chunks within a window around a target chunk",
+          "actions": [
+            {"name": "help", "flags": ["-h", "--help"], "mode": "help", "help": "show this help message and exit"},
+            {"name": "api_url", "flags": ["--api-url"], "mode": "value", "help": "engine URL (overrides REMEMBER_API_URL and the stored file)"},
+            {"name": "api_key", "flags": ["--api-key"], "mode": "value", "help": "API key (overrides REMEMBER_API_KEY and the stored file)"},
+            {"name": "project", "flags": ["--project"], "mode": "value", "help": "project id or name for a signed key (overrides REMEMBER_PROJECT)"},
+            {"name": "timeout", "flags": ["--timeout"], "mode": "value", "type": "number", "help": "HTTP request timeout in seconds (overrides REMEMBER_TIMEOUT; default 300)"},
+            {"name": "json", "flags": ["--json"], "mode": "constant", "constant": true, "help": "emit machine-readable results and errors"},
+            {"name": "chunk_id", "flags": [], "mode": "value", "required": true, "help": "the target chunk UUID"},
+            {"name": "window", "flags": ["--window"], "mode": "value", "type": "integer", "default": 1, "help": "window size in chunks before and after (1-2, default 1)"}
+          ]
+        }
+      },
+      "subcommandDestination": "query_command"
+    },
+    "ingest": {
+      "summary": "send a file to the memory",
+      "actions": [
+        {"name": "help", "flags": ["-h", "--help"], "mode": "help", "help": "show this help message and exit"},
+        {"name": "api_url", "flags": ["--api-url"], "mode": "value", "help": "engine URL (overrides REMEMBER_API_URL and the stored file)"},
+        {"name": "api_key", "flags": ["--api-key"], "mode": "value", "help": "API key (overrides REMEMBER_API_KEY and the stored file)"},
+        {"name": "project", "flags": ["--project"], "mode": "value", "help": "project id or name for a signed key (overrides REMEMBER_PROJECT)"},
+        {"name": "timeout", "flags": ["--timeout"], "mode": "value", "type": "number", "help": "HTTP request timeout in seconds (overrides REMEMBER_TIMEOUT; default 300)"},
+        {"name": "json", "flags": ["--json"], "mode": "constant", "constant": true, "help": "emit machine-readable results and errors"},
+        {"name": "file", "flags": [], "mode": "value", "required": true},
+        {"name": "filename", "flags": ["--filename"], "mode": "value", "help": "name to store the file under (default: its own name)"},
+        {"name": "mime", "flags": ["--mime"], "mode": "value"},
+        {"name": "title", "flags": ["--title"], "mode": "value"},
+        {"name": "source_kind", "flags": ["--source-kind"], "mode": "value"},
+        {"name": "source_ref", "flags": ["--source-ref"], "mode": "value"},
+        {"name": "source_modified_at", "flags": ["--source-modified-at"], "mode": "value", "type": "timestamp", "help": "when the source last changed (ISO 8601 with a UTC offset)"},
+        {"name": "versioning_mode", "flags": ["--versioning-mode"], "mode": "value", "default": "snapshot", "choices": ["snapshot", "living"]},
+        {"name": "source_version_ref", "flags": ["--source-version-ref"], "mode": "value"},
+        {"name": "version_key", "flags": ["--version-key"], "mode": "value", "help": "your immutable name for this version, unique within the document"},
+        {"name": "effective_from", "flags": ["--effective-from"], "mode": "value", "type": "timestamp", "help": "start (inclusive) of the period this version is in force, with a UTC offset"},
+        {"name": "effective_until", "flags": ["--effective-until"], "mode": "value", "type": "timestamp", "help": "end (exclusive) of that period, with a UTC offset"},
+        {"name": "tag", "flags": ["--tag"], "mode": "append", "default": [], "help": "a registered tag (name or id) to add to the document (repeatable)"},
+        {"name": "allow_forgotten", "flags": ["--allow-forgotten"], "mode": "constant", "default": false, "constant": true, "help": "add back content of a forgotten document (once its forget is no longer erasing); it returns under a new doc_id"}
+      ]
+    },
+    "readiness": {
+      "summary": "check whether ingested versions are ready to query",
+      "actions": [
+        {"name": "help", "flags": ["-h", "--help"], "mode": "help", "help": "show this help message and exit"},
+        {"name": "api_url", "flags": ["--api-url"], "mode": "value", "help": "engine URL (overrides REMEMBER_API_URL and the stored file)"},
+        {"name": "api_key", "flags": ["--api-key"], "mode": "value", "help": "API key (overrides REMEMBER_API_KEY and the stored file)"},
+        {"name": "project", "flags": ["--project"], "mode": "value", "help": "project id or name for a signed key (overrides REMEMBER_PROJECT)"},
+        {"name": "timeout", "flags": ["--timeout"], "mode": "value", "type": "number", "help": "HTTP request timeout in seconds (overrides REMEMBER_TIMEOUT; default 300)"},
+        {"name": "json", "flags": ["--json"], "mode": "constant", "constant": true, "help": "emit machine-readable results and errors"},
+        {"name": "version_ids", "flags": [], "mode": "value", "type": "uuid", "nargs": "+", "required": true, "metavar": "VERSION_ID", "help": "version UUID from ingest"},
+        {"name": "wait", "flags": ["--wait"], "mode": "constant", "default": false, "constant": true, "help": "poll until all versions are ready"},
+        {"name": "poll_interval", "flags": ["--poll-interval"], "mode": "value", "type": "number", "default": 15.0, "metavar": "SECONDS", "help": "seconds between checks with --wait (default 15)"},
+        {"name": "require_p3", "flags": ["--require-p3"], "mode": "constant", "default": false, "constant": true, "help": "also require publication to the corpus"}
+      ],
+      "epilog": "With --wait, --timeout also sets the polling deadline (default 1800 seconds)."
+    },
+    "deployment": {
+      "summary": "show the deployment build and model bindings",
+      "actions": [
+        {"name": "help", "flags": ["-h", "--help"], "mode": "help", "help": "show this help message and exit"},
+        {"name": "api_url", "flags": ["--api-url"], "mode": "value", "help": "engine URL (overrides REMEMBER_API_URL and the stored file)"},
+        {"name": "api_key", "flags": ["--api-key"], "mode": "value", "help": "API key (overrides REMEMBER_API_KEY and the stored file)"},
+        {"name": "project", "flags": ["--project"], "mode": "value", "help": "project id or name for a signed key (overrides REMEMBER_PROJECT)"},
+        {"name": "timeout", "flags": ["--timeout"], "mode": "value", "type": "number", "help": "HTTP request timeout in seconds (overrides REMEMBER_TIMEOUT; default 300)"},
+        {"name": "json", "flags": ["--json"], "mode": "constant", "constant": true, "help": "emit machine-readable results and errors"}
+      ]
+    },
+    "processing-layers": {
+      "summary": "show which processing layers the deployment serves",
+      "actions": [
+        {"name": "help", "flags": ["-h", "--help"], "mode": "help", "help": "show this help message and exit"},
+        {"name": "api_url", "flags": ["--api-url"], "mode": "value", "help": "engine URL (overrides REMEMBER_API_URL and the stored file)"},
+        {"name": "api_key", "flags": ["--api-key"], "mode": "value", "help": "API key (overrides REMEMBER_API_KEY and the stored file)"},
+        {"name": "project", "flags": ["--project"], "mode": "value", "help": "project id or name for a signed key (overrides REMEMBER_PROJECT)"},
+        {"name": "timeout", "flags": ["--timeout"], "mode": "value", "type": "number", "help": "HTTP request timeout in seconds (overrides REMEMBER_TIMEOUT; default 300)"},
+        {"name": "json", "flags": ["--json"], "mode": "constant", "constant": true, "help": "emit machine-readable results and errors"}
+      ]
+    },
+    "resolve": {
+      "summary": "resolve a name to its matching entities",
+      "actions": [
+        {"name": "help", "flags": ["-h", "--help"], "mode": "help", "help": "show this help message and exit"},
+        {"name": "api_url", "flags": ["--api-url"], "mode": "value", "help": "engine URL (overrides REMEMBER_API_URL and the stored file)"},
+        {"name": "api_key", "flags": ["--api-key"], "mode": "value", "help": "API key (overrides REMEMBER_API_KEY and the stored file)"},
+        {"name": "project", "flags": ["--project"], "mode": "value", "help": "project id or name for a signed key (overrides REMEMBER_PROJECT)"},
+        {"name": "timeout", "flags": ["--timeout"], "mode": "value", "type": "number", "help": "HTTP request timeout in seconds (overrides REMEMBER_TIMEOUT; default 300)"},
+        {"name": "json", "flags": ["--json"], "mode": "constant", "constant": true, "help": "emit machine-readable results and errors"},
+        {"name": "name", "flags": [], "mode": "value", "required": true, "help": "name to resolve"},
+        {"name": "context_entity_id", "flags": ["--context-entity-id"], "mode": "append", "type": "uuid", "default": [], "help": "entity UUID to use as context (repeatable, up to 8)"}
+      ]
+    },
+    "search": {
+      "summary": "search claims or source chunks",
+      "actions": [
+        {"name": "help", "flags": ["-h", "--help"], "mode": "help", "help": "show this help message and exit"},
+        {"name": "json", "flags": ["--json"], "mode": "constant", "constant": true, "help": "emit machine-readable results and errors"}
+      ],
+      "children": {
+        "claims": {
+          "summary": "search claims",
+          "actions": [
+            {"name": "help", "flags": ["-h", "--help"], "mode": "help", "help": "show this help message and exit"},
+            {"name": "api_url", "flags": ["--api-url"], "mode": "value", "help": "engine URL (overrides REMEMBER_API_URL and the stored file)"},
+            {"name": "api_key", "flags": ["--api-key"], "mode": "value", "help": "API key (overrides REMEMBER_API_KEY and the stored file)"},
+            {"name": "project", "flags": ["--project"], "mode": "value", "help": "project id or name for a signed key (overrides REMEMBER_PROJECT)"},
+            {"name": "timeout", "flags": ["--timeout"], "mode": "value", "type": "number", "help": "HTTP request timeout in seconds (overrides REMEMBER_TIMEOUT; default 300)"},
+            {"name": "json", "flags": ["--json"], "mode": "constant", "constant": true, "help": "emit machine-readable results and errors"},
+            {"name": "query", "flags": [], "mode": "value", "required": true, "help": "search text"},
+            {"name": "k", "flags": ["--k"], "mode": "value", "type": "integer", "default": 10, "help": "maximum results (1-400, default 10)"},
+            {"name": "channel", "flags": ["--channel"], "mode": "value", "default": "semantic", "choices": ["semantic", "bm25"]},
+            {"name": "documents", "flags": ["--documents"], "mode": "value", "type": "json", "metavar": "JSON", "help": "document filters as a JSON object"},
+            {"name": "time", "flags": ["--time"], "mode": "value", "type": "json", "metavar": "JSON", "help": "time scope (default current)"}
+          ]
+        },
+        "chunks": {
+          "summary": "search source passages",
+          "actions": [
+            {"name": "help", "flags": ["-h", "--help"], "mode": "help", "help": "show this help message and exit"},
+            {"name": "api_url", "flags": ["--api-url"], "mode": "value", "help": "engine URL (overrides REMEMBER_API_URL and the stored file)"},
+            {"name": "api_key", "flags": ["--api-key"], "mode": "value", "help": "API key (overrides REMEMBER_API_KEY and the stored file)"},
+            {"name": "project", "flags": ["--project"], "mode": "value", "help": "project id or name for a signed key (overrides REMEMBER_PROJECT)"},
+            {"name": "timeout", "flags": ["--timeout"], "mode": "value", "type": "number", "help": "HTTP request timeout in seconds (overrides REMEMBER_TIMEOUT; default 300)"},
+            {"name": "json", "flags": ["--json"], "mode": "constant", "constant": true, "help": "emit machine-readable results and errors"},
+            {"name": "query", "flags": [], "mode": "value", "required": true, "help": "search text"},
+            {"name": "k", "flags": ["--k"], "mode": "value", "type": "integer", "default": 10, "help": "maximum results (1-400, default 10)"},
+            {"name": "channel", "flags": ["--channel"], "mode": "value", "default": "semantic", "choices": ["semantic", "bm25"]},
+            {"name": "documents", "flags": ["--documents"], "mode": "value", "type": "json", "metavar": "JSON", "help": "document filters as a JSON object"},
+            {"name": "time", "flags": ["--time"], "mode": "value", "type": "json", "metavar": "JSON", "help": "time scope (default current)"}
+          ]
+        }
+      },
+      "subcommandDestination": "search_command"
+    },
+    "lookup": {
+      "summary": "look up relations or observations",
+      "actions": [
+        {"name": "help", "flags": ["-h", "--help"], "mode": "help", "help": "show this help message and exit"},
+        {"name": "json", "flags": ["--json"], "mode": "constant", "constant": true, "help": "emit machine-readable results and errors"}
+      ],
+      "children": {
+        "relations": {
+          "summary": "page relations matching an optional pattern",
+          "actions": [
+            {"name": "help", "flags": ["-h", "--help"], "mode": "help", "help": "show this help message and exit"},
+            {"name": "api_url", "flags": ["--api-url"], "mode": "value", "help": "engine URL (overrides REMEMBER_API_URL and the stored file)"},
+            {"name": "api_key", "flags": ["--api-key"], "mode": "value", "help": "API key (overrides REMEMBER_API_KEY and the stored file)"},
+            {"name": "project", "flags": ["--project"], "mode": "value", "help": "project id or name for a signed key (overrides REMEMBER_PROJECT)"},
+            {"name": "timeout", "flags": ["--timeout"], "mode": "value", "type": "number", "help": "HTTP request timeout in seconds (overrides REMEMBER_TIMEOUT; default 300)"},
+            {"name": "json", "flags": ["--json"], "mode": "constant", "constant": true, "help": "emit machine-readable results and errors"},
+            {"name": "subject_entity_id", "flags": ["--subject-entity-id"], "mode": "value", "type": "uuid"},
+            {"name": "predicate", "flags": ["--predicate"], "mode": "value"},
+            {"name": "object_entity_id", "flags": ["--object-entity-id"], "mode": "value", "type": "uuid"},
+            {"name": "valid_at", "flags": ["--valid-at"], "mode": "value", "type": "timestamp", "help": "an ISO 8601 instant with a timezone"},
+            {"name": "limit", "flags": ["--limit"], "mode": "value", "type": "integer", "default": 50, "help": "relations per page (1-200, default 50)"},
+            {"name": "cursor", "flags": ["--cursor"], "mode": "value", "help": "pass a previous page's next_cursor"}
+          ]
+        },
+        "observations": {
+          "summary": "browse or rank observations for one entity",
+          "actions": [
+            {"name": "help", "flags": ["-h", "--help"], "mode": "help", "help": "show this help message and exit"},
+            {"name": "api_url", "flags": ["--api-url"], "mode": "value", "help": "engine URL (overrides REMEMBER_API_URL and the stored file)"},
+            {"name": "api_key", "flags": ["--api-key"], "mode": "value", "help": "API key (overrides REMEMBER_API_KEY and the stored file)"},
+            {"name": "project", "flags": ["--project"], "mode": "value", "help": "project id or name for a signed key (overrides REMEMBER_PROJECT)"},
+            {"name": "timeout", "flags": ["--timeout"], "mode": "value", "type": "number", "help": "HTTP request timeout in seconds (overrides REMEMBER_TIMEOUT; default 300)"},
+            {"name": "json", "flags": ["--json"], "mode": "constant", "constant": true, "help": "emit machine-readable results and errors"},
+            {"name": "entity_id", "flags": [], "mode": "value", "type": "uuid", "required": true},
+            {"name": "property_query", "flags": ["--property-query"], "mode": "value", "help": "rank observations by this text"},
+            {"name": "cursor", "flags": ["--cursor"], "mode": "value", "help": "pass a previous browse page's next_cursor"},
+            {"name": "k", "flags": ["--k"], "mode": "value", "type": "integer", "default": 10, "help": "ranked results (1-400, default 10)"},
+            {"name": "limit", "flags": ["--limit"], "mode": "value", "type": "integer", "default": 50, "help": "observations per browse page (1-200, default 50)"}
+          ],
+          "groups": [
+            {"required": false, "flags": ["--property-query", "--cursor"]}
+          ]
+        }
+      },
+      "subcommandDestination": "lookup_command"
+    },
+    "graph": {
+      "summary": "traverse the entity or citation graph",
+      "actions": [
+        {"name": "help", "flags": ["-h", "--help"], "mode": "help", "help": "show this help message and exit"},
+        {"name": "json", "flags": ["--json"], "mode": "constant", "constant": true, "help": "emit machine-readable results and errors"}
+      ],
+      "children": {
+        "neighborhood": {
+          "summary": "read a bounded neighborhood around one entity",
+          "actions": [
+            {"name": "help", "flags": ["-h", "--help"], "mode": "help", "help": "show this help message and exit"},
+            {"name": "api_url", "flags": ["--api-url"], "mode": "value", "help": "engine URL (overrides REMEMBER_API_URL and the stored file)"},
+            {"name": "api_key", "flags": ["--api-key"], "mode": "value", "help": "API key (overrides REMEMBER_API_KEY and the stored file)"},
+            {"name": "project", "flags": ["--project"], "mode": "value", "help": "project id or name for a signed key (overrides REMEMBER_PROJECT)"},
+            {"name": "timeout", "flags": ["--timeout"], "mode": "value", "type": "number", "help": "HTTP request timeout in seconds (overrides REMEMBER_TIMEOUT; default 300)"},
+            {"name": "json", "flags": ["--json"], "mode": "constant", "constant": true, "help": "emit machine-readable results and errors"},
+            {"name": "entity_id", "flags": [], "mode": "value", "type": "uuid", "required": true},
+            {"name": "hops", "flags": ["--hops"], "mode": "value", "type": "integer", "default": 2, "help": "maximum hops (1-4, default 2)"},
+            {"name": "limit", "flags": ["--limit"], "mode": "value", "type": "integer", "default": 100, "help": "page size (1-500, default 100)"},
+            {"name": "cursor", "flags": ["--cursor"], "mode": "value", "help": "pass a previous page's next_cursor"},
+            {"name": "include_paths", "flags": ["--include-paths"], "mode": "constant", "default": false, "constant": true, "help": "include paths to the returned neighbors"},
+            {"name": "predicate", "flags": ["--predicate"], "mode": "append", "default": [], "help": "traverse only this predicate (repeatable)"},
+            {"name": "valid_at", "flags": ["--valid-at"], "mode": "value", "type": "timestamp", "help": "when the facts held, as an ISO 8601 instant"},
+            {"name": "believed_at", "flags": ["--believed-at"], "mode": "value", "type": "timestamp", "help": "when the engine believed the facts, as an ISO 8601 instant"}
+          ]
+        },
+        "path": {
+          "summary": "find shortest paths between two entities",
+          "actions": [
+            {"name": "help", "flags": ["-h", "--help"], "mode": "help", "help": "show this help message and exit"},
+            {"name": "api_url", "flags": ["--api-url"], "mode": "value", "help": "engine URL (overrides REMEMBER_API_URL and the stored file)"},
+            {"name": "api_key", "flags": ["--api-key"], "mode": "value", "help": "API key (overrides REMEMBER_API_KEY and the stored file)"},
+            {"name": "project", "flags": ["--project"], "mode": "value", "help": "project id or name for a signed key (overrides REMEMBER_PROJECT)"},
+            {"name": "timeout", "flags": ["--timeout"], "mode": "value", "type": "number", "help": "HTTP request timeout in seconds (overrides REMEMBER_TIMEOUT; default 300)"},
+            {"name": "json", "flags": ["--json"], "mode": "constant", "constant": true, "help": "emit machine-readable results and errors"},
+            {"name": "from_entity_id", "flags": [], "mode": "value", "type": "uuid", "required": true},
+            {"name": "to_entity_id", "flags": [], "mode": "value", "type": "uuid", "required": true},
+            {"name": "max_hops", "flags": ["--max-hops"], "mode": "value", "type": "integer", "default": 4, "help": "maximum hops (1-6, default 4)"},
+            {"name": "predicate", "flags": ["--predicate"], "mode": "append", "default": [], "help": "traverse only this predicate (repeatable)"},
+            {"name": "valid_at", "flags": ["--valid-at"], "mode": "value", "type": "timestamp", "help": "when the facts held, as an ISO 8601 instant"},
+            {"name": "believed_at", "flags": ["--believed-at"], "mode": "value", "type": "timestamp", "help": "when the engine believed the facts, as an ISO 8601 instant"}
+          ]
+        },
+        "citation-path": {
+          "summary": "follow directed citations between two documents",
+          "actions": [
+            {"name": "help", "flags": ["-h", "--help"], "mode": "help", "help": "show this help message and exit"},
+            {"name": "api_url", "flags": ["--api-url"], "mode": "value", "help": "engine URL (overrides REMEMBER_API_URL and the stored file)"},
+            {"name": "api_key", "flags": ["--api-key"], "mode": "value", "help": "API key (overrides REMEMBER_API_KEY and the stored file)"},
+            {"name": "project", "flags": ["--project"], "mode": "value", "help": "project id or name for a signed key (overrides REMEMBER_PROJECT)"},
+            {"name": "timeout", "flags": ["--timeout"], "mode": "value", "type": "number", "help": "HTTP request timeout in seconds (overrides REMEMBER_TIMEOUT; default 300)"},
+            {"name": "json", "flags": ["--json"], "mode": "constant", "constant": true, "help": "emit machine-readable results and errors"},
+            {"name": "from_doc_id", "flags": [], "mode": "value", "type": "uuid", "required": true},
+            {"name": "to_doc_id", "flags": [], "mode": "value", "type": "uuid", "required": true},
+            {"name": "max_hops", "flags": ["--max-hops"], "mode": "value", "type": "integer", "default": 6, "help": "maximum hops (1-6, default 6)"}
+          ]
+        }
+      },
+      "subcommandDestination": "graph_command"
+    },
+    "relation": {
+      "summary": "read evidence or decisions for a relation",
+      "actions": [
+        {"name": "help", "flags": ["-h", "--help"], "mode": "help", "help": "show this help message and exit"},
+        {"name": "json", "flags": ["--json"], "mode": "constant", "constant": true, "help": "emit machine-readable results and errors"}
+      ],
+      "children": {
+        "hydrate": {
+          "summary": "follow a relation's evidence to its source documents",
+          "actions": [
+            {"name": "help", "flags": ["-h", "--help"], "mode": "help", "help": "show this help message and exit"},
+            {"name": "api_url", "flags": ["--api-url"], "mode": "value", "help": "engine URL (overrides REMEMBER_API_URL and the stored file)"},
+            {"name": "api_key", "flags": ["--api-key"], "mode": "value", "help": "API key (overrides REMEMBER_API_KEY and the stored file)"},
+            {"name": "project", "flags": ["--project"], "mode": "value", "help": "project id or name for a signed key (overrides REMEMBER_PROJECT)"},
+            {"name": "timeout", "flags": ["--timeout"], "mode": "value", "type": "number", "help": "HTTP request timeout in seconds (overrides REMEMBER_TIMEOUT; default 300)"},
+            {"name": "json", "flags": ["--json"], "mode": "constant", "constant": true, "help": "emit machine-readable results and errors"},
+            {"name": "relation_id", "flags": [], "mode": "value", "type": "uuid", "required": true}
+          ]
+        },
+        "transcript": {
+          "summary": "read a relation's decision transcript",
+          "actions": [
+            {"name": "help", "flags": ["-h", "--help"], "mode": "help", "help": "show this help message and exit"},
+            {"name": "api_url", "flags": ["--api-url"], "mode": "value", "help": "engine URL (overrides REMEMBER_API_URL and the stored file)"},
+            {"name": "api_key", "flags": ["--api-key"], "mode": "value", "help": "API key (overrides REMEMBER_API_KEY and the stored file)"},
+            {"name": "project", "flags": ["--project"], "mode": "value", "help": "project id or name for a signed key (overrides REMEMBER_PROJECT)"},
+            {"name": "timeout", "flags": ["--timeout"], "mode": "value", "type": "number", "help": "HTTP request timeout in seconds (overrides REMEMBER_TIMEOUT; default 300)"},
+            {"name": "json", "flags": ["--json"], "mode": "constant", "constant": true, "help": "emit machine-readable results and errors"},
+            {"name": "relation_id", "flags": [], "mode": "value", "type": "uuid", "required": true}
+          ]
+        }
+      },
+      "subcommandDestination": "relation_command"
+    },
+    "documents": {
+      "summary": "read and manage documents and their versions",
+      "actions": [
+        {"name": "help", "flags": ["-h", "--help"], "mode": "help", "help": "show this help message and exit"},
+        {"name": "json", "flags": ["--json"], "mode": "constant", "constant": true, "help": "emit machine-readable results and errors"}
+      ],
+      "children": {
+        "list": {
+          "summary": "one page of documents, newest first, as JSON",
+          "actions": [
+            {"name": "help", "flags": ["-h", "--help"], "mode": "help", "help": "show this help message and exit"},
+            {"name": "api_url", "flags": ["--api-url"], "mode": "value", "help": "engine URL (overrides REMEMBER_API_URL and the stored file)"},
+            {"name": "api_key", "flags": ["--api-key"], "mode": "value", "help": "API key (overrides REMEMBER_API_KEY and the stored file)"},
+            {"name": "project", "flags": ["--project"], "mode": "value", "help": "project id or name for a signed key (overrides REMEMBER_PROJECT)"},
+            {"name": "timeout", "flags": ["--timeout"], "mode": "value", "type": "number", "help": "HTTP request timeout in seconds (overrides REMEMBER_TIMEOUT; default 300)"},
+            {"name": "json", "flags": ["--json"], "mode": "constant", "constant": true, "help": "emit machine-readable results and errors"},
+            {"name": "limit", "flags": ["--limit"], "mode": "value", "type": "integer", "default": 50, "help": "documents per page (1-200, default 50)"},
+            {"name": "cursor", "flags": ["--cursor"], "mode": "value", "help": "the cursor a previous page returned, to read the next"},
+            {"name": "status", "flags": ["--status"], "mode": "value", "choices": ["ingesting", "converting", "structuring", "ready", "failed"], "help": "only documents whose newest version has this status"},
+            {"name": "include_archived", "flags": ["--include-archived"], "mode": "constant", "default": false, "constant": true, "help": "also list archived documents, with archived_at"}
+          ]
+        },
+        "search": {
+          "summary": "find documents by name, metadata and content, as JSON (ranked with a query; newest first and paged without one)",
+          "actions": [
+            {"name": "help", "flags": ["-h", "--help"], "mode": "help", "help": "show this help message and exit"},
+            {"name": "api_url", "flags": ["--api-url"], "mode": "value", "help": "engine URL (overrides REMEMBER_API_URL and the stored file)"},
+            {"name": "api_key", "flags": ["--api-key"], "mode": "value", "help": "API key (overrides REMEMBER_API_KEY and the stored file)"},
+            {"name": "project", "flags": ["--project"], "mode": "value", "help": "project id or name for a signed key (overrides REMEMBER_PROJECT)"},
+            {"name": "timeout", "flags": ["--timeout"], "mode": "value", "type": "number", "help": "HTTP request timeout in seconds (overrides REMEMBER_TIMEOUT; default 300)"},
+            {"name": "json", "flags": ["--json"], "mode": "constant", "constant": true, "help": "emit machine-readable results and errors"},
+            {"name": "query", "flags": [], "mode": "value", "nargs": "?", "help": "words from the file name, title, path or text"},
+            {"name": "family", "flags": ["--family"], "mode": "append", "default": [], "help": "keep this format family (repeatable)"},
+            {"name": "author", "flags": ["--author"], "mode": "append", "default": [], "help": "an author's name or address (repeatable; any matches)"},
+            {"name": "recipient", "flags": ["--recipient"], "mode": "append", "default": [], "help": "a recipient's name or address (repeatable; any matches)"},
+            {"name": "created_from", "flags": ["--created-from"], "mode": "value", "type": "timestamp", "help": "an ISO 8601 instant with a timezone, inclusive"},
+            {"name": "created_to", "flags": ["--created-to"], "mode": "value", "type": "timestamp", "help": "an ISO 8601 instant with a timezone, inclusive"},
+            {"name": "modified_from", "flags": ["--modified-from"], "mode": "value", "type": "timestamp", "help": "an ISO 8601 instant with a timezone, inclusive"},
+            {"name": "modified_to", "flags": ["--modified-to"], "mode": "value", "type": "timestamp", "help": "an ISO 8601 instant with a timezone, inclusive"},
+            {"name": "language", "flags": ["--language"], "mode": "value"},
+            {"name": "include_archived", "flags": ["--include-archived"], "mode": "constant", "default": false, "constant": true, "help": "also search archived documents (history, hidden by default)"},
+            {"name": "thread_ref", "flags": ["--thread-ref"], "mode": "value"},
+            {"name": "doc_id", "flags": ["--doc-id"], "mode": "append", "type": "uuid", "default": [], "help": "only this document"},
+            {"name": "tag", "flags": ["--tag"], "mode": "append", "default": [], "help": "the document has this registered tag (repeatable; all must hold)"},
+            {"name": "any_tag", "flags": ["--any-tag"], "mode": "append", "default": [], "help": "the document has at least one of these tags (repeatable)"},
+            {"name": "not_tag", "flags": ["--not-tag"], "mode": "append", "default": [], "help": "the document has none of these tags (repeatable)"},
+            {"name": "versions", "flags": ["--versions"], "mode": "value", "default": "current", "choices": ["current", "all"], "help": "judge each document by its current version (default) or any version"},
+            {"name": "limit", "flags": ["--limit"], "mode": "value", "type": "integer", "default": 50, "help": "browse page size without a query, or ranked top-k with a query (1-200, default 50)"},
+            {"name": "cursor", "flags": ["--cursor"], "mode": "value", "help": "pass a previous page's next_cursor (only without a query)"}
+          ]
+        },
+        "archive": {
+          "summary": "archive a document: its claims stop counting and facts only it supported are closed; it stays readable as history",
+          "actions": [
+            {"name": "help", "flags": ["-h", "--help"], "mode": "help", "help": "show this help message and exit"},
+            {"name": "api_url", "flags": ["--api-url"], "mode": "value", "help": "engine URL (overrides REMEMBER_API_URL and the stored file)"},
+            {"name": "api_key", "flags": ["--api-key"], "mode": "value", "help": "API key (overrides REMEMBER_API_KEY and the stored file)"},
+            {"name": "project", "flags": ["--project"], "mode": "value", "help": "project id or name for a signed key (overrides REMEMBER_PROJECT)"},
+            {"name": "timeout", "flags": ["--timeout"], "mode": "value", "type": "number", "help": "HTTP request timeout in seconds (overrides REMEMBER_TIMEOUT; default 300)"},
+            {"name": "json", "flags": ["--json"], "mode": "constant", "constant": true, "help": "emit machine-readable results and errors"},
+            {"name": "doc_id", "flags": [], "mode": "value", "type": "uuid", "required": true}
+          ]
+        },
+        "unarchive": {
+          "summary": "undo an archive: the document's testimony is current again and the facts it closed reopen when supported",
+          "actions": [
+            {"name": "help", "flags": ["-h", "--help"], "mode": "help", "help": "show this help message and exit"},
+            {"name": "api_url", "flags": ["--api-url"], "mode": "value", "help": "engine URL (overrides REMEMBER_API_URL and the stored file)"},
+            {"name": "api_key", "flags": ["--api-key"], "mode": "value", "help": "API key (overrides REMEMBER_API_KEY and the stored file)"},
+            {"name": "project", "flags": ["--project"], "mode": "value", "help": "project id or name for a signed key (overrides REMEMBER_PROJECT)"},
+            {"name": "timeout", "flags": ["--timeout"], "mode": "value", "type": "number", "help": "HTTP request timeout in seconds (overrides REMEMBER_TIMEOUT; default 300)"},
+            {"name": "json", "flags": ["--json"], "mode": "constant", "constant": true, "help": "emit machine-readable results and errors"},
+            {"name": "doc_id", "flags": [], "mode": "value", "type": "uuid", "required": true}
+          ]
+        },
+        "forget": {
+          "summary": "erase a document and everything derived only from it, for good; prints the forget record",
+          "actions": [
+            {"name": "help", "flags": ["-h", "--help"], "mode": "help", "help": "show this help message and exit"},
+            {"name": "api_url", "flags": ["--api-url"], "mode": "value", "help": "engine URL (overrides REMEMBER_API_URL and the stored file)"},
+            {"name": "api_key", "flags": ["--api-key"], "mode": "value", "help": "API key (overrides REMEMBER_API_KEY and the stored file)"},
+            {"name": "project", "flags": ["--project"], "mode": "value", "help": "project id or name for a signed key (overrides REMEMBER_PROJECT)"},
+            {"name": "timeout", "flags": ["--timeout"], "mode": "value", "type": "number", "help": "HTTP request timeout in seconds (overrides REMEMBER_TIMEOUT; default 300)"},
+            {"name": "json", "flags": ["--json"], "mode": "constant", "constant": true, "help": "emit machine-readable results and errors"},
+            {"name": "doc_id", "flags": [], "mode": "value", "type": "uuid", "required": true},
+            {"name": "yes", "flags": ["--yes"], "mode": "constant", "default": false, "constant": true, "help": "do not ask for confirmation"}
+          ]
+        },
+        "tag": {
+          "summary": "add or remove a document's tags, or replace them with --set; prints the document's tags",
+          "actions": [
+            {"name": "help", "flags": ["-h", "--help"], "mode": "help", "help": "show this help message and exit"},
+            {"name": "api_url", "flags": ["--api-url"], "mode": "value", "help": "engine URL (overrides REMEMBER_API_URL and the stored file)"},
+            {"name": "api_key", "flags": ["--api-key"], "mode": "value", "help": "API key (overrides REMEMBER_API_KEY and the stored file)"},
+            {"name": "project", "flags": ["--project"], "mode": "value", "help": "project id or name for a signed key (overrides REMEMBER_PROJECT)"},
+            {"name": "timeout", "flags": ["--timeout"], "mode": "value", "type": "number", "help": "HTTP request timeout in seconds (overrides REMEMBER_TIMEOUT; default 300)"},
+            {"name": "json", "flags": ["--json"], "mode": "constant", "constant": true, "help": "emit machine-readable results and errors"},
+            {"name": "doc_id", "flags": [], "mode": "value", "type": "uuid", "required": true},
+            {"name": "add", "flags": ["--add"], "mode": "append", "default": [], "help": "a tag to add (repeatable)"},
+            {"name": "remove", "flags": ["--remove"], "mode": "append", "default": [], "help": "a tag to remove (repeatable)"},
+            {"name": "set", "flags": ["--set"], "mode": "append", "help": "the document's complete tag set (repeatable); excludes --add and --remove. --set '' clears the tags"}
+          ]
+        },
+        "section-history": {
+          "summary": "follow a keyed section across a document's versions",
+          "actions": [
+            {"name": "help", "flags": ["-h", "--help"], "mode": "help", "help": "show this help message and exit"},
+            {"name": "api_url", "flags": ["--api-url"], "mode": "value", "help": "engine URL (overrides REMEMBER_API_URL and the stored file)"},
+            {"name": "api_key", "flags": ["--api-key"], "mode": "value", "help": "API key (overrides REMEMBER_API_KEY and the stored file)"},
+            {"name": "project", "flags": ["--project"], "mode": "value", "help": "project id or name for a signed key (overrides REMEMBER_PROJECT)"},
+            {"name": "timeout", "flags": ["--timeout"], "mode": "value", "type": "number", "help": "HTTP request timeout in seconds (overrides REMEMBER_TIMEOUT; default 300)"},
+            {"name": "json", "flags": ["--json"], "mode": "constant", "constant": true, "help": "emit machine-readable results and errors"},
+            {"name": "doc_id", "flags": [], "mode": "value", "type": "uuid", "required": true},
+            {"name": "section_key", "flags": [], "mode": "value", "required": true},
+            {"name": "time", "flags": ["--time"], "mode": "value", "type": "json", "metavar": "JSON", "help": "time scope (default history)"},
+            {"name": "limit", "flags": ["--limit"], "mode": "value", "type": "integer", "default": 50, "help": "versions per page (1-200, default 50)"},
+            {"name": "cursor", "flags": ["--cursor"], "mode": "value", "help": "pass a previous page's next_cursor"}
+          ]
+        },
+        "references": {
+          "summary": "read incoming or outgoing references for a document, section or chunk",
+          "actions": [
+            {"name": "help", "flags": ["-h", "--help"], "mode": "help", "help": "show this help message and exit"},
+            {"name": "api_url", "flags": ["--api-url"], "mode": "value", "help": "engine URL (overrides REMEMBER_API_URL and the stored file)"},
+            {"name": "api_key", "flags": ["--api-key"], "mode": "value", "help": "API key (overrides REMEMBER_API_KEY and the stored file)"},
+            {"name": "project", "flags": ["--project"], "mode": "value", "help": "project id or name for a signed key (overrides REMEMBER_PROJECT)"},
+            {"name": "timeout", "flags": ["--timeout"], "mode": "value", "type": "number", "help": "HTTP request timeout in seconds (overrides REMEMBER_TIMEOUT; default 300)"},
+            {"name": "json", "flags": ["--json"], "mode": "constant", "constant": true, "help": "emit machine-readable results and errors"},
+            {"name": "doc_id", "flags": ["--doc-id"], "mode": "value", "type": "uuid"},
+            {"name": "chunk_id", "flags": ["--chunk-id"], "mode": "value", "type": "uuid"},
+            {"name": "section_key", "flags": ["--section-key"], "mode": "value", "help": "only this section and its descendants (requires --doc-id)"},
+            {"name": "direction", "flags": ["--direction"], "mode": "value", "default": "both", "choices": ["incoming", "outgoing", "both"]},
+            {"name": "kind", "flags": ["--kind"], "mode": "append", "choices": ["cites", "links_to", "attaches", "replies_to", "refers_to", "amends", "implements"], "help": "reference kind to keep (repeatable)"},
+            {"name": "time", "flags": ["--time"], "mode": "value", "type": "json", "metavar": "JSON", "help": "select source versions by time"},
+            {"name": "limit", "flags": ["--limit"], "mode": "value", "type": "integer", "default": 50, "help": "references per page (1-200, default 50)"},
+            {"name": "cursor", "flags": ["--cursor"], "mode": "value", "help": "pass a previous page's next_cursor"}
+          ],
+          "groups": [
+            {"required": true, "flags": ["--doc-id", "--chunk-id"]}
+          ]
+        },
+        "reference-generations": {
+          "summary": "list a version's reference generations and their statuses",
+          "actions": [
+            {"name": "help", "flags": ["-h", "--help"], "mode": "help", "help": "show this help message and exit"},
+            {"name": "api_url", "flags": ["--api-url"], "mode": "value", "help": "engine URL (overrides REMEMBER_API_URL and the stored file)"},
+            {"name": "api_key", "flags": ["--api-key"], "mode": "value", "help": "API key (overrides REMEMBER_API_KEY and the stored file)"},
+            {"name": "project", "flags": ["--project"], "mode": "value", "help": "project id or name for a signed key (overrides REMEMBER_PROJECT)"},
+            {"name": "timeout", "flags": ["--timeout"], "mode": "value", "type": "number", "help": "HTTP request timeout in seconds (overrides REMEMBER_TIMEOUT; default 300)"},
+            {"name": "json", "flags": ["--json"], "mode": "constant", "constant": true, "help": "emit machine-readable results and errors"},
+            {"name": "doc_id", "flags": [], "mode": "value", "type": "uuid", "required": true},
+            {"name": "version_id", "flags": [], "mode": "value", "type": "uuid", "required": true}
+          ]
+        },
+        "set-references": {
+          "summary": "replace a version's complete set of supplied references",
+          "actions": [
+            {"name": "help", "flags": ["-h", "--help"], "mode": "help", "help": "show this help message and exit"},
+            {"name": "api_url", "flags": ["--api-url"], "mode": "value", "help": "engine URL (overrides REMEMBER_API_URL and the stored file)"},
+            {"name": "api_key", "flags": ["--api-key"], "mode": "value", "help": "API key (overrides REMEMBER_API_KEY and the stored file)"},
+            {"name": "project", "flags": ["--project"], "mode": "value", "help": "project id or name for a signed key (overrides REMEMBER_PROJECT)"},
+            {"name": "timeout", "flags": ["--timeout"], "mode": "value", "type": "number", "help": "HTTP request timeout in seconds (overrides REMEMBER_TIMEOUT; default 300)"},
+            {"name": "json", "flags": ["--json"], "mode": "constant", "constant": true, "help": "emit machine-readable results and errors"},
+            {"name": "doc_id", "flags": [], "mode": "value", "type": "uuid", "required": true},
+            {"name": "version_id", "flags": [], "mode": "value", "type": "uuid", "required": true},
+            {"name": "file", "flags": [], "mode": "value", "required": true, "help": "NDJSON file with one reference per line"}
+          ]
+        },
+        "set-effective-periods": {
+          "summary": "replace a version's complete set of effective periods",
+          "actions": [
+            {"name": "help", "flags": ["-h", "--help"], "mode": "help", "help": "show this help message and exit"},
+            {"name": "api_url", "flags": ["--api-url"], "mode": "value", "help": "engine URL (overrides REMEMBER_API_URL and the stored file)"},
+            {"name": "api_key", "flags": ["--api-key"], "mode": "value", "help": "API key (overrides REMEMBER_API_KEY and the stored file)"},
+            {"name": "project", "flags": ["--project"], "mode": "value", "help": "project id or name for a signed key (overrides REMEMBER_PROJECT)"},
+            {"name": "timeout", "flags": ["--timeout"], "mode": "value", "type": "number", "help": "HTTP request timeout in seconds (overrides REMEMBER_TIMEOUT; default 300)"},
+            {"name": "json", "flags": ["--json"], "mode": "constant", "constant": true, "help": "emit machine-readable results and errors"},
+            {"name": "doc_id", "flags": [], "mode": "value", "type": "uuid", "required": true},
+            {"name": "version_id", "flags": [], "mode": "value", "type": "uuid", "required": true},
+            {"name": "periods", "flags": ["--periods"], "mode": "value", "type": "json", "required": true, "metavar": "JSON", "help": "array of objects with effective_from and optional effective_until"}
+          ]
+        },
+        "clear-effective-periods": {
+          "summary": "retract all declared effective periods for a document",
+          "actions": [
+            {"name": "help", "flags": ["-h", "--help"], "mode": "help", "help": "show this help message and exit"},
+            {"name": "api_url", "flags": ["--api-url"], "mode": "value", "help": "engine URL (overrides REMEMBER_API_URL and the stored file)"},
+            {"name": "api_key", "flags": ["--api-key"], "mode": "value", "help": "API key (overrides REMEMBER_API_KEY and the stored file)"},
+            {"name": "project", "flags": ["--project"], "mode": "value", "help": "project id or name for a signed key (overrides REMEMBER_PROJECT)"},
+            {"name": "timeout", "flags": ["--timeout"], "mode": "value", "type": "number", "help": "HTTP request timeout in seconds (overrides REMEMBER_TIMEOUT; default 300)"},
+            {"name": "json", "flags": ["--json"], "mode": "constant", "constant": true, "help": "emit machine-readable results and errors"},
+            {"name": "doc_id", "flags": [], "mode": "value", "type": "uuid", "required": true}
+          ]
+        }
+      },
+      "subcommandDestination": "documents_command"
+    },
+    "forget": {
+      "summary": "follow document forgets",
+      "actions": [
+        {"name": "help", "flags": ["-h", "--help"], "mode": "help", "help": "show this help message and exit"},
+        {"name": "json", "flags": ["--json"], "mode": "constant", "constant": true, "help": "emit machine-readable results and errors"}
+      ],
+      "children": {
+        "list": {
+          "summary": "every forget record, oldest first",
+          "actions": [
+            {"name": "help", "flags": ["-h", "--help"], "mode": "help", "help": "show this help message and exit"},
+            {"name": "api_url", "flags": ["--api-url"], "mode": "value", "help": "engine URL (overrides REMEMBER_API_URL and the stored file)"},
+            {"name": "api_key", "flags": ["--api-key"], "mode": "value", "help": "API key (overrides REMEMBER_API_KEY and the stored file)"},
+            {"name": "project", "flags": ["--project"], "mode": "value", "help": "project id or name for a signed key (overrides REMEMBER_PROJECT)"},
+            {"name": "timeout", "flags": ["--timeout"], "mode": "value", "type": "number", "help": "HTTP request timeout in seconds (overrides REMEMBER_TIMEOUT; default 300)"},
+            {"name": "json", "flags": ["--json"], "mode": "constant", "constant": true, "help": "emit machine-readable results and errors"}
+          ]
+        },
+        "status": {
+          "summary": "one forget record and its progress",
+          "actions": [
+            {"name": "help", "flags": ["-h", "--help"], "mode": "help", "help": "show this help message and exit"},
+            {"name": "api_url", "flags": ["--api-url"], "mode": "value", "help": "engine URL (overrides REMEMBER_API_URL and the stored file)"},
+            {"name": "api_key", "flags": ["--api-key"], "mode": "value", "help": "API key (overrides REMEMBER_API_KEY and the stored file)"},
+            {"name": "project", "flags": ["--project"], "mode": "value", "help": "project id or name for a signed key (overrides REMEMBER_PROJECT)"},
+            {"name": "timeout", "flags": ["--timeout"], "mode": "value", "type": "number", "help": "HTTP request timeout in seconds (overrides REMEMBER_TIMEOUT; default 300)"},
+            {"name": "json", "flags": ["--json"], "mode": "constant", "constant": true, "help": "emit machine-readable results and errors"},
+            {"name": "forget_id", "flags": [], "mode": "value", "type": "uuid", "required": true}
+          ]
+        }
+      },
+      "subcommandDestination": "forget_command"
+    },
+    "tags": {
+      "summary": "list, create, update or delete tags",
+      "actions": [
+        {"name": "help", "flags": ["-h", "--help"], "mode": "help", "help": "show this help message and exit"},
+        {"name": "json", "flags": ["--json"], "mode": "constant", "constant": true, "help": "emit machine-readable results and errors"}
+      ],
+      "children": {
+        "list": {
+          "summary": "the registered tags, as JSON",
+          "actions": [
+            {"name": "help", "flags": ["-h", "--help"], "mode": "help", "help": "show this help message and exit"},
+            {"name": "api_url", "flags": ["--api-url"], "mode": "value", "help": "engine URL (overrides REMEMBER_API_URL and the stored file)"},
+            {"name": "api_key", "flags": ["--api-key"], "mode": "value", "help": "API key (overrides REMEMBER_API_KEY and the stored file)"},
+            {"name": "project", "flags": ["--project"], "mode": "value", "help": "project id or name for a signed key (overrides REMEMBER_PROJECT)"},
+            {"name": "timeout", "flags": ["--timeout"], "mode": "value", "type": "number", "help": "HTTP request timeout in seconds (overrides REMEMBER_TIMEOUT; default 300)"},
+            {"name": "json", "flags": ["--json"], "mode": "constant", "constant": true, "help": "emit machine-readable results and errors"},
+            {"name": "query", "flags": ["--query"], "mode": "value", "help": "only tags whose name or description contains this"}
+          ]
+        },
+        "create": {
+          "summary": "register a tag before using it",
+          "actions": [
+            {"name": "help", "flags": ["-h", "--help"], "mode": "help", "help": "show this help message and exit"},
+            {"name": "api_url", "flags": ["--api-url"], "mode": "value", "help": "engine URL (overrides REMEMBER_API_URL and the stored file)"},
+            {"name": "api_key", "flags": ["--api-key"], "mode": "value", "help": "API key (overrides REMEMBER_API_KEY and the stored file)"},
+            {"name": "project", "flags": ["--project"], "mode": "value", "help": "project id or name for a signed key (overrides REMEMBER_PROJECT)"},
+            {"name": "timeout", "flags": ["--timeout"], "mode": "value", "type": "number", "help": "HTTP request timeout in seconds (overrides REMEMBER_TIMEOUT; default 300)"},
+            {"name": "json", "flags": ["--json"], "mode": "constant", "constant": true, "help": "emit machine-readable results and errors"},
+            {"name": "name", "flags": [], "mode": "value", "required": true, "help": "the tag name, such as project:autoboard"},
+            {"name": "description", "flags": ["--description"], "mode": "value", "required": true, "help": "what the tag means and when to apply it, for agents"}
+          ]
+        },
+        "update": {
+          "summary": "rename or re-describe a tag; documents keep it",
+          "actions": [
+            {"name": "help", "flags": ["-h", "--help"], "mode": "help", "help": "show this help message and exit"},
+            {"name": "api_url", "flags": ["--api-url"], "mode": "value", "help": "engine URL (overrides REMEMBER_API_URL and the stored file)"},
+            {"name": "api_key", "flags": ["--api-key"], "mode": "value", "help": "API key (overrides REMEMBER_API_KEY and the stored file)"},
+            {"name": "project", "flags": ["--project"], "mode": "value", "help": "project id or name for a signed key (overrides REMEMBER_PROJECT)"},
+            {"name": "timeout", "flags": ["--timeout"], "mode": "value", "type": "number", "help": "HTTP request timeout in seconds (overrides REMEMBER_TIMEOUT; default 300)"},
+            {"name": "json", "flags": ["--json"], "mode": "constant", "constant": true, "help": "emit machine-readable results and errors"},
+            {"name": "tag", "flags": [], "mode": "value", "required": true, "help": "the tag's name or id"},
+            {"name": "name", "flags": ["--name"], "mode": "value", "help": "the new name"},
+            {"name": "description", "flags": ["--description"], "mode": "value", "help": "the new description"}
+          ]
+        },
+        "delete": {
+          "summary": "delete a tag and remove it from every document",
+          "actions": [
+            {"name": "help", "flags": ["-h", "--help"], "mode": "help", "help": "show this help message and exit"},
+            {"name": "api_url", "flags": ["--api-url"], "mode": "value", "help": "engine URL (overrides REMEMBER_API_URL and the stored file)"},
+            {"name": "api_key", "flags": ["--api-key"], "mode": "value", "help": "API key (overrides REMEMBER_API_KEY and the stored file)"},
+            {"name": "project", "flags": ["--project"], "mode": "value", "help": "project id or name for a signed key (overrides REMEMBER_PROJECT)"},
+            {"name": "timeout", "flags": ["--timeout"], "mode": "value", "type": "number", "help": "HTTP request timeout in seconds (overrides REMEMBER_TIMEOUT; default 300)"},
+            {"name": "json", "flags": ["--json"], "mode": "constant", "constant": true, "help": "emit machine-readable results and errors"},
+            {"name": "tag", "flags": [], "mode": "value", "required": true, "help": "the tag's name or id"}
+          ]
+        }
+      },
+      "subcommandDestination": "tags_command"
+    },
+    "connectors": {
+      "summary": "manage deployment-side connectors",
+      "actions": [
+        {"name": "help", "flags": ["-h", "--help"], "mode": "help", "help": "show this help message and exit"},
+        {"name": "json", "flags": ["--json"], "mode": "constant", "constant": true, "help": "emit machine-readable results and errors"}
+      ],
+      "children": {
+        "list": {
+          "summary": "list connectors",
+          "actions": [
+            {"name": "help", "flags": ["-h", "--help"], "mode": "help", "help": "show this help message and exit"},
+            {"name": "api_url", "flags": ["--api-url"], "mode": "value", "help": "engine URL (overrides REMEMBER_API_URL and the stored file)"},
+            {"name": "api_key", "flags": ["--api-key"], "mode": "value", "help": "API key (overrides REMEMBER_API_KEY and the stored file)"},
+            {"name": "project", "flags": ["--project"], "mode": "value", "help": "project id or name for a signed key (overrides REMEMBER_PROJECT)"},
+            {"name": "timeout", "flags": ["--timeout"], "mode": "value", "type": "number", "help": "HTTP request timeout in seconds (overrides REMEMBER_TIMEOUT; default 300)"},
+            {"name": "json", "flags": ["--json"], "mode": "constant", "constant": true, "help": "emit machine-readable results and errors"}
+          ]
+        },
+        "add": {
+          "summary": "add connector configuration",
+          "actions": [
+            {"name": "help", "flags": ["-h", "--help"], "mode": "help", "help": "show this help message and exit"},
+            {"name": "api_url", "flags": ["--api-url"], "mode": "value", "help": "engine URL (overrides REMEMBER_API_URL and the stored file)"},
+            {"name": "api_key", "flags": ["--api-key"], "mode": "value", "help": "API key (overrides REMEMBER_API_KEY and the stored file)"},
+            {"name": "project", "flags": ["--project"], "mode": "value", "help": "project id or name for a signed key (overrides REMEMBER_PROJECT)"},
+            {"name": "timeout", "flags": ["--timeout"], "mode": "value", "type": "number", "help": "HTTP request timeout in seconds (overrides REMEMBER_TIMEOUT; default 300)"},
+            {"name": "json", "flags": ["--json"], "mode": "constant", "constant": true, "help": "emit machine-readable results and errors"},
+            {"name": "kind", "flags": [], "mode": "value", "required": true},
+            {"name": "name", "flags": ["--name"], "mode": "value", "required": true},
+            {"name": "config", "flags": ["--config"], "mode": "append", "default": [], "metavar": "KEY=VALUE"},
+            {"name": "credential_ref", "flags": ["--credential-ref"], "mode": "value"}
+          ]
+        },
+        "pause": {
+          "summary": "pause a connector",
+          "actions": [
+            {"name": "help", "flags": ["-h", "--help"], "mode": "help", "help": "show this help message and exit"},
+            {"name": "api_url", "flags": ["--api-url"], "mode": "value", "help": "engine URL (overrides REMEMBER_API_URL and the stored file)"},
+            {"name": "api_key", "flags": ["--api-key"], "mode": "value", "help": "API key (overrides REMEMBER_API_KEY and the stored file)"},
+            {"name": "project", "flags": ["--project"], "mode": "value", "help": "project id or name for a signed key (overrides REMEMBER_PROJECT)"},
+            {"name": "timeout", "flags": ["--timeout"], "mode": "value", "type": "number", "help": "HTTP request timeout in seconds (overrides REMEMBER_TIMEOUT; default 300)"},
+            {"name": "json", "flags": ["--json"], "mode": "constant", "constant": true, "help": "emit machine-readable results and errors"},
+            {"name": "connector_id", "flags": [], "mode": "value", "type": "uuid", "required": true}
+          ]
+        },
+        "status": {
+          "summary": "show connector status",
+          "actions": [
+            {"name": "help", "flags": ["-h", "--help"], "mode": "help", "help": "show this help message and exit"},
+            {"name": "api_url", "flags": ["--api-url"], "mode": "value", "help": "engine URL (overrides REMEMBER_API_URL and the stored file)"},
+            {"name": "api_key", "flags": ["--api-key"], "mode": "value", "help": "API key (overrides REMEMBER_API_KEY and the stored file)"},
+            {"name": "project", "flags": ["--project"], "mode": "value", "help": "project id or name for a signed key (overrides REMEMBER_PROJECT)"},
+            {"name": "timeout", "flags": ["--timeout"], "mode": "value", "type": "number", "help": "HTTP request timeout in seconds (overrides REMEMBER_TIMEOUT; default 300)"},
+            {"name": "json", "flags": ["--json"], "mode": "constant", "constant": true, "help": "emit machine-readable results and errors"},
+            {"name": "connector_id", "flags": [], "mode": "value", "type": "uuid", "required": true}
+          ]
+        }
+      },
+      "subcommandDestination": "connector_command"
+    },
+    "mcp": {
+      "summary": "serve memory tools over MCP (stdio or HTTP), or bridge to a remote MCP URL",
+      "actions": [
+        {"name": "help", "flags": ["-h", "--help"], "mode": "help", "help": "show this help message and exit"},
+        {"name": "api_url", "flags": ["--api-url"], "mode": "value", "help": "engine URL (overrides REMEMBER_API_URL and the stored file)"},
+        {"name": "api_key", "flags": ["--api-key"], "mode": "value", "help": "API key (overrides REMEMBER_API_KEY and the stored file)"},
+        {"name": "project", "flags": ["--project"], "mode": "value", "help": "project id or name for a signed key (overrides REMEMBER_PROJECT)"},
+        {"name": "timeout", "flags": ["--timeout"], "mode": "value", "type": "number", "help": "HTTP request timeout in seconds (overrides REMEMBER_TIMEOUT; default 300)"},
+        {"name": "json", "flags": ["--json"], "mode": "constant", "constant": true, "help": "emit machine-readable results and errors"},
+        {"name": "read_only", "flags": ["--read-only"], "mode": "constant", "default": false, "constant": true, "help": "omit and refuse every tool that changes memory"},
+        {"name": "transport", "flags": ["--transport"], "mode": "value", "default": "stdio", "choices": ["stdio", "http"], "help": "stdio (default) or Streamable HTTP; http is engine mode only"},
+        {"name": "bind", "flags": ["--bind"], "mode": "value", "default": "127.0.0.1:8765", "help": "loopback HOST:PORT for --transport http (default 127.0.0.1:8765)"},
+        {"name": "layers", "flags": ["--layers"], "mode": "value", "type": "layers", "help": "comma-separated processing layers this session may read (sources,claims,facts; default every layer the deployment serves); engine mode only (D143)"},
+        {"name": "remote_url", "flags": ["--remote-url"], "mode": "value", "help": "relay stdio to this remote MCP URL (overrides REMEMBER_MCP_URL)"}
+      ]
+    },
+    "login": {
+      "summary": "sign in with the device grant and store one key",
+      "actions": [
+        {"name": "help", "flags": ["-h", "--help"], "mode": "help", "help": "show this help message and exit"},
+        {"name": "json", "flags": ["--json"], "mode": "constant", "constant": true, "help": "emit machine-readable results and errors"},
+        {"name": "issuer", "flags": ["--issuer"], "mode": "value", "help": "key issuer URL (default: REMEMBER_ISSUER, else https://remember.dev)"}
+      ]
+    },
+    "logout": {
+      "summary": "revoke the stored key and remove it",
+      "actions": [
+        {"name": "help", "flags": ["-h", "--help"], "mode": "help", "help": "show this help message and exit"},
+        {"name": "json", "flags": ["--json"], "mode": "constant", "constant": true, "help": "emit machine-readable results and errors"}
+      ]
+    },
+    "mount": {
+      "summary": "mount a remember.dev project's corpus read-only (requires mountable)",
+      "actions": [
+        {"name": "help", "flags": ["-h", "--help"], "mode": "help", "help": "show this help message and exit"},
+        {"name": "json", "flags": ["--json"], "mode": "constant", "constant": true, "help": "emit machine-readable results and errors"},
+        {"name": "directory", "flags": [], "mode": "value", "required": true, "metavar": "DIR", "help": "existing mount directory"},
+        {"name": "api_key", "flags": ["--api-key"], "mode": "value", "help": "remember.dev key (overrides REMEMBER_API_KEY and stored key)"},
+        {"name": "project", "flags": ["--project"], "mode": "value", "help": "project id or name (overrides REMEMBER_PROJECT and stored default)"}
+      ],
+      "description": "Mount the remember.dev corpus read-only using the signed key's org and selected project. Requires memory:read on the project. Prints JSON events, including the session_id when mounted, and stays in the foreground until unmounted. Use 'remember unmount DIR' in another terminal to stop it. Install mountable with 'npm install --global --ignore-scripts mountable-cli' or 'uv tool install mountable'."
+    },
+    "unmount": {
+      "summary": "unmount DIR using mountable; no new ticket or sign-in required",
+      "actions": [
+        {"name": "help", "flags": ["-h", "--help"], "mode": "help", "help": "show this help message and exit"},
+        {"name": "json", "flags": ["--json"], "mode": "constant", "constant": true, "help": "emit machine-readable results and errors"},
+        {"name": "directory", "flags": [], "mode": "value", "required": true, "metavar": "DIR", "help": "directory to unmount"}
+      ]
+    },
+    "setup": {
+      "summary": "bootstrap AI coding harnesses for Remember",
+      "actions": [
+        {"name": "help", "flags": ["-h", "--help"], "mode": "help", "help": "show this help message and exit"},
+        {"name": "json", "flags": ["--json"], "mode": "constant", "constant": true, "help": "emit machine-readable results and errors"},
+        {"name": "target_env", "flags": ["--cloud"], "mode": "constant", "constant": "cloud", "help": "configure for remember.dev (or the --issuer); signs in first if needed"},
+        {"name": "target_env", "flags": ["--self-hosted"], "mode": "constant", "constant": "self_hosted", "help": "configure for a self-hosted engine (default http://127.0.0.1:8000)"},
+        {"name": "api_url", "flags": ["--api-url"], "mode": "value", "help": "the self-hosted engine URL (implies --self-hosted)"},
+        {"name": "mcp_url", "flags": ["--mcp-url"], "mode": "value", "help": "a self-hosted `remember mcp --transport http` URL for agents that take remote entries (implies --self-hosted)"},
+        {"name": "issuer", "flags": ["--issuer"], "mode": "value", "help": "key issuer URL with --cloud (default: REMEMBER_ISSUER, else https://remember.dev)"},
+        {"name": "headless", "flags": ["--headless"], "mode": "constant", "default": false, "constant": true, "help": "no browser sign-in: agents send the key from REMEMBER_API_KEY (default when CI is set)"},
+        {"name": "api_key", "flags": ["--api-key"], "mode": "value", "help": "the self-hosted engine's key, stored in the owner-only credential file"},
+        {"name": "agent", "flags": ["--agent"], "mode": "value", "default": "all", "choices": ["cursor", "claude", "codex", "agy", "all"], "help": "target specific harness (auto-detects all present if omitted)"},
+        {"name": "cwd", "flags": ["--dir"], "mode": "value", "help": "target project directory (default: current working directory)"},
+        {"name": "dry_run", "flags": ["--dry-run"], "mode": "constant", "default": false, "constant": true, "help": "preview file modifications without writing"}
+      ]
+    },
+    "doctor": {
+      "summary": "verify installation, credentials, connectivity, and harnesses",
+      "actions": [
+        {"name": "help", "flags": ["-h", "--help"], "mode": "help", "help": "show this help message and exit"},
+        {"name": "api_url", "flags": ["--api-url"], "mode": "value", "help": "engine URL (overrides REMEMBER_API_URL and the stored file)"},
+        {"name": "api_key", "flags": ["--api-key"], "mode": "value", "help": "API key (overrides REMEMBER_API_KEY and the stored file)"},
+        {"name": "project", "flags": ["--project"], "mode": "value", "help": "project id or name for a signed key (overrides REMEMBER_PROJECT)"},
+        {"name": "timeout", "flags": ["--timeout"], "mode": "value", "type": "number", "help": "HTTP request timeout in seconds (overrides REMEMBER_TIMEOUT; default 300)"},
+        {"name": "json", "flags": ["--json"], "mode": "constant", "constant": true, "help": "emit machine-readable results and errors"}
+      ]
+    },
+    "whoami": {
+      "summary": "show the stored key's issuer, projects, permissions and expiry",
+      "actions": [
+        {"name": "help", "flags": ["-h", "--help"], "mode": "help", "help": "show this help message and exit"},
+        {"name": "json", "flags": ["--json"], "mode": "constant", "constant": true, "help": "emit machine-readable results and errors"}
+      ]
+    },
+    "switch": {
+      "summary": "set the default project for the stored key",
+      "actions": [
+        {"name": "help", "flags": ["-h", "--help"], "mode": "help", "help": "show this help message and exit"},
+        {"name": "json", "flags": ["--json"], "mode": "constant", "constant": true, "help": "emit machine-readable results and errors"},
+        {"name": "project", "flags": [], "mode": "value", "required": true, "help": "project id or name"}
+      ]
+    },
+    "projects": {
+      "summary": "manage remember.dev projects",
+      "actions": [
+        {"name": "help", "flags": ["-h", "--help"], "mode": "help", "help": "show this help message and exit"},
+        {"name": "json", "flags": ["--json"], "mode": "constant", "constant": true, "help": "emit machine-readable results and errors"}
+      ],
+      "children": {
+        "list": {
+          "summary": "list accessible projects",
+          "actions": [
+            {"name": "help", "flags": ["-h", "--help"], "mode": "help", "help": "show this help message and exit"},
+            {"name": "api_key", "flags": ["--api-key"], "mode": "value", "help": "signed account key (overrides REMEMBER_API_KEY and stored key)"},
+            {"name": "json", "flags": ["--json"], "mode": "constant", "constant": true, "help": "emit machine-readable results and errors"}
+          ]
+        },
+        "show": {
+          "summary": "show a project",
+          "actions": [
+            {"name": "help", "flags": ["-h", "--help"], "mode": "help", "help": "show this help message and exit"},
+            {"name": "api_key", "flags": ["--api-key"], "mode": "value", "help": "signed account key (overrides REMEMBER_API_KEY and stored key)"},
+            {"name": "json", "flags": ["--json"], "mode": "constant", "constant": true, "help": "emit machine-readable results and errors"},
+            {"name": "project_id", "flags": [], "mode": "value", "required": true, "metavar": "PROJECT_ID"}
+          ]
+        },
+        "create": {
+          "summary": "create a project and pay for activation",
+          "actions": [
+            {"name": "help", "flags": ["-h", "--help"], "mode": "help", "help": "show this help message and exit"},
+            {"name": "api_key", "flags": ["--api-key"], "mode": "value", "help": "signed account key (overrides REMEMBER_API_KEY and stored key)"},
+            {"name": "json", "flags": ["--json"], "mode": "constant", "constant": true, "help": "emit machine-readable results and errors"},
+            {"name": "name", "flags": ["--name"], "mode": "value", "required": true},
+            {"name": "monthly_cap", "flags": ["--monthly-cap"], "mode": "value", "metavar": "CREDITS"},
+            {"name": "idempotency_key", "flags": ["--idempotency-key"], "mode": "value", "help": "reuse this value to retry the same request"}
+          ]
+        },
+        "set-cap": {
+          "summary": "set or clear a project's monthly cap",
+          "actions": [
+            {"name": "help", "flags": ["-h", "--help"], "mode": "help", "help": "show this help message and exit"},
+            {"name": "api_key", "flags": ["--api-key"], "mode": "value", "help": "signed account key (overrides REMEMBER_API_KEY and stored key)"},
+            {"name": "json", "flags": ["--json"], "mode": "constant", "constant": true, "help": "emit machine-readable results and errors"},
+            {"name": "project_id", "flags": [], "mode": "value", "required": true, "metavar": "PROJECT_ID"},
+            {"name": "monthly_cap", "flags": ["--monthly-cap"], "mode": "value", "metavar": "CREDITS"},
+            {"name": "monthly_cap", "flags": ["--clear"], "mode": "constant"}
+          ],
+          "groups": [
+            {"required": true, "flags": ["--monthly-cap", "--clear"]}
+          ]
+        },
+        "activate": {
+          "summary": "activate an unpaid project",
+          "actions": [
+            {"name": "help", "flags": ["-h", "--help"], "mode": "help", "help": "show this help message and exit"},
+            {"name": "api_key", "flags": ["--api-key"], "mode": "value", "help": "signed account key (overrides REMEMBER_API_KEY and stored key)"},
+            {"name": "json", "flags": ["--json"], "mode": "constant", "constant": true, "help": "emit machine-readable results and errors"},
+            {"name": "project_id", "flags": [], "mode": "value", "required": true, "metavar": "PROJECT_ID"},
+            {"name": "idempotency_key", "flags": ["--idempotency-key"], "mode": "value", "help": "reuse this value to retry the same request"}
+          ]
+        }
+      },
+      "subcommandDestination": "projects_command"
+    },
+    "keys": {
+      "summary": "manage remember.dev API keys",
+      "actions": [
+        {"name": "help", "flags": ["-h", "--help"], "mode": "help", "help": "show this help message and exit"},
+        {"name": "json", "flags": ["--json"], "mode": "constant", "constant": true, "help": "emit machine-readable results and errors"}
+      ],
+      "children": {
+        "list": {
+          "summary": "list visible key metadata",
+          "actions": [
+            {"name": "help", "flags": ["-h", "--help"], "mode": "help", "help": "show this help message and exit"},
+            {"name": "api_key", "flags": ["--api-key"], "mode": "value", "help": "signed account key (overrides REMEMBER_API_KEY and stored key)"},
+            {"name": "json", "flags": ["--json"], "mode": "constant", "constant": true, "help": "emit machine-readable results and errors"}
+          ]
+        },
+        "create": {
+          "summary": "create a key and print its secret once",
+          "actions": [
+            {"name": "help", "flags": ["-h", "--help"], "mode": "help", "help": "show this help message and exit"},
+            {"name": "api_key", "flags": ["--api-key"], "mode": "value", "help": "signed account key (overrides REMEMBER_API_KEY and stored key)"},
+            {"name": "json", "flags": ["--json"], "mode": "constant", "constant": true, "help": "emit machine-readable results and errors"},
+            {"name": "name", "flags": ["--name"], "mode": "value", "required": true},
+            {"name": "permission", "flags": ["--permission"], "mode": "append", "metavar": "SCOPE", "help": "repeat for each permission"},
+            {"name": "projects", "flags": ["--project"], "mode": "append", "metavar": "PROJECT_ID", "help": "repeat for each covered project"},
+            {"name": "projects", "flags": ["--all-projects"], "mode": "constant", "constant": "org:*", "help": "cover every project in the organisation"},
+            {"name": "default_project", "flags": ["--default-project"], "mode": "value", "metavar": "PROJECT_ID"},
+            {"name": "lifetime_days", "flags": ["--lifetime-days"], "mode": "value", "type": "integer", "choices": [7, 30, 90, 180, 365]}
+          ],
+          "groups": [
+            {"required": false, "flags": ["--project", "--all-projects"]}
+          ]
+        },
+        "revoke": {
+          "summary": "revoke a key and its descendants",
+          "actions": [
+            {"name": "help", "flags": ["-h", "--help"], "mode": "help", "help": "show this help message and exit"},
+            {"name": "api_key", "flags": ["--api-key"], "mode": "value", "help": "signed account key (overrides REMEMBER_API_KEY and stored key)"},
+            {"name": "json", "flags": ["--json"], "mode": "constant", "constant": true, "help": "emit machine-readable results and errors"},
+            {"name": "key_id", "flags": [], "mode": "value", "required": true, "metavar": "KEY_ID"}
+          ]
+        }
+      },
+      "subcommandDestination": "keys_command"
+    }
+  },
+  "subcommandDestination": "command"
+}

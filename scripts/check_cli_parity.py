@@ -1,0 +1,692 @@
+"""Run the Python and TypeScript executables against the same CLI HTTP contracts."""
+
+from __future__ import annotations
+
+import argparse
+import base64
+from collections.abc import Iterator
+from contextlib import contextmanager
+from contextlib import suppress
+from http.server import BaseHTTPRequestHandler
+from http.server import ThreadingHTTPServer
+import json
+import os
+from pathlib import Path
+import select
+import shlex
+import signal
+import subprocess
+import sys
+from tempfile import TemporaryDirectory
+from threading import Thread
+from typing import Any
+from urllib.parse import parse_qs
+
+from check_client_api import CLI_COMMANDS
+from check_client_api import WireProbe
+from export_typescript_parity import ID
+from export_typescript_parity import OTHER_ID
+from export_typescript_parity import TARGET
+import httpx
+
+ROOT = Path(__file__).resolve().parents[1]
+NODE_CLI = ROOT / "packages/typescript-client/dist/cli.js"
+CREDENTIAL = "example-test-only-cli-key"
+
+
+@contextmanager
+def serve(probe: WireProbe) -> Iterator[str]:
+    """Expose the shared recorder to real HTTP clients in both runtimes."""
+
+    class Handler(BaseHTTPRequestHandler):
+        def answer(self) -> None:
+            size = int(self.headers.get("Content-Length", "0"))
+            request = httpx.Request(
+                self.command,  # type: ignore[arg-type]
+                "http://127.0.0.1" + self.path,
+                headers=dict(self.headers.items()),
+                content=self.rfile.read(size),
+            )
+            try:
+                response = probe.answer(request)
+            except httpx.RemoteProtocolError:
+                self.close_connection = True
+                return
+            self.send_response(response.status_code)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(response.content)))
+            if location := response.headers.get("location"):
+                self.send_header("Location", location)
+            self.end_headers()
+            self.wfile.write(response.content)
+
+        do_GET = do_POST = do_PATCH = do_PUT = do_DELETE = answer
+
+        def log_message(self, format: str, *args: object) -> None:  # noqa: A002
+            pass
+
+    with ThreadingHTTPServer(("127.0.0.1", 0), Handler) as server:
+        thread = Thread(target=server.serve_forever, kwargs={"poll_interval": 0.02})
+        thread.start()
+        try:
+            yield f"http://127.0.0.1:{server.server_port}"
+        finally:
+            server.shutdown()
+            thread.join()
+
+
+def environment(directory: Path) -> dict[str, str]:
+    """Keep actual user credentials and proxy configuration out of the smoke run."""
+    return {
+        **{
+            key: value
+            for key, value in os.environ.items()  # noqa: TID251 — isolate a subprocess environment
+            if not key.upper().startswith(("REMEMBER_", "REMEMBERSTACK_"))
+        },
+        "REMEMBER_CONFIG_DIR": str(directory),
+        "NO_PROXY": "127.0.0.1,localhost",
+        "PYTHONUTF8": "1",
+    }
+
+
+def invoke(
+    command: list[str], argv: list[str], env: dict[str, str]
+) -> subprocess.CompletedProcess[str]:
+    """Invoke an installed entry point without shell expansion."""
+    return subprocess.run(
+        [*command, *argv],
+        env=env,
+        stdin=subprocess.DEVNULL,
+        capture_output=True,
+        encoding="utf-8",
+        timeout=20,
+        check=False,
+    )
+
+
+def observed(process: subprocess.CompletedProcess[str]) -> tuple[int, Any, Any]:
+    """Compare machine values instead of JSON whitespace and cursor diagnostics."""
+    stdout = json.loads(process.stdout) if process.stdout else None
+    errors = [line for line in process.stderr.splitlines() if line.startswith("{")]
+    stderr = json.loads(errors[-1]) if errors else None
+    return process.returncode, stdout, stderr
+
+
+def traffic(probe: WireProbe) -> list[dict[str, Any]]:
+    """Compare method, path, repeated arguments, auth and body independently of header order."""
+    return [
+        {
+            "method": wire["method"],
+            "path": wire["path"],
+            "query": sorted(wire["query"], key=lambda pair: pair[0]),
+            "authorization": wire["headers"].get("authorization"),
+            "contentType": wire["contentType"],
+            "idempotencyKey": wire["headers"].get("idempotency-key"),
+            "body": wire["body"]
+            if wire["contentType"] == "application/json"
+            else wire["contentBase64"],
+        }
+        for wire, _, _ in probe.calls
+    ]
+
+
+def compare(
+    *,
+    commands: tuple[list[str], list[str]],
+    argv: list[str],
+    env: dict[str, str],
+    probe: WireProbe,
+    code: int,
+    expected_error: str | None = None,
+    account_origin: str | None = None,
+    key: str = CREDENTIAL,
+) -> None:
+    """Check result envelopes, exit status, primary request, and credential redaction."""
+    results = []
+    for command in commands:
+        probe.calls.clear()
+        if account_origin is None:
+            with serve(probe) as origin:
+                process = invoke(command, [*argv, "--api-url", origin], env)
+        else:
+            process = invoke(command, argv, env)
+        assert process.returncode == code, (
+            argv,
+            command[0],
+            process.stdout,
+            process.stderr,
+        )
+        assert key not in process.stderr, argv
+        output = observed(process)
+        if expected_error is not None:
+            assert output[1] is None and output[2]["error"]["code"] == expected_error, (
+                argv,
+                output,
+            )
+        request = traffic(probe)
+        assert request, argv
+        results.append((output, request))
+    assert results[0] == results[1], (argv, results)
+
+
+def memory_cases(
+    commands: tuple[list[str], list[str]], directory: Path, responses: dict[str, Any]
+) -> None:
+    """Exercise all tagged CLI routes plus the free-text query shortcut."""
+    upload = directory / "fixture.md"
+    upload.write_text("fixture", encoding="utf-8")
+    references = directory / "references.ndjson"
+    references.write_text(
+        '{"kind":"cites","target":{"source_kind":"file","source_ref":"fixture.md"}}\n',
+        encoding="utf-8",
+    )
+    env = {**environment(directory), "REMEMBER_API_KEY": CREDENTIAL}
+    cases = [
+        *CLI_COMMANDS.values(),
+        "query fixture",
+        "query text --combined fixture",
+        "connectors list",
+        "connectors add webhook --name fixture --config name=value",
+        "connectors pause {id}",
+        "connectors status {id}",
+    ]
+    for command in cases:
+        args = [
+            arg.format(id=ID, other_id=OTHER_ID, file=upload, references=references)
+            for arg in shlex.split(command)
+        ]
+        for refuses in (False, True):
+            compare(
+                commands=commands,
+                argv=["--json", *args] if refuses else [*args, "--json"],
+                env=env,
+                probe=WireProbe(responses=responses, refuses=refuses),
+                code=int(refuses),
+                expected_error="unauthorized" if refuses else None,
+            )
+    print(f"Memory CLI parity passed for {len(cases)} commands (success and HTTP 401).")
+
+
+def usage_cases(commands: tuple[list[str], list[str]], directory: Path) -> None:
+    """Ensure parsing and preflight refusals match before touching an API."""
+    env = environment(directory)
+    cases = (
+        ([], 2, "invalid_arguments"),
+        (["unknown-subcommand"], 2, "invalid_arguments"),
+        (["projects"], 2, "invalid_arguments"),
+        (["projects", "create"], 2, "invalid_arguments"),
+        (["deployment", "--timeout", "nan"], 1, "invalid_configuration"),
+        (["readiness", ID, "--poll-interval", "inf"], 2, "invalid_arguments"),
+        (
+            ["ingest", "sample.md", "--source-modified-at", "2026-01-01"],
+            2,
+            "invalid_arguments",
+        ),
+        (["query", "sql", "SELECT 1", "--parameters", "{}"], 2, "invalid_arguments"),
+        (["documents", "references"], 2, "invalid_arguments"),
+        (["documents", "forget", ID], 1, "confirmation_required"),
+        (["projects", "list"], 1, "missing_credentials"),
+        (["whoami"], 1, "missing_credentials"),
+        (["ops"], 1, "command_unavailable"),
+    )
+    for argv, status, code in cases:
+        results = [
+            observed(invoke(command, ["--json", *argv], env)) for command in commands
+        ]
+        for result in results:
+            assert (
+                result[0] == status
+                and result[1] is None
+                and result[2]["error"]["code"] == code
+            ), (argv, results)
+        assert results[0] == results[1], (argv, results)
+    for command in commands:
+        invalid_tag = observed(
+            invoke(
+                command,
+                ["documents", "search", "--tag", "dup", "--tag", "dup", "--json"],
+                env,
+            )
+        )
+        assert invalid_tag[0] == 2 and invalid_tag[1] is None, invalid_tag
+        assert invalid_tag[2]["error"]["code"] == "invalid_arguments"
+    print(f"CLI usage and preflight parity passed for {len(cases) + 1} cases.")
+
+
+def signed_fixture(issuer: str, key_id: str) -> str:
+    """Make an offline routing fixture. The test server is its only consumer."""
+    payload = {
+        "iss": issuer,
+        "org": "example-org",
+        "jti": key_id,
+        "projects": "org:*",
+        "permissions": ["account:read", "memory:read", "memory:write"],
+        "exp": 2_000_000_000,
+    }
+    encoded = (
+        base64.urlsafe_b64encode(json.dumps(payload).encode()).decode().rstrip("=")
+    )
+    return f"eyJhbGciOiJFZERTQSJ9.{encoded}.fixture"
+
+
+class IssuerProbe(WireProbe):
+    """Serve the issuer's published routes with deterministic local responses."""
+
+    origin: str
+    revoked: list[str]
+    fixtures = {
+        "/account/v1/orgs/example-org/projects": {"projects": []},
+        f"/account/v1/orgs/example-org/projects/{ID}": {"id": ID, "name": "fixture"},
+        f"/account/v1/orgs/example-org/projects/{ID}/spend-cap": {
+            "project_id": ID,
+            "monthly_subcap_credits": "4",
+        },
+        "/account/v1/orgs/example-org/keys": {"keys": []},
+        "/account/v1/keys/self": {"id": "test-key", "projects": "org:*"},
+    }
+
+    def __init__(self) -> None:
+        super().__init__(responses={}, refuses=False)
+        self.revoked = []
+        self.token_key_id = "test-key"
+        self.refuse_revocation = False
+        self.drop_token_once = False
+        self.rate_limit_identity = False
+        self.redirect_device = False
+
+    def answer(self, request: httpx.Request) -> httpx.Response:
+        path = request.url.path
+        if path == "/.well-known/oauth-authorization-server":
+            return httpx.Response(
+                200,
+                json={
+                    "issuer": self.origin,
+                    "device_authorization_endpoint": self.origin + "/device",
+                    "token_endpoint": self.origin + "/token",
+                    "revocation_endpoint": self.origin + "/revoke",
+                    "remember_account_endpoint": self.origin + "/account",
+                    "remember_project_endpoint": self.origin + "/project",
+                },
+            )
+        if path == "/device":
+            if self.redirect_device:
+                return httpx.Response(
+                    302,
+                    headers={
+                        "location": self.origin.replace("127.0.0.1", "localhost")
+                        + "/device"
+                    },
+                )
+            assert parse_qs(request.content.decode()) == {"client_id": ["remember-cli"]}
+            return httpx.Response(
+                200,
+                json={
+                    "device_code": "only-for-local-tests",
+                    "user_code": "TEST-CODE",
+                    "verification_uri": self.origin + "/approve",
+                    "expires_in": 15,
+                    "interval": 1,
+                },
+            )
+        if path == "/token":
+            if self.drop_token_once:
+                self.drop_token_once = False
+                raise httpx.RemoteProtocolError(
+                    "fixture disconnected before sending headers"
+                )
+            assert parse_qs(request.content.decode()) == {
+                "client_id": ["remember-cli"],
+                "device_code": ["only-for-local-tests"],
+                "grant_type": ["urn:ietf:params:oauth:grant-type:device_code"],
+            }
+            return httpx.Response(
+                200,
+                json={
+                    "token_type": "Bearer",
+                    "access_token": signed_fixture(self.origin, self.token_key_id),
+                    "default_project": ID,
+                },
+            )
+        if path == "/revoke":
+            vals = parse_qs(request.content.decode())
+            assert vals["client_id"] == ["remember-cli"]
+            if self.refuse_revocation:
+                return httpx.Response(503, json={})
+            self.revoked.extend(vals["token"])
+            return httpx.Response(200, json={})
+        if path == "/project":
+            return httpx.Response(
+                200, json={"api_url": self.origin, "project": ID, "name": "fixture"}
+            )
+        if path == "/account/v1/orgs/example-org/mount-sessions":
+            assert (
+                request.headers.get("authorization")
+                == f"Bearer {signed_fixture(self.origin, 'test-key')}"
+            )
+            body = json.loads(request.content)
+            assert body["project_id"] == ID and body["idempotency_key"]
+            return httpx.Response(
+                201,
+                json={
+                    "session_id": "fixture-mount-session",
+                    "ticket": "fixture-private-ticket",
+                    "expires_at": "2032-01-01T00:00:00Z",
+                },
+            )
+        if path == "/account/v1/keys/self" and self.rate_limit_identity:
+            key = signed_fixture(self.origin, "test-key")
+            return httpx.Response(429, json={"detail": f"retry later: {key}"})
+        if path.startswith("/account/"):
+            assert (
+                request.headers.get("authorization")
+                == f"Bearer {signed_fixture(self.origin, 'test-key')}"
+            )
+            wire = {
+                "method": request.method,
+                "path": path,
+                "headers": request.headers,
+                "query": list(request.url.params.multi_items()),
+                "contentType": request.headers.get("Content-Type"),
+                "body": json.loads(request.content) if request.content else None,
+                "contentBase64": base64.b64encode(request.content).decode(),
+                "idempotencyKey": request.headers.get("Idempotency-Key"),
+            }
+            if self.refuses:
+                response = {"detail": "contract credential refused"}
+            elif request.method == "POST" and (
+                path.endswith("/projects") or path.endswith("/activation-checkout")
+            ):
+                assert wire["idempotencyKey"] == "fixture-order"
+                response = {
+                    "project": {"id": ID, "name": "fixture"},
+                    "payment": "credits",
+                    "requires_human_action": False,
+                }
+            elif request.method == "POST" and path.endswith("/keys"):
+                response = {"key": "new-key-returned-once", "id": ID}
+            elif request.method == "DELETE":
+                response = {"revoked": True}
+            else:
+                response = self.fixtures[path]
+            status = 401 if self.refuses else 200
+            self.calls.append((wire, response, status))
+            return httpx.Response(status, json=response)
+        return httpx.Response(404, json={"detail": "unknown fixture route"})
+
+
+def account_cases(commands: tuple[list[str], list[str]], directory: Path) -> None:
+    """Exercise project and key commands using a signed fixture, without storing it."""
+    probe = IssuerProbe()
+    with serve(probe) as origin:
+        probe.origin = origin
+        key = signed_fixture(origin, "test-key")
+        env = {**environment(directory), "REMEMBER_API_KEY": key}
+        cases = (
+            "projects list",
+            f"projects show {ID}",
+            "projects create --name fixture --monthly-cap 4 --idempotency-key fixture-order",
+            f"projects set-cap {ID} --monthly-cap 4",
+            f"projects activate {ID} --idempotency-key fixture-order",
+            "keys list",
+            f"keys create --name fixture --project {ID} --permission memory:read --default-project {ID} --lifetime-days 30",
+            f"keys revoke {ID}",
+        )
+        for case in cases:
+            for refuses in (False, True):
+                probe.refuses = refuses
+                compare(
+                    commands=commands,
+                    argv=[*shlex.split(case), "--json"],
+                    env=env,
+                    probe=probe,
+                    code=int(refuses),
+                    expected_error="unauthorized" if refuses else None,
+                    account_origin=origin,
+                    key=key,
+                )
+    print(
+        f"Account CLI parity passed for {len(cases)} commands (success and HTTP 401)."
+    )
+
+
+def device_cases(commands: tuple[list[str], list[str]], directory: Path) -> None:
+    """Verify Node sign-in and Python credential interoperability on POSIX."""
+    if sys.platform == "win32":
+        print(
+            "Device credential files require POSIX; API-key cases ran on this platform."
+        )
+        return
+    probe = IssuerProbe()
+    with serve(probe) as origin:
+        probe.origin = origin
+        key = signed_fixture(origin, "test-key")
+        identity = []
+        for index, command in enumerate(commands):
+            store = directory / f"credentials-{index}"
+            env = environment(store)
+            probe.drop_token_once = True
+            login = invoke(command, ["login", "--json", "--issuer", origin], env)
+            assert not probe.drop_token_once
+            receipt = observed(login)
+            assert receipt[0] == 0 and receipt[1]["key_id"] == "test-key", receipt
+            assert "Waiting for approval" in login.stderr and key not in (
+                login.stdout + login.stderr
+            )
+            assert (store / "credentials.json").stat().st_mode & 0o777 == 0o600
+            # Read and update the first client's credentials through the other CLI.
+            other = commands[1 - index]
+            switched = observed(invoke(other, ["switch", "--json", "fixture"], env))
+            assert switched == (0, {"project": ID, "name": "fixture"}, None), switched
+            who = observed(invoke(other, ["whoami", "--json"], env))
+            assert who[0] == 0 and who[1]["default_project"] == ID, who
+            if index == 0:
+                probe.rate_limit_identity = True
+                limited = invoke(other, ["whoami", "--json"], env)
+                probe.rate_limit_identity = False
+                assert limited.returncode == 0 and key not in limited.stderr
+                assert "[redacted]" in limited.stderr
+            removed = observed(invoke(other, ["logout", "--json"], env))
+            assert removed == (0, {"removed": True}, None), removed
+            assert not (store / "credentials.json").exists(), store
+            identity.append((receipt, who))
+        assert identity[0] == identity[1], identity
+        assert probe.revoked == [key, key], probe.revoked
+        probe.redirect_device = True
+        for command in commands:
+            env = environment(directory / "redirect")
+            error = observed(
+                invoke(command, ["login", "--issuer", origin, "--json"], env)
+            )
+            assert error[0] == 1 and error[1] is None, error
+            assert error[2]["error"]["code"] == "issuer_error", error
+            assert "cross-origin" in error[2]["error"]["detail"], error
+            assert not (Path(env["REMEMBER_CONFIG_DIR"]) / "credentials.json").exists()
+    print(
+        "Device sign-in, project switching, identity and revocation match across credential files."
+    )
+
+
+def credential_recovery(commands: tuple[list[str], list[str]], directory: Path) -> None:
+    """A cross-process recovery revokes the replaced key and keeps the new key live."""
+    if sys.platform == "win32":
+        return
+    probe = IssuerProbe()
+    with serve(probe) as origin:
+        probe.origin = origin
+        env = environment(directory / "rotation")
+        python, node = commands
+        argv = ["--json", "login", "--issuer", origin]
+        assert invoke(python, argv, env).returncode == 0
+        probe.token_key_id = "replacement-key"
+        probe.refuse_revocation = True
+        replacement = invoke(node, argv, env)
+        assert observed(replacement)[1]["key_id"] == "replacement-key", (
+            replacement.stderr
+        )
+        assert "could not be revoked yet" in replacement.stderr
+        journal = Path(env["REMEMBER_CONFIG_DIR"]) / "pending-revocation.json"
+        assert journal.is_file() and journal.stat().st_mode & 0o777 == 0o600
+        probe.refuse_revocation = False
+        # The next Python command should settle the journal written by Node.
+        assert invoke(python, ["--help"], env).returncode == 0
+        assert not journal.exists()
+        assert probe.revoked == [signed_fixture(origin, "test-key")]
+        assert observed(invoke(node, ["--json", "logout"], env)) == (
+            0,
+            {"removed": True},
+            None,
+        )
+        assert probe.revoked == [
+            signed_fixture(origin, key) for key in ["test-key", "replacement-key"]
+        ]
+    print("Python recovered a deferred revocation written by Node.")
+
+
+def mount_cases(commands: tuple[list[str], list[str]], directory: Path) -> None:
+    """Check that the CLI hands mountable a one-time stdin ticket and redacts it."""
+    if sys.platform == "win32":
+        return
+    executable = directory / "mountable"
+    executable.write_text(
+        """#!/bin/sh
+if [ "$1" = unmount ]; then exit 0; fi
+if [ "$1" != mount ] || [ "$2" != --ticket-stdin ] || [ "$3" != --json ]; then exit 90; fi
+IFS= read -r ticket
+if [ "$ticket" != fixture-private-ticket ]; then exit 91; fi
+trap 'printf "fixture mount cleanup finished\\n" >&2; exit 0' INT
+printf '{"event":"mounted","path":"%s","echo":"%s"}\n' "$4" "$ticket"
+printf '%s\\n' '{"diagnostic":"fixture-private-\\u0074icket"}' >&2
+if [ "$REMEMBER_TEST_MOUNT_INTERRUPT" = yes ]; then
+    while sleep 0.1; do :; done
+fi
+""",
+        encoding="utf-8",
+    )
+    executable.chmod(0o700)
+    probe = IssuerProbe()
+    with serve(probe) as origin:
+        probe.origin = origin
+        env = environment(directory)
+        env["PATH"] = str(directory) + os.pathsep + env["PATH"]
+        env["REMEMBER_API_KEY"] = signed_fixture(origin, "test-key")
+        env["REMEMBER_PROJECT"] = ID
+        for command in commands:
+            mounted = invoke(command, ["mount", "--json", str(directory)], env)
+            assert observed(mounted) == (
+                0,
+                {
+                    "event": "mounted",
+                    "path": str(directory.resolve()),
+                    "echo": "[redacted]",
+                    "session_id": "fixture-mount-session",
+                },
+                {"diagnostic": "[redacted]"},
+            ), mounted.stderr
+            assert observed(
+                invoke(command, ["unmount", "--json", str(directory)], env)
+            ) == (0, {"unmounted": True}, None)
+        # Signal only the parent. It owns the child until the child finishes cleanup.
+        env["REMEMBER_TEST_MOUNT_INTERRUPT"] = "yes"
+        with subprocess.Popen(
+            [*commands[1], "mount", "--json", str(directory)],
+            env=env,
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            encoding="utf-8",
+            start_new_session=True,
+        ) as process:
+            try:
+                assert process.stdout is not None
+                assert select.select([process.stdout], [], [], 10)[0], (
+                    "no mounted event"
+                )
+                assert json.loads(process.stdout.readline())["event"] == "mounted"
+                process.send_signal(signal.SIGINT)
+                stdout, stderr = process.communicate(timeout=10)
+                assert process.returncode == 130 and not stdout
+                assert "fixture mount cleanup finished" in stderr
+                assert (
+                    json.loads(stderr.splitlines()[-1])["error"]["code"]
+                    == "interrupted"
+                )
+            finally:
+                with suppress(ProcessLookupError):
+                    os.killpg(process.pid, signal.SIGKILL)
+    print(
+        "Mount and unmount parity passed with ticket redaction and foreground interrupt cleanup."
+    )
+
+
+def windows_mount_shim(node: list[str], directory: Path) -> None:
+    """Exercise npm's Windows mountable layout without evaluating its command shim."""
+    if sys.platform != "win32":
+        return
+    (directory / "mountable.cmd").write_text("@exit 97\n", encoding="utf-8")
+    package = directory / "node_modules/mountable-cli"
+    bin_path = package / "launcher/cli.cjs"
+    bin_path.parent.mkdir(parents=True)
+    (package / "package.json").write_text(
+        '{"name":"mountable-cli","bin":{"mountable":"launcher/cli.cjs"}}',
+        encoding="utf-8",
+    )
+    bin_path.write_text(
+        """const [command, useTicket, machine, path] = process.argv.slice(2);
+if (command !== "unmount") {
+  let ticket = "";
+  process.stdin.on("data", bytes => { ticket += bytes; });
+  process.stdin.on("end", () => {
+    if (useTicket !== "--ticket-stdin" || machine !== "--json" || ticket.trim() !== "fixture-private-ticket") {
+      process.exitCode = 91;
+      return;
+    }
+    console.log(JSON.stringify({event: "mounted", path}));
+  });
+}
+""",
+        encoding="utf-8",
+    )
+    probe = IssuerProbe()
+    with serve(probe) as origin:
+        probe.origin = origin
+        env = environment(directory)
+        env["PATH"] = str(directory) + os.pathsep + env["PATH"]
+        env["REMEMBER_API_KEY"] = signed_fixture(origin, "test-key")
+        env["REMEMBER_PROJECT"] = ID
+        result = observed(invoke(node, ["mount", "--json", str(directory)], env))
+        assert result == (
+            0,
+            {
+                "event": "mounted",
+                "path": str(directory.resolve()),
+                "session_id": "fixture-mount-session",
+            },
+            None,
+        ), result
+        assert observed(invoke(node, ["unmount", "--json", str(directory)], env)) == (
+            0,
+            {"unmounted": True},
+            None,
+        )
+    print("The Windows npm mountable launcher accepted the one-time stdin ticket.")
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--node-cli", type=Path, default=NODE_CLI)
+    args = parser.parse_args()
+    commands = ([sys.executable, "-m", "remember"], ["node", str(args.node_cli)])
+    with TemporaryDirectory(prefix="remember-cli-parity-") as temp:
+        directory = Path(temp)
+        responses = json.loads(TARGET.read_text(encoding="utf-8"))["responses"]
+        usage_cases(commands, directory)
+        memory_cases(commands, directory, responses)
+        account_cases(commands, directory)
+        device_cases(commands, directory)
+        credential_recovery(commands, directory)
+        mount_cases(commands, directory)
+        windows_mount_shim(commands[1], directory)
+
+
+if __name__ == "__main__":
+    main()

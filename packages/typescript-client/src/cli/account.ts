@@ -1,0 +1,66 @@
+import { AccountApi } from '../client';
+import { resolveConnection } from '../connection';
+import { MemoryApiError } from '../errors';
+import type { HttpTransport } from '../http';
+import type { Arguments } from './arguments';
+import { failure, json } from './output';
+
+type AccountCommand = (client: AccountApi, args: Arguments, machine: boolean) => Promise<void>;
+
+function projectActivation(result: Awaited<ReturnType<AccountApi['createProject']>>, machine: boolean): void {
+  if (machine) {
+    json(result);
+    return;
+  }
+  const { project, payment, checkout, requires_human_action: action } = result;
+  if (!project || typeof project.id !== 'string' || typeof project.name !== 'string') {
+    throw new MemoryApiError({ statusCode: 200, detail: 'Account API returned an invalid project' });
+  }
+  let message: string;
+  if (action === true) {
+    if (typeof checkout?.url !== 'string' || !checkout.url) {
+      throw new MemoryApiError({ statusCode: 200, detail: 'Account API returned an invalid project Checkout' });
+    }
+    message = `Checkout: ${checkout.url}\nA human must complete payment at this URL.`;
+  } else {
+    if (action !== false || (payment !== 'credits' && payment !== 'saved_card')) {
+      throw new MemoryApiError({ statusCode: 200, detail: 'Account API returned an invalid project activation payment' });
+    }
+    message = `Project activated. Paid ${payment === 'credits' ? "from the organisation's credit balance" : "with the organisation's saved card"}.`;
+  }
+  process.stdout.write(`Project: ${project.name} (${project.id})\n${message}\n`);
+}
+
+export const accountCommands: Readonly<Record<string, AccountCommand>> = {
+  'projects list': async (c, _a, machine) => json(await c.listProjects(), machine ? undefined : 2),
+  'projects show': async (c, a, machine) => json(await c.getProject({ projectId: a.get('project_id') }), machine ? undefined : 2),
+  'projects create': async (c, a, machine) => projectActivation(await c.createProject({
+    name: a.get('name'), monthlySubcapCredits: a.get('monthly_cap'), idempotencyKey: a.get('idempotency_key'),
+  }), machine),
+  'projects set-cap': async (c, a, machine) => json(await c.setProjectSpendCap({
+    projectId: a.get('project_id'), monthlySubcapCredits: a.get('monthly_cap') ?? null,
+  }), machine ? undefined : 2),
+  'projects activate': async (c, a, machine) => projectActivation(await c.startActivationCheckout({
+    projectId: a.get('project_id'), idempotencyKey: a.get('idempotency_key'),
+  }), machine),
+  'keys list': async (c, _a, machine) => json(await c.listKeys(), machine ? undefined : 2),
+  'keys create': async (c, a, machine) => {
+    const created = await c.createKey({
+      name: a.get('name'), permissions: a.get('permission'), projects: a.get('projects'),
+      defaultProjectId: a.get('default_project'), lifetimeDays: a.get('lifetime_days'),
+    });
+    if (typeof created.key !== 'string' || !created.key) {
+      throw new MemoryApiError({ statusCode: 201, detail: 'Account API returned no new key secret' });
+    }
+    if (machine) json(created);
+    else process.stdout.write(created.key + '\n');
+  },
+  'keys revoke': async (c, a, machine) => json(await c.revokeKey({ keyId: a.get('key_id') }), machine ? undefined : 2),
+};
+
+export async function runAccountCommand(a: Arguments, http: HttpTransport, machine: boolean): Promise<void> {
+  const connection = resolveConnection({ apiKey: a.get('api_key') });
+  if (!connection.key) throw failure('missing_credentials', 'This command needs a signed account key.', 'Run `remember login` or set REMEMBER_API_KEY.');
+  const account = new AccountApi({ connection, http, timeoutMs: 30000 });
+  await accountCommands[a.command]!(account, a, machine);
+}
