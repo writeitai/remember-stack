@@ -72,7 +72,11 @@ remember operations list
 <ClientTab client="python">
 
 ```python
-print(client.list_operations())
+from remember import Client
+
+memory = Client.from_env()
+for descriptor in memory.list_operations():
+    print(descriptor.name, descriptor.version, descriptor.result_contract)
 ```
 
 </ClientTab>
@@ -95,14 +99,6 @@ curl -s "$REMEMBER_API_URL/operations" \
 </ClientTab>
 
 </ClientTabs>
-
-```python
-from remember import Client
-
-memory = Client()
-for descriptor in memory.list_operations():
-    print(descriptor.name, descriptor.version, descriptor.result_contract)
-```
 
 ## POST /operations/\{name\}
 
@@ -192,7 +188,8 @@ Spend refusals are listed in
 <ClientTab client="cli">
 
 ```bash
-remember operations run facts_context --arg 'query=Who owns the billing migration?'
+remember operations run facts_context \
+  --arg 'query=Who owns the billing migration?' --arg 'time={"mode":"current"}'
 ```
 
 </ClientTab>
@@ -200,7 +197,11 @@ remember operations run facts_context --arg 'query=Who owns the billing migratio
 <ClientTab client="python">
 
 ```python
-print(client.facts_context("Who owns the billing migration?"))
+result = client.run_operation(
+    name="facts_context",
+    arguments={"query": "Who owns the billing migration?", "time": {"mode": "current"}},
+)
+print(result)
 ```
 
 </ClientTab>
@@ -208,7 +209,11 @@ print(client.facts_context("Who owns the billing migration?"))
 <ClientTab client="typescript">
 
 ```typescript
-console.log(await client.factsContext({ query: 'Who owns the billing migration?' }));
+const result = await client.runOperation({
+  name: 'facts_context',
+  arguments: { query: 'Who owns the billing migration?', time: { mode: 'current' } },
+});
+console.log(result);
 ```
 
 </ClientTab>
@@ -227,23 +232,8 @@ curl -s -X POST "$REMEMBER_API_URL/operations/facts_context" \
 
 </ClientTabs>
 
-```python
-from remember import Client
-
-memory = Client()
-
-# The generic form:
-result = memory.run_operation(
-    name="facts_context",
-    arguments={"query": "Who owns the billing migration?"},
-)
-
-# The named helpers:
-people = memory.resolve_entity("Dana")
-said = memory.claims_and_sources_context("billing migration cutover date")
-held = memory.facts_context("Who owns the billing migration?", hops=1)
-both = memory.combined_context("billing migration status", time={"mode": "current"})
-```
+For the other assured operations and their named SDK helpers, see
+[Assured operations](/docs/reference/assured-operations).
 
 `run_operation` returns an `Envelope`, or a `ContextBundleV2` when the body
 says `"contract": "ContextBundle/v2"`. All three context helpers accept

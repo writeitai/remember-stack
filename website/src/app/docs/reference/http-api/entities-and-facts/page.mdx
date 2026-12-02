@@ -91,7 +91,12 @@ remember resolve Dana
 <ClientTab client="python">
 
 ```python
-print(client.resolve(name="Dana"))
+from remember import Client
+
+memory = Client.from_env()
+envelope = memory.resolve(name="Dana")
+for candidate in envelope.entities:
+    print(candidate.entity_id, candidate.canonical_name, candidate.tier)
 ```
 
 </ClientTab>
@@ -115,15 +120,6 @@ curl -s -G "$REMEMBER_API_URL/resolve" \
 </ClientTab>
 
 </ClientTabs>
-
-```python
-from remember import Client
-
-memory = Client()
-envelope = memory.resolve(name="Dana")
-for candidate in envelope.entities:
-    print(candidate.entity_id, candidate.canonical_name, candidate.tier)
-```
 
 The assured operation [`resolve_entity`](/docs/reference/assured-operations#resolve_entity)
 runs the same resolution without `context_entity_ids`.
@@ -190,12 +186,14 @@ remember lookup relations --subject-entity-id "$JOHN_ID" --valid-at 2026-06-01T0
 <ClientTab client="python">
 
 ```python
-from datetime import datetime
+from datetime import datetime, UTC
+from remember import Client
 
-print(client.lookup_relations(
-    subject_entity_id="JOHN_ID",
-    valid_at=datetime.fromisoformat("2026-06-01T00:00:00Z"),
-))
+memory = Client.from_env()
+envelope = memory.lookup_relations(
+    subject_entity_id=john_id,
+    valid_at=datetime(2026, 6, 1, tzinfo=UTC),
+)
 ```
 
 </ClientTab>
@@ -220,17 +218,6 @@ curl -s -G "$REMEMBER_API_URL/lookup/relations" \
 </ClientTab>
 
 </ClientTabs>
-
-```python
-from datetime import datetime, UTC
-from remember import Client
-
-memory = Client()
-envelope = memory.lookup_relations(
-    subject_entity_id=john_id,
-    valid_at=datetime(2026, 6, 1, tzinfo=UTC),
-)
-```
 
 ## GET /lookup/observations
 
@@ -287,7 +274,9 @@ remember lookup observations "$BILLING_MIGRATION_ID" --property-query schedule -
 <ClientTab client="python">
 
 ```python
-print(client.lookup_observations(entity_id="BILLING_MIGRATION_ID", property_query="schedule", k=10))
+envelope = memory.lookup_observations(
+    entity_id=billing_migration_id, property_query="schedule", k=10
+)
 ```
 
 </ClientTab>
@@ -313,12 +302,6 @@ curl -s -G "$REMEMBER_API_URL/lookup/observations" \
 </ClientTab>
 
 </ClientTabs>
-
-```python
-envelope = memory.lookup_observations(
-    entity_id=billing_migration_id, property_query="schedule", k=10
-)
-```
 
 ## GET /hydrate/relation/\{relation_id\}
 
@@ -368,7 +351,7 @@ remember relation hydrate "$RELATION_ID"
 <ClientTab client="python">
 
 ```python
-print(client.hydrate_relation(relation_id="RELATION_ID"))
+envelope = memory.hydrate_relation(relation_id=relation_id)
 ```
 
 </ClientTab>
@@ -391,10 +374,6 @@ curl -s "$REMEMBER_API_URL/hydrate/relation/$RELATION_ID" \
 </ClientTab>
 
 </ClientTabs>
-
-```python
-envelope = memory.hydrate_relation(relation_id=relation_id)
-```
 
 ## GET /transcript/relation/\{relation_id\}
 
@@ -436,7 +415,9 @@ remember relation transcript "$RELATION_ID"
 <ClientTab client="python">
 
 ```python
-print(client.transcript_relation(relation_id="RELATION_ID"))
+envelope = memory.transcript_relation(relation_id=relation_id)
+for decision in envelope.transcript:
+    print(decision.decided_at, decision.outcome, decision.method)
 ```
 
 </ClientTab>
@@ -459,9 +440,3 @@ curl -s "$REMEMBER_API_URL/transcript/relation/$RELATION_ID" \
 </ClientTab>
 
 </ClientTabs>
-
-```python
-envelope = memory.transcript_relation(relation_id=relation_id)
-for decision in envelope.transcript:
-    print(decision.decided_at, decision.outcome, decision.method)
-```

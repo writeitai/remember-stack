@@ -170,6 +170,21 @@ restored bucket. A missing local mount does not invalidate a remote publish.
 For ordinary recall, require `pipeline`, `p1` and `live_graph`, and leave
 `p3` off unless you read the filesystem views.
 
+<ClientTabs>
+
+<ClientTab client="cli">
+
+```bash
+remember ingest notes/2026-04-28-standup.md \
+  --source-kind notes --source-ref notes/2026-04-28-standup.md
+# Use the version_id returned by ingest.
+remember readiness VERSION_ID --wait
+```
+
+</ClientTab>
+
+<ClientTab client="python">
+
 ```python
 import remember
 
@@ -182,6 +197,38 @@ with remember.Client() as memory:
     report = memory.wait_for_readiness([version.version_id])
     print(report.ready)
 ```
+
+</ClientTab>
+
+<ClientTab client="typescript">
+
+```typescript
+const version = await client.ingestFile({
+  filePath: 'notes/2026-04-28-standup.md',
+  sourceKind: 'notes',
+  sourceRef: 'notes/2026-04-28-standup.md',
+});
+const report = await client.waitForReadiness({ versionIds: [version.version_id] });
+console.log(report.ready);
+```
+
+</ClientTab>
+
+<ClientTab client="curl">
+
+```bash
+curl -fsS "$REMEMBER_API_URL/ingest" \
+  --url-query 'filename=2026-04-28-standup.md' --url-query 'mime=text/markdown' \
+  --url-query 'source_kind=notes' --url-query 'source_ref=notes/2026-04-28-standup.md' \
+  -H "Authorization: Bearer $REMEMBER_API_KEY" \
+  -H 'Content-Type: application/octet-stream' --data-binary @notes/2026-04-28-standup.md
+```
+
+Take the returned version ID to the [curl readiness example](/docs/guides/wait-for-readiness).
+
+</ClientTab>
+
+</ClientTabs>
 
 `wait_for_readiness` requires `pipeline`, `p1` and `live_graph` (add
 `require_p3=True` for `p3`). It checks every 15 seconds for up to 30

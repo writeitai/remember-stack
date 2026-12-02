@@ -154,7 +154,13 @@ remember documents section-history "$DOC_ID" per-diem
 <ClientTab client="python">
 
 ```python
-print(client.section_history(doc_id="DOC_ID", section_key="per-diem"))
+from remember import Client
+
+memory = Client.from_env()
+page = memory.section_history(doc_id=doc_id, section_key="per-diem")
+for row in page.rows:
+    changed = row.section.changed if row.section else None
+    print(row.version_key, row.status, changed)
 ```
 
 </ClientTab>
@@ -177,16 +183,6 @@ curl -s "$REMEMBER_API_URL/documents/$DOC_ID/sections/per-diem/history" \
 </ClientTab>
 
 </ClientTabs>
-
-```python
-from remember import Client
-
-memory = Client()
-page = memory.section_history(doc_id=doc_id, section_key="per-diem")
-for row in page.rows:
-    changed = row.section.changed if row.section else None
-    print(row.version_key, row.status, changed)
-```
 
 ## POST /documents/references
 
@@ -344,7 +340,14 @@ remember documents references --doc-id "$DOC_ID" --section-key approvals --direc
 <ClientTab client="python">
 
 ```python
-print(client.document_references(doc_id="DOC_ID", section_key="approvals", direction="outgoing", time={"mode": "overlap", "from": "2026-01-01T00:00:00Z", "to": "2026-12-31T00:00:00Z"}))
+page = memory.document_references(
+    doc_id=doc_id,
+    section_key="approvals",
+    direction="outgoing",
+    time={"mode": "overlap", "from": "2026-01-01T00:00:00Z", "to": "2026-12-31T00:00:00Z"},
+)
+for row in page.rows:
+    print(row.status, row.named_target.source_ref, row.target and row.target.applies_during)
 ```
 
 </ClientTab>
@@ -370,17 +373,6 @@ curl -s -X POST "$REMEMBER_API_URL/documents/references" \
 </ClientTab>
 
 </ClientTabs>
-
-```python
-page = memory.document_references(
-    doc_id=doc_id,
-    section_key="approvals",
-    direction="outgoing",
-    time={"mode": "overlap", "from": "2026-01-01T00:00:00Z", "to": "2026-12-31T00:00:00Z"},
-)
-for row in page.rows:
-    print(row.status, row.named_target.source_ref, row.target and row.target.applies_during)
-```
 
 References found in the text itself (links, citations) are not extracted
 yet; today every reference is one you [supplied](/docs/reference/http-api/ingest#put-documentsdoc_idversionsversion_idreferences).

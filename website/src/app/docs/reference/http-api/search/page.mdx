@@ -176,7 +176,12 @@ remember search claims "billing migration cutover date" --k 20
 <ClientTab client="python">
 
 ```python
-print(client.search_claims(query="billing migration cutover date", k=20))
+from remember import Client
+
+memory = Client.from_env()
+envelope = memory.search_claims(query="billing migration cutover date", k=20)
+for claim in envelope.evidence:
+    print(claim.claim_text, claim.document_title)
 ```
 
 </ClientTab>
@@ -201,15 +206,6 @@ curl -s -G "$REMEMBER_API_URL/search/claims" \
 </ClientTab>
 
 </ClientTabs>
-
-```python
-from remember import Client
-
-memory = Client()
-envelope = memory.search_claims(query="billing migration cutover date", k=20)
-for claim in envelope.evidence:
-    print(claim.claim_text, claim.document_title)
-```
 
 ## POST /search/claims
 
@@ -324,7 +320,9 @@ remember search chunks "rollback plan" --channel bm25
 <ClientTab client="python">
 
 ```python
-print(client.search_chunks(query="rollback plan", channel="bm25"))
+envelope = memory.search_chunks(query="rollback plan", channel="bm25")
+for chunk in envelope.chunks:
+    print(chunk.document_title, chunk.char_start, chunk.chunk_text[:80])
 ```
 
 </ClientTab>
@@ -349,12 +347,6 @@ curl -s -G "$REMEMBER_API_URL/search/chunks" \
 </ClientTab>
 
 </ClientTabs>
-
-```python
-envelope = memory.search_chunks(query="rollback plan", channel="bm25")
-for chunk in envelope.chunks:
-    print(chunk.document_title, chunk.char_start, chunk.chunk_text[:80])
-```
 
 ## POST /search/chunks
 
@@ -502,7 +494,7 @@ remember query adjacent-chunks "$CHUNK_ID" --window 2
 <ClientTab client="python">
 
 ```python
-print(client.adjacent_chunks(chunk_id="CHUNK_ID", window=2))
+envelope = memory.adjacent_chunks(chunk_id=chunk_id, window=2)
 ```
 
 </ClientTab>
@@ -525,10 +517,6 @@ curl -s "$REMEMBER_API_URL/chunks/$CHUNK_ID/adjacent?window=2" \
 </ClientTab>
 
 </ClientTabs>
-
-```python
-envelope = memory.adjacent_chunks(chunk_id=chunk_id, window=2)
-```
 
 ## POST /chunks/adjacent
 

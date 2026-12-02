@@ -327,7 +327,16 @@ remember ingest billing-migration.md --source-kind notes --source-ref specs/bill
 <ClientTab client="python">
 
 ```python
-print(client.ingest("billing-migration.md", source_kind="notes", source_ref="specs/billing-migration.md", versioning_mode="living"))
+from remember import Client
+
+memory = Client.from_env()
+version = memory.ingest(
+    "billing-migration.md",
+    source_kind="notes",
+    source_ref="specs/billing-migration.md",
+    versioning_mode="living",
+)
+print(version.version_id, version.created)
 ```
 
 </ClientTab>
@@ -352,19 +361,6 @@ curl -s -X POST "$REMEMBER_API_URL/ingest?filename=billing-migration.md&mime=tex
 </ClientTab>
 
 </ClientTabs>
-
-```python
-from remember import Client
-
-memory = Client()
-version = memory.ingest(
-    "billing-migration.md",
-    source_kind="notes",
-    source_ref="specs/billing-migration.md",
-    versioning_mode="living",
-)
-print(version.version_id, version.created)
-```
 
 `Client.ingest` accepts a path (string or `Path`) or bytes; with bytes, pass
 `filename`. It takes `mime` from the extension of the file's name (for
@@ -444,15 +440,16 @@ remember readiness 0f9e8d7c-6b5a-4c3d-2e1f-0a9b8c7d6e5f
 <ClientTab client="python">
 
 ```python
-from uuid import UUID
+from remember import Client, ReadinessRequirements
 
-from remember.models import ReadinessRequirements
-
-report = client.pipeline_readiness(
-    version_ids=(UUID("0f9e8d7c-6b5a-4c3d-2e1f-0a9b8c7d6e5f"),),
+memory = Client.from_env()
+report = memory.pipeline_readiness(
+    version_ids=(version.version_id,),
     require=ReadinessRequirements(pipeline=True, p1=True, live_graph=True, p3=False),
 )
-print(report)
+
+# Or poll until ready (pipeline, p1 and live_graph required; p3 optional):
+report = memory.wait_for_readiness([version.version_id])
 ```
 
 </ClientTab>
@@ -482,19 +479,6 @@ curl -s -X POST "$REMEMBER_API_URL/readiness?include_blockers=true" \
 </ClientTab>
 
 </ClientTabs>
-
-```python
-from remember import Client, ReadinessRequirements
-
-memory = Client()
-report = memory.pipeline_readiness(
-    version_ids=(version.version_id,),
-    require=ReadinessRequirements(pipeline=True, p1=True, live_graph=True, p3=False),
-)
-
-# Or poll until ready (pipeline, p1 and live_graph required; p3 optional):
-report = memory.wait_for_readiness([version.version_id])
-```
 
 `wait_for_readiness` waits at least `poll_interval` seconds between polls
 (default 15) and raises `TimeoutError` after `timeout` seconds (default 1800).
@@ -593,7 +577,13 @@ remember documents list --status failed --limit 20
 <ClientTab client="python">
 
 ```python
-print(client.list_documents(status="failed", limit=20))
+from remember import Client
+
+memory = Client.from_env()
+page = memory.list_documents(status="failed", limit=20)
+for document in page.documents:
+    print(document.doc_id, document.title, document.latest.error)
+# page.next_cursor is None on the last page; pass it back to read the next one.
 ```
 
 </ClientTab>
@@ -616,16 +606,6 @@ curl -s "$REMEMBER_API_URL/documents?status=failed&limit=20" \
 </ClientTab>
 
 </ClientTabs>
-
-```python
-from remember import Client
-
-memory = Client()
-page = memory.list_documents(status="failed", limit=20)
-for document in page.documents:
-    print(document.doc_id, document.title, document.latest.error)
-# page.next_cursor is None on the last page; pass it back to read the next one.
-```
 
 `remember documents list` prints the same page as JSON;
 `--include-archived` also lists archived documents.
@@ -853,7 +833,12 @@ remember documents search "q3 sales" --family spreadsheet --limit 5
 <ClientTab client="python">
 
 ```python
-print(client.search_documents(query="q3 sales", filters={"family": ["spreadsheet"]}, k=5, limit=5))
+from remember import Client, DocumentSearchFilters
+
+memory = Client.from_env()
+page = memory.search_documents("q3 sales", filters=DocumentSearchFilters(family=("spreadsheet",)), k=5, limit=5)
+for result in page.documents:
+    print(result.doc_id, result.file_name, result.matched_by)
 ```
 
 </ClientTab>
@@ -878,15 +863,6 @@ curl -s -X POST "$REMEMBER_API_URL/documents/search" \
 </ClientTab>
 
 </ClientTabs>
-
-```python
-from remember import Client, DocumentSearchFilters
-
-memory = Client()
-page = memory.search_documents("q3 sales", filters=DocumentSearchFilters(family=("spreadsheet",)))
-for result in page.documents:
-    print(result.doc_id, result.file_name, result.matched_by)
-```
 
 `remember documents search "q3 sales" --family spreadsheet` prints the same page
 as JSON. `--tag T` (all), `--any-tag T` and `--not-tag T`, each repeatable,
@@ -1021,7 +997,11 @@ remember documents archive a1f3e0b4-1c2d-5e6f-8a9b-0c1d2e3f4a5b
 <ClientTab client="python">
 
 ```python
-print(client.archive_document(doc_id="a1f3e0b4-1c2d-5e6f-8a9b-0c1d2e3f4a5b"))
+from remember import Client
+
+memory = Client.from_env()
+archive = memory.archive_document(doc_id="a1f3e0b4-1c2d-5e6f-8a9b-0c1d2e3f4a5b")
+print(archive.archived_at, archive.claims_retired, archive.relations_closed)
 ```
 
 </ClientTab>
@@ -1044,14 +1024,6 @@ curl -s -X POST "$REMEMBER_API_URL/documents/a1f3e0b4-1c2d-5e6f-8a9b-0c1d2e3f4a5
 </ClientTab>
 
 </ClientTabs>
-
-```python
-from remember import Client
-
-memory = Client()
-archive = memory.archive_document(doc_id="a1f3e0b4-1c2d-5e6f-8a9b-0c1d2e3f4a5b")
-print(archive.archived_at, archive.claims_retired, archive.relations_closed)
-```
 
 `remember documents archive a1f3e0b4-1c2d-5e6f-8a9b-0c1d2e3f4a5b` prints the
 same result as JSON.
@@ -1127,7 +1099,11 @@ remember documents unarchive a1f3e0b4-1c2d-5e6f-8a9b-0c1d2e3f4a5b
 <ClientTab client="python">
 
 ```python
-print(client.unarchive_document(doc_id="a1f3e0b4-1c2d-5e6f-8a9b-0c1d2e3f4a5b"))
+from remember import Client
+
+memory = Client.from_env()
+restored = memory.unarchive_document(doc_id="a1f3e0b4-1c2d-5e6f-8a9b-0c1d2e3f4a5b")
+print(restored.claims_restored, restored.facts_reopened)
 ```
 
 </ClientTab>
@@ -1150,14 +1126,6 @@ curl -s -X POST "$REMEMBER_API_URL/documents/a1f3e0b4-1c2d-5e6f-8a9b-0c1d2e3f4a5
 </ClientTab>
 
 </ClientTabs>
-
-```python
-from remember import Client
-
-memory = Client()
-restored = memory.unarchive_document(doc_id="a1f3e0b4-1c2d-5e6f-8a9b-0c1d2e3f4a5b")
-print(restored.claims_restored, restored.facts_reopened)
-```
 
 `remember documents unarchive a1f3e0b4-1c2d-5e6f-8a9b-0c1d2e3f4a5b` prints the
 same result as JSON.
@@ -1248,7 +1216,11 @@ remember documents forget a1f3e0b4-1c2d-5e6f-8a9b-0c1d2e3f4a5b
 <ClientTab client="python">
 
 ```python
-print(client.forget_document(doc_id="a1f3e0b4-1c2d-5e6f-8a9b-0c1d2e3f4a5b"))
+from remember import Client
+
+memory = Client.from_env()
+forget = memory.forget_document(doc_id="a1f3e0b4-1c2d-5e6f-8a9b-0c1d2e3f4a5b")
+print(forget.forget_id, forget.status)
 ```
 
 </ClientTab>
@@ -1271,14 +1243,6 @@ curl -s -X POST "$REMEMBER_API_URL/documents/a1f3e0b4-1c2d-5e6f-8a9b-0c1d2e3f4a5
 </ClientTab>
 
 </ClientTabs>
-
-```python
-from remember import Client
-
-memory = Client()
-forget = memory.forget_document(doc_id="a1f3e0b4-1c2d-5e6f-8a9b-0c1d2e3f4a5b")
-print(forget.forget_id, forget.status)
-```
 
 ## GET /forgets
 
@@ -1485,7 +1449,21 @@ remember documents set-effective-periods "$DOC_ID" "$VERSION_ID" --periods '[{"e
 <ClientTab client="python">
 
 ```python
-print(client.set_effective_periods(doc_id="DOC_ID", version_id="VERSION_ID", periods=[{"effective_from": "2026-01-01T00:00:00Z", "effective_until": "2027-06-30T00:00:00Z"}]))
+from datetime import UTC, datetime
+
+from remember import Client, EffectivePeriodInput
+
+memory = Client.from_env()
+memory.set_effective_periods(
+    doc_id=doc_id,
+    version_id=version_id,
+    periods=[
+        EffectivePeriodInput(
+            effective_from=datetime(2026, 1, 1, tzinfo=UTC),
+            effective_until=datetime(2027, 6, 30, tzinfo=UTC),
+        )
+    ],
+)
 ```
 
 </ClientTab>
@@ -1510,24 +1488,6 @@ curl -s -X PUT "$REMEMBER_API_URL/documents/$DOC_ID/versions/$VERSION_ID/effecti
 </ClientTab>
 
 </ClientTabs>
-
-```python
-from datetime import UTC, datetime
-
-from remember import Client, EffectivePeriodInput
-
-memory = Client()
-memory.set_effective_periods(
-    doc_id=doc_id,
-    version_id=version_id,
-    periods=[
-        EffectivePeriodInput(
-            effective_from=datetime(2026, 1, 1, tzinfo=UTC),
-            effective_until=datetime(2027, 6, 30, tzinfo=UTC),
-        )
-    ],
-)
-```
 
 ## DELETE /documents/\{doc_id\}/effective-periods
 
@@ -1585,7 +1545,7 @@ remember documents clear-effective-periods "$DOC_ID"
 <ClientTab client="python">
 
 ```python
-print(client.clear_effective_time(doc_id="DOC_ID"))
+cleared = memory.clear_effective_time(doc_id=doc_id)
 ```
 
 </ClientTab>
@@ -1608,10 +1568,6 @@ curl -s -X DELETE "$REMEMBER_API_URL/documents/$DOC_ID/effective-periods" \
 </ClientTab>
 
 </ClientTabs>
-
-```python
-cleared = memory.clear_effective_time(doc_id=doc_id)
-```
 
 ## PUT /documents/\{doc_id\}/versions/\{version_id\}/references
 
@@ -1780,34 +1736,6 @@ console.log(await client.setReferences({ docId: 'DOC_ID', versionId: 'VERSION_ID
 
 <ClientTab client="curl">
 
-<ClientTabs>
-
-<ClientTab client="cli">
-
-```bash
-remember documents reference-generations "$DOC_ID" "$VERSION_ID"
-```
-
-</ClientTab>
-
-<ClientTab client="python">
-
-```python
-print(client.reference_generations(doc_id="DOC_ID", version_id="VERSION_ID"))
-```
-
-</ClientTab>
-
-<ClientTab client="typescript">
-
-```typescript
-console.log(await client.referenceGenerations({ docId: 'DOC_ID', versionId: 'VERSION_ID' }));
-```
-
-</ClientTab>
-
-<ClientTab client="curl">
-
 ```bash
 curl -s -X PUT "$REMEMBER_API_URL/documents/$DOC_ID/versions/$VERSION_ID/references" \
   -H "Authorization: Bearer $REMEMBER_API_KEY" \
@@ -1818,32 +1746,6 @@ curl -s -X PUT "$REMEMBER_API_URL/documents/$DOC_ID/versions/$VERSION_ID/referen
 </ClientTab>
 
 </ClientTabs>
-
-</ClientTab>
-
-</ClientTabs>
-
-```python
-from remember import Client, ReferenceInput, ReferenceTarget
-
-memory = Client()
-result = memory.set_references(
-    doc_id=doc_id,
-    version_id=version_id,
-    references=[
-        ReferenceInput(
-            kind="refers_to",
-            from_section_key="approvals",
-            target=ReferenceTarget(
-                source_kind="intranet",
-                source_ref="policy/expense",
-                section_key="approvals-process",
-            ),
-        )
-    ],
-)
-print(result.outcome, result.generation.status)
-```
 
 ## GET /documents/\{doc_id\}/versions/\{version_id\}/references
 
@@ -1885,15 +1787,46 @@ release finds none ([What is not built yet](/docs/project/not-built-yet)).
 
 ### Example
 
+<ClientTabs>
+
+<ClientTab client="cli">
+
 ```bash
-curl -s "$REMEMBER_API_URL/documents/$DOC_ID/versions/$VERSION_ID/references" \
-  -H "Authorization: Bearer $REMEMBER_API_KEY"
+remember documents reference-generations "$DOC_ID" "$VERSION_ID"
 ```
+
+</ClientTab>
+
+<ClientTab client="python">
 
 ```python
 for generation in memory.reference_generations(doc_id=doc_id, version_id=version_id).generations:
     print(generation.status, generation.item_count, generation.errors)
 ```
+
+</ClientTab>
+
+<ClientTab client="typescript">
+
+```typescript
+const result = await memory.referenceGenerations({ docId, versionId });
+for (const generation of result.generations) {
+  console.log(generation.status, generation.item_count, generation.errors);
+}
+```
+
+</ClientTab>
+
+<ClientTab client="curl">
+
+```bash
+curl -s "$REMEMBER_API_URL/documents/$DOC_ID/versions/$VERSION_ID/references" \
+  -H "Authorization: Bearer $REMEMBER_API_KEY"
+```
+
+</ClientTab>
+
+</ClientTabs>
 
 ## GET /tags
 
@@ -1953,7 +1886,8 @@ remember tags list --query billing
 <ClientTab client="python">
 
 ```python
-print(client.list_tags(query="billing"))
+for tag in memory.list_tags(query="billing").tags:
+    print(tag.tag_id, tag.name, tag.description)
 ```
 
 </ClientTab>
@@ -1976,11 +1910,6 @@ curl -s "$REMEMBER_API_URL/tags?query=billing" \
 </ClientTab>
 
 </ClientTabs>
-
-```python
-for tag in memory.list_tags(query="billing").tags:
-    print(tag.tag_id, tag.name, tag.description)
-```
 
 ## POST /tags
 
@@ -2029,7 +1958,10 @@ remember tags create project:billing-migration --description 'Documents about mo
 <ClientTab client="python">
 
 ```python
-print(client.create_tag(name="project:billing-migration", description="Documents about moving invoicing to the new billing provider."))
+tag = memory.create_tag(
+    name="project:billing-migration",
+    description="Documents about moving invoicing to the new billing provider.",
+)
 ```
 
 </ClientTab>
@@ -2054,13 +1986,6 @@ curl -s -X POST "$REMEMBER_API_URL/tags" \
 </ClientTab>
 
 </ClientTabs>
-
-```python
-tag = memory.create_tag(
-    name="project:billing-migration",
-    description="Documents about moving invoicing to the new billing provider.",
-)
-```
 
 ## PATCH /tags/\{tag_id\}
 
@@ -2113,7 +2038,7 @@ remember tags update 6b1d2f0e-8c4a-4f1e-9a3b-2d7c5e0f1a42 --name project:billing
 <ClientTab client="python">
 
 ```python
-print(client.update_tag(tag="6b1d2f0e-8c4a-4f1e-9a3b-2d7c5e0f1a42", name="project:billing"))
+memory.update_tag(tag="6b1d2f0e-8c4a-4f1e-9a3b-2d7c5e0f1a42", name="project:billing")
 ```
 
 </ClientTab>
@@ -2138,10 +2063,6 @@ curl -s -X PATCH "$REMEMBER_API_URL/tags/6b1d2f0e-8c4a-4f1e-9a3b-2d7c5e0f1a42" \
 </ClientTab>
 
 </ClientTabs>
-
-```python
-memory.update_tag(tag="project:billing-migration", name="project:billing")
-```
 
 ## DELETE /tags/\{tag_id\}
 
@@ -2182,7 +2103,7 @@ remember tags delete 6b1d2f0e-8c4a-4f1e-9a3b-2d7c5e0f1a42
 <ClientTab client="python">
 
 ```python
-print(client.delete_tag(tag="6b1d2f0e-8c4a-4f1e-9a3b-2d7c5e0f1a42"))
+memory.delete_tag(tag="6b1d2f0e-8c4a-4f1e-9a3b-2d7c5e0f1a42")
 ```
 
 </ClientTab>
@@ -2205,10 +2126,6 @@ curl -s -X DELETE "$REMEMBER_API_URL/tags/6b1d2f0e-8c4a-4f1e-9a3b-2d7c5e0f1a42" 
 </ClientTab>
 
 </ClientTabs>
-
-```python
-memory.delete_tag(tag="project:billing")
-```
 
 ## POST /documents/\{doc_id\}/tags
 
@@ -2301,9 +2218,4 @@ curl -s -X POST "$REMEMBER_API_URL/documents/a1f3e0b4-1c2d-5e6f-8a9b-0c1d2e3f4a5
 
 </ClientTabs>
 
-```python
-result = memory.update_document_tags(
-    doc_id="a1f3e0b4-1c2d-5e6f-8a9b-0c1d2e3f4a5b", set=["project:billing-migration"]
-)
-print(result.tags)
-```
+To replace all tags in one call, see [Change a document's tags](/docs/guides/tag-documents#change-a-documents-tags).

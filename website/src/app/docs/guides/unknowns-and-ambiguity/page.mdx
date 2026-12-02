@@ -30,6 +30,18 @@ values:
 | `known_empty` | The entity or query is understood, and nothing matches within the result's stated freshness. | Report that the memory holds nothing matching. Broaden the query or look at testimony if the question allows. |
 | `boundary` | The question could not be answered as asked: a dependency was unavailable, a budget ran out, or the request crossed a limit. | Follow `workaround`: retry, use fewer anchors or hops, or ask differently. Never report it as "nothing found". |
 
+<ClientTabs>
+
+<ClientTab client="cli">
+
+```bash
+remember query 'Who approved the refund policy?'
+```
+
+</ClientTab>
+
+<ClientTab client="python">
+
 ```python
 import remember
 from remember.models import NegativeKind
@@ -47,6 +59,35 @@ else:  # NegativeKind.BOUNDARY
     print("Could not answer:", result.negative.explanation, "→", result.negative.workaround)
 ```
 
+</ClientTab>
+
+<ClientTab client="typescript">
+
+```typescript
+const result = await client.factsContext({ query: 'Who approved the refund policy?' });
+const negative = result.negative;
+if (negative == null) {
+  console.log(result.facts);
+} else {
+  console.log(negative.kind, negative.explanation, negative.workaround);
+}
+```
+
+</ClientTab>
+
+<ClientTab client="curl">
+
+```bash
+curl -fsS "$REMEMBER_API_URL/operations/facts_context" \
+  -H "Authorization: Bearer $REMEMBER_API_KEY" \
+  -H 'Content-Type: application/json' \
+  -d '{"query": "Who approved the refund policy?"}'
+```
+
+</ClientTab>
+
+</ClientTabs>
+
 `NegativeKind` is imported from `remember.models`.
 
 Forgotten material looks exactly like material that never existed. That is
@@ -56,6 +97,18 @@ deliberate: a hard-forgotten document leaves no trace in answers.
 
 `resolve_entity` never picks a winner for you. When a name matches several
 entities, all of them come back in `entities`, ranked:
+
+<ClientTabs>
+
+<ClientTab client="cli">
+
+```bash
+remember operations run resolve_entity --arg name=Dana
+```
+
+</ClientTab>
+
+<ClientTab client="python">
 
 ```python
 resolved = client.resolve_entity("Dana")
@@ -68,6 +121,36 @@ else:
     for candidate in resolved.entities:
         print(candidate.entity_id, candidate.canonical_name, candidate.tier)
 ```
+
+</ClientTab>
+
+<ClientTab client="typescript">
+
+```typescript
+const resolved = await client.resolveEntity({ name: 'Dana' });
+if (resolved.negative) {
+  console.log(resolved.negative.explanation);
+} else {
+  for (const candidate of resolved.entities) {
+    console.log(candidate.entity_id, candidate.canonical_name, candidate.tier);
+  }
+}
+```
+
+</ClientTab>
+
+<ClientTab client="curl">
+
+```bash
+curl -fsS "$REMEMBER_API_URL/operations/resolve_entity" \
+  -H "Authorization: Bearer $REMEMBER_API_KEY" \
+  -H 'Content-Type: application/json' \
+  -d '{"name": "Dana"}'
+```
+
+</ClientTab>
+
+</ClientTabs>
 
 Each candidate has `entity_id`, `canonical_name`, `tier` and
 `context_hits`. The tier says how it matched:
@@ -89,17 +172,68 @@ What to do with more than one candidate:
 - **Use the conversation.** If the question already names a project or a
   colleague, resolve those too and pass their IDs to `resolve`: candidates
   connected to them move up (`context_hits` counts the connections).
-
-  ```python
-  billing = client.resolve_entity("billing migration").entities[0]
-  ranked = client.resolve(name="Dana", context_entity_ids=(billing.entity_id,))
-  ```
-
   `resolve` takes up to 8 context entities. It reorders; it never drops a
   candidate.
 - **Pass them all.** `facts_context(..., entity_ids=[...])` accepts every
   candidate, up to 19 anchors, and the facts show which one the answer is
   about.
+
+For example, rank the candidates for Dana using the billing migration project.
+
+<ClientTabs>
+
+<ClientTab client="cli">
+
+```bash
+remember operations run resolve_entity --arg 'name=billing migration'
+# Use the confirmed project entity's ID.
+remember resolve Dana --context-entity-id "$BILLING_MIGRATION_ID"
+```
+
+</ClientTab>
+
+<ClientTab client="python">
+
+```python
+projects = client.resolve_entity("billing migration")
+if projects.negative is None and len(projects.entities) == 1:
+    ranked = client.resolve(name="Dana", context_entity_ids=(projects.entities[0].entity_id,))
+```
+
+</ClientTab>
+
+<ClientTab client="typescript">
+
+```typescript
+const projects = await client.resolveEntity({ name: 'billing migration' });
+if (projects.negative == null && projects.entities.length === 1) {
+  const ranked = await client.resolve({
+    name: 'Dana',
+    contextEntityIds: [projects.entities[0].entity_id],
+  });
+  console.log(ranked.entities);
+}
+```
+
+</ClientTab>
+
+<ClientTab client="curl">
+
+```bash
+curl -fsS "$REMEMBER_API_URL/operations/resolve_entity" \
+  -H "Authorization: Bearer $REMEMBER_API_KEY" \
+  -H 'Content-Type: application/json' \
+  -d '{"name": "billing migration"}'
+
+# Use the confirmed project entity's ID.
+curl -fsSG "$REMEMBER_API_URL/resolve" \
+  -H "Authorization: Bearer $REMEMBER_API_KEY" \
+  --data-urlencode 'name=Dana' --data-urlencode "context_entity_ids=$BILLING_MIGRATION_ID"
+```
+
+</ClientTab>
+
+</ClientTabs>
 
 Over MCP, `resolve_entity` is a tool with a single `name` argument. The
 context-ranked `resolve` is available from the Python client and `GET

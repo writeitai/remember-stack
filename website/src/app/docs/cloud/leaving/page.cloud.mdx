@@ -29,6 +29,9 @@ The console has no button for it yet. Request it through the
 [remember.dev API](/docs/reference/cloud-api#offboarding) while signed in,
 or ask [support](/docs/cloud/support):
 
+These calls need a signed-in owner's browser session. They use that
+session cookie over HTTP. CLI and SDK account credentials cannot call them.
+
 ```bash
 curl -s -X POST \
   "https://remember.dev/app/api/v1/orgs/$ORG_ID/projects/$PROJECT_ID/offboarding/request" \

@@ -169,6 +169,20 @@ It also never picks for you:
 - **No candidate**: the envelope carries a typed negative, `unknown_entity`,
   instead of an empty list that could be mistaken for "no facts".
 
+<ClientTabs>
+
+<ClientTab client="cli">
+
+```bash
+remember operations run resolve_entity --arg name=Dana
+# When there is one confirmed match, replace the example UUID with its entity_id.
+remember operations run facts_context --arg query='billing migration' --arg entity_ids='["0b6f2d8e-5c1a-4e3b-9d7f-1a2b3c4d5e6f"]'
+```
+
+</ClientTab>
+
+<ClientTab client="python">
+
 ```python
 import remember
 
@@ -183,6 +197,45 @@ with remember.Client() as memory:
         dana = result.entities[0]
         facts = memory.facts_context("billing migration", entity_ids=[dana.entity_id])
 ```
+
+</ClientTab>
+
+<ClientTab client="typescript">
+
+```typescript
+const result = await client.resolveEntity({ name: 'Dana' });
+if (result.negative) {
+  console.log(result.negative.kind, result.negative.explanation);
+} else if (result.entities.length === 1) {
+  const facts = await client.factsContext({
+    query: 'billing migration', entityIds: [result.entities[0].entity_id],
+  });
+  console.log(facts);
+} else {
+  console.log(result.entities);
+}
+```
+
+</ClientTab>
+
+<ClientTab client="curl">
+
+```bash
+curl -fsS "$REMEMBER_API_URL/operations/resolve_entity" \
+  -H "Authorization: Bearer $REMEMBER_API_KEY" \
+  -H 'Content-Type: application/json' \
+  -d '{"name": "Dana"}'
+
+# When there is one confirmed match, replace the example UUID with its entity_id.
+curl -fsS "$REMEMBER_API_URL/operations/facts_context" \
+  -H "Authorization: Bearer $REMEMBER_API_KEY" \
+  -H 'Content-Type: application/json' \
+  -d '{"query": "billing migration", "entity_ids": ["0b6f2d8e-5c1a-4e3b-9d7f-1a2b3c4d5e6f"]}'
+```
+
+</ClientTab>
+
+</ClientTabs>
 
 Returning an ambiguity is the point. A system that silently picks the
 likelier Dana answers confidently about the wrong person. See

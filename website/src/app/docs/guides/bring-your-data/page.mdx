@@ -178,7 +178,10 @@ def rebuild_documents(chunks):
     return documents
 ```
 
-Then send each document the same way as a file:
+Then send each document the same way as a file. The loop below uses the
+Python SDK to consume the output of the Python reconstruction function.
+Use [Pass a path or bytes](/docs/guides/ingest-files#pass-a-path-or-bytes)
+to upload a reconstructed document through any client.
 
 ```python
 import remember
@@ -289,10 +292,52 @@ Wait for the new versions in batches of up to 1,000, as in
 [Load a folder](/docs/guides/ingest-files#load-a-folder), then check a few
 answers you already know:
 
+<ClientTabs>
+
+<ClientTab client="cli">
+
+```bash
+remember operations run resolve_entity --arg name=Dana
+remember query 'Who leads the billing migration?'
+```
+
+</ClientTab>
+
+<ClientTab client="python">
+
 ```python
 print(client.resolve_entity("Dana"))
 print(client.facts_context("Who leads the billing migration?").model_dump_json(indent=2))
 ```
+
+</ClientTab>
+
+<ClientTab client="typescript">
+
+```typescript
+console.log(await client.resolveEntity({ name: 'Dana' }));
+console.log(await client.factsContext({ query: 'Who leads the billing migration?' }));
+```
+
+</ClientTab>
+
+<ClientTab client="curl">
+
+```bash
+curl -fsS "$REMEMBER_API_URL/operations/resolve_entity" \
+  -H "Authorization: Bearer $REMEMBER_API_KEY" \
+  -H 'Content-Type: application/json' \
+  -d '{"name": "Dana"}'
+
+curl -fsS "$REMEMBER_API_URL/operations/facts_context" \
+  -H "Authorization: Bearer $REMEMBER_API_KEY" \
+  -H 'Content-Type: application/json' \
+  -d '{"query": "Who leads the billing migration?"}'
+```
+
+</ClientTab>
+
+</ClientTabs>
 
 If names resolve and facts come back with the dates you expect, the import
 worked. If answers come back empty, see [Why is my answer empty or

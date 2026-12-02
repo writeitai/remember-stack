@@ -269,6 +269,15 @@ or give your agent the [Remember skill](https://remember.dev/docs/start/skills) 
 
 ## 1. You send the document
 
+**CLI**
+
+```bash
+remember ingest notes/2026-09-17-standup.md \
+  --source-kind file --source-ref notes/2026-09-17-standup.md --source-modified-at 2026-09-17T09:30:00Z
+```
+
+**Python SDK**
+
 ```python
 from datetime import UTC, datetime
 
@@ -281,6 +290,28 @@ version = client.ingest(
     source_ref="notes/2026-09-17-standup.md",
     source_modified_at=datetime(2026, 9, 17, 9, 30, tzinfo=UTC),
 )
+```
+
+**TypeScript SDK**
+
+```typescript
+const version = await client.ingestFile({
+  filePath: 'notes/2026-09-17-standup.md',
+  sourceKind: 'file',
+  sourceRef: 'notes/2026-09-17-standup.md',
+  sourceModifiedAt: '2026-09-17T09:30:00Z',
+});
+```
+
+**curl**
+
+```bash
+curl -fsS "$REMEMBER_API_URL/ingest" \
+  --url-query 'filename=2026-09-17-standup.md' --url-query 'mime=text/markdown' \
+  --url-query 'source_kind=file' --url-query 'source_ref=notes/2026-09-17-standup.md' \
+  --url-query 'source_modified_at=2026-09-17T09:30:00Z' \
+  -H "Authorization: Bearer $REMEMBER_API_KEY" \
+  -H 'Content-Type: application/octet-stream' --data-binary @notes/2026-09-17-standup.md
 ```
 
 RememberStack stores the file straight away and returns a `version_id`. The
@@ -335,16 +366,64 @@ now has an end date, the October fact starts, and both keep their evidence.
 This takes minutes, not milliseconds, because every stage above does real
 work. You can ask when a document is ready:
 
+**CLI**
+
+```bash
+remember readiness VERSION_ID --wait
+```
+
+**Python SDK**
+
 ```python
 client.wait_for_readiness([version.version_id])
 ```
+
+**TypeScript SDK**
+
+```typescript
+await client.waitForReadiness({ versionIds: [version.version_id] });
+```
+
+**curl**
+
+```bash
+curl -fsS "$REMEMBER_API_URL/readiness?include_blockers=true" \
+  -H "Authorization: Bearer $REMEMBER_API_KEY" \
+  -H 'Content-Type: application/json' \
+  -d '{"version_ids": ["VERSION_ID"], "require": {"pipeline": true, "p1": true, "live_graph": true, "p3": false}}'
+```
+
+Use the `version_id` from ingest in place of `VERSION_ID`. Poll as described in the readiness guide below.
 
 See [Wait until a document is queryable](https://remember.dev/docs/guides/wait-for-readiness).
 
 ## 5. Your agent asks
 
+**CLI**
+
+```bash
+remember query 'When does the billing migration ship?'
+```
+
+**Python SDK**
+
 ```python
 result = client.facts_context("When does the billing migration ship?")
+```
+
+**TypeScript SDK**
+
+```typescript
+const result = await client.factsContext({ query: 'When does the billing migration ship?' });
+```
+
+**curl**
+
+```bash
+curl -fsS "$REMEMBER_API_URL/operations/facts_context" \
+  -H "Authorization: Bearer $REMEMBER_API_KEY" \
+  -H 'Content-Type: application/json' \
+  -d '{"query": "When does the billing migration ship?"}'
 ```
 
 `facts_context` finds the entities in the question, walks the graph around
@@ -839,6 +918,15 @@ The two values are always given together. A `source_ref` alone is ambiguous
 without the other: the HTTP API returns `422` and the Python client raises
 `ValueError` with `source_kind and source_ref must be supplied together`.
 
+**CLI**
+
+```bash
+remember ingest specs/billing-migration.md \
+  --source-kind notes --source-ref specs/billing-migration.md --source-modified-at 2026-03-04T15:00:00Z
+```
+
+**Python SDK**
+
 ```python
 from datetime import datetime, UTC
 
@@ -852,6 +940,29 @@ with remember.Client() as memory:
         source_modified_at=datetime(2026, 3, 4, 15, 0, tzinfo=UTC),
     )
     print(version.doc_id, version.version_id, version.created)
+```
+
+**TypeScript SDK**
+
+```typescript
+const version = await client.ingestFile({
+  filePath: 'specs/billing-migration.md',
+  sourceKind: 'notes',
+  sourceRef: 'specs/billing-migration.md',
+  sourceModifiedAt: '2026-03-04T15:00:00Z',
+});
+console.log(version.doc_id, version.version_id, version.created);
+```
+
+**curl**
+
+```bash
+curl -fsS "$REMEMBER_API_URL/ingest" \
+  --url-query 'filename=billing-migration.md' --url-query 'mime=text/markdown' \
+  --url-query 'source_kind=notes' --url-query 'source_ref=specs/billing-migration.md' \
+  --url-query 'source_modified_at=2026-03-04T15:00:00Z' \
+  -H "Authorization: Bearer $REMEMBER_API_KEY" \
+  -H 'Content-Type: application/octet-stream' --data-binary @specs/billing-migration.md
 ```
 
 **Note:**
@@ -1758,6 +1869,16 @@ It also never picks for you:
 - **No candidate**: the envelope carries a typed negative, `unknown_entity`,
   instead of an empty list that could be mistaken for "no facts".
 
+**CLI**
+
+```bash
+remember operations run resolve_entity --arg name=Dana
+# When there is one confirmed match, replace the example UUID with its entity_id.
+remember operations run facts_context --arg query='billing migration' --arg entity_ids='["0b6f2d8e-5c1a-4e3b-9d7f-1a2b3c4d5e6f"]'
+```
+
+**Python SDK**
+
 ```python
 import remember
 
@@ -1771,6 +1892,37 @@ with remember.Client() as memory:
     else:
         dana = result.entities[0]
         facts = memory.facts_context("billing migration", entity_ids=[dana.entity_id])
+```
+
+**TypeScript SDK**
+
+```typescript
+const result = await client.resolveEntity({ name: 'Dana' });
+if (result.negative) {
+  console.log(result.negative.kind, result.negative.explanation);
+} else if (result.entities.length === 1) {
+  const facts = await client.factsContext({
+    query: 'billing migration', entityIds: [result.entities[0].entity_id],
+  });
+  console.log(facts);
+} else {
+  console.log(result.entities);
+}
+```
+
+**curl**
+
+```bash
+curl -fsS "$REMEMBER_API_URL/operations/resolve_entity" \
+  -H "Authorization: Bearer $REMEMBER_API_KEY" \
+  -H 'Content-Type: application/json' \
+  -d '{"name": "Dana"}'
+
+# When there is one confirmed match, replace the example UUID with its entity_id.
+curl -fsS "$REMEMBER_API_URL/operations/facts_context" \
+  -H "Authorization: Bearer $REMEMBER_API_KEY" \
+  -H 'Content-Type: application/json' \
+  -d '{"query": "billing migration", "entity_ids": ["0b6f2d8e-5c1a-4e3b-9d7f-1a2b3c4d5e6f"]}'
 ```
 
 Returning an ambiguity is the point. A system that silently picks the
@@ -1956,6 +2108,20 @@ which facts count, by their world-time window. There are four modes.
 | `overlap` | overlap the inclusive range `from`–`to`. | "Who worked on it in May and June?" |
 | `history` | began at or before now, whether or not they have ended. | "Who has ever worked on it?" |
 
+**CLI**
+
+```bash
+remember operations run facts_context --arg query='who works on the billing migration'
+
+remember operations run facts_context --arg query='who works on the billing migration' --arg time='{"mode":"at","at":"2026-03-01T00:00:00Z"}'
+
+remember operations run facts_context --arg query='who works on the billing migration' --arg time='{"mode":"overlap","from":"2026-05-15T00:00:00Z","to":"2026-06-15T00:00:00Z"}'
+
+remember operations run facts_context --arg query='who works on the billing migration' --arg time='{"mode":"history"}'
+```
+
+**Python SDK**
+
 ```python
 import remember
 
@@ -1973,6 +2139,39 @@ with remember.Client() as memory:
         "who works on the billing migration",
         time={"mode": "history"},
     )
+```
+
+**TypeScript SDK**
+
+```typescript
+const now = await client.factsContext({"query": "who works on the billing migration"});
+const march = await client.factsContext({"query": "who works on the billing migration", "time": {"mode": "at", "at": "2026-03-01T00:00:00Z"}});
+const summer = await client.factsContext({"query": "who works on the billing migration", "time": {"mode": "overlap", "from": "2026-05-15T00:00:00Z", "to": "2026-06-15T00:00:00Z"}});
+const ever = await client.factsContext({"query": "who works on the billing migration", "time": {"mode": "history"}});
+```
+
+**curl**
+
+```bash
+curl -fsS "$REMEMBER_API_URL/operations/facts_context" \
+  -H "Authorization: Bearer $REMEMBER_API_KEY" \
+  -H 'Content-Type: application/json' \
+  -d '{"query": "who works on the billing migration"}'
+
+curl -fsS "$REMEMBER_API_URL/operations/facts_context" \
+  -H "Authorization: Bearer $REMEMBER_API_KEY" \
+  -H 'Content-Type: application/json' \
+  -d '{"query": "who works on the billing migration", "time": {"mode": "at", "at": "2026-03-01T00:00:00Z"}}'
+
+curl -fsS "$REMEMBER_API_URL/operations/facts_context" \
+  -H "Authorization: Bearer $REMEMBER_API_KEY" \
+  -H 'Content-Type: application/json' \
+  -d '{"query": "who works on the billing migration", "time": {"mode": "overlap", "from": "2026-05-15T00:00:00Z", "to": "2026-06-15T00:00:00Z"}}'
+
+curl -fsS "$REMEMBER_API_URL/operations/facts_context" \
+  -H "Authorization: Bearer $REMEMBER_API_KEY" \
+  -H 'Content-Type: application/json' \
+  -d '{"query": "who works on the billing migration", "time": {"mode": "history"}}'
 ```
 
 Instants must carry a timezone. The mode you asked for comes back in the
@@ -2024,6 +2223,17 @@ The graph operations take both clocks together to select a past belief
 interval and a world-time instant. Their current-window limitation is stated
 below.
 
+**CLI**
+
+```bash
+remember operations run resolve_entity --arg name=John
+# Set JOHN_ID to the confirmed entity ID.
+remember graph neighborhood "$JOHN_ID" \
+  --valid-at 2026-05-01T00:00:00Z --believed-at 2026-06-01T00:00:00Z
+```
+
+**Python SDK**
+
 ```python
 from datetime import datetime, UTC
 
@@ -2036,6 +2246,35 @@ with remember.Client() as memory:
         valid_at=datetime(2026, 5, 1, tzinfo=UTC),
         believed_at=datetime(2026, 6, 1, tzinfo=UTC),
     )
+```
+
+**TypeScript SDK**
+
+```typescript
+const john = await client.resolveEntity({ name: 'John' });
+if (john.entities.length === 1) {
+  const beforeTheRetro = await client.graphNeighborhood({
+    entityId: john.entities[0].entity_id,
+    validAt: '2026-05-01T00:00:00Z',
+    believedAt: '2026-06-01T00:00:00Z',
+  });
+  console.log(beforeTheRetro);
+}
+```
+
+**curl**
+
+```bash
+curl -fsS "$REMEMBER_API_URL/operations/resolve_entity" \
+  -H "Authorization: Bearer $REMEMBER_API_KEY" \
+  -H 'Content-Type: application/json' \
+  -d '{"name": "John"}'
+
+# Set JOHN_ID to the confirmed entity ID.
+curl -fsS "$REMEMBER_API_URL/graph/neighborhood" \
+  -H "Authorization: Bearer $REMEMBER_API_KEY" \
+  -H 'Content-Type: application/json' \
+  --data "{\"entity_id\":\"$JOHN_ID\",\"valid_at\":\"2026-05-01T00:00:00Z\",\"believed_at\":\"2026-06-01T00:00:00Z\"}"
 ```
 
 `valid_at` and `believed_at` must be given together or not at all. The
@@ -2215,6 +2454,16 @@ you know when you are seeing a sample. See
 `hydrate_relation` returns the fact, every supporting claim with its spans,
 and the source documents:
 
+**CLI**
+
+```bash
+remember operations run facts_context --arg query='who owns the billing migration schema change'
+# Set RELATION_ID to the fact_id of a relation from the response.
+remember relation hydrate "$RELATION_ID"
+```
+
+**Python SDK**
+
 ```python
 import remember
 
@@ -2231,6 +2480,30 @@ with remember.Client() as memory:
                 print("  support:", span.char_start, span.char_end)
         for source in full.sources:
             print(source.doc_id, source.title, source.source_kind, source.markdown_uri)
+```
+
+**TypeScript SDK**
+
+```typescript
+const answer = await client.factsContext({ query: 'who owns the billing migration schema change' });
+const fact = answer.facts[0];
+if (fact?.kind === 'relation') {
+  const full = await client.hydrateRelation({ relationId: fact.fact_id });
+  console.log(full.evidence, full.sources);
+}
+```
+
+**curl**
+
+```bash
+curl -fsS "$REMEMBER_API_URL/operations/facts_context" \
+  -H "Authorization: Bearer $REMEMBER_API_KEY" \
+  -H 'Content-Type: application/json' \
+  -d '{"query": "who owns the billing migration schema change"}'
+
+# Set RELATION_ID to the fact_id of a relation from the response.
+curl -fsS "$REMEMBER_API_URL/hydrate/relation/$RELATION_ID" \
+  -H "Authorization: Bearer $REMEMBER_API_KEY"
 ```
 
 Hydration works on invalidated relations too, and says so in their
@@ -2261,11 +2534,35 @@ Evidence says what the sources said. The **transcript** says what the memory
 decided about it. `transcript_relation` returns a relation's decision history,
 oldest decision first:
 
+**CLI**
+
+```bash
+remember relation transcript "$RELATION_ID"
+```
+
+**Python SDK**
+
 ```python
 with remember.Client() as memory:
     history = memory.transcript_relation(relation_id=fact.fact_id)
     for entry in history.transcript:
         print(entry.decided_at, entry.outcome, entry.method, entry.confidence)
+```
+
+**TypeScript SDK**
+
+```typescript
+const history = await client.transcriptRelation({ relationId: 'RELATION_ID' });
+for (const entry of history.transcript) {
+  console.log(entry.decided_at, entry.outcome, entry.method, entry.confidence);
+}
+```
+
+**curl**
+
+```bash
+curl -fsS "$REMEMBER_API_URL/transcript/relation/$RELATION_ID" \
+  -H "Authorization: Bearer $REMEMBER_API_KEY"
 ```
 
 Each entry (`TranscriptEntry`) has:
@@ -2465,6 +2762,15 @@ its **versioning mode**.
 You choose the mode when you ingest, and it needs a source
 (`source_kind` and `source_ref`):
 
+**CLI**
+
+```bash
+remember ingest specs/billing-migration.md \
+  --source-kind notes --source-ref specs/billing-migration.md --versioning-mode living
+```
+
+**Python SDK**
+
 ```python
 import remember
 
@@ -2475,6 +2781,29 @@ with remember.Client() as memory:
         source_ref="specs/billing-migration.md",
         versioning_mode="living",
     )
+```
+
+**TypeScript SDK**
+
+```typescript
+const version = await client.ingestFile({
+  filePath: 'specs/billing-migration.md',
+  sourceKind: 'notes',
+  sourceRef: 'specs/billing-migration.md',
+  versioningMode: 'living',
+});
+console.log(version.doc_id, version.version_id, version.created);
+```
+
+**curl**
+
+```bash
+curl -fsS "$REMEMBER_API_URL/ingest" \
+  --url-query 'filename=billing-migration.md' --url-query 'mime=text/markdown' \
+  --url-query 'source_kind=notes' --url-query 'source_ref=specs/billing-migration.md' \
+  --url-query 'versioning_mode=living' \
+  -H "Authorization: Bearer $REMEMBER_API_KEY" \
+  -H 'Content-Type: application/octet-stream' --data-binary @specs/billing-migration.md
 ```
 
 `snapshot` is the default because it is the safe one: it never removes
@@ -2775,6 +3104,17 @@ restored bucket. A missing local mount does not invalidate a remote publish.
 For ordinary recall, require `pipeline`, `p1` and `live_graph`, and leave
 `p3` off unless you read the filesystem views.
 
+**CLI**
+
+```bash
+remember ingest notes/2026-04-28-standup.md \
+  --source-kind notes --source-ref notes/2026-04-28-standup.md
+# Use the version_id returned by ingest.
+remember readiness VERSION_ID --wait
+```
+
+**Python SDK**
+
 ```python
 import remember
 
@@ -2787,6 +3127,30 @@ with remember.Client() as memory:
     report = memory.wait_for_readiness([version.version_id])
     print(report.ready)
 ```
+
+**TypeScript SDK**
+
+```typescript
+const version = await client.ingestFile({
+  filePath: 'notes/2026-04-28-standup.md',
+  sourceKind: 'notes',
+  sourceRef: 'notes/2026-04-28-standup.md',
+});
+const report = await client.waitForReadiness({ versionIds: [version.version_id] });
+console.log(report.ready);
+```
+
+**curl**
+
+```bash
+curl -fsS "$REMEMBER_API_URL/ingest" \
+  --url-query 'filename=2026-04-28-standup.md' --url-query 'mime=text/markdown' \
+  --url-query 'source_kind=notes' --url-query 'source_ref=notes/2026-04-28-standup.md' \
+  -H "Authorization: Bearer $REMEMBER_API_KEY" \
+  -H 'Content-Type: application/octet-stream' --data-binary @notes/2026-04-28-standup.md
+```
+
+Take the returned version ID to the [curl readiness example](https://remember.dev/docs/guides/wait-for-readiness).
 
 `wait_for_readiness` requires `pipeline`, `p1` and `live_graph` (add
 `require_p3=True` for `p3`). It checks every 15 seconds for up to 30
@@ -3001,6 +3365,18 @@ calls. It runs the two operations independently and returns them side by
 side, never blended. It takes `query`, `entity_ids`, `k`, `candidate_k`, `hops`, `predicate` and
 `time`. The same depth controls apply separately to all three evidence types.
 
+**CLI**
+
+```bash
+remember operations run resolve_entity --arg name=John
+# If John has a confirmed entity ID, add it with --arg entity_ids='["UUID"]'.
+remember operations run facts_context --arg query='what is John working on'
+remember operations run claims_and_sources_context --arg query='John cutover date'
+remember operations run combined_context --arg query='billing migration cutover'
+```
+
+**Python SDK**
+
 ```python
 import remember
 
@@ -3013,6 +3389,43 @@ with remember.Client() as memory:
     )
     said = memory.claims_and_sources_context("John cutover date")
     both = memory.combined_context("billing migration cutover")
+```
+
+**TypeScript SDK**
+
+```typescript
+const who = await client.resolveEntity({ name: 'John' });
+const johnId = who.entities.length === 1 ? who.entities[0].entity_id : undefined;
+const facts = await client.factsContext({
+  query: 'what is John working on', entityIds: johnId ? [johnId] : undefined,
+});
+const said = await client.claimsAndSourcesContext({ query: 'John cutover date' });
+const both = await client.combinedContext({ query: 'billing migration cutover' });
+```
+
+**curl**
+
+```bash
+curl -fsS "$REMEMBER_API_URL/operations/resolve_entity" \
+  -H "Authorization: Bearer $REMEMBER_API_KEY" \
+  -H 'Content-Type: application/json' \
+  -d '{"name": "John"}'
+
+# If John has a confirmed entity ID, add it in an entity_ids array.
+curl -fsS "$REMEMBER_API_URL/operations/facts_context" \
+  -H "Authorization: Bearer $REMEMBER_API_KEY" \
+  -H 'Content-Type: application/json' \
+  -d '{"query": "what is John working on"}'
+
+curl -fsS "$REMEMBER_API_URL/operations/claims_and_sources_context" \
+  -H "Authorization: Bearer $REMEMBER_API_KEY" \
+  -H 'Content-Type: application/json' \
+  -d '{"query": "John cutover date"}'
+
+curl -fsS "$REMEMBER_API_URL/operations/combined_context" \
+  -H "Authorization: Bearer $REMEMBER_API_KEY" \
+  -H 'Content-Type: application/json' \
+  -d '{"query": "billing migration cutover"}'
 ```
 
 **Note:**
@@ -3080,8 +3493,31 @@ and the SQL routes, as `layers=` to the client methods that run them, or as
 `--layers` to `remember query text`, `remember operations run` and
 `remember mcp`:
 
+**CLI**
+
+```bash
+remember operations run claims_and_sources_context --arg query='harbour tariff' --layers sources
+```
+
+**Python SDK**
+
 ```python
 answer = memory.claims_and_sources_context("harbour tariff", layers=["sources"])
+```
+
+**TypeScript SDK**
+
+```typescript
+const answer = await client.claimsAndSourcesContext({ query: 'harbour tariff', layers: ['sources'] });
+```
+
+**curl**
+
+```bash
+curl -fsS "$REMEMBER_API_URL/operations/claims_and_sources_context?layers=sources" \
+  -H "Authorization: Bearer $REMEMBER_API_KEY" \
+  -H 'Content-Type: application/json' \
+  -d '{"query": "harbour tariff"}'
 ```
 
 - A read none of whose layers is served or selected is refused:
@@ -3110,6 +3546,14 @@ It is not open access to the database. Every statement is parsed and
 validated against the query space before it runs, and anything outside it
 is rejected. Results are bounded and read-only.
 
+**CLI**
+
+```bash
+remember query sql 'SELECT claim_id, claim_text, asserted_at FROM claims_live ORDER BY asserted_at DESC NULLS LAST LIMIT 20'
+```
+
+**Python SDK**
+
 ```python
 with remember.Client() as memory:
     result = memory.open_query(
@@ -3118,6 +3562,22 @@ with remember.Client() as memory:
     )
     for claim_id, claim_text, asserted_at in result.rows:
         print(asserted_at, claim_text)
+```
+
+**TypeScript SDK**
+
+```typescript
+const result = await client.openQuery({ sql: 'SELECT claim_id, claim_text, asserted_at FROM claims_live ORDER BY asserted_at DESC NULLS LAST LIMIT 20' });
+for (const [, claimText, assertedAt] of result.rows) console.log(assertedAt, claimText);
+```
+
+**curl**
+
+```bash
+curl -fsS "$REMEMBER_API_URL/query/sql" \
+  -H "Authorization: Bearer $REMEMBER_API_KEY" \
+  -H 'Content-Type: application/json' \
+  -d '{"sql": "SELECT claim_id, claim_text, asserted_at FROM claims_live ORDER BY asserted_at DESC NULLS LAST LIMIT 20"}'
 ```
 
 Each row is a list of values in the order of `result.columns`.
@@ -3265,6 +3725,14 @@ Each field is explained under [Field reference](#field-reference).
 John's `entity_id` was found with `resolve_entity`. This asks what he is
 working on now:
 
+**CLI**
+
+```bash
+remember operations run facts_context --arg query='what is John working on' --arg entity_ids='["0b6c4f7e-3d2a-4e91-8c1f-5a7d9e2b4c60"]'
+```
+
+**Python SDK**
+
 ```python
 import remember
 
@@ -3274,6 +3742,25 @@ with remember.Client() as memory:
         entity_ids=["0b6c4f7e-3d2a-4e91-8c1f-5a7d9e2b4c60"],
     )
     print(result.model_dump_json(indent=2, by_alias=True))
+```
+
+**TypeScript SDK**
+
+```typescript
+const result = await client.factsContext({
+  query: 'what is John working on',
+  entityIds: ['0b6c4f7e-3d2a-4e91-8c1f-5a7d9e2b4c60'],
+});
+console.log(JSON.stringify(result, null, 2));
+```
+
+**curl**
+
+```bash
+curl -fsS "$REMEMBER_API_URL/operations/facts_context" \
+  -H "Authorization: Bearer $REMEMBER_API_KEY" \
+  -H 'Content-Type: application/json' \
+  -d '{"query": "what is John working on", "entity_ids": ["0b6c4f7e-3d2a-4e91-8c1f-5a7d9e2b4c60"]}'
 ```
 
 ```json
@@ -3612,6 +4099,14 @@ is no separate "deleted" kind. See
 and each keeps its own truncation, drops and negative. In Python it is a
 `remember.ContextBundleV2`:
 
+**CLI**
+
+```bash
+remember operations run combined_context --arg query='billing migration cutover'
+```
+
+**Python SDK**
+
 ```python
 with remember.Client() as memory:
     bundle = memory.combined_context("billing migration cutover")
@@ -3619,6 +4114,23 @@ with remember.Client() as memory:
         print("fact:", fact.label, fact.evidence_count)
     for claim in bundle.claims_and_sources.evidence:
         print("said:", claim.claim_text, claim.asserted_at)
+```
+
+**TypeScript SDK**
+
+```typescript
+const bundle = await client.combinedContext({ query: 'billing migration cutover' });
+for (const fact of bundle.facts.facts) console.log('fact:', fact.label, fact.evidence_count);
+for (const claim of bundle.claims_and_sources.evidence) console.log('said:', claim.claim_text, claim.asserted_at);
+```
+
+**curl**
+
+```bash
+curl -fsS "$REMEMBER_API_URL/operations/combined_context" \
+  -H "Authorization: Bearer $REMEMBER_API_KEY" \
+  -H 'Content-Type: application/json' \
+  -d '{"query": "billing migration cutover"}'
 ```
 
 ## Where to go next
@@ -3906,7 +4418,10 @@ def rebuild_documents(chunks):
     return documents
 ```
 
-Then send each document the same way as a file:
+Then send each document the same way as a file. The loop below uses the
+Python SDK to consume the output of the Python reconstruction function.
+Use [Pass a path or bytes](https://remember.dev/docs/guides/ingest-files#pass-a-path-or-bytes)
+to upload a reconstructed document through any client.
 
 ```python
 import remember
@@ -4017,9 +4532,39 @@ Wait for the new versions in batches of up to 1,000, as in
 [Load a folder](https://remember.dev/docs/guides/ingest-files#load-a-folder), then check a few
 answers you already know:
 
+**CLI**
+
+```bash
+remember operations run resolve_entity --arg name=Dana
+remember query 'Who leads the billing migration?'
+```
+
+**Python SDK**
+
 ```python
 print(client.resolve_entity("Dana"))
 print(client.facts_context("Who leads the billing migration?").model_dump_json(indent=2))
+```
+
+**TypeScript SDK**
+
+```typescript
+console.log(await client.resolveEntity({ name: 'Dana' }));
+console.log(await client.factsContext({ query: 'Who leads the billing migration?' }));
+```
+
+**curl**
+
+```bash
+curl -fsS "$REMEMBER_API_URL/operations/resolve_entity" \
+  -H "Authorization: Bearer $REMEMBER_API_KEY" \
+  -H 'Content-Type: application/json' \
+  -d '{"name": "Dana"}'
+
+curl -fsS "$REMEMBER_API_URL/operations/facts_context" \
+  -H "Authorization: Bearer $REMEMBER_API_KEY" \
+  -H 'Content-Type: application/json' \
+  -d '{"query": "Who leads the billing migration?"}'
 ```
 
 If names resolve and facts come back with the dates you expect, the import
@@ -4287,7 +4832,9 @@ date](https://remember.dev/docs/guides/keep-sources-current).
 ## Load a folder
 
 This loop sends every Markdown and text file under a folder, keyed by its
-path, and collects the versions that need processing:
+path, and collects the versions that need processing. This Python program
+adds file discovery, error handling and readiness batching to the
+single-file examples above.
 
 ```python
 from datetime import UTC, datetime
@@ -4481,8 +5028,6 @@ This is the format RememberStack's own long-conversation benchmark uses
 from dataclasses import dataclass
 from datetime import UTC, datetime
 
-import remember
-
 @dataclass
 class Turn:
     turn_id: str
@@ -4507,17 +5052,62 @@ turns = [
          "Agreed. I will tell finance today."),
 ]
 
-client = remember.Client.from_env()
 body = render_session("Billing migration stand-up — 2026-09-17", ["Dana", "John"], turns)
+with open("standup-2026-09-17.md", "w", encoding="utf-8") as file:
+    file.write(body)
+```
+
+Send the rendered file with one of these clients.
+
+**CLI**
+
+```bash
+remember ingest standup-2026-09-17.md \
+  --title 'Billing migration stand-up — 2026-09-17' \
+  --source-kind meeting --source-ref standup/2026-09-17 \
+  --source-modified-at 2026-09-17T09:30:00Z
+```
+
+**Python SDK**
+
+```python
+from datetime import datetime
+
+import remember
+
+client = remember.Client.from_env()
 version = client.ingest(
-    body.encode("utf-8"),
-    filename="standup-2026-09-17.md",
+    "standup-2026-09-17.md",
     title="Billing migration stand-up — 2026-09-17",
     source_kind="meeting",
     source_ref="standup/2026-09-17",
-    source_modified_at=turns[0].at,
+    source_modified_at=datetime.fromisoformat("2026-09-17T09:30:00Z"),
 )
 print(version.version_id, version.created)
+```
+
+**TypeScript SDK**
+
+```typescript
+const version = await client.ingestFile({
+  filePath: 'standup-2026-09-17.md',
+  title: 'Billing migration stand-up — 2026-09-17',
+  sourceKind: 'meeting',
+  sourceRef: 'standup/2026-09-17',
+  sourceModifiedAt: '2026-09-17T09:30:00Z',
+});
+console.log(version.version_id, version.created);
+```
+
+**curl**
+
+```bash
+curl -fsS "$REMEMBER_API_URL/ingest" \
+  --url-query 'filename=standup-2026-09-17.md' --url-query 'mime=text/markdown' \
+  --url-query 'title=Billing migration stand-up — 2026-09-17' --url-query 'source_kind=meeting' \
+  --url-query 'source_ref=standup/2026-09-17' --url-query 'source_modified_at=2026-09-17T09:30:00Z' \
+  -H "Authorization: Bearer $REMEMBER_API_KEY" \
+  -H 'Content-Type: application/octet-stream' --data-binary @standup-2026-09-17.md
 ```
 
 Three choices in that call matter:
@@ -4529,16 +5119,7 @@ Three choices in that call matter:
   time (or its end time, consistently). Every claim extracted from the
   document gets it as `asserted_at`, the time the source made the
   statement. Never leave it as the moment you happened to upload.
-- **A `.md` `filename`.** Bytes have no path, so the client takes the MIME
-  type from `filename`: `standup-2026-09-17.md` is sent as `text/markdown`.
-
-The same file from the CLI:
-
-```bash
-remember ingest standup-2026-09-17.md \
-  --source-kind meeting --source-ref standup/2026-09-17 \
-  --source-modified-at 2026-09-17T09:30:00+00:00
-```
+- **A `.md` filename.** The client can infer the MIME type from the extension: `standup-2026-09-17.md` is sent as `text/markdown`.
 
 From an agent over MCP, pass the rendered text:
 
@@ -4569,17 +5150,51 @@ document that is exactly Tuesday.
 
 **Re-send one growing document in `living` mode.** If you must keep one
 document per conversation, send the full rendered conversation each time it
-grows, with the same source pair and `versioning_mode="living"`:
+grows, with the same source pair and `versioning_mode="living"`. Use the
+latest rendered file as `support-4411.md` and supply the time of its latest
+turn.
+
+**CLI**
+
+```bash
+remember ingest support-4411.md \
+  --source-kind chat --source-ref support/4411 --versioning-mode living \
+  --source-modified-at 2026-09-17T09:32:05Z
+```
+
+**Python SDK**
 
 ```python
 version = client.ingest(
-    body.encode("utf-8"),
-    filename="support-4411.md",
+    "support-4411.md",
     source_kind="chat",
     source_ref="support/4411",
-    source_modified_at=last_turn_at,
+    source_modified_at=datetime.fromisoformat("2026-09-17T09:32:05Z"),
     versioning_mode="living",
 )
+```
+
+**TypeScript SDK**
+
+```typescript
+const version = await client.ingestFile({
+  filePath: 'support-4411.md',
+  sourceKind: 'chat',
+  sourceRef: 'support/4411',
+  versioningMode: 'living',
+  sourceModifiedAt: '2026-09-17T09:32:05Z',
+});
+```
+
+**curl**
+
+```bash
+curl -fsS "$REMEMBER_API_URL/ingest" \
+  --url-query 'filename=support-4411.md' --url-query 'mime=text/markdown' \
+  --url-query 'source_kind=chat' --url-query 'source_ref=support/4411' \
+  --url-query 'versioning_mode=living' --url-query 'source_modified_at=2026-09-17T09:32:05Z' \
+  -H "Authorization: Bearer $REMEMBER_API_KEY" \
+  -H 'Content-Type: application/octet-stream' --data-binary @support-4411.md
 ```
 
 Each send is a new version. Unchanged passages reuse their earlier
@@ -4639,6 +5254,17 @@ living](https://remember.dev/docs/concepts/updating-sources).
 A document is identified by `source_kind` + `source_ref`. Send the edited
 file with the same pair:
 
+**CLI**
+
+```bash
+remember ingest specs/billing-migration-plan.md \
+  --source-kind file --source-ref specs/billing-migration-plan.md \
+  --source-modified-at 2026-09-17T14:00:00Z \
+  --versioning-mode living --source-version-ref git:4f2c9e1
+```
+
+**Python SDK**
+
 ```python
 from datetime import UTC, datetime
 
@@ -4657,6 +5283,32 @@ v2 = client.ingest(
 print(v2.doc_id, v2.version_id, v2.created)
 ```
 
+**TypeScript SDK**
+
+```typescript
+const version = await client.ingestFile({
+  filePath: 'specs/billing-migration-plan.md',
+  sourceKind: 'file',
+  sourceRef: 'specs/billing-migration-plan.md',
+  sourceModifiedAt: '2026-09-17T14:00:00Z',
+  versioningMode: 'living',
+  sourceVersionRef: 'git:4f2c9e1',
+});
+console.log(version.doc_id, version.version_id, version.created);
+```
+
+**curl**
+
+```bash
+curl -fsS "$REMEMBER_API_URL/ingest" \
+  --url-query 'filename=billing-migration-plan.md' --url-query 'mime=text/markdown' \
+  --url-query 'source_kind=file' --url-query 'source_ref=specs/billing-migration-plan.md' \
+  --url-query 'source_modified_at=2026-09-17T14:00:00Z' --url-query 'versioning_mode=living' \
+  --url-query 'source_version_ref=git:4f2c9e1' \
+  -H "Authorization: Bearer $REMEMBER_API_KEY" \
+  -H 'Content-Type: application/octet-stream' --data-binary @specs/billing-migration-plan.md
+```
+
 What happens:
 
 - **Changed bytes** create a new version of the same document: the same
@@ -4673,19 +5325,10 @@ What happens:
 Only the edited passages are extracted again. Passages whose text and
 neighbours did not change reuse the claims they already had.
 
-Pass Git's committer timestamp directly to the CLI. `git log --format=%cI`
-includes the commit's UTC offset.
+To use Git's committer timestamp for a committed file, read it with
+`git log -1 --format=%cI -- PATH`. The output includes its UTC offset.
 
-```bash
-path=specs/billing-migration-plan.md
-remember ingest "$path" \
-  --source-kind file --source-ref "$path" \
-  --source-modified-at "$(git log -1 --format=%cI -- "$path")" \
-  --versioning-mode living \
-  --source-version-ref "git:$(git log -1 --format=%H -- "$path")"
-```
-
-For a committed file, `2026-11-20T14:03:11+01:00` is accepted and recorded
+For example, `2026-11-20T14:03:11+01:00` is accepted and recorded
 as `2026-11-20T13:03:11Z`.
 
 ## Choose snapshot or living
@@ -4761,6 +5404,11 @@ source](https://remember.dev/docs/concepts/updating-sources#two-different-proble
 
 ## A sync loop for a folder of specs
 
+This Python program adds scheduling logic around the ingest and readiness
+operations. Use the single-file commands above and the
+[readiness example](https://remember.dev/docs/guides/wait-for-readiness) to write the same
+loop around another client.
+
 ```python
 from datetime import UTC, datetime
 from pathlib import Path
@@ -4796,7 +5444,11 @@ signal that the file is gone, and its claims keep counting. When a file
 leaves the folder, archive its document. Each document the loop above
 sent lists its `source_ref` as `source_uri`, so one pass over
 `list_documents` finds the ones whose file is gone, and the ones whose file
-came back:
+came back. The script keeps a local ledger of its own archives. The
+individual [list](https://remember.dev/docs/reference/http-api/ingest#get-documents),
+[archive](https://remember.dev/docs/reference/http-api/ingest#post-documentsdoc_idarchive) and
+[unarchive](https://remember.dev/docs/reference/http-api/ingest#post-documentsdoc_idunarchive)
+calls have examples for each client.
 
 ```python
 import json
@@ -4891,27 +5543,59 @@ what each means instead of guessing between `project:billing-migration` and
 `proj:billing`. A tag that is not registered is refused, so a typo is an
 error rather than a silently untagged document.
 
-```python
-from remember import Client
-
-memory = Client()
-memory.create_tag(
-    name="project:billing-migration",
-    description="Documents about moving invoicing to the new billing provider: specs, decisions and meeting notes.",
-)
-memory.create_tag(name="kind:decision", description="An accepted decision record, not a proposal.")
-```
+**CLI**
 
 ```bash
-remember tags create kind:draft --description "A proposal that is not decided yet."
+remember tags create project:billing-migration --description 'Specifications and decisions about the billing provider change.'
+remember tags create kind:decision --description 'An accepted decision record.'
+remember tags create kind:draft --description 'A proposal awaiting a decision.'
 remember tags list
 ```
 
+**Python SDK**
+
+```python
+from remember import Client
+
+memory = Client.from_env()
+memory.create_tag(name="project:billing-migration", description="Specifications and decisions about the billing provider change.")
+memory.create_tag(name="kind:decision", description="An accepted decision record.")
+memory.create_tag(name="kind:draft", description="A proposal awaiting a decision.")
+print(memory.list_tags())
+```
+
+**TypeScript SDK**
+
+```typescript
+import { Client } from '@rememberdev/client';
+
+const memory = Client.fromEnv();
+await memory.createTag({ name: 'project:billing-migration', description: 'Specifications and decisions about the billing provider change.' });
+await memory.createTag({ name: 'kind:decision', description: 'An accepted decision record.' });
+await memory.createTag({ name: 'kind:draft', description: 'A proposal awaiting a decision.' });
+console.log(await memory.listTags());
+```
+
+**curl**
+
 ```bash
-curl -s -X POST "$REMEMBER_API_URL/tags" \
+curl -fsS "$REMEMBER_API_URL/tags" \
   -H "Authorization: Bearer $REMEMBER_API_KEY" \
-  -H "Content-Type: application/json" \
-  -d '{"name": "project:support", "description": "Support team notes and tickets."}'
+  -H 'Content-Type: application/json' \
+  -d '{"name": "project:billing-migration", "description": "Specifications and decisions about the billing provider change."}'
+
+curl -fsS "$REMEMBER_API_URL/tags" \
+  -H "Authorization: Bearer $REMEMBER_API_KEY" \
+  -H 'Content-Type: application/json' \
+  -d '{"name": "kind:decision", "description": "An accepted decision record."}'
+
+curl -fsS "$REMEMBER_API_URL/tags" \
+  -H "Authorization: Bearer $REMEMBER_API_KEY" \
+  -H 'Content-Type: application/json' \
+  -d '{"name": "kind:draft", "description": "A proposal awaiting a decision."}'
+
+curl -fsS "$REMEMBER_API_URL/tags" \
+  -H "Authorization: Bearer $REMEMBER_API_KEY"
 ```
 
 The rules for a tag:
@@ -4937,19 +5621,45 @@ Wherever a call takes a tag, it accepts the name in any letter case or the
 
 Pass `tags` with the upload. The tags are added to the document's tags.
 
-```python
-version = memory.ingest(
-    "specs/billing-migration.md",
-    source_kind="notes",
-    source_ref="specs/billing-migration.md",
-    tags=["project:billing-migration"],
-)
-```
+**CLI**
 
 ```bash
 remember ingest decisions/0007-invoice-cutover.md \
   --source-kind decisions --source-ref billing/0007 \
   --tag project:billing-migration --tag kind:decision
+```
+
+**Python SDK**
+
+```python
+version = memory.ingest(
+    "decisions/0007-invoice-cutover.md",
+    source_kind="decisions",
+    source_ref="billing/0007",
+    tags=["project:billing-migration", "kind:decision"],
+)
+```
+
+**TypeScript SDK**
+
+```typescript
+const version = await memory.ingestFile({
+  filePath: 'decisions/0007-invoice-cutover.md',
+  sourceKind: 'decisions',
+  sourceRef: 'billing/0007',
+  tags: ['project:billing-migration', 'kind:decision'],
+});
+```
+
+**curl**
+
+```bash
+curl -fsS "$REMEMBER_API_URL/ingest" \
+  --url-query 'filename=0007-invoice-cutover.md' --url-query 'mime=text/markdown' \
+  --url-query 'source_kind=decisions' --url-query 'source_ref=billing/0007' \
+  --url-query 'tags=project:billing-migration' --url-query 'tags=kind:decision' \
+  -H "Authorization: Bearer $REMEMBER_API_KEY" \
+  -H 'Content-Type: application/octet-stream' --data-binary @decisions/0007-invoice-cutover.md
 ```
 
 Over HTTP, repeat the `tags` query parameter:
@@ -4973,7 +5683,18 @@ Python client raises `remember.UnknownTag`, whose `tags` lists them.
 ## Change a document's tags
 
 `update_document_tags` adds and removes tags, or replaces the whole set, in
-one step, and returns the document's tags afterwards.
+one step, and returns the document's tags afterwards. In the shell, set
+`DOC_ID` to the `doc_id` returned by ingest.
+
+**CLI**
+
+```bash
+remember documents tag "$DOC_ID" --add kind:decision --remove kind:draft
+remember documents tag "$DOC_ID" --set project:billing-migration
+remember documents tag "$DOC_ID" --set ''
+```
+
+**Python SDK**
 
 ```python
 memory.update_document_tags(doc_id=version.doc_id, add=["kind:decision"], remove=["kind:draft"])
@@ -4981,16 +5702,31 @@ memory.update_document_tags(doc_id=version.doc_id, set=["project:billing-migrati
 memory.update_document_tags(doc_id=version.doc_id, set=[])  # removes every tag
 ```
 
-```bash
-remember documents tag a1f3e0b4-1c2d-5e6f-8a9b-0c1d2e3f4a5b --add kind:decision --remove kind:draft
-remember documents tag a1f3e0b4-1c2d-5e6f-8a9b-0c1d2e3f4a5b --set ''
+**TypeScript SDK**
+
+```typescript
+await memory.updateDocumentTags({ docId: version.doc_id, add: ['kind:decision'], remove: ['kind:draft'] });
+await memory.updateDocumentTags({ docId: version.doc_id, set: ['project:billing-migration'] });
+await memory.updateDocumentTags({ docId: version.doc_id, set: [] });
 ```
 
+**curl**
+
 ```bash
-curl -s -X POST "$REMEMBER_API_URL/documents/a1f3e0b4-1c2d-5e6f-8a9b-0c1d2e3f4a5b/tags" \
+curl -fsS "$REMEMBER_API_URL/documents/$DOC_ID/tags" \
   -H "Authorization: Bearer $REMEMBER_API_KEY" \
-  -H "Content-Type: application/json" \
-  -d '{"set": ["project:billing-migration", "kind:decision"]}'
+  -H 'Content-Type: application/json' \
+  -d '{"add": ["kind:decision"], "remove": ["kind:draft"]}'
+
+curl -fsS "$REMEMBER_API_URL/documents/$DOC_ID/tags" \
+  -H "Authorization: Bearer $REMEMBER_API_KEY" \
+  -H 'Content-Type: application/json' \
+  -d '{"set": ["project:billing-migration"]}'
+
+curl -fsS "$REMEMBER_API_URL/documents/$DOC_ID/tags" \
+  -H "Authorization: Bearer $REMEMBER_API_KEY" \
+  -H 'Content-Type: application/json' \
+  -d '{"set": []}'
 ```
 
 - `set` replaces the whole set and cannot be combined with `add` or
@@ -5025,6 +5761,15 @@ It has three lists, each of tag names (any letter case) or ids:
 | `any` | at least one listed tag |
 | `none` | none of the listed tags |
 
+**CLI**
+
+```bash
+remember search claims 'invoice cutover date' --documents '{"tags": {"all": ["project:billing-migration"]}}'
+remember documents search --tag kind:decision --not-tag kind:draft
+```
+
+**Python SDK**
+
 ```python
 from remember import DocumentSearchFilters, DocumentTagFilter
 
@@ -5033,20 +5778,35 @@ claims = memory.search_claims(query="invoice cutover date", documents=billing)
 
 decided = memory.search_documents(
     filters=DocumentSearchFilters(
-        tags=DocumentTagFilter(all=("kind:decision",), any=("project:billing", "project:support"))
+        tags=DocumentTagFilter(all=("kind:decision",), none=("kind:draft",))
     )
 )
 ```
 
-```bash
-remember documents search --tag kind:decision --not-tag kind:draft
+**TypeScript SDK**
+
+```typescript
+const claims = await memory.searchClaims({
+  query: 'invoice cutover date',
+  documents: { tags: { all: ['project:billing-migration'] } },
+});
+const decided = await memory.searchDocuments({
+  filters: { tags: { all: ['kind:decision'], none: ['kind:draft'] } },
+});
 ```
 
+**curl**
+
 ```bash
-curl -s -X POST "$REMEMBER_API_URL/search/chunks" \
+curl -fsS "$REMEMBER_API_URL/search/claims" \
   -H "Authorization: Bearer $REMEMBER_API_KEY" \
-  -H "Content-Type: application/json" \
-  -d '{"query": "invoice cutover", "documents": {"tags": {"none": ["kind:draft"]}}}'
+  -H 'Content-Type: application/json' \
+  -d '{"query": "invoice cutover date", "documents": {"tags": {"all": ["project:billing-migration"]}}}'
+
+curl -fsS "$REMEMBER_API_URL/documents/search" \
+  -H "Authorization: Bearer $REMEMBER_API_KEY" \
+  -H 'Content-Type: application/json' \
+  -d '{"filters": {"tags": {"all": ["kind:decision"], "none": ["kind:draft"]}}}'
 ```
 
 - The lists combine with AND, and `tags` combines with the other document
@@ -5077,6 +5837,24 @@ The context operations an agent uses most, `facts_context`,
 `documents`. Dana's agent, working on the billing migration, asks only what
 that project's documents say:
 
+**CLI**
+
+```bash
+remember operations run facts_context \
+  --arg query='When is the invoice cutover?' \
+  --arg documents='{"tags": {"all": ["project:billing-migration"]}}'
+
+remember operations run claims_and_sources_context \
+  --arg query='invoice cutover' \
+  --arg documents='{"tags": {"all": ["project:billing-migration"]}}'
+
+remember operations run combined_context \
+  --arg query='invoice cutover risks' \
+  --arg documents='{"tags": {"all": ["project:billing-migration"]}}'
+```
+
+**Python SDK**
+
 ```python
 billing = {"tags": {"all": ["project:billing-migration"]}}
 facts = memory.facts_context("When is the invoice cutover?", documents=billing)
@@ -5084,16 +5862,32 @@ said = memory.claims_and_sources_context("invoice cutover", documents=billing)
 both = memory.combined_context("invoice cutover risks", documents=billing)
 ```
 
-```bash
-remember query "When is the invoice cutover?" --tag project:billing-migration
+**TypeScript SDK**
+
+```typescript
+const billing = { tags: { all: ['project:billing-migration'] } };
+const facts = await memory.factsContext({ query: 'When is the invoice cutover?', documents: billing });
+const said = await memory.claimsAndSourcesContext({ query: 'invoice cutover', documents: billing });
+const both = await memory.combinedContext({ query: 'invoice cutover risks', documents: billing });
 ```
 
+**curl**
+
 ```bash
-curl -s -X POST "$REMEMBER_API_URL/operations/facts_context" \
+curl -fsS "$REMEMBER_API_URL/operations/facts_context" \
   -H "Authorization: Bearer $REMEMBER_API_KEY" \
-  -H "Content-Type: application/json" \
-  -d '{"query": "When is the invoice cutover?",
-       "documents": {"tags": {"all": ["project:billing-migration"]}}}'
+  -H 'Content-Type: application/json' \
+  -d '{"query": "When is the invoice cutover?", "documents": {"tags": {"all": ["project:billing-migration"]}}}'
+
+curl -fsS "$REMEMBER_API_URL/operations/claims_and_sources_context" \
+  -H "Authorization: Bearer $REMEMBER_API_KEY" \
+  -H 'Content-Type: application/json' \
+  -d '{"query": "invoice cutover", "documents": {"tags": {"all": ["project:billing-migration"]}}}'
+
+curl -fsS "$REMEMBER_API_URL/operations/combined_context" \
+  -H "Authorization: Bearer $REMEMBER_API_KEY" \
+  -H 'Content-Type: application/json' \
+  -d '{"query": "invoice cutover risks", "documents": {"tags": {"all": ["project:billing-migration"]}}}'
 ```
 
 - `claims_and_sources_context` returns only claims and passages from
@@ -5118,15 +5912,48 @@ contract is in
 
 ## Rename, re-describe or delete a tag
 
+For curl, use the `tag_id` from the create or list response. Set
+`BILLING_TAG_ID` and `DRAFT_TAG_ID` to the IDs of the two tags below.
+
+**CLI**
+
+```bash
+remember tags update project:billing-migration --name project:billing
+remember tags update project:billing --description "Everything about the billing provider change."
+remember tags delete kind:draft
+```
+
+**Python SDK**
+
 ```python
 memory.update_tag(tag="project:billing-migration", name="project:billing")
 memory.update_tag(tag="project:billing", description="Everything about the billing provider change.")
 memory.delete_tag(tag="kind:draft")
 ```
 
+**TypeScript SDK**
+
+```typescript
+await memory.updateTag({ tag: 'project:billing-migration', name: 'project:billing' });
+await memory.updateTag({ tag: 'project:billing', description: 'Everything about the billing provider change.' });
+await memory.deleteTag({ tag: 'kind:draft' });
+```
+
+**curl**
+
 ```bash
-remember tags update project:billing --description "Everything about the billing provider change."
-remember tags delete kind:draft
+curl -fsS -X PATCH "$REMEMBER_API_URL/tags/$BILLING_TAG_ID" \
+  -H "Authorization: Bearer $REMEMBER_API_KEY" \
+  -H 'Content-Type: application/json' \
+  -d '{"name": "project:billing"}'
+
+curl -fsS -X PATCH "$REMEMBER_API_URL/tags/$BILLING_TAG_ID" \
+  -H "Authorization: Bearer $REMEMBER_API_KEY" \
+  -H 'Content-Type: application/json' \
+  -d '{"description": "Everything about the billing provider change."}'
+
+curl -fsS -X DELETE "$REMEMBER_API_URL/tags/$DRAFT_TAG_ID" \
+  -H "Authorization: Bearer $REMEMBER_API_KEY"
 ```
 
 A rename changes one record: every document that carries the tag shows the
@@ -5150,14 +5977,8 @@ the name and look the id up.
   inherits its document's tags through `doc_id`, a claim through its
   occurrences, and a fact through its supporting claims. The shipped
   saved query `examples.facts_by_tag` lists the current facts supported by
-  documents that carry a tag:
-
-  ```bash
-  curl -s -X POST "$REMEMBER_API_URL/query/saved/examples/facts_by_tag/run" \
-    -H "Authorization: Bearer $REMEMBER_API_KEY" \
-    -H "Content-Type: application/json" \
-    -d '{"parameters": ["project:billing-migration"]}'
-  ```
+  documents that carry a tag. Follow [Run a saved query](https://remember.dev/docs/guides/saved-queries#run-one)
+  with `facts_by_tag` as the name and `["project:billing"]` as the parameters.
 
 - **MCP.** Agents get the tools `list_tags`, `create_tag`, `update_tag`,
   `delete_tag` and `update_document_tags`; `ingest` takes `tags`,
@@ -6333,6 +7154,21 @@ Ingest each edition as a version of one document, with a `version_key` to
 name it and `effective_from` for the day it comes into force. Periods need a
 source identity and `snapshot` mode (the default).
 
+**CLI**
+
+```bash
+remember ingest travel_v1.md --source-kind intranet --source-ref policy/travel \
+  --source-modified-at 2023-12-10T00:00:00Z --version-key edition-1 --effective-from 2024-01-01T00:00:00Z
+
+remember ingest travel_v2.md --source-kind intranet --source-ref policy/travel \
+  --source-modified-at 2025-11-10T00:00:00Z --version-key edition-2 --effective-from 2026-01-01T00:00:00Z
+
+# Set VERSION_1_ID and VERSION_ID from the two ingest responses.
+remember readiness "$VERSION_1_ID" "$VERSION_ID" --wait
+```
+
+**Python SDK**
+
 ```python
 from datetime import UTC, datetime
 
@@ -6359,13 +7195,55 @@ memory.wait_for_readiness([edition_1.version_id, edition_2.version_id])
 doc_id = edition_2.doc_id
 ```
 
-The same with the CLI:
+**TypeScript SDK**
+
+```typescript
+import { Client } from '@rememberdev/client';
+
+const memory = Client.fromEnv();
+const source = { sourceKind: 'intranet', sourceRef: 'policy/travel' };
+const edition1 = await memory.ingestFile({
+  ...source,
+  filePath: 'travel_v1.md',
+  sourceModifiedAt: '2023-12-10T00:00:00Z',
+  versionKey: 'edition-1',
+  effectiveFrom: '2024-01-01T00:00:00Z',
+});
+const edition2 = await memory.ingestFile({
+  ...source,
+  filePath: 'travel_v2.md',
+  sourceModifiedAt: '2025-11-10T00:00:00Z',
+  versionKey: 'edition-2',
+  effectiveFrom: '2026-01-01T00:00:00Z',
+});
+await memory.waitForReadiness({ versionIds: [edition1.version_id, edition2.version_id] });
+const docId = edition2.doc_id;
+```
+
+**curl**
 
 ```bash
-remember ingest travel_v2.md --source-kind intranet --source-ref policy/travel \
-  --source-modified-at 2025-11-10T00:00:00+00:00 \
-  --version-key edition-2 --effective-from 2026-01-01T00:00:00+00:00
+curl -fsS "$REMEMBER_API_URL/ingest" \
+  --url-query 'filename=travel_v1.md' --url-query 'mime=text/markdown' \
+  --url-query 'source_kind=intranet' --url-query 'source_ref=policy/travel' \
+  --url-query 'source_modified_at=2023-12-10T00:00:00Z' --url-query 'version_key=edition-1' \
+  --url-query 'effective_from=2024-01-01T00:00:00Z' \
+  -H "Authorization: Bearer $REMEMBER_API_KEY" \
+  -H 'Content-Type: application/octet-stream' --data-binary @travel_v1.md
+
+curl -fsS "$REMEMBER_API_URL/ingest" \
+  --url-query 'filename=travel_v2.md' --url-query 'mime=text/markdown' \
+  --url-query 'source_kind=intranet' --url-query 'source_ref=policy/travel' \
+  --url-query 'source_modified_at=2025-11-10T00:00:00Z' --url-query 'version_key=edition-2' \
+  --url-query 'effective_from=2026-01-01T00:00:00Z' \
+  -H "Authorization: Bearer $REMEMBER_API_KEY" \
+  -H 'Content-Type: application/octet-stream' --data-binary @travel_v2.md
 ```
+
+Check both IDs with the [curl readiness example](https://remember.dev/docs/guides/wait-for-readiness) before querying.
+
+For the shell examples below, set `DOC_ID` and `VERSION_ID` to the IDs in
+the response for edition 2.
 
 Neither edition has an end. Edition 1's period ends where the next declared
 start begins, so declaring edition 2 from 1 January 2026 gives edition 1 the
@@ -6388,6 +7266,15 @@ editions cannot declare the same start (`409` `effective_period_conflict`).
 Search passages with a `time` scope. `at` reads the edition in force at an
 instant; `current`, the default, reads the edition in force now.
 
+**CLI**
+
+```bash
+remember search chunks 'daily allowance' --time '{"mode": "at", "at": "2025-12-01T00:00:00Z"}'
+remember search chunks 'daily allowance' --time '{"mode": "at", "at": "2026-02-01T00:00:00Z"}'
+```
+
+**Python SDK**
+
 ```python
 december = memory.search_chunks(
     query="daily allowance",
@@ -6399,6 +7286,32 @@ february = memory.search_chunks(
 )
 for chunk in december.chunks:
     print(chunk.version_id, chunk.effective, chunk.served_version)
+```
+
+**TypeScript SDK**
+
+```typescript
+const december = await memory.searchChunks({
+  query: 'daily allowance', time: { mode: 'at', at: '2025-12-01T00:00:00Z' },
+});
+const february = await memory.searchChunks({
+  query: 'daily allowance', time: { mode: 'at', at: '2026-02-01T00:00:00Z' },
+});
+for (const chunk of december.chunks) console.log(chunk.version_id, chunk.effective, chunk.served_version);
+```
+
+**curl**
+
+```bash
+curl -fsS "$REMEMBER_API_URL/search/chunks" \
+  -H "Authorization: Bearer $REMEMBER_API_KEY" \
+  -H 'Content-Type: application/json' \
+  -d '{"query": "daily allowance", "time": {"mode": "at", "at": "2025-12-01T00:00:00Z"}}'
+
+curl -fsS "$REMEMBER_API_URL/search/chunks" \
+  -H "Authorization: Bearer $REMEMBER_API_KEY" \
+  -H 'Content-Type: application/json' \
+  -d '{"query": "daily allowance", "time": {"mode": "at", "at": "2026-02-01T00:00:00Z"}}'
 ```
 
 On 1 December 2025, the passage comes from edition 1, with
@@ -6432,6 +7345,18 @@ more such documents may exist.
 `facts_context` takes the same `time`. A fact is returned only if a claim
 that supports it occurs in an edition in force for that time.
 
+**CLI**
+
+```bash
+remember operations run facts_context \
+  --arg 'query=per diem allowance' --arg time='{"mode": "at", "at": "2025-12-01T00:00:00Z"}'
+
+remember operations run facts_context \
+  --arg 'query=per diem allowance' --arg time='{"mode": "at", "at": "2026-02-01T00:00:00Z"}'
+```
+
+**Python SDK**
+
 ```python
 before = memory.facts_context(
     "per diem allowance", time={"mode": "at", "at": "2025-12-01T00:00:00Z"}
@@ -6439,6 +7364,31 @@ before = memory.facts_context(
 after = memory.facts_context(
     "per diem allowance", time={"mode": "at", "at": "2026-02-01T00:00:00Z"}
 )
+```
+
+**TypeScript SDK**
+
+```typescript
+const before = await memory.factsContext({
+  query: 'per diem allowance', time: { mode: 'at', at: '2025-12-01T00:00:00Z' },
+});
+const after = await memory.factsContext({
+  query: 'per diem allowance', time: { mode: 'at', at: '2026-02-01T00:00:00Z' },
+});
+```
+
+**curl**
+
+```bash
+curl -fsS "$REMEMBER_API_URL/operations/facts_context" \
+  -H "Authorization: Bearer $REMEMBER_API_KEY" \
+  -H 'Content-Type: application/json' \
+  -d '{"query": "per diem allowance", "time": {"mode": "at", "at": "2025-12-01T00:00:00Z"}}'
+
+curl -fsS "$REMEMBER_API_URL/operations/facts_context" \
+  -H "Authorization: Bearer $REMEMBER_API_KEY" \
+  -H 'Content-Type: application/json' \
+  -d '{"query": "per diem allowance", "time": {"mode": "at", "at": "2026-02-01T00:00:00Z"}}'
 ```
 
 `before` holds the edition-1 allowance; the edition-2 allowance is left out,
@@ -6462,6 +7412,15 @@ documents without periods are formed exactly as before.
 On 30 June 2027 the company withdraws the policy without a successor. Give
 edition 2 an end:
 
+**CLI**
+
+```bash
+remember documents set-effective-periods "$DOC_ID" "$VERSION_ID" \
+  --periods '[{"effective_from": "2026-01-01T00:00:00Z", "effective_until": "2027-06-30T00:00:00Z"}]'
+```
+
+**Python SDK**
+
 ```python
 from remember import EffectivePeriodInput
 
@@ -6475,6 +7434,24 @@ memory.set_effective_periods(
         )
     ],
 )
+```
+
+**TypeScript SDK**
+
+```typescript
+await memory.setEffectivePeriods({
+  docId, versionId: edition2.version_id,
+  periods: [{"effective_from": "2026-01-01T00:00:00Z", "effective_until": "2027-06-30T00:00:00Z"}],
+});
+```
+
+**curl**
+
+```bash
+curl -fsS -X PUT "$REMEMBER_API_URL/documents/$DOC_ID/versions/$VERSION_ID/effective-periods" \
+  -H "Authorization: Bearer $REMEMBER_API_KEY" \
+  -H 'Content-Type: application/json' \
+  -d '{"periods": [{"effective_from": "2026-01-01T00:00:00Z", "effective_until": "2027-06-30T00:00:00Z"}]}'
 ```
 
 The call replaces edition 2's complete set of periods. From 30 June 2027,
@@ -6503,11 +7480,35 @@ Two other tools:
 
 ## Follow a section across editions
 
+**CLI**
+
+```bash
+remember documents section-history "$DOC_ID" per-diem
+```
+
+**Python SDK**
+
 ```python
 history = memory.section_history(doc_id=doc_id, section_key="per-diem")
 for row in history.rows:
     section = row.section
     print(row.version_key, row.status, section and section.changed)
+```
+
+**TypeScript SDK**
+
+```typescript
+const history = await memory.sectionHistory({ docId, sectionKey: 'per-diem' });
+for (const row of history.rows) {
+  console.log(row.version_key, row.status, row.section?.changed);
+}
+```
+
+**curl**
+
+```bash
+curl -fsS "$REMEMBER_API_URL/documents/$DOC_ID/sections/per-diem/history" \
+  -H "Authorization: Bearer $REMEMBER_API_KEY"
 ```
 
 ```text
@@ -6527,6 +7528,15 @@ section's first block. The default scope is `history`.
 
 Section 7 refers to section 3 of the expense policy. RememberStack does not
 find references in text yet, so you supply them, per version, as NDJSON:
+
+**CLI**
+
+```bash
+printf '%s\n' '{"kind": "refers_to", "from_section_key": "approvals", "target": {"source_kind": "intranet", "source_ref": "policy/expense", "section_key": "approvals-process"}, "binding": "floating"}' > references.ndjson
+remember documents set-references "$DOC_ID" "$VERSION_ID" references.ndjson
+```
+
+**Python SDK**
 
 ```python
 from remember import ReferenceInput, ReferenceTarget
@@ -6550,10 +7560,28 @@ result = memory.set_references(
 print(result.outcome, result.generation.status)
 ```
 
+**TypeScript SDK**
+
+```typescript
+const result = await memory.setReferences({
+  docId,
+  versionId: edition2.version_id,
+  references: [{
+    kind: 'refers_to',
+    from_section_key: 'approvals',
+    target: { source_kind: 'intranet', source_ref: 'policy/expense', section_key: 'approvals-process' },
+    binding: 'floating',
+  }],
+});
+console.log(result.outcome, result.generation.status);
+```
+
+**curl**
+
 ```bash
-curl -s -X PUT "$REMEMBER_API_URL/documents/$DOC_ID/versions/$VERSION_ID/references" \
+curl -fsS -X PUT "$REMEMBER_API_URL/documents/$DOC_ID/versions/$VERSION_ID/references" \
   -H "Authorization: Bearer $REMEMBER_API_KEY" \
-  -H "Content-Type: application/x-ndjson" \
+  -H 'Content-Type: application/x-ndjson' \
   --data-binary '{"kind": "refers_to", "from_section_key": "approvals", "target": {"source_kind": "intranet", "source_ref": "policy/expense", "section_key": "approvals-process"}, "binding": "floating"}'
 ```
 
@@ -6574,6 +7602,15 @@ section lists such references in `amendments`.
 
 ## Follow references
 
+**CLI**
+
+```bash
+remember documents references --doc-id "$DOC_ID" --section-key approvals --direction outgoing \
+  --time '{"mode": "overlap", "from": "2026-01-01T00:00:00Z", "to": "2026-12-31T00:00:00Z"}'
+```
+
+**Python SDK**
+
 ```python
 page = memory.document_references(
     doc_id=doc_id,
@@ -6583,6 +7620,25 @@ page = memory.document_references(
 )
 for row in page.rows:
     print(row.status, row.named_target.source_ref, row.target and row.target.applies_during)
+```
+
+**TypeScript SDK**
+
+```typescript
+const page = await memory.documentReferences({
+  docId, sectionKey: 'approvals', direction: 'outgoing',
+  time: {"mode": "overlap", "from": "2026-01-01T00:00:00Z", "to": "2026-12-31T00:00:00Z"},
+});
+for (const row of page.rows) console.log(row.status, row.named_target.source_ref, row.target?.applies_during);
+```
+
+**curl**
+
+```bash
+curl -fsS "$REMEMBER_API_URL/documents/references" \
+  -H "Authorization: Bearer $REMEMBER_API_KEY" \
+  -H 'Content-Type: application/json' \
+  --data "{\"doc_id\":\"$DOC_ID\",\"section_key\":\"approvals\",\"direction\":\"outgoing\",\"time\":{\"mode\": \"overlap\", \"from\": \"2026-01-01T00:00:00Z\", \"to\": \"2026-12-31T00:00:00Z\"}}"
 ```
 
 While the expense policy is not ingested, the row's status is
@@ -6658,6 +7714,18 @@ In a `facts_context` result:
 
 ## Cite from a fact result
 
+Use the fact's `fact_id` and the `stance` on each evidence link to find
+the matching claim. The SDK examples print supporting passages. In the
+CLI or curl JSON, follow `fact_evidence[].claim_id` to `evidence[]`.
+
+**CLI**
+
+```bash
+remember query 'When does the billing migration go live?'
+```
+
+**Python SDK**
+
 ```python
 import remember
 
@@ -6676,6 +7744,35 @@ for fact in result.facts:
     for total in result.evidence_totals:
         if total.fact_id == fact.fact_id and total.returned < total.total:
             print(f"  ({total.total - total.returned} more {total.stance} claims not shown)")
+```
+
+**TypeScript SDK**
+
+```typescript
+const result = await client.factsContext({ query: 'When does the billing migration go live?' });
+const claims = new Map(result.evidence.map(claim => [claim.claim_id, claim]));
+for (const fact of result.facts) {
+  console.log(fact.label);
+  for (const link of result.fact_evidence) {
+    if (link.fact_id !== fact.fact_id || link.stance !== 'supports') continue;
+    const claim = claims.get(link.claim_id);
+    if (claim) console.log(claim.document_title, claim.asserted_at, claim.source_span);
+  }
+  for (const total of result.evidence_totals) {
+    if (total.fact_id === fact.fact_id && total.returned < total.total) {
+      console.log(`(${total.total - total.returned} more ${total.stance} claims)`);
+    }
+  }
+}
+```
+
+**curl**
+
+```bash
+curl -fsS "$REMEMBER_API_URL/operations/facts_context" \
+  -H "Authorization: Bearer $REMEMBER_API_KEY" \
+  -H 'Content-Type: application/json' \
+  -d '{"query": "When does the billing migration go live?"}'
 ```
 
 Quote `source_span`, not `claim_text`. `claim_text` is the claim as the
@@ -6702,7 +7799,15 @@ passages (`chunks[]`) with their `doc_id` and `document_title`.
 - `chunk_id` is the passage the claim came from.
 
 To show a passage with some context around it, fetch the neighbouring
-chunks:
+chunks. For the CLI and curl, set `CHUNK_ID` to `claim.chunk_id`.
+
+**CLI**
+
+```bash
+remember query adjacent-chunks "$CHUNK_ID" --window 1
+```
+
+**Python SDK**
 
 ```python
 around = client.adjacent_chunks(chunk_id=claim.chunk_id, window=1)
@@ -6710,13 +7815,36 @@ for chunk in around.chunks:
     print(chunk.chunk_text)
 ```
 
-`window` is 1 or 2 chunks on each side. The CLI equivalent is `remember
-query adjacent-chunks <chunk-id> --window 1`.
+**TypeScript SDK**
+
+```typescript
+const around = await client.adjacentChunks({ chunkId: claim.chunk_id, window: 1 });
+for (const chunk of around.chunks) console.log(chunk.chunk_text);
+```
+
+**curl**
+
+```bash
+curl -fsS "$REMEMBER_API_URL/chunks/$CHUNK_ID/adjacent?window=1" \
+  -H "Authorization: Bearer $REMEMBER_API_KEY"
+```
+
+`window` is 1 or 2 chunks on each side.
 
 ## From `doc_id` back to your file
 
 `doc_id` identifies the document inside RememberStack. To link a citation
-to your own system, look up the `source_ref` you ingested it with:
+to your own system, look up the `source_ref` you ingested it with. For
+the CLI and curl, set `DOC_ID` to the cited claim's document ID.
+
+**CLI**
+
+```bash
+remember query sql 'SELECT doc_id, title, source_kind, source_ref, current_version_no FROM documents_live WHERE doc_id = $1::uuid' \
+  --parameters "[\"$DOC_ID\"]"
+```
+
+**Python SDK**
 
 ```python
 docs = client.open_query(
@@ -6728,6 +7856,25 @@ doc_id, title, source_kind, source_ref, version_no = docs.rows[0]
 print(f"{title} ({source_kind}:{source_ref}, version {version_no})")
 ```
 
+**TypeScript SDK**
+
+```typescript
+const docs = await client.openQuery({
+  sql: 'SELECT doc_id, title, source_kind, source_ref, current_version_no FROM documents_live WHERE doc_id = $1::uuid',
+  parameters: [claim.doc_id],
+});
+console.log(docs.rows);
+```
+
+**curl**
+
+```bash
+curl -fsS "$REMEMBER_API_URL/query/sql" \
+  -H "Authorization: Bearer $REMEMBER_API_KEY" \
+  -H 'Content-Type: application/json' \
+  --data "{\"sql\":\"SELECT doc_id, title, source_kind, source_ref, current_version_no FROM documents_live WHERE doc_id = \$1::uuid\",\"parameters\":[\"$DOC_ID\"]}"
+```
+
 This is a SQL query over the query space: prepared, read-only views such
 as `documents_live`, with every statement checked before it runs. See
 [Explore memory with SQL](https://remember.dev/docs/guides/sql).
@@ -6736,7 +7883,16 @@ as `documents_live`, with every statement checked before it runs. See
 
 `facts_context` returns up to `evidence_per_fact` claims per fact (at most
 5). To see all current supporting claims and the list of documents behind a
-relation, hydrate it by ID:
+relation, hydrate it by ID. Set `RELATION_ID` to the `fact_id` of a relation
+from the facts response.
+
+**CLI**
+
+```bash
+remember relation hydrate "$RELATION_ID"
+```
+
+**Python SDK**
 
 ```python
 fact = result.facts[0]
@@ -6748,6 +7904,24 @@ if fact.kind == "relation":
         print(f'  "{claim.source_span}"')
 ```
 
+**TypeScript SDK**
+
+```typescript
+const fact = result.facts[0];
+if (fact?.kind === 'relation') {
+  const full = await client.hydrateRelation({ relationId: fact.fact_id });
+  for (const source of full.sources) console.log(source.doc_id, source.title, source.source_kind);
+  for (const claim of full.evidence) console.log(claim.source_span);
+}
+```
+
+**curl**
+
+```bash
+curl -fsS "$REMEMBER_API_URL/hydrate/relation/$RELATION_ID" \
+  -H "Authorization: Bearer $REMEMBER_API_KEY"
+```
+
 The result has the relation in `facts` (with its contradiction and support
 state), its current supporting claims in `evidence`, and the documents in
 `sources`. It works for relations that have ended, too, and says so in the
@@ -6756,10 +7930,33 @@ fact's `validity`. An unknown ID returns a `negative` of kind
 
 There is no hydrate call for observations. For those, run the shipped
 saved query `examples.explain` with the fact ID, which also works for
-relations:
+relations. Use the fact ID as `FACT_ID`.
+
+**CLI**
+
+```bash
+remember query run-saved examples explain --parameters "[\"$FACT_ID\"]"
+```
+
+**Python SDK**
 
 ```python
 why = client.run_saved_query(namespace="examples", name="explain", parameters=[str(fact.fact_id)])
+```
+
+**TypeScript SDK**
+
+```typescript
+const result = await client.runSavedQuery({ namespace: 'examples', name: 'explain', parameters: ['FACT_ID'] });
+console.log(result.rows);
+```
+
+**curl**
+
+```bash
+curl -fsS "$REMEMBER_API_URL/query/saved/examples/explain/run" \
+  -H "Authorization: Bearer $REMEMBER_API_KEY" \
+  -H 'Content-Type: application/json' --data "{\"parameters\":[\"$FACT_ID\"]}"
 ```
 
 It returns the fact's history, each supporting and contradicting claim, the
@@ -6769,7 +7966,15 @@ document it came from and when it was said, up to 100 rows.
 
 A citation says where a fact came from. A transcript says how the memory
 reached its verdict: which facts it replaced, contradicted or merged with,
-by what method and when.
+by what method and when. Use the same relation ID as above.
+
+**CLI**
+
+```bash
+remember relation transcript "$RELATION_ID"
+```
+
+**Python SDK**
 
 ```python
 history = client.transcript_relation(relation_id=fact.fact_id)
@@ -6777,14 +7982,29 @@ for entry in history.transcript:
     print(entry.decided_at, entry.outcome, entry.method, entry.related_id)
 ```
 
+**TypeScript SDK**
+
+```typescript
+const history = await client.transcriptRelation({ relationId: 'RELATION_ID' });
+for (const entry of history.transcript) {
+  console.log(entry.decided_at, entry.outcome, entry.method, entry.related_id);
+}
+```
+
+**curl**
+
+```bash
+curl -fsS "$REMEMBER_API_URL/transcript/relation/$RELATION_ID" \
+  -H "Authorization: Bearer $REMEMBER_API_KEY"
+```
+
 `outcome` is one of `add`, `noop`, `supersede`, `contradict`,
 `same_as_merge_proposal`, `retracted_source_removal`. `related_id` is the
 other relation in the decision. The transcript keeps the 40 most recent
 decisions and sets `truncation` when there were more.
 
-Hydration and transcripts have no CLI command or MCP tool; use the Python
-client or `GET /hydrate/relation/{relation_id}` and `GET
-/transcript/relation/{relation_id}`.
+Hydration and transcripts are available through the four clients above.
+An MCP-only agent can use the `examples.explain` saved query.
 
 ## A citation format for agents
 
@@ -6835,6 +8055,14 @@ values:
 | `known_empty` | The entity or query is understood, and nothing matches within the result's stated freshness. | Report that the memory holds nothing matching. Broaden the query or look at testimony if the question allows. |
 | `boundary` | The question could not be answered as asked: a dependency was unavailable, a budget ran out, or the request crossed a limit. | Follow `workaround`: retry, use fewer anchors or hops, or ask differently. Never report it as "nothing found". |
 
+**CLI**
+
+```bash
+remember query 'Who approved the refund policy?'
+```
+
+**Python SDK**
+
 ```python
 import remember
 from remember.models import NegativeKind
@@ -6852,6 +8080,27 @@ else:  # NegativeKind.BOUNDARY
     print("Could not answer:", result.negative.explanation, "→", result.negative.workaround)
 ```
 
+**TypeScript SDK**
+
+```typescript
+const result = await client.factsContext({ query: 'Who approved the refund policy?' });
+const negative = result.negative;
+if (negative == null) {
+  console.log(result.facts);
+} else {
+  console.log(negative.kind, negative.explanation, negative.workaround);
+}
+```
+
+**curl**
+
+```bash
+curl -fsS "$REMEMBER_API_URL/operations/facts_context" \
+  -H "Authorization: Bearer $REMEMBER_API_KEY" \
+  -H 'Content-Type: application/json' \
+  -d '{"query": "Who approved the refund policy?"}'
+```
+
 `NegativeKind` is imported from `remember.models`.
 
 Forgotten material looks exactly like material that never existed. That is
@@ -6861,6 +8110,14 @@ deliberate: a hard-forgotten document leaves no trace in answers.
 
 `resolve_entity` never picks a winner for you. When a name matches several
 entities, all of them come back in `entities`, ranked:
+
+**CLI**
+
+```bash
+remember operations run resolve_entity --arg name=Dana
+```
+
+**Python SDK**
 
 ```python
 resolved = client.resolve_entity("Dana")
@@ -6872,6 +8129,28 @@ elif len(resolved.entities) == 1:
 else:
     for candidate in resolved.entities:
         print(candidate.entity_id, candidate.canonical_name, candidate.tier)
+```
+
+**TypeScript SDK**
+
+```typescript
+const resolved = await client.resolveEntity({ name: 'Dana' });
+if (resolved.negative) {
+  console.log(resolved.negative.explanation);
+} else {
+  for (const candidate of resolved.entities) {
+    console.log(candidate.entity_id, candidate.canonical_name, candidate.tier);
+  }
+}
+```
+
+**curl**
+
+```bash
+curl -fsS "$REMEMBER_API_URL/operations/resolve_entity" \
+  -H "Authorization: Bearer $REMEMBER_API_KEY" \
+  -H 'Content-Type: application/json' \
+  -d '{"name": "Dana"}'
 ```
 
 Each candidate has `entity_id`, `canonical_name`, `tier` and
@@ -6894,17 +8173,56 @@ What to do with more than one candidate:
 - **Use the conversation.** If the question already names a project or a
   colleague, resolve those too and pass their IDs to `resolve`: candidates
   connected to them move up (`context_hits` counts the connections).
-
-  ```python
-  billing = client.resolve_entity("billing migration").entities[0]
-  ranked = client.resolve(name="Dana", context_entity_ids=(billing.entity_id,))
-  ```
-
   `resolve` takes up to 8 context entities. It reorders; it never drops a
   candidate.
 - **Pass them all.** `facts_context(..., entity_ids=[...])` accepts every
   candidate, up to 19 anchors, and the facts show which one the answer is
   about.
+
+For example, rank the candidates for Dana using the billing migration project.
+
+**CLI**
+
+```bash
+remember operations run resolve_entity --arg 'name=billing migration'
+# Use the confirmed project entity's ID.
+remember resolve Dana --context-entity-id "$BILLING_MIGRATION_ID"
+```
+
+**Python SDK**
+
+```python
+projects = client.resolve_entity("billing migration")
+if projects.negative is None and len(projects.entities) == 1:
+    ranked = client.resolve(name="Dana", context_entity_ids=(projects.entities[0].entity_id,))
+```
+
+**TypeScript SDK**
+
+```typescript
+const projects = await client.resolveEntity({ name: 'billing migration' });
+if (projects.negative == null && projects.entities.length === 1) {
+  const ranked = await client.resolve({
+    name: 'Dana',
+    contextEntityIds: [projects.entities[0].entity_id],
+  });
+  console.log(ranked.entities);
+}
+```
+
+**curl**
+
+```bash
+curl -fsS "$REMEMBER_API_URL/operations/resolve_entity" \
+  -H "Authorization: Bearer $REMEMBER_API_KEY" \
+  -H 'Content-Type: application/json' \
+  -d '{"name": "billing migration"}'
+
+# Use the confirmed project entity's ID.
+curl -fsSG "$REMEMBER_API_URL/resolve" \
+  -H "Authorization: Bearer $REMEMBER_API_KEY" \
+  --data-urlencode 'name=Dana' --data-urlencode "context_entity_ids=$BILLING_MIGRATION_ID"
+```
 
 Over MCP, `resolve_entity` is a tool with a single `name` argument. The
 context-ranked `resolve` is available from the Python client and `GET
@@ -11848,18 +13166,21 @@ The engine listens on port 8000 inside its container
 (`REMEMBERSTACK_SELFHOST_API_PORT`, default `8000`). The Compose file
 publishes it on the host's loopback address, `127.0.0.1`.
 
+For SDK examples, start with `remember.Client.from_env()` in Python or
+`Client.fromEnv()` from `@rememberdev/client` in TypeScript. Set the sample
+IDs to values from your deployment or export them as shell variables for
+CLI and curl examples. See the [Quickstart](https://remember.dev/docs/start/quickstart) for
+installation and endpoint setup.
+
 Paths in this reference are relative to that base URL. The `remember` client
 reads the same variable (`REMEMBER_API_URL`) and falls back to
 `http://127.0.0.1:8000`.
 
 ## Authentication
 
-Send the credential in the `Authorization` header with the `Bearer` scheme:
-
-```bash
-curl -s "$REMEMBER_API_URL/operations" \
-  -H "Authorization: Bearer $REMEMBER_API_KEY"
-```
+Send the credential in the `Authorization` header with the `Bearer`
+scheme. See [List operations](https://remember.dev/docs/reference/http-api/operations#get-operations)
+for examples with all four clients.
 
 The `remember` client adds the `Bearer ` prefix for you when you pass a bare
 secret (`Client(api_key=...)` or `REMEMBER_API_KEY`).
@@ -12506,7 +13827,16 @@ remember ingest billing-migration.md --source-kind notes --source-ref specs/bill
 **Python SDK**
 
 ```python
-print(client.ingest("billing-migration.md", source_kind="notes", source_ref="specs/billing-migration.md", versioning_mode="living"))
+from remember import Client
+
+memory = Client.from_env()
+version = memory.ingest(
+    "billing-migration.md",
+    source_kind="notes",
+    source_ref="specs/billing-migration.md",
+    versioning_mode="living",
+)
+print(version.version_id, version.created)
 ```
 
 **TypeScript SDK**
@@ -12522,19 +13852,6 @@ curl -s -X POST "$REMEMBER_API_URL/ingest?filename=billing-migration.md&mime=tex
   -H "Authorization: Bearer $REMEMBER_API_KEY" \
   -H "Content-Type: application/octet-stream" \
   --data-binary @billing-migration.md
-```
-
-```python
-from remember import Client
-
-memory = Client()
-version = memory.ingest(
-    "billing-migration.md",
-    source_kind="notes",
-    source_ref="specs/billing-migration.md",
-    versioning_mode="living",
-)
-print(version.version_id, version.created)
 ```
 
 `Client.ingest` accepts a path (string or `Path`) or bytes; with bytes, pass
@@ -12611,15 +13928,16 @@ remember readiness 0f9e8d7c-6b5a-4c3d-2e1f-0a9b8c7d6e5f
 **Python SDK**
 
 ```python
-from uuid import UUID
+from remember import Client, ReadinessRequirements
 
-from remember.models import ReadinessRequirements
-
-report = client.pipeline_readiness(
-    version_ids=(UUID("0f9e8d7c-6b5a-4c3d-2e1f-0a9b8c7d6e5f"),),
+memory = Client.from_env()
+report = memory.pipeline_readiness(
+    version_ids=(version.version_id,),
     require=ReadinessRequirements(pipeline=True, p1=True, live_graph=True, p3=False),
 )
-print(report)
+
+# Or poll until ready (pipeline, p1 and live_graph required; p3 optional):
+report = memory.wait_for_readiness([version.version_id])
 ```
 
 **TypeScript SDK**
@@ -12640,19 +13958,6 @@ curl -s -X POST "$REMEMBER_API_URL/readiness?include_blockers=true" \
   -H "Content-Type: application/json" \
   -d '{"version_ids": ["0f9e8d7c-6b5a-4c3d-2e1f-0a9b8c7d6e5f"],
        "require": {"pipeline": true, "p1": true, "live_graph": true, "p3": false}}'
-```
-
-```python
-from remember import Client, ReadinessRequirements
-
-memory = Client()
-report = memory.pipeline_readiness(
-    version_ids=(version.version_id,),
-    require=ReadinessRequirements(pipeline=True, p1=True, live_graph=True, p3=False),
-)
-
-# Or poll until ready (pipeline, p1 and live_graph required; p3 optional):
-report = memory.wait_for_readiness([version.version_id])
 ```
 
 `wait_for_readiness` waits at least `poll_interval` seconds between polls
@@ -12748,7 +14053,13 @@ remember documents list --status failed --limit 20
 **Python SDK**
 
 ```python
-print(client.list_documents(status="failed", limit=20))
+from remember import Client
+
+memory = Client.from_env()
+page = memory.list_documents(status="failed", limit=20)
+for document in page.documents:
+    print(document.doc_id, document.title, document.latest.error)
+# page.next_cursor is None on the last page; pass it back to read the next one.
 ```
 
 **TypeScript SDK**
@@ -12762,16 +14073,6 @@ console.log(await client.listDocuments({ status: 'failed', limit: 20 }));
 ```bash
 curl -s "$REMEMBER_API_URL/documents?status=failed&limit=20" \
   -H "Authorization: Bearer $REMEMBER_API_KEY"
-```
-
-```python
-from remember import Client
-
-memory = Client()
-page = memory.list_documents(status="failed", limit=20)
-for document in page.documents:
-    print(document.doc_id, document.title, document.latest.error)
-# page.next_cursor is None on the last page; pass it back to read the next one.
 ```
 
 `remember documents list` prints the same page as JSON;
@@ -12996,7 +14297,12 @@ remember documents search "q3 sales" --family spreadsheet --limit 5
 **Python SDK**
 
 ```python
-print(client.search_documents(query="q3 sales", filters={"family": ["spreadsheet"]}, k=5, limit=5))
+from remember import Client, DocumentSearchFilters
+
+memory = Client.from_env()
+page = memory.search_documents("q3 sales", filters=DocumentSearchFilters(family=("spreadsheet",)), k=5, limit=5)
+for result in page.documents:
+    print(result.doc_id, result.file_name, result.matched_by)
 ```
 
 **TypeScript SDK**
@@ -13012,15 +14318,6 @@ curl -s -X POST "$REMEMBER_API_URL/documents/search" \
   -H "Authorization: Bearer $REMEMBER_API_KEY" \
   -H "Content-Type: application/json" \
   -d '{"query": "q3 sales", "filters": {"family": ["spreadsheet"]}, "k": 5}'
-```
-
-```python
-from remember import Client, DocumentSearchFilters
-
-memory = Client()
-page = memory.search_documents("q3 sales", filters=DocumentSearchFilters(family=("spreadsheet",)))
-for result in page.documents:
-    print(result.doc_id, result.file_name, result.matched_by)
 ```
 
 `remember documents search "q3 sales" --family spreadsheet` prints the same page
@@ -13152,7 +14449,11 @@ remember documents archive a1f3e0b4-1c2d-5e6f-8a9b-0c1d2e3f4a5b
 **Python SDK**
 
 ```python
-print(client.archive_document(doc_id="a1f3e0b4-1c2d-5e6f-8a9b-0c1d2e3f4a5b"))
+from remember import Client
+
+memory = Client.from_env()
+archive = memory.archive_document(doc_id="a1f3e0b4-1c2d-5e6f-8a9b-0c1d2e3f4a5b")
+print(archive.archived_at, archive.claims_retired, archive.relations_closed)
 ```
 
 **TypeScript SDK**
@@ -13166,14 +14467,6 @@ console.log(await client.archiveDocument({ docId: 'a1f3e0b4-1c2d-5e6f-8a9b-0c1d2
 ```bash
 curl -s -X POST "$REMEMBER_API_URL/documents/a1f3e0b4-1c2d-5e6f-8a9b-0c1d2e3f4a5b/archive" \
   -H "Authorization: Bearer $REMEMBER_API_KEY"
-```
-
-```python
-from remember import Client
-
-memory = Client()
-archive = memory.archive_document(doc_id="a1f3e0b4-1c2d-5e6f-8a9b-0c1d2e3f4a5b")
-print(archive.archived_at, archive.claims_retired, archive.relations_closed)
 ```
 
 `remember documents archive a1f3e0b4-1c2d-5e6f-8a9b-0c1d2e3f4a5b` prints the
@@ -13246,7 +14539,11 @@ remember documents unarchive a1f3e0b4-1c2d-5e6f-8a9b-0c1d2e3f4a5b
 **Python SDK**
 
 ```python
-print(client.unarchive_document(doc_id="a1f3e0b4-1c2d-5e6f-8a9b-0c1d2e3f4a5b"))
+from remember import Client
+
+memory = Client.from_env()
+restored = memory.unarchive_document(doc_id="a1f3e0b4-1c2d-5e6f-8a9b-0c1d2e3f4a5b")
+print(restored.claims_restored, restored.facts_reopened)
 ```
 
 **TypeScript SDK**
@@ -13260,14 +14557,6 @@ console.log(await client.unarchiveDocument({ docId: 'a1f3e0b4-1c2d-5e6f-8a9b-0c1
 ```bash
 curl -s -X POST "$REMEMBER_API_URL/documents/a1f3e0b4-1c2d-5e6f-8a9b-0c1d2e3f4a5b/unarchive" \
   -H "Authorization: Bearer $REMEMBER_API_KEY"
-```
-
-```python
-from remember import Client
-
-memory = Client()
-restored = memory.unarchive_document(doc_id="a1f3e0b4-1c2d-5e6f-8a9b-0c1d2e3f4a5b")
-print(restored.claims_restored, restored.facts_reopened)
 ```
 
 `remember documents unarchive a1f3e0b4-1c2d-5e6f-8a9b-0c1d2e3f4a5b` prints the
@@ -13355,7 +14644,11 @@ remember documents forget a1f3e0b4-1c2d-5e6f-8a9b-0c1d2e3f4a5b
 **Python SDK**
 
 ```python
-print(client.forget_document(doc_id="a1f3e0b4-1c2d-5e6f-8a9b-0c1d2e3f4a5b"))
+from remember import Client
+
+memory = Client.from_env()
+forget = memory.forget_document(doc_id="a1f3e0b4-1c2d-5e6f-8a9b-0c1d2e3f4a5b")
+print(forget.forget_id, forget.status)
 ```
 
 **TypeScript SDK**
@@ -13369,14 +14662,6 @@ console.log(await client.forgetDocument({ docId: 'a1f3e0b4-1c2d-5e6f-8a9b-0c1d2e
 ```bash
 curl -s -X POST "$REMEMBER_API_URL/documents/a1f3e0b4-1c2d-5e6f-8a9b-0c1d2e3f4a5b/forget" \
   -H "Authorization: Bearer $REMEMBER_API_KEY"
-```
-
-```python
-from remember import Client
-
-memory = Client()
-forget = memory.forget_document(doc_id="a1f3e0b4-1c2d-5e6f-8a9b-0c1d2e3f4a5b")
-print(forget.forget_id, forget.status)
 ```
 
 ## GET /forgets
@@ -13556,7 +14841,21 @@ remember documents set-effective-periods "$DOC_ID" "$VERSION_ID" --periods '[{"e
 **Python SDK**
 
 ```python
-print(client.set_effective_periods(doc_id="DOC_ID", version_id="VERSION_ID", periods=[{"effective_from": "2026-01-01T00:00:00Z", "effective_until": "2027-06-30T00:00:00Z"}]))
+from datetime import UTC, datetime
+
+from remember import Client, EffectivePeriodInput
+
+memory = Client.from_env()
+memory.set_effective_periods(
+    doc_id=doc_id,
+    version_id=version_id,
+    periods=[
+        EffectivePeriodInput(
+            effective_from=datetime(2026, 1, 1, tzinfo=UTC),
+            effective_until=datetime(2027, 6, 30, tzinfo=UTC),
+        )
+    ],
+)
 ```
 
 **TypeScript SDK**
@@ -13572,24 +14871,6 @@ curl -s -X PUT "$REMEMBER_API_URL/documents/$DOC_ID/versions/$VERSION_ID/effecti
   -H "Authorization: Bearer $REMEMBER_API_KEY" \
   -H "Content-Type: application/json" \
   -d '{"periods": [{"effective_from": "2026-01-01T00:00:00Z", "effective_until": "2027-06-30T00:00:00Z"}]}'
-```
-
-```python
-from datetime import UTC, datetime
-
-from remember import Client, EffectivePeriodInput
-
-memory = Client()
-memory.set_effective_periods(
-    doc_id=doc_id,
-    version_id=version_id,
-    periods=[
-        EffectivePeriodInput(
-            effective_from=datetime(2026, 1, 1, tzinfo=UTC),
-            effective_until=datetime(2027, 6, 30, tzinfo=UTC),
-        )
-    ],
-)
 ```
 
 ## DELETE /documents/{doc_id}/effective-periods
@@ -13644,7 +14925,7 @@ remember documents clear-effective-periods "$DOC_ID"
 **Python SDK**
 
 ```python
-print(client.clear_effective_time(doc_id="DOC_ID"))
+cleared = memory.clear_effective_time(doc_id=doc_id)
 ```
 
 **TypeScript SDK**
@@ -13658,10 +14939,6 @@ console.log(await client.clearEffectiveTime({ docId: 'DOC_ID' }));
 ```bash
 curl -s -X DELETE "$REMEMBER_API_URL/documents/$DOC_ID/effective-periods" \
   -H "Authorization: Bearer $REMEMBER_API_KEY"
-```
-
-```python
-cleared = memory.clear_effective_time(doc_id=doc_id)
 ```
 
 ## PUT /documents/{doc_id}/versions/{version_id}/references
@@ -13823,53 +15100,11 @@ console.log(await client.setReferences({ docId: 'DOC_ID', versionId: 'VERSION_ID
 
 **curl**
 
-**CLI**
-
-```bash
-remember documents reference-generations "$DOC_ID" "$VERSION_ID"
-```
-
-**Python SDK**
-
-```python
-print(client.reference_generations(doc_id="DOC_ID", version_id="VERSION_ID"))
-```
-
-**TypeScript SDK**
-
-```typescript
-console.log(await client.referenceGenerations({ docId: 'DOC_ID', versionId: 'VERSION_ID' }));
-```
-
-**curl**
-
 ```bash
 curl -s -X PUT "$REMEMBER_API_URL/documents/$DOC_ID/versions/$VERSION_ID/references" \
   -H "Authorization: Bearer $REMEMBER_API_KEY" \
   -H "Content-Type: application/x-ndjson" \
   --data-binary @references.ndjson
-```
-
-```python
-from remember import Client, ReferenceInput, ReferenceTarget
-
-memory = Client()
-result = memory.set_references(
-    doc_id=doc_id,
-    version_id=version_id,
-    references=[
-        ReferenceInput(
-            kind="refers_to",
-            from_section_key="approvals",
-            target=ReferenceTarget(
-                source_kind="intranet",
-                source_ref="policy/expense",
-                section_key="approvals-process",
-            ),
-        )
-    ],
-)
-print(result.outcome, result.generation.status)
 ```
 
 ## GET /documents/{doc_id}/versions/{version_id}/references
@@ -13912,14 +15147,33 @@ release finds none ([What is not built yet](https://remember.dev/docs/project/no
 
 ### Example
 
+**CLI**
+
 ```bash
-curl -s "$REMEMBER_API_URL/documents/$DOC_ID/versions/$VERSION_ID/references" \
-  -H "Authorization: Bearer $REMEMBER_API_KEY"
+remember documents reference-generations "$DOC_ID" "$VERSION_ID"
 ```
+
+**Python SDK**
 
 ```python
 for generation in memory.reference_generations(doc_id=doc_id, version_id=version_id).generations:
     print(generation.status, generation.item_count, generation.errors)
+```
+
+**TypeScript SDK**
+
+```typescript
+const result = await memory.referenceGenerations({ docId, versionId });
+for (const generation of result.generations) {
+  console.log(generation.status, generation.item_count, generation.errors);
+}
+```
+
+**curl**
+
+```bash
+curl -s "$REMEMBER_API_URL/documents/$DOC_ID/versions/$VERSION_ID/references" \
+  -H "Authorization: Bearer $REMEMBER_API_KEY"
 ```
 
 ## GET /tags
@@ -13976,7 +15230,8 @@ remember tags list --query billing
 **Python SDK**
 
 ```python
-print(client.list_tags(query="billing"))
+for tag in memory.list_tags(query="billing").tags:
+    print(tag.tag_id, tag.name, tag.description)
 ```
 
 **TypeScript SDK**
@@ -13990,11 +15245,6 @@ console.log(await client.listTags({ query: 'billing' }));
 ```bash
 curl -s "$REMEMBER_API_URL/tags?query=billing" \
   -H "Authorization: Bearer $REMEMBER_API_KEY"
-```
-
-```python
-for tag in memory.list_tags(query="billing").tags:
-    print(tag.tag_id, tag.name, tag.description)
 ```
 
 ## POST /tags
@@ -14040,7 +15290,10 @@ remember tags create project:billing-migration --description 'Documents about mo
 **Python SDK**
 
 ```python
-print(client.create_tag(name="project:billing-migration", description="Documents about moving invoicing to the new billing provider."))
+tag = memory.create_tag(
+    name="project:billing-migration",
+    description="Documents about moving invoicing to the new billing provider.",
+)
 ```
 
 **TypeScript SDK**
@@ -14056,13 +15309,6 @@ curl -s -X POST "$REMEMBER_API_URL/tags" \
   -H "Authorization: Bearer $REMEMBER_API_KEY" \
   -H "Content-Type: application/json" \
   -d '{"name": "project:billing-migration", "description": "Documents about moving invoicing to the new billing provider."}'
-```
-
-```python
-tag = memory.create_tag(
-    name="project:billing-migration",
-    description="Documents about moving invoicing to the new billing provider.",
-)
 ```
 
 ## PATCH /tags/{tag_id}
@@ -14112,7 +15358,7 @@ remember tags update 6b1d2f0e-8c4a-4f1e-9a3b-2d7c5e0f1a42 --name project:billing
 **Python SDK**
 
 ```python
-print(client.update_tag(tag="6b1d2f0e-8c4a-4f1e-9a3b-2d7c5e0f1a42", name="project:billing"))
+memory.update_tag(tag="6b1d2f0e-8c4a-4f1e-9a3b-2d7c5e0f1a42", name="project:billing")
 ```
 
 **TypeScript SDK**
@@ -14128,10 +15374,6 @@ curl -s -X PATCH "$REMEMBER_API_URL/tags/6b1d2f0e-8c4a-4f1e-9a3b-2d7c5e0f1a42" \
   -H "Authorization: Bearer $REMEMBER_API_KEY" \
   -H "Content-Type: application/json" \
   -d '{"name": "project:billing"}'
-```
-
-```python
-memory.update_tag(tag="project:billing-migration", name="project:billing")
 ```
 
 ## DELETE /tags/{tag_id}
@@ -14169,7 +15411,7 @@ remember tags delete 6b1d2f0e-8c4a-4f1e-9a3b-2d7c5e0f1a42
 **Python SDK**
 
 ```python
-print(client.delete_tag(tag="6b1d2f0e-8c4a-4f1e-9a3b-2d7c5e0f1a42"))
+memory.delete_tag(tag="6b1d2f0e-8c4a-4f1e-9a3b-2d7c5e0f1a42")
 ```
 
 **TypeScript SDK**
@@ -14183,10 +15425,6 @@ console.log(await client.deleteTag({ tag: '6b1d2f0e-8c4a-4f1e-9a3b-2d7c5e0f1a42'
 ```bash
 curl -s -X DELETE "$REMEMBER_API_URL/tags/6b1d2f0e-8c4a-4f1e-9a3b-2d7c5e0f1a42" \
   -H "Authorization: Bearer $REMEMBER_API_KEY"
-```
-
-```python
-memory.delete_tag(tag="project:billing")
 ```
 
 ## POST /documents/{doc_id}/tags
@@ -14268,12 +15506,7 @@ curl -s -X POST "$REMEMBER_API_URL/documents/a1f3e0b4-1c2d-5e6f-8a9b-0c1d2e3f4a5
   -d '{"add": ["kind:decision"], "remove": ["kind:draft"]}'
 ```
 
-```python
-result = memory.update_document_tags(
-    doc_id="a1f3e0b4-1c2d-5e6f-8a9b-0c1d2e3f4a5b", set=["project:billing-migration"]
-)
-print(result.tags)
-```
+To replace all tags in one call, see [Change a document's tags](https://remember.dev/docs/guides/tag-documents#change-a-documents-tags).
 
 ---
 
@@ -14424,7 +15657,13 @@ remember documents section-history "$DOC_ID" per-diem
 **Python SDK**
 
 ```python
-print(client.section_history(doc_id="DOC_ID", section_key="per-diem"))
+from remember import Client
+
+memory = Client.from_env()
+page = memory.section_history(doc_id=doc_id, section_key="per-diem")
+for row in page.rows:
+    changed = row.section.changed if row.section else None
+    print(row.version_key, row.status, changed)
 ```
 
 **TypeScript SDK**
@@ -14438,16 +15677,6 @@ console.log(await client.sectionHistory({ docId: 'DOC_ID', sectionKey: 'per-diem
 ```bash
 curl -s "$REMEMBER_API_URL/documents/$DOC_ID/sections/per-diem/history" \
   -H "Authorization: Bearer $REMEMBER_API_KEY"
-```
-
-```python
-from remember import Client
-
-memory = Client()
-page = memory.section_history(doc_id=doc_id, section_key="per-diem")
-for row in page.rows:
-    changed = row.section.changed if row.section else None
-    print(row.version_key, row.status, changed)
 ```
 
 ## POST /documents/references
@@ -14602,7 +15831,14 @@ remember documents references --doc-id "$DOC_ID" --section-key approvals --direc
 **Python SDK**
 
 ```python
-print(client.document_references(doc_id="DOC_ID", section_key="approvals", direction="outgoing", time={"mode": "overlap", "from": "2026-01-01T00:00:00Z", "to": "2026-12-31T00:00:00Z"}))
+page = memory.document_references(
+    doc_id=doc_id,
+    section_key="approvals",
+    direction="outgoing",
+    time={"mode": "overlap", "from": "2026-01-01T00:00:00Z", "to": "2026-12-31T00:00:00Z"},
+)
+for row in page.rows:
+    print(row.status, row.named_target.source_ref, row.target and row.target.applies_during)
 ```
 
 **TypeScript SDK**
@@ -14619,17 +15855,6 @@ curl -s -X POST "$REMEMBER_API_URL/documents/references" \
   -H "Content-Type: application/json" \
   -d "{\"doc_id\": \"$DOC_ID\", \"section_key\": \"approvals\", \"direction\": \"outgoing\",
        \"time\": {\"mode\": \"overlap\", \"from\": \"2026-01-01T00:00:00Z\", \"to\": \"2026-12-31T00:00:00Z\"}}"
-```
-
-```python
-page = memory.document_references(
-    doc_id=doc_id,
-    section_key="approvals",
-    direction="outgoing",
-    time={"mode": "overlap", "from": "2026-01-01T00:00:00Z", "to": "2026-12-31T00:00:00Z"},
-)
-for row in page.rows:
-    print(row.status, row.named_target.source_ref, row.target and row.target.applies_during)
 ```
 
 References found in the text itself (links, citations) are not extracted
@@ -14703,7 +15928,11 @@ remember operations list
 **Python SDK**
 
 ```python
-print(client.list_operations())
+from remember import Client
+
+memory = Client.from_env()
+for descriptor in memory.list_operations():
+    print(descriptor.name, descriptor.version, descriptor.result_contract)
 ```
 
 **TypeScript SDK**
@@ -14717,14 +15946,6 @@ console.log(await client.listOperations());
 ```bash
 curl -s "$REMEMBER_API_URL/operations" \
   -H "Authorization: Bearer $REMEMBER_API_KEY"
-```
-
-```python
-from remember import Client
-
-memory = Client()
-for descriptor in memory.list_operations():
-    print(descriptor.name, descriptor.version, descriptor.result_contract)
 ```
 
 ## POST /operations/{name}
@@ -14800,19 +16021,28 @@ See [Reading a result](https://remember.dev/docs/concepts/reading-results).
 **CLI**
 
 ```bash
-remember operations run facts_context --arg 'query=Who owns the billing migration?'
+remember operations run facts_context \
+  --arg 'query=Who owns the billing migration?' --arg 'time={"mode":"current"}'
 ```
 
 **Python SDK**
 
 ```python
-print(client.facts_context("Who owns the billing migration?"))
+result = client.run_operation(
+    name="facts_context",
+    arguments={"query": "Who owns the billing migration?", "time": {"mode": "current"}},
+)
+print(result)
 ```
 
 **TypeScript SDK**
 
 ```typescript
-console.log(await client.factsContext({ query: 'Who owns the billing migration?' }));
+const result = await client.runOperation({
+  name: 'facts_context',
+  arguments: { query: 'Who owns the billing migration?', time: { mode: 'current' } },
+});
+console.log(result);
 ```
 
 **curl**
@@ -14825,23 +16055,8 @@ curl -s -X POST "$REMEMBER_API_URL/operations/facts_context" \
        "time": {"mode": "current"}}'
 ```
 
-```python
-from remember import Client
-
-memory = Client()
-
-# The generic form:
-result = memory.run_operation(
-    name="facts_context",
-    arguments={"query": "Who owns the billing migration?"},
-)
-
-# The named helpers:
-people = memory.resolve_entity("Dana")
-said = memory.claims_and_sources_context("billing migration cutover date")
-held = memory.facts_context("Who owns the billing migration?", hops=1)
-both = memory.combined_context("billing migration status", time={"mode": "current"})
-```
+For the other assured operations and their named SDK helpers, see
+[Assured operations](https://remember.dev/docs/reference/assured-operations).
 
 `run_operation` returns an `Envelope`, or a `ContextBundleV2` when the body
 says `"contract": "ContextBundle/v2"`. All three context helpers accept
@@ -14940,7 +16155,12 @@ remember resolve Dana
 **Python SDK**
 
 ```python
-print(client.resolve(name="Dana"))
+from remember import Client
+
+memory = Client.from_env()
+envelope = memory.resolve(name="Dana")
+for candidate in envelope.entities:
+    print(candidate.entity_id, candidate.canonical_name, candidate.tier)
 ```
 
 **TypeScript SDK**
@@ -14955,15 +16175,6 @@ console.log(await client.resolve({ name: 'Dana' }));
 curl -s -G "$REMEMBER_API_URL/resolve" \
   -H "Authorization: Bearer $REMEMBER_API_KEY" \
   --data-urlencode "name=Dana"
-```
-
-```python
-from remember import Client
-
-memory = Client()
-envelope = memory.resolve(name="Dana")
-for candidate in envelope.entities:
-    print(candidate.entity_id, candidate.canonical_name, candidate.tier)
 ```
 
 The assured operation [`resolve_entity`](https://remember.dev/docs/reference/assured-operations#resolve_entity)
@@ -15027,12 +16238,14 @@ remember lookup relations --subject-entity-id "$JOHN_ID" --valid-at 2026-06-01T0
 **Python SDK**
 
 ```python
-from datetime import datetime
+from datetime import datetime, UTC
+from remember import Client
 
-print(client.lookup_relations(
-    subject_entity_id="JOHN_ID",
-    valid_at=datetime.fromisoformat("2026-06-01T00:00:00Z"),
-))
+memory = Client.from_env()
+envelope = memory.lookup_relations(
+    subject_entity_id=john_id,
+    valid_at=datetime(2026, 6, 1, tzinfo=UTC),
+)
 ```
 
 **TypeScript SDK**
@@ -15048,17 +16261,6 @@ curl -s -G "$REMEMBER_API_URL/lookup/relations" \
   -H "Authorization: Bearer $REMEMBER_API_KEY" \
   --data-urlencode "subject_entity_id=$JOHN_ID" \
   --data-urlencode "valid_at=2026-06-01T00:00:00Z"
-```
-
-```python
-from datetime import datetime, UTC
-from remember import Client
-
-memory = Client()
-envelope = memory.lookup_relations(
-    subject_entity_id=john_id,
-    valid_at=datetime(2026, 6, 1, tzinfo=UTC),
-)
 ```
 
 ## GET /lookup/observations
@@ -15112,7 +16314,9 @@ remember lookup observations "$BILLING_MIGRATION_ID" --property-query schedule -
 **Python SDK**
 
 ```python
-print(client.lookup_observations(entity_id="BILLING_MIGRATION_ID", property_query="schedule", k=10))
+envelope = memory.lookup_observations(
+    entity_id=billing_migration_id, property_query="schedule", k=10
+)
 ```
 
 **TypeScript SDK**
@@ -15129,12 +16333,6 @@ curl -s -G "$REMEMBER_API_URL/lookup/observations" \
   --data-urlencode "entity_id=$BILLING_MIGRATION_ID" \
   --data-urlencode "property_query=schedule" \
   --data-urlencode "k=10"
-```
-
-```python
-envelope = memory.lookup_observations(
-    entity_id=billing_migration_id, property_query="schedule", k=10
-)
 ```
 
 ## GET /hydrate/relation/{relation_id}
@@ -15181,7 +16379,7 @@ remember relation hydrate "$RELATION_ID"
 **Python SDK**
 
 ```python
-print(client.hydrate_relation(relation_id="RELATION_ID"))
+envelope = memory.hydrate_relation(relation_id=relation_id)
 ```
 
 **TypeScript SDK**
@@ -15195,10 +16393,6 @@ console.log(await client.hydrateRelation({ relationId: 'RELATION_ID' }));
 ```bash
 curl -s "$REMEMBER_API_URL/hydrate/relation/$RELATION_ID" \
   -H "Authorization: Bearer $REMEMBER_API_KEY"
-```
-
-```python
-envelope = memory.hydrate_relation(relation_id=relation_id)
 ```
 
 ## GET /transcript/relation/{relation_id}
@@ -15237,7 +16431,9 @@ remember relation transcript "$RELATION_ID"
 **Python SDK**
 
 ```python
-print(client.transcript_relation(relation_id="RELATION_ID"))
+envelope = memory.transcript_relation(relation_id=relation_id)
+for decision in envelope.transcript:
+    print(decision.decided_at, decision.outcome, decision.method)
 ```
 
 **TypeScript SDK**
@@ -15251,12 +16447,6 @@ console.log(await client.transcriptRelation({ relationId: 'RELATION_ID' }));
 ```bash
 curl -s "$REMEMBER_API_URL/transcript/relation/$RELATION_ID" \
   -H "Authorization: Bearer $REMEMBER_API_KEY"
-```
-
-```python
-envelope = memory.transcript_relation(relation_id=relation_id)
-for decision in envelope.transcript:
-    print(decision.decided_at, decision.outcome, decision.method)
 ```
 
 ---
@@ -15429,7 +16619,12 @@ remember search claims "billing migration cutover date" --k 20
 **Python SDK**
 
 ```python
-print(client.search_claims(query="billing migration cutover date", k=20))
+from remember import Client
+
+memory = Client.from_env()
+envelope = memory.search_claims(query="billing migration cutover date", k=20)
+for claim in envelope.evidence:
+    print(claim.claim_text, claim.document_title)
 ```
 
 **TypeScript SDK**
@@ -15445,15 +16640,6 @@ curl -s -G "$REMEMBER_API_URL/search/claims" \
   -H "Authorization: Bearer $REMEMBER_API_KEY" \
   --data-urlencode "query=billing migration cutover date" \
   --data-urlencode "k=20"
-```
-
-```python
-from remember import Client
-
-memory = Client()
-envelope = memory.search_claims(query="billing migration cutover date", k=20)
-for claim in envelope.evidence:
-    print(claim.claim_text, claim.document_title)
 ```
 
 ## POST /search/claims
@@ -15553,7 +16739,9 @@ remember search chunks "rollback plan" --channel bm25
 **Python SDK**
 
 ```python
-print(client.search_chunks(query="rollback plan", channel="bm25"))
+envelope = memory.search_chunks(query="rollback plan", channel="bm25")
+for chunk in envelope.chunks:
+    print(chunk.document_title, chunk.char_start, chunk.chunk_text[:80])
 ```
 
 **TypeScript SDK**
@@ -15569,12 +16757,6 @@ curl -s -G "$REMEMBER_API_URL/search/chunks" \
   -H "Authorization: Bearer $REMEMBER_API_KEY" \
   --data-urlencode "query=rollback plan" \
   --data-urlencode "channel=bm25"
-```
-
-```python
-envelope = memory.search_chunks(query="rollback plan", channel="bm25")
-for chunk in envelope.chunks:
-    print(chunk.document_title, chunk.char_start, chunk.chunk_text[:80])
 ```
 
 ## POST /search/chunks
@@ -15695,7 +16877,7 @@ remember query adjacent-chunks "$CHUNK_ID" --window 2
 **Python SDK**
 
 ```python
-print(client.adjacent_chunks(chunk_id="CHUNK_ID", window=2))
+envelope = memory.adjacent_chunks(chunk_id=chunk_id, window=2)
 ```
 
 **TypeScript SDK**
@@ -15709,10 +16891,6 @@ console.log(await client.adjacentChunks({ chunkId: 'CHUNK_ID', window: 2 }));
 ```bash
 curl -s "$REMEMBER_API_URL/chunks/$CHUNK_ID/adjacent?window=2" \
   -H "Authorization: Bearer $REMEMBER_API_KEY"
-```
-
-```python
-envelope = memory.adjacent_chunks(chunk_id=chunk_id, window=2)
 ```
 
 ## POST /chunks/adjacent
@@ -15887,7 +17065,21 @@ remember graph neighborhood "$BILLING_MIGRATION_ID" --hops 2 --limit 100 --inclu
 **Python SDK**
 
 ```python
-print(client.graph_neighborhood(entity_id="BILLING_MIGRATION_ID", hops=2, limit=100, include_paths=True))
+from remember import Client
+
+memory = Client.from_env()
+page = memory.graph_neighborhood(entity_id=billing_migration_id, hops=2, limit=100, include_paths=True)
+while True:
+    for node in page.nodes:
+        print(node.hops, node.name)
+    if page.next_cursor is None:
+        break
+    page = memory.graph_neighborhood(
+        entity_id=billing_migration_id,
+        hops=2,
+        limit=100,
+        cursor=page.next_cursor,
+    )
 ```
 
 **TypeScript SDK**
@@ -15903,24 +17095,6 @@ curl -s -X POST "$REMEMBER_API_URL/graph/neighborhood" \
   -H "Authorization: Bearer $REMEMBER_API_KEY" \
   -H "Content-Type: application/json" \
   -d "{\"entity_id\": \"$BILLING_MIGRATION_ID\", \"hops\": 2, \"limit\": 100, \"include_paths\": true}"
-```
-
-```python
-from remember import Client
-
-memory = Client()
-page = memory.graph_neighborhood(entity_id=billing_migration_id, hops=2, limit=100)
-while True:
-    for node in page.nodes:
-        print(node.hops, node.name)
-    if page.next_cursor is None:
-        break
-    page = memory.graph_neighborhood(
-        entity_id=billing_migration_id,
-        hops=2,
-        limit=100,
-        cursor=page.next_cursor,
-    )
 ```
 
 ## POST /graph/path
@@ -15968,7 +17142,7 @@ remember graph path "$DANA_ID" "$JOHN_ID" --max-hops 3
 **Python SDK**
 
 ```python
-print(client.graph_path(from_entity_id="DANA_ID", to_entity_id="JOHN_ID", max_hops=3))
+envelope = memory.graph_path(from_entity_id=dana_id, to_entity_id=john_id, max_hops=3)
 ```
 
 **TypeScript SDK**
@@ -15984,10 +17158,6 @@ curl -s -X POST "$REMEMBER_API_URL/graph/path" \
   -H "Authorization: Bearer $REMEMBER_API_KEY" \
   -H "Content-Type: application/json" \
   -d "{\"from_entity_id\": \"$DANA_ID\", \"to_entity_id\": \"$JOHN_ID\", \"max_hops\": 3}"
-```
-
-```python
-envelope = memory.graph_path(from_entity_id=dana_id, to_entity_id=john_id, max_hops=3)
 ```
 
 ## POST /graph/citation-path
@@ -16056,7 +17226,7 @@ remember graph citation-path "$SPEC_DOC_ID" "$RFC_DOC_ID"
 **Python SDK**
 
 ```python
-print(client.graph_citation_path(from_doc_id="SPEC_DOC_ID", to_doc_id="RFC_DOC_ID"))
+envelope = memory.graph_citation_path(from_doc_id=spec_doc_id, to_doc_id=rfc_doc_id)
 ```
 
 **TypeScript SDK**
@@ -16072,10 +17242,6 @@ curl -s -X POST "$REMEMBER_API_URL/graph/citation-path" \
   -H "Authorization: Bearer $REMEMBER_API_KEY" \
   -H "Content-Type: application/json" \
   -d "{\"from_doc_id\": \"$SPEC_DOC_ID\", \"to_doc_id\": \"$RFC_DOC_ID\"}"
-```
-
-```python
-envelope = memory.graph_citation_path(from_doc_id=spec_doc_id, to_doc_id=rfc_doc_id)
 ```
 
 ---
@@ -16244,21 +17410,7 @@ curl -s -X POST "$REMEMBER_API_URL/query/sql" \
        "max_rows": 50}'
 ```
 
-```python
-from remember import Client
-
-memory = Client()
-result = memory.open_query(
-    "SELECT claim_text, asserted_at FROM claims_live"
-    " WHERE claim_text ILIKE $1 ORDER BY asserted_at DESC",
-    parameters=["%cutover%"],
-    max_rows=20,
-)
-if result["termination_reason"] != "completed":
-    raise RuntimeError(f"{result['error_code']}: {result['error_message']}")
-for row in result.rows:
-    print(row)
-```
+For an example with positional parameters, see [Your first query](https://remember.dev/docs/guides/sql#2-your-first-query).
 
 `open_query` returns a dictionary with `.rows`, `.columns` and `.truncated`
 shortcuts; `query_sql(sql=..., parameters=..., max_rows=...)` returns the
@@ -16300,7 +17452,10 @@ remember query explain-sql 'SELECT count(*) FROM facts_current WHERE subject_ent
 **Python SDK**
 
 ```python
-print(client.explain_query("SELECT count(*) FROM facts_current WHERE subject_entity_id = $1::uuid", parameters=["7c1e5a0e-2f4b-4d8a-9c3e-1b2a3c4d5e6f"]))
+plan = memory.explain_query(
+    "SELECT count(*) FROM facts_current WHERE subject_entity_id = $1::uuid",
+    parameters=[str(dana_id)],
+)
 ```
 
 **TypeScript SDK**
@@ -16317,13 +17472,6 @@ curl -s -X POST "$REMEMBER_API_URL/query/sql/explain" \
   -H "Content-Type: application/json" \
   -d '{"sql": "SELECT count(*) FROM facts_current WHERE subject_entity_id = $1::uuid",
        "parameters": ["7c1e5a0e-2f4b-4d8a-9c3e-1b2a3c4d5e6f"]}'
-```
-
-```python
-plan = memory.explain_query(
-    "SELECT count(*) FROM facts_current WHERE subject_entity_id = $1::uuid",
-    parameters=[str(dana_id)],
-)
 ```
 
 ## GET /query/space
@@ -16372,30 +17520,26 @@ deployment on the same release.
 **CLI**
 
 ```bash
-remember query space --pattern 'facts_*'
+remember query space --pattern 'facts_*' --include-examples
 ```
 
 **Python SDK**
 
 ```python
-print(client.describe_query_space(pattern="facts_*"))
+space = memory.describe_query_space(pattern="facts_*", include_examples=True)
 ```
 
 **TypeScript SDK**
 
 ```typescript
-console.log(await client.describeQuerySpace({ pattern: 'facts_*' }));
+console.log(await client.describeQuerySpace({ pattern: 'facts_*', includeExamples: true }));
 ```
 
 **curl**
 
 ```bash
-curl -s "$REMEMBER_API_URL/query/space?pattern=facts_*" \
+curl -s "$REMEMBER_API_URL/query/space?pattern=facts_*&include_examples=true" \
   -H "Authorization: Bearer $REMEMBER_API_KEY"
-```
-
-```python
-space = memory.describe_query_space(pattern="facts_*", include_examples=True)
 ```
 
 ## GET /query/space/search
@@ -16441,7 +17585,7 @@ remember query search-space "current facts" --k 5
 **Python SDK**
 
 ```python
-print(client.search_query_space(query="current facts", k=5))
+hits = memory.search_query_space(query="current facts", k=5)
 ```
 
 **TypeScript SDK**
@@ -16457,10 +17601,6 @@ curl -s -G "$REMEMBER_API_URL/query/space/search" \
   -H "Authorization: Bearer $REMEMBER_API_KEY" \
   --data-urlencode "query=current facts" \
   --data-urlencode "k=5"
-```
-
-```python
-hits = memory.search_query_space(query="current facts", k=5)
 ```
 
 ## GET /query/saved
@@ -16513,7 +17653,8 @@ remember query list-saved --namespace examples
 **Python SDK**
 
 ```python
-print(client.list_saved_queries(namespace="examples"))
+for saved in memory.list_saved_queries(namespace="examples"):
+    print(saved["name"], saved["version"], saved["description"])
 ```
 
 **TypeScript SDK**
@@ -16527,11 +17668,6 @@ console.log(await client.listSavedQueries({ namespace: 'examples' }));
 ```bash
 curl -s "$REMEMBER_API_URL/query/saved?namespace=examples" \
   -H "Authorization: Bearer $REMEMBER_API_KEY"
-```
-
-```python
-for saved in memory.list_saved_queries(namespace="examples"):
-    print(saved["name"], saved["version"], saved["description"])
 ```
 
 ## GET /query/saved/{namespace}/{name}
@@ -16576,7 +17712,8 @@ remember query describe-saved examples claims_about
 **Python SDK**
 
 ```python
-print(client.describe_saved_query(namespace="examples", name="claims_about"))
+detail = memory.describe_saved_query(namespace="examples", name="claims_about")
+print(detail["sql"])
 ```
 
 **TypeScript SDK**
@@ -16590,11 +17727,6 @@ console.log(await client.describeSavedQuery({ namespace: 'examples', name: 'clai
 ```bash
 curl -s "$REMEMBER_API_URL/query/saved/examples/claims_about" \
   -H "Authorization: Bearer $REMEMBER_API_KEY"
-```
-
-```python
-detail = memory.describe_saved_query(namespace="examples", name="claims_about")
-print(detail["sql"])
 ```
 
 ## POST /query/saved/{namespace}/{name}/run
@@ -16648,7 +17780,9 @@ remember query run-saved examples claims_about --parameters "[\"$DANA_ID\"]" --m
 **Python SDK**
 
 ```python
-print(client.run_saved_query(namespace="examples", name="claims_about", parameters=["DANA_ID"], max_rows=20))
+result = memory.run_saved_query(
+    namespace="examples", name="claims_about", parameters=[str(dana_id)], max_rows=20
+)
 ```
 
 **TypeScript SDK**
@@ -16664,12 +17798,6 @@ curl -s -X POST "$REMEMBER_API_URL/query/saved/examples/claims_about/run" \
   -H "Authorization: Bearer $REMEMBER_API_KEY" \
   -H "Content-Type: application/json" \
   -d "{\"parameters\": [\"$DANA_ID\"], \"max_rows\": 20}"
-```
-
-```python
-result = memory.run_saved_query(
-    namespace="examples", name="claims_about", parameters=[str(dana_id)], max_rows=20
-)
 ```
 
 Saved queries can only be created, activated or disabled through the
@@ -16802,12 +17930,29 @@ With the facts layer disabled, `GET /operations`, the `tools` of
 `GET /deployment` and the MCP tool list leave out `facts_context` and
 `resolve_entity`.
 
-```python
-from remember import Client
+**CLI**
 
-memory = Client()
-info = memory.deployment_build_info()
-print(info.build_revision, info.model_bindings)
+```bash
+remember processing-layers
+```
+
+**Python SDK**
+
+```python
+print(client.processing_layers())
+```
+
+**TypeScript SDK**
+
+```typescript
+console.log(await client.processingLayers());
+```
+
+**curl**
+
+```bash
+curl -fsS "$REMEMBER_API_URL/processing-layers" \
+  -H "Authorization: Bearer $REMEMBER_API_KEY"
 ```
 
 ## GET /healthz
@@ -16828,6 +17973,9 @@ Compose file uses it as the API container's health check.
 cannot be reached, the request fails with `500`.
 
 ### Example
+
+Use this HTTP probe from your deployment tooling. The memory SDKs and CLI
+use deployment diagnostics for client checks.
 
 ```bash
 curl -s http://localhost:8000/healthz
@@ -17147,19 +18295,36 @@ does the same and also accepts `context_entity_ids` to reorder candidates.
 
 ### Example
 
+**CLI**
+
+```bash
+remember operations run resolve_entity --arg 'name=billing migration'
+```
+
+**Python SDK**
+
+```python
+from remember import Client
+
+memory = Client.from_env()
+envelope = memory.resolve_entity("billing migration")
+ids = [candidate.entity_id for candidate in envelope.entities]
+```
+
+**TypeScript SDK**
+
+```typescript
+const envelope = await client.resolveEntity({ name: 'billing migration' });
+const ids = envelope.entities.map(candidate => candidate.entity_id);
+```
+
+**curl**
+
 ```bash
 curl -s -X POST "$REMEMBER_API_URL/operations/resolve_entity" \
   -H "Authorization: Bearer $REMEMBER_API_KEY" \
   -H "Content-Type: application/json" \
   -d '{"name": "billing migration"}'
-```
-
-```python
-from remember import Client
-
-memory = Client()
-envelope = memory.resolve_entity("billing migration")
-ids = [candidate.entity_id for candidate in envelope.entities]
 ```
 
 ## claims_and_sources_context
@@ -17208,20 +18373,38 @@ existed than `k`, or when a channel returned its full `candidate_k` (then
 
 ### Example
 
+**CLI**
+
+```bash
+remember operations run claims_and_sources_context --arg 'query=When is the billing migration cutover?' --arg k=20
+```
+
+**Python SDK**
+
+```python
+envelope = memory.claims_and_sources_context(
+    "When is the billing migration cutover?", k=20,
+)
+for claim in envelope.evidence:
+    print(claim.asserted_at, claim.document_title, claim.claim_text)
+```
+
+**TypeScript SDK**
+
+```typescript
+const envelope = await client.claimsAndSourcesContext({ query: 'When is the billing migration cutover?', k: 20 });
+for (const claim of envelope.evidence) {
+  console.log(claim.asserted_at, claim.document_title, claim.claim_text);
+}
+```
+
+**curl**
+
 ```bash
 curl -s -X POST "$REMEMBER_API_URL/operations/claims_and_sources_context" \
   -H "Authorization: Bearer $REMEMBER_API_KEY" \
   -H "Content-Type: application/json" \
   -d '{"query": "When is the billing migration cutover?", "k": 20}'
-```
-
-```python
-envelope = memory.run_operation(
-    name="claims_and_sources_context",
-    arguments={"query": "When is the billing migration cutover?", "k": 20},
-)
-for claim in envelope.evidence:
-    print(claim.asserted_at, claim.document_title, claim.claim_text)
 ```
 
 ## facts_context
@@ -17290,6 +18473,39 @@ graph or search index cannot answer, the result is `negative.kind`
 | `negative` | `known_empty` when no fact matches; `unknown_entity` or `boundary` as above. |
 
 ### Example
+
+Set `BILLING_MIGRATION_ID` to a confirmed entity ID before running the
+example. See [Anchor on entities](https://remember.dev/docs/guides/agent-context#anchor-on-entities).
+
+**CLI**
+
+```bash
+remember operations run facts_context --arg 'query=who owns what' \
+  --arg "entity_ids=[\"$BILLING_MIGRATION_ID\"]" \
+  --arg 'time={"mode":"at","at":"2026-06-01T00:00:00Z"}'
+```
+
+**Python SDK**
+
+```python
+envelope = memory.facts_context(
+    "who owns what",
+    entity_ids=["BILLING_MIGRATION_ID"],
+    time={"mode": "at", "at": "2026-06-01T00:00:00Z"},
+)
+```
+
+**TypeScript SDK**
+
+```typescript
+const envelope = await client.factsContext({
+  query: 'who owns what',
+  entityIds: ['BILLING_MIGRATION_ID'],
+  time: { mode: 'at', at: '2026-06-01T00:00:00Z' },
+});
+```
+
+**curl**
 
 ```bash
 curl -s -X POST "$REMEMBER_API_URL/operations/facts_context" \
@@ -17362,14 +18578,6 @@ A trimmed response (empty arrays and some fields left out):
 }
 ```
 
-```python
-envelope = memory.facts_context(
-    "who owns what",
-    entity_ids=[billing_migration_id],
-    time={"mode": "at", "at": "2026-06-01T00:00:00Z"},
-)
-```
-
 ## combined_context
 
 Return `claims_and_sources_context` and `facts_context` for the same query in
@@ -17416,17 +18624,35 @@ second is the memory's view. See [Reading a result](https://remember.dev/docs/co
 
 ### Example
 
+**CLI**
+
 ```bash
-curl -s -X POST "$REMEMBER_API_URL/operations/combined_context" \
-  -H "Authorization: Bearer $REMEMBER_API_KEY" \
-  -H "Content-Type: application/json" \
-  -d '{"query": "billing migration status and risks"}'
+remember operations run combined_context --arg 'query=billing migration status and risks'
 ```
+
+**Python SDK**
 
 ```python
 bundle = memory.combined_context("billing migration status and risks")
 said = bundle.claims_and_sources.evidence
 held = bundle.facts.facts
+```
+
+**TypeScript SDK**
+
+```typescript
+const bundle = await client.combinedContext({ query: 'billing migration status and risks' });
+const said = bundle.claims_and_sources.evidence;
+const held = bundle.facts.facts;
+```
+
+**curl**
+
+```bash
+curl -s -X POST "$REMEMBER_API_URL/operations/combined_context" \
+  -H "Authorization: Bearer $REMEMBER_API_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{"query": "billing migration status and risks"}'
 ```
 
 ## Descriptor reference

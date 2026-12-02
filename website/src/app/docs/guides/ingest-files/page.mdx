@@ -292,7 +292,9 @@ date](/docs/guides/keep-sources-current).
 ## Load a folder
 
 This loop sends every Markdown and text file under a folder, keyed by its
-path, and collects the versions that need processing:
+path, and collects the versions that need processing. This Python program
+adds file discovery, error handling and readiness batching to the
+single-file examples above.
 
 ```python
 from datetime import UTC, datetime

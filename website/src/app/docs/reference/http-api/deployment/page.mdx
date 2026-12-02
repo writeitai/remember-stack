@@ -139,13 +139,42 @@ With the facts layer disabled, `GET /operations`, the `tools` of
 `GET /deployment` and the MCP tool list leave out `facts_context` and
 `resolve_entity`.
 
-```python
-from remember import Client
+<ClientTabs>
 
-memory = Client()
-info = memory.deployment_build_info()
-print(info.build_revision, info.model_bindings)
+<ClientTab client="cli">
+
+```bash
+remember processing-layers
 ```
+
+</ClientTab>
+
+<ClientTab client="python">
+
+```python
+print(client.processing_layers())
+```
+
+</ClientTab>
+
+<ClientTab client="typescript">
+
+```typescript
+console.log(await client.processingLayers());
+```
+
+</ClientTab>
+
+<ClientTab client="curl">
+
+```bash
+curl -fsS "$REMEMBER_API_URL/processing-layers" \
+  -H "Authorization: Bearer $REMEMBER_API_KEY"
+```
+
+</ClientTab>
+
+</ClientTabs>
 
 ## GET /healthz
 
@@ -167,6 +196,9 @@ Compose file uses it as the API container's health check.
 cannot be reached, the request fails with `500`.
 
 ### Example
+
+Use this HTTP probe from your deployment tooling. The memory SDKs and CLI
+use deployment diagnostics for client checks.
 
 ```bash
 curl -s http://localhost:8000/healthz

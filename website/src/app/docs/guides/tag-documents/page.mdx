@@ -31,28 +31,72 @@ what each means instead of guessing between `project:billing-migration` and
 `proj:billing`. A tag that is not registered is refused, so a typo is an
 error rather than a silently untagged document.
 
-```python
-from remember import Client
+<ClientTabs>
 
-memory = Client()
-memory.create_tag(
-    name="project:billing-migration",
-    description="Documents about moving invoicing to the new billing provider: specs, decisions and meeting notes.",
-)
-memory.create_tag(name="kind:decision", description="An accepted decision record, not a proposal.")
-```
+<ClientTab client="cli">
 
 ```bash
-remember tags create kind:draft --description "A proposal that is not decided yet."
+remember tags create project:billing-migration --description 'Specifications and decisions about the billing provider change.'
+remember tags create kind:decision --description 'An accepted decision record.'
+remember tags create kind:draft --description 'A proposal awaiting a decision.'
 remember tags list
 ```
 
-```bash
-curl -s -X POST "$REMEMBER_API_URL/tags" \
-  -H "Authorization: Bearer $REMEMBER_API_KEY" \
-  -H "Content-Type: application/json" \
-  -d '{"name": "project:support", "description": "Support team notes and tickets."}'
+</ClientTab>
+
+<ClientTab client="python">
+
+```python
+from remember import Client
+
+memory = Client.from_env()
+memory.create_tag(name="project:billing-migration", description="Specifications and decisions about the billing provider change.")
+memory.create_tag(name="kind:decision", description="An accepted decision record.")
+memory.create_tag(name="kind:draft", description="A proposal awaiting a decision.")
+print(memory.list_tags())
 ```
+
+</ClientTab>
+
+<ClientTab client="typescript">
+
+```typescript
+import { Client } from '@rememberdev/client';
+
+const memory = Client.fromEnv();
+await memory.createTag({ name: 'project:billing-migration', description: 'Specifications and decisions about the billing provider change.' });
+await memory.createTag({ name: 'kind:decision', description: 'An accepted decision record.' });
+await memory.createTag({ name: 'kind:draft', description: 'A proposal awaiting a decision.' });
+console.log(await memory.listTags());
+```
+
+</ClientTab>
+
+<ClientTab client="curl">
+
+```bash
+curl -fsS "$REMEMBER_API_URL/tags" \
+  -H "Authorization: Bearer $REMEMBER_API_KEY" \
+  -H 'Content-Type: application/json' \
+  -d '{"name": "project:billing-migration", "description": "Specifications and decisions about the billing provider change."}'
+
+curl -fsS "$REMEMBER_API_URL/tags" \
+  -H "Authorization: Bearer $REMEMBER_API_KEY" \
+  -H 'Content-Type: application/json' \
+  -d '{"name": "kind:decision", "description": "An accepted decision record."}'
+
+curl -fsS "$REMEMBER_API_URL/tags" \
+  -H "Authorization: Bearer $REMEMBER_API_KEY" \
+  -H 'Content-Type: application/json' \
+  -d '{"name": "kind:draft", "description": "A proposal awaiting a decision."}'
+
+curl -fsS "$REMEMBER_API_URL/tags" \
+  -H "Authorization: Bearer $REMEMBER_API_KEY"
+```
+
+</ClientTab>
+
+</ClientTabs>
 
 The rules for a tag:
 
@@ -77,20 +121,58 @@ Wherever a call takes a tag, it accepts the name in any letter case or the
 
 Pass `tags` with the upload. The tags are added to the document's tags.
 
-```python
-version = memory.ingest(
-    "specs/billing-migration.md",
-    source_kind="notes",
-    source_ref="specs/billing-migration.md",
-    tags=["project:billing-migration"],
-)
-```
+<ClientTabs>
+
+<ClientTab client="cli">
 
 ```bash
 remember ingest decisions/0007-invoice-cutover.md \
   --source-kind decisions --source-ref billing/0007 \
   --tag project:billing-migration --tag kind:decision
 ```
+
+</ClientTab>
+
+<ClientTab client="python">
+
+```python
+version = memory.ingest(
+    "decisions/0007-invoice-cutover.md",
+    source_kind="decisions",
+    source_ref="billing/0007",
+    tags=["project:billing-migration", "kind:decision"],
+)
+```
+
+</ClientTab>
+
+<ClientTab client="typescript">
+
+```typescript
+const version = await memory.ingestFile({
+  filePath: 'decisions/0007-invoice-cutover.md',
+  sourceKind: 'decisions',
+  sourceRef: 'billing/0007',
+  tags: ['project:billing-migration', 'kind:decision'],
+});
+```
+
+</ClientTab>
+
+<ClientTab client="curl">
+
+```bash
+curl -fsS "$REMEMBER_API_URL/ingest" \
+  --url-query 'filename=0007-invoice-cutover.md' --url-query 'mime=text/markdown' \
+  --url-query 'source_kind=decisions' --url-query 'source_ref=billing/0007' \
+  --url-query 'tags=project:billing-migration' --url-query 'tags=kind:decision' \
+  -H "Authorization: Bearer $REMEMBER_API_KEY" \
+  -H 'Content-Type: application/octet-stream' --data-binary @decisions/0007-invoice-cutover.md
+```
+
+</ClientTab>
+
+</ClientTabs>
 
 Over HTTP, repeat the `tags` query parameter:
 `POST /ingest?filename=…&mime=…&tags=project:billing-migration&tags=kind:decision`.
@@ -113,7 +195,22 @@ Python client raises `remember.UnknownTag`, whose `tags` lists them.
 ## Change a document's tags
 
 `update_document_tags` adds and removes tags, or replaces the whole set, in
-one step, and returns the document's tags afterwards.
+one step, and returns the document's tags afterwards. In the shell, set
+`DOC_ID` to the `doc_id` returned by ingest.
+
+<ClientTabs>
+
+<ClientTab client="cli">
+
+```bash
+remember documents tag "$DOC_ID" --add kind:decision --remove kind:draft
+remember documents tag "$DOC_ID" --set project:billing-migration
+remember documents tag "$DOC_ID" --set ''
+```
+
+</ClientTab>
+
+<ClientTab client="python">
 
 ```python
 memory.update_document_tags(doc_id=version.doc_id, add=["kind:decision"], remove=["kind:draft"])
@@ -121,17 +218,40 @@ memory.update_document_tags(doc_id=version.doc_id, set=["project:billing-migrati
 memory.update_document_tags(doc_id=version.doc_id, set=[])  # removes every tag
 ```
 
-```bash
-remember documents tag a1f3e0b4-1c2d-5e6f-8a9b-0c1d2e3f4a5b --add kind:decision --remove kind:draft
-remember documents tag a1f3e0b4-1c2d-5e6f-8a9b-0c1d2e3f4a5b --set ''
+</ClientTab>
+
+<ClientTab client="typescript">
+
+```typescript
+await memory.updateDocumentTags({ docId: version.doc_id, add: ['kind:decision'], remove: ['kind:draft'] });
+await memory.updateDocumentTags({ docId: version.doc_id, set: ['project:billing-migration'] });
+await memory.updateDocumentTags({ docId: version.doc_id, set: [] });
 ```
 
+</ClientTab>
+
+<ClientTab client="curl">
+
 ```bash
-curl -s -X POST "$REMEMBER_API_URL/documents/a1f3e0b4-1c2d-5e6f-8a9b-0c1d2e3f4a5b/tags" \
+curl -fsS "$REMEMBER_API_URL/documents/$DOC_ID/tags" \
   -H "Authorization: Bearer $REMEMBER_API_KEY" \
-  -H "Content-Type: application/json" \
-  -d '{"set": ["project:billing-migration", "kind:decision"]}'
+  -H 'Content-Type: application/json' \
+  -d '{"add": ["kind:decision"], "remove": ["kind:draft"]}'
+
+curl -fsS "$REMEMBER_API_URL/documents/$DOC_ID/tags" \
+  -H "Authorization: Bearer $REMEMBER_API_KEY" \
+  -H 'Content-Type: application/json' \
+  -d '{"set": ["project:billing-migration"]}'
+
+curl -fsS "$REMEMBER_API_URL/documents/$DOC_ID/tags" \
+  -H "Authorization: Bearer $REMEMBER_API_KEY" \
+  -H 'Content-Type: application/json' \
+  -d '{"set": []}'
 ```
+
+</ClientTab>
+
+</ClientTabs>
 
 - `set` replaces the whole set and cannot be combined with `add` or
   `remove`; an empty `set` removes every tag.
@@ -165,6 +285,19 @@ It has three lists, each of tag names (any letter case) or ids:
 | `any` | at least one listed tag |
 | `none` | none of the listed tags |
 
+<ClientTabs>
+
+<ClientTab client="cli">
+
+```bash
+remember search claims 'invoice cutover date' --documents '{"tags": {"all": ["project:billing-migration"]}}'
+remember documents search --tag kind:decision --not-tag kind:draft
+```
+
+</ClientTab>
+
+<ClientTab client="python">
+
 ```python
 from remember import DocumentSearchFilters, DocumentTagFilter
 
@@ -173,21 +306,44 @@ claims = memory.search_claims(query="invoice cutover date", documents=billing)
 
 decided = memory.search_documents(
     filters=DocumentSearchFilters(
-        tags=DocumentTagFilter(all=("kind:decision",), any=("project:billing", "project:support"))
+        tags=DocumentTagFilter(all=("kind:decision",), none=("kind:draft",))
     )
 )
 ```
 
-```bash
-remember documents search --tag kind:decision --not-tag kind:draft
+</ClientTab>
+
+<ClientTab client="typescript">
+
+```typescript
+const claims = await memory.searchClaims({
+  query: 'invoice cutover date',
+  documents: { tags: { all: ['project:billing-migration'] } },
+});
+const decided = await memory.searchDocuments({
+  filters: { tags: { all: ['kind:decision'], none: ['kind:draft'] } },
+});
 ```
 
+</ClientTab>
+
+<ClientTab client="curl">
+
 ```bash
-curl -s -X POST "$REMEMBER_API_URL/search/chunks" \
+curl -fsS "$REMEMBER_API_URL/search/claims" \
   -H "Authorization: Bearer $REMEMBER_API_KEY" \
-  -H "Content-Type: application/json" \
-  -d '{"query": "invoice cutover", "documents": {"tags": {"none": ["kind:draft"]}}}'
+  -H 'Content-Type: application/json' \
+  -d '{"query": "invoice cutover date", "documents": {"tags": {"all": ["project:billing-migration"]}}}'
+
+curl -fsS "$REMEMBER_API_URL/documents/search" \
+  -H "Authorization: Bearer $REMEMBER_API_KEY" \
+  -H 'Content-Type: application/json' \
+  -d '{"filters": {"tags": {"all": ["kind:decision"], "none": ["kind:draft"]}}}'
 ```
+
+</ClientTab>
+
+</ClientTabs>
 
 - The lists combine with AND, and `tags` combines with the other document
   filters with AND, so `family: ["email"]` plus
@@ -217,6 +373,28 @@ The context operations an agent uses most, `facts_context`,
 `documents`. Dana's agent, working on the billing migration, asks only what
 that project's documents say:
 
+<ClientTabs>
+
+<ClientTab client="cli">
+
+```bash
+remember operations run facts_context \
+  --arg query='When is the invoice cutover?' \
+  --arg documents='{"tags": {"all": ["project:billing-migration"]}}'
+
+remember operations run claims_and_sources_context \
+  --arg query='invoice cutover' \
+  --arg documents='{"tags": {"all": ["project:billing-migration"]}}'
+
+remember operations run combined_context \
+  --arg query='invoice cutover risks' \
+  --arg documents='{"tags": {"all": ["project:billing-migration"]}}'
+```
+
+</ClientTab>
+
+<ClientTab client="python">
+
 ```python
 billing = {"tags": {"all": ["project:billing-migration"]}}
 facts = memory.facts_context("When is the invoice cutover?", documents=billing)
@@ -224,17 +402,41 @@ said = memory.claims_and_sources_context("invoice cutover", documents=billing)
 both = memory.combined_context("invoice cutover risks", documents=billing)
 ```
 
-```bash
-remember query "When is the invoice cutover?" --tag project:billing-migration
+</ClientTab>
+
+<ClientTab client="typescript">
+
+```typescript
+const billing = { tags: { all: ['project:billing-migration'] } };
+const facts = await memory.factsContext({ query: 'When is the invoice cutover?', documents: billing });
+const said = await memory.claimsAndSourcesContext({ query: 'invoice cutover', documents: billing });
+const both = await memory.combinedContext({ query: 'invoice cutover risks', documents: billing });
 ```
 
+</ClientTab>
+
+<ClientTab client="curl">
+
 ```bash
-curl -s -X POST "$REMEMBER_API_URL/operations/facts_context" \
+curl -fsS "$REMEMBER_API_URL/operations/facts_context" \
   -H "Authorization: Bearer $REMEMBER_API_KEY" \
-  -H "Content-Type: application/json" \
-  -d '{"query": "When is the invoice cutover?",
-       "documents": {"tags": {"all": ["project:billing-migration"]}}}'
+  -H 'Content-Type: application/json' \
+  -d '{"query": "When is the invoice cutover?", "documents": {"tags": {"all": ["project:billing-migration"]}}}'
+
+curl -fsS "$REMEMBER_API_URL/operations/claims_and_sources_context" \
+  -H "Authorization: Bearer $REMEMBER_API_KEY" \
+  -H 'Content-Type: application/json' \
+  -d '{"query": "invoice cutover", "documents": {"tags": {"all": ["project:billing-migration"]}}}'
+
+curl -fsS "$REMEMBER_API_URL/operations/combined_context" \
+  -H "Authorization: Bearer $REMEMBER_API_KEY" \
+  -H 'Content-Type: application/json' \
+  -d '{"query": "invoice cutover risks", "documents": {"tags": {"all": ["project:billing-migration"]}}}'
 ```
+
+</ClientTab>
+
+</ClientTabs>
 
 - `claims_and_sources_context` returns only claims and passages from
   tagged documents: what those documents said.
@@ -258,16 +460,61 @@ contract is in
 
 ## Rename, re-describe or delete a tag
 
+For curl, use the `tag_id` from the create or list response. Set
+`BILLING_TAG_ID` and `DRAFT_TAG_ID` to the IDs of the two tags below.
+
+<ClientTabs>
+
+<ClientTab client="cli">
+
+```bash
+remember tags update project:billing-migration --name project:billing
+remember tags update project:billing --description "Everything about the billing provider change."
+remember tags delete kind:draft
+```
+
+</ClientTab>
+
+<ClientTab client="python">
+
 ```python
 memory.update_tag(tag="project:billing-migration", name="project:billing")
 memory.update_tag(tag="project:billing", description="Everything about the billing provider change.")
 memory.delete_tag(tag="kind:draft")
 ```
 
-```bash
-remember tags update project:billing --description "Everything about the billing provider change."
-remember tags delete kind:draft
+</ClientTab>
+
+<ClientTab client="typescript">
+
+```typescript
+await memory.updateTag({ tag: 'project:billing-migration', name: 'project:billing' });
+await memory.updateTag({ tag: 'project:billing', description: 'Everything about the billing provider change.' });
+await memory.deleteTag({ tag: 'kind:draft' });
 ```
+
+</ClientTab>
+
+<ClientTab client="curl">
+
+```bash
+curl -fsS -X PATCH "$REMEMBER_API_URL/tags/$BILLING_TAG_ID" \
+  -H "Authorization: Bearer $REMEMBER_API_KEY" \
+  -H 'Content-Type: application/json' \
+  -d '{"name": "project:billing"}'
+
+curl -fsS -X PATCH "$REMEMBER_API_URL/tags/$BILLING_TAG_ID" \
+  -H "Authorization: Bearer $REMEMBER_API_KEY" \
+  -H 'Content-Type: application/json' \
+  -d '{"description": "Everything about the billing provider change."}'
+
+curl -fsS -X DELETE "$REMEMBER_API_URL/tags/$DRAFT_TAG_ID" \
+  -H "Authorization: Bearer $REMEMBER_API_KEY"
+```
+
+</ClientTab>
+
+</ClientTabs>
 
 A rename changes one record: every document that carries the tag shows the
 new name at once. There are no aliases, so the old name stops working, and a
@@ -290,14 +537,8 @@ the name and look the id up.
   inherits its document's tags through `doc_id`, a claim through its
   occurrences, and a fact through its supporting claims. The shipped
   saved query `examples.facts_by_tag` lists the current facts supported by
-  documents that carry a tag:
-
-  ```bash
-  curl -s -X POST "$REMEMBER_API_URL/query/saved/examples/facts_by_tag/run" \
-    -H "Authorization: Bearer $REMEMBER_API_KEY" \
-    -H "Content-Type: application/json" \
-    -d '{"parameters": ["project:billing-migration"]}'
-  ```
+  documents that carry a tag. Follow [Run a saved query](/docs/guides/saved-queries#run-one)
+  with `facts_by_tag` as the name and `["project:billing"]` as the parameters.
 
 - **MCP.** Agents get the tools `list_tags`, `create_tag`, `update_tag`,
   `delete_tag` and `update_document_tags`; `ingest` takes `tags`,

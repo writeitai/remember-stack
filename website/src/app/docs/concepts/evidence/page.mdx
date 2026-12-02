@@ -86,6 +86,20 @@ you know when you are seeing a sample. See
 `hydrate_relation` returns the fact, every supporting claim with its spans,
 and the source documents:
 
+<ClientTabs>
+
+<ClientTab client="cli">
+
+```bash
+remember operations run facts_context --arg query='who owns the billing migration schema change'
+# Set RELATION_ID to the fact_id of a relation from the response.
+remember relation hydrate "$RELATION_ID"
+```
+
+</ClientTab>
+
+<ClientTab client="python">
+
 ```python
 import remember
 
@@ -103,6 +117,38 @@ with remember.Client() as memory:
         for source in full.sources:
             print(source.doc_id, source.title, source.source_kind, source.markdown_uri)
 ```
+
+</ClientTab>
+
+<ClientTab client="typescript">
+
+```typescript
+const answer = await client.factsContext({ query: 'who owns the billing migration schema change' });
+const fact = answer.facts[0];
+if (fact?.kind === 'relation') {
+  const full = await client.hydrateRelation({ relationId: fact.fact_id });
+  console.log(full.evidence, full.sources);
+}
+```
+
+</ClientTab>
+
+<ClientTab client="curl">
+
+```bash
+curl -fsS "$REMEMBER_API_URL/operations/facts_context" \
+  -H "Authorization: Bearer $REMEMBER_API_KEY" \
+  -H 'Content-Type: application/json' \
+  -d '{"query": "who owns the billing migration schema change"}'
+
+# Set RELATION_ID to the fact_id of a relation from the response.
+curl -fsS "$REMEMBER_API_URL/hydrate/relation/$RELATION_ID" \
+  -H "Authorization: Bearer $REMEMBER_API_KEY"
+```
+
+</ClientTab>
+
+</ClientTabs>
 
 Hydration works on invalidated relations too, and says so in their
 `validity`. It is the audit path: it reports what happened rather than
@@ -132,12 +178,48 @@ Evidence says what the sources said. The **transcript** says what the memory
 decided about it. `transcript_relation` returns a relation's decision history,
 oldest decision first:
 
+<ClientTabs>
+
+<ClientTab client="cli">
+
+```bash
+remember relation transcript "$RELATION_ID"
+```
+
+</ClientTab>
+
+<ClientTab client="python">
+
 ```python
 with remember.Client() as memory:
     history = memory.transcript_relation(relation_id=fact.fact_id)
     for entry in history.transcript:
         print(entry.decided_at, entry.outcome, entry.method, entry.confidence)
 ```
+
+</ClientTab>
+
+<ClientTab client="typescript">
+
+```typescript
+const history = await client.transcriptRelation({ relationId: 'RELATION_ID' });
+for (const entry of history.transcript) {
+  console.log(entry.decided_at, entry.outcome, entry.method, entry.confidence);
+}
+```
+
+</ClientTab>
+
+<ClientTab client="curl">
+
+```bash
+curl -fsS "$REMEMBER_API_URL/transcript/relation/$RELATION_ID" \
+  -H "Authorization: Bearer $REMEMBER_API_KEY"
+```
+
+</ClientTab>
+
+</ClientTabs>
 
 Each entry (`TranscriptEntry`) has:
 

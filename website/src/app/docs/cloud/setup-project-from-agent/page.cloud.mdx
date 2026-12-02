@@ -16,8 +16,13 @@ a paid Default project activation and a free project slot.
 ## Sign in and create the project
 
 In the commands below, use `npx @rememberdev/client` after the npm release,
-or substitute `uvx remember` for `remember`. Both accept the same flags
-and report the same project and key results.
+or substitute `uvx remember` for `remember`. Both accept the same flags.
+
+Use the [Quickstart](/docs/start/quickstart) to initialise the SDK client.
+For curl, set `REMEMBER_API_KEY` to an organisation-wide key with the
+permissions below and set `ORG_ID` to its organisation ID. Generate a new
+UUID in `IDEMPOTENCY_KEY` for each create or activation attempt and reuse
+it when retrying that same request.
 
 ```bash
 remember login
@@ -29,12 +34,54 @@ key management. Keep `account:read` for inspecting the project. The owner can
 enable project creation and cap changes in **Settings → Agent permissions**.
 Both switches are required when creating a project with a cap.
 
+<ClientTabs>
+
+<ClientTab client="cli">
+
 ```bash
 remember projects create --name "Billing migration" --monthly-cap 25.00
 ```
 
-The command prints the new project ID. Use that ID as `PROJECT_ID` in the
-commands below.
+</ClientTab>
+
+<ClientTab client="python">
+
+```python
+result = client.account.create_project(
+    name="Billing migration", monthly_subcap_credits="25.00"
+)
+print(result["project"])
+```
+
+</ClientTab>
+
+<ClientTab client="typescript">
+
+```typescript
+const result = await client.account.createProject({
+  name: 'Billing migration',
+  monthlySubcapCredits: '25.00',
+});
+console.log(result.project);
+```
+
+</ClientTab>
+
+<ClientTab client="curl">
+
+```bash
+curl -fsS "https://remember.dev/app/api/v1/orgs/$ORG_ID/projects" \
+  -H "Authorization: Bearer $REMEMBER_API_KEY" \
+  -H "Idempotency-Key: $IDEMPOTENCY_KEY" \
+  -H 'Content-Type: application/json' \
+  -d '{"name": "Billing migration", "monthly_subcap_credits": "25.00"}'
+```
+
+</ClientTab>
+
+</ClientTabs>
+
+The response identifies the new project. Use its ID as `PROJECT_ID` below.
 
 ## Check activation
 
@@ -46,16 +93,87 @@ payment.
 
 Use `activate` to retry payment for a project that's still unpaid.
 
+<ClientTabs>
+
+<ClientTab client="cli">
+
 ```bash
 remember projects activate "$PROJECT_ID"
 ```
 
+</ClientTab>
+
+<ClientTab client="python">
+
+```python
+result = client.account.start_activation_checkout(project_id="PROJECT_ID")
+checkout = result.get("checkout")
+if checkout is not None:
+    print(checkout["url"])
+```
+
+</ClientTab>
+
+<ClientTab client="typescript">
+
+```typescript
+const result = await client.account.startActivationCheckout({ projectId: 'PROJECT_ID' });
+if (result.checkout) console.log(result.checkout.url);
+```
+
+</ClientTab>
+
+<ClientTab client="curl">
+
+```bash
+curl -fsS -X POST "https://remember.dev/app/api/v1/orgs/$ORG_ID/projects/$PROJECT_ID/activation-checkout" \
+  -H "Authorization: Bearer $REMEMBER_API_KEY" \
+  -H "Idempotency-Key: $IDEMPOTENCY_KEY"
+```
+
+</ClientTab>
+
+</ClientTabs>
+
 If `activate` prints a new Checkout URL, it replaces the previous unpaid
 link. After payment, use `show` to check `activation_state` and `deployment`.
+
+<ClientTabs>
+
+<ClientTab client="cli">
 
 ```bash
 remember projects show "$PROJECT_ID"
 ```
+
+</ClientTab>
+
+<ClientTab client="python">
+
+```python
+print(client.account.get_project(project_id="PROJECT_ID"))
+```
+
+</ClientTab>
+
+<ClientTab client="typescript">
+
+```typescript
+console.log(await client.account.getProject({ projectId: 'PROJECT_ID' }));
+```
+
+</ClientTab>
+
+<ClientTab client="curl">
+
+```bash
+curl -fsS "https://remember.dev/app/api/v1/orgs/$ORG_ID/projects/$PROJECT_ID" \
+  -H "Authorization: Bearer $REMEMBER_API_KEY"
+```
+
+</ClientTab>
+
+</ClientTabs>
 
 Wait for the deployment to become active before sending memory requests.
 
@@ -65,12 +183,74 @@ Give the new key access to this project and the memory permissions the agent
 needs. This example issues a 30-day key for reading and writing memory. The
 child key's expiry must fit within the lifetime remaining on your login key.
 
+<ClientTabs>
+
+<ClientTab client="cli">
+
 ```bash
 MEMORY_KEY=$(remember keys create --name "Billing migration memory" \
   --project "$PROJECT_ID" --permission memory:read --permission memory:write \
   --default-project "$PROJECT_ID" --lifetime-days 30)
 REMEMBER_API_KEY="$MEMORY_KEY" remember ingest billing-migration.md --project "$PROJECT_ID"
 ```
+
+</ClientTab>
+
+<ClientTab client="python">
+
+```python
+from remember import Client
+
+key = client.account.create_key(
+    name="Billing migration memory",
+    projects=["PROJECT_ID"],
+    permissions=["memory:read", "memory:write"],
+    default_project_id="PROJECT_ID",
+    lifetime_days=30,
+)
+with Client(api_key=key["key"], project="PROJECT_ID") as memory:
+    memory.ingest("billing-migration.md")
+```
+
+</ClientTab>
+
+<ClientTab client="typescript">
+
+```typescript
+import { Client } from '@rememberdev/client';
+
+const key = await client.account.createKey({
+  name: 'Billing migration memory',
+  projects: ['PROJECT_ID'],
+  permissions: ['memory:read', 'memory:write'],
+  defaultProjectId: 'PROJECT_ID',
+  lifetimeDays: 30,
+});
+const memory = new Client({ apiKey: String(key.key), project: 'PROJECT_ID' });
+await memory.ingestFile({ filePath: 'billing-migration.md' });
+```
+
+</ClientTab>
+
+<ClientTab client="curl">
+
+```bash
+MEMORY_KEY=$(curl -fsS "https://remember.dev/app/api/v1/orgs/$ORG_ID/keys" \
+  -H "Authorization: Bearer $REMEMBER_API_KEY" \
+  -H 'Content-Type: application/json' \
+  --data "{\"name\":\"Billing migration memory\",\"projects\":[\"$PROJECT_ID\"],\"permissions\":[\"memory:read\",\"memory:write\"],\"default_project_id\":\"$PROJECT_ID\",\"lifetime_days\":30}" | jq -er .key)
+
+curl -fsS "$REMEMBER_API_URL/ingest" \
+  --url-query 'filename=billing-migration.md' --url-query 'mime=text/markdown' \
+  -H "Authorization: Bearer $MEMORY_KEY" \
+  -H 'Content-Type: application/octet-stream' --data-binary @billing-migration.md
+```
+
+Set `REMEMBER_API_URL` to the project's deployment URL from the project response before uploading.
+
+</ClientTab>
+
+</ClientTabs>
 
 The issuer returns the secret once. Store it where the agent reads its
 credentials and use `REMEMBER_API_KEY` for subsequent memory commands.
