@@ -8,7 +8,7 @@ and [image-input parity analysis](../analysis/locomo_image_input_parity_20261110
 and [unpublished-branch audit](../analysis/locomo_unpublished_branch_audit_20261111.md)
 and [superseded protocol history](../analysis/locomo-protocol-history-through-v38.md).
 
-> **D166 amendment (accepted on merge; not implemented).** Identity convergence
+> **D166 amendment (binding; implementation in progress).** Identity convergence
 > leaves the ingestion stages and becomes a periodic job whose merges change stored
 > identity when auto-merge is on. The next protocol identity after `full-v46` runs
 > with auto-merge on and adds the identity settlement step in
@@ -479,14 +479,17 @@ while it is still working. The protocol therefore:
 
 1. pins `REMEMBERSTACK_IDENTITY_AUTO_MERGE_ENABLED=true` (the engine default, pinned
    explicitly) and the calibrated thresholds in the worker environment, and requires the identity bindings (configured Jev
-   model, question version, thresholds, auto-merge) in the readiness report to equal
+   release, question version, thresholds, auto-merge) in the readiness report to equal
    the pinned values;
 2. after the sample's readiness report is true, runs
-   `remember ops converge-identities --deployment "$REMEMBERSTACK_SELFHOST_DEPLOYMENT_ID" --until-settled`
-   and refuses to answer unless it exits successfully with `remaining = 0`: no identity
-   request or consolidation item left (parked included), no unfinished requested
-   reversal, and no consolidation label/profile repair pending, running, failed or
-   dead-lettered (design §10);
+   `remember ops converge-identities --deployment "$REMEMBERSTACK_SELFHOST_DEPLOYMENT_ID" --until-settled --max-wait-s <pinned>`,
+   where the `--max-wait-s` value is fixed by the protocol and part of its
+   fingerprint, and answers only when the command's JSON reports `settled = true`,
+   `remaining.parked = 0` and `stopped_because = null`. `remaining` is the object
+   `{requests, due, parked}`; `settled` already requires that no identity request
+   remains, parked or not, and, under D166's definition of settled (design §10), that
+   no consolidation item is open, no requested reversal is unfinished, and no
+   consolidation label/profile repair is pending, running, failed or dead-lettered;
 3. stores the settlement report (merges, cannot-links, outcomes by kind including
    current guard refusals by guard, Jev calls and cost) and its SHA-256 in
    `run.json`, and repeats the readiness check before answering; and

@@ -9,10 +9,14 @@ what it ships (D66), passes `uv run ruff format --check src/ benchmarks/ && uv r
 check src/ benchmarks/ && uv run pyright src/ benchmarks/`, and is reviewed before merge.
 Every slice states in its PR that it changes no CLAUDE.md Rule 4 reuse key.
 
-Sequencing rule: automatic merges without fact consolidation would leave duplicate and
-stale facts on every survivor. Slices 1–2 therefore ship the setting with
-`auto_merge_enabled = false`; slice 3 lands consolidation and flips the default to the
-design's `true`; no release carries that flip without the slice 6 calibration record.
+Sequencing, as definition of done: automatic merges without fact consolidation would
+leave duplicate and stale facts on every survivor, so slices 1–3 ship
+`auto_merge_enabled = false` (the dry run). Auto-merge on is the intended final shape
+and lands as soon as calibration exists: the calibration fixture and harness (slice 5)
+start alongside slice 3, the modest paid calibration run follows as soon as they work,
+and the pull request that flips the default to `true` (slice 6) carries the
+calibration record, or immediately follows the one that does. Releases keep their
+normal cadence; nothing here holds a release.
 
 ## 1. Replace inline convergence with the trigger and the job
 
@@ -71,42 +75,59 @@ waits for review.
   `identity_pair_verdicts`, written by the apply statement and the merge transaction;
   the guard facts in `merge_events.evidence`; the current-guard-refusals query and its
   partial index; `inspect` and the settle report count outcomes by kind.
-- **Explicit decisions** (§8.4): the spine operation `decide_pair` (merge /
-  keep_apart, principal, note) with the separating-merge rule and the §12 lock order;
-  unmerge records an explicit cannot-link with the principal; automatic writers never
-  overwrite an explicit row. The HTTP, CLI and MCP surface for it is slice 4.
+- **Explicit decisions** (§8.4): the stored label stays `human`, documented as "an
+  explicit decision recorded by a principal (an agent, an operator or a user)" in the
+  prose of the `memory_v1` query-space reference and catalog docs, the schema comments
+  and the docs; no enum value, view definition, column comment or manifest entry
+  changes, so `surface_manifest_hash` does not roll. The spine operation `decide_pair` (merge / keep_apart, principal, note):
+  refusals for identical, unknown, retired and unrooted ids; `keep_apart` links the two
+  named ids; the separating-merge rule with its `reversed_by IS NULL` lookup and its
+  refusal when the separating merge's survivor is not the root; the explicit merge into
+  the older root; post-commit reversals and refresh as unmerge does; the §12 lock
+  order. Explicit cannot-link upserts clear automatic provenance. Unmerge refuses an
+  interior merge (survivor no longer the root), queues the live roots, records an
+  explicit cannot-link with the principal, and records kept cross-identity
+  supersessions on its reversal event instead of raising review items: remove
+  `_flag_ripple` and its `split_cluster` writes. Automatic writers never overwrite an
+  effective explicit row and may revalidate a retired one. The HTTP, CLI and MCP
+  surface is slice 4.
 - **Remove `ReviewQueue.decide_merge`** and its `merge_cluster` handling. No public
   surface calls it (checked: no HTTP route, CLI command, MCP tool, Python SDK method or
   TypeScript contract), so nothing is removed from the public surface.
-- **Generation seeding at setup** (§9): retires every pending or deferred
-  `merge_cluster` item (HAC-era and `identity_pair`), then reseeds; bump
+- **Setup** (§9): every setup retires, unconditionally and idempotently, every pending
+  or deferred `merge_cluster` item (HAC-era and `identity_pair`) and ripple
+  `split_cluster` item; generation seeding as before. Bump
   `IDENTITY_CONVERGENCE_VERSION` for the new outcome semantics.
 - **Member-local profile retirement** (§13): the refresher keeps profiles on active
   roots and clears merged rows without provider calls.
-- **Pinned Jev release** (§6, §7.3): identity asks `jev-1.14`; the release → wire
-  model id mapping lives in `TypeSafeSystemOneClient` (shared with D167); a
-  deployment with the facts layer on and no routable or safe System One route refuses
-  to build its profile.
+- **Pinned Jev release** (§6, §7.3): `IdentityConvergenceSettings.jev_release`
+  (`REMEMBERSTACK_IDENTITY_JEV_RELEASE`, default `jev-1.14`) replaces
+  `TypeSafeSettings.model` for identity and consolidation;
+  `TypeSafeSystemOneClient.wire_model_id(release)` maps it per route (shared with
+  D167); the profile refuses to build when the facts layer is on and the System One
+  route is missing, unsafe or the release unmapped. **Release notes and docs** declare
+  this upgrade break: such a deployment, API included, no longer starts (§13).
 - **Slice-1 residuals:** meter every in-flight call before raising an unexpected
   error (§7.3); heal embedding outages back off without counting and never park, only
   refusals count (§4.2, §4.3); one failure code per request and run (§4.3); the final
   check ignores prepared transactions (§4.1).
-- **Migration** (D161 lock timeout and retry; a stated D160 exception, §8.4):
-  `ALTER TYPE … RENAME VALUE 'human' TO 'explicit'` on `decision_actor`,
-  `resolution_exclusion_basis` and `resolution_tier`; `principal_id uuid` on
-  `resolution_exclusions` and `merge_events`; the outcome columns on
-  `identity_pair_verdicts` and `ix_identity_pair_verdicts_guard_refused` built
-  `CONCURRENTLY` in an autocommit block. Downgrade renames back, drops them, and
-  refuses while a `principal_id` is recorded. Code reads and writes only `explicit`.
+- **Migrations** (§8.4; D160-safe additions, D161 lock timeout and retry), two
+  revisions like `0084`/`0085`: (1) transactional — `principal_id uuid` on
+  `resolution_exclusions` and `merge_events` with foreign keys to `ingest_principals`
+  `ON DELETE SET NULL (principal_id)`, and the outcome columns on
+  `identity_pair_verdicts`, constraints added `NOT VALID` and validated; (2)
+  autocommit — `ix_identity_pair_verdicts_guard_refused` `CONCURRENTLY`, resumable.
+  Downgrades drop what each added.
 - Tests (§15): add the outcome-table and failure-precedence unit items, the in-flight
-  metering and release-mapping unit items, PostgreSQL items 7 (guarded merge, dry
-  run, refusal query), 11 (explicit decisions), 12 (retirement and reseed), 14, 23
-  (label migration) and 24 (routing), the prepared-transaction case of item 1 and the
-  heal-outage case of item 4. Remove the slice-1 proposal tests: proposal writing,
-  supersession, retirement, re-proposal after an alias re-ask, the `decide_merge` lock
-  interleaving and its changed-candidate refusal.
+  metering and release-mapping unit items, PostgreSQL items 5 (effective vs retired
+  explicit rows), 7 (guarded merge, dry run, refusal query), 11 (explicit decisions,
+  unmerge), 12 (retirement and reseed), 14, 23 (migrations) and 24 (routing), the
+  prepared-transaction case of item 1 and the heal-outage case of item 4. Remove the
+  slice-1 proposal tests (proposal writing, supersession, retirement, re-proposal after
+  an alias re-ask, the `decide_merge` lock interleaving and its changed-candidate
+  refusal) and unmerge's ripple-review test.
 
-## 3. Fact consolidation and the default flip
+## 3. Fact consolidation
 
 - Migration: `merge_consolidation_items` (with `incoming_side` and
   `reversal_requested_at`) and its two partial indexes; adjudication
@@ -130,7 +151,6 @@ waits for review.
   records `reversal_result = kept` instead of a review row.
 - `--until-settled` waits for open and parked items, requested reversals and
   pending, running or failed consolidation repairs, and fails on a dead-lettered one; `inspect` reports them.
-- `auto_merge_enabled` defaults to `true`.
 - Tests: design §15 PostgreSQL items 15–18 and load test (c);
   `test_reuse_lifecycle.py` stays green.
 
@@ -151,32 +171,41 @@ waits for review.
   DESC)`, built `CONCURRENTLY` (plain table).
 - Tests: design §15 item 21 and the client/parity contract checks.
 
-## 5. Calibration fixture
+## 5. Calibration fixture and harness (alongside slice 3)
 
 - Build the labelled pair fixture (§11): nominator output on the ten retained LoCoMo
-  Full-v45 stores plus synthetic hard negatives and positives; human labels; a harness
-  that runs the exact question over the fixture in both orders and computes the Wilson
-  bounds.
+  Full-v45 stores plus synthetic hard negatives and positives, including the
+  guarded-pair stratum — at least 100 hub/hub and large-closure/large-closure pairs, at
+  least 60 of them hard `different`, synthesized where the stores have too few; labels;
+  a harness that runs the exact question over the fixture in both orders and computes
+  the Wilson bounds, including the guarded stratum's bound for
+  `guarded_merge_accept`.
+- Then the modest paid calibration run (needs explicit authorization of call budget and
+  spend), as soon as the harness works: the order-swap measurement (set
+  `ask_both_orders` above the 2 % tolerance), the three thresholds, and — once slice 3
+  exists — the consolidation decision sample. Record `benchmarks/d166.md` with the
+  release, served model and question version. `guarded_merge_accept` stays 0.99 unless
+  the guarded stratum supports a lower value (design §11 item 4).
 
-## 6. Calibration and replay qualification
+## 6. The default flip
 
-- Run the calibration (paid; needs explicit authorization of call budget and spend),
-  including the order-swap measurement (set `ask_both_orders` above the 2 % tolerance)
-  and the consolidation decision sample, choose thresholds, record `benchmarks/d166.md` with the served model and question
-  version, and set the setting defaults to the measured values.
+- Set the threshold defaults to the record's values and flip `auto_merge_enabled` to
+  `true`, in the pull request that carries the calibration record or the one right
+  after it.
 - Replay qualification on private clones of the retained stores with auto-merge on
-  (§15): zero labelled-`different` merges is a hard gate. Re-evaluate the hosted
-  project's 15 labelled proposals privately; report aggregates only.
+  (§15), reported in the same record: zero labelled-`different` merges, and no labelled
+  `same` group left `guard_refused`. Re-evaluate the hosted project's 15 labelled
+  proposals privately; report aggregates only.
 
 ## 7. LoCoMo protocol and conv-42
 
-- New protocol identity after `full-v46` with the §5.1 settlement step of the
+- New protocol identity after `full-v47` with the §5.1 settlement step of the
   [LoCoMo design](../designs/locomo_benchmark_design.md#51-identity-settlement-d166),
   identity bindings pinned, auto-merge on. The same protocol identity carries D167's
   recognition bindings (`document_binding_generation`, `resolver_version`,
   `t4_match_accept`, `entity_resolution`; conservative recognition plan WP-R.5): one
   protocol bump for both, and conv-42 runs once with both.
-- Add the identity settings, configured model and question version to the readiness
+- Add the identity settings, configured release and question version to the readiness
   bindings (`_model_bindings`) in this same change, from
   `IdentityConvergenceSettings.bindings()`. Slice 1 left them out because adding them
   before a new protocol identity exists would break the frozen `full-v47` ingest pin.
@@ -189,5 +218,6 @@ Per D66 the docs ship in the same pull request as the behaviour: slice 1 documen
 identity settings, `remember ops converge-identities` and `inspect`, the cost model and
 what auto-merge means; slice 2 the outcome log, guarded merges, the dry run, explicit
 decisions, the setup re-seed and the removed proposals; slice 3
-consolidation and the default; slice 4 the HTTP, CLI and MCP reference pages; slice 6
-the calibrated defaults. Each keeps `/docs/project/not-built-yet` truthful.
+consolidation; slice 4 the HTTP, CLI and MCP reference pages; slice 6 the calibrated
+defaults and auto-merge on. Slice 2's release notes and configuration docs also declare
+the build refusal without a routable Jev. Each keeps `/docs/project/not-built-yet` truthful.

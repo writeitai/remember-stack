@@ -673,8 +673,8 @@ on the unpartitioned registry targets. (R9; `postgres_schema_design.md` §§9, 9
 >
 > **Amended again by D166 (2026-12-02).** Identity has no review path: the job writes no
 > merge proposals, setup retires every pending or deferred `merge_cluster` item, and
-> explicit pair decisions (actor `explicit`, with the caller's principal) replace
-> `not_merge`. The queue keeps its non-identity kinds.
+> explicit pair decisions (stored actor `human`, meaning an explicit decision recorded
+> by a principal, with the caller's principal) replace `not_merge`. The queue keeps its non-identity kinds.
 
 **Decision.** **Build** (don't adopt as system-of-record) a thin CLI cluster-review queue over
 Postgres; no OSS tool offers cluster-queue + append-only reversible verdicts + provenance +
@@ -9172,24 +9172,28 @@ copy under the attempted lineage's prefix. [D159 stated limits](plan/designs/arc
 > owner's direction that the system be autonomous and that no identity workflow
 > depend on human review: the job writes **no review proposals**. A merge-worthy
 > `same` that a hub or closure guard refuses merges anyway at `p_same ≥
-> guarded_merge_accept` (0.99, calibrated; not in the verdict key) and otherwise
-> stays separate as `guard_refused`, which is not a cannot-link; with auto-merge off
-> the job is a dry run recording `would_merge`. Each verdict row records its last
-> applied outcome, guard and bar (the outcome log D167's qualification reads).
-> **Explicit decisions replace `human` ones**: the actor and cannot-link basis are
-> renamed `explicit` (a catalog-only enum rename, a stated D160 exception), explicit
-> cannot-links and merges record the caller's principal, the newest explicit
-> decision wins and automatic decisions never overwrite one, and a spine operation
-> `decide_pair` (merge / keep apart) replaces `ReviewQueue.decide_merge`, whose
-> `merge_cluster` path is removed; setup retires every pending or deferred
-> `merge_cluster` item. Identity asks the pinned Jev release `jev-1.14`, and a
-> deployment without a routable System One refuses to build. Unmerge's fact
-> consolidation reversal records steps a later decision changed instead of raising
-> review rows. This supersedes the original entry's proposal path, its `human`
-> cannot-links and its "lists and decides pending pair proposals" surface (now: list
-> merges, unmerge, decide a pair).
+> guarded_merge_accept` (0.99, calibrated on its own hard-negative stratum; not in
+> the verdict key) and otherwise stays separate as `guard_refused`, which is not a
+> cannot-link; with auto-merge off the job is a dry run recording `would_merge`. Each
+> verdict row records its last applied outcome, guard and bar (the outcome log
+> D167's qualification reads). **Explicit decisions** — recorded through the API by
+> an authenticated principal (an agent, an operator or a user) — keep the stored
+> label `human`, now defined as "an explicit decision recorded by a principal"; no
+> enum value changes. Explicit cannot-links and merges record the caller's
+> `principal_id` (a foreign key to `ingest_principals`), the newest explicit decision
+> wins and automatic decisions never overwrite an effective explicit one, and a spine
+> operation `decide_pair` (merge / keep apart, linking the named ids) replaces
+> `ReviewQueue.decide_merge`, whose `merge_cluster` path is removed; unmerge records
+> kept cross-identity supersessions instead of raising `split_cluster` review items,
+> and every setup retires the queue's remaining identity items. Identity asks the
+> pinned release `jev_release` (`jev-1.14`), and a deployment that can run the job
+> but has no routable System One refuses to build. Unmerge's fact consolidation
+> reversal records steps a later decision changed instead of raising review rows.
+> This supersedes the original entry's proposal path and its "lists and decides
+> pending pair proposals" surface (now: list merges, unmerge, decide a pair).
 
-**Status:** accepted 2026-11-30; binding when merged; not implemented. **Date:** 2026-11-30.
+**Status:** accepted 2026-11-30; binding; implementation in progress (delivery state in
+the [plan](plan/plans/periodic_identity_convergence.md)). **Date:** 2026-11-30.
 **Supersedes:** D21's HAC decide stage and nDR neighborhood re-decision; D99's
 profile-publication convergence boundary and its benchmark `auto_merge_enabled=false`
 rule; D164's batched neighborhood attestation and the unchosen ledger-continuation
@@ -9220,8 +9224,9 @@ effective cannot-link between the two closures, and never lets similarity decide
 salient facts, source claims and linking facts. Every verdict is stored in
 `identity_pair_verdicts` and reused while its key — both entity ids, both profile input
 hashes (`embedding_text_hash`), the configured Jev model, the question version and the
-state fingerprint — is unchanged; a cached verdict's full state is rebuilt and compared
-before it changes anything. Jev is called through its primary client only, never the
+state fingerprint — is unchanged and its stored decision state (both profile hashes,
+both closures' alias sets, the settings and the question) equals the current one; no
+state is rebuilt to check it. Jev is called through its primary client only, never the
 D126 availability backup. `same` at `p_same ≥ 0.95` merges the two current
 roots directly when `auto_merge_enabled` is on — the default, with a setting to turn it
 off — (star-shaped: per run at most one merge per connected component of qualifying
@@ -9339,9 +9344,9 @@ convergence merges such entities later, with more evidence.
    hub guard counts. The insert trigger, the live-lineage rebuild and the setup
    rebuild share one derivation. A v1 deployment keeps `document-t0-v1` until
    explicit-decision rows are relabelled through a new partial index
-   `ix_resdec_explicit`; only a NULL generation runs the full rebuild. (The
-   contract value and index are named `explicit` after D166's 2026-12-02
-   amendment, which renamed the `human` actor.)
+   `ix_resdec_explicit` (over decisions stored with `decided_by = 'human'`,
+   which D166's 2026-12-02 amendment defines as explicit decisions recorded by a
+   principal); only a NULL generation runs the full rebuild.
 5. **Recognition writes no automatic cannot-link** (`resolution_exclusions`).
    Pair verdicts belong to D166. Existing rows keep their status. A mint
    enters D166's needs-identity-check set when its first profile is published.
@@ -9393,8 +9398,9 @@ and absorption is star-shaped (at most one merge per connected component of
 qualifying pairs per run, always into the component's oldest root), so
 single-document fragments of one referent always auto-merge into the
 protagonist instead of forming balanced trees that trip the guards. Two parts
-of one referent that each grew past the cap before being linked go to review,
-an accepted residual.
+of one referent that each grew past the cap before being linked merge only above
+D166's `guarded_merge_accept` and otherwise stay separate as a recorded guard
+refusal, an accepted residual.
 
 **Reuse boundaries (Rule 4).** New `RESOLVER_VERSION` and a `t4_match_accept`
 threshold: nothing re-runs on existing stores. `E3_NORMALIZER_VERSION` and all
@@ -9417,7 +9423,8 @@ Full-v45-ingestion/Full-v46-answering result (external run record,
 2026-11-16: 182 of 199 native-judge, 191 of 199 Mem0-style). It must reach at
 least 182 native and at least 191 Mem0-style correct answers; no newly wrong
 answer under either judge may be caused by identity; each speaker must be one
-entity after settle with no hub- or closure-guard proposal; and the D22
+entity after settle with no current hub- or closure-guard refusal (D166 §8.3);
+and the D22
 same-name canaries must hold. A failure blocks merging the implementation.
 
 **Rejected.** Keep match bias and make convergence stricter (convergence

@@ -13,7 +13,10 @@
 > `normalize_relations` handler. Recognition passes a route-independent
 > pinned release (`jev-1.14`, from the resolver configuration) as the `model`
 > argument, never `REMEMBERSTACK_TYPESAFE_MODEL`; the adapter maps it to its
-> route's wire ID (`jev-1.14.0` direct, `typesafe/jev-1.14` on OpenRouter).
+> route's wire ID (`jev-1.14.0` direct, `typesafe/jev-1.14` on OpenRouter) with
+> `TypeSafeSystemOneClient.wire_model_id(release)`. D166 identity convergence and
+> merge fact consolidation do the same with `REMEMBERSTACK_IDENTITY_JEV_RELEASE`
+> (default `jev-1.14`).
 > The adapter attaches the HTTP `status_code` to every error for a response of
 > 400 or above, so the worker classifies 408, 429, 5xx and 529 rejections, like
 > connection failures, as dependency outages; a recognition outage retries and
@@ -246,7 +249,7 @@ sibling `TypeSafeSettings` class:
 | Setting | Type | Default | Description |
 | :--- | :--- | :--- | :--- |
 | `api_key` | `str \| None` | `None` | Authentication bearer token. Plain string matching repo conventions (`OpenRouterSettings.api_key`). Required on the `typesafe` route (System One is always used for recognition, D167); the `openrouter` route uses the deployment's OpenRouter key. |
-| `model` | `str` | `"jev-latest"` | Model identifier for fact adjudication. Note: `jev-latest` is an unpinned floating tag pointing to TypeSafe's flagship System One model. Recognition ignores it and passes its own pinned release (D167). |
+| `model` | `str` | `"jev-latest"` | Model identifier for fact adjudication. Note: `jev-latest` is an unpinned floating tag pointing to TypeSafe's flagship System One model. Recognition (D167) and identity convergence (D166) ignore it and pass their own pinned releases. |
 | `base_url` | `str` | `"https://api.typesafe.ai/v1"` | API base URL. Ignored on the `openrouter` route. |
 | `route` | `Literal["typesafe", "openrouter"]` | `"openrouter"` | Who serves System One (see *System One through OpenRouter*). Env: `REMEMBERSTACK_TYPESAFE_ROUTE`. |
 | `timeout_s` | `float` | `30.0` | Client HTTP timeout in seconds (matching `timeout_s` convention). |

@@ -1,6 +1,7 @@
 # Registries Design — Entity Resolution, Ontology, Governance
 
-> **D166 amendment (2026-11-30; accepted on merge, not implemented).** Post-hoc
+> **D166 amendment (2026-11-30, amended 2026-12-02; binding, implementation in
+> progress).** Post-hoc
 > identity convergence is a periodic job: changed entities are queued when their
 > profile changes, candidate pairs are nominated by spelling and profile vector, and
 > Jev decides `same` / `different` / `insufficient`, with every verdict cached in a pair
@@ -146,8 +147,8 @@ rewrite (Wikidata model) — everything downstream that stored the old ID still 
 graph views resolve redirects at read time, so a merge/un-merge does not rewrite or rebuild a
 copied graph. At application time the proposed survivor resolves through the complete live
 redirect closure. The absorbed target must still be active (or already resolve to that same
-survivor); otherwise the stale proposal is rejected for re-evaluation. This prevents a queued
-review from creating a redirect cycle or silently absorbing a newer cluster under an obsolete
+survivor); otherwise the stale decision is refused for re-evaluation. This prevents a delayed
+merge from creating a redirect cycle or silently absorbing a newer cluster under an obsolete
 blast-radius calculation.
 
 ### Entity profiles — maintenance of `profile_summary` / `embedding`
@@ -187,7 +188,7 @@ refresh, avoiding a paid normalizer replay/DLQ loop. Setup and operator surfaces
 exhaustion.
 
 New entities have no profile vector until they have evidence. Evidence add/recount/supersession,
-merge/un-merge, terminal human review, archive, and the forget sweep invoke the same
+merge/un-merge, explicit decisions and terminal fact-review verdicts, archive, and the forget sweep invoke the same
 refresher. A survivor profile includes evidence anchored to every entity in its complete redirect
 closure. Only active roots carry a profile: merged rows' member-local profiles existed solely
 for HAC neighborhood re-decision and are retired by D166 (cleared without a provider call);
@@ -211,7 +212,7 @@ The hard policy cut vacates every legacy name-only vector. Deployment setup firs
 idempotent registry and saved-query seeds, then scans active entity ids in bounded keyset pages
 through this same idempotent refresher before marking the entity semantic channel ready. A
 provider failure leaves only that channel unavailable; rerunning setup resumes safely because
-already-attested profiles debounce. Setup and human-review embeddings are
+already-attested profiles debounce. Setup and explicit-decision embeddings are
 attributed to the operational surface-cost ledger; worker-triggered refreshes stay on the worker
 attempt ledger.
 
@@ -230,7 +231,7 @@ recognition is unsure it mints, and D166's periodic convergence merges later
 | **T1** | fuzzy blocking — `pg_trgm` GIN, recall-first low floor | **candidate generation, NOT a decision** | Postgres |
 | **T2** | phonetic — Daitch-Mokotoff (`fuzzystrmatch`), **not Soundex** | candidate generation | Postgres |
 | **T3** | embedding similarity, residue only | decision (mid band) | PostgreSQL P1 (D94) |
-| **T4** | one System One Jev `Choice` over the bounded candidates plus `NEW` and `UNSURE`; match only at or above `t4_match_accept`; human review remains separate for merge proposals | decision (ambiguous band, profile evidence required) | worker |
+| **T4** | one System One Jev `Choice` over the bounded candidates plus `NEW` and `UNSURE`; match only at or above `t4_match_accept`; later identity repair is D166's job and explicit pair decisions, never a review queue | decision (ambiguous band, profile evidence required) | worker |
 
 - **Thresholds are global, golden-set-measured, and versioned** (`resolver_versions`), stamped
   on every decision. No threshold ships without one global P/R curve plus blocking-stratum and
@@ -256,9 +257,9 @@ recognition is unsure it mints, and D166's periodic convergence merges later
   name)`. Every decision records the `document-t0-v2` coordinate in features
   and upserts a derived `document_entity_bindings` membership row. A D167
   confident match (T3 or T4 at threshold) or mint stores a source decision id
-  plus partition time; replays and human decisions store membership only.
-  Exactly one active row with a still-current v2 source authorizes replay; a
-  human re-decision or other membership for a second exact entity remains a
+  plus partition time; replays and explicit decisions (stored with
+  `decided_by = human`) store membership only. Exactly one active row with a
+  still-current v2 source authorizes replay; an explicit re-decision or other membership for a second exact entity remains a
   conservative conflict. Each row records the contract that last wrote it;
   `document-t0-v1` rows and sources neither authorize nor block replay but are
   retained (D166 counts an entity's documents from them). `deployments.document_binding_generation`
@@ -919,7 +920,8 @@ the ability to correct it:
   and both SDKs — lists recent merges, unmerges one, and records an explicit pair decision
   (merge, or keep apart)
   ([design §10.1](periodic_identity_convergence_design.md#101-agent-surface-d136-d141-d154)).
-  Each is recorded as `decided_by = explicit` with the caller's principal; the newest
+  Each is recorded as `decided_by = human` — the stored label for an explicit decision
+  recorded by a principal — with the caller's principal; the newest
   explicit decision wins, and automatic decisions never overwrite one. Every action
   appends a reversible record.
 
@@ -958,7 +960,8 @@ the ability to correct it:
   p≈1. Held strictly separate from any future training set.
 - **Per-tier metrics**, canary regression re-run per `resolver_version`.
 - **Continuous health metrics:** cluster-size distribution (emerging giant cluster = over-merge),
-  singleton rate per type (under-merge), unresolved-mention rate, merge-proposal acceptance rate,
+  singleton rate per type (under-merge), unresolved-mention rate, explicit corrections (unmerges
+  and keep-apart decisions) per merge,
   alias-per-entity growth; for D166 identity convergence, needs-check set size and oldest age,
   merges and cannot-links per run, share of `insufficient` verdicts, and outcomes by kind
   (including guard-merged and guard-refused pairs by guard).
@@ -975,10 +978,11 @@ the ability to correct it:
    trap (recall needs ~370 true-positive pairs).
 2. **LLM canonical-form consistency on inflected proper nouns + D-M phonetic recall** on declined names (no end-to-end
    Czech ER benchmark exists).
-3. **Un-merge → bi-temporal supersession ripple** — confirm relation validity windows closed
-   under a merged identity are correctly re-adjudicated on un-merge (this is where silent
-   supersession failure lives; coordinate with E2 Selection's change-of-state never-drop safeguard,
-   D25/D35).
+3. **Un-merge → bi-temporal supersession ripple** — relation validity windows closed across a
+   merged identity are not re-adjudicated on un-merge: D166 records them on the unmerge's
+   reversal event (`kept_supersessions`) instead of raising review items. Measure how often
+   such a kept closure is wrong (this is where silent supersession failure lives; coordinate
+   with E2 Selection's change-of-state never-drop safeguard, D25/D35).
 4. **Scale load-test** real mentions-per-doc, GIN index sizes, monthly RANGE cadence, static HASH
    child count (64 is the starting point), and streaming throughput on a corpus slice (sized
    against full extraction — there is no value gate, D25).

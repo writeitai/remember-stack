@@ -196,7 +196,10 @@ success, so a sweep can be interrupted and run again at any point.
      snapshot hash (which hold its world dates and claim ids) are cleared, the outcome becomes
      `erased`, and the row stops being pending work. The item records
      `reversal_result = erased`, which an unmerge of that merge reports in either order;
-     no review item is raised.
+     no review item is raised. Principal attribution (ingest versions, and D166's
+     `principal_id` on explicit cannot-links and merge events) is not document content and
+     is not touched by a document forget; deleting a principal nulls every such reference
+     (ingest principal design §2.5).
    - Raw originals: for each content hash, if no surviving version of any lineage uses it, the
      `content_objects` row is marked retired in this transaction and its object key is kept on
      the record; an ingest that attaches to a content row locks that existing row, so it either

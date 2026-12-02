@@ -1,6 +1,6 @@
 # Entity identity and retrieval — design (binding)
 
-> **D166 amendment (2026-11-30; accepted on merge, not implemented).** Post-hoc
+> **D166 amendment (2026-11-30, amended 2026-12-02; binding, implementation in progress).** Post-hoc
 > identity convergence no longer runs when a profile is published. The profile
 > refresher records each active entity whose published profile changed in a
 > needs-identity-check set, and a periodic job nominates candidate pairs by spelling
@@ -345,8 +345,8 @@ through `live_binding_rows`), and by the setup rebuild
 
 | Decision | `recorded_contract` | Anchors the row? |
 |---|---|---|
-| `decided_by = 'explicit'` (explicit re-decision, unmerge restore) with a `document_t0` coordinate of any contract | `explicit`, at that coordinate | no |
-| `decided_by = 'explicit'` without a coordinate (pre-D102) | not written by the trigger (it has no document/lemma); setup and the v1 → v2 explicit pass expand it conservatively over the entity's canonical aliases in the mention's document, as D102's rebuild does, as `explicit` | no |
+| `decided_by = 'human'` (an explicit decision recorded by a principal: re-decision, unmerge restore) with a `document_t0` coordinate of any contract | `explicit`, at that coordinate | no |
+| `decided_by = 'human'` without a coordinate (pre-D102) | not written by the trigger (it has no document/lemma); setup and the v1 → v2 explicit pass expand it conservatively over the entity's canonical aliases in the mention's document, as D102's rebuild does, as `explicit` | no |
 | automatic, `document_t0.contract = 'document-t0-v2'` | `document-t0-v2` | yes when `recognition_basis` is `t3_match`, `t4_match`, `mint_no_candidates`, `mint_names_only`, `t4_new` or `t4_unsure`; never for `document_replay` |
 | automatic, `document_t0.contract = 'document-t0-v1'` (written by the previous release during a rolling upgrade, D160, or historical) | `document-t0-v1` | the D102 rule: `T4_small` and not new |
 | automatic, no `document_t0` coordinate (pre-D102) | not written by the trigger; the setup rebuild's conservative alias expansion writes `document-t0-v1` | no |
@@ -375,7 +375,8 @@ deployments bootstrap `document-t0-v2`. Upgrading an existing deployment:
    `document-t0-v1` (metadata-only in PostgreSQL), replaces the trigger
    function, and adds the partial index `ix_resdec_explicit ON
    resolution_decisions (deployment_id, decided_at, decision_id) WHERE
-   decided_by = 'explicit'`, built per partition concurrently and attached under
+   decided_by = 'human'` (D166 defines `human` as an explicit decision recorded by a
+   principal), built per partition concurrently and attached under
    the D160/D161 migration rules.
 2. A deployment at `document-t0-v1` **keeps** that value while setup runs the
    **explicit pass**: it pages through explicit decisions with `ix_resdec_explicit`,
@@ -537,12 +538,12 @@ generative rows remain append-only evidence and are never rewritten.
 
 Existing `resolution_exclusions` rows keep their basis and effectiveness. The
 D99 migration classified every pre-D99 `created_by=auto` row as
-`basis=legacy_binary, is_effective=false`; explicit rows are effective
-`basis=explicit`; D99/D100 T4 `new` rows remain `supported_different`. A later
+`basis=legacy_binary, is_effective=false`; explicit-decision rows are effective
+`basis=human`; D99/D100 T4 `new` rows remain `supported_different`. A later
 superseding decision may retire a row with `is_effective=false`, `retired_at`,
 and the retiring decision id. Identity convergence (D166) reads only effective
 `supported_different`, `pair_different` (its own Jev `different` verdicts) and
-`explicit` rows; recognition adds none. The append-only decisions retain both the
+`human` (explicit-decision) rows; recognition adds none. The append-only decisions retain both the
 original and later evidence.
 
 Father/son and two employees in different cities are this path: their claims
@@ -581,8 +582,8 @@ relation prose (`valid_until IS NULL`, a deliberate stable projection so a timed
 fact cannot expire without an evidence event to trigger refresh), joins the leading statements
 into `profile_summary`, and
 embeds `name + summary + salient facts` under `entity-profile-v2`. It is
-composed synchronously after evidence add/recount/supersession, merge/un-merge, terminal human
-review, archive, and the forget sweep. Survivor profiles aggregate the complete
+composed synchronously after evidence add/recount/supersession, merge/un-merge, explicit
+decisions and terminal fact-review verdicts, archive, and the forget sweep. Survivor profiles aggregate the complete
 redirect closure. Only active roots carry a profile: merged rows' member-local profiles
 existed solely for HAC neighborhood re-decision and are retired by D166 (cleared without a
 provider call); retired rows clear, and public resolution/search exposes only active
@@ -615,8 +616,8 @@ Merge application also resolves a queued survivor to its live terminal root and 
 absorbed target to remain active. A target that joined another cluster after proposal creation is
 rejected for re-evaluation rather than silently extending the stale proposal's blast radius.
 
-Worker refresh calls retain their processing-attempt meter. Setup backfill and human-review
-have no worker identity, so they write provider receipts to the
+Worker refresh calls retain their processing-attempt meter. Setup backfill and explicit
+decisions have no worker identity, so they write provider receipts to the
 operational surface-cost ledger instead of disappearing between ledgers.
 
 The T4 Jev state (§3.2) carries, per candidate, the canonical name, aliases,
@@ -668,7 +669,7 @@ this section states how it meets recognition and profiles.
   change.
 - **Reversibility.** Merges use the existing `apply_merge` redirect, snapshot and
   append-only `merge_events`; unmerge replays the snapshot and now also records an
-  `explicit` cannot-link so the job does not re-merge what a caller undid. An explicit
+  explicit (`human`) cannot-link so the job does not re-merge what a caller undid. An explicit
   pair decision (merge, or keep apart) wins over every automatic one. Merge and
   unmerge refresh affected profiles through the same base refresher, whose publication
   re-queues the survivor. The minimal identity surface (HTTP, CLI, MCP) lists merges,
@@ -1210,7 +1211,7 @@ Minimum rows:
 | document-local T0 decision | normal mention plus method `T0`, `is_new_entity=false`, the source decision's confidence, `recognition_basis=document_replay`, document contract/coordinate and source decision id; no T1/T2, embedding, or System One call |
 | review/re-decision and unmerge restore | use the same binding writer for the decision's document/canonical lemma/entity; an explicit split creates its conflict row before commit; merge status filtering and unmerge reactivation remain fail-closed |
 | resolution decision method | `T4_small` remains the method value for the T4 tier; features name the engine (`jev`) and serving model, and `resolver_version` distinguishes D99 pairwise, D100 generative and D167 Jev rows; provider-free mints record `T0`; retain `T4_frontier` only for historical readability |
-| `resolution_exclusions` | recognition writes none; D166 writes `pair_different` rows from Jev `different` verdicts; explicit pair decisions (`decide_pair(keep_apart)`) and unmerge write `explicit` rows; historical D99/D100 automatic rows keep their existing basis/effectiveness |
+| `resolution_exclusions` | recognition writes none; D166 writes `pair_different` rows from Jev `different` verdicts; explicit pair decisions (`decide_pair(keep_apart)`) and unmerge write `human` rows (explicit decisions recorded by a principal); historical D99/D100 automatic rows keep their existing basis/effectiveness |
 | T3 upsert | embed name+profile (+ salient facts) when they exist |
 | Profile refresher | deterministic current-fact projection under `entity-profile-v2`; rewrite `profile_summary` + vector attestation from remaining observations/relations; shared-entity forget recomputes, not exclusive-id scrub only |
 | identity convergence trigger (D166) | the profile refresher's batch commit records written active entities in `identity_check_requests` and enqueues the next `converge_identities` slot; stages use the base refresher and never nominate or cluster |
@@ -1312,7 +1313,7 @@ generations are abandoned, not dual-run. Sequencing:
   root; retirement, source archive and forget remain checked.
 - Archive and forget remove document bindings; clearing readiness disables replay; rebuild
   restores rows with their recorded contract and keeps explicit memberships.
-- Human re-decision/unmerge restore writes binding membership before it can
+- Explicit re-decision/unmerge restore writes binding membership before it can
   expose a split; version removal or lineage archive clears the document's
   bindings so reingest cannot reuse archived evidence.
 - T4 sees every candidate jointly; candidates without profile evidence are

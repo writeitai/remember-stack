@@ -100,6 +100,14 @@ document forget (D159): there is no forget record, sweep or re-ingest guard for
 principals. A person-grain forget target is required before this is offered as
 an erasure guarantee, and is the next slice.
 
+D166 (2026-12-02) reuses these rows to attribute explicit identity decisions:
+`resolution_exclusions.principal_id` and `merge_events.principal_id` reference
+`ingest_principals (deployment_id, principal_id)` with the same
+`ON DELETE SET NULL (principal_id)`, so deleting a principal also nulls its
+explicit cannot-links' and merges' attribution and keeps the decisions. The
+same gap applies to them, and the person-grain forget target must enumerate
+them.
+
 ### 2.6 Compatibility
 
 - `IngestedVersion` is unchanged. The internal principal UUID is not the
