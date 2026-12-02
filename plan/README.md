@@ -195,7 +195,7 @@ For post-hoc entity identity convergence — the needs-identity-check set writte
 profile changes, the periodic `converge_identities` job, spelling and profile-vector
 nomination, Jev `same` / `different` / `insufficient` pair verdicts, the pair decision
 log, merge guards, fact consolidation after merges, the minimal identity surface
-(list and undo merges, decide pair proposals), calibration and the LoCoMo settlement
+(list and undo merges, record explicit pair decisions), calibration and the LoCoMo settlement
 step — start with
 [D166's design](designs/periodic_identity_convergence_design.md), its
 [analysis](analysis/periodic_identity_convergence_analysis.md) and

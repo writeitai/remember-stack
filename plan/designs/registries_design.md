@@ -827,8 +827,8 @@ meeting, which the guards below refuse.
 
 **Cap runaway groups.** Auto-merge is refused when **both** the survivor's closure and the
 absorbed root's closure already hold more than a size limit (starting 50 entities): fusing
-two large accumulated groups is the signature of a systematic error, and the pair goes to
-review instead. A closure that grows by absorbing small fragments one direct verdict at a
+two large accumulated groups is the signature of a systematic error, and the pair stays
+separate as a recorded guard refusal unless it clears the stricter calibrated bar (D166). A closure that grows by absorbing small fragments one direct verdict at a
 time is not limited, because recognition may legitimately leave many fragments of one
 widely mentioned referent (D167).
 
@@ -975,8 +975,10 @@ the ability to correct it:
   on human-labelled entity pairs (Wilson lower bounds on precision of `same` and `different`),
   recorded with the served model and question version, and re-measured when either changes
   ([design §11](periodic_identity_convergence_design.md#11-calibration-d22)).
-- **Reversibility is an invariant:** any automated decision must be undoable by replaying lineage;
-  anything that can't be undone goes to the review queue.
+- **Reversibility is an invariant:** any automated decision must be undoable by replaying lineage
+  or by explicit unmerge; what an undo cannot restore is recorded, not queued for review — the
+  kept cross-identity supersessions on the reversal event and consolidation steps with
+  `reversal_result = kept` (D166).
 
 ## 11. Open spikes (do before committing numbers)
 

@@ -546,9 +546,11 @@ D99 migration classified every pre-D99 `created_by=auto` row as
 `basis=legacy_binary, is_effective=false`; explicit-decision rows are effective
 `basis=human`; D99/D100 T4 `new` rows remain `supported_different`. A later
 superseding decision may retire a row with `is_effective=false`, `retired_at`,
-and the retiring decision id. Identity convergence (D166) reads only effective
-`supported_different`, `pair_different` (its own Jev `different` verdicts) and
-`human` (explicit-decision) rows; recognition adds none. The append-only decisions retain both the
+and the retiring decision id. Identity convergence (D166) reads only standing rows
+(D166 design §2): effective `supported_different` rows, effective `pair_different`
+rows (its own Jev `different` verdicts) while their verdict stands, and `human`
+(explicit-decision) rows whether effective or retired by an explicit merge, whenever
+their entities lie in different closures; recognition adds none. The append-only decisions retain both the
 original and later evidence.
 
 Father/son and two employees in different cities are this path: their claims

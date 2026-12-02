@@ -298,7 +298,11 @@ To preserve the strict architectural separation where `spine` never imports
    When the profile is built it reads `FactAdjudicationSettings` and always
    reads `TypeSafeSettings` (D167: recognition uses System One whichever fact
    engine is selected), checks route, ZDR, backup and prompt fallback against
-   the deployment's OpenRouter settings, and keeps those checked settings.
+   the deployment's OpenRouter settings, and keeps those checked settings. A
+   route that is not configured or fails the routing or ZDR check, or (D166) an
+   identity `jev_release` that cannot be mapped to the route's wire id, refuses
+   the profile whichever fact engine is selected; the API key is not part of
+   this check (it is checked when a handler builds its client, below).
    Both fact handlers use them: if the engine or the prompt-fallback flag in
    the environment differs from the checked values, building a handler raises
    `ConfigurationError`. The `normalize_relations` handler always wires the

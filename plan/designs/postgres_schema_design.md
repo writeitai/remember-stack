@@ -940,12 +940,13 @@ COMMENT ON TABLE resolution_exclusions IS
 
 -- ─────────────────────────────────────────────────────────────────────────
 -- resolver_versions — per-version tier config + one global threshold set (D17/D22/D96).
--- Also the home of the review-routing band boundaries (auto-accept ceiling / hub-merge floor, D24).
+-- Historically also the home of D24's review-routing band boundaries; D166 removed identity review,
+-- so no identity routing band is read from it.
 -- ─────────────────────────────────────────────────────────────────────────
 CREATE TABLE resolver_versions (
   deployment_id   uuid NOT NULL REFERENCES deployments,
   resolver_version text NOT NULL,              -- e.g. 'resolver-2026-03a'
-  tier_config     jsonb NOT NULL,              -- T0–T4 enable/order, blocking floors, escalation bands, review band boundaries + hub-merge blast-radius cutoff (D24)
+  tier_config     jsonb NOT NULL,              -- T0–T4 order, trigram floor, blocking limit; no identity review-routing keys (D166)
   thresholds jsonb NOT NULL,                   -- one global accept/reject band set (t3_accept, t3_reject, D167 t4_match_accept), golden-set measured; starting points, not constants
   configured_at   timestamptz NOT NULL DEFAULT now(),
   notes           text,
@@ -1141,21 +1142,27 @@ CREATE TABLE identity_pair_verdicts (
   nominated_by       text[] NOT NULL,
   decided_at         timestamptz NOT NULL DEFAULT now(),
   outcome            text CHECK (outcome IN ('merged','guard_merged','guard_refused',
-                                             'would_merge','pair_different','no_action')), -- D166 §8.3 outcome log
-  guard_kind         text CHECK (guard_kind IN ('hub','closure')),
+                                             'would_merge','pair_different','no_action')), -- D166 §8.3 outcome log: what applying this verdict last did; NULL while a fresh merge-worthy verdict waits for the merge phase
+  guard_kind         text CHECK (guard_kind IN ('hub','closure')),  -- the guard that fired (hub or closure), if any
   guard_bar          double precision,  -- guarded_merge_accept applied when a guard fired; NULL while it is unset (D166 §8.2 rule 5)
-  outcome_at         timestamptz,
+  outcome_at         timestamptz,       -- when the outcome was recorded; NULL exactly when outcome is NULL
   PRIMARY KEY (deployment_id, entity_id_low, entity_id_high),
   CHECK (entity_id_low < entity_id_high),
   CONSTRAINT ck_identity_pair_verdicts_outcome_guard CHECK (   -- D166 §6
-    COALESCE(outcome IN ('guard_merged','guard_refused'), false) = (guard_kind IS NOT NULL)
+    (outcome NOT IN ('guard_merged','guard_refused') OR guard_kind IS NOT NULL)
+    AND (guard_kind IS NULL
+         OR COALESCE(outcome IN ('guard_merged','guard_refused','would_merge'), false))
     AND (guard_kind IS NOT NULL OR guard_bar IS NULL)
     AND (outcome IS DISTINCT FROM 'guard_merged' OR guard_bar IS NOT NULL)
+    AND (outcome IS DISTINCT FROM 'would_merge' OR guard_kind IS NULL
+         OR guard_bar IS NOT NULL)
     AND (guard_bar IS NULL OR (guard_bar > 0 AND guard_bar <= 1))
     AND (outcome IS NULL) = (outcome_at IS NULL)),
   FOREIGN KEY (deployment_id, entity_id_low)  REFERENCES entities (deployment_id, entity_id),
   FOREIGN KEY (deployment_id, entity_id_high) REFERENCES entities (deployment_id, entity_id)
 );
+COMMENT ON TABLE identity_pair_verdicts IS
+  'D166 pair decision log: the latest Jev identity verdict per entity pair and the outcome of applying it. Reused while both profile hashes, model, question version and state fingerprint are unchanged. Holds ids, hashes, probabilities and outcomes only, never source text.';
 -- D166 §8.3: current guard refusals (read by D167's qualification gate); built CONCURRENTLY.
 CREATE INDEX ix_identity_pair_verdicts_guard_refused
   ON identity_pair_verdicts (deployment_id, entity_id_low, entity_id_high)

@@ -9184,7 +9184,7 @@ copy under the attempted lineage's prefix. [D159 stated limits](plan/designs/arc
 > label `human`, now defined as "an explicit decision recorded by a principal"; no
 > enum value changes. Explicit cannot-links and merges record the caller's
 > `principal_id` (a foreign key to `ingest_principals`), the newest explicit decision
-> wins and automatic decisions never overwrite an effective explicit one, and a spine
+> wins and automatic decisions never overwrite an explicit one, effective or retired, and a spine
 > operation `decide_pair` (merge / keep apart, linking the named ids) replaces
 > `ReviewQueue.decide_merge`, whose `merge_cluster` path is removed; unmerge records
 > kept cross-identity supersessions instead of raising `split_cluster` review items,

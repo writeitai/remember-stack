@@ -97,7 +97,8 @@ waits for review.
   the guard facts in `merge_events.evidence`; the outcome/guard check; the
   current-guard-refusals query with its path cycle guard and its partial index;
   `inspect` and the settle report count outcomes by kind and report
-  `current_guard_refusals` by guard. The settle report's `remaining` becomes the §10
+  `current_guard_refusals` by guard and `error_codes` (count of remaining rows per
+  `last_error_code`, which surfaces `identity_jev_model_unknown`). The settle report's `remaining` becomes the §10
   object (`requests`, `consolidation_items`, `requested_reversals`, `repairs`, each
   `unparked`/`parked`; the consolidation counts are zero until slice 3), replacing
   slice 1's `{requests, due, parked}`, and `stopped_because` takes the §10 values.
@@ -126,12 +127,13 @@ waits for review.
   merge, refuses a reversal row's id, reports `snapshot_erased: true` for a snapshot
   forget scrubbed, and records kept cross-identity supersessions
   (against the live root's whole closure) on its reversal event instead of raising
-  review items: remove `_flag_ripple` and its `split_cluster` writes. Its consolidation
-  reversals — of the reversed merge and of the component's other merges touching the
-  detached subtree (§8.4, §8.5.4) — have nothing to act on until slice 3 creates
-  consolidation items. Automatic writers never overwrite an effective explicit row and
-  may revalidate a retired one, clearing `principal_id`. The HTTP, CLI and MCP surface
-  is slice 4.
+  review items: remove `_flag_ripple` and its `split_cluster` writes. Forget's
+  merge-event scrub strips `kept_supersessions` entries that name a fact it erases
+  (design §12, test 17's case). Its consolidation
+  reversals — of the reversed merge and of the component's other merges that cross
+  the detached subtree's boundary and touch it (§8.4, §8.5.4) — have nothing to act on
+  until slice 3 creates consolidation items. Automatic writers never rewrite an
+  explicit row, effective or retired. The HTTP, CLI and MCP surface is slice 4.
 - **Remove `ReviewQueue.decide_merge`** and its `merge_cluster` handling. No public
   surface calls it (checked: no HTTP route, CLI command, MCP tool, Python SDK method or
   TypeScript contract), so nothing is removed from the public surface.
@@ -171,12 +173,16 @@ waits for review.
   `ON DELETE SET NULL (principal_id)` and the principal checks, and the outcome
   columns on `identity_pair_verdicts` with their checks and the outcome/guard check,
   every constraint added `NOT VALID` and never validated (exactly as `p9_21_0042`),
-  plus `COMMENT ON COLUMN` for each new column and `COMMENT ON TABLE` for
-  `resolution_exclusions`, `merge_events`, `identity_pair_verdicts` and `review_queue`,
-  so the catalog contract holds; (2) autocommit — `ix_identity_pair_verdicts_guard_refused`
+  plus the catalog comments exactly as the schema design changes them (design §8.4
+  lists them: the new and the re-described columns, and the `resolution_exclusions`,
+  `identity_pair_verdicts` and `review_queue` table comments), so the catalog contract
+  holds; (2) autocommit — `ix_identity_pair_verdicts_guard_refused`
   and `ix_merge_events_reversed_by` `CONCURRENTLY`, resumable, refusing offline
-  `--sql` mode. Downgrades drop what each added (the first restores the previous
-  comments).
+  `--sql` mode both ways, its downgrade dropping them `CONCURRENTLY IF EXISTS` in
+  `autocommit_block()`. The first revision's downgrade fences writers and refuses while
+  any `principal_id` is recorded or a retired `human` row's entities lie in different
+  closures (as `0084`'s guard does), and otherwise drops what it added and restores the
+  previous comments.
 - Tests (§15): add the outcome-table and failure-precedence unit items, the in-flight
   metering and release-mapping unit items, PostgreSQL items 5 (effective vs retired
   explicit rows, standing links), 7 (guarded merge, dry run, refusal query), 11(a)
@@ -204,8 +210,9 @@ waits for review.
   repair with `invalidate_profiles = False`) under `application_block` on the incoming
   fact's subject root (§8.5.3).
 - Unmerge in two parts: the marker transaction (sets `reversal_requested_at` on the
-  reversed merge's folds and caps and on the component's other merges' folds and caps
-  touching the detached subtree, deletes the matching open items, enqueues a slot),
+  reversed merge's folds and caps and on the folds and caps touching the detached
+  subtree of the component's other merges that cross its boundary — never of a merge
+  wholly inside it —, deletes the matching open items, enqueues a slot),
   then per-item reversals with single-fact repairs; the job drains requested
   reversals (§8.5.4).
 - Forget sweep step 1 erases (scrubs to a terminal `outcome = erased`,
@@ -215,7 +222,8 @@ waits for review.
   records `reversal_result = kept` instead of a review row.
 - `--until-settled` waits for open and parked items, requested reversals and
   pending, running or failed consolidation repairs, and fails on a dead-lettered one; `inspect` reports them.
-- Tests: design §15 PostgreSQL items 11(b), 15–18 and load test (c);
+- Tests: design §15 PostgreSQL items 11(b), 15–18 (16 includes the earlier merge
+  inside an unmerged side, whose items stay untouched) and load test (c);
   `test_reuse_lifecycle.py` stays green.
 
 ## 4. Agent surface
@@ -234,7 +242,9 @@ waits for review.
   pair, believed only under `trusted_principal_source` with full `write` authority,
   upserted to its `ingest_principals` row and stored as `principal_id` on the explicit
   cannot-link and merge event; untrusted or absent attribution stores NULL and is not
-  rejected. No principal is derived from the credential.
+  rejected. No principal is derived from the credential. The principal upsert runs in
+  its own transaction before the decision takes the identity epoch (design §12).
+  Responses carry `principal_id`; `kind` and `external_ref` only for write authority.
 - `ix_merge_events_recent` on `merge_events (deployment_id, decided_at DESC, merge_id
   DESC)`, built `CONCURRENTLY` (plain table).
 - Tests: design §15 items 11(c) and 21 and the client/parity contract checks.
