@@ -22,8 +22,8 @@ cd packages/typescript-client
 npm ci
 npm run build
 npm pack
-# In your application, use the actual generated tarball path:
-npm install /absolute/path/rememberdev-client-0.1.0.tgz
+# In your application, use the filename printed by npm pack:
+npm install /absolute/path/rememberdev-client-VERSION.tgz
 ```
 
 Both ESM and CommonJS are supported. TypeScript consumers should have their

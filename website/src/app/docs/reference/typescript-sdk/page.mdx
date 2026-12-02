@@ -29,10 +29,11 @@ npm run build
 npm pack
 ```
 
-In your application, install the actual tarball that command produces:
+In your application, replace `VERSION` with the version in the filename
+printed by `npm pack`:
 
 ```bash
-npm install /absolute/path/rememberdev-client-0.1.0.tgz
+npm install /absolute/path/rememberdev-client-VERSION.tgz
 ```
 
 TypeScript consumers need their usual Node types installed (`@types/node`).
