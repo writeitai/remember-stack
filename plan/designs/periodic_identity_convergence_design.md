@@ -191,12 +191,14 @@ PostgreSQL already reports about in-flight transactions:
   engine's default isolation (so the second statement always has a newer snapshot;
   under `REPEATABLE READ` both would share the first statement's snapshot, taken
   before W's commit, while the lock read could come after it):
-  (a) whether any **writing transaction is in flight** on the instance, read from
-  `pg_locks` as a granted `transactionid` lock held by another backend — every
-  transaction that has written holds the lock on its own transaction id until its
-  commit is visible; then (b) the **unparked** (`parked_at IS NULL`) rows of the three
-  work sets — requests, open consolidation items, and requested reversals not yet
-  finished. (A snapshot's own in-progress list, `pg_snapshot_xip`, is not used: it lists
+  (a) whether any **writing transaction is in flight** on this database, read from
+  `pg_locks` as a granted `transactionid` lock held by another backend whose
+  `pg_stat_activity` row is connected to `current_database()` (or a prepared
+  transaction of this database in `pg_prepared_xacts`) — every transaction that has
+  written holds the lock on its own transaction id until its commit is visible, and
+  its backend is connected to the database it writes; then (b) the **unparked**
+  (`parked_at IS NULL`) rows of the three work sets — requests, open consolidation
+  items, and requested reversals not yet finished. (A snapshot's own in-progress list, `pg_snapshot_xip`, is not used: it lists
   only transaction ids below the snapshot's `xmax`, so a lone writer holding the newest
   id would be missing from it.) It then applies exactly one of three branches:
   1. some unparked row is **due** (`retry_after <= now()`) **or** a writer is in flight
@@ -217,22 +219,25 @@ Proof, by the three ways a writer W can relate to a claimed run R of slot *s*:
    request is visible in the final check's snapshot, so R either processed it or
    re-arms.
 3. **W enqueued before slot *s* began and had not committed when R read the locks.** W
-   wrote its request before enqueueing, so it holds its transaction-id lock and statement
-   (a) sees it; R re-arms. If W committed between (a) and (b), its row is visible to (b)
-   instead (case 2). The next run repeats the check, so the chain
+   wrote its request before enqueueing, so it holds its transaction-id lock; W writes
+   this deployment's database, so its backend is connected to it, and it was connected
+   before R was claimed. Statement (a) therefore sees it; R re-arms. If W committed
+   between (a) and (b), its row is visible to (b) instead (case 2). The next run repeats the check, so the chain
    continues until W has committed (case 2) or rolled back (nothing to do).
 
 A W that enqueued before slot *s* began did so before R was claimed (a row is claimable
 only once `now() ≥ not_before`), and R's final check comes after its claim, so these
-cases are exhaustive. Statement (a) covers every writing transaction on the instance,
-not only identity writers. The cost of that over-approximation is an extra
+cases are exhaustive. Statement (a) covers every writing transaction on this
+database, not only identity writers. The cost of that over-approximation is an extra
 empty run (a few indexed reads) when unrelated writes happen to be in flight at a final
-check. `pg_locks` describes the whole PostgreSQL instance, so on an instance shared by
-several deployments, writes of other deployments can trigger such empty runs; they stop
-at the first final check that finds no write in flight. On an idle instance nothing is
-in flight and nothing is enqueued.
+check; such runs stop at the first final check that finds no write in flight. `pg_locks`
+describes the whole PostgreSQL instance, so the join to `pg_stat_activity` on the
+backend's pid keeps writers of other databases on a shared instance (one per project)
+out of it: they never re-arm this deployment's slot. On an idle database nothing is in
+flight and nothing is enqueued.
 
-Reading `pg_locks` acquires no lock, so the rule adds no deadlock edge (§12). The
+Reading `pg_locks` and `pg_stat_activity` acquires no lock, so the rule adds no
+deadlock edge (§12). The
 final check's slot insert can wait briefly — milliseconds — on an in-flight writer's
 uncommitted insert of the same slot row (the ledger's `ON CONFLICT` on its unique key),
 and proceeds when that writer commits or rolls back; the writer never waits for the
@@ -261,7 +266,7 @@ until the lease expires.
   backed off, so it stays due and every final check re-arms the next slot, one empty
   run per interval, until the hold clears (the heal publishes, or the withdrawal's
   recount and refresh re-queue the entity).
-- Deployments that share a PostgreSQL instance share `pg_locks` (above) and compute
+- Deployments that share one database share statement (a)'s writers and compute
   their slots from the same clock, so their empty runs fall on the same slot
   boundaries.
 
@@ -405,6 +410,10 @@ every minute forever, and it never blocks healthy work behind it:
   and sets `retry_after = now() + min(interval_s × 2^(failed_attempts − 1), 6 h)`
   (starting points). Batches take only due rows, so a failing row never occupies the
   head of the queue.
+- **Outages do not count.** A Jev outage (§7.3, code `identity_jev_unavailable`)
+  records its code and sets `retry_after` from the current `failed_attempts` by the
+  same formula, but does not increment `failed_attempts`, so an outage never parks a
+  request: the rows stay queued until Jev returns. Every other failure counts.
 - **Parking.** At `max_attempts` failures (starting 8) the row is **parked**
   (`parked_at` set) and logged once at ERROR with code `identity_check_parked` or
   `merge_consolidation_parked` (D158). Parked rows are never taken by a run.
@@ -664,10 +673,18 @@ mode in which the provider keeps no copy of the request — with its refusals), 
 or not fact adjudication uses Jev. It is composed with the **primary Jev client only**:
 the optional D126 availability backup (`REMEMBERSTACK_TYPESAFE_BACKUP=openai_decisions`)
 is never used for identity or consolidation. Its probabilities are not calibrated
-against these thresholds and would be cached under the Jev model key. A Jev outage
-simply leaves rows queued under §4.3 until Jev returns. There is no generative
-fallback. Each call is
-metered on the run's work-attempt meter with `tier = "identity_pair_jev"` and
+against these thresholds and would be cached under the Jev model key. There is no
+generative fallback. A failed Jev call is classified by its HTTP status:
+
+- **Outage.** No status (a connection failure or timeout after the client's retries),
+  408, 429 or 5xx. The run submits no new call, and the sources of the pairs that
+  failed back off without counting an attempt (§4.3), so rows stay queued until Jev
+  returns.
+- **Refusal.** Any other status (a 4xx refusal of that request). Only that pair's
+  sources fail, with code `identity_jev_rejected`, counting an attempt like an invalid
+  response; the run goes on asking other pairs.
+
+Each call is metered on the run's work-attempt meter with `tier = "identity_pair_jev"` and
 `call_key = "identity_pair:{low}:{high}:{verdict_key_hash[:16]}:{state_hash[:16]}:{order}"`,
 where `state_hash` is the decision state (§6) and `order` is `ab` (canonical) or `ba`
 (swapped, §7.2). The ledger keeps one receipt per call key and attempt, so the key
@@ -823,8 +840,8 @@ Each merge is one transaction:
    unchanged, so the merge stays reversible by unmerge.
 4. Queue the survivor in `identity_check_requests`, insert the merge's fact
    consolidation items (§8.5) in one set-based statement, enqueue the next cadence slot
-   (§4.1; the merge is a writer), and mark any pending review proposal for this pair
-   `auto_resolved` with a note naming the merge event.
+   (§4.1; the merge is a writer), and mark any pending or deferred review proposal for
+   this pair `auto_resolved` with a note naming the merge event.
 5. Commit. Then refresh `profile_refresh_targets(survivor, absorbed)` with the base
    refresher, outside the transaction (as merges do today). Its publication bumps the
    survivor's request; if the refresh fails, step 4 already queued it and §4.2 step 2
@@ -1317,8 +1334,8 @@ merges per run, cannot-links per run, share of `insufficient`, and review propos
 
 - **Locks.** D166 adds **no new lock** beyond the ordered row locks of the next
   paragraph. Reads are plain snapshot reads, and nothing is held while Jev runs. The
-  wake-up rule (§4.1) reads in-flight transaction-id locks from `pg_locks` instead of
-  locking. It uses only existing locks:
+  wake-up rule (§4.1) reads this database's in-flight transaction-id locks from
+  `pg_locks` and `pg_stat_activity` instead of locking. It uses only existing locks:
   - The identity-epoch exclusive lock inside a merge transaction and unmerge's first
     transaction, shared with `apply_merge` and review verdicts.
   - `application_block` for consolidation applies (after a merge the two sides share one
@@ -1335,6 +1352,17 @@ merges per run, cannot-links per run, share of `insufficient`, and review propos
   a merge (which takes it exclusively, then its two entity rows) and a sweep (which can
   clear one entity's profile and retire another) never hold entity rows the other waits
   for.
+- **Forget's entity rows in one pass.** The sweep's entity updates run in plan order:
+  the profile clear (the entities the document resolved to and every survivor they
+  redirect into), the retirement of exclusive entities, and the renaming of resolved
+  entities. Before the first of them — right after it collects the ids, before it
+  rewrites any shared wording — the sweep locks that whole set (the resolved entities,
+  their `merged_into` ancestors and the exclusive entities) in one statement,
+  `ORDER BY entity_id FOR NO KEY UPDATE`. The identity epoch it holds shared keeps
+  `merged_into` fixed, so the set cannot grow before it commits. Its later updates
+  only re-lock rows it holds, so a sweep never holds one root while waiting for
+  another that the apply statement (`FOR SHARE`) or the profile refresher
+  (`FOR NO KEY UPDATE`), both ascending, holds.
 - **Root locks in the apply statement.** The batch's apply statement takes no
   identity-epoch lock. Its first lock is `FOR SHARE` on both roots of every pair, in
   ascending id order. `FOR SHARE` conflicts with every writer of `entities` rows — the
@@ -1414,12 +1442,6 @@ merges per run, cannot-links per run, share of `insufficient`, and review propos
 - **Accepted residual: source claims.** Source claims are read when asking and are not
   part of the decision state (§6, §7.1). One written after that read is shown to Jev
   at the pair's next decision; on its own it does not queue the entity.
-- **Accepted residual: forget's entity updates.** Forget's sweep updates entity rows
-  (clearing profiles, retiring exclusive entities) in plan order rather than id
-  order, the residual #703 accepted for the refresher's neighbours. If a sweep holds
-  one root and waits for another that an apply statement holds while it waits for
-  the first, PostgreSQL detects the deadlock and rolls one back with nothing partial
-  committed: a rolled-back apply leaves its pairs queued for the next run.
 - **Accepted residual.** A merge is judged on the latest *published* profiles. Sometimes
   an evidence change has not yet been refreshed into a published profile, so a verdict
   can be one mutation behind. That publication re-queues the entity, but a merge

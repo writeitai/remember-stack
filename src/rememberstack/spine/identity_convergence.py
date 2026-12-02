@@ -102,6 +102,9 @@ LINKING_FACTS_PER_PAIR: Final = 3
 JEV_TIER: Final = "identity_pair_jev"
 """Metering tier of every identity verdict call (§7.3)."""
 
+JEV_UNAVAILABLE: Final = "identity_jev_unavailable"
+"""Failure code of a Jev outage: backs off without counting an attempt (§4.3)."""
+
 PROBABILITY_SUM_TOLERANCE: Final = 1e-3
 """How far the three option probabilities may sum from 1 and still be valid."""
 
@@ -270,6 +273,18 @@ def backoff_slot(*, now_epoch_s: float, interval_s: float, retry_after_s: float)
 
 
 # --- pure decision helpers (§6, §7, §8) -------------------------------------
+
+
+def jev_unavailable(*, error: ProviderCallError) -> bool:
+    """Whether a failed Jev call is a provider outage (§7.3).
+
+    An outage is a call with no HTTP status (a connection failure or timeout
+    after the client's retries), a timeout or rate-limit status (408, 429), or
+    a server error (5xx). Any other status (a 4xx refusal of this request) is
+    a failure of the pair alone.
+    """
+    status = error.status_code
+    return status is None or status in (408, 429) or status >= 500
 
 
 def canonical_pair(first: UUID, second: UUID) -> tuple[UUID, UUID]:
@@ -1053,12 +1068,37 @@ class IdentityConvergence:
         entity's request, so the next run checks the new profile; a taken
         entity without evidence has nothing to compare and its request
         completes in this run; contention leaves the request for the next run.
-        Unchanged profiles are skipped by the refresher. A provider failure
-        backs off the healed requests (§4.3); when the embedder rejects one
-        input of a multi-entity heal, each entity is healed alone, so only the
-        rejected one backs off. Each heal of a run has its own
-        call-key ordinal, so two heals of one attempt are two ledger receipts.
+        Unchanged profiles are skipped by the refresher. The entities are
+        healed one embedding batch (``PROFILE_EMBED_BATCH_SIZE``) at a time, so
+        a failure affects only its own chunk and the chunks before it keep
+        their results. A provider failure backs off the chunk's requests
+        (§4.3); when the embedder rejects one input of a chunk, each entity
+        of that chunk is healed alone, so only the rejected one backs off.
+        Each refresh call of a run has its own call-key ordinal, so two heals
+        of one attempt are two ledger receipts.
         """
+        from rememberstack.spine.profile_refresher import (  # noqa: PLC0415
+            PROFILE_EMBED_BATCH_SIZE,
+        )
+
+        for start in range(0, len(entity_ids), PROFILE_EMBED_BATCH_SIZE):
+            chunk = entity_ids[start : start + PROFILE_EMBED_BATCH_SIZE]
+            if not self._heal_chunk(
+                deployment_id=deployment_id, entity_ids=chunk, state=state
+            ):
+                continue
+            # one input of this chunk was rejected: heal each of its entities
+            # alone, so only the rejected one backs off
+            for entity_id in chunk:
+                if len(chunk) == 1 or self._heal_chunk(
+                    deployment_id=deployment_id, entity_ids=(entity_id,), state=state
+                ):
+                    state.failed.setdefault(entity_id, "identity_profile_heal_failed")
+
+    def _heal_chunk(
+        self, *, deployment_id: UUID, entity_ids: tuple[UUID, ...], state: _RunState
+    ) -> bool:
+        """One refresh call of :meth:`_heal`; True when the embedder rejected an input."""
         state.heals += 1
         try:
             results = self._profile_refresher.refresh_many(
@@ -1068,25 +1108,13 @@ class IdentityConvergence:
                 call_key=f"profile:identity_heal:{state.heals}",
             )
         except ProfileRefreshContendedError:  # error-contract: expected retry next run
-            return
-        except ProviderEmbeddingInputRejected:  # error-contract: expected retry
-            if len(entity_ids) > 1:
-                # one input was rejected: heal each entity alone, so only the
-                # rejected one backs off
-                for entity_id in entity_ids:
-                    self._heal(
-                        deployment_id=deployment_id,
-                        entity_ids=(entity_id,),
-                        state=state,
-                    )
-                return
-            for entity_id in entity_ids:
-                state.failed.setdefault(entity_id, "identity_profile_heal_failed")
-            return
+            return False
+        except ProviderEmbeddingInputRejected:  # error-contract: expected
+            return True
         except ProviderCallError:  # error-contract: expected per-request backoff
             for entity_id in entity_ids:
                 state.failed.setdefault(entity_id, "identity_profile_heal_failed")
-            return
+            return False
         by_id = {result.entity_id: result for result in results}
         for entity_id in entity_ids:
             result = by_id.get(entity_id)
@@ -1096,6 +1124,7 @@ class IdentityConvergence:
                 result is None or not result.has_evidence
             ):
                 state.complete_now.add(entity_id)
+        return False
 
     def _nominate(
         self, *, deployment_id: UUID, sources: Mapping[UUID, frozenset[str]]
@@ -1693,8 +1722,13 @@ class IdentityConvergence:
                         elif isinstance(outcome, ProviderInvalidResponseError):
                             failures[key] = "identity_jev_invalid_response"
                         elif isinstance(outcome, ProviderCallError):
-                            failures[key] = "identity_jev_unavailable"
-                            stop = True
+                            if jev_unavailable(error=outcome):
+                                failures[key] = JEV_UNAVAILABLE
+                                stop = True
+                            else:
+                                # this pair's call was refused: only its
+                                # sources fail; the run goes on (§7.3)
+                                failures[key] = "identity_jev_rejected"
                         else:
                             raise outcome
                         continue
@@ -2164,6 +2198,10 @@ class IdentityConvergence:
                         "entity_ids": failed,
                         "seqs": [state.seqs[entity_id] for entity_id in failed],
                         "codes": [state.failed[entity_id] for entity_id in failed],
+                        "counted": [
+                            state.failed[entity_id] != JEV_UNAVAILABLE
+                            for entity_id in failed
+                        ],
                         "interval_s": self._settings.interval_s,
                         "max_backoff_s": self._settings.max_backoff_s,
                         "max_attempts": self._settings.max_attempts,
@@ -2185,10 +2223,10 @@ class IdentityConvergence:
         """The lock-free final check of §4.1; returns the slot start enqueued.
 
         First one read-only statement asks whether any writing transaction is
-        in flight anywhere on the instance (every transaction that has written
-        holds the lock on its own transaction id until it is visible as
-        committed). Then a second statement, with a newer snapshot, reads the
-        unparked requests. A writer that enqueued before this run was claimed
+        in flight on this database (every transaction that has written holds
+        the lock on its own transaction id until it is visible as committed,
+        and its backend is connected to the database it writes). Then a second
+        statement, with a newer snapshot, reads the unparked requests. A writer that enqueued before this run was claimed
         is therefore either seen in flight by the first statement or seen
         committed by the second. A due row or a writer in flight enqueues the
         immediate next slot; otherwise a backing-off row enqueues the first
@@ -3069,7 +3107,7 @@ _RESOLVE_MERGED_PAIR_PROPOSALS = text(
       FROM review_queue q
       WHERE q.deployment_id = :deployment_id
         AND q.item_kind = 'merge_cluster'
-        AND q.status = 'pending'
+        AND q.status IN ('pending', 'deferred')
         AND q.candidate ->> 'origin' = 'identity_pair'
         AND (
           (q.candidate ->> 'survivor_id' = :low
@@ -3086,7 +3124,7 @@ _RESOLVE_MERGED_PAIR_PROPOSALS = text(
     WHERE q.review_id = locked.review_id
     """
 )
-"""After a merge, every pending proposal of the merged pair is moot (§8.2 step 4)."""
+"""After a merge, its pending or deferred proposals are moot (§8.2 step 4)."""
 
 _SELECT_PAIR_VERDICT = text(
     """
@@ -3144,11 +3182,12 @@ _COMPLETE_REQUESTS = text(
 _BACK_OFF_REQUESTS = text(
     """
     WITH locked AS (
-      SELECT r.ctid, failed.code
+      SELECT r.ctid, failed.code, failed.counted
       FROM identity_check_requests r
       JOIN unnest(
-        CAST(:entity_ids AS uuid[]), CAST(:seqs AS bigint[]), CAST(:codes AS text[])
-      ) AS failed(entity_id, seq, code)
+        CAST(:entity_ids AS uuid[]), CAST(:seqs AS bigint[]), CAST(:codes AS text[]),
+        CAST(:counted AS boolean[])
+      ) AS failed(entity_id, seq, code, counted)
         ON r.entity_id = failed.entity_id AND r.request_seq = failed.seq
       WHERE r.deployment_id = :deployment_id
         AND r.parked_at IS NULL
@@ -3156,7 +3195,8 @@ _BACK_OFF_REQUESTS = text(
       FOR UPDATE OF r
     ), updated AS (
       UPDATE identity_check_requests r
-      SET failed_attempts = r.failed_attempts + 1,
+      SET failed_attempts = r.failed_attempts
+            + CASE WHEN locked.counted THEN 1 ELSE 0 END,
           last_error_code = locked.code,
           retry_after = now() + make_interval(
             secs => least(
@@ -3165,7 +3205,8 @@ _BACK_OFF_REQUESTS = text(
             )
           ),
           parked_at = CASE
-            WHEN r.failed_attempts + 1 >= :max_attempts THEN now()
+            WHEN locked.counted AND r.failed_attempts + 1 >= :max_attempts
+            THEN now()
           END
       FROM locked
       WHERE r.ctid = locked.ctid
@@ -3174,7 +3215,11 @@ _BACK_OFF_REQUESTS = text(
     SELECT entity_id, last_error_code FROM updated WHERE parked_at IS NOT NULL
     """
 )
-"""Capped exponential backoff and parking, locking rows in entity order (§4.3)."""
+"""Capped exponential backoff and parking, locking rows in entity order (§4.3).
+
+A row whose ``counted`` is false (a Jev outage) backs off at its current
+attempt count without incrementing it, so an outage never parks a request.
+"""
 
 _RELEASE_PARKED = text(
     """
@@ -3197,18 +3242,26 @@ _RELEASE_PARKED = text(
 _WRITERS_IN_FLIGHT = text(
     """
     SELECT EXISTS (
-      SELECT 1 FROM pg_locks
-      WHERE locktype = 'transactionid'
-        AND mode = 'ExclusiveLock'
-        AND granted
-        AND pid IS DISTINCT FROM pg_backend_pid()
+      SELECT 1 FROM pg_locks l
+      JOIN pg_stat_activity a ON a.pid = l.pid
+      WHERE l.locktype = 'transactionid'
+        AND l.mode = 'ExclusiveLock'
+        AND l.granted
+        AND l.pid <> pg_backend_pid()
+        AND a.datname = current_database()
+    ) OR EXISTS (
+      SELECT 1 FROM pg_prepared_xacts
+      WHERE database = current_database()
     )
     """
 )
-"""Whether any transaction that has written is still in progress (§4.1).
+"""Whether a transaction that has written to this database is in progress (§4.1).
 
 Each such transaction holds the exclusive lock on its own transaction id
-until its commit is visible; prepared transactions keep it with no backend.
+until its commit is visible; its backend is connected to the database it
+writes. A prepared transaction keeps the lock with no backend, so prepared
+transactions of this database count too. Writers connected to other databases
+of a shared instance are not this deployment's writers and are ignored.
 """
 
 _FINAL_CHECK = text(

@@ -765,6 +765,12 @@ class _Sweep:
             forget_id=forget.forget_id,
         )
         p = self._collect(collected=collected)
+        # Every entity row the sweep can update, in one ascending pass before
+        # the first update: the statements below update them in plan order,
+        # and an apply statement or a profile refresher locks them in id
+        # order, so a sweep holding one root while waiting for another would
+        # close a cycle (D166 §12).
+        self._c.execute(_LOCK_ENTITIES, p)
         self._c.execute(
             text("""UPDATE forgets SET collected = CAST(:collected AS jsonb)
             WHERE deployment_id = :d AND forget_id = :f"""),
@@ -1557,10 +1563,8 @@ _REPLACE_SHARED_STATEMENTS = text(
     """
 )
 
-# Surviving entities the document touched lose their profile and vector until
-# ordinary work recomputes them from what survives.
-_CLEAR_PROFILES = text(
-    """
+# The entities the document resolved to and every survivor they redirect into.
+_TOUCHED_ENTITIES = """
     WITH RECURSIVE touched(entity_id) AS (
       SELECT entity_id FROM entities
       WHERE deployment_id=:deployment_id
@@ -1569,6 +1573,32 @@ _CLEAR_PROFILES = text(
       SELECT e.merged_into FROM entities e JOIN touched t USING (entity_id)
       WHERE e.deployment_id=:deployment_id AND e.merged_into IS NOT NULL
     )
+"""
+
+_LOCK_ENTITIES = text(
+    _TOUCHED_ENTITIES
+    + """
+    SELECT x.entity_id FROM entities x
+    WHERE x.deployment_id=:deployment_id
+      AND (x.entity_id IN (SELECT entity_id FROM touched)
+           OR x.entity_id=ANY(CAST(:exclusive_entity_ids AS uuid[])))
+    ORDER BY x.entity_id
+    FOR NO KEY UPDATE OF x
+    """
+)
+"""Lock every entity row the sweep can update, ascending, in one statement.
+
+``_CLEAR_PROFILES`` updates the touched entities and their survivors,
+``_ENTITY_STATEMENTS`` retires the exclusive entities and renames resolved
+ones: this set covers all three. The identity epoch, held shared, keeps
+``merged_into`` fixed until the sweep commits, so the set cannot grow.
+"""
+
+# Surviving entities the document touched lose their profile and vector until
+# ordinary work recomputes them from what survives.
+_CLEAR_PROFILES = text(
+    _TOUCHED_ENTITIES
+    + """
     UPDATE entities SET profile_summary=NULL, embedding=NULL, embedding_model=NULL,
       embedding_input_policy_version=NULL, embedding_text_hash=NULL, updated_at=now()
     WHERE deployment_id=:deployment_id

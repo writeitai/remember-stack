@@ -991,7 +991,8 @@ def test_concurrent_request_writers_completions_and_backoffs_never_deadlock(
         }
         if statement is _BACK_OFF_REQUESTS:
             params.update(
-                codes=["identity_jev_unavailable"] * len(picked),
+                codes=["identity_jev_invalid_response"] * len(picked),
+                counted=[True] * len(picked),
                 interval_s=60.0,
                 max_backoff_s=3600.0,
                 max_attempts=8,
@@ -1911,6 +1912,87 @@ def test_availability_failure_stops_the_run_early(database_engine: Engine) -> No
     assert report.checks == 1
     assert world.merges() == []
     assert all(row["failed_attempts"] <= 1 for row in world.requests().values())
+
+
+def test_a_jev_outage_backs_off_without_counting_and_never_parks(
+    database_engine: Engine,
+) -> None:
+    """§4.3/§7.3: an outage records its code and a retry time but counts no
+    attempt, so however long Jev is down the requests stay queued, and they
+    are processed once it returns."""
+    world = _World(database_engine, max_attempts=2)
+    caroline = world.entity("Caroline")
+    carolina = world.entity("Carolina")
+    world.publish()
+    world.script.set("Caroline", "Carolina", _answer("same", 0.99))
+    answering = world.jev
+    world.jev = RecordingSystemOne(
+        script=lambda state: ProviderCallError("connect failed")
+    )
+    hour = timedelta(seconds=_HOUR)
+    for _ in range(4):  # twice max_attempts
+        before = world.db_now()
+        world.run(ignore_retry_after=True)
+        after = world.db_now()
+        requests = world.requests()
+        assert set(requests) == {caroline, carolina}
+        for row in requests.values():
+            assert row["failed_attempts"] == 0
+            assert row["parked_at"] is None
+            assert row["last_error_code"] == "identity_jev_unavailable"
+            assert before + hour <= row["retry_after"] <= after + hour
+    world.jev = answering
+    world.run(ignore_retry_after=True)
+    assert world.root_of(carolina) == world.root_of(caroline)
+
+
+def test_a_refused_jev_call_fails_its_pair_and_the_run_goes_on(
+    database_engine: Engine,
+) -> None:
+    """§7.3: a 4xx refusal is not an outage: the refused pair's sources back
+    off and count an attempt, and later batches are still asked."""
+    world = _World(database_engine, batch_entities=1)
+    caroline = world.entity("Caroline")
+    world.entity("Carolina")
+    nate = world.entity("Nate")
+    world.entity("Nathan")
+    world.publish()
+    world.script.set("Nate", "Nathan", _answer("same", 0.99))
+    original = world.script.__call__
+
+    def refusing(state: Mapping[str, Any]) -> ScriptedAnswer:
+        names = {state["entity_a"]["names"][0], state["entity_b"]["names"][0]}
+        if "Caroline" in names:
+            return ProviderCallError("bad request", status_code=400)
+        return original(state)
+
+    world.jev = RecordingSystemOne(script=refusing)
+    report = world.run()
+    assert report.stopped_early is False
+    assert world.root_of(world.ids["Nathan"]) == nate
+    refused = world.requests()[caroline]
+    assert refused["failed_attempts"] == 1
+    assert refused["last_error_code"] == "identity_jev_rejected"
+    assert refused["parked_at"] is None
+
+
+def test_a_writer_on_another_database_is_not_in_flight(database_engine: Engine) -> None:
+    """§4.1: the final check counts only writers connected to this database.
+    A writing transaction on another database of the same instance enqueues
+    nothing; one on this database re-arms the next slot."""
+    world = _World(database_engine)
+    world.clear_slots()
+    other = create_engine(database_engine.url.set(database="postgres"))
+    try:
+        with other.begin() as writer:
+            writer.execute(text("SELECT txid_current()"))  # holds its xid lock
+            assert world.job().final_check(deployment_id=_DEPLOYMENT) is None
+        assert world.slots() == []
+        with database_engine.begin() as writer:
+            writer.execute(text("SELECT txid_current()"))
+            assert world.job().final_check(deployment_id=_DEPLOYMENT) is not None
+    finally:
+        other.dispose()
 
 
 # --- 13. stages no longer converge inline ----------------------------------------
@@ -4925,3 +5007,104 @@ def test_spelling_nomination_filters_before_it_caps(database_engine: Engine) -> 
     asked = {name for pair in _pair_calls(world.jev) for name in pair}
     assert {name for _, name in eligible} <= asked
     assert not {name for _, name in blocked} & asked
+
+
+def test_a_forget_sweep_and_the_apply_statement_lock_entities_in_one_order(
+    database_engine: Engine,
+) -> None:
+    """§12: entities A < B. The forgotten document resolved to both; B is
+    shared (its profile is cleared) and A exclusive (it is retired later in
+    the sweep). Paused after its profile clear, the sweep already holds A and
+    B, because it locks every entity it can update ascending first; an apply
+    statement on (A, B) waits on A holding nothing, and both finish. Without
+    that lock the sweep holds only B, the apply holds A ``FOR SHARE`` and
+    waits on B, and the sweep's retirement of A waits on A: 40P01."""
+    from rememberstack.spine import ForgetCatalog
+
+    world = _World(database_engine)
+    shared = world.entity("Melanie")
+    world.publish(shared)
+    exclusive = UUID(int=shared.int - 1)  # A < B
+    engine = create_engine(
+        database_engine.url, connect_args={"options": "-c lock_timeout=10s"}
+    )
+    catalog = ForgetCatalog(engine=engine)
+    try:
+        with engine.begin() as connection:
+            connection.execute(
+                text(
+                    "INSERT INTO entities (entity_id, deployment_id, canonical_name,"
+                    " normalized_name) VALUES (:e, :d, 'Zed Quill', 'zed quill')"
+                ),
+                {"e": exclusive, "d": _DEPLOYMENT},
+            )
+            doc_id = seed_live_document_lineage(
+                connection=connection, deployment_id=_DEPLOYMENT, label="d166-forgotten"
+            ).doc_id
+            for entity_id, surface in ((exclusive, "Zed Quill"), (shared, "Mel")):
+                mention_id = uuid4()
+                connection.execute(
+                    text(
+                        "INSERT INTO mentions (mention_id, deployment_id,"
+                        " surface_form, normalized_lemma, canonical_name_form,"
+                        " doc_id) VALUES (:m, :d, :s, lower(:s), :s, :doc)"
+                    ),
+                    {"m": mention_id, "d": _DEPLOYMENT, "s": surface, "doc": doc_id},
+                )
+                connection.execute(
+                    text(
+                        "INSERT INTO resolution_decisions (decision_id,"
+                        " deployment_id, mention_id, entity_id, method, confidence,"
+                        " resolver_version) VALUES (:i, :d, :m, :e, 'T0', 1.0,"
+                        " 'test')"
+                    ),
+                    {"i": uuid4(), "d": _DEPLOYMENT, "m": mention_id, "e": entity_id},
+                )
+            forget, _ = catalog.insert_on(
+                connection=connection,
+                deployment_id=_DEPLOYMENT,
+                doc_id=doc_id,
+                forget_id=uuid4(),
+            )
+        job = world.job()
+        key = canonical_pair(exclusive, shared)
+        roots, verdicts = _verdicts_on_current_state(
+            engine=database_engine, job=job, keys=[key], choice="different"
+        )
+        assert set(roots) == {exclusive, shared}
+        with (
+            _Pause(
+                engine, marker="UPDATE entities SET profile_summary=NULL", after=True
+            ) as pause,
+            ThreadPoolExecutor(max_workers=2) as pool,
+        ):
+
+            def sweep() -> Any:
+                pause.thread = threading.get_ident()
+                return catalog.sweep_postgres(forget=forget)
+
+            swept = pool.submit(sweep)
+            assert pause.reached.wait(60)
+            applied = pool.submit(
+                _apply_verdicts, engine=engine, job=job, verdicts=verdicts, roots=roots
+            )
+            _wait_for_a_lock_wait(database_engine)
+            pause.release.set()
+            # any 40P01 or lock timeout raises here
+            assert swept.result(timeout=60).profile_entity_ids == (shared,)
+            # A was retired before the apply statement could read it
+            assert applied.result(timeout=60) == frozenset()
+        with database_engine.connect() as connection:
+            rows = {
+                UUID(str(entity_id)): status
+                for entity_id, status in connection.execute(
+                    text(
+                        "SELECT entity_id, status::text FROM entities"
+                        " WHERE entity_id = ANY(:ids)"
+                    ),
+                    {"ids": [exclusive, shared]},
+                )
+            }
+        assert rows == {exclusive: "retired", shared: "active"}
+    finally:
+        engine.dispose()

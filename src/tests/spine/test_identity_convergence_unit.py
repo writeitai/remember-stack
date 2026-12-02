@@ -718,3 +718,254 @@ def test_a_rejected_embedding_input_backs_off_only_its_entity() -> None:
     assert refresher.calls == [(good, bad, other), (good,), (bad,), (other,)]
     assert state.failed == {bad: "identity_profile_heal_failed"}
     assert state.report.healed == 2
+
+
+def test_the_heal_refreshes_one_embedding_batch_at_a_time() -> None:
+    """§4.2 step 2: the heal calls the refresher once per
+    ``PROFILE_EMBED_BATCH_SIZE`` chunk; a rejected input is retried entity by
+    entity within its own chunk only, so committed chunks are not re-checked
+    and keep their results."""
+    from typing import Any
+    from typing import cast
+    from uuid import uuid4
+
+    from sqlalchemy.engine import Engine
+
+    from rememberstack.adapters.testing import NoopCostMeter
+    from rememberstack.adapters.testing import RecordingSystemOne
+    from rememberstack.model.model_provider import ProviderEmbeddingInputRejected
+    from rememberstack.spine.identity_convergence import _RunState
+    from rememberstack.spine.identity_convergence import IdentityConvergence
+    from rememberstack.spine.identity_convergence import IdentityRunReport
+    from rememberstack.spine.profile_refresher import PROFILE_EMBED_BATCH_SIZE
+    from rememberstack.spine.profile_refresher import ProfileRefreshResult
+
+    size = PROFILE_EMBED_BATCH_SIZE
+    entity_ids = tuple(uuid4() for _ in range(2 * size + 2))
+    bad = entity_ids[size + 3]  # in the second chunk
+
+    class _Rejecting:
+        def __init__(self) -> None:
+            self.calls: list[tuple[Any, ...]] = []
+            self.call_keys: list[str] = []
+
+        def refresh_many(self, **kwargs: Any) -> Any:
+            ids = tuple(kwargs["entity_ids"])
+            self.calls.append(ids)
+            self.call_keys.append(kwargs["call_key"])
+            if bad in ids:
+                raise ProviderEmbeddingInputRejected(
+                    code="embedding.input_rejected", status_code=400
+                )
+            return [
+                ProfileRefreshResult(
+                    entity_id=entity_id,
+                    updated=True,
+                    has_evidence=True,
+                    input_hash="h",
+                    salient_facts=(),
+                )
+                for entity_id in ids
+            ]
+
+    refresher = _Rejecting()
+    job = IdentityConvergence(
+        engine=cast(Engine, None),
+        systemone=RecordingSystemOne(script=lambda state: None),  # type: ignore[arg-type,return-value]
+        model="jev-latest",
+        profile_refresher=refresher,  # type: ignore[arg-type]
+        embedding_model="embed",
+        settings=IdentityConvergenceSettings(),
+    )
+    state = _RunState(
+        report=IdentityRunReport(), meter=NoopCostMeter(), deadline=math.inf
+    )
+    state.taken.update(entity_ids)
+    job._heal(  # pyright: ignore[reportPrivateUsage]
+        deployment_id=uuid4(), entity_ids=entity_ids, state=state
+    )
+    first, second, third = (
+        entity_ids[:size],
+        entity_ids[size : 2 * size],
+        entity_ids[2 * size :],
+    )
+    assert refresher.calls == [
+        first,
+        second,
+        *((entity_id,) for entity_id in second),
+        third,
+    ]
+    assert len(set(refresher.call_keys)) == len(refresher.call_keys)
+    assert state.failed == {bad: "identity_profile_heal_failed"}
+    assert state.report.healed == len(entity_ids) - 1
+
+
+def test_a_rejected_lone_heal_is_not_asked_twice() -> None:
+    """A single-entity chunk whose input is rejected fails at once."""
+    from typing import Any
+    from typing import cast
+    from uuid import uuid4
+
+    from sqlalchemy.engine import Engine
+
+    from rememberstack.adapters.testing import NoopCostMeter
+    from rememberstack.adapters.testing import RecordingSystemOne
+    from rememberstack.model.model_provider import ProviderEmbeddingInputRejected
+    from rememberstack.spine.identity_convergence import _RunState
+    from rememberstack.spine.identity_convergence import IdentityConvergence
+    from rememberstack.spine.identity_convergence import IdentityRunReport
+
+    calls: list[Any] = []
+
+    class _Rejecting:
+        def refresh_many(self, **kwargs: Any) -> Any:
+            calls.append(kwargs["entity_ids"])
+            raise ProviderEmbeddingInputRejected(
+                code="embedding.input_too_large", status_code=400
+            )
+
+    job = IdentityConvergence(
+        engine=cast(Engine, None),
+        systemone=RecordingSystemOne(script=lambda state: None),  # type: ignore[arg-type,return-value]
+        model="jev-latest",
+        profile_refresher=_Rejecting(),  # type: ignore[arg-type]
+        embedding_model="embed",
+        settings=IdentityConvergenceSettings(),
+    )
+    state = _RunState(
+        report=IdentityRunReport(), meter=NoopCostMeter(), deadline=math.inf
+    )
+    lone = uuid4()
+    job._heal(  # pyright: ignore[reportPrivateUsage]
+        deployment_id=uuid4(), entity_ids=(lone,), state=state
+    )
+    assert len(calls) == 1
+    assert state.failed == {lone: "identity_profile_heal_failed"}
+
+
+@pytest.mark.parametrize(
+    ("status_code", "outage"),
+    [
+        (None, True),
+        (408, True),
+        (429, True),
+        (500, True),
+        (503, True),
+        (529, True),
+        (400, False),
+        (401, False),
+        (404, False),
+        (422, False),
+    ],
+)
+def test_jev_outages_are_connection_failures_timeouts_429_and_5xx(
+    status_code: int | None, outage: bool
+) -> None:
+    """§7.3: only an outage stops the run and backs off without counting."""
+    from rememberstack.model import ProviderCallError
+    from rememberstack.spine.identity_convergence import jev_unavailable
+
+    error = ProviderCallError("failed", status_code=status_code)
+    assert jev_unavailable(error=error) is outage
+
+
+@pytest.mark.parametrize(
+    ("status_code", "code", "stops"),
+    [(400, "identity_jev_rejected", False), (503, "identity_jev_unavailable", True)],
+)
+def test_a_refused_jev_call_fails_only_its_pair(
+    status_code: int, code: str, stops: bool
+) -> None:
+    """§7.3: a 4xx refusal fails that pair alone and the run goes on; an
+    outage stops submitting."""
+    from collections.abc import Mapping
+    from typing import Any
+    from typing import cast
+    from uuid import uuid4
+
+    from sqlalchemy.engine import Engine
+
+    from rememberstack.adapters.testing import NoopCostMeter
+    from rememberstack.adapters.testing import RecordingSystemOne
+    from rememberstack.model import ProviderCallError
+    from rememberstack.spine.identity_convergence import _Root
+    from rememberstack.spine.identity_convergence import _RunState
+    from rememberstack.spine.identity_convergence import IdentityConvergence
+    from rememberstack.spine.identity_convergence import IdentityRunReport
+
+    def script(state: Mapping[str, Any]) -> Any:
+        names = {state["entity_a"]["names"][0], state["entity_b"]["names"][0]}
+        if "Bad" in names:
+            return ProviderCallError("refused", status_code=status_code)
+        return identity_answer(
+            choice="insufficient", p_same=0.1, p_different=0.1, p_insufficient=0.8
+        )
+
+    jev = RecordingSystemOne(script=script)
+    job = IdentityConvergence(
+        engine=cast(Engine, None),
+        systemone=jev,
+        model="jev-latest",
+        profile_refresher=None,
+        embedding_model="embed",
+        settings=IdentityConvergenceSettings(ask_both_orders=False, jev_concurrency=1),
+    )
+    names = ["Bad", "Caroline", "Carolina"]
+    ids = {name: uuid4() for name in names}
+    roots = {
+        ids[name]: _Root(
+            entity_id=ids[name],
+            created_at=datetime(2026, 1, 1, tzinfo=UTC),
+            canonical_name=name,
+            profile_summary="p",
+            profile_hash=f"h-{name}",
+            profiled=True,
+            members=(ids[name],),
+        )
+        for name in names
+    }
+    keys = [
+        canonical_pair(ids["Bad"], ids["Caroline"]),
+        canonical_pair(ids["Caroline"], ids["Carolina"]),
+    ]
+    name_of = {value: name for name, value in ids.items()}
+    # the failing pair is submitted first
+    keys.sort(key=lambda key: "Bad" not in {name_of[key[0]], name_of[key[1]]})
+
+    def entity(name: str) -> dict[str, object]:
+        return {"names": [name], "profile": "p", "facts": [], "sources": []}
+
+    state = _RunState(
+        report=IdentityRunReport(), meter=NoopCostMeter(), deadline=math.inf
+    )
+    verdicts, failures, stop, accounting = job._ask(  # pyright: ignore[reportPrivateUsage]
+        keys=keys,
+        roots=roots,
+        states={
+            key: render_state(
+                entity_a=entity(name_of[key[0]]),
+                entity_b=entity(name_of[key[1]]),
+                linking=[],
+            )
+            for key in keys
+        },
+        decision_states={key: f"decision-{index}" for index, key in enumerate(keys)},
+        meter=NoopCostMeter(),
+        state=state,
+    )
+    assert failures == {keys[0]: code}
+    assert stop is stops and accounting is None
+    assert set(verdicts) == (set() if stops else {keys[1]})
+
+
+def test_the_in_flight_check_reads_only_writers_of_this_database() -> None:
+    """§4.1: a writer counts only when its backend is connected to this
+    database (or it is a prepared transaction of this database)."""
+    from rememberstack.spine.identity_convergence import _WRITERS_IN_FLIGHT
+
+    sql = " ".join(str(_WRITERS_IN_FLIGHT).split())
+    assert "JOIN pg_stat_activity a ON a.pid = l.pid" in sql
+    assert "a.datname = current_database()" in sql
+    assert "l.locktype = 'transactionid'" in sql and "l.granted" in sql
+    assert "l.pid <> pg_backend_pid()" in sql
+    assert "FROM pg_prepared_xacts WHERE database = current_database()" in sql
