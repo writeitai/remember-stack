@@ -164,3 +164,5 @@ Connection and configuration-directory environment names are case-insensitive, m
 argument or environment signed keys without a URL use issuer routing without
 reading an unavailable credential file. Unsigned keys without a URL refuse a
 present file and use the localhost default if the file is absent.
+
+<!-- CI qualification probe for the reusable workflow merge ref. -->
