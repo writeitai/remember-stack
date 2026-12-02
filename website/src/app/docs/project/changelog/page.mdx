@@ -24,6 +24,25 @@ release. What it serves is on
 
 </Cloud>
 
+## 0.22.11 (December 2026)
+
+**Object-store outages are reported more strictly.** The Python and
+TypeScript SDKs now validate the `object_store_unavailable` error envelope on
+every route before decoding anything else, including `/readiness`. A malformed
+envelope keeps its real HTTP status and gets no retry hint. On the server, an
+S3 region redirect is no longer followed after the corpus lock check, so a
+guarded write is sent at most once. A conditional-write `409` is retried, and
+a failed multipart-upload cleanup no longer hides the original error.
+Diagnostic logs for forgetting, mount invalidation and archives no longer
+include provider messages or file names.
+
+**Managed processing receipts can count tokens.** The engine can report
+processed input to a metered managed host as `o200k_base` token counts,
+without any document text. The tokenizer data ships inside the package, so counting needs no
+network access. This reporting is off unless a managed deployment enables it;
+self-hosted processing and its results are unchanged. The release adds the
+`p9_62_0083` database migration, which `setup` applies as usual.
+
 ## 0.22.10 (December 2026)
 
 **Embedding jobs retry provider error replies.** On the hosted embedding route
