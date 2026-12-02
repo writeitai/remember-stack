@@ -2579,6 +2579,11 @@ all.
 
 ## D66. The public documentation site — the WriteIt docs module in-repo, with a same-PR truthfulness contract
 
+**Deployment trigger updated.** The current workflow builds every `main`
+push and publishes only the current `main` revision. See
+[docs site hosting](plan/designs/docs_site_design.md#2-location-and-hosting)
+for the queue and PR build rules.
+
 **Decision.** The project ships a **public documentation site** for humans (developers
 evaluating, installing, operating the system) as a delivery artifact beside D62's three: a
 self-contained static Next.js + MDX app at **`website/`** in this repository, exported to
