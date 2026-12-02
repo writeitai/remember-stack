@@ -1,10 +1,7 @@
 name: Contributor agreement
 
-# pull_request, not pull_request_target: GitHub blocks pull_request_target in
-# public repositories by default since 2026-12-02, and this check needs no
-# secrets or write access, only the event's pull-request metadata.
 on:
-  pull_request:
+  pull_request_target:
     types: [opened, edited, reopened, synchronize]
 
 permissions: {}
@@ -15,7 +12,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 2
     steps:
-      # Security invariant: the check evaluates only event metadata. It must
+      # Security invariant: pull_request_target evaluates only event metadata. It must
       # never check out, import, or execute code from the untrusted pull-request ref.
       - name: Verify contributor assent
         env:
