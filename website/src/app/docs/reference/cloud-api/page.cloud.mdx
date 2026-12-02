@@ -62,7 +62,7 @@ the body.
 | `{"detail": "<message>"}` | Most routes |
 | `{"detail": {"code": "…", "message": "…", "retryable": true/false}}` | API keys and key checks, MCP consent and connections, browser credentials |
 | `{"detail": {"code": "agent_permission_disabled", "message": "…", "action": "…", "settings_url": "…"}}` | `403` when an owner's agent permission switch blocks a project write |
-| `{"detail": {"code": "…"}}` | `GET /v1/organisations/{org_id}/deployments/{deployment_id}` |
+| `{"detail": {"code": "…"}}` | `GET /v1/organisations/{org_id}/deployments/{deployment_id}`, the sign-in routes and the product news routes |
 | `{"detail": [{"loc": […], "msg": "…", "type": "…"}]}` | `422` request validation, on every route |
 | `{"error": "…", "error_description": "…"}` | The OAuth routes: `/oauth/register`, `/oauth/authorize`, `/oauth/token` (including device-flow polling) |
 | `{"detail": {"code": "dp.bridge_removed", "message": "…", "retryable": false, "request_id": "…"}}` | The retired `/dp/v1/…` path, with `X-Request-Id` |
@@ -92,8 +92,9 @@ with `Retry-After`; `503` a dependency is unavailable.
 | `POST` | `/v1/auth/sign-out-everywhere` | session | Ends every browser session of the signed-in person |
 | `GET` | `/v1/auth/me` | session | The signed-in user: `user_id`, `email`, `name` |
 
-Signing in for the first time creates the account. Sessions are renewed on
-the server; there is no refresh route.
+Signing in for the first time creates the account. A session ends 60 days
+after sign-in. Until then the server refreshes the short-lived token inside
+the cookie on its own; there is no refresh route.
 
 ## Organisations
 
