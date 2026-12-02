@@ -1,6 +1,6 @@
 export const metadata = {
   title: "remember.dev API",
-  description: "The remember.dev account API for sign-in, organisations, projects, API keys, device login, MCP sign-in and connections, billing, usage, settings, support and offboarding, with authentication and error shapes.",
+  description: "The remember.dev account API for sign-in, organisations, projects, API keys, device login, MCP sign-in and connections, billing, usage, settings, product news, support and offboarding, with authentication and error shapes.",
 };
 
 # remember.dev API
@@ -27,15 +27,14 @@ Every path on this page is relative to it, for example
 
 | Method | How | Used for |
 |---|---|---|
-| Browser session | The `__session` cookie set by `POST /v1/auth/login` or Google sign-in | Every route marked **session** |
+| Browser session | The `__session` cookie set by email-link or Google sign-in | Every route marked **session** |
 | API key | `Authorization: Bearer rmb_…` | Only the routes marked **key**, with the permission named there; see [API keys and sign-in](/docs/cloud/tokens-and-sign-in) |
 | None | | Routes marked **public** |
 
 MCP access tokens from browser sign-in work only at
 `https://remember.dev/mcp`, never on this API.
 
-Routes marked **session** also need a verified email address, except where
-noted. Roles:
+Roles:
 
 - **member**: any active member of the organisation;
 - **owner**: an owner of the organisation.
@@ -63,14 +62,14 @@ the body.
 | `{"detail": "<message>"}` | Most routes |
 | `{"detail": {"code": "…", "message": "…", "retryable": true/false}}` | API keys and key checks, MCP consent and connections, browser credentials |
 | `{"detail": {"code": "agent_permission_disabled", "message": "…", "action": "…", "settings_url": "…"}}` | `403` when an owner's agent permission switch blocks a project write |
-| `{"detail": {"code": "…"}}` | `GET /v1/organisations/{org_id}/deployments/{deployment_id}` |
+| `{"detail": {"code": "…"}}` | `GET /v1/organisations/{org_id}/deployments/{deployment_id}`, the sign-in routes and the product news routes |
 | `{"detail": [{"loc": […], "msg": "…", "type": "…"}]}` | `422` request validation, on every route |
 | `{"error": "…", "error_description": "…"}` | The OAuth routes: `/oauth/register`, `/oauth/authorize`, `/oauth/token` (including device-flow polling) |
 | `{"detail": {"code": "dp.bridge_removed", "message": "…", "retryable": false, "request_id": "…"}}` | The retired `/dp/v1/…` path, with `X-Request-Id` |
 
 Common statuses: `401` not signed in, or a missing, invalid, expired or
 revoked key (`key.invalid`, `key.revoked`); `403` signed in but not allowed
-(not a member, not an owner, email not verified, or a route or permission
+(not a member, not an owner, or a route or permission
 the key does not reach); `404` not found or not visible to
 you; `409` conflict with the current state; `429` rate limited, sometimes
 with `Retry-After`; `503` a dependency is unavailable.
@@ -85,16 +84,17 @@ with `Retry-After`; `503` a dependency is unavailable.
 
 | Method | Path | Auth | Purpose |
 |---|---|---|---|
-| `POST` | `/v1/auth/register` | public | Create an account. Body `email`, `password` (8–256), optional `name`. Sends a verification email |
-| `POST` | `/v1/auth/verify-email` | public | Body `token` from the email |
-| `POST` | `/v1/auth/login` | public | Body `email`, `password`. Sets the session cookie |
-| `POST` | `/v1/auth/google/login` | public | Returns `login_url` to start Google sign-in |
-| `POST` | `/v1/auth/google/callback` | public | Body `code`, `state` from Google. Sets the session cookie |
-| `POST` | `/v1/auth/token/refresh` | session cookie | Renews the session; returns `expires_in` |
-| `POST` | `/v1/auth/logout` | session (verification not needed) | Signs out and ends the user's sessions everywhere |
-| `GET` | `/v1/auth/me` | session (verification not needed) | The signed-in user: `user_id`, `email`, `name`, `email_verified` |
-| `POST` | `/v1/auth/password-reset/request` | public | Body `email`. Sends a reset link |
-| `POST` | `/v1/auth/password-reset/confirm` | public | Body `token`, `new_password` |
+| `GET` | `/v1/auth/methods` | public | Which sign-in methods are configured: `email`, `google` |
+| `POST` | `/v1/auth/email/start` | public | Body `email`, optional `return_to`. Emails a single-use sign-in link valid for 15 minutes and answers `202` with `expires_in` (900), whether or not an account exists |
+| `POST` | `/v1/auth/email/complete` | public | Body `token` from the link, and `email` when the link is opened in another browser. Sets the session cookie and returns `return_to`. Refusals: `404` `email_link_unknown`, `409` `email_link_used` or `email_confirmation_required`, `410` `email_link_expired`, `403` `email_mismatch` |
+| `GET` | `/v1/auth/google/start` | public | Browser navigation. Optional `return_to`. Redirects to Google; the callback sets the session cookie |
+| `POST` | `/v1/auth/sign-out` | public | Ends the presented browser session |
+| `POST` | `/v1/auth/sign-out-everywhere` | session | Ends every browser session of the signed-in person |
+| `GET` | `/v1/auth/me` | session | The signed-in user: `user_id`, `email`, `name` |
+
+Signing in for the first time creates the account. A session ends 60 days
+after sign-in. Until then the server refreshes the short-lived token inside
+the cookie on its own; there is no refresh route.
 
 ## Organisations
 
@@ -115,7 +115,7 @@ with `Retry-After`; `503` a dependency is unavailable.
 | `POST` | `/v1/orgs/{org_id}/invites` | session owner | Invite. Body `email`, `role` (default `MEMBER`), optional `idempotency_key` |
 | `POST` | `/v1/orgs/{org_id}/invites/{invite_id}/resend` | session owner | Resend; at most once a minute (`429` otherwise) |
 | `POST` | `/v1/orgs/{org_id}/invites/{invite_id}/revoke` | session owner | Revoke |
-| `POST` | `/v1/invites/accept` | session | Body `token` from the invitation email. The signed-in, verified email must match |
+| `POST` | `/v1/invites/accept` | session | Body `token` from the invitation email. The signed-in email must match |
 
 There is no route to remove a member or change a role. Owners remove
 members with the `remove_member` tool of
@@ -290,6 +290,14 @@ These describe remember.dev's provider-cost safeguard, not your credits.
 | `PUT` | `/v1/orgs/{org_id}/settings` | session owner | Body any of `onboarding_state`, `alpha_terms_version` (≤64) |
 | `GET` | `/v1/orgs/{org_id}/onboarding` | session member | Same as settings |
 | `PUT` | `/v1/orgs/{org_id}/onboarding` | session owner | Same as settings |
+
+## Product news
+
+| Method | Path | Auth | Purpose |
+|---|---|---|---|
+| `GET` | `/v1/account/product-news` | session | Your recorded choice: `news` is `true`, `false`, or `null` when none is recorded |
+| `PUT` | `/v1/account/product-news` | session | Body `news`. `false` stops product news for your address |
+| `POST` | `/v1/newsletter/unsubscriptions` | public | Body `email`. Stops product news for that address. The same `202` answer whether or not it was subscribed |
 
 ## Support
 
