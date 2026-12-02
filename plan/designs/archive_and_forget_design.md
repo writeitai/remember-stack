@@ -194,9 +194,9 @@ success, so a sweep can be interrupted and run again at any point.
      belong to the document are erased, looking only at items of merges linked to the
      touched entities (the sweep's existing merge component): their answer, transcript and
      snapshot hash (which hold its world dates and claim ids) are cleared, the outcome becomes
-     `erased`, and the row stops being pending work. Whichever of this erase and an unmerge
-     of that merge comes second raises one review item for the merge instead of replaying
-     the erased step.
+     `erased`, and the row stops being pending work. The item records
+     `reversal_result = erased`, which an unmerge of that merge reports in either order;
+     no review item is raised.
    - Raw originals: for each content hash, if no surviving version of any lineage uses it, the
      `content_objects` row is marked retired in this transaction and its object key is kept on
      the record; an ingest that attaches to a content row locks that existing row, so it either

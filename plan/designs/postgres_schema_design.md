@@ -8,6 +8,11 @@
 > `converge_identities` stage and the `identity_convergence` processing target. The
 > DDL is below; behaviour is in
 > [`periodic_identity_convergence_design.md`](periodic_identity_convergence_design.md).
+> Amended 2026-12-02 (D166 autonomous identity): the `human` label of
+> `decision_actor`, `resolution_exclusion_basis` and `resolution_tier` is renamed
+> `explicit`; `resolution_exclusions` and `merge_events` gain `principal_id`;
+> `identity_pair_verdicts` gains the outcome log and its partial index; the review
+> queue holds no identity items, and `consolidation_reversal` is not added.
 
 > **Binding D102 amendment (2026-08-31; anchor rule amended by D167 on
 > 2026-11-30).** Exact same-document T0 replay uses the bounded derived
@@ -238,11 +243,11 @@ CREATE TYPE scope_interest_kind    AS ENUM ('entity_type','predicate','metadata'
 
 CREATE TYPE entity_status          AS ENUM ('active','merged','retired');
 CREATE TYPE alias_provenance       AS ENUM ('source','llm_canonical');
-CREATE TYPE resolution_tier        AS ENUM ('T0','T1','T2','T3','T4_small','T4_frontier','human'); -- T4_small names the T4 tier (D167: System One Jev; engine/model in features); frontier is historical
-CREATE TYPE decision_actor         AS ENUM ('auto','human');
-CREATE TYPE resolution_exclusion_basis AS ENUM ('supported_different','human','legacy_binary','pair_different');  -- pair_different: D166 Jev `different` verdict
+CREATE TYPE resolution_tier        AS ENUM ('T0','T1','T2','T3','T4_small','T4_frontier','explicit'); -- T4_small names the T4 tier (D167: System One Jev; engine/model in features); frontier is historical; explicit: D166 renamed from human
+CREATE TYPE decision_actor         AS ENUM ('auto','explicit');  -- explicit: an authenticated caller's decision (D166 2026-12-02; renamed from human)
+CREATE TYPE resolution_exclusion_basis AS ENUM ('supported_different','explicit','legacy_binary','pair_different');  -- pair_different: D166 Jev `different` verdict; explicit renamed from human
 
-CREATE TYPE review_item_kind       AS ENUM ('merge_cluster','split_cluster','type_conflict','generic_identifier','contradiction','support_withdrawn','consolidation_reversal');  -- consolidation_reversal: D166 §8.5.4
+CREATE TYPE review_item_kind       AS ENUM ('merge_cluster','split_cluster','type_conflict','generic_identifier','contradiction','support_withdrawn');  -- merge_cluster: historical only; D166 writes no review item
 CREATE TYPE review_status          AS ENUM ('pending','accepted','rejected','deferred','auto_resolved');
 -- Covers all review_item_kinds (D24), not just merges: pick_a/pick_b/both_stand for contradictions,
 -- downweight/keep_signal for generic_identifier, retype for type_conflict.
@@ -361,7 +366,7 @@ CREATE TABLE deployments (
   artifacts_bucket text NOT NULL,              -- gs:// artifacts bucket (markdown/pageindex, mount-readable) — D37
   corpusfs_bucket text NOT NULL,               -- dedicated mutable S3-compatible corpus root — D155
   knowledge_repo_uri text,                     -- plane-K git remote (git is truth for K; PG holds provenance only) — D1
-  document_binding_generation text,            -- NULL or document-t0-v1 disables replay; document-t0-v2 (D167) only after human-row relabelling/verification; NULL alone triggers a full rebuild
+  document_binding_generation text,            -- NULL or document-t0-v1 disables replay; document-t0-v2 (D167) only after explicit-row relabelling/verification; NULL alone triggers a full rebuild
   status          deployment_status NOT NULL DEFAULT 'active',
   created_at      timestamptz NOT NULL DEFAULT now(),
   updated_at      timestamptz NOT NULL DEFAULT now()
@@ -900,8 +905,9 @@ CREATE TABLE resolution_exclusions (
   entity_id_low   uuid NOT NULL,               -- least(a,b) — canonical ordering keeps the pair unique
   entity_id_high  uuid NOT NULL,               -- greatest(a,b)
   reason          text,                        -- why they are known-distinct (evidence / reviewer note)
-  created_by      decision_actor NOT NULL,     -- auto | human
-  basis           resolution_exclusion_basis NOT NULL, -- D99/D100 historical recognition rows, human verdict, or pre-D99 binary legacy; D166: pair_different from the identity_pair_verdicts row of the same pair; D167 recognition writes none
+  created_by      decision_actor NOT NULL,     -- auto | explicit
+  basis           resolution_exclusion_basis NOT NULL, -- D99/D100 historical recognition rows, explicit decision, or pre-D99 binary legacy; D166: pair_different from the identity_pair_verdicts row of the same pair; D167 recognition writes none
+  principal_id    uuid,                        -- D166: LOGICAL FK → ingest_principals; the caller of an explicit decision (NULL before principals were recorded); erasable
   is_effective    boolean NOT NULL,             -- identity convergence (D166) consults only effective rows
   source_decision_id uuid,                      -- LOGICAL FK: append-only resolution decision supporting an automatic edge
   source_resolver_version text,                 -- resolver generation that produced supported_different
@@ -920,7 +926,7 @@ CREATE TABLE resolution_exclusions (
   FOREIGN KEY (deployment_id, entity_id_high) REFERENCES entities (deployment_id, entity_id)
 );
 COMMENT ON TABLE resolution_exclusions IS
-  'Adjudicated positive-difference constraints (D21/D99/D100/D166/D167). Identity convergence consults only effective supported_different, pair_different or human rows. Migration classifies pre-D99 auto rows as ineffective legacy_binary until a new supported-different or human decision revalidates the pair. Since D167 recognition writes no row; historical D99/D100 T4 new rows constrained only candidates supplied to their decision. Withdrawal retains the append-only supporting/retiring decision ids.';
+  'Adjudicated positive-difference constraints (D21/D99/D100/D166/D167). Identity convergence consults only effective supported_different, pair_different or explicit rows; automatic writers never overwrite an explicit row, and the newest explicit decision wins. Migration classifies pre-D99 auto rows as ineffective legacy_binary until a new supported-different or explicit decision revalidates the pair. Since D167 recognition writes no row; historical D99/D100 T4 new rows constrained only candidates supplied to their decision. Withdrawal retains the append-only supporting/retiring decision ids.';
 
 -- ─────────────────────────────────────────────────────────────────────────
 -- resolver_versions — per-version tier config + one global threshold set (D17/D22/D96).
@@ -974,7 +980,7 @@ CREATE INDEX ix_mentions_deployment_chunk ON mentions (deployment_id, chunk_id);
 -- ─────────────────────────────────────────────────────────────────────────
 -- resolution_decisions — append-only verdict (D17). A better resolver SUPERSEDES (superseded_by),
 -- never overwrites. ~10⁸ rows ⇒ monthly partition by decided_at; logical FKs (D23).
--- current method ∈ {T0,T3,T4_small,human}; T4_frontier remains readable for history. T1/T2 are BLOCKING (candidate generation), never a
+-- current method ∈ {T0,T3,T4_small,explicit}; T4_frontier remains readable for history. T1/T2 are BLOCKING (candidate generation), never a
 -- decision (D17 block-loose/decide-tight) — enforced by the CHECK below; which blocking tier
 -- surfaced a candidate is recorded inside features.
 -- ─────────────────────────────────────────────────────────────────────────
@@ -983,7 +989,7 @@ CREATE TABLE resolution_decisions (
   deployment_id   uuid NOT NULL,               -- LOGICAL FK → deployments
   mention_id      uuid NOT NULL,               -- LOGICAL FK → mentions
   entity_id       uuid NOT NULL,               -- LOGICAL FK → entities; the resolved canonical id
-  method          resolution_tier NOT NULL,    -- current: T0 | T3 | T4_small | human; T4_frontier is historical (NOT T1/T2)
+  method          resolution_tier NOT NULL,    -- current: T0 | T3 | T4_small | explicit; T4_frontier is historical (NOT T1/T2)
   confidence      real NOT NULL,               -- tier confidence for audit/eval; D167 T4: probability of the chosen option, compared with t4_match_accept
   is_new_entity   boolean NOT NULL DEFAULT false, -- true if this decision minted a new entity (no confident match)
   features        jsonb,                       -- D167: recognition_basis, candidate completeness/order/selectability, T3 scores/gates, Jev option distribution/threshold/model; retains historical D99/D100 feature shapes
@@ -999,10 +1005,10 @@ COMMENT ON TABLE resolution_decisions IS
 CREATE INDEX ix_resdec_mention ON resolution_decisions (mention_id);
 CREATE INDEX ix_resdec_entity  ON resolution_decisions (deployment_id, entity_id);
 CREATE INDEX ix_resdec_live    ON resolution_decisions (mention_id) WHERE superseded_by IS NULL;
--- D167: bounded paging over human decisions for the document-t0-v2 relabel; built per
+-- D167: bounded paging over explicit decisions for the document-t0-v2 relabel; built per
 -- partition concurrently and attached (D160/D161). Human decisions are rare.
-CREATE INDEX ix_resdec_human   ON resolution_decisions (deployment_id, decided_at, decision_id)
-  WHERE decided_by = 'human';
+CREATE INDEX ix_resdec_explicit ON resolution_decisions (deployment_id, decided_at, decision_id)
+  WHERE decided_by = 'explicit';
 
 -- ─────────────────────────────────────────────────────────────────────────
 -- merge_events — append-only reversibility record (D21). Snapshots pre-merge membership so
@@ -1017,10 +1023,11 @@ CREATE TABLE merge_events (
   survivor_id     uuid NOT NULL,               -- the entity that absorbed the other
   absorbed_id     uuid NOT NULL,               -- the entity redirected into survivor (keeps its id, status=merged)
   trigger_lemmas  text[] NOT NULL DEFAULT '{}',-- the blocking lemma(s) that drove this merge — general merge-audit metadata: enumerate merges by the lemma that caused them when one is later called into question (D21; the automatic guard re-evaluation was removed by D103)
-  evidence        jsonb,                       -- why the merge fired (scores, reviewer note)
+  evidence        jsonb,                       -- why the merge fired (verdict, guard facts, decision note)
   blast_radius    integer,                     -- combined mention_count+degree at merge time (registries §6) — never auto-merge above threshold
   pre_merge_membership_snapshot jsonb NOT NULL,-- which mentions belonged to which entity BEFORE the merge — replay to un-merge (D21)
-  decided_by      decision_actor NOT NULL DEFAULT 'auto', -- hub merges never auto (registries §6/§8)
+  decided_by      decision_actor NOT NULL DEFAULT 'auto', -- auto (the D166 job) | explicit (an authenticated caller)
+  principal_id    uuid,                        -- D166: LOGICAL FK → ingest_principals for explicit merges and unmerges; erasable
   decided_at      timestamptz NOT NULL DEFAULT now(),
   reversed_by     uuid REFERENCES merge_events,-- the un-merge event that undid this one, if any
   FOREIGN KEY (deployment_id, survivor_id) REFERENCES entities (deployment_id, entity_id),
@@ -1056,10 +1063,10 @@ set), and the **eval-run history** (per-tier metrics with Wilson confidence inte
 -- versioned, in resolver_versions.tier_config (so routing thresholds are auditable per version).
 -- ─────────────────────────────────────────────────────────────────────────
 CREATE TABLE review_queue (
-  review_id       uuid PRIMARY KEY,             -- merge_cluster: deterministic UUID over deployment + entity pair + verdict key (D166); historical HAC rows used sorted live roots + cluster-config fingerprint (D99)
+  review_id       uuid PRIMARY KEY,             -- historical merge_cluster rows (HAC, D99; slice-1 identity_pair proposals, D166) are retired at setup; D166 writes none
   deployment_id   uuid NOT NULL REFERENCES deployments,
   item_kind       review_item_kind NOT NULL,   -- merge_cluster | split_cluster | contradiction (type_conflict inert since D96; generic_identifier inert since D103 — retained for historical rows, never produced)
-  candidate       jsonb NOT NULL,              -- the proposal; D166 identity pairs: origin='identity_pair', survivor_id, absorbed_ids[1], p_same, served_model, question_version, blocked_by
+  candidate       jsonb NOT NULL,              -- the proposal payload of the item kind
   blast_radius    integer NOT NULL,            -- combined size/connectedness if wrong (registries §6)
   confidence      real NOT NULL,               -- model confidence in the proposal
   expected_impact real NOT NULL,               -- blast_radius × (1−confidence) — the routing/ranking score (D24)
@@ -1072,7 +1079,7 @@ CREATE TABLE review_queue (
   resolved_at     timestamptz
 );
 COMMENT ON TABLE review_queue IS
-  'Human review queue (D24/D99/D166). D166 merge proposals are entity pairs whose Jev same verdict qualified but auto-merge was disabled or a hub/closure guard refused it; exact replay deduplicates by deterministic review_id and a newer verdict auto_resolves the older pending proposal for the same pair. Resolved history is never rewritten. Verdicts append reversible, provenance-stamped rows; not_merge also writes a human exclusion.';
+  'Review queue (D24). Holds no identity items: D166 decides identity pairs without review and setup retires every pending or deferred merge_cluster item. Resolved history is never rewritten. Verdicts append reversible, provenance-stamped rows.';
 CREATE INDEX ix_review_pending ON review_queue (deployment_id, expected_impact DESC) WHERE status = 'pending';
 
 -- ─────────────────────────────────────────────────────────────────────────
@@ -1105,7 +1112,7 @@ CREATE TABLE identity_pair_verdicts (
   entity_id_high     uuid NOT NULL,
   low_profile_hash   text NOT NULL,   -- entities.embedding_text_hash when asked
   high_profile_hash  text NOT NULL,
-  model              text NOT NULL,   -- configured Jev model id
+  model              text NOT NULL,   -- pinned Jev release, e.g. jev-1.14 (D166 §6)
   served_model       text NOT NULL,   -- serving model reported by the provider
   question_version   text NOT NULL,
   state_fingerprint  text NOT NULL,
@@ -1118,11 +1125,20 @@ CREATE TABLE identity_pair_verdicts (
   orders_asked       smallint NOT NULL DEFAULT 1 CHECK (orders_asked IN (1, 2)),
   nominated_by       text[] NOT NULL,
   decided_at         timestamptz NOT NULL DEFAULT now(),
+  outcome            text CHECK (outcome IN ('merged','guard_merged','guard_refused',
+                                             'would_merge','pair_different','no_action')), -- D166 §8.3 outcome log
+  guard_kind         text CHECK (guard_kind IN ('hub','closure')),
+  guard_bar          double precision,  -- guarded_merge_accept applied when a guard fired
+  outcome_at         timestamptz,
   PRIMARY KEY (deployment_id, entity_id_low, entity_id_high),
   CHECK (entity_id_low < entity_id_high),
   FOREIGN KEY (deployment_id, entity_id_low)  REFERENCES entities (deployment_id, entity_id),
   FOREIGN KEY (deployment_id, entity_id_high) REFERENCES entities (deployment_id, entity_id)
 );
+-- D166 §8.3: current guard refusals (read by D167's qualification gate); built CONCURRENTLY.
+CREATE INDEX ix_identity_pair_verdicts_guard_refused
+  ON identity_pair_verdicts (deployment_id, entity_id_low, entity_id_high)
+  WHERE outcome = 'guard_refused';
 
 -- D166 hub guard: distinct documents per entity, read from D102 membership rows.
 -- document_entity_bindings is HASH-partitioned: built online as ON ONLY parent, then
@@ -1158,6 +1174,7 @@ CREATE TABLE merge_consolidation_items (
   completed_at      timestamptz,
   reversal_requested_at timestamptz,
   reversed_at       timestamptz,
+  reversal_result   text CHECK (reversal_result IN ('restored','kept','erased')),
   PRIMARY KEY (deployment_id, merge_id, fact_kind, fact_id)
 );
 CREATE INDEX ix_merge_consolidation_due
@@ -1321,8 +1338,8 @@ CREATE TABLE document_entity_bindings (
   entity_id        uuid NOT NULL,
   anchor_decision_id uuid,                      -- LOGICAL FK → resolution_decisions
   anchor_decided_at timestamptz,                -- source partition key; paired with anchor_decision_id
-  recorded_contract text NOT NULL DEFAULT 'document-t0-v1'  -- D167: contract that last wrote this membership; only v2/human rows replay or conflict
-    CHECK (recorded_contract IN ('document-t0-v1','document-t0-v2','human')),
+  recorded_contract text NOT NULL DEFAULT 'document-t0-v1'  -- D167: contract that last wrote this membership; only v2/explicit rows replay or conflict
+    CHECK (recorded_contract IN ('document-t0-v1','document-t0-v2','explicit')),
   PRIMARY KEY (deployment_id, doc_id, canonical_lemma, entity_id),
   FOREIGN KEY (deployment_id, doc_id)
     REFERENCES documents (deployment_id, doc_id) ON DELETE CASCADE,

@@ -487,13 +487,13 @@ while it is still working. The protocol therefore:
    request or consolidation item left (parked included), no unfinished requested
    reversal, and no consolidation label/profile repair pending, running, failed or
    dead-lettered (design §10);
-3. stores the settlement report (merges, cannot-links, review proposals by reason,
-   Jev calls and cost) and its SHA-256 in `run.json`, and repeats the readiness check
-   before answering; and
-4. performs no human review: review proposals written by the hub or closure guards
-   stay pending and are reported, never accepted, so operator action cannot become a
-   hidden answer tool (the D99 rule). The identity administration operations (list,
-   unmerge, decide) are not part of the answer catalog in §6.
+3. stores the settlement report (merges, cannot-links, outcomes by kind including
+   current guard refusals by guard, Jev calls and cost) and its SHA-256 in
+   `run.json`, and repeats the readiness check before answering; and
+4. records no explicit decision: the job decides every pair itself (D166 has no
+   review queue), and the identity administration operations (list merges, unmerge,
+   decide a pair) are neither called by the protocol nor part of the answer catalog
+   in §6, so operator action cannot become a hidden answer tool (the D99 rule).
 
 With auto-merge off the job writes no identity change and the settlement step is a
 diagnostic only; a protocol identity that measures identity convergence runs with it
@@ -861,7 +861,7 @@ It passes when all of these hold:
    none of those is caused by identity (an unmerged fragment, a wrong merge, or
    a fact split across fragments);
 3. each `conv-42` speaker is exactly one active entity after settle, no merge
-   joins two people, and no hub- or closure-guard review proposal involves a
+   joins two people, and no current guard refusal (D166 §8.3's query) involves a
    speaker; and
 4. the D22 same-name canaries stay at zero false merges.
 

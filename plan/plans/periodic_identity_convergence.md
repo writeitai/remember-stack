@@ -55,26 +55,65 @@ supersession would fight the job's pair proposals).
   fake, and the measured-shape load test; `test_reuse_lifecycle.py` and
   `test_d140_text_origin_pg.py` stay green unchanged.
 
-## 2. Human cannot-links, generation seeding and member-local profile retirement
+## 2. Autonomous identity: no proposals, explicit decisions, seeding
 
-- `decide_merge(not_merge)` and unmerge write `human` cannot-links with the upgrading
-  upsert (§8.4).
-- Setup generation seeding and HAC-proposal retirement (§9).
-- Retire merged rows' member-local profiles: the refresher keeps profiles on active
-  roots and clears merged rows without provider calls (§13).
-- Refuse to build the profile without a routable Jev, so a deployment whose System One
-  account or routing cannot be resolved fails at startup instead of dead-lettering one
-  identity slot per interval (design §4.1).
-- Tests: design §15 PostgreSQL items 11, 12 and 14.
+Design amendment of 2026-12-02 (§8.3, §8.4). After this slice no identity outcome
+waits for review.
+
+- **No proposal queue** (§8.1–§8.3). The job writes no `review_queue` rows: remove the
+  proposal ids, the blast-radius CTEs, retirement and supersession from
+  `_APPLY_VERDICTS` and the merge transaction. A guard refusal merges at
+  `p_same ≥ guarded_merge_accept` (new setting, default 0.99, validated
+  `≥ merge_threshold`, not in the verdict key, in the generation) as `guard_merged`,
+  otherwise records `guard_refused`; auto-merge off is a dry run recording
+  `would_merge`.
+- **Outcome log** (§6, §8.3): `outcome`, `guard_kind`, `guard_bar`, `outcome_at` on
+  `identity_pair_verdicts`, written by the apply statement and the merge transaction;
+  the guard facts in `merge_events.evidence`; the current-guard-refusals query and its
+  partial index; `inspect` and the settle report count outcomes by kind.
+- **Explicit decisions** (§8.4): the spine operation `decide_pair` (merge /
+  keep_apart, principal, note) with the separating-merge rule and the §12 lock order;
+  unmerge records an explicit cannot-link with the principal; automatic writers never
+  overwrite an explicit row. The HTTP, CLI and MCP surface for it is slice 4.
+- **Remove `ReviewQueue.decide_merge`** and its `merge_cluster` handling. No public
+  surface calls it (checked: no HTTP route, CLI command, MCP tool, Python SDK method or
+  TypeScript contract), so nothing is removed from the public surface.
+- **Generation seeding at setup** (§9): retires every pending or deferred
+  `merge_cluster` item (HAC-era and `identity_pair`), then reseeds; bump
+  `IDENTITY_CONVERGENCE_VERSION` for the new outcome semantics.
+- **Member-local profile retirement** (§13): the refresher keeps profiles on active
+  roots and clears merged rows without provider calls.
+- **Pinned Jev release** (§6, §7.3): identity asks `jev-1.14`; the release → wire
+  model id mapping lives in `TypeSafeSystemOneClient` (shared with D167); a
+  deployment with the facts layer on and no routable or safe System One route refuses
+  to build its profile.
+- **Slice-1 residuals:** meter every in-flight call before raising an unexpected
+  error (§7.3); heal embedding outages back off without counting and never park, only
+  refusals count (§4.2, §4.3); one failure code per request and run (§4.3); the final
+  check ignores prepared transactions (§4.1).
+- **Migration** (D161 lock timeout and retry; a stated D160 exception, §8.4):
+  `ALTER TYPE … RENAME VALUE 'human' TO 'explicit'` on `decision_actor`,
+  `resolution_exclusion_basis` and `resolution_tier`; `principal_id uuid` on
+  `resolution_exclusions` and `merge_events`; the outcome columns on
+  `identity_pair_verdicts` and `ix_identity_pair_verdicts_guard_refused` built
+  `CONCURRENTLY` in an autocommit block. Downgrade renames back, drops them, and
+  refuses while a `principal_id` is recorded. Code reads and writes only `explicit`.
+- Tests (§15): add the outcome-table and failure-precedence unit items, the in-flight
+  metering and release-mapping unit items, PostgreSQL items 7 (guarded merge, dry
+  run, refusal query), 11 (explicit decisions), 12 (retirement and reseed), 14, 23
+  (label migration) and 24 (routing), the prepared-transaction case of item 1 and the
+  heal-outage case of item 4. Remove the slice-1 proposal tests: proposal writing,
+  supersession, retirement, re-proposal after an alias re-ask, the `decide_merge` lock
+  interleaving and its changed-candidate refusal.
 
 ## 3. Fact consolidation and the default flip
 
 - Migration: `merge_consolidation_items` (with `incoming_side` and
   `reversal_requested_at`) and its two partial indexes; adjudication
-  outcomes `consolidated_into` and `reopened_unmerge` and review kind
-  `consolidation_reversal` (autocommit enum additions); `fact_believed_at` recreated and
+  outcomes `consolidated_into` and `reopened_unmerge` (autocommit enum additions) and
+  the item's `reversal_result`; `fact_believed_at` recreated and
   `lifecycle.py`'s reopen SQL updated for the new close/reopen outcomes.
-- Merge transactions (job and `decide_merge`) insert the smaller side's items,
+- Merge transactions (job and explicit merges) insert the smaller side's items,
   subject-side and object-side; the run drains due items (§8.5.2) with the
   consolidation question set, stored answers and snapshot revalidation.
 - The consolidation entry point built on the writer's primitives (support-pointer move,
@@ -84,11 +123,11 @@ supersession would fight the job's pair proposals).
 - Unmerge in two parts: the marker transaction (sets `reversal_requested_at`, enqueues
   a slot), then per-item reversals with single-fact repairs; the job drains requested
   reversals (§8.5.4).
-- Forget sweep step 1 erases (scrubs to a terminal `outcome = erased`, scoped to the
-  sweep's `_MERGE_COMPONENT` merges) consolidation items touching the forgotten document,
-  raising the merge's single idempotent `consolidation_reversal` row when the merge was
-  already reversed
-  (archive and forget design §3.3).
+- Forget sweep step 1 erases (scrubs to a terminal `outcome = erased`,
+  `reversal_result = erased`, scoped to the sweep's `_MERGE_COMPONENT` merges)
+  consolidation items touching the forgotten document; no review row in any order
+  (archive and forget design §3.3). A reversal step whose fact a later decision changed
+  records `reversal_result = kept` instead of a review row.
 - `--until-settled` waits for open and parked items, requested reversals and
   pending, running or failed consolidation repairs, and fails on a dead-lettered one; `inspect` reports them.
 - `auto_merge_enabled` defaults to `true`.
@@ -97,10 +136,17 @@ supersession would fight the job's pair proposals).
 
 ## 4. Agent surface
 
-- `GET /identity/merges`, `POST /identity/merges/{merge_id}/unmerge`,
-  `GET /identity/proposals`, `POST /identity/proposals/{review_id}/decision`; the
-  `remember identity …` CLI commands; the four MCP tools in the shared catalogue;
-  Python SDK methods and TypeScript parity entries (D141); OpenAPI export.
+- `GET /identity/merges`, `POST /identity/merges/{merge_id}/unmerge` and
+  `POST /identity/pairs/decision` (`{entity_a, entity_b, decision: merge |
+  keep_apart, note}`, calling slice 2's `decide_pair`); the `remember identity merges |
+  unmerge | decide` CLI commands; the three MCP tools (`list_identity_merges`,
+  `unmerge_identity`, `decide_identity_pair`) in the shared catalogue; Python SDK
+  methods and TypeScript parity entries (D141); OpenAPI export. There is no proposals
+  inbox: no `GET /identity/proposals` and no proposal-decision route.
+- The principal is the authenticated caller's `AuthenticatedContext` (D101/D136),
+  resolved to a typed `ingest_principals` row (user, API credential or the
+  deployment's service) exactly as ingest attribution does, and stored as
+  `principal_id` on the explicit cannot-link and merge event.
 - `ix_merge_events_recent` on `merge_events (deployment_id, decided_at DESC, merge_id
   DESC)`, built `CONCURRENTLY` (plain table).
 - Tests: design §15 item 21 and the client/parity contract checks.
@@ -126,7 +172,10 @@ supersession would fight the job's pair proposals).
 
 - New protocol identity after `full-v46` with the §5.1 settlement step of the
   [LoCoMo design](../designs/locomo_benchmark_design.md#51-identity-settlement-d166),
-  identity bindings pinned, auto-merge on.
+  identity bindings pinned, auto-merge on. The same protocol identity carries D167's
+  recognition bindings (`document_binding_generation`, `resolver_version`,
+  `t4_match_accept`, `entity_resolution`; conservative recognition plan WP-R.5): one
+  protocol bump for both, and conv-42 runs once with both.
 - Add the identity settings, configured model and question version to the readiness
   bindings (`_model_bindings`) in this same change, from
   `IdentityConvergenceSettings.bindings()`. Slice 1 left them out because adding them
@@ -138,6 +187,7 @@ supersession would fight the job's pair proposals).
 
 Per D66 the docs ship in the same pull request as the behaviour: slice 1 documents the
 identity settings, `remember ops converge-identities` and `inspect`, the cost model and
-what auto-merge means; slice 2 the human cannot-links and the setup re-seed; slice 3
+what auto-merge means; slice 2 the outcome log, guarded merges, the dry run, explicit
+decisions, the setup re-seed and the removed proposals; slice 3
 consolidation and the default; slice 4 the HTTP, CLI and MCP reference pages; slice 6
 the calibrated defaults. Each keeps `/docs/project/not-built-yet` truthful.

@@ -867,19 +867,20 @@ name was generic. The concern is now carried by the mechanisms that adjudicate i
 profile evidence, T4's calibrated threshold (D167), and convergence's pair verdicts.
 
 **Blast-radius rule.** A merge's *blast radius* is how much it would affect if wrong — roughly the
-combined size/connectedness of the two entities (their mention counts + graph degree).
-Blast radius ranks review work by `expected_impact = blast_radius × (1 − confidence)` (§8).
-Wrongly merging two *hubs* is the worst case of all; for the automatic decision a hub is an
-entity whose evidence spans many independent documents, so auto-merge is refused when
-**both** entities are mentioned in more than a few documents (starting 3) and the pair is
-routed to review. Mention count is not the test, because one long conversation can mention
+combined size/connectedness of the two entities (their mention counts + graph degree); it
+is recorded on every merge event. Wrongly merging two *hubs* is the worst case of all; for
+the automatic decision a hub is an entity whose evidence spans many independent documents,
+so when **both** entities are mentioned in more than a few documents (starting 3) the pair
+merges only above a higher bar (`guarded_merge_accept`, starting 0.99) and otherwise stays
+separate, with the refusal recorded (D166). Mention count is not the test, because one long conversation can mention
 a single-session fragment a hundred times. A large entity absorbing a fragment confined to
 one document — the common case of a main "Caroline" and a session's "Caroline" — is not a
 hub merge and may proceed automatically.
 
-**Reversal is explicit.** An applied merge is never split automatically. An operator
-unmerge (HTTP, CLI or MCP) replays the snapshot and records a human cannot-link for the
-pair, so the job does not re-merge it.
+**Reversal is explicit.** An applied merge is never split automatically. An explicit
+unmerge or "keep apart" pair decision (HTTP, CLI or MCP, by an agent or a person) replays
+the snapshot and records an explicit cannot-link for the pair, so the job does not re-merge
+it; the newest explicit decision wins over every automatic one.
 
 **Consolidate the merged facts.** A merge only redirects the absorbed entity; its facts
 were adjudicated without ever seeing the survivor's. Each merge therefore re-places the
@@ -909,22 +910,18 @@ proposal with a status, a verdict and a reversible, provenance-stamped result in
 (D3/D43/D107); D108 deleted the general `remember review` CLI, and no surface exposes
 fact-review items to humans.
 
-Identity is the exception, because a merge must stay reversible by someone who is not
-running spine code (D166):
+Identity has no review path either (D166, amended 2026-12-02): the convergence job decides
+every pair itself, records each outcome on its pair decision row, and writes no review
+item; setup retires the queue's remaining `merge_cluster` items. What stays reachable is
+the ability to correct it:
 
-- **What is queued.** Identity convergence writes one `merge_cluster` item per entity
-  *pair* only where a human gate adds value: when a deployment keeps auto-merge off, and
-  when both entities are hubs (each mentioned in several documents) or both closures are
-  already large. The item carries Jev's `p_same` as its confidence, the reason it was
-  not merged (`blocked_by`), and a deterministic id over the pair and its verdict key, so
-  a replay never duplicates it. Profile-cosine (HAC) cluster proposals are retired at
-  setup. A `consolidation_reversal` item is raised when an unmerge cannot undo a fact
-  consolidation step because the fact changed since.
-- **How it is decided.** A minimal identity surface — HTTP, `remember identity …`, MCP
-  and both SDKs — lists recent merges, unmerges one, and lists and decides pending pair
-  proposals ([design §10.1](periodic_identity_convergence_design.md#101-agent-surface-d136-d141-d154)).
-  `merge` applies the merge as `decided_by = human` and queues fact consolidation;
-  `not_merge` records a human cannot-link. Every action appends a reversible record.
+- **Explicit decisions.** A minimal identity surface — HTTP, `remember identity …`, MCP
+  and both SDKs — lists recent merges, unmerges one, and records an explicit pair decision
+  (merge, or keep apart)
+  ([design §10.1](periodic_identity_convergence_design.md#101-agent-surface-d136-d141-d154)).
+  Each is recorded as `decided_by = explicit` with the caller's principal; the newest
+  explicit decision wins, and automatic decisions never overwrite one. Every action
+  appends a reversible record.
 
 ## 9. Scale & schema (D23)
 
@@ -963,8 +960,8 @@ running spine code (D166):
 - **Continuous health metrics:** cluster-size distribution (emerging giant cluster = over-merge),
   singleton rate per type (under-merge), unresolved-mention rate, merge-proposal acceptance rate,
   alias-per-entity growth; for D166 identity convergence, needs-check set size and oldest age,
-  merges and cannot-links per run, share of `insufficient` verdicts, and review proposals by
-  blocking reason.
+  merges and cannot-links per run, share of `insufficient` verdicts, and outcomes by kind
+  (including guard-merged and guard-refused pairs by guard).
 - **Identity-verdict calibration (D166):** the Jev merge and cannot-link thresholds are chosen
   on human-labelled entity pairs (Wilson lower bounds on precision of `same` and `different`),
   recorded with the served model and question version, and re-measured when either changes

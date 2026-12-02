@@ -670,6 +670,11 @@ on the unpartitioned registry targets. (R9; `postgres_schema_design.md` §§9, 9
 > hub/closure guard); HAC cluster proposals are retired. A `not_merge` verdict also records
 > a human cannot-link. The queue store, append-only verdicts and `expected_impact` ranking
 > remain.
+>
+> **Amended again by D166 (2026-12-02).** Identity has no review path: the job writes no
+> merge proposals, setup retires every pending or deferred `merge_cluster` item, and
+> explicit pair decisions (actor `explicit`, with the caller's principal) replace
+> `not_merge`. The queue keeps its non-identity kinds.
 
 **Decision.** **Build** (don't adopt as system-of-record) a thin CLI cluster-review queue over
 Postgres; no OSS tool offers cluster-queue + append-only reversible verdicts + provenance +
@@ -5130,7 +5135,7 @@ identity, or any retrieval contract.
 > anchors when it is a D167 confident match (T3, or T4 at the threshold) or a
 > mint. "Only a `T4_small` match anchors; T0 mints, T3 matches and T4 `new` do
 > not" is superseded, and `document-t0-v1` sources no longer authorize replay.
-> Binding rows gain `recorded_contract`; only v2 and human rows replay or
+> Binding rows gain `recorded_contract`; only v2 and explicit rows replay or
 > conflict, and v1 rows are kept as membership history. Still
 > binding: the key, the bounded projection, conflict rows, the generation gate,
 > archive/forget/rebuild lifecycle and the accepted same-document risk.
@@ -5780,8 +5785,8 @@ D32, D43's untyped statement, D98, D100–D105.
 > **Partially amended by [D166](#d166-periodic-identity-convergence-decided-by-jev-with-a-pair-decision-log) (2026-11-30).** The retirement of `remember review` stands,
 > but identity merges are reversible only if someone can reach them: D166 adds a minimal
 > identity surface (HTTP, CLI `remember identity …`, MCP, SDKs) to list recent merges,
-> unmerge, and list and decide pending entity-pair proposals. Fact adjudication stays
-> autonomous.
+> unmerge, and record an explicit pair decision (merge or keep apart; amended
+> 2026-12-02 — there is no proposals inbox). Fact adjudication stays autonomous.
 
 > **Partially superseded by [D157](#d157-postgresql-18-is-the-reference-server) (2026-11-14).**
 > PostgreSQL 18 replaces every PostgreSQL 19 runtime/image requirement in
@@ -9163,6 +9168,27 @@ copy under the attempted lineage's prefix. [D159 stated limits](plan/designs/arc
 
 ## D166. Periodic identity convergence decided by Jev with a pair decision log
 
+> **Amended 2026-12-02 (autonomous identity, binding on merge).** Following the
+> owner's direction that the system be autonomous and that no identity workflow
+> depend on human review: the job writes **no review proposals**. A merge-worthy
+> `same` that a hub or closure guard refuses merges anyway at `p_same ≥
+> guarded_merge_accept` (0.99, calibrated; not in the verdict key) and otherwise
+> stays separate as `guard_refused`, which is not a cannot-link; with auto-merge off
+> the job is a dry run recording `would_merge`. Each verdict row records its last
+> applied outcome, guard and bar (the outcome log D167's qualification reads).
+> **Explicit decisions replace `human` ones**: the actor and cannot-link basis are
+> renamed `explicit` (a catalog-only enum rename, a stated D160 exception), explicit
+> cannot-links and merges record the caller's principal, the newest explicit
+> decision wins and automatic decisions never overwrite one, and a spine operation
+> `decide_pair` (merge / keep apart) replaces `ReviewQueue.decide_merge`, whose
+> `merge_cluster` path is removed; setup retires every pending or deferred
+> `merge_cluster` item. Identity asks the pinned Jev release `jev-1.14`, and a
+> deployment without a routable System One refuses to build. Unmerge's fact
+> consolidation reversal records steps a later decision changed instead of raising
+> review rows. This supersedes the original entry's proposal path, its `human`
+> cannot-links and its "lists and decides pending pair proposals" surface (now: list
+> merges, unmerge, decide a pair).
+
 **Status:** accepted 2026-11-30; binding when merged; not implemented. **Date:** 2026-11-30.
 **Supersedes:** D21's HAC decide stage and nDR neighborhood re-decision; D99's
 profile-publication convergence boundary and its benchmark `auto_merge_enabled=false`
@@ -9308,12 +9334,14 @@ convergence merges such entities later, with more evidence.
    document anchors later exact mentions there when it is a confident match
    (T3, or T4 at the threshold) or a mint. D100-era T4 matches never authorize
    replay. Binding rows record the contract that wrote them
-   (`recorded_contract`, rising v1 < v2 < human); only v2 and human rows
+   (`recorded_contract`, rising v1 < v2 < explicit); only v2 and explicit rows
    replay or conflict, while v1 rows stay as membership history that D166's
    hub guard counts. The insert trigger, the live-lineage rebuild and the setup
    rebuild share one derivation. A v1 deployment keeps `document-t0-v1` until
-   human-decision rows are relabelled through a new partial index
-   `ix_resdec_human`; only a NULL generation runs the full rebuild.
+   explicit-decision rows are relabelled through a new partial index
+   `ix_resdec_explicit`; only a NULL generation runs the full rebuild. (The
+   contract value and index are named `explicit` after D166's 2026-12-02
+   amendment, which renamed the `human` actor.)
 5. **Recognition writes no automatic cannot-link** (`resolution_exclusions`).
    Pair verdicts belong to D166. Existing rows keep their status. A mint
    enters D166's needs-identity-check set when its first profile is published.
@@ -9374,7 +9402,7 @@ extraction, embedding and adjudication generations are unchanged, so reused
 claims in later versions keep their normalization outputs and fact
 applications and are not recognized again. `document_binding_generation` rolls
 to `document-t0-v2` through a metadata-only column add and a provider-free,
-bounded relabelling of human-decision rows (no row deleted); afterwards the
+bounded relabelling of explicit-decision rows (no row deleted); afterwards the
 first mention of each name in changed content of an existing lineage pays one
 recognition instead of a v1 replay.
 

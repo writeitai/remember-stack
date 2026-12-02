@@ -271,7 +271,7 @@ generation bump does not vacate bindings.
 confident match (`t3_match`, `t4_match`) or a mint (`mint_no_candidates`,
 `mint_names_only`, `t4_new`, `t4_unsure`) records `anchor_decision_id` plus its
 `anchor_decided_at` partition coordinate on that entity's row. Replays and
-human decisions create membership rows but do not anchor. The source pair must
+explicit decisions create membership rows but do not anchor. The source pair must
 still identify a current (`superseded_by IS NULL`) `document-t0-v2` decision
 for that entity, and the entity must remain active. Decisions recorded under
 `document-t0-v1`, including D100's match-biased T4 matches, never authorize a
@@ -292,8 +292,8 @@ below the threshold is not a match at all; it is a `t4_unsure` mint.
 
 The primary-key prefix makes the lemma-locked lookup bounded to this document
 and canonical lemma. Replay is allowed only when exactly one active binding
-row with `recorded_contract` `document-t0-v2` or `human` exists and that row
-has a valid anchor source (see "Which rows count" below). A human re-decision
+row with `recorded_contract` `document-t0-v2` or `explicit` exists and that row
+has a valid anchor source (see "Which rows count" below). An explicit re-decision
 or any v2 decision for a second same-name entity creates another counted row
 and therefore a durable conflict. Supersession never erases a membership row: retaining a known
 split can only disable the optimization, not cause a false replay.
@@ -319,8 +319,8 @@ or the ordinary cascade. Provider calls remain outside transactions.
 
 **Which rows count.** Every binding row records the contract under which its
 membership was last written, `recorded_contract ∈ {document-t0-v1,
-document-t0-v2, human}`. Replay and conflict detection read only `v2` and
-`human` rows: replay needs exactly one such active row with a valid v2 anchor,
+document-t0-v2, explicit}`. Replay and conflict detection read only `v2` and
+`explicit` rows: replay needs exactly one such active row with a valid v2 anchor,
 and two such rows are a conflict. `document-t0-v1` rows stay in the table as
 membership history. They are still deleted by archive and forget, and D166's
 hub guard counts every row, whatever its contract, as a document in which an
@@ -345,27 +345,27 @@ through `live_binding_rows`), and by the setup rebuild
 
 | Decision | `recorded_contract` | Anchors the row? |
 |---|---|---|
-| `decided_by = 'human'` (review re-decision, unmerge restore) with a `document_t0` coordinate of any contract | `human`, at that coordinate | no |
-| `decided_by = 'human'` without a coordinate (pre-D102) | not written by the trigger (it has no document/lemma); setup and the v1 → v2 human pass expand it conservatively over the entity's canonical aliases in the mention's document, as D102's rebuild does, as `human` | no |
+| `decided_by = 'explicit'` (explicit re-decision, unmerge restore) with a `document_t0` coordinate of any contract | `explicit`, at that coordinate | no |
+| `decided_by = 'explicit'` without a coordinate (pre-D102) | not written by the trigger (it has no document/lemma); setup and the v1 → v2 explicit pass expand it conservatively over the entity's canonical aliases in the mention's document, as D102's rebuild does, as `explicit` | no |
 | automatic, `document_t0.contract = 'document-t0-v2'` | `document-t0-v2` | yes when `recognition_basis` is `t3_match`, `t4_match`, `mint_no_candidates`, `mint_names_only`, `t4_new` or `t4_unsure`; never for `document_replay` |
 | automatic, `document_t0.contract = 'document-t0-v1'` (written by the previous release during a rolling upgrade, D160, or historical) | `document-t0-v1` | the D102 rule: `T4_small` and not new |
 | automatic, no `document_t0` coordinate (pre-D102) | not written by the trigger; the setup rebuild's conservative alias expansion writes `document-t0-v1` | no |
 
 On conflict for the same `(deployment_id, doc_id, canonical_lemma,
 entity_id)` the contract only rises, `document-t0-v1 < document-t0-v2 <
-human`, and is never lowered. Anchors follow the contract:
+explicit`, and is never lowered. Anchors follow the contract:
 
 - an incoming **v2** anchor replaces the stored anchor on a v1 or v2 row and on
-  a human row (it is the newest D167 decision for that entity in the document);
+  an explicit row (it is the newest D167 decision for that entity in the document);
 - an incoming **v1** anchor (from the previous release during a rolling
   upgrade) is written only when the stored row is still v1; it never touches a
-  v2 or human row's anchor;
+  v2 or explicit row's anchor;
 - when the contract rises from v1, a v1 anchor is cleared rather than carried
   into a counted row;
-- a human write keeps an existing v2 anchor, because a person re-affirming an
+- an explicit write keeps an existing v2 anchor, because an explicit caller re-affirming an
   entity in the document does not withdraw the document's decision. The live-lineage rebuild selects live
 decisions of all three kinds, not only v1, and inserts each row with its
-derived contract, so unarchive and version removal never erase v2 or human
+derived contract, so unarchive and version removal never erase v2 or explicit
 rows or the v1 history that D166 counts.
 
 `deployments.document_binding_generation` gates the shortcut. New empty
@@ -373,25 +373,25 @@ deployments bootstrap `document-t0-v2`. Upgrading an existing deployment:
 
 1. The migration adds `recorded_contract` with the constant default
    `document-t0-v1` (metadata-only in PostgreSQL), replaces the trigger
-   function, and adds the partial index `ix_resdec_human ON
+   function, and adds the partial index `ix_resdec_explicit ON
    resolution_decisions (deployment_id, decided_at, decision_id) WHERE
-   decided_by = 'human'`, built per partition concurrently and attached under
+   decided_by = 'explicit'`, built per partition concurrently and attached under
    the D160/D161 migration rules.
 2. A deployment at `document-t0-v1` **keeps** that value while setup runs the
-   **human pass**: it pages through human decisions with `ix_resdec_human`,
+   **explicit pass**: it pages through explicit decisions with `ix_resdec_explicit`,
    skips those whose document is deleted or archived (archive clears a
    document's bindings, and re-creating them would add archived documents to
    D166's hub count), and applies the same derivation upsert as the trigger to
    each remaining one (a
-   coordinate-less pre-D102 human decision through the conservative alias
-   expansion of the table above). The upsert raises the row to `human`,
+   coordinate-less pre-D102 explicit decision through the conservative alias
+   expansion of the table above). The upsert raises the row to `explicit`,
    clears a v1 anchor and keeps a v2 anchor; it is never a bare `UPDATE`.
-   The pass then **verifies** by paging `ix_resdec_human` again: every human
+   The pass then **verifies** by paging `ix_resdec_explicit` again: every explicit
    decision whose document is live (neither deleted nor archived) must have
    its binding row (or, for
-   a pre-D102 decision, its expanded rows) with `recorded_contract = 'human'`
+   a pre-D102 decision, its expanded rows) with `recorded_contract = 'explicit'`
    and either no anchor or an anchor that names a v2 decision. Both pages are
-   proportional to the number of human decisions; the full-history verifier
+   proportional to the number of explicit decisions; the full-history verifier
    (`_verify_complete`) is never used here. The pass is idempotent; after a
    crash the next setup simply runs it again. Because replay requires exactly
    `document-t0-v2`, keeping v1 already disables replay for the new release.
@@ -537,12 +537,12 @@ generative rows remain append-only evidence and are never rewritten.
 
 Existing `resolution_exclusions` rows keep their basis and effectiveness. The
 D99 migration classified every pre-D99 `created_by=auto` row as
-`basis=legacy_binary, is_effective=false`; human rows are effective
-`basis=human`; D99/D100 T4 `new` rows remain `supported_different`. A later
+`basis=legacy_binary, is_effective=false`; explicit rows are effective
+`basis=explicit`; D99/D100 T4 `new` rows remain `supported_different`. A later
 superseding decision may retire a row with `is_effective=false`, `retired_at`,
 and the retiring decision id. Identity convergence (D166) reads only effective
 `supported_different`, `pair_different` (its own Jev `different` verdicts) and
-`human` rows; recognition adds none. The append-only decisions retain both the
+`explicit` rows; recognition adds none. The append-only decisions retain both the
 original and later evidence.
 
 Father/son and two employees in different cities are this path: their claims
@@ -659,16 +659,20 @@ this section states how it meets recognition and profiles.
   asked again.
 - **Act conservatively.** `same` above a calibrated threshold merges the two current
   roots directly (never by chaining), star-shaped into the oldest root of each group of
-  qualifying pairs (one merge per group per run), unless both sides
-  are hubs or both closures are already large; auto-merge is on by default and can be
-  switched off, in which case it writes a review proposal. `different` above its threshold writes a permanent `pair_different`
-  cannot-link. Anything else waits for either profile to change.
+  qualifying pairs (one merge per group per run). When both sides are hubs or both
+  closures are already large, the pair merges only above a higher bar
+  (`guarded_merge_accept`) and otherwise stays separate, recorded as a guard refusal.
+  Auto-merge is on by default; switched off, the job is a dry run that only logs what
+  it would merge. No outcome waits for review. `different` above its threshold writes
+  a permanent `pair_different` cannot-link. Anything else waits for either profile to
+  change.
 - **Reversibility.** Merges use the existing `apply_merge` redirect, snapshot and
-  append-only `merge_events`; unmerge replays the snapshot and now also records a
-  `human` cannot-link so the job does not re-merge what an operator undid. Merge and
+  append-only `merge_events`; unmerge replays the snapshot and now also records an
+  `explicit` cannot-link so the job does not re-merge what a caller undid. An explicit
+  pair decision (merge, or keep apart) wins over every automatic one. Merge and
   unmerge refresh affected profiles through the same base refresher, whose publication
   re-queues the survivor. The minimal identity surface (HTTP, CLI, MCP) lists merges,
-  unmerges, and lists and decides pair proposals.
+  unmerges, and records explicit pair decisions.
 - **Fact consolidation.** Facts of the two sides were adjudicated separately, so each
   merge re-places the smaller side's current facts against the other side through the
   ordinary D118 writer and D126 Jev questions (plus a consolidation-only succession
@@ -1200,13 +1204,13 @@ Minimum rows:
 | T4 outage | the resolver uses the primary `TypeSafeSystemOneClient` only, never the `openai_decisions` backup; System One errors propagate; the adapter sets `status_code` on every HTTP ≥ 400 error so the worker classifies 408/429/5xx/520–524/529 as dependency-unavailable, as it already does for connection failures and timeouts; dependency backoff; no mint, no match, no generative fallback |
 | retry idempotency | `resolve` takes an optional recognition coordinate (normalizer generation, output coordinate, `normalized_at`, published-in-this-attempt); with it, `mention_id` = UUIDv5 over deployment, claim, generation and coordinate, and unless this attempt published the normalization the first lemma-locked transaction looks up a live decision for that id with `decided_at >= normalized_at` (partition-pruned) and returns it with no provider call; the second, post-T3/T4 transaction repeats that lookup under the lemma lock before writing and returns a decision that committed meanwhile; without it, `uuid4` and no lookup (§3.3.4) |
 | provider-free decisions | `document_replay`, `mint_no_candidates` and `mint_names_only` commit in the first lemma-locked transaction; only T3/T4 use the unlocked two-transaction path |
-| document-local binding | primary key `(deployment_id, doc_id, canonical_lemma, entity_id)` plus `recorded_contract`; the trigger, live-lineage rebuild and setup rebuild share the §3.1.2 derivation table; the contract only rises v1 < v2 < human; only v2/human rows replay or conflict; one active counted row with a current v2 anchor authorizes, zero/conflict fails to the global cascade |
+| document-local binding | primary key `(deployment_id, doc_id, canonical_lemma, entity_id)` plus `recorded_contract`; the trigger, live-lineage rebuild and setup rebuild share the §3.1.2 derivation table; the contract only rises v1 < v2 < explicit; only v2/explicit rows replay or conflict; one active counted row with a current v2 anchor authorizes, zero/conflict fails to the global cascade |
 | decision snapshot | retain candidate evidence/completeness and input digest; D151 matches follow an active canonical target, while creation rechecks candidate/local identity sets under the lemma lock |
 | resolution decision features | every decision stamps `document-t0-v2`, `doc_id`, canonical lemma and one `recognition_basis`; T4 also retains candidate completeness/order, every T3 score/gate, selectability, chosen option, full probability distribution, threshold and serving Jev model, plus one bounded T3 outcome reason; no provisional authority |
 | document-local T0 decision | normal mention plus method `T0`, `is_new_entity=false`, the source decision's confidence, `recognition_basis=document_replay`, document contract/coordinate and source decision id; no T1/T2, embedding, or System One call |
-| review/re-decision and unmerge restore | use the same binding writer for the decision's document/canonical lemma/entity; a human split creates its conflict row before commit; merge status filtering and unmerge reactivation remain fail-closed |
+| review/re-decision and unmerge restore | use the same binding writer for the decision's document/canonical lemma/entity; an explicit split creates its conflict row before commit; merge status filtering and unmerge reactivation remain fail-closed |
 | resolution decision method | `T4_small` remains the method value for the T4 tier; features name the engine (`jev`) and serving model, and `resolver_version` distinguishes D99 pairwise, D100 generative and D167 Jev rows; provider-free mints record `T0`; retain `T4_frontier` only for historical readability |
-| `resolution_exclusions` | recognition writes none; D166 writes `pair_different` rows from Jev `different` verdicts; `decide_merge(not_merge)` and unmerge write `human` rows; historical D99/D100 automatic rows keep their existing basis/effectiveness |
+| `resolution_exclusions` | recognition writes none; D166 writes `pair_different` rows from Jev `different` verdicts; explicit pair decisions (`decide_pair(keep_apart)`) and unmerge write `explicit` rows; historical D99/D100 automatic rows keep their existing basis/effectiveness |
 | T3 upsert | embed name+profile (+ salient facts) when they exist |
 | Profile refresher | deterministic current-fact projection under `entity-profile-v2`; rewrite `profile_summary` + vector attestation from remaining observations/relations; shared-entity forget recomputes, not exclusive-id scrub only |
 | identity convergence trigger (D166) | the profile refresher's batch commit records written active entities in `identity_check_requests` and enqueues the next `converge_identities` slot; stages use the base refresher and never nominate or cluster |
@@ -1294,8 +1298,8 @@ generations are abandoned, not dual-run. Sequencing:
   `document-t0-v1` source, inactive entity, unset or v1 binding generation, and
   a second active binding row fail to the ordinary cascade.
 - The v2 upgrade deletes no binding row: existing rows keep
-  `recorded_contract=document-t0-v1`, human-decision rows are relabelled
-  `human`, no provider is called, and `document-t0-v2` is set only after
+  `recorded_contract=document-t0-v1`, explicit-decision rows are relabelled
+  `explicit`, no provider is called, and `document-t0-v2` is set only after
   verification. v1 rows neither authorize nor block replay, and D166's
   document count still sees them. A later version of an existing lineage then pays one
   recognition per name in its changed content and replays afterwards.
@@ -1307,7 +1311,7 @@ generations are abandoned, not dual-run. Sequencing:
 - A selected entity merged during inference resolves to its live canonical
   root; retirement, source archive and forget remain checked.
 - Archive and forget remove document bindings; clearing readiness disables replay; rebuild
-  restores rows with their recorded contract and keeps human memberships.
+  restores rows with their recorded contract and keeps explicit memberships.
 - Human re-decision/unmerge restore writes binding membership before it can
   expose a split; version removal or lineage archive clears the document's
   bindings so reingest cannot reuse archived evidence.
@@ -1342,15 +1346,15 @@ generations are abandoned, not dual-run. Sequencing:
   `t4_match_accept` and `systemone_route` (when not `typesafe`) with either
   fact engine; `systemone_backup*` reflects fact adjudication only.
 - The binding trigger, live-lineage rebuild and setup rebuild produce the same
-  rows and `recorded_contract` for the same decisions; a human decision raises
-  a v1 or v2 row to `human` and never lowers it; unarchive keeps v2, human and
+  rows and `recorded_contract` for the same decisions; an explicit decision raises
+  a v1 or v2 row to `explicit` and never lowers it; unarchive keeps v2, explicit and
   v1 rows.
-- A v1 deployment keeps `document-t0-v1` until the human pass and its
-  human-scoped verifier, both paging `ix_resdec_human`, complete; a crash
+- A v1 deployment keeps `document-t0-v1` until the explicit pass and its
+  explicit-scoped verifier, both paging `ix_resdec_explicit`, complete; a crash
   mid-pass resumes without a full rebuild; a NULL generation runs the full
-  rebuild and full verifier. A pre-D102 human decision is expanded as `human`
+  rebuild and full verifier. A pre-D102 explicit decision is expanded as `explicit`
   rows. A v1 decision written by the previous release during a rolling upgrade
-  never replaces the anchor of a v2 or human row.
+  never replaces the anchor of a v2 or explicit row.
 - With the `openai_decisions` backup configured and TypeSafe unavailable, T4
   makes no backup call and the attempt takes dependency backoff.
 - With a recognition coordinate, a first attempt that publishes the
@@ -1358,7 +1362,7 @@ generations are abandoned, not dual-run. Sequencing:
   bounded by `decided_at >= normalized_at` and its plan touches only the
   matching partitions. Two overlapping attempts on one reference that both
   pass the first check leave exactly one live decision and one mention: the
-  second commit finds the first under the lemma lock. The human pass, its
+  second commit finds the first under the lemma lock. The explicit pass, its
   verifier and the full rebuild ignore archived documents. Without a
   coordinate, two `resolve` calls on one claim
   get different mention ids.
