@@ -92,17 +92,20 @@ MinIO**. Compose's ordinary object store is SeaweedFS; it is not the MinIO gate.
 Start a disposable MinIO container (Docker, curl and Python 3.11+ required):
 
 ```bash
+export RS_DOCKER_JOB="rs-local-$(uuidgen | tr '[:upper:]' '[:lower:]')"
+export RS_DOCKER_ENV_FILE="$(mktemp)"
+.github/ci/start-postgres.sh
 .github/ci/start-minio.sh
-REMEMBERSTACK_TEST_MINIO_ENDPOINT_URL=http://127.0.0.1:59000 \
-  uv run pytest src/tests/adapters/test_minio_object_operations.py -q
-# Publication also needs the disposable PostgreSQL database configured as
-# REMEMBERSTACK_DATABASE_URL. Run all database suites sequentially:
-REMEMBERSTACK_TEST_MINIO_ENDPOINT_URL=http://127.0.0.1:59000 \
-  uv run pytest src/tests/adapters/test_minio_corpus_publication.py \
-    src/tests/adapters/test_minio_corpus_lock_loss.py -q
-# After testing:
-docker rm --force rememberstack-minio-test
+while IFS= read -r assignment; do export "$assignment"; done < "$RS_DOCKER_ENV_FILE"
+uv run pytest src/tests/adapters/test_minio_object_operations.py \
+  src/tests/adapters/test_minio_corpus_publication.py \
+  src/tests/adapters/test_minio_corpus_lock_loss.py -q
+.github/ci/docker-cleanup.sh
+rm "$RS_DOCKER_ENV_FILE"
 ```
+
+The helpers write the Docker-allocated loopback endpoints to the temporary
+environment file. Run database suites sequentially against that database.
 
 The helper builds a local image from MinIO's pinned, checksum-verified upstream
 GitHub release binary because the old upstream registry images are unavailable.

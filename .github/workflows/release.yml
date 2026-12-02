@@ -34,6 +34,8 @@ jobs:
       - id: release
         name: Bind the version to this main commit
         shell: bash
+        env:
+          PUSH_BASE_SHA: ${{ github.event.before }}
         run: |
           set -euo pipefail
           test "$GITHUB_REF" = refs/heads/main
@@ -41,6 +43,15 @@ jobs:
           git fetch --no-tags origin main
           git merge-base --is-ancestor "$source_sha" FETCH_HEAD
           version="$(python scripts/check_release_contract.py --print-version)"
+          if [[ "$GITHUB_EVENT_NAME" == push && ! "$PUSH_BASE_SHA" =~ ^0+$ ]]; then
+            previous_version="$(git show "$PUSH_BASE_SHA:pyproject.toml" | python -c \
+              'import sys, tomllib; print(tomllib.load(sys.stdin.buffer)["project"]["version"])')"
+            if [ "$version" = "$previous_version" ]; then
+              echo "Package version ${version} is unchanged. Skipping publication."
+              echo 'publish=false' >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+          fi
           tag="v${version}"
           git fetch --force --tags origin
           if git rev-parse --verify --quiet "refs/tags/${tag}" >/dev/null; then
@@ -60,10 +71,12 @@ jobs:
           else
             publish=true
           fi
-          echo "version=${version}" >> "$GITHUB_OUTPUT"
-          echo "tag=${tag}" >> "$GITHUB_OUTPUT"
-          echo "publish=${publish}" >> "$GITHUB_OUTPUT"
-          echo "source_sha=${source_sha}" >> "$GITHUB_OUTPUT"
+          {
+            echo "version=${version}"
+            echo "tag=${tag}"
+            echo "publish=${publish}"
+            echo "source_sha=${source_sha}"
+          } >> "$GITHUB_OUTPUT"
 
   verify:
     name: Verify release
@@ -77,8 +90,6 @@ jobs:
     # orphan process), which silently made the release unpublishable: verify can
     # never pass, so publish-pypi and publish-ghcr never run.
     timeout-minutes: 90
-    env:
-      REMEMBERSTACK_DATABASE_URL: postgresql+psycopg://rememberstack:rememberstack_test@localhost:5432/rememberstack_test
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.2.2
         with:
@@ -167,6 +178,9 @@ jobs:
           name: python-distributions
           path: dist/
           if-no-files-found: error
+      - name: Remove this job's Docker resources
+        if: always()
+        run: .github/ci/docker-cleanup.sh
 
   publish-pypi:
     name: Publish PyPI
@@ -574,7 +588,8 @@ jobs:
   notify-umc:
     name: Notify UMC dependency automation
     needs: [prepare, github-release]
-    if: always() && needs.prepare.result == 'success'
+    # Manual resumes of completed releases still have receipts to send.
+    if: always() && needs.prepare.result == 'success' && needs.prepare.outputs.tag != ''
     runs-on: ubuntu-latest
     environment: production
     permissions:

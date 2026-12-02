@@ -105,7 +105,7 @@ dev = [
     "openai-codex==0.147.0",
     "pydantic-settings>=2.10",
     "pyyaml>=6.0",
-    "pyright>=1.1",
+    "pyright[nodejs]==1.1.411",
     "pytest>=8.3",
     "pytest-asyncio>=0.25",
     "pytest-cov>=6.0",

@@ -2,7 +2,7 @@
 import assert from 'node:assert/strict';
 import {Client,MemoryApiError} from '../dist/index.js';
 const version=process.env.TARGET_ENGINE_VERSION;
-const baseUrl='http://127.0.0.1:8001';
+const baseUrl=process.env.RS_TEMPORAL_URL;
 const client=new Client({apiKey:'test-compatibility-key',baseUrl});
 const id='10000000-0000-0000-0000-000000000001';
 const expected=[];
