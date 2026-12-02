@@ -9,6 +9,7 @@ from uuid import UUID
 from pydantic import ValidationError
 import pytest
 
+from rememberstack.core.metering import v4_receipt_digest
 from rememberstack.core.storage_capture import capture_request_id
 from rememberstack.core.storage_capture import check_capture_ack
 from rememberstack.core.storage_capture import check_capture_encoding
@@ -18,6 +19,8 @@ from rememberstack.core.storage_capture import member_payload_digest
 from rememberstack.core.storage_capture import membership_set_digest
 from rememberstack.core.storage_capture import terminal_receipt_digest
 from rememberstack.model.metering import ManagedDocumentVersionOutcome
+from rememberstack.model.metering import ManagedDocumentVersionOutcomeV4
+from rememberstack.model.metering import ManagedIngestMeasurementV4
 from rememberstack.model.storage_capture import StorageCaptureAck
 from rememberstack.model.storage_capture import StorageCaptureEncodingError
 from rememberstack.model.storage_capture import StorageCaptureManifest
@@ -120,6 +123,60 @@ def test_empty_set_has_no_page_and_exact_ack() -> None:
         check_capture_ack(
             manifest=manifest,
             acknowledgement=ack.model_copy(update={"set_digest": "f" * 64}),
+        )
+
+
+def test_d123_interoperability_vectors() -> None:
+    fixture_path = (
+        Path(__file__).resolve().parents[3] / "docs/development/d123-meter-vectors.json"
+    )
+    fixture = json.loads(fixture_path.read_bytes())
+    for measurement_vector in fixture["measurements"].values():
+        measurement = ManagedIngestMeasurementV4.model_validate(
+            measurement_vector["body"]
+        )
+        assert v4_receipt_digest(receipt=measurement) == measurement_vector["sha256"]
+    pdf = ManagedIngestMeasurementV4.model_validate(
+        fixture["measurements"]["pdf"]["body"]
+    )
+    for label, outcome_vector in fixture["outcomes"].items():
+        if label == "legacy":
+            legacy = ManagedDocumentVersionOutcome.model_validate(
+                outcome_vector["body"]
+            )
+            assert terminal_receipt_digest(outcome=legacy) == outcome_vector["sha256"]
+            continue
+        outcome = ManagedDocumentVersionOutcomeV4.model_validate(outcome_vector["body"])
+        assert terminal_receipt_digest(outcome=outcome) == outcome_vector["sha256"]
+        assert outcome.measurement_digest == v4_receipt_digest(receipt=pdf)
+        assert pdf.matches_conversion(
+            final_tokens=outcome.final_tokens, completed_pages=outcome.completed_pages
+        ) == (outcome_vector["disposition"] == "succeeded")
+    page = StorageCapturePage.model_validate_json(
+        json.dumps(fixture["capture"]["page"])
+    )
+    manifest = StorageCaptureManifest.model_validate_json(
+        json.dumps(fixture["capture"]["manifest"])
+    )
+    check_capture_encoding(manifest=manifest, pages=(page,), page_member_limit=1024)
+    members = {member.opaque_id: member for member in page.members}
+    for outcome_vector in (
+        fixture["outcomes"]["legacy"],
+        fixture["outcomes"]["pdf_dense"],
+    ):
+        receipt = outcome_vector["body"]
+        member = members[UUID(receipt["measurement_id"]).hex]
+        assert member.kind == "processing_outcome"
+        assert member.terminal_contract_version == receipt["contract_version"]
+        assert member.receipt_digest == outcome_vector["sha256"]
+    with pytest.raises(StorageCaptureEncodingError, match="member_order_or_duplicate"):
+        tuple(
+            iter_capture_pages(
+                request=manifest.request,
+                members=(page.members[0], page.members[0]),
+                page_member_limit=1,
+                version="v2",
+            )
         )
 
 

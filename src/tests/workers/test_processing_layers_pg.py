@@ -54,7 +54,9 @@ from rememberstack.model.client import ProcessingLayer
 from rememberstack.model.metering import ManagedDocumentVersionOutcome
 from rememberstack.model.metering import ManagedIngestMeasurement
 from rememberstack.model.metering import ManagedMeterScope
+from rememberstack.model.metering import MeasurementReceipt
 from rememberstack.model.metering import MeterAdmissionResult
+from rememberstack.model.metering import OutcomeReceipt
 from rememberstack.ports.metering import MeterReceiptPort
 from rememberstack.spine import CascadeResolver
 from rememberstack.spine import ChunkCatalog
@@ -1510,9 +1512,10 @@ class _ApprovingReceipts(MeterReceiptPort):
         self.outcomes: list[ManagedDocumentVersionOutcome] = []
 
     def admit_measurement(
-        self, *, measurement: ManagedIngestMeasurement
+        self, *, measurement: MeasurementReceipt
     ) -> MeterAdmissionResult:
         """Approve with two holds."""
+        assert isinstance(measurement, ManagedIngestMeasurement)
         self.measurements.append(measurement)
         return MeterAdmissionResult(
             decision="approved",
@@ -1520,8 +1523,9 @@ class _ApprovingReceipts(MeterReceiptPort):
             storage_growth_hold_id=uuid4(),
         )
 
-    def acknowledge_outcome(self, *, outcome: ManagedDocumentVersionOutcome) -> None:
+    def acknowledge_outcome(self, *, outcome: OutcomeReceipt) -> None:
         """Capture the terminal receipt."""
+        assert isinstance(outcome, ManagedDocumentVersionOutcome)
         self.outcomes.append(outcome)
 
 

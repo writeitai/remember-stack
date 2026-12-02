@@ -59,6 +59,7 @@ from rememberstack.model import DocumentUnarchive
 from rememberstack.model import EmbeddingRequest
 from rememberstack.model import ObjectStoreUnavailableError
 from rememberstack.model import PipelineStage
+from rememberstack.model.metering import ManagedPdfMeterProfile
 from rememberstack.ports.auth import AuthPerimeterPort
 from rememberstack.ports.model_provider import ModelProviderPort
 from rememberstack.ports.p1_index import P1_VECTOR_DIMENSIONS
@@ -284,6 +285,8 @@ class SelfHostSettings(BaseSettings):
     meter_org_id: UUID | None = None
     meter_project_id: UUID | None = None
     require_metering: bool = False
+    meter_receipt_version: Literal["v3", "v4"] = "v3"
+    meter_pdf_token_profile: Annotated[ManagedPdfMeterProfile | None, NoDecode] = None
     meter_receipt_timeout_s: float = Field(default=10.0, gt=0, le=60)
     meter_receipt_poll_s: float = Field(default=2.0, gt=0, le=300)
     graph_pool_size: int = Field(default=4, ge=1, le=32)
@@ -346,6 +349,20 @@ class SelfHostSettings(BaseSettings):
         if self.require_metering and not all(value is not None for value in values):
             raise ValueError(
                 "require_metering is set but managed metering is incomplete"
+            )
+        if self.meter_receipt_version == "v4" and (
+            not all(value is not None for value in values)
+            or self.meter_pdf_token_profile is None
+        ):
+            raise ValueError(
+                "v4 metering requires managed scope and a bounded PDF profile"
+            )
+        if (
+            self.meter_receipt_version == "v3"
+            and self.meter_pdf_token_profile is not None
+        ):
+            raise ValueError(
+                "meter_pdf_token_profile requires meter_receipt_version v4"
             )
         if token is not None and not token.startswith("umc_mi_"):
             raise ValueError("meter_ingest_token must use the umc_mi_ prefix")
@@ -457,6 +474,20 @@ class SelfHostSettings(BaseSettings):
         """Treat an empty Compose interpolation as no managed meter endpoint."""
         if isinstance(value, str) and not value.strip():
             return None
+        return value
+
+    @field_validator("meter_receipt_version", mode="before")
+    @classmethod
+    def _blank_meter_version_is_legacy(cls, value: object) -> object:
+        """Treat an empty Compose interpolation as the default v3."""
+        return "v3" if isinstance(value, str) and not value.strip() else value
+
+    @field_validator("meter_pdf_token_profile", mode="before")
+    @classmethod
+    def _parse_meter_pdf_token_profile(cls, value: object) -> object:
+        """Decode only a supplied operator profile, including Compose env values."""
+        if isinstance(value, str):
+            return json.loads(value) if value.strip() else None
         return value
 
     @field_validator("meter_org_id", "meter_project_id", mode="before")
@@ -1530,15 +1561,20 @@ class SelfHostProfile:
         """Return the fleet-authored commercial scope, or None for OSS self-host."""
         if self._settings.meter_ingest_url is None:
             return None
+        from rememberstack.core.managed_tokens import processed_input_tokens
         from rememberstack.model import ManagedMeterScope
 
         assert self._settings.meter_org_id is not None
         assert self._settings.meter_project_id is not None
         assert self._settings.meter_identity_key is not None
+        if self._settings.meter_pdf_token_profile is not None:
+            # Verify the bundled encoder before an approved PDF can spend on OCR.
+            processed_input_tokens(sections=())
         return ManagedMeterScope(
             org_id=self._settings.meter_org_id,
             project_id=self._settings.meter_project_id,
             identity_key=self._settings.meter_identity_key,
+            pdf_token_profile=self._settings.meter_pdf_token_profile,
         )
 
     def meter_catalog(self):  # noqa: ANN202
@@ -1650,7 +1686,18 @@ class SelfHostProfile:
             return self._conversion_routes
         from rememberstack.adapters.converters import build_conversion_routes
 
-        return build_conversion_routes(route_names=self._settings.conversion_routes)
+        pdf_profile = self._settings.meter_pdf_token_profile
+        route_names = self._settings.conversion_routes
+        if pdf_profile is not None:
+            route_names = {
+                mime: "card"
+                if mime.startswith(("image/", "audio/", "video/"))
+                else route
+                for mime, route in route_names.items()
+            }
+        return build_conversion_routes(
+            route_names=route_names, managed_pdf_profile=pdf_profile
+        )
 
     def _queue(self, *, ledger: WorkLedger) -> TaskQueuePort:
         """The context's task queue, or the ``pg_notify`` shell."""

@@ -14,16 +14,24 @@ from uuid import UUID
 from uuid import uuid4
 
 import psycopg
+from psycopg.types.json import Jsonb
 from pydantic import SecretStr
 import pytest
 from sqlalchemy import create_engine
 from sqlalchemy.engine import make_url
 
+from rememberstack.core.metering import v4_receipt_digest
+from rememberstack.core.storage_capture import iter_capture_pages
 from rememberstack.core.storage_capture import terminal_receipt_digest
 from rememberstack.model.documents import UploadRecord
 from rememberstack.model.metering import ManagedDocumentVersionOutcome
+from rememberstack.model.metering import ManagedDocumentVersionOutcomeV4
+from rememberstack.model.metering import ManagedIngestMeasurementV4
 from rememberstack.model.metering import ManagedMeasurementDraft
+from rememberstack.model.metering import ManagedTokenOperands
+from rememberstack.model.storage_capture import StorageCaptureEncodingError
 from rememberstack.model.storage_capture import StorageCaptureRequest
+from rememberstack.model.storage_capture import StorageCaptureVersion
 from rememberstack.spine.document_catalog import DocumentCatalog
 from rememberstack.spine.storage_capture_catalog import install_native_capture_catalog
 from rememberstack.spine.storage_capture_view import NativeCaptureProfile
@@ -45,7 +53,9 @@ def capture_scope(native_scope: _Scope) -> _Scope:
     return native_scope
 
 
-def _profile(*, lifetime_ms: int = 30_000) -> NativeCaptureProfile:
+def _profile(
+    *, lifetime_ms: int = 30_000, version: StorageCaptureVersion = "v1"
+) -> NativeCaptureProfile:
     """Use an explicit synthetic profile; it makes no production-clock claim."""
     return NativeCaptureProfile(
         profile_digest="1" * 64,
@@ -56,6 +66,7 @@ def _profile(*, lifetime_ms: int = 30_000) -> NativeCaptureProfile:
         clock_error_us="1000",
         view_lifetime_ms=lifetime_ms,
         release_margin_us=500_000,
+        terminal_member_version=version,
     )
 
 
@@ -83,11 +94,12 @@ def _catalog(
     scope: _Scope,
     connect: Callable[[], psycopg.Connection] | None = None,
     lifetime_ms: int = 30_000,
+    version: StorageCaptureVersion = "v1",
 ) -> NativeStorageCaptureCatalog:
     """Connect as the actual collector, with no SET ROLE or owner credential."""
     return NativeStorageCaptureCatalog(
         connect=connect or (lambda: scope.connect(role=scope.collector_role)),
-        profile=_profile(lifetime_ms=lifetime_ms),
+        profile=_profile(lifetime_ms=lifetime_ms, version=version),
     )
 
 
@@ -100,7 +112,7 @@ class _NativeVersion:
     opaque_version: str
 
 
-def _seed_version(*, scope: _Scope) -> _NativeVersion:
+def _seed_version(*, scope: _Scope, pdf: bool = False) -> _NativeVersion:
     """Use normal catalog writes; no model/provider or fake native witness."""
     engine = create_engine(
         make_url(scope.conninfo).set(drivername="postgresql+psycopg")
@@ -122,7 +134,7 @@ def _seed_version(*, scope: _Scope) -> _NativeVersion:
                 source_uri=None,
                 title=None,
                 content_hash=uuid4().hex * 2,
-                mime="text/plain",
+                mime="application/pdf" if pdf else "text/plain",
                 byte_size=0,
                 raw_uri="s3://synthetic-capture-raw/empty/" + uuid4().hex,
             ),
@@ -135,15 +147,28 @@ def _seed_version(*, scope: _Scope) -> _NativeVersion:
                 ingest_attempt_id=uuid4().hex,
                 org_id=uuid4(),
                 project_id=uuid4(),
-                format_family="text",
-                cost_class="doc-text",
-                native_quantity=0,
+                format_family="pdf" if pdf else "text",
+                cost_class="doc-scan" if pdf else "doc-text",
+                native_quantity=2 if pdf else 0,
                 canonical_source_bytes=0,
                 classifier_version="fixture",
                 measurement_algorithm_version="fixture",
                 processing_profile_id="fixture",
                 measured_at=datetime.now(timezone.utc),
                 identity_key=SecretStr("fixture-only"),
+                token_operands=(
+                    ManagedTokenOperands(
+                        converter_version="fixture",
+                        tokenizer_version="fixture",
+                        normalizer_version="fixture",
+                        encoder_sha256="e" * 64,
+                        source_unit="page",
+                        source_quantity=2,
+                        max_tokens=64,
+                    )
+                    if pdf
+                    else None
+                ),
             ),
             deployment_id=deployment_id,
             doc_id=upload.doc_id,
@@ -329,6 +354,81 @@ def test_terminal_members_are_original_committed_rows_not_ack_or_sequence_prefix
                 == "s3://synthetic-capture-artifacts/failed.md"
                 for row in view.iter_store_references()
             )
+
+
+def test_d123_capture_retains_both_versions_from_the_original_view(
+    capture_scope: _Scope,
+) -> None:
+    legacy_version = _seed_version(scope=capture_scope)
+    current_version = _seed_version(scope=capture_scope, pdf=True)
+    late_version = _seed_version(scope=capture_scope)
+    with capture_scope.connect(role=capture_scope.admin_role) as admin:
+        legacy = _terminal(
+            connection=admin, version=legacy_version, outcome="succeeded", sequence=6
+        )
+        row = admin.execute(
+            "SELECT v4_measurement, clock_timestamp() FROM public.managed_ingest_measurements "
+            "WHERE measurement_id=%s",
+            (current_version.measurement_id,),
+        ).fetchone()
+        assert row is not None
+        measurement = ManagedIngestMeasurementV4.model_validate(row[0])
+        current = ManagedDocumentVersionOutcomeV4(
+            measurement_id=current_version.measurement_id,
+            measurement_digest=v4_receipt_digest(receipt=measurement),
+            document_version_id=str(current_version.version_id),
+            outcome="succeeded",
+            completed_at=row[1],
+            profile_complete=True,
+            version_commit_sequence=7,
+            final_tokens=0,
+            completed_pages=2,
+        )
+        admin.execute(
+            "INSERT INTO public.managed_ingest_outcomes(measurement_id,document_version_id,"
+            "outcome,completed_at,profile_complete,version_commit_sequence,v4_outcome) "
+            "VALUES(%s,%s,'succeeded',%s,true,7,%s)",
+            (
+                current.measurement_id,
+                current.document_version_id,
+                current.completed_at,
+                Jsonb(current.model_dump(mode="json", exclude_none=True)),
+            ),
+        )
+        request = _request(scope=capture_scope)
+        with _catalog(scope=capture_scope, version="v2").open_view(
+            request=request
+        ) as view:
+            _terminal(
+                connection=admin, version=late_version, outcome="succeeded", sequence=5
+            )
+            admin.execute(
+                "DELETE FROM public.managed_ingest_outcomes WHERE measurement_id=%s",
+                (current_version.measurement_id,),
+            )
+            rows = tuple(view.iter_terminal_members())
+            assert tuple(view.iter_terminal_members()) == rows
+            captured = {row.measurement_id: row for row in rows}
+            assert late_version.measurement_id.hex not in captured
+            for outcome in (legacy, current):
+                member = captured[outcome.measurement_id.hex]
+                assert member.terminal_contract_version == outcome.contract_version
+                assert member.receipt_digest == terminal_receipt_digest(outcome=outcome)
+            [page] = iter_capture_pages(
+                request=request, members=rows, page_member_limit=1024, version="v2"
+            )
+            assert page.contract == "rememberstack.storage_capture_page.v2"
+            with pytest.raises(
+                StorageCaptureEncodingError, match="member_order_or_duplicate"
+            ):
+                tuple(
+                    iter_capture_pages(
+                        request=request,
+                        members=(rows[0], rows[0]),
+                        page_member_limit=1,
+                        version="v2",
+                    )
+                )
 
 
 def test_expired_original_reader_never_yields_a_replacement(
