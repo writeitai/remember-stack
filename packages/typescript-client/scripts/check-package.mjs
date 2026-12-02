@@ -22,11 +22,13 @@ function main() {
     const [packed]=JSON.parse(npm({args:['pack','--json','--pack-destination',directory],cwd:root}));
     const names=packed.files.map(file=>file.path);
     if(names.some(name=>name.startsWith('src/')||name.startsWith('tests/')||name.startsWith('contracts/')||name.startsWith('scripts/')||name.includes('credentials.json')))throw new Error('Development/credential files leaked into package');
-    for(const name of ['dist/index.js','dist/index.cjs','dist/index.d.ts','dist/index.d.cts','README.md','LICENSE'])if(!names.includes(name))throw new Error(`Tarball missing ${name}`);
+    for(const name of ['dist/index.js','dist/index.cjs','dist/index.d.ts','dist/index.d.cts','dist/cli.js','README.md','LICENSE'])if(!names.includes(name))throw new Error(`Tarball missing ${name}`);
     const metadata=JSON.parse(readFileSync(join(root,'package.json'),'utf8'));
-    if(metadata.bin||Object.keys(metadata.exports).join()!=='.')throw new Error('Base client acquired executable or unintended subpath exports');
+    if(JSON.stringify(metadata.bin)!==JSON.stringify({remember:'./dist/cli.js'})||Object.keys(metadata.exports).join()!=='.')throw new Error('Expected the remember executable and only the root SDK export');
     writeFileSync(join(directory,'package.json'),JSON.stringify({name:'remember-tarball-consumer',private:true,type:'module'}));
     npm({args:['install','--ignore-scripts','--no-audit','--no-fund',join(directory,packed.filename),`typescript@${metadata.devDependencies.typescript}`,`@types/node@${metadata.devDependencies['@types/node']}`],cwd:directory});
+    const help=npm({args:['exec','--offline','--','@rememberdev/client','--help'],cwd:directory});
+    if(!help.includes('usage: remember')||!help.includes('ingest'))throw new Error('The installed CLI did not print its command help');
     const checks=`
 const client = new sdk.Client({client:{request:async()=>Response.json([])}});
 if(sdk.Client !== sdk.RememberClient || sdk.memoryTools().length!==25)throw new Error('public exports are incomplete');

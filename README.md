@@ -78,9 +78,9 @@ Or paste this into your coding agent:
 Set up RememberStack memory for me. Follow the quickstart at
 https://remember.dev/docs/start/quickstart (all docs for agents:
 https://remember.dev/llms.txt). Ask me whether to use remember.dev or a
-self-hosted instance, install the `remember` client, connect yourself with
-`remember setup`, then send one document and answer a question from it,
-citing the source.
+self-hosted instance. Use `npx @rememberdev/client` after the npm release,
+or `uvx remember`. Ingest one document, wait for readiness, then answer a
+question from it and cite the source.
 ```
 
 ## Open source, all of it

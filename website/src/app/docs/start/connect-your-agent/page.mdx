@@ -7,6 +7,10 @@ export const metadata = {
 
 <AppliesTo products={["remember.dev", "self-hosted"]} />
 
+If your agent can run shell commands, use the [CLI](/docs/reference/cli)
+with `npx @rememberdev/client` after the npm release, or `uvx remember`.
+The instructions below configure MCP access for tools that need it.
+
 Your coding agent can read from and write to RememberStack directly, as a
 set of MCP tools (Model Context Protocol, the standard way agents call
 external tools). Once connected, the agent can look up what the project

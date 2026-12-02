@@ -48,8 +48,7 @@ export function credentialsPath({ env = environment() }: { env?: ConnectionEnvir
   return join(configDir({ env }), 'credentials.json');
 }
 /** Read an owner-only regular file from an opened handle, with no symlink/FIFO wait. */
-export function loadCredentials({ env = environment() }: { env?: ConnectionEnvironment } = {}): StoredCredentials | null {
-  const path = credentialsPath({ env });
+export function readOwnerOnly(path: string): string | null {
   if (process.platform === 'win32') {
     if (!existsSync(path)) return null;
     throw new CredentialError({ detail: 'automatic stored credentials are unavailable on Windows; pass explicit settings' });
@@ -64,11 +63,18 @@ export function loadCredentials({ env = environment() }: { env?: ConnectionEnvir
     const info = fstatSync(handle);
     if (!info.isFile()) throw new CredentialError({ detail: 'credential file must be a regular file' });
     if (info.mode & 0o044) throw new CredentialError({ detail: 'credential file is readable by other users' });
-    let data: OutputStoredCredentials;
-    try { data = validateModel({ name: 'StoredCredentials', value: parseJson({ text: readFileSync(handle, 'utf8') }) }); }
-    catch { throw new CredentialError({ detail: 'credential file is not a valid version-2 credential file' }); }
-    if ((data.issuer !== null && (data.key === null || data.api_url !== null))
-      || (data.issuer === null && data.api_url === null)) throw new CredentialError({ detail: 'credential file must contain one issuer or self-hosted entry' });
-    return { ...data, key: data.key === null ? null : new SecretString({ value: data.key }) };
+    return readFileSync(handle, 'utf8');
   } finally { closeSync(handle); }
+}
+
+/** Read the shared version-2 login without exposing the stored key. */
+export function loadCredentials({ env = environment() }: { env?: ConnectionEnvironment } = {}): StoredCredentials | null {
+  const raw = readOwnerOnly(credentialsPath({ env }));
+  if (raw === null) return null;
+  let data: OutputStoredCredentials;
+  try { data = validateModel({ name: 'StoredCredentials', value: parseJson({ text: raw }) }); }
+  catch { throw new CredentialError({ detail: 'credential file is not a valid version-2 credential file' }); }
+  if ((data.issuer !== null && (data.key === null || data.api_url !== null))
+    || (data.issuer === null && data.api_url === null)) throw new CredentialError({ detail: 'credential file must contain one issuer or self-hosted entry' });
+  return { ...data, key: data.key === null ? null : new SecretString({ value: data.key }) };
 }

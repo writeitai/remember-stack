@@ -66,6 +66,7 @@ jobs:
           python scripts/generate_docs_llms.py
           # The TypeScript client pins the OpenAPI hash and package version.
           uv run python scripts/export_typescript_contracts.py
+          uv run python scripts/export_cli_grammar.py
           (cd packages/typescript-client && node scripts/npm.mjs ci && node scripts/generate.mjs)
           python scripts/check_release_contract.py --tag "v${next}"
           echo "version=${next}" >> "$GITHUB_OUTPUT"

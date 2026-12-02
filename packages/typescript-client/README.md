@@ -3,8 +3,15 @@
 The asynchronous Remember memory client for Node.js 22 or newer. It includes
 memory HTTP methods, issuer/project routing, account access, typed results,
 credential loading, binary/file ingest and transport-neutral tool catalogue
-support. CLI commands and MCP servers are separate packages; this package has
-no executable or MCP host.
+support. Its `remember` executable supports the Python CLI's command
+grammar and structured output.
+
+Use `npx @rememberdev/client --help` from an npm release or a project with
+the tarball installed. The Python launcher is `uvx remember --help`.
+For a hosted project use `login` on POSIX or set `REMEMBER_API_KEY`.
+Use `ingest FILE`, `readiness --wait VERSION_ID` and `query "QUESTION"`
+for the first memory workflow. `setup`, `doctor` and `mcp` use the
+Python tooling through `uvx`. See the [CLI reference](https://remember.dev/docs/reference/cli).
 
 To try the SDK from this source checkout, build and install its local
 tarball:
@@ -114,7 +121,7 @@ or borrowed resources; pending lookups share only the same transport objects,
 while completed successes may be shared across transports.
 
 Connector methods manage deployment-side configuration. They do not run npm
-connector plugins. Connector adapters, an executable CLI, and MCP hosts have
+connector plugins. Connector adapters and MCP hosts have
 separate design and release gates. Base tool validation can resolve text and
 base64 bodies; a path requires an explicitly injected host-owned resolver and
 never loads MCP filesystem settings.
