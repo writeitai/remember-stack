@@ -515,13 +515,13 @@
           "purpose": "truth_provenance"
         }
       ],
-      "schema_profile_digest": "fe18a364034a13383faf831a817bbbcc0d64ead585a146444a0e00fa254f92e1",
-      "source_digest": "26dc5faa35a221a71e0884f996f1435a1121fc46872b921102d0af94f64334a6"
+      "schema_profile_digest": "7ba4bb9dade1d51618401c115a8a4d8faffe4d7375e80ec3f246c646749a2141",
+      "source_digest": "73337fa39226f508a61dee90b2d2ae2547f9e8b0f1d6190d12c912fd89bb93c5"
     },
     "contract": "rememberstack.managed_storage_profile.v1",
     "managed_runtime_source_digest": "6666666666666666666666666666666666666666666666666666666666666666",
     "mapping": {
-      "classification_digest": "18039d14a46564adaf8ba007e96f303a19832e031633c956fa867be155ad11a0",
+      "classification_digest": "aa40283e7c38f30732d12b912d1e83a8a4a692a328daf3bf8b6582015fd6cab5",
       "contract": "rememberstack.storage_mapping.v1",
       "rules": [
         {
@@ -1150,24 +1150,24 @@
     "native": {
       "clock_error_us": "1000",
       "clock_profile_digest": "5555555555555555555555555555555555555555555555555555555555555555",
-      "profile_digest": "b2ffc7bcb358787ea5611c0a300e677e69cb37f5c886a525fbb18be9a96f489c",
+      "profile_digest": "564d6e34cc001530284b0c8d0bf9173f0c56fd1613181ab17c15fad174570ad0",
       "release_margin_us": 500000,
-      "schema_digest": "f8c1c6f7e56d8a22256dbd4a40950a22950616e4491d00154eadd32b4af4176d",
-      "schema_profile_digest": "fe18a364034a13383faf831a817bbbcc0d64ead585a146444a0e00fa254f92e1",
-      "source_digest": "26dc5faa35a221a71e0884f996f1435a1121fc46872b921102d0af94f64334a6",
+      "schema_digest": "725ed2e6ede76b5236936228f1ea186caa5090569780db6a1cd3092f44f6b09c",
+      "schema_profile_digest": "7ba4bb9dade1d51618401c115a8a4d8faffe4d7375e80ec3f246c646749a2141",
+      "source_digest": "73337fa39226f508a61dee90b2d2ae2547f9e8b0f1d6190d12c912fd89bb93c5",
       "view_lifetime_ms": 30000
     },
     "provider_clock_profile_digest": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
     "provider_profile_digest": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
   },
   "request": {
-    "classification_digest": "18039d14a46564adaf8ba007e96f303a19832e031633c956fa867be155ad11a0",
+    "classification_digest": "aa40283e7c38f30732d12b912d1e83a8a4a692a328daf3bf8b6582015fd6cab5",
     "contract": "rememberstack.storage_capture_request.v1",
     "cut_at_unix_us": "1800000000000000",
     "deployment_id": "00000000000000000000000000000001",
-    "native_capture_profile_digest": "b2ffc7bcb358787ea5611c0a300e677e69cb37f5c886a525fbb18be9a96f489c",
-    "operator_mapping_digest": "8caaa4b0565a7d0f80cdafb568aac78587a932e33795a08a9477e4e7690faca1",
-    "schema_profile_digest": "fe18a364034a13383faf831a817bbbcc0d64ead585a146444a0e00fa254f92e1",
+    "native_capture_profile_digest": "564d6e34cc001530284b0c8d0bf9173f0c56fd1613181ab17c15fad174570ad0",
+    "operator_mapping_digest": "acdd5908bfc614d8766e46163a578ecae1d66d0a0864d5fcbac252a186c2bac5",
+    "schema_profile_digest": "7ba4bb9dade1d51618401c115a8a4d8faffe4d7375e80ec3f246c646749a2141",
     "store_binding_digest": "50fe01daa1cae64852cf6628bcccaac1e966d1c7d7a190f425e05577bcde3fc7"
   },
   "schema": {
@@ -1615,7 +1615,7 @@
       "template_public_testimony_currency_events",
       "testimony_currency_events"
     ],
-    "head": "p9_61_0082",
+    "head": "p9_62_0083",
     "migrations": {
       "__init__.py": "6c0a82ef11830b8d5cb49eac5ac1f0d2e967699377fab1cb34d751585c97366c",
       "p0_02_0001_extensions_enums.py": "d52a438d07c205fe7645249f286f1d7a8edde1215b0298cadc69d34eb999747d",
@@ -1699,7 +1699,8 @@
       "p9_58_0079_claim_history_by_id.py": "db0783a9dfd9167cd0e54936127f7940507c1bfb13d852336f86dc96b6b77534",
       "p9_59_0080_chunk_span_kind.py": "f5005b8dbec535622981f2ea42b28a334de35b6db9a8b38fb1723f08da4fbdbd",
       "p9_60_0081_split_version_index.py": "88fbaafce0cdf50bdad5ef356afc7c051ccdce34be96b7aa2d1ecaed3f2c0bfa",
-      "p9_61_0082_profile_salience_indexes_v2.py": "da3e8c376d11275edb5b5d5563abd148c18b49e35265cc8cd5091a0926052914"
+      "p9_61_0082_profile_salience_indexes_v2.py": "da3e8c376d11275edb5b5d5563abd148c18b49e35265cc8cd5091a0926052914",
+      "p9_62_0083_meter_v4.py": "2dfffb642d8e498a9caa1d4f0fa10631bd2bd1cf02dc1cab78e09fcd0d2660f6"
     },
     "records": {
       "NativeCatalogAcquisition": {
@@ -2435,7 +2436,10 @@
             "type": "string"
           },
           "schema_head": {
-            "const": "p9_61_0082",
+            "enum": [
+              "p9_61_0082",
+              "p9_62_0083"
+            ],
             "title": "Schema Head",
             "type": "string"
           },
@@ -2550,6 +2554,119 @@
             "title": "ManagedDocumentVersionOutcome",
             "type": "object"
           },
+          "ManagedDocumentVersionOutcomeV4": {
+            "additionalProperties": false,
+            "description": "Terminal result tied to the immutable v4 measurement, including completeness.",
+            "properties": {
+              "completed_at": {
+                "format": "date-time",
+                "title": "Completed At",
+                "type": "string"
+              },
+              "completed_pages": {
+                "anyOf": [
+                  {
+                    "minimum": 1,
+                    "type": "integer"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Completed Pages"
+              },
+              "contract_version": {
+                "const": "rememberstack.document_version_outcome.v4",
+                "default": "rememberstack.document_version_outcome.v4",
+                "title": "Contract Version",
+                "type": "string"
+              },
+              "document_version_id": {
+                "anyOf": [
+                  {
+                    "maxLength": 128,
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Document Version Id"
+              },
+              "final_tokens": {
+                "anyOf": [
+                  {
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Final Tokens"
+              },
+              "measurement_digest": {
+                "pattern": "^[0-9a-f]{64}$",
+                "title": "Measurement Digest",
+                "type": "string"
+              },
+              "measurement_id": {
+                "format": "uuid",
+                "title": "Measurement Id",
+                "type": "string"
+              },
+              "outcome": {
+                "enum": [
+                  "succeeded",
+                  "failed"
+                ],
+                "title": "Outcome",
+                "type": "string"
+              },
+              "profile_complete": {
+                "title": "Profile Complete",
+                "type": "boolean"
+              },
+              "reason_code": {
+                "anyOf": [
+                  {
+                    "maxLength": 64,
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Reason Code"
+              },
+              "version_commit_sequence": {
+                "anyOf": [
+                  {
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Version Commit Sequence"
+              }
+            },
+            "required": [
+              "measurement_id",
+              "measurement_digest",
+              "outcome",
+              "completed_at",
+              "profile_complete"
+            ],
+            "title": "ManagedDocumentVersionOutcomeV4",
+            "type": "object"
+          },
           "NativeCatalogIdentity": {
             "additionalProperties": false,
             "description": "Actual session, virtual transaction and MVCC snapshot, without handoff.",
@@ -2600,7 +2717,7 @@
           }
         },
         "additionalProperties": false,
-        "description": "Existing v3 terminal bodies, with no processing-delivery filter.",
+        "description": "Original v3 or v4 terminal bodies, with no processing-delivery filter.",
         "properties": {
           "deployment_id": {
             "format": "uuid",
@@ -2612,7 +2729,14 @@
           },
           "rows": {
             "items": {
-              "$ref": "#/$defs/ManagedDocumentVersionOutcome"
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/ManagedDocumentVersionOutcome"
+                },
+                {
+                  "$ref": "#/$defs/ManagedDocumentVersionOutcomeV4"
+                }
+              ]
             },
             "title": "Rows",
             "type": "array"

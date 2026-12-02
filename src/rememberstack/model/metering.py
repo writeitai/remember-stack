@@ -11,11 +11,16 @@ from datetime import datetime
 from typing import Literal
 from uuid import UUID
 
+from pydantic import AwareDatetime
 from pydantic import BaseModel
 from pydantic import ConfigDict
 from pydantic import Field
 from pydantic import model_validator
 from pydantic import SecretStr
+
+METER_MEASUREMENT_V4 = "rememberstack.ingest_measurement.v4"
+METER_OUTCOME_V3 = "rememberstack.document_version_outcome.v3"
+METER_OUTCOME_V4 = "rememberstack.document_version_outcome.v4"
 
 CostClass = Literal["doc-text", "doc-scan", "image", "audio", "video"]
 """A processed-input cost class: what kind of work one source version needs."""
@@ -105,6 +110,123 @@ class ManagedDocumentVersionOutcome(BaseModel):
         return self
 
 
+class ManagedTokenOperands(BaseModel):
+    """Pinned converter and exact or ceiling-based count evidence."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    converter_version: str = Field(min_length=1, max_length=256)
+    tokenizer_version: str = Field(min_length=1, max_length=128)
+    normalizer_version: str = Field(min_length=1, max_length=128)
+    encoder_sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
+    measured_tokens: int | None = Field(default=None, ge=0, strict=True)
+    source_unit: Literal["page"] | None = None
+    source_quantity: int | None = Field(default=None, ge=1, strict=True)
+    max_tokens: int | None = Field(default=None, ge=1, strict=True)
+
+    @model_validator(mode="after")
+    def exclusive_operands(self) -> ManagedTokenOperands:
+        """Require exact text or a complete PDF source quantity and ceiling."""
+        native = (self.source_unit, self.source_quantity, self.max_tokens)
+        if self.measured_tokens is None:
+            if any(value is None for value in native):
+                raise ValueError("a ceiling requires its source unit and quantity")
+        elif any(value is not None for value in native):
+            raise ValueError("exact tokens and a ceiling are mutually exclusive")
+        return self
+
+
+class ManagedIngestMeasurementV4(ManagedTokenOperands):
+    """Content-free v4 measurement for a single primary source version."""
+
+    contract_version: Literal["rememberstack.ingest_measurement.v4"] = (
+        METER_MEASUREMENT_V4
+    )
+    role: Literal["primary"] = "primary"
+    measurement_id: UUID
+    ingest_attempt_id: str = Field(min_length=1, max_length=128)
+    org_id: UUID
+    project_id: UUID
+    deployment_id: UUID
+    opaque_lineage_id: str = Field(min_length=1, max_length=128)
+    opaque_source_version_id: str = Field(min_length=1, max_length=128)
+    format_family: str = Field(min_length=1, max_length=64)
+    cost_class: Literal["doc-text", "doc-scan"]
+    canonical_source_bytes: int = Field(ge=0, strict=True)
+    classifier_version: str = Field(min_length=1, max_length=128)
+    measurement_algorithm_version: str = Field(min_length=1, max_length=128)
+    processing_profile_id: str = Field(min_length=1, max_length=128)
+    measured_at: AwareDatetime
+
+    @model_validator(mode="after")
+    def operands_match_class(self) -> ManagedIngestMeasurementV4:
+        """Only a locally read text source can offer exact tokens at admission."""
+        if (self.cost_class == "doc-text") != (self.measured_tokens is not None):
+            raise ValueError("token operands do not match cost_class")
+        return self
+
+    def matches_conversion(
+        self, *, final_tokens: int | None, completed_pages: int | None
+    ) -> bool:
+        """Check the complete conversion count against both frozen operands."""
+        if final_tokens is None or final_tokens < 0:
+            return False
+        if self.measured_tokens is not None:
+            return final_tokens == self.measured_tokens and completed_pages is None
+        assert self.max_tokens is not None
+        return (
+            completed_pages == self.source_quantity and final_tokens <= self.max_tokens
+        )
+
+
+class ManagedDocumentVersionOutcomeV4(BaseModel):
+    """Terminal result tied to the immutable v4 measurement, including completeness."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    contract_version: Literal["rememberstack.document_version_outcome.v4"] = (
+        METER_OUTCOME_V4
+    )
+    measurement_id: UUID
+    measurement_digest: str = Field(pattern=r"^[0-9a-f]{64}$")
+    document_version_id: str | None = Field(default=None, max_length=128)
+    outcome: Literal["succeeded", "failed"]
+    completed_at: AwareDatetime
+    reason_code: str | None = Field(default=None, max_length=64)
+    profile_complete: bool
+    version_commit_sequence: int | None = Field(default=None, ge=0, strict=True)
+    final_tokens: int | None = Field(default=None, ge=0, strict=True)
+    completed_pages: int | None = Field(default=None, ge=1, strict=True)
+
+    @model_validator(mode="after")
+    def outcome_matches_evidence(self) -> ManagedDocumentVersionOutcomeV4:
+        """Require complete committed success or a bounded failure reason."""
+        if self.outcome == "succeeded":
+            if (
+                not self.document_version_id
+                or not self.profile_complete
+                or self.version_commit_sequence is None
+                or self.final_tokens is None
+                or self.reason_code is not None
+            ):
+                raise ValueError(
+                    "v4 success requires version, completeness, and tokens"
+                )
+        elif (
+            not self.reason_code
+            or self.profile_complete
+            or self.version_commit_sequence is not None
+            or self.final_tokens is not None
+            or self.completed_pages is not None
+        ):
+            raise ValueError("v4 failure requires a reason and no success evidence")
+        return self
+
+
+MeasurementReceipt = ManagedIngestMeasurement | ManagedIngestMeasurementV4
+OutcomeReceipt = ManagedDocumentVersionOutcome | ManagedDocumentVersionOutcomeV4
+
+
 class ManagedMeasurementDraft(BaseModel):
     """One source version's measurement before the spine assigns opaque IDs."""
 
@@ -123,6 +245,18 @@ class ManagedMeasurementDraft(BaseModel):
     processing_profile_id: str = Field(min_length=1, max_length=128)
     measured_at: datetime
     identity_key: SecretStr = Field(exclude=True)
+    token_operands: ManagedTokenOperands | None = None
+
+
+class ManagedPdfMeterProfile(BaseModel):
+    """Fleet-selected finite source and output ceilings for a D123 PDF profile."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid", strict=True)
+
+    max_source_bytes: int = Field(ge=1, le=2**31 - 1)
+    max_pages: int = Field(ge=1, le=10_000)
+    max_tokens_per_page: int = Field(ge=1, le=200_000)
+    max_ocr_response_bytes: int = Field(ge=1, le=100_000_000)
 
 
 class ManagedMeterScope(BaseModel):
@@ -133,6 +267,28 @@ class ManagedMeterScope(BaseModel):
     org_id: UUID
     project_id: UUID
     identity_key: SecretStr
+    pdf_token_profile: ManagedPdfMeterProfile | None = None
+
+
+class ManagedDispatchAuthorization(BaseModel):
+    """UMC's authenticated approval for the continued quote and exact measurement."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    quote_id: UUID
+    quote_digest: str = Field(pattern=r"^[0-9a-f]{64}$")
+    measurement_digest: str = Field(pattern=r"^[0-9a-f]{64}$")
+    dispatch_expires_at: AwareDatetime
+
+
+class ManagedConversionEvidence(BaseModel):
+    """Numbers from complete canonical conversion, committed with its representation."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid", strict=True)
+
+    measurement_id: UUID
+    final_tokens: int = Field(ge=0)
+    completed_pages: int | None = Field(default=None, ge=1)
 
 
 class MeterAdmissionResult(BaseModel):
@@ -144,6 +300,7 @@ class MeterAdmissionResult(BaseModel):
     reason_code: str | None = Field(default=None, max_length=64)
     processing_hold_id: UUID | None = None
     storage_growth_hold_id: UUID | None = None
+    dispatch_authorization: ManagedDispatchAuthorization | None = None
 
     @model_validator(mode="after")
     def decision_has_exact_hold_shape(self) -> MeterAdmissionResult:
@@ -155,6 +312,7 @@ class MeterAdmissionResult(BaseModel):
         if self.decision != "approved" and (
             self.processing_hold_id is not None
             or self.storage_growth_hold_id is not None
+            or self.dispatch_authorization is not None
         ):
             raise ValueError("non-approved admission must not carry holds")
         return self

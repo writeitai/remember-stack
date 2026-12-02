@@ -25,6 +25,7 @@ OpaqueIdentity: TypeAlias = Annotated[
 ProfileIdentity: TypeAlias = Annotated[
     str, Field(strict=True, pattern=r"^[A-Za-z0-9_.:-]+$")
 ]
+StorageCaptureVersion: TypeAlias = Literal["v1", "v2"]
 StorageComponent: TypeAlias = Literal[
     "postgres_allocated", "canonical_object", "k_repository", "p3_origin"
 ]
@@ -120,6 +121,13 @@ class StorageTerminalMember(_CaptureRecord):
     measurement_id: UUID32
     outcome: Literal["succeeded", "failed"]
     receipt_digest: Digest
+    terminal_contract_version: (
+        Literal[
+            "rememberstack.document_version_outcome.v3",
+            "rememberstack.document_version_outcome.v4",
+        ]
+        | None
+    ) = Field(default=None, exclude_if=lambda value: value is None)
 
 
 class StorageResourceObservation(_CaptureRecord):
@@ -153,9 +161,9 @@ class StorageComponentRecord(_CaptureRecord):
 class StorageCapturePage(_CaptureRecord):
     """One nonempty deterministic block of the complete sorted member set."""
 
-    contract: Literal["rememberstack.storage_capture_page.v1"] = (
-        "rememberstack.storage_capture_page.v1"
-    )
+    contract: Literal[
+        "rememberstack.storage_capture_page.v1", "rememberstack.storage_capture_page.v2"
+    ] = "rememberstack.storage_capture_page.v1"
     capture_id: Digest
     page_ordinal: UnsignedDecimal
     members: tuple[StorageMember, ...]
@@ -166,9 +174,9 @@ class StorageCapturePage(_CaptureRecord):
 class StorageCaptureManifest(_CaptureRecord):
     """An immutable complete-set encoding, not proof of provider authority."""
 
-    contract: Literal["rememberstack.storage_capture.v1"] = (
-        "rememberstack.storage_capture.v1"
-    )
+    contract: Literal[
+        "rememberstack.storage_capture.v1", "rememberstack.storage_capture.v2"
+    ] = "rememberstack.storage_capture.v1"
     capture_id: Digest
     request: StorageCaptureRequest
     native_witness_digest: Digest

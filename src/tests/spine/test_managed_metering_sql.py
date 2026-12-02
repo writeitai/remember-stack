@@ -2,10 +2,13 @@
 
 from __future__ import annotations
 
+import base64
 from collections.abc import Iterator
 from dataclasses import dataclass
 from datetime import datetime
+from datetime import timedelta
 from datetime import timezone
+import json
 from pathlib import Path
 from typing import cast
 from uuid import NAMESPACE_URL
@@ -15,6 +18,7 @@ from uuid import uuid5
 
 from alembic import command
 from alembic.config import Config
+import httpx
 from pydantic import SecretStr
 from pydantic import ValidationError
 import pytest
@@ -22,12 +26,14 @@ from sqlalchemy import create_engine
 from sqlalchemy import text
 from sqlalchemy.engine import Engine
 
+from rememberstack.adapters.converters.pdf import PdfConverter
 from rememberstack.adapters.selfhost import LocalFSObjectStore
 from rememberstack.core import ConversionRouter
 from rememberstack.core import Converter
 from rememberstack.core import MarkdownPassthroughConverter
 from rememberstack.core.blockizer import BLOCKIZER_VERSION_07B
 from rememberstack.core.metering import normalized_character_count
+from rememberstack.core.metering import v4_receipt_digest
 from rememberstack.model import ConversionResult
 from rememberstack.model import DeploymentBootstrapInput
 from rememberstack.model import DocumentUpload
@@ -35,13 +41,19 @@ from rememberstack.model import ObjectKey
 from rememberstack.model import PipelineStage
 from rememberstack.model import ProcessingLane
 from rememberstack.model import RunResultOutcome
+from rememberstack.model.metering import ManagedDispatchAuthorization
 from rememberstack.model.metering import ManagedDocumentVersionOutcome
+from rememberstack.model.metering import ManagedDocumentVersionOutcomeV4
 from rememberstack.model.metering import ManagedIngestMeasurement
+from rememberstack.model.metering import ManagedIngestMeasurementV4
 from rememberstack.model.metering import ManagedMeterScope
+from rememberstack.model.metering import ManagedPdfMeterProfile
+from rememberstack.model.metering import MeasurementReceipt
 from rememberstack.model.metering import MeterAdmissionResult
 from rememberstack.model.metering import MeterReceiptConflict
 from rememberstack.model.metering import MeterReceiptUnauthorized
 from rememberstack.model.metering import MeterReceiptUnavailable
+from rememberstack.model.metering import OutcomeReceipt
 from rememberstack.ports.metering import MeterReceiptPort
 from rememberstack.spine import DeploymentBootstrapper
 from rememberstack.spine import DocumentCatalog
@@ -56,6 +68,8 @@ from rememberstack.workers import e0
 from rememberstack.workers import HandlerRegistry
 from rememberstack.workers import UploadIngestor
 from rememberstack.workers import Worker
+from tests.adapters.test_document_family_converters import _pdf
+from tests.adapters.test_mistral_ocr import _converter as _ocr_converter
 from tests.database_reset import reset_database
 
 _ROOT = Path(__file__).resolve().parents[3]
@@ -149,13 +163,20 @@ class ControlledReceipts(MeterReceiptPort):
         self.fail_outcome_next: Exception | None = None
         self.measurements: list[ManagedIngestMeasurement] = []
         self.outcomes: list[ManagedDocumentVersionOutcome] = []
+        self.v4_measurements: list[ManagedIngestMeasurementV4] = []
+        self.v4_outcome_attempts: list[ManagedDocumentVersionOutcomeV4] = []
+        self.omit_v4_proof = False
+        self.expire_v4_proof = False
         self.holds: dict[UUID, tuple[UUID, UUID]] = {}
 
     def admit_measurement(
-        self, *, measurement: ManagedIngestMeasurement
+        self, *, measurement: MeasurementReceipt
     ) -> MeterAdmissionResult:
         """Return one-shot parked or an idempotent two-hold approval."""
-        self.measurements.append(measurement)
+        if isinstance(measurement, ManagedIngestMeasurementV4):
+            self.v4_measurements.append(measurement)
+        else:
+            self.measurements.append(measurement)
         if self.fail_next is not None:
             error, self.fail_next = self.fail_next, None
             raise error
@@ -170,18 +191,34 @@ class ControlledReceipts(MeterReceiptPort):
         processing, storage = self.holds.setdefault(
             measurement.measurement_id, (uuid4(), uuid4())
         )
+        authorization = None
+        if (
+            isinstance(measurement, ManagedIngestMeasurementV4)
+            and not self.omit_v4_proof
+        ):
+            authorization = ManagedDispatchAuthorization(
+                quote_id=uuid5(NAMESPACE_URL, f"quote:{measurement.measurement_id}"),
+                quote_digest="a" * 64,
+                measurement_digest=v4_receipt_digest(receipt=measurement),
+                dispatch_expires_at=datetime.now(timezone.utc)
+                + timedelta(minutes=-5 if self.expire_v4_proof else 5),
+            )
         return MeterAdmissionResult(
             decision="approved",
             processing_hold_id=processing,
             storage_growth_hold_id=storage,
+            dispatch_authorization=authorization,
         )
 
-    def acknowledge_outcome(self, *, outcome: ManagedDocumentVersionOutcome) -> None:
+    def acknowledge_outcome(self, *, outcome: OutcomeReceipt) -> None:
         """Capture the terminal receipt as the durable remote acknowledgement."""
+        if isinstance(outcome, ManagedDocumentVersionOutcomeV4):
+            self.v4_outcome_attempts.append(outcome)
         if self.fail_outcome_next is not None:
             error, self.fail_outcome_next = self.fail_outcome_next, None
             raise error
-        self.outcomes.append(outcome)
+        if isinstance(outcome, ManagedDocumentVersionOutcome):
+            self.outcomes.append(outcome)
 
 
 @pytest.fixture(scope="module")
@@ -301,6 +338,17 @@ _SCOPE = ManagedMeterScope(
     org_id=_ORG_ID,
     project_id=_PROJECT_ID,
     identity_key=SecretStr("umc_mik_abcdefghijklmnopqrstuvwxyz0123456789ABCD"),
+)
+_V4_SCOPE = ManagedMeterScope(
+    org_id=_SCOPE.org_id,
+    project_id=_SCOPE.project_id,
+    identity_key=_SCOPE.identity_key,
+    pdf_token_profile=ManagedPdfMeterProfile(
+        max_source_bytes=100_000,
+        max_pages=3,
+        max_tokens_per_page=32,
+        max_ocr_response_bytes=1_000_000,
+    ),
 )
 
 
@@ -426,7 +474,13 @@ class Rig:
         ).version_id
 
 
-def _rig(*, engine: Engine, tmp_path: Path, routes: dict[str, Converter]) -> Rig:
+def _rig(
+    *,
+    engine: Engine,
+    tmp_path: Path,
+    routes: dict[str, Converter],
+    scope: ManagedMeterScope = _SCOPE,
+) -> Rig:
     """Compose a metered deployment over the real SQL spine."""
     receipts = ControlledReceipts()
     readiness = ControlledReadiness()
@@ -441,7 +495,7 @@ def _rig(*, engine: Engine, tmp_path: Path, routes: dict[str, Converter]) -> Rig
             raw_store=raw_store,
             artifact_store=LocalFSObjectStore(root=tmp_path / "artifacts"),
             router=ConversionRouter(routes=routes),
-            meter_scope=_SCOPE,
+            meter_scope=scope,
         ),
     )
     return Rig(
@@ -454,7 +508,7 @@ def _rig(*, engine: Engine, tmp_path: Path, routes: dict[str, Converter]) -> Rig
             raw_store=raw_store,
             admission=AllowIngest(),
             routable_mimes=frozenset(routes),
-            meter_scope=_SCOPE,
+            meter_scope=scope,
         ),
         meter=ManagedMeterCatalog(
             engine=engine,
@@ -608,6 +662,158 @@ def test_a_pdf_is_counted_before_ocr_and_ocr_waits_for_approval(
     assert rig.convert() is RunResultOutcome.SUCCEEDED
     assert pdf.ocr_calls == 1
     assert _structure_count(engine=database_engine, version_id=version_id) == 1
+
+
+def test_v4_exact_text_waits_for_quote_and_replays_immutable_terminal(
+    database_engine: Engine, tmp_path: Path
+) -> None:
+    rig = _rig(
+        engine=database_engine,
+        tmp_path=tmp_path,
+        scope=_V4_SCOPE,
+        routes={"text/plain": MarkdownPassthroughConverter()},
+    )
+    payload = "before <|endoftext|>\n\t<|endofprompt|> after".encode()
+    version_id = rig.upload(name="input.txt", mime="text/plain", content=payload)
+    assert rig.convert() is RunResultOutcome.ADMISSION_PARKED
+    assert not tuple((tmp_path / "artifacts").iterdir())
+    assert _structure_count(engine=database_engine, version_id=version_id) == 0
+    rig.receipts.park_next = True
+    assert rig.meter.drain_once().measurements_parked == 1
+    assert rig.convert() is RunResultOutcome.NO_WORK
+    _due(engine=database_engine)
+    assert rig.meter.drain_once().measurements_accepted == 1
+    first, replay = rig.receipts.v4_measurements
+    assert first == replay
+    assert first.measured_tokens == 16
+    assert first.source_quantity is None
+    assert rig.convert() is RunResultOutcome.SUCCEEDED
+    assert _structure_count(engine=database_engine, version_id=version_id) == 1
+    rig.readiness.ready.add(version_id)
+    rig.receipts.fail_outcome_next = MeterReceiptUnavailable("test retry")
+    _due(engine=database_engine)
+    assert rig.meter.drain_once().outcomes_created == 1
+    _due(engine=database_engine)
+    assert rig.meter.drain_once().outcomes_accepted == 1
+    terminal, repeated = rig.receipts.v4_outcome_attempts
+    assert terminal == repeated
+    assert terminal.measurement_digest == v4_receipt_digest(receipt=first)
+    assert terminal.final_tokens == 16
+    assert terminal.completed_pages is None
+    assert (
+        rig.upload(name="again.txt", mime="text/plain", content=payload) == version_id
+    )
+    assert rig.convert() is RunResultOutcome.NO_WORK
+    assert rig.meter.drain_once() == MeterDrainResult()
+
+
+@pytest.mark.parametrize(
+    ("markdown", "expected"),
+    [
+        pytest.param(("", ""), 0, id="blank"),
+        pytest.param(("", "invoice"), 1, id="sparse"),
+        pytest.param(("alpha " * 20, "beta " * 30), 50, id="dense"),
+        pytest.param(("", "alpha " * 65), None, id="over-ceiling"),
+        pytest.param(("", None), None, id="missing-markdown"),
+    ],
+)
+def test_v4_pdf_reads_every_accepted_page_including_text_layers(
+    database_engine: Engine,
+    tmp_path: Path,
+    markdown: tuple[str, str | None],
+    expected: int | None,
+) -> None:
+    source = _pdf(pages=["Text layer must still go to OCR", None])
+    calls = []
+
+    def handle(request: httpx.Request) -> httpx.Response:
+        wire = json.loads(request.content)
+        calls.append(
+            base64.b64decode(wire["document"]["document_url"].split(",", 1)[1])
+        )
+        # Reverse provider order. The billing reading uses ascending page index.
+        return httpx.Response(
+            200,
+            json={
+                "pages": [
+                    (
+                        {"index": index, "markdown": body}
+                        if body is not None
+                        else {"index": index}
+                    )
+                    for index, body in reversed(tuple(enumerate(markdown)))
+                ]
+            },
+        )
+
+    rig = _rig(
+        engine=database_engine,
+        tmp_path=tmp_path,
+        scope=_V4_SCOPE,
+        routes={
+            "application/pdf": PdfConverter(
+                ocr=_ocr_converter(
+                    httpx.MockTransport(handle),
+                    managed_pdf_profile=_V4_SCOPE.pdf_token_profile,
+                )
+            )
+        },
+    )
+    version_id = rig.upload(name="input.pdf", mime="application/pdf", content=source)
+    assert rig.convert() is RunResultOutcome.ADMISSION_PARKED
+    assert calls == []
+    assert rig.meter.drain_once().measurements_accepted == 1
+    (receipt,) = rig.receipts.v4_measurements
+    assert (receipt.source_unit, receipt.source_quantity, receipt.max_tokens) == (
+        "page",
+        2,
+        64,
+    )
+    assert receipt.measured_tokens is None
+    assert rig.convert() is (
+        RunResultOutcome.DEAD_LETTERED
+        if expected is None
+        else RunResultOutcome.SUCCEEDED
+    )
+    assert calls == [source]
+    assert _structure_count(engine=database_engine, version_id=version_id) == (
+        expected is not None
+    )
+    rig.readiness.ready.add(version_id)
+    _due(engine=database_engine)
+    assert rig.meter.drain_once().outcomes_accepted == 1
+    (terminal,) = rig.receipts.v4_outcome_attempts
+    assert terminal.measurement_digest == v4_receipt_digest(receipt=receipt)
+    assert terminal.final_tokens == expected
+    assert terminal.outcome == ("failed" if expected is None else "succeeded")
+    assert terminal.completed_pages == (None if expected is None else 2)
+
+
+@pytest.mark.parametrize(
+    "missing", [True, False], ids=["missing-quote", "expired-dispatch"]
+)
+def test_v4_pdf_holds_alone_or_expired_quote_cannot_dispatch(
+    database_engine: Engine, tmp_path: Path, missing: bool
+) -> None:
+    pdf = FakePdf(pages=2)
+    rig = _rig(
+        engine=database_engine,
+        tmp_path=tmp_path,
+        scope=_V4_SCOPE,
+        routes={"application/pdf": pdf},
+    )
+    version_id = rig.upload(
+        name="input.pdf", mime="application/pdf", content=_pdf(pages=[None, None])
+    )
+    assert rig.convert() is RunResultOutcome.ADMISSION_PARKED
+    rig.receipts.omit_v4_proof = missing
+    rig.receipts.expire_v4_proof = not missing
+    assert rig.meter.drain_once().measurements_accepted == (0 if missing else 1)
+    assert rig.convert() is (
+        RunResultOutcome.NO_WORK if missing else RunResultOutcome.DEAD_LETTERED
+    )
+    assert pdf.ocr_calls == 0
+    assert _structure_count(engine=database_engine, version_id=version_id) == 0
 
 
 def test_an_image_is_measured_before_its_provider_calls(
