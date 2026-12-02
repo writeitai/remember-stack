@@ -588,7 +588,8 @@ jobs:
   notify-umc:
     name: Notify UMC dependency automation
     needs: [prepare, github-release]
-    if: always() && needs.prepare.result == 'success'
+    # Manual resumes of completed releases still have receipts to send.
+    if: always() && needs.prepare.result == 'success' && needs.prepare.outputs.tag != ''
     runs-on: ubuntu-latest
     environment: production
     permissions:

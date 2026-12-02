@@ -131,6 +131,8 @@ def test_release_publishes_immutable_image_receipts_to_umc() -> None:
     """UMC receives only release-attached image digests bound to one source."""
     root = Path(__file__).resolve().parents[3]
     workflow = (root / ".github/workflows/release.yml").read_text(encoding="utf-8")
+    notification = workflow.split("\n  notify-umc:\n", maxsplit=1)[1]
+    assert "&& needs.prepare.outputs.tag != ''" in notification
     assert "application-image-digest.json" in workflow
     assert "postgres-image-digests.json" in workflow
     assert "source_revision:$revision" in workflow
