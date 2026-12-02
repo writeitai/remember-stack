@@ -93,7 +93,9 @@ waits for review.
   AND (NOT is_effective OR basis = 'legacy_binary')`), so automation never rewrites a
   `human` row; a `different` on such a pair records its outcome with no link write.
 - **Outcome log** (§6, §8.3): `outcome`, `guard_kind`, `guard_bar`, `outcome_at` on
-  `identity_pair_verdicts`, written by the apply statement and the merge transaction;
+  `identity_pair_verdicts`, written by the apply statement and the merge transaction
+  (which locks the pair's verdict row `FOR UPDATE` after its entity rows, so its
+  compare-and-set outcome write cannot lose to a dry run's);
   the guard facts in `merge_events.evidence`; the outcome/guard check; the
   current-guard-refusals query with its path cycle guard and its partial index;
   `inspect` and the settle report count outcomes by kind and report
@@ -106,15 +108,16 @@ waits for review.
   explicit decision recorded by a principal (an agent, an operator or a user)" in the
   prose of the `memory_v1` query-space reference and catalog docs, the schema comments
   and the docs; no enum value, view definition, column comment or manifest entry
-  changes, so `surface_manifest_hash` does not roll. The spine operation `decide_pair` (merge / keep_apart, principal, note):
+  changes, so `surface_manifest_hash` does not roll. The spine operation `decide_pair` (merge / keep_apart, principal; no free-text note):
   refusals for identical, unknown, retired and unrooted ids; `keep_apart` writes only
   the named-ids cannot-link; the separating-merge rule over forward merge events
   (a reversal is a row another row's `reversed_by` names, through the new partial index
   `ix_merge_events_reversed_by`; newest match; an edge with no event refuses); the
-  branch comparison by `(decided_at, merge_id)` and its refusal when a branch edge has
-  no event; the explicit merge into the older root, retiring only effective links;
-  post-commit reversals and refresh as unmerge does; the §12 lock order; the bounded
-  `note`. Explicit cannot-link upserts clear
+  branch choice — the automatic edge when exactly one is automatic, else
+  `(decided_at, merge_id)` — and its refusal when a branch edge has no event; the
+  explicit merge into the older root, retiring only effective links; post-commit
+  reversals and refresh as unmerge does; the §12 lock order; fixed content-free
+  `reason` strings. Explicit cannot-link upserts clear
   automatic provenance. Unmerge applies one rule to every merge shape (newest,
   sibling, interior): it refuses, writing nothing, a merge whose absorbed entity is no
   longer `merged` into its survivor or whose survivor does not end in an active root
@@ -142,7 +145,9 @@ waits for review.
   `split_cluster` item; generation seeding as before. Bump
   `IDENTITY_CONVERGENCE_VERSION` for the new outcome semantics.
 - **Member-local profile retirement** (§13): the refresher keeps profiles on active
-  roots and clears merged rows without provider calls.
+  roots and clears merged rows without provider calls, and `apply_merge` clears the
+  absorbed row's profile columns in the merge transaction beside the survivor's
+  (§8.2 step 5).
 - **Pinned Jev release** (§6, §7.3): `IdentityConvergenceSettings.jev_release`
   (`REMEMBERSTACK_IDENTITY_JEV_RELEASE`, default `jev-1.14`) replaces
   `TypeSafeSettings.model` for identity and consolidation;
@@ -173,6 +178,10 @@ waits for review.
   `ON DELETE SET NULL (principal_id)` and the principal checks, and the outcome
   columns on `identity_pair_verdicts` with their checks and the outcome/guard check,
   every constraint added `NOT VALID` and never validated (exactly as `p9_21_0042`),
+  its statements grouped by table and taken in §12 writer order (`merge_events`,
+  `identity_pair_verdicts`, `resolution_exclusions`, `review_queue`, then the
+  comment-only tables) — the downgrade's fencing locks too — because the runner retries
+  `55P03` but not `40P01`,
   plus the catalog comments exactly as the schema design changes them (design §8.4
   lists them: the new and the re-described columns, and the `resolution_exclusions`,
   `identity_pair_verdicts` and `review_queue` table comments), so the catalog contract
@@ -185,10 +194,13 @@ waits for review.
   previous comments.
 - Tests (§15): add the outcome-table and failure-precedence unit items, the in-flight
   metering and release-mapping unit items, PostgreSQL items 5 (effective vs retired
-  explicit rows, standing links), 7 (guarded merge, dry run, refusal query), 11(a)
-  (explicit decisions and unmerge at the spine), 12 (retirement and reseed), 14, 18's
-  `remaining` shape, 23 (migrations) and 24 (routing, unknown model), the
-  prepared-transaction case of item 1 and the heal-outage case of item 4. Remove the
+  explicit rows, standing links), 6 (star rule with the outcome log), 7 (guarded merge,
+  dry run, refusal query), 8 (skips, the verdict-row lock and compare-and-set, the
+  reached set), 11(a) (explicit decisions and unmerge at the spine), 12 (retirement and
+  reseed), 14, the `kept_supersessions` case of item 17 (the rest of 17 needs
+  consolidation items: slice 3), 18's `remaining` shape and progress rule, 23
+  (migrations) and 24 (routing, unknown model), the prepared-transaction case of item 1
+  and the heal-outage case of item 4. Remove the
   slice-1 proposal tests (proposal writing, supersession, retirement, re-proposal after
   an alias re-ask, the `decide_merge` lock interleaving and its changed-candidate
   refusal) and unmerge's ripple-review test.
@@ -222,8 +234,9 @@ waits for review.
   records `reversal_result = kept` instead of a review row.
 - `--until-settled` waits for open and parked items, requested reversals and
   pending, running or failed consolidation repairs, and fails on a dead-lettered one; `inspect` reports them.
-- Tests: design §15 PostgreSQL items 11(b), 15–18 (16 includes the earlier merge
-  inside an unmerged side, whose items stay untouched) and load test (c);
+- Tests: design §15 PostgreSQL items 11(b), 15, 16 (including the earlier merge
+  inside an unmerged side, whose items stay untouched), 17 (consolidation-item erasure
+  in every order) and 18, and load test (c);
   `test_reuse_lifecycle.py` stays green.
 
 ## 4. Agent surface
@@ -232,7 +245,7 @@ waits for review.
 
 - `GET /identity/merges`, `POST /identity/merges/{merge_id}/unmerge` and
   `POST /identity/pairs/decision` (`{entity_a, entity_b, decision: merge |
-  keep_apart, note}`, calling slice 2's `decide_pair`); the `remember identity merges |
+  keep_apart}`, calling slice 2's `decide_pair`); the `remember identity merges |
   unmerge | decide` CLI commands; the three MCP tools (`list_identity_merges`,
   `unmerge_identity`, `decide_identity_pair`) in the shared catalogue; Python SDK
   methods and TypeScript parity entries (D141); OpenAPI export. There is no proposals

@@ -208,7 +208,8 @@ What Jev offers, verified against TypeSafe's public documentation on 2026-11-30
    measured with auto-merge on.
 7. Per-change cost is proportional to what changed, using set-based SQL.
 8. A minimal agent surface (API, CLI, MCP): list recent merges, unmerge, list and
-   decide pending pair proposals. Reversibility must be reachable without spine code.
+   decide pending pair proposals (superseded by §12: list merges, unmerge, record an
+   explicit pair decision). Reversibility must be reachable without spine code.
 9. Entity order is a calibration measurement with an explicit rule: above a stated
    order-flip tolerance, ask both orders and require agreement.
 10. After a merge, the survivor's facts are consolidated through the existing fact
@@ -300,6 +301,10 @@ rows "solely for joint neighbourhood re-decision" lose their only consumer
 only from the clusterer) and are retired.
 
 ### 5.9 Keep the review queue as the default path (rejected)
+
+> **Superseded by §12 (2026-12-02).** The reasoning below kept a review queue for
+> auto-merge-off deployments and hub merges; the autonomy amendment removed the
+> identity review path entirely.
 
 The queue has no consumer on any shipped surface (§2.2), and the proposals it holds
 are mostly wrong (§3.2). Routing every decision to it would make convergence a no-op
@@ -455,7 +460,8 @@ reported.
 ## 9. What changes for LoCoMo
 
 - **Auto-merge off:** the job writes verdicts, cannot-links and review proposals, but
-  no entity row changes. Stored identity, retrieval and answers are unchanged.
+  no entity row changes. (Superseded by §12: it writes no review proposals; it is a
+  dry run that records `would_merge` or `guard_refused`.) Stored identity, retrieval and answers are unchanged.
 - **Auto-merge on:** the job merges entities, which changes what `resolve_entity` and
   the graph return. The protocol therefore needs a new identity, an explicit settle
   step that runs convergence to completion after pipeline readiness and before
@@ -474,7 +480,8 @@ reported.
 1. **Auto-merge default: on**, with a setting to turn it off. The calibration record
    is part of release qualification.
 2. **Agent surface: yes, minimal** — list recent merges, unmerge, list and decide pair
-   proposals, on API, CLI and MCP (design §10.1).
+   proposals, on API, CLI and MCP (design §10.1). (Superseded by §12: proposals are
+   gone; the third operation records an explicit pair decision.)
 3. **Entity order:** measured in calibration; above a 2 % order-flip tolerance the
    release asks both orders and requires agreement (design §7.2).
 4. **Entities without facts:** accepted as a boundary. Under D167 recognition mints
@@ -548,3 +555,34 @@ reported.
 
 The succession question is consolidation-only: adding it to streaming placement would
 change D126's generation and every fact application's key, a separate decision.
+
+## 12. Autonomy amendment: alternatives (2026-12-02)
+
+The owner directed that identity be autonomous: no identity outcome waits for review
+("Just ship it — no gates"). The amendment to the design and D166 weighed these
+alternatives; each line names the choice and why.
+
+- **Queue a guard-refused pair vs decide it at a stricter bar.** A stricter bar
+  (`guarded_merge_accept`, unset until its own calibration passes): a queue nobody
+  reads is a silent no-op (§3.2), and an uncalibrated bar must not merge, so refusals
+  hold until a calibration record exists.
+- **Rename the stored actor `human` vs keep it.** Keep `human`, redefined as "an
+  explicit decision recorded by a principal": a rename breaks D160 expand-only
+  compatibility and rolls the `memory_v1` surface hash for a wording change.
+- **Reinstate retired explicit links by writes vs read them as standing.** Read-time
+  standing: a retired explicit link binds again whenever its entities lie in different
+  closures. Reinstatement writes missed entities split off earlier, could re-effect a
+  link inside a closure a later merge joined, and raced with automatic rewrites.
+- **LIFO-only unmerge vs one uniform rule.** One rule for every merge shape, reversing
+  only consolidation that crosses the detached subtree's boundary: LIFO would refuse
+  the common sibling case the star rule produces, and boundary selection leaves merges
+  wholly inside the detached side standing.
+- **Retire `pair_different` links at reseed vs a standing predicate.** A standing
+  predicate read at nomination: the reseed write violated the retirement check, missed
+  rows written before outcomes existed and inverted the lock order; the predicate
+  needs no write, lock or constraint.
+- **Reverse chained folds transitively vs state a residual.** A named residual:
+  undoing a later merge's fold whole leaves duplicates under a standing merge with no
+  way to re-queue its item, and moving single applications back along the chain would
+  also have to unwind windows; the case stays visible as `kept`.
+

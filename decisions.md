@@ -9304,7 +9304,13 @@ change after ingestion, so benchmark protocols must settle before answering. No 
 normalizer or resolver identity changes; active profiles are unchanged; new paid work is
 Jev calls keyed by the verdict key, consolidation calls, and the survivor re-embedding
 and label repair any merge or fact decision causes.
-Applied merges are never split automatically; reversal is explicit unmerge.
+Applied merges are never split automatically; reversal is explicit: an unmerge by
+merge id, or a `keep_apart` pair decision, which reverses the merge that put the two
+named entities together (the automatic one first when two branches qualify) and keeps
+them apart. Moving identity to the pinned release `jev_release` re-keys every cached
+verdict once: the first start re-asks every nominated pair, one paid Jev call per pair
+(two with `ask_both_orders`), unless the System One model setting already equals the
+release name.
 
 **Rejected.** A stricter HAC cut; a generative LLM pair judge; Jev inline in the stages;
 a periodic full-registry sweep as the steady-state mechanism; one work-ledger row per
