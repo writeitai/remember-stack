@@ -32,24 +32,22 @@ jobs:
             runs=$(gh api --paginate --method GET \
               "repos/$GITHUB_REPOSITORY/actions/workflows/$workflow/runs" \
               -f "branch=$HEAD_REF" -f "head_sha=$HEAD_SHA" -f event=pull_request -f per_page=100)
+            # The classifier is called from the PR merge ref. GitHub retains
+            # that reference even when it clears the closed PR association.
             candidates=$(jq -r --arg repo "$GITHUB_REPOSITORY_ID" \
-              --arg branch "$HEAD_REF" --arg sha "$HEAD_SHA" '
+              --arg branch "$HEAD_REF" --arg sha "$HEAD_SHA" --arg ref "refs/pull/$PR_NUMBER/merge" \
+              --arg classifier "$GITHUB_REPOSITORY/.github/workflows/changes.yml@" '
                 .workflow_runs[]
                 | select(.event == "pull_request" and .head_branch == $branch and .head_sha == $sha
                     and (.head_repository.id | tostring) == $repo
+                    and any(.referenced_workflows[]?;
+                      .ref == $ref and (.path | startswith($classifier)))
                     and (.status | IN("queued", "in_progress", "pending", "requested", "waiting")))
                 | .id
               ' <<< "$runs")
             while IFS= read -r run_id; do
               [[ -n "$run_id" ]] || continue
               endpoint="repos/$GITHUB_REPOSITORY/actions/runs/$run_id"
-              # GitHub can drop the PR from a run's pull_requests array once
-              # it closes. The run's concurrency group still carries its PR ref.
-              groups=$(gh api --paginate "$endpoint/concurrency_groups?per_page=100")
-              matching_group=$(jq -r --arg ref "-refs/pull/$PR_NUMBER/merge" '
-                .concurrency_groups[].group_name | select(endswith($ref))
-              ' <<< "$groups")
-              [[ -n "$matching_group" ]] || continue
               printf 'Cancelling run %s for PR #%s\n' "$run_id" "$PR_NUMBER"
               if ! gh run cancel "$run_id" --repo "$GITHUB_REPOSITORY"; then
                 # Completion can win the race with a cancellation request.
