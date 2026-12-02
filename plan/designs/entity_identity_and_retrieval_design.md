@@ -351,6 +351,11 @@ through `live_binding_rows`), and by the setup rebuild
 | automatic, `document_t0.contract = 'document-t0-v1'` (written by the previous release during a rolling upgrade, D160, or historical) | `document-t0-v1` | the D102 rule: `T4_small` and not new |
 | automatic, no `document_t0` coordinate (pre-D102) | not written by the trigger; the setup rebuild's conservative alias expansion writes `document-t0-v1` | no |
 
+`explicit` is the name of the binding contract; the decision it is derived from keeps
+its stored actor value `decided_by = 'human'`, which D166 defines as an explicit
+decision recorded by a principal, so the two vocabularies name one thing at two
+levels and no stored decision value changes.
+
 On conflict for the same `(deployment_id, doc_id, canonical_lemma,
 entity_id)` the contract only rises, `document-t0-v1 < document-t0-v2 <
 explicit`, and is never lowered. Anchors follow the contract:
@@ -613,8 +618,8 @@ the later evidence mutation owns another refresh, preventing paid normalization 
 Setup and operator surfaces continue to surface exhaustion as a failure.
 
 Merge application also resolves a queued survivor to its live terminal root and requires the
-absorbed target to remain active. A target that joined another cluster after proposal creation is
-rejected for re-evaluation rather than silently extending the stale proposal's blast radius.
+absorbed target to remain active. A target that joined another cluster after the decision was
+made is refused for re-evaluation rather than silently extending a stale decision's blast radius.
 
 Worker refresh calls retain their processing-attempt meter. Setup backfill and explicit
 decisions have no worker identity, so they write provider receipts to the
@@ -661,8 +666,9 @@ this section states how it meets recognition and profiles.
 - **Act conservatively.** `same` above a calibrated threshold merges the two current
   roots directly (never by chaining), star-shaped into the oldest root of each group of
   qualifying pairs (one merge per group per run). When both sides are hubs or both
-  closures are already large, the pair merges only above a higher bar
-  (`guarded_merge_accept`) and otherwise stays separate, recorded as a guard refusal.
+  closures are already large, the pair merges only above a higher, separately
+  calibrated bar (`guarded_merge_accept`, unset until that calibration passes) and
+  otherwise stays separate, recorded as a guard refusal.
   Auto-merge is on by default; switched off, the job is a dry run that only logs what
   it would merge. No outcome waits for review. `different` above its threshold writes
   a permanent `pair_different` cannot-link. Anything else waits for either profile to
@@ -1384,8 +1390,8 @@ generations are abandoned, not dual-run. Sequencing:
   evaluated below-threshold score remain distinguishable.
 - A profile refresh that writes a new profile queues exactly that entity for D166
   identity convergence; an unchanged refresh queues nothing and no stage runs any
-  gather or clustering statement. Equivalent replay neither duplicates a request or
-  review proposal nor repeats a completed merge.
+  gather or clustering statement. Equivalent replay neither duplicates a request nor
+  repeats a completed merge, and writes no review item.
 - T4 sees profile **and** salient observations; two same-name vectors
   differ once profiles differ; “lives in Prague” can split homonyms.
 - `judge_pair` false-merge/false-split on §8 rows.

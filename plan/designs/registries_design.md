@@ -872,8 +872,9 @@ combined size/connectedness of the two entities (their mention counts + graph de
 is recorded on every merge event. Wrongly merging two *hubs* is the worst case of all; for
 the automatic decision a hub is an entity whose evidence spans many independent documents,
 so when **both** entities are mentioned in more than a few documents (starting 3) the pair
-merges only above a higher bar (`guarded_merge_accept`, starting 0.99) and otherwise stays
-separate, with the refusal recorded (D166). Mention count is not the test, because one long conversation can mention
+merges only above a higher, separately calibrated bar (`guarded_merge_accept`, unset — so
+no such merge — until its calibration passes) and otherwise stays separate, with the
+refusal recorded (D166). Mention count is not the test, because one long conversation can mention
 a single-session fragment a hundred times. A large entity absorbing a fragment confined to
 one document — the common case of a main "Caroline" and a session's "Caroline" — is not a
 hub merge and may proceed automatically.
@@ -905,15 +906,18 @@ the split cost are under-researched — registry SYNTHESIS G5.)*
 ## 8. Review tooling (D24, D108, D166)
 
 The engine keeps a thin review queue in PostgreSQL (`review_queue`). Each item is a
-proposal with a status, a verdict and a reversible, provenance-stamped result in
-`resolution_decisions` or `merge_events`. Items are ranked by
+proposal with a status and a verdict; a resolved item's result is a reversible,
+provenance-stamped row — for the historical identity items, in `resolution_decisions` or
+`merge_events`. Items are ranked by
 `expected_impact = blast_radius × (1 − confidence)`. Adjudication of facts is autonomous
 (D3/D43/D107); D108 deleted the general `remember review` CLI, and no surface exposes
 fact-review items to humans.
 
 Identity has no review path either (D166, amended 2026-12-02): the convergence job decides
 every pair itself, records each outcome on its pair decision row, and writes no review
-item; setup retires the queue's remaining `merge_cluster` items. What stays reachable is
+item; setup retires the queue's remaining `merge_cluster` items and unmerge's ripple
+`split_cluster` items (reason `unmerge_supersession_ripple`), which unmerge no longer
+writes. What stays reachable is
 the ability to correct it:
 
 - **Explicit decisions.** A minimal identity surface — HTTP, `remember identity …`, MCP

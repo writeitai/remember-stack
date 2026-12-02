@@ -12,9 +12,12 @@
 > `decision_actor`, `resolution_exclusion_basis` and `resolution_tier` keeps its value
 > and means "an explicit decision recorded by a principal (an agent, an operator or a
 > user)"; `resolution_exclusions` and `merge_events` gain `principal_id`, a foreign key
-> to `ingest_principals`; `identity_pair_verdicts` gains the outcome log and its
-> partial index; the review queue holds no identity items, and
-> `consolidation_reversal` is not added.
+> to `ingest_principals`, with a check that only an explicit row carries one;
+> `identity_pair_verdicts` gains the outcome log, its outcome/guard check and its
+> partial index; `merge_events` gains `ix_merge_events_reversed_by`, through which a
+> reversal row is recognised; the review queue holds no identity items, and
+> `consolidation_reversal` is not added. The new constraints are added `NOT VALID` and
+> validated by a separate autocommit revision (D166 §8.4).
 
 > **Binding D102 amendment (2026-08-31; anchor rule amended by D167 on
 > 2026-11-30).** Exact same-document T0 replay uses the bounded derived
@@ -249,7 +252,7 @@ CREATE TYPE resolution_tier        AS ENUM ('T0','T1','T2','T3','T4_small','T4_f
 CREATE TYPE decision_actor         AS ENUM ('auto','human');  -- human: an explicit decision recorded by a principal — an agent, an operator or a user (D166, 2026-12-02)
 CREATE TYPE resolution_exclusion_basis AS ENUM ('supported_different','human','legacy_binary','pair_different');  -- pair_different: D166 Jev `different` verdict; human: an explicit decision recorded by a principal
 
-CREATE TYPE review_item_kind       AS ENUM ('merge_cluster','split_cluster','type_conflict','generic_identifier','contradiction','support_withdrawn');  -- merge_cluster: historical only; D166 writes no review item
+CREATE TYPE review_item_kind       AS ENUM ('merge_cluster','split_cluster','type_conflict','generic_identifier','contradiction','support_withdrawn');  -- merge_cluster and split_cluster: historical only (D166 writes no identity item and unmerge no ripple item; setup retires the pending ones)
 CREATE TYPE review_status          AS ENUM ('pending','accepted','rejected','deferred','auto_resolved');
 -- Covers all review_item_kinds (D24), not just merges: pick_a/pick_b/both_stand for contradictions,
 -- downweight/keep_signal for generic_identifier, retype for type_conflict.
@@ -911,6 +914,7 @@ CREATE TABLE resolution_exclusions (
   basis           resolution_exclusion_basis NOT NULL, -- D99/D100 historical recognition rows, human (explicit decision), or pre-D99 binary legacy; D166: pair_different from the identity_pair_verdicts row of the same pair; D167 recognition writes none
   principal_id    uuid,                        -- D166: the principal of an explicit decision; NULL before principals were recorded or after the principal was deleted
   -- D166: FOREIGN KEY (deployment_id, principal_id) REFERENCES ingest_principals (deployment_id, principal_id) ON DELETE SET NULL (principal_id)
+  -- D166: CHECK (created_by = 'human' OR principal_id IS NULL) — an automatic row (including one revalidating a retired explicit row) never carries a principal
   is_effective    boolean NOT NULL,             -- identity convergence (D166) consults only effective rows
   source_decision_id uuid,                      -- LOGICAL FK: append-only resolution decision supporting an automatic edge
   source_resolver_version text,                 -- resolver generation that produced supported_different
@@ -1030,9 +1034,9 @@ CREATE TABLE merge_events (
   blast_radius    integer,                     -- combined mention_count+degree at merge time (registries §6), recorded for audit
   pre_merge_membership_snapshot jsonb NOT NULL,-- which mentions belonged to which entity BEFORE the merge — replay to un-merge (D21)
   decided_by      decision_actor NOT NULL DEFAULT 'auto', -- auto (the D166 job) | human (an explicit decision recorded by a principal)
-  principal_id    uuid,                        -- D166: the principal of an explicit merge or unmerge; FK to ingest_principals ON DELETE SET NULL (principal_id)
+  principal_id    uuid,                        -- D166: the principal of an explicit merge or unmerge; FK to ingest_principals ON DELETE SET NULL (principal_id); CHECK (decided_by = 'human' OR principal_id IS NULL)
   decided_at      timestamptz NOT NULL DEFAULT now(),
-  reversed_by     uuid REFERENCES merge_events,-- the un-merge event that undid this one, if any
+  reversed_by     uuid REFERENCES merge_events,-- the un-merge event that undid this one, if any; a row another row's reversed_by names is a reversal (D166 §8.4); never scrubbed by forget
   FOREIGN KEY (deployment_id, survivor_id) REFERENCES entities (deployment_id, entity_id),
   FOREIGN KEY (deployment_id, absorbed_id) REFERENCES entities (deployment_id, entity_id)
 );
@@ -1069,7 +1073,7 @@ set), and the **eval-run history** (per-tier metrics with Wilson confidence inte
 CREATE TABLE review_queue (
   review_id       uuid PRIMARY KEY,             -- historical merge_cluster rows (HAC, D99; earlier identity_pair proposals, D166) and unmerge ripple split_cluster rows are retired at setup; D166 writes none
   deployment_id   uuid NOT NULL REFERENCES deployments,
-  item_kind       review_item_kind NOT NULL,   -- merge_cluster | split_cluster | contradiction (type_conflict inert since D96; generic_identifier inert since D103 — retained for historical rows, never produced)
+  item_kind       review_item_kind NOT NULL,   -- contradiction | support_withdrawn; merge_cluster and split_cluster historical only (retired at setup, D166); type_conflict inert since D96, generic_identifier inert since D103 — retained for historical rows, never produced
   candidate       jsonb NOT NULL,              -- the proposal payload of the item kind
   blast_radius    integer NOT NULL,            -- combined size/connectedness if wrong (registries §6)
   confidence      real NOT NULL,               -- model confidence in the proposal
@@ -1083,7 +1087,7 @@ CREATE TABLE review_queue (
   resolved_at     timestamptz
 );
 COMMENT ON TABLE review_queue IS
-  'Review queue (D24). Holds no identity items: D166 decides identity pairs without review and setup retires every pending or deferred merge_cluster item. Resolved history is never rewritten. Verdicts append reversible, provenance-stamped rows.';
+  'Review queue (D24). Holds no identity items: D166 decides identity pairs without review, unmerge writes no ripple item, and setup retires every pending or deferred merge_cluster item and unmerge_supersession_ripple split_cluster item. Resolved history is never rewritten. Verdicts append reversible, provenance-stamped rows.';
 CREATE INDEX ix_review_pending ON review_queue (deployment_id, expected_impact DESC) WHERE status = 'pending';
 
 -- ─────────────────────────────────────────────────────────────────────────
@@ -1132,10 +1136,14 @@ CREATE TABLE identity_pair_verdicts (
   outcome            text CHECK (outcome IN ('merged','guard_merged','guard_refused',
                                              'would_merge','pair_different','no_action')), -- D166 §8.3 outcome log
   guard_kind         text CHECK (guard_kind IN ('hub','closure')),
-  guard_bar          double precision,  -- guarded_merge_accept applied when a guard fired
+  guard_bar          double precision,  -- the guarded bar applied when a guard fired; NULL while guarded_merge_accept is unset (D166 §8.2 rule 5)
   outcome_at         timestamptz,
   PRIMARY KEY (deployment_id, entity_id_low, entity_id_high),
   CHECK (entity_id_low < entity_id_high),
+  CONSTRAINT ck_identity_pair_verdicts_outcome_guard CHECK (   -- D166 §6
+    COALESCE(outcome IN ('guard_merged','guard_refused'), false) = (guard_kind IS NOT NULL)
+    AND (guard_kind IS NOT NULL OR guard_bar IS NULL)
+    AND (outcome IS NULL) = (outcome_at IS NULL)),
   FOREIGN KEY (deployment_id, entity_id_low)  REFERENCES entities (deployment_id, entity_id),
   FOREIGN KEY (deployment_id, entity_id_high) REFERENCES entities (deployment_id, entity_id)
 );
@@ -1151,6 +1159,8 @@ CREATE INDEX ix_document_entity_bindings_entity
   ON ONLY document_entity_bindings (deployment_id, entity_id, doc_id);
 -- D166 identity surface: recent merges, newest first (plain table, built CONCURRENTLY).
 CREATE INDEX ix_merge_events_recent ON merge_events (deployment_id, decided_at DESC, merge_id DESC);
+-- D166 §8.4: is this row a reversal? (another row's reversed_by names it; built CONCURRENTLY)
+CREATE INDEX ix_merge_events_reversed_by ON merge_events (reversed_by) WHERE reversed_by IS NOT NULL;
 
 CREATE TABLE identity_convergence_generations (
   deployment_id  uuid PRIMARY KEY REFERENCES deployments,
@@ -1173,6 +1183,7 @@ CREATE TABLE merge_consolidation_items (
   outcome           text CHECK (outcome IN ('distinct','folded','capped','below_floor','dropped','erased')),
   transcript        jsonb,
   failed_attempts   integer NOT NULL DEFAULT 0,
+  last_error_code   text,              -- stable D158 code of the latest failure, never content (D166 §4.3)
   retry_after       timestamptz NOT NULL DEFAULT now(),
   parked_at         timestamptz,
   completed_at      timestamptz,

@@ -672,7 +672,8 @@ on the unpartitioned registry targets. (R9; `postgres_schema_design.md` §§9, 9
 > remain.
 >
 > **Amended again by D166 (2026-12-02).** Identity has no review path: the job writes no
-> merge proposals, setup retires every pending or deferred `merge_cluster` item, and
+> merge proposals and unmerge no ripple items, setup retires every pending or deferred
+> `merge_cluster` item and unmerge-ripple `split_cluster` item, and
 > explicit pair decisions (stored actor `human`, meaning an explicit decision recorded
 > by a principal, with the caller's principal) replace `not_merge`. The queue keeps its non-identity kinds.
 
@@ -9171,10 +9172,11 @@ copy under the attempted lineage's prefix. [D159 stated limits](plan/designs/arc
 > **Amended 2026-12-02 (autonomous identity, binding on merge).** Following the
 > owner's direction that the system be autonomous and that no identity workflow
 > depend on human review: the job writes **no review proposals**. A merge-worthy
-> `same` that a hub or closure guard refuses merges anyway at `p_same ≥
-> guarded_merge_accept` (0.99, calibrated on its own hard-negative stratum; not in
-> the verdict key) and otherwise stays separate as `guard_refused`, which is not a
-> cannot-link; with auto-merge off the job is a dry run recording `would_merge`. Each
+> `same` that a hub or closure guard refuses stays separate as `guard_refused`, which
+> is not a cannot-link, unless `guarded_merge_accept` is set and `p_same` reaches
+> `max(guarded_merge_accept, merge_threshold)`; the setting is unset until a passing
+> calibration record on the guarded stratum sets it, so no guarded merge happens on an
+> uncalibrated value (not in the verdict key); with auto-merge off the job is a dry run recording `would_merge`. Each
 > verdict row records its last applied outcome, guard and bar (the outcome log
 > D167's qualification reads). **Explicit decisions** — recorded through the API by
 > an authenticated principal (an agent, an operator or a user) — keep the stored
@@ -9197,9 +9199,9 @@ the [plan](plan/plans/periodic_identity_convergence.md)). **Date:** 2026-11-30.
 **Supersedes:** D21's HAC decide stage and nDR neighborhood re-decision; D99's
 profile-publication convergence boundary and its benchmark `auto_merge_enabled=false`
 rule; D164's batched neighborhood attestation and the unchosen ledger-continuation
-proposal. **Amends:** D24 (pair proposals; `not_merge` records a cannot-link), D22
-(adds identity-verdict calibration), D108 (a minimal identity surface exposes merge
-review and unmerge again), D118/D126 (merge consolidation uses the D118 writer and the
+proposal. **Amends:** D24 (identity has no review path; explicit decisions record
+cannot-links), D22 (adds identity-verdict calibration), D108 (a minimal identity
+surface exposes the merge list, unmerge and explicit pair decisions), D118/D126 (merge consolidation uses the D118 writer and the
 D126 Jev questions plus a consolidation-only succession Choice). **Preserves:** recognition (D95/D100/D102/D151),
 D21's reversibility records and no-chaining rule, D103, D126's System One
 configuration, D164's batched profile refresh and indexed gather.
@@ -9223,7 +9225,7 @@ effective cannot-link between the two closures, and never lets similarity decide
 `same`, `different` or `insufficient` — over both entities' names, profile summaries,
 salient facts, source claims and linking facts. Every verdict is stored in
 `identity_pair_verdicts` and reused while its key — both entity ids, both profile input
-hashes (`embedding_text_hash`), the configured Jev model, the question version and the
+hashes (`embedding_text_hash`), the pinned Jev release, the question version and the
 state fingerprint — is unchanged and its stored decision state (both profile hashes,
 both closures' alias sets, the settings and the question) equals the current one; no
 state is rebuilt to check it. Jev is called through its primary client only, never the
@@ -9235,7 +9237,8 @@ guards would strand, and a fully refused anchor is set aside so the rest of its 
 still converges; refused only when both roots are hubs —
 each mentioned in more than `hub_document_cap` = 3 documents — or both closures already
 exceed 50 members, re-checking both profile hashes inside the
-merge transaction), else writes a pair review proposal;
+merge transaction; a refused pair merges only at the calibrated guarded bar and
+otherwise stays separate as `guard_refused`, writing no review item);
 `different` at `p_different ≥ 0.90` writes a permanent `pair_different` cannot-link;
 anything else waits for a profile change. Thresholds and guards are starting points
 calibrated on human-labelled pairs (Wilson lower bounds on precision) as part of
@@ -9251,16 +9254,17 @@ contradictions stay as two facts. It is applied through a dedicated entry point 
 D118 writer's primitives under `application_block`, bounded to one call per incoming
 fact, stored and idempotent per (merge, fact). Unmerge commits its reversal marker
 first, then reverses items in bounded per-item transactions (`reopened_unmerge`),
-raising a review item for any step a later decision invalidated; belief-as-of reads and
+recording `kept`, without a review item, for any step a later decision changed; belief-as-of reads and
 unarchive honour the new close/reopen outcomes, interrupted reversals are durable work the
 job finishes, and forget erases (content-scrubs) items touching the forgotten document. A minimal agent surface (HTTP, CLI, MCP, both SDKs) lists recent
-merges, unmerges, and lists and decides pending pair proposals. HAC,
+merges, unmerges one, and records an explicit pair decision (merge or keep apart). HAC,
 `ConvergingProfileRefresher`, `ClusterConfig` and merged rows' member-local profiles are
-removed; pending HAC proposals are retired at setup, which also re-seeds every profiled
+removed; every setup retires the queue's pending identity items (HAC and pair
+proposals, unmerge-ripple items), and re-seeds every profiled
 root once whenever the convergence generation (question, model, state configuration,
-thresholds, guards, auto-merge) changes. Unmerge and `not_merge` verdicts record human
-cannot-links, upgrading any automatic row, so the job does not re-merge what a person
-undid. The LoCoMo protocol that
+thresholds, guards, auto-merge) changes. Unmerge and `keep_apart` decisions record
+explicit (`human`) cannot-links with the caller's principal, upgrading any automatic
+row, so the job does not re-merge what a principal undid. The LoCoMo protocol that
 measures this (conv-42 first) runs with auto-merge on and settles identity and
 consolidation with `remember ops converge-identities --until-settled` before answering.
 This is the "merge late" half of the engine's identity model; D167 makes recognition
@@ -9399,8 +9403,9 @@ qualifying pairs per run, always into the component's oldest root), so
 single-document fragments of one referent always auto-merge into the
 protagonist instead of forming balanced trees that trip the guards. Two parts
 of one referent that each grew past the cap before being linked merge only above
-D166's `guarded_merge_accept` and otherwise stay separate as a recorded guard
-refusal, an accepted residual.
+D166's calibrated `guarded_merge_accept` (unset, so never, until its guarded-stratum
+calibration passes) and otherwise stay separate as a recorded guard refusal, an
+accepted residual.
 
 **Reuse boundaries (Rule 4).** New `RESOLVER_VERSION` and a `t4_match_accept`
 threshold: nothing re-runs on existing stores. `E3_NORMALIZER_VERSION` and all

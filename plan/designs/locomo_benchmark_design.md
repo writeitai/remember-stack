@@ -10,9 +10,9 @@ and [superseded protocol history](../analysis/locomo-protocol-history-through-v3
 
 > **D166 amendment (binding; implementation in progress).** Identity convergence
 > leaves the ingestion stages and becomes a periodic job whose merges change stored
-> identity when auto-merge is on. The next protocol identity after `full-v46` runs
+> identity when auto-merge is on. The next protocol identity after `full-v47` runs
 > with auto-merge on and adds the identity settlement step in
-> [§5.1](#51-identity-settlement-d166); `full-v46` stays the executable protocol until
+> [§5.1](#51-identity-settlement-d166); `full-v47` stays the executable protocol until
 > the implementation introduces that identity. Contract:
 > [periodic identity convergence](periodic_identity_convergence_design.md).
 
