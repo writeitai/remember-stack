@@ -8904,6 +8904,9 @@ before object operations.
 Online migrations set a short lock wait for the migration session, including
 autocommit statements. On SQLSTATE `55P03`, the runner closes the attempt and
 retries with bounded backoff from the database's committed Alembic revision.
+*Amended by D166 (2026-12-02):* a deadlock (`40P01`) is retried the same way; a
+transactional revision that takes `ACCESS EXCLUSIVE` on several tables can meet
+live writers in a lock cycle, and it rolls back whole.
 D160's compatibility rule and D153's concurrent-index recovery still apply.
 
 **Why.** A corpus reader holding a transaction during object I/O keeps table
@@ -9331,7 +9334,7 @@ retirement; fact consolidation after merges. Jev latency remains to be measured.
 
 ## D167. Conservative recognition: split early, merge late
 
-> **Amended 2026-12-02 (with D166's autonomous-identity amendment; lead decision).**
+> **Amended 2026-12-02 (with D166's autonomous-identity amendment).**
 > The binding contract value for rows derived from explicit decisions is named
 > `explicit`, not `human`, and their partial index is `ix_resdec_explicit`, not
 > `ix_resdec_human`. Only names change, before anything was built: `explicit` names the

@@ -1,6 +1,6 @@
 # Postgres Schema Design — the Plane-E Spine
 
-> **D166 amendment (2026-11-30, amended 2026-12-02; binding, implementation in progress).** Identity
+> **Amended by D166 (2026-12-02); delivery state in the [plan](../plans/periodic_identity_convergence.md).** Identity
 > convergence adds `identity_check_requests`, `identity_pair_verdicts`,
 > `identity_convergence_generations` and `merge_consolidation_items`, the
 > `consolidated_into`/`reopened_unmerge` adjudication outcomes, the `pair_different`
@@ -910,7 +910,7 @@ CREATE TABLE resolution_exclusions (
   deployment_id   uuid NOT NULL REFERENCES deployments,
   entity_id_low   uuid NOT NULL,               -- least(a,b) — canonical ordering keeps the pair unique
   entity_id_high  uuid NOT NULL,               -- greatest(a,b)
-  reason          text,                        -- why they are known-distinct (evidence / reviewer note)
+  reason          text,                        -- why they are known-distinct: automatic rows record ids, versions and the probability; explicit rows a fixed content-free string naming the decision (D166 §8.4); forget clears it
   created_by      decision_actor NOT NULL,     -- auto | human (an explicit decision recorded by a principal)
   basis           resolution_exclusion_basis NOT NULL, -- D99/D100 historical recognition rows, human (explicit decision), or pre-D99 binary legacy; D166: pair_different from the identity_pair_verdicts row of the same pair; D167 recognition writes none
   principal_id    uuid,                        -- D166: the trusted principal of an explicit decision; NULL when attribution was untrusted or absent, before principals were recorded, or after the principal was deleted
@@ -1211,8 +1211,8 @@ CREATE TABLE merge_consolidation_items (
 CREATE INDEX ix_merge_consolidation_due
   ON merge_consolidation_items (deployment_id, retry_after, created_at, merge_id)
   WHERE completed_at IS NULL AND parked_at IS NULL;
-CREATE INDEX ix_merge_consolidation_reversal_due
-  ON merge_consolidation_items (deployment_id, retry_after, reversal_requested_at, merge_id)
+CREATE INDEX ix_merge_consolidation_reversal_due   -- newest completed first (D166 §8.5.4)
+  ON merge_consolidation_items (deployment_id, completed_at DESC, merge_id, fact_kind, fact_id)
   WHERE reversal_requested_at IS NOT NULL AND reversed_at IS NULL AND parked_at IS NULL;
 
 -- ─────────────────────────────────────────────────────────────────────────

@@ -1,7 +1,6 @@
 # Registries Design — Entity Resolution, Ontology, Governance
 
-> **D166 amendment (2026-11-30, amended 2026-12-02; binding, implementation in
-> progress).** Post-hoc
+> **Amended by D166 (2026-12-02); delivery state in the [plan](../plans/periodic_identity_convergence.md).** Post-hoc
 > identity convergence is a periodic job: changed entities are queued when their
 > profile changes, candidate pairs are nominated by spelling and profile vector, and
 > Jev decides `same` / `different` / `insufficient`, with every verdict cached in a pair

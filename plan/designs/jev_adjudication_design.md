@@ -282,9 +282,11 @@ To preserve the strict architectural separation where `spine` never imports
    On the direct `typesafe` route, if `TypeSafeSettings.api_key` is missing or
    blank, `TypeSafeSystemOneClient.__init__` raises `ConfigurationError`; on the
    `openrouter` route the same check applies to the deployment's OpenRouter
-   key. The key check runs when a Jev handler builds its client, not when the
-   profile is built; the profile-time checks cover routing and retention
-   (`validate_systemone_routing`).
+   key. The client's key check runs when a Jev handler builds its client; the
+   profile-time checks cover routing and retention
+   (`validate_systemone_routing`), and on the `openrouter` route the key is
+   already present by then, because the `OpenRouterSettings` the profile
+   resolves require it (item 4).
 3. **Spine (`src/rememberstack/spine/fact_adjudication.py`):**
    `FactAdjudicator.__init__` accepts:
    - `engine: Engine`
@@ -301,8 +303,12 @@ To preserve the strict architectural separation where `spine` never imports
    the deployment's OpenRouter settings, and keeps those checked settings. A
    route that is not configured or fails the routing or ZDR check, or (D166) an
    identity `jev_release` that cannot be mapped to the route's wire id, refuses
-   the profile whichever fact engine is selected; the API key is not part of
-   this check (it is checked when a handler builds its client, below).
+   the profile whichever fact engine is selected. The API key depends on the
+   route: the deployment's OpenRouter settings are resolved at build on every
+   route (they carry the ZDR policy) and `OpenRouterSettings` requires its
+   key, so on the default `openrouter` route a missing key refuses the build;
+   on the direct `typesafe` route `TypeSafeSettings.api_key` is checked only
+   when a handler builds its client (below).
    Both fact handlers use them: if the engine or the prompt-fallback flag in
    the environment differs from the checked values, building a handler raises
    `ConfigurationError`. The `normalize_relations` handler always wires the
@@ -311,8 +317,10 @@ To preserve the strict architectural separation where `spine` never imports
    the resolver; for `jev` the fact handlers receive
    `build_systemone_provider(settings=<checked TypeSafeSettings>,
    openrouter=<the deployment's OpenRouterSettings>)`, which may add the
-   backup, as `systemone_provider`. The selected route's API key is checked
-   when a handler builds its client, not when the profile is built. Readiness
+   backup, as `systemone_provider`. The `typesafe` route's API key is checked
+   when a handler builds its client, not when the profile is built; the
+   `openrouter` route's key is required when the profile resolves its
+   OpenRouter settings. Readiness
    reports `systemone_route` (when not `typesafe`) with either fact engine;
    `systemone_backup*` describes fact adjudication only.
 

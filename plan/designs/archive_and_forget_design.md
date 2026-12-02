@@ -196,7 +196,11 @@ success, so a sweep can be interrupted and run again at any point.
      snapshot hash (which hold its world dates and claim ids) are cleared, the outcome becomes
      `erased`, and the row stops being pending work. The item records
      `reversal_result = erased`, which an unmerge of that merge reports in either order;
-     no review item is raised. Principal attribution (ingest versions, and D166's
+     no review item is raised. D166 pair verdict rows (`identity_pair_verdicts`) whose low
+     or high entity the sweep retires are deleted: their profile hashes and probabilities
+     describe the forgotten profile, and the pair can never be asked again. They are
+     locked in pair order before any exclusion row the sweep touches (D166 §12); a
+     reversal event's `kept_supersessions` entries that name an erased fact are stripped. Principal attribution (ingest versions, and D166's
      `principal_id` on explicit cannot-links and merge events) is not document content and
      is not touched by a document forget; deleting a principal nulls every such reference
      (ingest principal design §2.5).

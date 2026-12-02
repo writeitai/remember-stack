@@ -1,6 +1,6 @@
 # Entity identity and retrieval — design (binding)
 
-> **D166 amendment (2026-11-30, amended 2026-12-02; binding, implementation in progress).** Post-hoc
+> **Amended by D166 (2026-12-02); delivery state in the [plan](../plans/periodic_identity_convergence.md).** Post-hoc
 > identity convergence no longer runs when a profile is published. The profile
 > refresher records each active entity whose published profile changed in a
 > needs-identity-check set, and a periodic job nominates candidate pairs by spelling

@@ -8,7 +8,7 @@ and [image-input parity analysis](../analysis/locomo_image_input_parity_20261110
 and [unpublished-branch audit](../analysis/locomo_unpublished_branch_audit_20261111.md)
 and [superseded protocol history](../analysis/locomo-protocol-history-through-v38.md).
 
-> **D166 amendment (binding; implementation in progress).** Identity convergence
+> **Amended by D166 (2026-12-02); delivery state in the [plan](../plans/periodic_identity_convergence.md).** Identity convergence
 > leaves the ingestion stages and becomes a periodic job whose merges change stored
 > identity when auto-merge is on. The next protocol identity after `full-v47` runs
 > with auto-merge on and adds the identity settlement step in

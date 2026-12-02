@@ -142,7 +142,10 @@ waits for review.
   TypeScript contract), so nothing is removed from the public surface.
 - **Setup** (§9): every setup retires, unconditionally and idempotently, every pending
   or deferred `merge_cluster` item (HAC-era and `identity_pair`) and ripple
-  `split_cluster` item; generation seeding as before. Bump
+  `split_cluster` item; enqueues a slot whenever unparked identity work exists,
+  generation change or not (work a dead-lettered slot stranded resumes at the next
+  start); generation seeding as before. Forget deletes the verdict rows of entities it
+  retires (§12). Bump
   `IDENTITY_CONVERGENCE_VERSION` for the new outcome semantics.
 - **Member-local profile retirement** (§13): the refresher keeps profiles on active
   roots and clears merged rows without provider calls, and `apply_merge` clears the
@@ -172,16 +175,17 @@ waits for review.
   error (§7.3); heal embedding outages back off without counting and never park, only
   refusals count (§4.2, §4.3); one failure code per request and run (§4.3); the final
   check ignores prepared transactions (§4.1).
+- **Migration runner retries deadlocks** (§8.4, D161 amendment): `spine/migrations/env.py`
+  retries SQLSTATE `40P01` exactly as it retries `55P03` — end the attempt, close the
+  session, retry from the last committed revision with the same backoff — so a
+  transactional revision or downgrade that meets a live merge transaction in a lock
+  cycle rolls back whole and runs again; test: design §15 item 23's paused-merge case.
 - **Migrations** (§8.4; D160-safe additions, D161 lock timeout and retry), two
   revisions like `0084`/`0085`: (1) transactional — `principal_id uuid` on
   `resolution_exclusions` and `merge_events` with foreign keys to `ingest_principals`
   `ON DELETE SET NULL (principal_id)` and the principal checks, and the outcome
   columns on `identity_pair_verdicts` with their checks and the outcome/guard check,
   every constraint added `NOT VALID` and never validated (exactly as `p9_21_0042`),
-  its statements grouped by table and taken in §12 writer order (`merge_events`,
-  `identity_pair_verdicts`, `resolution_exclusions`, `review_queue`, then the
-  comment-only tables) — the downgrade's fencing locks too — because the runner retries
-  `55P03` but not `40P01`,
   plus the catalog comments exactly as the schema design changes them (design §8.4
   lists them: the new and the re-described columns, and the `resolution_exclusions`,
   `identity_pair_verdicts` and `review_queue` table comments), so the catalog contract
@@ -225,8 +229,11 @@ waits for review.
   reversed merge's folds and caps and on the folds and caps touching the detached
   subtree of the component's other merges that cross its boundary — never of a merge
   wholly inside it —, deletes the matching open items, enqueues a slot),
-  then per-item reversals with single-fact repairs; the job drains requested
-  reversals (§8.5.4).
+  then per-item reversals with single-fact repairs, over the whole requested set
+  newest completed first, an item waiting while a newer unfinished one touches its
+  facts; unmerge runs the whole set before returning and the job drains the rest in
+  the same order through `ix_merge_consolidation_reversal_due` keyed on
+  `completed_at DESC` (§8.5.4).
 - Forget sweep step 1 erases (scrubs to a terminal `outcome = erased`,
   `reversal_result = erased`, scoped to the sweep's `_MERGE_COMPONENT` merges)
   consolidation items touching the forgotten document; no review row in any order
@@ -257,7 +264,8 @@ waits for review.
   cannot-link and merge event; untrusted or absent attribution stores NULL and is not
   rejected. No principal is derived from the credential. The principal upsert runs in
   its own transaction before the decision takes the identity epoch (design §12).
-  Responses carry `principal_id`; `kind` and `external_ref` only for write authority.
+  Identity responses carry `principal_id` only; the principal's `kind` and
+  `external_ref` are read through the ingest-principal read path, never returned here.
 - `ix_merge_events_recent` on `merge_events (deployment_id, decided_at DESC, merge_id
   DESC)`, built `CONCURRENTLY` (plain table).
 - Tests: design §15 items 11(c) and 21 and the client/parity contract checks.
