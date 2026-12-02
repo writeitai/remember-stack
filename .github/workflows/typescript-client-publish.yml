@@ -84,7 +84,6 @@ jobs:
           retention-days: 7
 
   publish:
-    if: ${{ !inputs.bootstrap }}
     needs: pack
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -102,27 +101,10 @@ jobs:
           name: typescript-client-npm
           path: package-artifact
       - name: Publish with npm trusted publishing and provenance
+        if: ${{ !inputs.bootstrap }}
         run: npm publish ./package-artifact/rememberdev-client-*.tgz --access public --ignore-scripts --provenance
-
-  bootstrap:
-    if: inputs.bootstrap
-    needs: pack
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
-    environment: npm-publish
-    permissions:
-      id-token: write
-    steps:
-      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
-        with:
-          node-version: ${{ env.NODE_VERSION }}
-          package-manager-cache: false
-          registry-url: https://registry.npmjs.org
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
-        with:
-          name: typescript-client-npm
-          path: package-artifact
       - name: Stage the first npm release with provenance
+        if: inputs.bootstrap
         env:
           NODE_AUTH_TOKEN: ${{ secrets.NPM_BOOTSTRAP_TOKEN }}
         run: |
