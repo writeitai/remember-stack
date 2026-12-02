@@ -133,9 +133,9 @@ waits for review.
   review items: remove `_flag_ripple` and its `split_cluster` writes. Forget's
   merge-event scrub strips `kept_supersessions` entries that name a fact it erases
   (design §12, test 17's case). Its consolidation
-  reversals — of the reversed merge and of the component's other merges that cross
-  the detached subtree's boundary and touch it (§8.4, §8.5.4) — have nothing to act on
-  until slice 3 creates consolidation items. Automatic writers never rewrite an
+  reversals — of the reversed merge's own items only (§8.4, §8.5.4) — and the
+  `kept_by_other_merges` record have nothing to act on until slice 3 creates
+  consolidation items. Automatic writers never rewrite an
   explicit row, effective or retired. The HTTP, CLI and MCP surface is slice 4.
 - **Remove `ReviewQueue.decide_merge`** and its `merge_cluster` handling. No public
   surface calls it (checked: no HTTP route, CLI command, MCP tool, Python SDK method or
@@ -224,15 +224,13 @@ waits for review.
   recounts, window update with transcript, adjudication rows, single-fact projection
   repair with `invalidate_profiles = False`) under `application_block` on the incoming
   fact's subject root (§8.5.3).
-- Unmerge in two parts: the marker transaction (sets `reversal_requested_at` on the
-  reversed merge's folds and caps and on the folds and caps touching the detached
-  subtree of the component's other merges that cross its boundary — never of a merge
-  wholly inside it —, deletes the matching open items, enqueues a slot),
-  then per-item reversals with single-fact repairs, over the whole requested set
-  newest completed first, an item waiting while a newer unfinished one touches its
-  facts; unmerge runs the whole set before returning and the job drains the rest in
-  the same order through `ix_merge_consolidation_reversal_due` keyed on
-  `completed_at DESC` (§8.5.4).
+- Unmerge in two parts: the marker transaction (deletes the reversed merge's open
+  items, sets `reversal_requested_at` on its own completed folds and caps while
+  resetting `failed_attempts`, `last_error_code`, `retry_after` and `parked_at`,
+  records `kept_by_other_merges`, enqueues a slot), then per-item reversals of its own
+  items, newest completed first, with single-fact repairs; the job drains requested
+  reversals (§8.5.4). The item apply's side guard (§8.5.3 step 1) drops an open item
+  whose facts an unmerge of another merge detached (`dropped`, `side_detached`).
 - Forget sweep step 1 erases (scrubs to a terminal `outcome = erased`,
   `reversal_result = erased`, scoped to the sweep's `_MERGE_COMPONENT` merges)
   consolidation items touching the forgotten document; no review row in any order
@@ -240,9 +238,9 @@ waits for review.
   records `reversal_result = kept` instead of a review row.
 - `--until-settled` waits for open and parked items, requested reversals and
   pending, running or failed consolidation repairs, and fails on a dead-lettered one; `inspect` reports them.
-- Tests: design §15 PostgreSQL items 11(b), 15, 16 (including the earlier merge
-  inside an unmerged side, whose items stay untouched), 17 (consolidation-item erasure
-  in every order) and 18, and load test (c);
+- Tests: design §15 PostgreSQL items 11(b), 15, 16 (own-items-only reversal, the
+  retry-state reset, `kept_by_other_merges` and the side guard), 17
+  (consolidation-item erasure in every order) and 18, and load test (c);
   `test_reuse_lifecycle.py` stays green.
 
 ## 4. Agent surface

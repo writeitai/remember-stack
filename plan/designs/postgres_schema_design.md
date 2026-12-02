@@ -1211,8 +1211,8 @@ CREATE TABLE merge_consolidation_items (
 CREATE INDEX ix_merge_consolidation_due
   ON merge_consolidation_items (deployment_id, retry_after, created_at, merge_id)
   WHERE completed_at IS NULL AND parked_at IS NULL;
-CREATE INDEX ix_merge_consolidation_reversal_due   -- newest completed first (D166 §8.5.4)
-  ON merge_consolidation_items (deployment_id, completed_at DESC, merge_id, fact_kind, fact_id)
+CREATE INDEX ix_merge_consolidation_reversal_due
+  ON merge_consolidation_items (deployment_id, retry_after, reversal_requested_at, merge_id)
   WHERE reversal_requested_at IS NOT NULL AND reversed_at IS NULL AND parked_at IS NULL;
 
 -- ─────────────────────────────────────────────────────────────────────────

@@ -1349,9 +1349,9 @@ one root the two sides of the merge it reverses and their live root) in one asce
 `FOR NO KEY UPDATE` pass, then the exclusion rows in key order. It writes no
 mention-level resolution decision itself; only the snapshot replay of the merge a
 `keep_apart` reverses does, exactly as unmerge's does. After commit it does what
-unmerge and the merge phase do: `keep_apart` on one root runs the whole requested set of
-per-item consolidation reversals, newest completed first, as unmerge does (§8.5.4
-part 2), before returning, and both `keep_apart` on one
+unmerge and the merge phase do: `keep_apart` on one root runs the reversed merge's own
+requested per-item consolidation reversals, as unmerge does (§8.5.4 part 2), before
+returning, and both `keep_apart` on one
 root and `merge` refresh `profile_refresh_targets` of the affected roots outside the
 transaction with the base refresher (§8.2 step 5). A refresh or reversal that fails
 leaves queued work the job finishes (§4.2 step 2, §8.5.4): the roots are already
@@ -1360,7 +1360,8 @@ queued, and requested reversals are durable.
 **No free text.** An explicit decision carries no caller-written text: the explicit
 cannot-link's `reason` is a fixed, content-free string naming the decision
 (`explicit:keep_apart`, or `explicit:unmerge:{merge_id}`), and the merge event's
-`evidence` holds ids, the decision kind and, for a reversal, `kept_supersessions`. So
+`evidence` holds ids, the decision kind and, for a reversal, `kept_supersessions` and
+`kept_by_other_merges`. So
 there is nothing a caller wrote to bound, read back or erase.
 
 **Forward merge events and reversals.** `merge_events` holds both merges and their
@@ -1382,9 +1383,9 @@ nothing until the last check passes:
 2. a forward merge event that is already reversed returns the existing reversal
    (`already_reversed: true`), at the spine and at every surface, so a retried call is
    safe — this comes before the redirect checks, because a reversal already restored
-   the absorbed entity to `active`; like the first call, a retry then runs the requested
-   per-item reversals of the component that are still unfinished, newest completed
-   first (§8.5.4 part 2), before returning, and whatever still fails is finished by the
+   the absorbed entity to `active`; like the first call, a retry then runs this merge's own
+   requested per-item reversals that are still unfinished (§8.5.4 part 2) before
+   returning, and whatever still fails is finished by the
    job;
 3. for an unreversed forward merge event, a merge whose `absorbed_id` is not currently
    `status = merged` with `merged_into = survivor_id` (a retired or forgotten absorbed
@@ -1411,25 +1412,35 @@ the reversal separates their entities they stand again (§2, above).
 **One rule for every merge shape.** The reversed merge need not be the newest merge of
 its component, nor its survivor a root: a sibling merge (the anchor absorbed B, then
 C, and B is split off) and an interior merge (C into B, then B into A, and C is split
-off) are handled alike. Reversing a merge detaches the absorbed entity's subtree D: its
-members' redirects end at the absorbed entity again, and every other merge is left in
-place. Only consolidation that **crosses D's boundary** is undone: every unreversed
-item of a merge of the component that is not wholly inside D — whose survivor or
-absorbed entity lies outside D — and whose incoming fact or target fact touches D (its
-subject in D, or for an object-side item its object, §8.5.4) is reversed too, through
-the same requested-reversal mechanism (§8.5.4). A merge whose survivor and absorbed
-entity both lie inside D — an earlier merge within the detached side, such as C into B
-when B is then split off A — still stands, so its items stay as they are. A later fold that moved on, into a fact outside
-D, applications an earlier fold had moved off D is not followed; that chained case is
-the named residual of §8.5.4. The snapshot replay needs nothing else. Only an active root ever absorbs, so once the absorbed entity was redirected
-nothing more was merged into its subtree: D is exactly its closure at merge time, less
-anything split off since, and its redirects still end at it. The replay restores the
-absorbed entity's own snapshot mentions to it, whichever root their decisions point at
-now; mentions resolved to a root after the merge stay where they were decided, for
-every merge shape alike. The identity effects of reversals of different merges of one
-component — redirects, replayed mentions, cannot-links — commute: reversing C-into-B
-then B-into-A, or the other way round, ends in the same identity state. Their fact
-consolidation reversals do not always commute (the chained-fold residual, §8.5.4).
+off) are both reversible, by the same steps. Reversing a merge detaches the absorbed
+entity's subtree D: its members' redirects end at the absorbed entity again, and every
+other merge is left in place. Only active roots absorb, so once the absorbed entity
+was redirected nothing more was merged into its subtree: D is exactly its closure at
+merge time, less anything split off since, and its redirects still end at it. The
+snapshot replay restores the absorbed entity's own snapshot mentions to it, whichever
+root their decisions point at now; mentions resolved to a root after the merge stay
+where they were decided, for every merge shape alike.
+
+Fact consolidation is reversed for **the reversed merge's own items only** (§8.5.4).
+Another merge's items are never reversed by it, so no ordering across merges is
+needed. Two consequences are named residuals, reported rather than repaired:
+
+- **Sibling and interior merges.** A later merge's completed folds and caps that touched
+  a fact of D — C's fact folded into B's, or B's fact capped by C's — stay where they
+  are when B is split off. The reversal records them on its merge event
+  (`evidence.kept_by_other_merges`: merge id, fact kind and fact id of each), and the
+  merge list reports their number and merge ids on the reversed merge's entry (§10.1).
+  They are undone only if that later merge is itself reversed.
+- **Chained folds** (§8.5.4): the reversed merge's own item whose applications a later
+  fold moved on records `kept`.
+
+Unfinished items of other merges cannot fold a detached fact afterwards: an item's
+apply drops it when its facts are no longer on its merge's sides (§8.5.3 step 1).
+
+The identity effects of reversals of different merges of one component — redirects,
+replayed mentions, cannot-links — commute: reversing C-into-B then B-into-A, or the
+other way round, ends in the same identity state. Their fact consolidation does not
+always commute, because of the residuals above.
 
 **Forget-scrubbed snapshot.** Forget can scrub a merge event's membership snapshot to
 `{}` (it names mentions of the forgotten document). Unmerge and `keep_apart` still
@@ -1630,9 +1641,8 @@ CREATE INDEX ix_merge_consolidation_due
   ON merge_consolidation_items (deployment_id, retry_after, created_at, merge_id)
   WHERE completed_at IS NULL AND parked_at IS NULL;
 -- Pending reversals only: empty in steady state, never every completed item.
--- Requested reversals, read newest completed first (§8.5.4 part 2); retry_after is a filter.
 CREATE INDEX ix_merge_consolidation_reversal_due
-  ON merge_consolidation_items (deployment_id, completed_at DESC, merge_id, fact_kind, fact_id)
+  ON merge_consolidation_items (deployment_id, retry_after, reversal_requested_at, merge_id)
   WHERE reversal_requested_at IS NOT NULL AND reversed_at IS NULL AND parked_at IS NULL;
 ```
 
@@ -1683,7 +1693,18 @@ row insert, and `enqueue_fact_projection_repair` — in one transaction per item
    item that is the outside subject, e.g. Melanie, which also covers the candidates
    because they share that subject). Lock the item row `FOR UPDATE`, require
    `completed_at IS NULL`, and require its `merge_events` row to have `reversed_by IS
-   NULL`; otherwise drop the work (`outcome = dropped`). Revalidate the snapshot hash.
+   NULL`; otherwise drop the work (`outcome = dropped`). **Side guard:** require that the
+   merge still joins the item's facts — the incoming fact's subject (for an object-side
+   item, its object) is still on the item's recorded `incoming_side` (§8.5.1: the
+   absorbed side is the absorbed entity's current subtree, the survivor side the rest
+   of the closure of the survivor's live root), and, when the stored answer names a
+   target fact `Fk`, `Fk`'s subject (object, for an object-side item) is on the other
+   side, both within that one live root's closure. A fact whose entity was split off
+   since — an unmerge or `keep_apart` of another merge detached it — fails the guard:
+   the item completes as `dropped` with the reason `side_detached` in its transcript,
+   and nothing is written to the facts. `application_block` holds the identity epoch
+   shared, so no unmerge can move a side while the guard and the write run. Revalidate
+   the snapshot hash.
 2. **Fold:** re-point **every** application of the incoming fact — both stances, paged,
    no assertion cap — to `Fk`; recompute the touched evidence links and both facts'
    counts; with `window_action = use_incoming` at P ≥ 0.75, replace `Fk`'s window with
@@ -1730,43 +1751,31 @@ A failure keeps the item open under §4.3.
 1. **One short transaction** under `{deployment}:identity-epoch` exclusive: lock the
    `merge_events` row `FOR UPDATE`, require it to be an unreversed forward merge event
    (§8.4), replay the membership snapshot, write the reversal event (and, for unmerge,
-   its explicit cannot-link), and then, for the detached subtree D (§8.4, one rule for
-   every merge shape), with a fact *touching* D when its subject — or, for an
-   object-side item, its object — is in D:
-   - delete the reversed merge's **open** consolidation items, and every open item of
-     any other merge of the component that crosses D's boundary (its survivor or
-     absorbed entity outside D) whose incoming fact touches D;
-   - in one statement, set `reversal_requested_at = now()` on the reversed merge's
-     completed `folded` and `capped` items, and on every completed `folded` or `capped`
-     item, not yet requested, of any other merge of the component that crosses D's
-     boundary, whose incoming fact or recorded target fact touches D. Merges wholly
-     inside D (survivor and absorbed both in D) still stand; their items are not
-     touched;
+   its explicit cannot-link), and then, for **the reversed merge's own items only**:
+   - delete its **open** consolidation items;
+   - in one statement, set `reversal_requested_at = now()` on its completed `folded`
+     and `capped` items not yet requested, resetting their retry state for the new
+     work — `failed_attempts = 0`, `last_error_code = NULL`, `retry_after = now()`,
+     `parked_at = NULL` — so the reversal neither inherits the forward attempt's
+     failures (and parks early) nor reports its stale error code;
+   - record on the reversal event, as `evidence.kept_by_other_merges`, the completed
+     `folded` and `capped` items of the component's other merges that are not wholly
+     inside the detached subtree D and whose incoming or target fact touches D (its
+     subject in D, or for an object-side item its object): the sibling/interior
+     residual (§8.4), found from the live root through
+     `ix_merge_survivor`/`ix_merge_absorbed` and the item primary key's
+     `(deployment_id, merge_id)` prefix, ids only, nothing changed;
    - queue the live roots of both sides in `identity_check_requests`, and enqueue the
      next slot (it is a writer, §4.1).
 
-   The component's merges are found from the live root through
-   `ix_merge_survivor`/`ix_merge_absorbed`, and their items through the item primary
-   key's `(deployment_id, merge_id)` prefix, as forget's scope is (§8.5.5). An item's
-   apply holds the identity epoch shared through `application_block` (§8.5.3 step 1),
-   so it either finished before part 1 — its item is then completed and covered above
-   — or starts after it and finds its item deleted, its merge reversed, or its
-   snapshot (which includes the candidates, read from the sides as they now are)
-   changed. No item of the reversed merge, and no item that would fold a fact of D,
-   can complete after this commits. Items with `outcome = erased` (§8.5.5) have no step to reverse; they
-   already carry `reversal_result = erased`.
-2. **Bounded per-item reversals**, newest completed item first **across the whole
-   requested set** — the reversed merge's own items and the cross-boundary items of the
-   component's other merges alike, ordered by `completed_at DESC` (then the item key) —
-   each in its own transaction, idempotent through `reversed_at`. The order matters
-   because a fold or cap reversal restores a fact's window only while the window is
-   still the one that item wrote: an older item reversed before a newer one that
-   changed the same fact afterwards would find the newer window, record `kept`, and the
-   newer reversal would then restore the older item's window instead of the original.
-   So, whoever runs it, an item's reversal also **waits** while a newer requested
-   reversal that is unfinished touches one of its facts (its incoming fact or target
-   fact); it is skipped for now, not failed. After part 1 the detached subtree and
-   the rest of the component are separate closures again, and a fold reversal changes
+   Because an item's apply locks its row and re-checks `reversed_by` and its sides
+   (§8.5.3 step 1) under the identity epoch held shared, no item of the reversed merge
+   can complete after this commits, and no other merge's unfinished item can fold or
+   cap a fact of D. Items with `outcome = erased` (§8.5.5) have no step to reverse;
+   they already carry `reversal_result = erased`.
+2. **Bounded per-item reversals** of the merge's own items, newest completed item
+   first, each in its own transaction, idempotent through `reversed_at`. After part 1
+   the detached subtree and the rest of the component are separate closures again, and a fold reversal changes
    facts of both (it reopens the
    incoming fact and takes applications back from `Fk`), so one root's lock is not
    enough. Each reversal transaction takes `{deployment}:identity-epoch` in shared mode
@@ -1797,33 +1806,28 @@ A failure keeps the item open under §4.3.
      merge_consolidation`), including facts of an outside subject such as Melanie, so
      labels and profiles follow.
 
-   Unmerge runs the **whole set part 1 requested** — its own merge's items and those of
-   the component's other merges (one rule for every merge shape, §8.4) — in that order
-   before returning; a retry does the same for whatever is still unfinished. Its
-   response counts only its own merge's items (below). Whatever is left — the call was
-   interrupted, or a reversal failed — is a *requested reversal*: the job drains due
-   ones from `ix_merge_consolidation_reversal_due` in `completed_at DESC` order, under
-   the same wait rule, with the same backoff and parking as other work (§4.3); an item
-   whose newer sibling is backing off or parked therefore waits for it, and the §4.1 final check counts it, so the slot enqueued in part 1 (or any
-   later one) finishes it even on an idle deployment. Every entry of the merge list
-   (§10.1) that has any item with a `reversal_result` or a requested reversal — whether the merge itself was
-   reversed or another merge's reversal requested its items — reports the counts of
-   its items by `reversal_result`: `restored`, `kept` and `erased`, where `erased`
-   counts the items forget erased before a reversal of them finished, whatever they
-   had decided, and `pending`, the items whose reversal is requested and not yet
-   finished (`reversal_requested_at` set, `reversed_at` NULL). The unmerge response
-   reports the same four counts for the unmerged merge's own items only, so a caller
-   can tell "restored" from "not yet done": `pending > 0` means the job is still
-   finishing reversals. So a caller can see what an unmerge could not restore without any
-   review item.
+   Unmerge runs these reversals before returning; a retry runs whatever of them is
+   still unfinished. Whatever is left — the call was interrupted, or a reversal failed
+   — is a *requested reversal*: the job drains it from
+   `ix_merge_consolidation_reversal_due` with the same backoff and parking as other
+   work (§4.3), and the §4.1 final check counts it, so the slot enqueued in part 1 (or
+   any later one) finishes it even on an idle deployment. The unmerge response and the
+   reversed merge's entry in the merge list (§10.1) report the counts of its items by
+   `reversal_result` — `restored`, `kept` and `erased`, where `erased` counts the items
+   forget erased before a reversal of them finished, whatever they had decided — and
+   `pending`, the items whose reversal is requested and not yet finished
+   (`reversal_requested_at` set, `reversed_at` NULL), so a caller can tell "restored"
+   from "not yet done". The same entry reports the sibling/interior residual: the
+   number of `kept_by_other_merges` items and their merge ids. So a caller can see what
+   an unmerge could not restore without any review item.
 
 **Residual: chained folds.** Folds can chain across the merges of one component:
 merge 1 folds B's fact `fB` into A's fact `fA`, and merge 2 then folds `fA`, which now
 carries B's applications, into Z's fact `fZ`. Unmerging merge 1 requests merge 1's
 item; its fold step finds the recorded applications on `fZ` rather than `fA`, is not
 forced, and the item records `kept`, naming merge 2's consolidation decision in its
-transcript. Merge 2's item is not requested, because neither its incoming fact `fA`
-nor its target `fZ` touches the detached subtree. B's applications therefore stay on
+transcript. Merge 2's item is not requested: a reversal covers its own merge's items
+only (§8.4). B's applications therefore stay on
 Z's fact (whose window may be `fB`'s, carried through `fA`) until merge 2 is itself
 reversed, which moves them back to `fA`, not to `fB`, which stays closed; reversing
 merge 2 first and merge 1 second restores both, so the end state depends on the order.
@@ -2033,7 +2037,7 @@ exist for an agent or person who knows better.
 
 | Operation | HTTP | CLI | MCP tool | Authority |
 |---|---|---|---|---|
-| List recent merges (newest first; survivor, absorbed, `decided_by`, principal, `decided_at`, `p_same`, guard facts, its reversal if any, and, whenever any of its consolidation items has a `reversal_result` or a requested reversal, the `restored`/`kept`/`erased`/`pending` item counts (§8.5.4)) | `GET /identity/merges` | `remember identity merges` | `list_identity_merges` | read |
+| List recent merges (newest first; survivor, absorbed, `decided_by`, principal, `decided_at`, `p_same`, guard facts, its reversal if any, and for a reversed merge its own items' `restored`/`kept`/`erased`/`pending` counts and the number and merge ids of its `kept_by_other_merges` (§8.4, §8.5.4)) | `GET /identity/merges` | `remember identity merges` | `list_identity_merges` | read |
 | Unmerge one merge event | `POST /identity/merges/{merge_id}/unmerge` | `remember identity unmerge MERGE_ID` | `unmerge_identity` | write |
 | Decide a pair (`merge` or `keep_apart`) | `POST /identity/pairs/decision` with `{entity_a, entity_b, decision}` | `remember identity decide ENTITY_A ENTITY_B --merge\|--keep-apart` | `decide_identity_pair` | write |
 
@@ -2293,10 +2297,10 @@ including `guard_merged` and current `guard_refused` pairs by guard.
   - Forget's existing scrubs (merge-event evidence, exclusion reasons) cover the other
     rows; explicit decisions store no caller-written text (§8.4). They never clear `merge_events.reversed_by`, which is how a reversal is recognised
     (§8.4). The merge-event scrub is extended to reversal events whose
-    `evidence.kept_supersessions` names a fact the sweep erases, even when the event
-    touches none of the forgotten document's entities or mentions: the sweep strips
-    exactly those entries (a closed or superseding fact id it erases), keeping the
-    others, so no record points at erased content. The events are found by a
+    `evidence.kept_supersessions` or `evidence.kept_by_other_merges` names a fact the
+    sweep erases, even when the event touches none of the forgotten document's entities
+    or mentions: the sweep strips exactly those entries (an entry naming a fact id it
+    erases), keeping the others, so no record points at erased content. The events are found by a
     containment probe on the erased fact ids, restricted to the merges of the sweep's
     `_MERGE_COMPONENT` and their reversals. Merge events written here carry empty `trigger_lemmas`.
 
@@ -2604,15 +2608,14 @@ arithmetic; the release → wire-model mapping for both System One routes.
     job does not re-merge an unmerged pair; a non-explicit row with a principal is
     refused by the check; deleting a principal nulls `principal_id`.
     (b) Consolidation: `keep_apart` on one root and unmerge run the reversed merge's
-    consolidation reversals after commit, and reversing a sibling or interior merge
-    also reverses the component's other merges' items touching the detached subtree
-    (item 16).
+    own consolidation reversals after commit, and reversing a sibling or interior
+    merge records the other merges' items touching the detached subtree in
+    `kept_by_other_merges` without changing them (item 16).
     (c) Surface: the merge list shows forward events only, with their reversals, and
-    reports `restored`/`kept`/`erased`/`pending` counts on every entry with a reversed
-    item — an unreversed merge whose items a sibling's unmerge requested included —
-    while the unmerge response counts only its own merge's items (though it runs the
-    whole requested set), with `pending` for
-    the requested reversals not yet finished; `already_reversed: true` over every
+    reports on a reversed merge's entry its own items' `restored`/`kept`/`erased`/
+    `pending` counts and the number and merge ids of its `kept_by_other_merges`; the
+    unmerge response carries the same counts, with `pending` for the requested
+    reversals not yet finished; `already_reversed: true` over every
     surface; a decision request carrying any free-text field is refused by the schema.
 12. Every setup retires every pending or deferred `merge_cluster` item (HAC-era and
     `identity_pair`) and ripple `split_cluster` item, idempotently, and reseeds on a
@@ -2639,18 +2642,16 @@ arithmetic; the release → wire-model mapping for both System One routes.
     subject and a consolidation item serialize through `application_block`; repairs are
     single-fact `label_relation` rows that keep profiles.
 16. Unmerge: the first transaction deletes open items, marks completed folds and caps
-    `reversal_requested_at` and enqueues a slot, and an in-flight item apply then drops
-    its work; **order:** M1 (A absorbs B) completes I1, which changes B's fact `fB`'s
-    window W0 → W1, then M2 (A absorbs C) completes I2, which changes `fB`'s window
-    W1 → W2; unmerging M1 requests I1 and I2 and reverses I2 first, then I1, restoring
-    W2 → W1 → W0 with both items `restored` — whether unmerge runs them, a retry runs
-    them, or the job drains them, and also when I2's reversal first fails and backs off
-    (I1 waits for it); reversing a sibling or interior merge also deletes the open items and
-    requests the reversal of the completed folds and caps of the component's other
-    merges that cross the detached subtree's boundary and whose incoming or target fact
-    touches it, and leaves their other items in place; unmerging a merge whose absorbed
-    side holds an earlier merge (C into B, then B into A, then unmerge B from A) leaves
-    the earlier merge's items — folds of C's facts into B's — untouched; completed folds and caps reverse in per-item transactions while ingestion
+    `reversal_requested_at` on its own items only, resetting `failed_attempts`,
+    `last_error_code`, `retry_after` and `parked_at` (an item that failed seven times
+    before completing reverses with a full set of attempts and no stale error code),
+    and enqueues a slot, and an in-flight item apply then drops its work; reversing a
+    sibling merge (A absorbs B, then C; B split off) reverses only its own items and
+    leaves the other merge's items unchanged, recording its completed folds and caps
+    that touch B's facts in `kept_by_other_merges`; **side guard:** an open item of the
+    other merge whose incoming fact (or chosen target) is B's completes as `dropped`
+    with `side_detached` and writes nothing to the facts, also when it was taken just
+    before the unmerge committed and applies just after; completed folds and caps reverse in per-item transactions while ingestion
     continues, reopening the original facts with `reopened_unmerge` and queueing
     single-fact repairs, including an outside subject's relation; a fact changed later
     is not forced and its item records `reversal_result = kept`; a fold
@@ -2668,8 +2669,8 @@ arithmetic; the release → wire-model mapping for both System One routes.
     the unmerge response and the merge list; forget after a finished unmerge erases the
     item's content (`outcome = erased`) and keeps the finished `reversal_result`
     (`restored` or `kept`); no review row is written in any order. Forget of a
-    document whose fact is named in a reversal event's `kept_supersessions` strips that
-    entry and keeps the others. Forget that retires an entity deletes every
+    document whose fact is named in a reversal event's `kept_supersessions` or
+    `kept_by_other_merges` strips that entry and keeps the others. Forget that retires an entity deletes every
     `identity_pair_verdicts` row naming it, low or high. A parked item that is erased
     stops being reported as parked.
 18. Settle: `--until-settled` waits for pending, running and failed consolidation

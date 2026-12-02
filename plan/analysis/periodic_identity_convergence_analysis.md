@@ -573,10 +573,14 @@ alternatives; each line names the choice and why.
   standing: a retired explicit link binds again whenever its entities lie in different
   closures. Reinstatement writes missed entities split off earlier, could re-effect a
   link inside a closure a later merge joined, and raced with automatic rewrites.
-- **LIFO-only unmerge vs one uniform rule.** One rule for every merge shape, reversing
-  only consolidation that crosses the detached subtree's boundary: LIFO would refuse
-  the common sibling case the star rule produces, and boundary selection leaves merges
-  wholly inside the detached side standing.
+- **LIFO-only unmerge vs reversing any merge.** Any merge is reversible, sibling and
+  interior alike: LIFO would refuse the common sibling case the star rule produces.
+  Its fact consolidation scope is kept to the reversed merge's own items. A rule that
+  also reversed other merges' items touching the detached side was weighed and
+  rejected: it needs newest-first ordering across merges, a wait rule behind backing-off
+  or parked siblings and a monotonic completion order, while an item apply's side guard
+  already stops new wrong folds; what stays (completed folds of later merges) is a
+  named, reported residual.
 - **Retire `pair_different` links at reseed vs a standing predicate.** A standing
   predicate read at nomination: the reseed write violated the retirement check, missed
   rows written before outcomes existed and inverted the lock order; the predicate
