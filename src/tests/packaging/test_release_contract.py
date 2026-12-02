@@ -91,7 +91,9 @@ def test_release_preparation_uses_app_identity_and_only_opens_the_pr() -> None:
     )
     assert "actions/create-github-app-token@" in workflow
     assert "REMEMBER_RELEASE_AUTOMATION_APP_ID" in workflow
-    assert "REMEMBER_RELEASE_AUTOMATION_APP_PRIVATE_KEY" in workflow
+    assert "umc-release-automation-github-app-private-key" in workflow
+    assert "private-key: ${{ steps.app-key.outputs.pem }}" in workflow
+    assert "secrets.REMEMBER_RELEASE_AUTOMATION_APP_PRIVATE_KEY" not in workflow
     assert "if: github.ref == 'refs/heads/main'" in workflow
     assert "ref: main" in workflow
     assert "GH_TOKEN: ${{ steps.app-token.outputs.token }}" in workflow
