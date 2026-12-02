@@ -97,13 +97,44 @@ client and MCP `ingest` tool send a hint taken from the extension ([the full
 table](/docs/guides/ingest-files#the-mime-type)). A file whose extension
 does not say what it is needs the type passed explicitly:
 
-```python
-client.ingest("notes/standup", mime="text/markdown")
-```
+<ClientTabs>
+
+<ClientTab client="cli">
 
 ```bash
 remember ingest notes/standup --mime text/markdown
 ```
+
+</ClientTab>
+
+<ClientTab client="python">
+
+```python
+client.ingest("notes/standup", mime="text/markdown")
+```
+
+</ClientTab>
+
+<ClientTab client="typescript">
+
+```typescript
+await client.ingestFile({ filePath: 'notes/standup', mime: 'text/markdown' });
+```
+
+</ClientTab>
+
+<ClientTab client="curl">
+
+```bash
+curl -fsS "$REMEMBER_API_URL/ingest" \
+  --url-query 'filename=standup' --url-query 'mime=text/markdown' \
+  -H "Authorization: Bearer $REMEMBER_API_KEY" \
+  -H 'Content-Type: application/octet-stream' --data-binary @notes/standup
+```
+
+</ClientTab>
+
+</ClientTabs>
 
 ## Conversations
 

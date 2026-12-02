@@ -28,6 +28,18 @@ views and columns is in [Query space memory_v1](/docs/reference/query-space).
 
 Ask the deployment what it has:
 
+<ClientTabs>
+
+<ClientTab client="cli">
+
+```bash
+remember query space --pattern 'facts_*'
+```
+
+</ClientTab>
+
+<ClientTab client="python">
+
 ```python
 import remember
 
@@ -40,6 +52,31 @@ for view in space["views"]:
         print(f"  {name} {sql_type}{'' if nullable else ' not null'}")
 ```
 
+</ClientTab>
+
+<ClientTab client="typescript">
+
+```typescript
+import { Client } from '@rememberdev/client';
+
+const client = Client.fromEnv();
+const space = await client.describeQuerySpace({ pattern: 'facts_*' });
+console.log(space.views);
+```
+
+</ClientTab>
+
+<ClientTab client="curl">
+
+```bash
+curl -fsS "$REMEMBER_API_URL/query/space?pattern=facts_*" \
+  -H "Authorization: Bearer $REMEMBER_API_KEY"
+```
+
+</ClientTab>
+
+</ClientTabs>
+
 `describe_query_space(pattern=None, include_examples=False)` returns the
 schema name and version, a hash of the published surface, the views (each
 with `name`, `grain`, `row_key`, `comment`, `columns`), the function names,
@@ -50,26 +87,67 @@ queries](/docs/guides/saved-queries).
 
 To find where something lives, search the query space's descriptions:
 
+<ClientTabs>
+
+<ClientTab client="cli">
+
+```bash
+remember query search-space "contradiction" --k 5
+```
+
+</ClientTab>
+
+<ClientTab client="python">
+
 ```python
 for hit in client.search_query_space(query="contradiction", k=5):
     print(hit["kind"], hit["name"], "—", hit["purpose"])
 ```
 
-`k` is 1 to 25, default 10. Hits are views, functions, operations or
-examples.
+</ClientTab>
 
-CLI:
+<ClientTab client="typescript">
+
+```typescript
+const hits = await client.searchQuerySpace({ query: 'contradiction', k: 5 });
+for (const hit of hits) {
+  console.log(hit.kind, hit.name, hit.purpose);
+}
+```
+
+</ClientTab>
+
+<ClientTab client="curl">
 
 ```bash
-remember query space --pattern 'facts_*'
-remember query space --include-examples
-remember query search-space "contradiction" --k 5
+curl -fsS "$REMEMBER_API_URL/query/space/search?query=contradiction&k=5" \
+  -H "Authorization: Bearer $REMEMBER_API_KEY"
 ```
+
+</ClientTab>
+
+</ClientTabs>
+
+`k` is 1 to 25, default 10. Hits are views, functions, operations or
+examples.
 
 ## 2. Your first query
 
 `facts_current` holds every fact the memory holds true now, one row per
 fact:
+
+<ClientTabs>
+
+<ClientTab client="cli">
+
+```bash
+remember query sql 'SELECT fact_kind, fact_label, valid_from, valid_until, evidence_count FROM facts_current WHERE fact_label ~~* $1 ORDER BY evidence_count DESC LIMIT 20' \
+  --parameters '["%invoice exporter%"]'
+```
+
+</ClientTab>
+
+<ClientTab client="python">
 
 ```python
 result = client.open_query(
@@ -87,6 +165,37 @@ for row in result.rows:
 print("truncated:", result.truncated)
 ```
 
+</ClientTab>
+
+<ClientTab client="typescript">
+
+```typescript
+const result = await client.openQuery({
+  sql: "SELECT fact_kind, fact_label, valid_from, valid_until, evidence_count FROM facts_current WHERE fact_label ~~* $1 ORDER BY evidence_count DESC LIMIT 20",
+  parameters: ["%invoice exporter%"],
+});
+const names = result.columns.map(column => column.name);
+for (const row of result.rows) {
+  console.log(Object.fromEntries(names.map((name, i) => [name, row[i]])));
+}
+console.log('truncated:', result.truncated);
+```
+
+</ClientTab>
+
+<ClientTab client="curl">
+
+```bash
+curl -fsS "$REMEMBER_API_URL/query/sql" \
+  -H "Authorization: Bearer $REMEMBER_API_KEY" \
+  -H 'Content-Type: application/json' \
+  -d '{"sql": "SELECT fact_kind, fact_label, valid_from, valid_until, evidence_count FROM facts_current WHERE fact_label ~~* $1 ORDER BY evidence_count DESC LIMIT 20", "parameters": ["%invoice exporter%"]}'
+```
+
+</ClientTab>
+
+</ClientTabs>
+
 - Write parameters as `$1`, `$2`, … and pass them in `parameters`. Never
   paste values into the SQL text.
 - Cast a parameter when its type matters: `$1::uuid`, `$2::timestamptz`.
@@ -100,14 +209,6 @@ print("truncated:", result.truncated)
 and each column is a dict with `name`, `type` and `nullable`.
 `query_sql(sql=..., parameters=..., max_rows=...)` returns the same result
 as a plain dict.
-
-CLI (prints the result as JSON):
-
-```bash
-remember query sql \
-  "SELECT fact_label, evidence_count FROM facts_current WHERE fact_label ~~* \$1 LIMIT 20" \
-  --parameters '["%invoice exporter%"]'
-```
 
 MCP, for an agent:
 
@@ -126,6 +227,8 @@ The MCP server offers `query_sql`, `explain_sql`, `describe_query_space`,
 `run_saved_query` when the deployment serves SQL queries.
 
 ## 3. The views you will use most
+
+Use the client invocation above to run the SQL statements on this page.
 
 | View | One row per |
 |---|---|
@@ -242,6 +345,19 @@ result says how many were nominated, confirmed and dropped.
 
 Search joined to current state:
 
+<ClientTabs>
+
+<ClientTab client="cli">
+
+```bash
+remember query sql 'SELECT s.rank, c.claim_text, c.source_handle, c.asserted_at FROM semantic_claims($1, 20) AS s JOIN claims_live AS c ON c.claim_id = s.claim_id ORDER BY s.rank LIMIT 20' \
+  --parameters '["why did the billing migration slip"]'
+```
+
+</ClientTab>
+
+<ClientTab client="python">
+
 ```python
 result = client.open_query(
     "SELECT s.rank, c.claim_text, c.source_handle, c.asserted_at"
@@ -253,8 +369,53 @@ result = client.open_query(
 )
 ```
 
+</ClientTab>
+
+<ClientTab client="typescript">
+
+```typescript
+const result = await client.openQuery({
+  sql: "SELECT s.rank, c.claim_text, c.source_handle, c.asserted_at FROM semantic_claims($1, 20) AS s JOIN claims_live AS c ON c.claim_id = s.claim_id ORDER BY s.rank LIMIT 20",
+  parameters: ["why did the billing migration slip"],
+});
+console.log(result.rows);
+```
+
+</ClientTab>
+
+<ClientTab client="curl">
+
+```bash
+curl -fsS "$REMEMBER_API_URL/query/sql" \
+  -H "Authorization: Bearer $REMEMBER_API_KEY" \
+  -H 'Content-Type: application/json' \
+  -d '{"sql": "SELECT s.rank, c.claim_text, c.source_handle, c.asserted_at FROM semantic_claims($1, 20) AS s JOIN claims_live AS c ON c.claim_id = s.claim_id ORDER BY s.rank LIMIT 20", "parameters": ["why did the billing migration slip"]}'
+```
+
+</ClientTab>
+
+</ClientTabs>
+
 The graph functions take your deployment ID as their first argument. Every
-result carries it:
+result carries it. In the CLI and curl examples, replace the two example
+UUIDs with the returned deployment ID and the entity ID for John. In
+the SDK examples, use the `john_id` or `johnId` from
+[Anchor on entities](/docs/guides/agent-context#anchor-on-entities).
+
+<ClientTabs>
+
+<ClientTab client="cli">
+
+```bash
+remember query sql 'SELECT count(*) FROM documents_live'
+
+remember query sql 'SELECT hops, relation_ids, node_ids FROM graph_neighborhood($1::uuid, $2::uuid, 2) ORDER BY hops' \
+  --parameters '["12f27cf7-3145-454a-82fb-87ea64dd8912", "0b6f2d8e-5c1a-4e3b-9d7f-1a2b3c4d5e6f"]'
+```
+
+</ClientTab>
+
+<ClientTab client="python">
 
 ```python
 deployment_id = client.open_query("SELECT count(*) FROM documents_live")["deployment_id"]
@@ -264,6 +425,38 @@ neighbours = client.open_query(
     parameters=[deployment_id, str(john_id)],
 )
 ```
+
+</ClientTab>
+
+<ClientTab client="typescript">
+
+```typescript
+const { deployment_id } = await client.openQuery({ sql: 'SELECT count(*) FROM documents_live' });
+const neighbours = await client.openQuery({
+  sql: 'SELECT hops, relation_ids, node_ids FROM graph_neighborhood($1::uuid, $2::uuid, 2) ORDER BY hops',
+  parameters: [deployment_id, johnId],
+});
+```
+
+</ClientTab>
+
+<ClientTab client="curl">
+
+```bash
+curl -fsS "$REMEMBER_API_URL/query/sql" \
+  -H "Authorization: Bearer $REMEMBER_API_KEY" \
+  -H 'Content-Type: application/json' \
+  -d '{"sql": "SELECT count(*) FROM documents_live"}'
+
+curl -fsS "$REMEMBER_API_URL/query/sql" \
+  -H "Authorization: Bearer $REMEMBER_API_KEY" \
+  -H 'Content-Type: application/json' \
+  -d '{"sql": "SELECT hops, relation_ids, node_ids FROM graph_neighborhood($1::uuid, $2::uuid, 2) ORDER BY hops", "parameters": ["12f27cf7-3145-454a-82fb-87ea64dd8912", "0b6f2d8e-5c1a-4e3b-9d7f-1a2b3c4d5e6f"]}'
+```
+
+</ClientTab>
+
+</ClientTabs>
 
 The full argument lists are in [Query space
 memory_v1](/docs/reference/query-space).
@@ -327,12 +520,52 @@ ambiguity](/docs/guides/unknowns-and-ambiguity).
 
 ## 7. Check a query without running it
 
+<ClientTabs>
+
+<ClientTab client="cli">
+
+```bash
+remember query explain-sql 'SELECT fact_label FROM facts_current WHERE fact_label ~~* $1' \
+  --parameters '["%exporter%"]'
+```
+
+</ClientTab>
+
+<ClientTab client="python">
+
 ```python
 plan = client.explain_query(
     "SELECT fact_label FROM facts_current WHERE fact_label ~~* $1",
     parameters=["%exporter%"],
 )
 ```
+
+</ClientTab>
+
+<ClientTab client="typescript">
+
+```typescript
+const result = await client.explainQuery({
+  sql: "SELECT fact_label FROM facts_current WHERE fact_label ~~* $1",
+  parameters: ["%exporter%"],
+});
+console.log(result.rows);
+```
+
+</ClientTab>
+
+<ClientTab client="curl">
+
+```bash
+curl -fsS "$REMEMBER_API_URL/query/sql/explain" \
+  -H "Authorization: Bearer $REMEMBER_API_KEY" \
+  -H 'Content-Type: application/json' \
+  -d '{"sql": "SELECT fact_label FROM facts_current WHERE fact_label ~~* $1", "parameters": ["%exporter%"]}'
+```
+
+</ClientTab>
+
+</ClientTabs>
 
 `explain_query` (and `remember query explain-sql`) validates the statement
 and returns the database plan without executing it.
@@ -365,12 +598,52 @@ The error codes:
 | `execution_error`, `confirmation_failed` | 500 | Failed while running. |
 | `pg_unavailable`, `p1_unavailable`, `graph_unavailable`, `corpus_body_unavailable`, `generation_unavailable` | 503 | A store the query needs is not available. Retry later. |
 
+<ClientTabs>
+
+<ClientTab client="cli">
+
+```bash
+remember query sql 'DELETE FROM facts_current'
+```
+
+</ClientTab>
+
+<ClientTab client="python">
+
 ```python
 result = client.open_query("DELETE FROM facts_current")
 if result["termination_reason"] != "completed":
     print(result["termination_reason"], result["error_code"], result["error_message"])
     # rejected statement_not_allowed …
 ```
+
+</ClientTab>
+
+<ClientTab client="typescript">
+
+```typescript
+const result = await client.openQuery({
+  sql: "DELETE FROM facts_current",
+});
+if (result.termination_reason !== 'completed') {
+  console.log(result.termination_reason, result.error_code, result.error_message);
+}
+```
+
+</ClientTab>
+
+<ClientTab client="curl">
+
+```bash
+curl -fsS "$REMEMBER_API_URL/query/sql" \
+  -H "Authorization: Bearer $REMEMBER_API_KEY" \
+  -H 'Content-Type: application/json' \
+  -d '{"sql": "DELETE FROM facts_current", "parameters": []}'
+```
+
+</ClientTab>
+
+</ClientTabs>
 
 ## Next
 

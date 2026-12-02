@@ -314,12 +314,44 @@ Spend refusals (`401`, `403`, `423`, `503`) are listed in
 
 ### Example
 
+<ClientTabs>
+
+<ClientTab client="cli">
+
+```bash
+remember ingest billing-migration.md --source-kind notes --source-ref specs/billing-migration.md --versioning-mode living
+```
+
+</ClientTab>
+
+<ClientTab client="python">
+
+```python
+print(client.ingest("billing-migration.md", source_kind="notes", source_ref="specs/billing-migration.md", versioning_mode="living"))
+```
+
+</ClientTab>
+
+<ClientTab client="typescript">
+
+```typescript
+console.log(await client.ingestFile({ filePath: 'billing-migration.md', sourceKind: 'notes', sourceRef: 'specs/billing-migration.md', versioningMode: 'living' }));
+```
+
+</ClientTab>
+
+<ClientTab client="curl">
+
 ```bash
 curl -s -X POST "$REMEMBER_API_URL/ingest?filename=billing-migration.md&mime=text/markdown&source_kind=notes&source_ref=specs/billing-migration.md&versioning_mode=living" \
   -H "Authorization: Bearer $REMEMBER_API_KEY" \
   -H "Content-Type: application/octet-stream" \
   --data-binary @billing-migration.md
 ```
+
+</ClientTab>
+
+</ClientTabs>
 
 ```python
 from remember import Client
@@ -399,6 +431,46 @@ A version id the deployment does not know is not an error: every stage reads
 
 ### Example
 
+<ClientTabs>
+
+<ClientTab client="cli">
+
+```bash
+remember readiness 0f9e8d7c-6b5a-4c3d-2e1f-0a9b8c7d6e5f
+```
+
+</ClientTab>
+
+<ClientTab client="python">
+
+```python
+from uuid import UUID
+
+from remember.models import ReadinessRequirements
+
+report = client.pipeline_readiness(
+    version_ids=(UUID("0f9e8d7c-6b5a-4c3d-2e1f-0a9b8c7d6e5f"),),
+    require=ReadinessRequirements(pipeline=True, p1=True, live_graph=True, p3=False),
+)
+print(report)
+```
+
+</ClientTab>
+
+<ClientTab client="typescript">
+
+```typescript
+const report = await client.pipelineReadiness({
+  versionIds: ['0f9e8d7c-6b5a-4c3d-2e1f-0a9b8c7d6e5f'],
+  require: { pipeline: true, p1: true, live_graph: true, p3: false },
+});
+console.log(report);
+```
+
+</ClientTab>
+
+<ClientTab client="curl">
+
 ```bash
 curl -s -X POST "$REMEMBER_API_URL/readiness?include_blockers=true" \
   -H "Authorization: Bearer $REMEMBER_API_KEY" \
@@ -406,6 +478,10 @@ curl -s -X POST "$REMEMBER_API_URL/readiness?include_blockers=true" \
   -d '{"version_ids": ["0f9e8d7c-6b5a-4c3d-2e1f-0a9b8c7d6e5f"],
        "require": {"pipeline": true, "p1": true, "live_graph": true, "p3": false}}'
 ```
+
+</ClientTab>
+
+</ClientTabs>
 
 ```python
 from remember import Client, ReadinessRequirements
@@ -504,10 +580,42 @@ when the document was archived, and `null` for a document that is not.
 
 ### Example
 
+<ClientTabs>
+
+<ClientTab client="cli">
+
+```bash
+remember documents list --status failed --limit 20
+```
+
+</ClientTab>
+
+<ClientTab client="python">
+
+```python
+print(client.list_documents(status="failed", limit=20))
+```
+
+</ClientTab>
+
+<ClientTab client="typescript">
+
+```typescript
+console.log(await client.listDocuments({ status: 'failed', limit: 20 }));
+```
+
+</ClientTab>
+
+<ClientTab client="curl">
+
 ```bash
 curl -s "$REMEMBER_API_URL/documents?status=failed&limit=20" \
   -H "Authorization: Bearer $REMEMBER_API_KEY"
 ```
+
+</ClientTab>
+
+</ClientTabs>
 
 ```python
 from remember import Client
@@ -732,12 +840,44 @@ and `archived_at` when it was archived (`null` if it is not), as in
 
 ### Example
 
+<ClientTabs>
+
+<ClientTab client="cli">
+
+```bash
+remember documents search "q3 sales" --family spreadsheet --limit 5
+```
+
+</ClientTab>
+
+<ClientTab client="python">
+
+```python
+print(client.search_documents(query="q3 sales", filters={"family": ["spreadsheet"]}, k=5, limit=5))
+```
+
+</ClientTab>
+
+<ClientTab client="typescript">
+
+```typescript
+console.log(await client.searchDocuments({ query: 'q3 sales', filters: { family: ['spreadsheet'] }, k: 5, limit: 5 }));
+```
+
+</ClientTab>
+
+<ClientTab client="curl">
+
 ```bash
 curl -s -X POST "$REMEMBER_API_URL/documents/search" \
   -H "Authorization: Bearer $REMEMBER_API_KEY" \
   -H "Content-Type: application/json" \
   -d '{"query": "q3 sales", "filters": {"family": ["spreadsheet"]}, "k": 5}'
 ```
+
+</ClientTab>
+
+</ClientTabs>
 
 ```python
 from remember import Client, DocumentSearchFilters
@@ -868,10 +1008,42 @@ timeout is safe.
 
 ### Example
 
+<ClientTabs>
+
+<ClientTab client="cli">
+
+```bash
+remember documents archive a1f3e0b4-1c2d-5e6f-8a9b-0c1d2e3f4a5b
+```
+
+</ClientTab>
+
+<ClientTab client="python">
+
+```python
+print(client.archive_document(doc_id="a1f3e0b4-1c2d-5e6f-8a9b-0c1d2e3f4a5b"))
+```
+
+</ClientTab>
+
+<ClientTab client="typescript">
+
+```typescript
+console.log(await client.archiveDocument({ docId: 'a1f3e0b4-1c2d-5e6f-8a9b-0c1d2e3f4a5b' }));
+```
+
+</ClientTab>
+
+<ClientTab client="curl">
+
 ```bash
 curl -s -X POST "$REMEMBER_API_URL/documents/a1f3e0b4-1c2d-5e6f-8a9b-0c1d2e3f4a5b/archive" \
   -H "Authorization: Bearer $REMEMBER_API_KEY"
 ```
+
+</ClientTab>
+
+</ClientTabs>
 
 ```python
 from remember import Client
@@ -942,10 +1114,42 @@ Unarchiving a document that is not archived answers `200` with zero counts.
 
 ### Example
 
+<ClientTabs>
+
+<ClientTab client="cli">
+
+```bash
+remember documents unarchive a1f3e0b4-1c2d-5e6f-8a9b-0c1d2e3f4a5b
+```
+
+</ClientTab>
+
+<ClientTab client="python">
+
+```python
+print(client.unarchive_document(doc_id="a1f3e0b4-1c2d-5e6f-8a9b-0c1d2e3f4a5b"))
+```
+
+</ClientTab>
+
+<ClientTab client="typescript">
+
+```typescript
+console.log(await client.unarchiveDocument({ docId: 'a1f3e0b4-1c2d-5e6f-8a9b-0c1d2e3f4a5b' }));
+```
+
+</ClientTab>
+
+<ClientTab client="curl">
+
 ```bash
 curl -s -X POST "$REMEMBER_API_URL/documents/a1f3e0b4-1c2d-5e6f-8a9b-0c1d2e3f4a5b/unarchive" \
   -H "Authorization: Bearer $REMEMBER_API_KEY"
 ```
+
+</ClientTab>
+
+</ClientTabs>
 
 ```python
 from remember import Client
@@ -1031,10 +1235,42 @@ the forget completed, so retrying after a timeout is safe.
 
 ### Example
 
+<ClientTabs>
+
+<ClientTab client="cli">
+
+```bash
+remember documents forget a1f3e0b4-1c2d-5e6f-8a9b-0c1d2e3f4a5b
+```
+
+</ClientTab>
+
+<ClientTab client="python">
+
+```python
+print(client.forget_document(doc_id="a1f3e0b4-1c2d-5e6f-8a9b-0c1d2e3f4a5b"))
+```
+
+</ClientTab>
+
+<ClientTab client="typescript">
+
+```typescript
+console.log(await client.forgetDocument({ docId: 'a1f3e0b4-1c2d-5e6f-8a9b-0c1d2e3f4a5b' }));
+```
+
+</ClientTab>
+
+<ClientTab client="curl">
+
 ```bash
 curl -s -X POST "$REMEMBER_API_URL/documents/a1f3e0b4-1c2d-5e6f-8a9b-0c1d2e3f4a5b/forget" \
   -H "Authorization: Bearer $REMEMBER_API_KEY"
 ```
+
+</ClientTab>
+
+</ClientTabs>
 
 ```python
 from remember import Client
@@ -1055,9 +1291,41 @@ Every forget record of the deployment, oldest first.
 
 ### Example
 
+<ClientTabs>
+
+<ClientTab client="cli">
+
+```bash
+remember forget list
+```
+
+</ClientTab>
+
+<ClientTab client="python">
+
+```python
+print(client.list_forgets())
+```
+
+</ClientTab>
+
+<ClientTab client="typescript">
+
+```typescript
+console.log(await client.listForgets());
+```
+
+</ClientTab>
+
+<ClientTab client="curl">
+
 ```bash
 curl -s "$REMEMBER_API_URL/forgets" -H "Authorization: Bearer $REMEMBER_API_KEY"
 ```
+
+</ClientTab>
+
+</ClientTabs>
 
 ## GET /forgets/\{forget_id\}
 
@@ -1088,10 +1356,42 @@ One forget record and its progress.
 
 ### Example
 
+<ClientTabs>
+
+<ClientTab client="cli">
+
+```bash
+remember forget status 6c1d2e3f-4a5b-4c3d-9e8f-7a6b5c4d3e2f
+```
+
+</ClientTab>
+
+<ClientTab client="python">
+
+```python
+print(client.get_forget(forget_id="6c1d2e3f-4a5b-4c3d-9e8f-7a6b5c4d3e2f"))
+```
+
+</ClientTab>
+
+<ClientTab client="typescript">
+
+```typescript
+console.log(await client.getForget({ forgetId: '6c1d2e3f-4a5b-4c3d-9e8f-7a6b5c4d3e2f' }));
+```
+
+</ClientTab>
+
+<ClientTab client="curl">
+
 ```bash
 curl -s "$REMEMBER_API_URL/forgets/6c1d2e3f-4a5b-4c3d-9e8f-7a6b5c4d3e2f" \
   -H "Authorization: Bearer $REMEMBER_API_KEY"
 ```
+
+</ClientTab>
+
+</ClientTabs>
 
 ## PUT /documents/\{doc_id\}/versions/\{version_id\}/effective-periods
 
@@ -1172,12 +1472,44 @@ with a cursor keeps seeing the periods as they were when it started.
 
 ### Example
 
+<ClientTabs>
+
+<ClientTab client="cli">
+
+```bash
+remember documents set-effective-periods "$DOC_ID" "$VERSION_ID" --periods '[{"effective_from": "2026-01-01T00:00:00Z", "effective_until": "2027-06-30T00:00:00Z"}]'
+```
+
+</ClientTab>
+
+<ClientTab client="python">
+
+```python
+print(client.set_effective_periods(doc_id="DOC_ID", version_id="VERSION_ID", periods=[{"effective_from": "2026-01-01T00:00:00Z", "effective_until": "2027-06-30T00:00:00Z"}]))
+```
+
+</ClientTab>
+
+<ClientTab client="typescript">
+
+```typescript
+console.log(await client.setEffectivePeriods({ docId: 'DOC_ID', versionId: 'VERSION_ID', periods: [{"effective_from": "2026-01-01T00:00:00Z", "effective_until": "2027-06-30T00:00:00Z"}] }));
+```
+
+</ClientTab>
+
+<ClientTab client="curl">
+
 ```bash
 curl -s -X PUT "$REMEMBER_API_URL/documents/$DOC_ID/versions/$VERSION_ID/effective-periods" \
   -H "Authorization: Bearer $REMEMBER_API_KEY" \
   -H "Content-Type: application/json" \
   -d '{"periods": [{"effective_from": "2026-01-01T00:00:00Z", "effective_until": "2027-06-30T00:00:00Z"}]}'
 ```
+
+</ClientTab>
+
+</ClientTabs>
 
 ```python
 from datetime import UTC, datetime
@@ -1240,10 +1572,42 @@ paged read that started earlier still sees the periods it started with.
 
 ### Example
 
+<ClientTabs>
+
+<ClientTab client="cli">
+
+```bash
+remember documents clear-effective-periods "$DOC_ID"
+```
+
+</ClientTab>
+
+<ClientTab client="python">
+
+```python
+print(client.clear_effective_time(doc_id="DOC_ID"))
+```
+
+</ClientTab>
+
+<ClientTab client="typescript">
+
+```typescript
+console.log(await client.clearEffectiveTime({ docId: 'DOC_ID' }));
+```
+
+</ClientTab>
+
+<ClientTab client="curl">
+
 ```bash
 curl -s -X DELETE "$REMEMBER_API_URL/documents/$DOC_ID/effective-periods" \
   -H "Authorization: Bearer $REMEMBER_API_KEY"
 ```
+
+</ClientTab>
+
+</ClientTabs>
 
 ```python
 cleared = memory.clear_effective_time(doc_id=doc_id)
@@ -1375,12 +1739,89 @@ and read references with
 
 ### Example
 
+<ClientTabs>
+
+<ClientTab client="cli">
+
+```bash
+remember documents set-references "$DOC_ID" "$VERSION_ID" references.ndjson
+```
+
+</ClientTab>
+
+<ClientTab client="python">
+
+```python
+from pathlib import Path
+
+from remember.models import ReferenceInput
+
+references = [
+    ReferenceInput.model_validate_json(line)
+    for line in Path("references.ndjson").read_text().splitlines()
+    if line.strip()
+]
+print(client.set_references(doc_id="DOC_ID", version_id="VERSION_ID", references=references))
+```
+
+</ClientTab>
+
+<ClientTab client="typescript">
+
+```typescript
+import { readFile } from 'node:fs/promises';
+
+const ndjson = await readFile('references.ndjson', 'utf8');
+const references = ndjson.split(/\r?\n/).filter(line => line.trim()).map(line => JSON.parse(line));
+console.log(await client.setReferences({ docId: 'DOC_ID', versionId: 'VERSION_ID', references }));
+```
+
+</ClientTab>
+
+<ClientTab client="curl">
+
+<ClientTabs>
+
+<ClientTab client="cli">
+
+```bash
+remember documents reference-generations "$DOC_ID" "$VERSION_ID"
+```
+
+</ClientTab>
+
+<ClientTab client="python">
+
+```python
+print(client.reference_generations(doc_id="DOC_ID", version_id="VERSION_ID"))
+```
+
+</ClientTab>
+
+<ClientTab client="typescript">
+
+```typescript
+console.log(await client.referenceGenerations({ docId: 'DOC_ID', versionId: 'VERSION_ID' }));
+```
+
+</ClientTab>
+
+<ClientTab client="curl">
+
 ```bash
 curl -s -X PUT "$REMEMBER_API_URL/documents/$DOC_ID/versions/$VERSION_ID/references" \
   -H "Authorization: Bearer $REMEMBER_API_KEY" \
   -H "Content-Type: application/x-ndjson" \
   --data-binary @references.ndjson
 ```
+
+</ClientTab>
+
+</ClientTabs>
+
+</ClientTab>
+
+</ClientTabs>
 
 ```python
 from remember import Client, ReferenceInput, ReferenceTarget
@@ -1499,10 +1940,42 @@ deployment registers at most 10,000 tags. It carries no document counts.
 
 ### Example
 
+<ClientTabs>
+
+<ClientTab client="cli">
+
+```bash
+remember tags list --query billing
+```
+
+</ClientTab>
+
+<ClientTab client="python">
+
+```python
+print(client.list_tags(query="billing"))
+```
+
+</ClientTab>
+
+<ClientTab client="typescript">
+
+```typescript
+console.log(await client.listTags({ query: 'billing' }));
+```
+
+</ClientTab>
+
+<ClientTab client="curl">
+
 ```bash
 curl -s "$REMEMBER_API_URL/tags?query=billing" \
   -H "Authorization: Bearer $REMEMBER_API_KEY"
 ```
+
+</ClientTab>
+
+</ClientTabs>
 
 ```python
 for tag in memory.list_tags(query="billing").tags:
@@ -1543,12 +2016,44 @@ memory readable.
 
 ### Example
 
+<ClientTabs>
+
+<ClientTab client="cli">
+
+```bash
+remember tags create project:billing-migration --description 'Documents about moving invoicing to the new billing provider.'
+```
+
+</ClientTab>
+
+<ClientTab client="python">
+
+```python
+print(client.create_tag(name="project:billing-migration", description="Documents about moving invoicing to the new billing provider."))
+```
+
+</ClientTab>
+
+<ClientTab client="typescript">
+
+```typescript
+console.log(await client.createTag({ name: 'project:billing-migration', description: 'Documents about moving invoicing to the new billing provider.' }));
+```
+
+</ClientTab>
+
+<ClientTab client="curl">
+
 ```bash
 curl -s -X POST "$REMEMBER_API_URL/tags" \
   -H "Authorization: Bearer $REMEMBER_API_KEY" \
   -H "Content-Type: application/json" \
   -d '{"name": "project:billing-migration", "description": "Documents about moving invoicing to the new billing provider."}'
 ```
+
+</ClientTab>
+
+</ClientTabs>
 
 ```python
 tag = memory.create_tag(
@@ -1595,12 +2100,44 @@ name stops resolving, so a call that still uses it gets `unknown_tag`.
 
 ### Example
 
+<ClientTabs>
+
+<ClientTab client="cli">
+
+```bash
+remember tags update 6b1d2f0e-8c4a-4f1e-9a3b-2d7c5e0f1a42 --name project:billing
+```
+
+</ClientTab>
+
+<ClientTab client="python">
+
+```python
+print(client.update_tag(tag="6b1d2f0e-8c4a-4f1e-9a3b-2d7c5e0f1a42", name="project:billing"))
+```
+
+</ClientTab>
+
+<ClientTab client="typescript">
+
+```typescript
+console.log(await client.updateTag({ tag: '6b1d2f0e-8c4a-4f1e-9a3b-2d7c5e0f1a42', name: 'project:billing' }));
+```
+
+</ClientTab>
+
+<ClientTab client="curl">
+
 ```bash
 curl -s -X PATCH "$REMEMBER_API_URL/tags/6b1d2f0e-8c4a-4f1e-9a3b-2d7c5e0f1a42" \
   -H "Authorization: Bearer $REMEMBER_API_KEY" \
   -H "Content-Type: application/json" \
   -d '{"name": "project:billing"}'
 ```
+
+</ClientTab>
+
+</ClientTabs>
 
 ```python
 memory.update_tag(tag="project:billing-migration", name="project:billing")
@@ -1632,10 +2169,42 @@ step. The documents themselves are unchanged.
 
 ### Example
 
+<ClientTabs>
+
+<ClientTab client="cli">
+
+```bash
+remember tags delete 6b1d2f0e-8c4a-4f1e-9a3b-2d7c5e0f1a42
+```
+
+</ClientTab>
+
+<ClientTab client="python">
+
+```python
+print(client.delete_tag(tag="6b1d2f0e-8c4a-4f1e-9a3b-2d7c5e0f1a42"))
+```
+
+</ClientTab>
+
+<ClientTab client="typescript">
+
+```typescript
+console.log(await client.deleteTag({ tag: '6b1d2f0e-8c4a-4f1e-9a3b-2d7c5e0f1a42' }));
+```
+
+</ClientTab>
+
+<ClientTab client="curl">
+
 ```bash
 curl -s -X DELETE "$REMEMBER_API_URL/tags/6b1d2f0e-8c4a-4f1e-9a3b-2d7c5e0f1a42" \
   -H "Authorization: Bearer $REMEMBER_API_KEY"
 ```
+
+</ClientTab>
+
+</ClientTabs>
 
 ```python
 memory.delete_tag(tag="project:billing")
@@ -1693,12 +2262,44 @@ document's tags after the change, ordered by name ignoring letter case.
 
 ### Example
 
+<ClientTabs>
+
+<ClientTab client="cli">
+
+```bash
+remember documents tag a1f3e0b4-1c2d-5e6f-8a9b-0c1d2e3f4a5b --add kind:decision --remove kind:draft
+```
+
+</ClientTab>
+
+<ClientTab client="python">
+
+```python
+print(client.update_document_tags(doc_id="a1f3e0b4-1c2d-5e6f-8a9b-0c1d2e3f4a5b", add=["kind:decision"], remove=["kind:draft"]))
+```
+
+</ClientTab>
+
+<ClientTab client="typescript">
+
+```typescript
+console.log(await client.updateDocumentTags({ docId: 'a1f3e0b4-1c2d-5e6f-8a9b-0c1d2e3f4a5b', add: ['kind:decision'], remove: ['kind:draft'] }));
+```
+
+</ClientTab>
+
+<ClientTab client="curl">
+
 ```bash
 curl -s -X POST "$REMEMBER_API_URL/documents/a1f3e0b4-1c2d-5e6f-8a9b-0c1d2e3f4a5b/tags" \
   -H "Authorization: Bearer $REMEMBER_API_KEY" \
   -H "Content-Type: application/json" \
   -d '{"add": ["kind:decision"], "remove": ["kind:draft"]}'
 ```
+
+</ClientTab>
+
+</ClientTabs>
 
 ```python
 result = memory.update_document_tags(

@@ -55,6 +55,25 @@ N", and list the possible ones separately.
 migration went live?" names a time by an event. Ask for the event first,
 read its date, then ask the real question at that date:
 
+<ClientTabs>
+
+<ClientTab client="cli">
+
+```bash
+remember operations run facts_context \
+  --arg query='billing migration went live' \
+  --arg time='{"mode":"history"}'
+
+# Use the confirmed event time here.
+remember operations run facts_context \
+  --arg query='Who owns the invoice exporter?' \
+  --arg time='{"mode":"at","at":"2026-10-01T00:00:00Z"}'
+```
+
+</ClientTab>
+
+<ClientTab client="python">
+
 ```python
 import remember
 
@@ -70,6 +89,46 @@ if dated:
     )
 ```
 
+</ClientTab>
+
+<ClientTab client="typescript">
+
+```typescript
+const event = await client.factsContext({
+  query: 'billing migration went live',
+  time: { mode: 'history' },
+});
+const at = event.facts.find(fact => fact.validity.valid_from)?.validity.valid_from;
+if (at) {
+  const owners = await client.factsContext({
+    query: 'Who owns the invoice exporter?',
+    time: { mode: 'at', at },
+  });
+  console.log(owners.facts);
+}
+```
+
+</ClientTab>
+
+<ClientTab client="curl">
+
+```bash
+curl -fsS "$REMEMBER_API_URL/operations/facts_context" \
+  -H "Authorization: Bearer $REMEMBER_API_KEY" \
+  -H 'Content-Type: application/json' \
+  -d '{"query": "billing migration went live", "time": {"mode": "history"}}'
+
+# Use the confirmed event time here.
+curl -fsS "$REMEMBER_API_URL/operations/facts_context" \
+  -H "Authorization: Bearer $REMEMBER_API_KEY" \
+  -H 'Content-Type: application/json' \
+  -d '{"query": "Who owns the invoice exporter?", "time": {"mode": "at", "at": "2026-10-01T00:00:00Z"}}'
+```
+
+</ClientTab>
+
+</ClientTabs>
+
 Check the event's `valid_precision` before you use its date as an instant.
 If it is `month` or coarser, ask with `overlap` over that month instead of
 `at` its first day. If the event has no date at all, say so rather than
@@ -81,6 +140,19 @@ The examples below use a memory that holds the team's notes from May to
 September 2026: the migration was planned for June, then moved to October
 on 17 September.
 
+<ClientTabs>
+
+<ClientTab client="cli">
+
+```bash
+remember operations run facts_context \
+  --arg query='When does the billing migration go live?'
+```
+
+</ClientTab>
+
+<ClientTab client="python">
+
 ```python
 import remember
 
@@ -90,11 +162,51 @@ for fact in now.facts:
     print(fact.label, fact.validity.valid_from, fact.validity.valid_until)
 ```
 
+</ClientTab>
+
+<ClientTab client="typescript">
+
+```typescript
+const now = await client.factsContext({
+  query: "When does the billing migration go live?",
+});
+console.log(now.facts);
+```
+
+</ClientTab>
+
+<ClientTab client="curl">
+
+```bash
+curl -fsS "$REMEMBER_API_URL/operations/facts_context" \
+  -H "Authorization: Bearer $REMEMBER_API_KEY" \
+  -H 'Content-Type: application/json' \
+  -d '{"query": "When does the billing migration go live?"}'
+```
+
+</ClientTab>
+
+</ClientTabs>
+
 This is the default; it returns the October plan.
 
 ## What held at a date
 
 "What was the go-live date on 1 July?"
+
+<ClientTabs>
+
+<ClientTab client="cli">
+
+```bash
+remember operations run facts_context \
+  --arg query='When does the billing migration go live?' \
+  --arg time='{"mode":"at","at":"2026-07-01T00:00:00Z"}'
+```
+
+</ClientTab>
+
+<ClientTab client="python">
 
 ```python
 july = client.facts_context(
@@ -103,16 +215,35 @@ july = client.facts_context(
 )
 ```
 
-This returns the June plan, which held on 1 July, and not the October plan,
-which only began to hold on 17 September.
+</ClientTab>
 
-CLI:
+<ClientTab client="typescript">
+
+```typescript
+const july = await client.factsContext({
+  query: "When does the billing migration go live?",
+  time: {"mode": "at", "at": "2026-07-01T00:00:00Z"},
+});
+console.log(july.facts);
+```
+
+</ClientTab>
+
+<ClientTab client="curl">
 
 ```bash
-remember operations run facts_context \
-  --arg query="When does the billing migration go live?" \
-  --arg time='{"mode": "at", "at": "2026-07-01T00:00:00Z"}'
+curl -fsS "$REMEMBER_API_URL/operations/facts_context" \
+  -H "Authorization: Bearer $REMEMBER_API_KEY" \
+  -H 'Content-Type: application/json' \
+  -d '{"query": "When does the billing migration go live?", "time": {"mode": "at", "at": "2026-07-01T00:00:00Z"}}'
 ```
+
+</ClientTab>
+
+</ClientTabs>
+
+This returns the June plan, which held on 1 July, and not the October plan,
+which only began to hold on 17 September.
 
 MCP:
 
@@ -130,6 +261,20 @@ MCP:
 
 "Who owned the invoice exporter during Q3?"
 
+<ClientTabs>
+
+<ClientTab client="cli">
+
+```bash
+remember operations run facts_context \
+  --arg query='Who owns the invoice exporter?' \
+  --arg time='{"mode":"overlap","from":"2026-07-01T00:00:00Z","to":"2026-09-30T23:59:59Z"}'
+```
+
+</ClientTab>
+
+<ClientTab client="python">
+
 ```python
 q3 = client.facts_context(
     "Who owns the invoice exporter?",
@@ -137,12 +282,53 @@ q3 = client.facts_context(
 )
 ```
 
+</ClientTab>
+
+<ClientTab client="typescript">
+
+```typescript
+const q3 = await client.factsContext({
+  query: "Who owns the invoice exporter?",
+  time: {"mode": "overlap", "from": "2026-07-01T00:00:00Z", "to": "2026-09-30T23:59:59Z"},
+});
+console.log(q3.facts);
+```
+
+</ClientTab>
+
+<ClientTab client="curl">
+
+```bash
+curl -fsS "$REMEMBER_API_URL/operations/facts_context" \
+  -H "Authorization: Bearer $REMEMBER_API_KEY" \
+  -H 'Content-Type: application/json' \
+  -d '{"query": "Who owns the invoice exporter?", "time": {"mode": "overlap", "from": "2026-07-01T00:00:00Z", "to": "2026-09-30T23:59:59Z"}}'
+```
+
+</ClientTab>
+
+</ClientTabs>
+
 Every fact that held at any moment in the window comes back, so a hand-over
 in August returns both owners. Read their `validity` to order them.
 
 ## Everything that ever held
 
 "Has the migration date ever changed?" "Which owners has the exporter had?"
+
+<ClientTabs>
+
+<ClientTab client="cli">
+
+```bash
+remember operations run facts_context \
+  --arg query='billing migration go-live date' \
+  --arg time='{"mode":"history"}'
+```
+
+</ClientTab>
+
+<ClientTab client="python">
 
 ```python
 ever = client.facts_context(
@@ -153,6 +339,33 @@ for fact in sorted(ever.facts, key=lambda f: f.validity.valid_from or f.validity
     v = fact.validity
     print(f"{fact.label}: {v.valid_from} → {v.valid_until or 'still holds'}")
 ```
+
+</ClientTab>
+
+<ClientTab client="typescript">
+
+```typescript
+const ever = await client.factsContext({
+  query: "billing migration go-live date",
+  time: {"mode": "history"},
+});
+console.log(ever.facts);
+```
+
+</ClientTab>
+
+<ClientTab client="curl">
+
+```bash
+curl -fsS "$REMEMBER_API_URL/operations/facts_context" \
+  -H "Authorization: Bearer $REMEMBER_API_KEY" \
+  -H 'Content-Type: application/json' \
+  -d '{"query": "billing migration go-live date", "time": {"mode": "history"}}'
+```
+
+</ClientTab>
+
+</ClientTabs>
 
 Use history mode for "ever", "has … changed", biographies and timelines. It
 includes facts whose validity has ended.
@@ -191,6 +404,18 @@ the June meetings say about the go-live?". Claims carry two source times:
 The shipped saved query `examples.claims_as_of` returns claims whose stated
 time overlaps a window:
 
+<ClientTabs>
+
+<ClientTab client="cli">
+
+```bash
+remember query run-saved examples claims_as_of --parameters '["2026-06-01T00:00:00Z", "2026-06-30T23:59:59Z"]'
+```
+
+</ClientTab>
+
+<ClientTab client="python">
+
 ```python
 june_claims = client.run_saved_query(
     namespace="examples",
@@ -201,6 +426,34 @@ columns = [column["name"] for column in june_claims["columns"]]
 for row in june_claims["rows"]:
     print(dict(zip(columns, row)))
 ```
+
+</ClientTab>
+
+<ClientTab client="typescript">
+
+```typescript
+const result = await client.runSavedQuery({
+  namespace: 'examples',
+  name: 'claims_as_of',
+  parameters: ["2026-06-01T00:00:00Z", "2026-06-30T23:59:59Z"],
+});
+console.log(result.columns, result.rows);
+```
+
+</ClientTab>
+
+<ClientTab client="curl">
+
+```bash
+curl -fsS "$REMEMBER_API_URL/query/saved/examples/claims_as_of/run" \
+  -H "Authorization: Bearer $REMEMBER_API_KEY" \
+  -H 'Content-Type: application/json' \
+  -d '{"parameters": ["2026-06-01T00:00:00Z", "2026-06-30T23:59:59Z"]}'
+```
+
+</ClientTab>
+
+</ClientTabs>
 
 Claims whose time is `unknown` have no window and are left out; the
 `unknown_precision_excluded` column counts them. To filter by when things
@@ -218,6 +471,19 @@ functions; every statement is checked against it before it runs
 ([Explore memory with SQL](/docs/guides/sql)). `facts_as_of` takes a world-time
 instant and a belief instant:
 
+<ClientTabs>
+
+<ClientTab client="cli">
+
+```bash
+remember query sql 'SELECT fact_label, valid_from, valid_until, temporal_match FROM facts_as_of($1::timestamptz, $2::timestamptz) WHERE fact_label ~~* $3 ORDER BY valid_from' \
+  --parameters '["2026-07-01T00:00:00Z", "2026-08-01T00:00:00Z", "%migration%"]'
+```
+
+</ClientTab>
+
+<ClientTab client="python">
+
 ```python
 believed = client.open_query(
     "SELECT fact_label, valid_from, valid_until, temporal_match"
@@ -229,6 +495,33 @@ believed = client.open_query(
 for row in believed.rows:
     print(row)
 ```
+
+</ClientTab>
+
+<ClientTab client="typescript">
+
+```typescript
+const result = await client.openQuery({
+  sql: "SELECT fact_label, valid_from, valid_until, temporal_match FROM facts_as_of($1::timestamptz, $2::timestamptz) WHERE fact_label ~~* $3 ORDER BY valid_from",
+  parameters: ["2026-07-01T00:00:00Z", "2026-08-01T00:00:00Z", "%migration%"],
+});
+console.log(result.rows);
+```
+
+</ClientTab>
+
+<ClientTab client="curl">
+
+```bash
+curl -fsS "$REMEMBER_API_URL/query/sql" \
+  -H "Authorization: Bearer $REMEMBER_API_KEY" \
+  -H 'Content-Type: application/json' \
+  -d '{"sql": "SELECT fact_label, valid_from, valid_until, temporal_match FROM facts_as_of($1::timestamptz, $2::timestamptz) WHERE fact_label ~~* $3 ORDER BY valid_from", "parameters": ["2026-07-01T00:00:00Z", "2026-08-01T00:00:00Z", "%migration%"]}'
+```
+
+</ClientTab>
+
+</ClientTabs>
 
 It returns at most 200 rows by default (its third argument, up to 1,000).
 Both filtering and the returned dates use the fact's window as it stands
@@ -245,6 +538,18 @@ clocks as `valid_at` and `believed_at`.
 
 "What has the memory learned since Friday?"
 
+<ClientTabs>
+
+<ClientTab client="cli">
+
+```bash
+remember query run-saved examples changed_since --parameters '["2026-09-18T00:00:00Z"]'
+```
+
+</ClientTab>
+
+<ClientTab client="python">
+
 ```python
 changes = client.run_saved_query(
     namespace="examples",
@@ -252,6 +557,34 @@ changes = client.run_saved_query(
     parameters=["2026-09-18T00:00:00Z"],
 )
 ```
+
+</ClientTab>
+
+<ClientTab client="typescript">
+
+```typescript
+const result = await client.runSavedQuery({
+  namespace: 'examples',
+  name: 'changed_since',
+  parameters: ["2026-09-18T00:00:00Z"],
+});
+console.log(result.columns, result.rows);
+```
+
+</ClientTab>
+
+<ClientTab client="curl">
+
+```bash
+curl -fsS "$REMEMBER_API_URL/query/saved/examples/changed_since/run" \
+  -H "Authorization: Bearer $REMEMBER_API_KEY" \
+  -H 'Content-Type: application/json' \
+  -d '{"parameters": ["2026-09-18T00:00:00Z"]}'
+```
+
+</ClientTab>
+
+</ClientTabs>
 
 It lists up to 100 changes, newest first, with the kind of object, its ID,
 when it changed and a label.

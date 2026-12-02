@@ -76,10 +76,42 @@ The first three fields also appear on every
 
 ### Example
 
+<ClientTabs>
+
+<ClientTab client="cli">
+
+```bash
+remember deployment
+```
+
+</ClientTab>
+
+<ClientTab client="python">
+
+```python
+print(client.deployment_build_info())
+```
+
+</ClientTab>
+
+<ClientTab client="typescript">
+
+```typescript
+console.log(await client.deploymentBuildInfo());
+```
+
+</ClientTab>
+
+<ClientTab client="curl">
+
 ```bash
 curl -s "$REMEMBER_API_URL/deployment" \
   -H "Authorization: Bearer $REMEMBER_API_KEY"
 ```
+
+</ClientTab>
+
+</ClientTabs>
 
 ## GET /processing-layers
 

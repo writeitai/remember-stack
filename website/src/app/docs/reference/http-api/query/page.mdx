@@ -146,6 +146,34 @@ Everything else about the statement is reported inside the `200` result.
 
 ### Example
 
+<ClientTabs>
+
+<ClientTab client="cli">
+
+```bash
+remember query sql 'SELECT source_kind, count(*) AS documents FROM documents_live GROUP BY source_kind ORDER BY documents DESC' --max-rows 50
+```
+
+</ClientTab>
+
+<ClientTab client="python">
+
+```python
+print(client.open_query("SELECT source_kind, count(*) AS documents FROM documents_live GROUP BY source_kind ORDER BY documents DESC", max_rows=50))
+```
+
+</ClientTab>
+
+<ClientTab client="typescript">
+
+```typescript
+console.log(await client.openQuery({ sql: "SELECT source_kind, count(*) AS documents FROM documents_live GROUP BY source_kind ORDER BY documents DESC", maxRows: 50 }));
+```
+
+</ClientTab>
+
+<ClientTab client="curl">
+
 ```bash
 curl -s -X POST "$REMEMBER_API_URL/query/sql" \
   -H "Authorization: Bearer $REMEMBER_API_KEY" \
@@ -153,6 +181,10 @@ curl -s -X POST "$REMEMBER_API_URL/query/sql" \
   -d '{"sql": "SELECT source_kind, count(*) AS documents FROM documents_live GROUP BY source_kind ORDER BY documents DESC",
        "max_rows": 50}'
 ```
+
+</ClientTab>
+
+</ClientTabs>
 
 ```python
 from remember import Client
@@ -207,6 +239,34 @@ As for `POST /query/sql`.
 
 ### Example
 
+<ClientTabs>
+
+<ClientTab client="cli">
+
+```bash
+remember query explain-sql 'SELECT count(*) FROM facts_current WHERE subject_entity_id = $1::uuid' --parameters '["7c1e5a0e-2f4b-4d8a-9c3e-1b2a3c4d5e6f"]'
+```
+
+</ClientTab>
+
+<ClientTab client="python">
+
+```python
+print(client.explain_query("SELECT count(*) FROM facts_current WHERE subject_entity_id = $1::uuid", parameters=["7c1e5a0e-2f4b-4d8a-9c3e-1b2a3c4d5e6f"]))
+```
+
+</ClientTab>
+
+<ClientTab client="typescript">
+
+```typescript
+console.log(await client.explainQuery({ sql: "SELECT count(*) FROM facts_current WHERE subject_entity_id = $1::uuid", parameters: ["7c1e5a0e-2f4b-4d8a-9c3e-1b2a3c4d5e6f"] }));
+```
+
+</ClientTab>
+
+<ClientTab client="curl">
+
 ```bash
 curl -s -X POST "$REMEMBER_API_URL/query/sql/explain" \
   -H "Authorization: Bearer $REMEMBER_API_KEY" \
@@ -214,6 +274,10 @@ curl -s -X POST "$REMEMBER_API_URL/query/sql/explain" \
   -d '{"sql": "SELECT count(*) FROM facts_current WHERE subject_entity_id = $1::uuid",
        "parameters": ["7c1e5a0e-2f4b-4d8a-9c3e-1b2a3c4d5e6f"]}'
 ```
+
+</ClientTab>
+
+</ClientTabs>
 
 ```python
 plan = memory.explain_query(
@@ -271,10 +335,42 @@ deployment on the same release.
 
 ### Example
 
+<ClientTabs>
+
+<ClientTab client="cli">
+
+```bash
+remember query space --pattern 'facts_*'
+```
+
+</ClientTab>
+
+<ClientTab client="python">
+
+```python
+print(client.describe_query_space(pattern="facts_*"))
+```
+
+</ClientTab>
+
+<ClientTab client="typescript">
+
+```typescript
+console.log(await client.describeQuerySpace({ pattern: 'facts_*' }));
+```
+
+</ClientTab>
+
+<ClientTab client="curl">
+
 ```bash
 curl -s "$REMEMBER_API_URL/query/space?pattern=facts_*" \
   -H "Authorization: Bearer $REMEMBER_API_KEY"
 ```
+
+</ClientTab>
+
+</ClientTabs>
 
 ```python
 space = memory.describe_query_space(pattern="facts_*", include_examples=True)
@@ -320,12 +416,44 @@ never searches your data.
 
 ### Example
 
+<ClientTabs>
+
+<ClientTab client="cli">
+
+```bash
+remember query search-space "current facts" --k 5
+```
+
+</ClientTab>
+
+<ClientTab client="python">
+
+```python
+print(client.search_query_space(query="current facts", k=5))
+```
+
+</ClientTab>
+
+<ClientTab client="typescript">
+
+```typescript
+console.log(await client.searchQuerySpace({ query: 'current facts', k: 5 }));
+```
+
+</ClientTab>
+
+<ClientTab client="curl">
+
 ```bash
 curl -s -G "$REMEMBER_API_URL/query/space/search" \
   -H "Authorization: Bearer $REMEMBER_API_KEY" \
   --data-urlencode "query=current facts" \
   --data-urlencode "k=5"
 ```
+
+</ClientTab>
+
+</ClientTabs>
 
 ```python
 hits = memory.search_query_space(query="current facts", k=5)
@@ -378,10 +506,42 @@ listed. With `status=draft`, only the latest draft of each query is listed.
 
 ### Example
 
+<ClientTabs>
+
+<ClientTab client="cli">
+
+```bash
+remember query list-saved --namespace examples
+```
+
+</ClientTab>
+
+<ClientTab client="python">
+
+```python
+print(client.list_saved_queries(namespace="examples"))
+```
+
+</ClientTab>
+
+<ClientTab client="typescript">
+
+```typescript
+console.log(await client.listSavedQueries({ namespace: 'examples' }));
+```
+
+</ClientTab>
+
+<ClientTab client="curl">
+
 ```bash
 curl -s "$REMEMBER_API_URL/query/saved?namespace=examples" \
   -H "Authorization: Bearer $REMEMBER_API_KEY"
 ```
+
+</ClientTab>
+
+</ClientTabs>
 
 ```python
 for saved in memory.list_saved_queries(namespace="examples"):
@@ -427,10 +587,42 @@ the positional placeholders in their SQL, listed in
 
 ### Example
 
+<ClientTabs>
+
+<ClientTab client="cli">
+
+```bash
+remember query describe-saved examples claims_about
+```
+
+</ClientTab>
+
+<ClientTab client="python">
+
+```python
+print(client.describe_saved_query(namespace="examples", name="claims_about"))
+```
+
+</ClientTab>
+
+<ClientTab client="typescript">
+
+```typescript
+console.log(await client.describeSavedQuery({ namespace: 'examples', name: 'claims_about' }));
+```
+
+</ClientTab>
+
+<ClientTab client="curl">
+
 ```bash
 curl -s "$REMEMBER_API_URL/query/saved/examples/claims_about" \
   -H "Authorization: Bearer $REMEMBER_API_KEY"
 ```
+
+</ClientTab>
+
+</ClientTabs>
 
 ```python
 detail = memory.describe_saved_query(namespace="examples", name="claims_about")
@@ -485,12 +677,44 @@ Statement problems are reported inside the result, as for `POST /query/sql`.
 
 ### Example
 
+<ClientTabs>
+
+<ClientTab client="cli">
+
+```bash
+remember query run-saved examples claims_about --parameters "[\"$DANA_ID\"]" --max-rows 20
+```
+
+</ClientTab>
+
+<ClientTab client="python">
+
+```python
+print(client.run_saved_query(namespace="examples", name="claims_about", parameters=["DANA_ID"], max_rows=20))
+```
+
+</ClientTab>
+
+<ClientTab client="typescript">
+
+```typescript
+console.log(await client.runSavedQuery({ namespace: 'examples', name: 'claims_about', parameters: ['DANA_ID'], maxRows: 20 }));
+```
+
+</ClientTab>
+
+<ClientTab client="curl">
+
 ```bash
 curl -s -X POST "$REMEMBER_API_URL/query/saved/examples/claims_about/run" \
   -H "Authorization: Bearer $REMEMBER_API_KEY" \
   -H "Content-Type: application/json" \
   -d "{\"parameters\": [\"$DANA_ID\"], \"max_rows\": 20}"
 ```
+
+</ClientTab>
+
+</ClientTabs>
 
 ```python
 result = memory.run_saved_query(

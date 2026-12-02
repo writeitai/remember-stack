@@ -3709,12 +3709,31 @@ client and MCP `ingest` tool send a hint taken from the extension ([the full
 table](https://remember.dev/docs/guides/ingest-files#the-mime-type)). A file whose extension
 does not say what it is needs the type passed explicitly:
 
+**CLI**
+
+```bash
+remember ingest notes/standup --mime text/markdown
+```
+
+**Python SDK**
+
 ```python
 client.ingest("notes/standup", mime="text/markdown")
 ```
 
+**TypeScript SDK**
+
+```typescript
+await client.ingestFile({ filePath: 'notes/standup', mime: 'text/markdown' });
+```
+
+**curl**
+
 ```bash
-remember ingest notes/standup --mime text/markdown
+curl -fsS "$REMEMBER_API_URL/ingest" \
+  --url-query 'filename=standup' --url-query 'mime=text/markdown' \
+  -H "Authorization: Bearer $REMEMBER_API_KEY" \
+  -H 'Content-Type: application/octet-stream' --data-binary @notes/standup
 ```
 
 ## Conversations
@@ -4029,6 +4048,18 @@ token yet, follow the [Quickstart](https://remember.dev/docs/start/quickstart) f
 
 ## Send one file
 
+**CLI**
+
+```bash
+remember ingest notes/2026-09-17-standup.md \
+  --title "Stand-up, 17 September 2026" \
+  --source-kind file \
+  --source-ref notes/2026-09-17-standup.md \
+  --source-modified-at 2026-09-17T09:30:00+00:00
+```
+
+**Python SDK**
+
 ```python
 from datetime import UTC, datetime
 
@@ -4044,6 +4075,30 @@ version = client.ingest(
     source_modified_at=datetime(2026, 9, 17, 9, 30, tzinfo=UTC),
 )
 print(version.doc_id, version.version_id, version.created)
+```
+
+**TypeScript SDK**
+
+```typescript
+const version = await client.ingestFile({
+  filePath: 'notes/2026-09-17-standup.md',
+  title: 'Stand-up, 17 September 2026',
+  sourceKind: 'file',
+  sourceRef: 'notes/2026-09-17-standup.md',
+  sourceModifiedAt: '2026-09-17T09:30:00+00:00',
+});
+console.log(version.doc_id, version.version_id, version.created);
+```
+
+**curl**
+
+```bash
+curl -fsS "$REMEMBER_API_URL/ingest" \
+  --url-query 'filename=2026-09-17-standup.md' --url-query 'mime=text/markdown' \
+  --url-query 'title=Stand-up, 17 September 2026' --url-query 'source_kind=file' \
+  --url-query 'source_ref=notes/2026-09-17-standup.md' --url-query 'source_modified_at=2026-09-17T09:30:00+00:00' \
+  -H "Authorization: Bearer $REMEMBER_API_KEY" \
+  -H 'Content-Type: application/octet-stream' --data-binary @notes/2026-09-17-standup.md
 ```
 
 The call returns as soon as the bytes are stored. The result
@@ -4072,51 +4127,82 @@ Processing (reading, structuring, extracting claims, adjudicating facts)
 happens afterwards and takes minutes. The document is not queryable until
 it finishes: see [Wait until a document is queryable](https://remember.dev/docs/guides/wait-for-readiness).
 
-The same with the CLI:
-
-```bash
-remember ingest notes/2026-09-17-standup.md \
-  --title "Stand-up, 17 September 2026" \
-  --source-kind file \
-  --source-ref notes/2026-09-17-standup.md \
-  --source-modified-at 2026-09-17T09:30:00+00:00
-```
-
 The CLI prints the same fields as one JSON line. Use `--filename NAME` to
 choose the stored name; otherwise it uses the file's own name. MIME inference
 still follows the actual source file unless you supply `--mime`.
 
-## Three ways to pass the body
+## Pass a path or bytes
 
-`Client.ingest` takes the body in one of three forms.
+Choose how to supply the document body.
 
 **A path**, as a string or a `pathlib.Path`. The client reads the file, uses
 its name as the filename and takes the MIME type from the file's
 extension.
 
+**CLI**
+
+```bash
+remember ingest specs/billing-migration.md
+```
+
+**Python SDK**
+
 ```python
 client.ingest("specs/billing-migration.md")
+```
+
+**TypeScript SDK**
+
+```typescript
+await client.ingestFile({ filePath: 'specs/billing-migration.md' });
+```
+
+**curl**
+
+```bash
+curl -fsS "$REMEMBER_API_URL/ingest" \
+  --url-query 'filename=billing-migration.md' --url-query 'mime=text/markdown' \
+  -H "Authorization: Bearer $REMEMBER_API_KEY" \
+  -H 'Content-Type: application/octet-stream' --data-binary @specs/billing-migration.md
 ```
 
 A missing path raises `FileNotFoundError`, whether given as a string or a
 `Path`. Other filesystem read failures raise `OSError`. The client never
 treats a string as document text.
 
-**Bytes as the first argument.** You must name the file.
+**Bytes.** Name the file so the SDK can infer a MIME type. Python accepts
+bytes as the first argument or as `content=`. For the CLI, write the bytes
+to a file first. Set the MIME type explicitly for curl.
+
+**CLI**
+
+```bash
+printf '%s' 'Dana: the finance sign-off moves to 3 October.' > dana-update.md
+remember ingest dana-update.md
+```
+
+**Python SDK**
 
 ```python
 text = "Dana: the finance sign-off moves to 3 October."
 client.ingest(text.encode("utf-8"), filename="dana-update.md")
 ```
 
-**Bytes as `content=`.** Same rules as bytes; use it when the first
-argument reads better as nothing at all.
+**TypeScript SDK**
 
-```python
-client.ingest(content=b"...", filename="john-notes.txt")
+```typescript
+const text = 'Dana: the finance sign-off moves to 3 October.';
+await client.ingest({ content: new TextEncoder().encode(text), filename: 'dana-update.md' });
 ```
 
-With bytes, the MIME type comes from the `filename` you pass.
+**curl**
+
+```bash
+curl -fsS "$REMEMBER_API_URL/ingest" \
+  --url-query 'filename=dana-update.md' --url-query 'mime=text/markdown' \
+  -H "Authorization: Bearer $REMEMBER_API_KEY" \
+  -H 'Content-Type: application/octet-stream' --data-binary 'Dana: the finance sign-off moves to 3 October.'
+```
 
 ## The MIME type
 
@@ -5115,67 +5201,63 @@ version fails.
 Setup is in the [Quickstart](https://remember.dev/docs/start/quickstart). What each stage does
 is in [The pipeline and readiness](https://remember.dev/docs/concepts/pipeline).
 
-## Wait from the CLI
+## Wait for the versions you ingested
 
-Set `VERSION_ID` to the `version_id` returned by `remember ingest`.
+Use the `version_id` returned by ingest in place of `VERSION_ID`.
+
+**CLI**
 
 ```bash
-remember readiness "$VERSION_ID" --wait --timeout 1800
+remember readiness VERSION_ID --wait --timeout 1800
 ```
 
-Pass several version IDs to wait on them together. Omit `--wait` for one
-readiness report. Add `--require-p3` if your next step reads the published
-corpus. On timeout the command exits with status 1. It prints the last
-successful report to stdout if a check returned one, and includes the last
-request error on stderr if a check failed. See [`remember readiness`](https://remember.dev/docs/reference/cli#remember-readiness).
-
-## Wait with the Python client
+**Python SDK**
 
 ```python
-import remember
-
-client = remember.Client.from_env()
-
-version = client.ingest(
-    "notes/2026-09-17-standup.md",
-    source_kind="file",
-    source_ref="notes/2026-09-17-standup.md",
-)
-
-report = client.wait_for_readiness([version.version_id])
+report = client.wait_for_readiness(["VERSION_ID"], timeout=1800)
 print(report.ready)
 ```
 
-`wait_for_readiness(version_ids, *, timeout=1800.0, poll_interval=15.0,
-require_p3=False)` checks the deployment at once and returns the report
-when every listed version is ready. It waits `poll_interval` seconds
-between successful checks. The defaults are 30 minutes and 15 seconds.
-Raise `timeout` for bulk loads. If the deadline passes first, `TimeoutError`
-carries the last successful report in `report` and the last retryable request
-error in `last_error`. Each is `None` when there is no corresponding result.
-
-It checks three capabilities for you: the pipeline stages for your
-versions, the search index (`p1`) and the live graph (`live_graph`). Pass
-`require_p3=True` only if you also read the published corpus folders
-(filesystem views on a self-hosted deployment).
-
-`wait_for_readiness` accepts version IDs as strings or UUIDs. A readiness
-check covers at most 1,000 versions; split larger lists.
-
-A version with `created=False` needs no new processing, but wait on it
-anyway: the earlier run of the same bytes may still be going, and a
-finished one returns ready on the first check.
-
-## Wait with the TypeScript client
-
-Pass the `version_id` from ingest to [`waitForReadiness`](https://remember.dev/docs/reference/typescript-sdk).
+**TypeScript SDK**
 
 ```typescript
-const report = await client.waitForReadiness({ versionIds: [versionId] });
+const report = await client.waitForReadiness({
+  versionIds: ['VERSION_ID'],
+  timeoutMs: 1_800_000,
+});
+console.log(report.ready);
 ```
 
-The options `timeoutMs` and `pollIntervalMs` take milliseconds. On timeout,
-`TimeoutError` carries `report` and `lastError` when available.
+**curl**
+
+```bash
+curl -fsS "$REMEMBER_API_URL/readiness?include_blockers=true" \
+  -H "Authorization: Bearer $REMEMBER_API_KEY" \
+  -H 'Content-Type: application/json' \
+  -d '{"version_ids": ["VERSION_ID"], "require": {"pipeline": true, "p1": true, "live_graph": true, "p3": false}}'
+```
+
+Repeat this request every 15 seconds or longer until `ready` is true. Stop if a stage reports `dead_letter` or the time limit passes.
+
+Pass several version IDs to wait on them together. A readiness check covers
+at most 1,000 versions, so split larger lists. The Python SDK accepts IDs
+as strings or UUIDs. A version with `created=False` needs no new processing,
+but wait on it anyway. The earlier run of the same bytes may still be going.
+
+The CLI and SDK wait helpers check pipeline stages for your versions, the
+search index (`p1`) and the live graph (`live_graph`). Require `p3` only if
+you also read published corpus folders on a self-hosted deployment. The CLI
+flag is `--require-p3`, the SDK options are `require_p3` and `requireP3`, and the
+HTTP request sets `require.p3`. Omit `--wait` for one CLI report. A read-only
+token can check readiness.
+
+The default wait is 30 minutes, with a 15-second polling interval. The
+Python options `timeout` and `poll_interval` take seconds. The TypeScript
+options `timeoutMs` and `pollIntervalMs` take milliseconds. On timeout, the
+SDKs raise `TimeoutError` with the last successful `report` and retryable
+request error (`last_error` in Python, `lastError` in TypeScript) when
+available. The CLI exits with status 1 and prints the last available report
+to stdout and any last request error to stderr.
 
 ## Poll through temporary outages
 
@@ -5277,24 +5359,6 @@ The check reads state; it never starts or speeds up work.
 
 Re-sending the same bytes does not restart a failed version: identical
 bytes are a no-op.
-
-## Over HTTP
-
-`POST /readiness` takes the version IDs and an explicit requirement for
-each of the four capabilities:
-
-```bash
-curl -sS "$REMEMBER_API_URL/readiness" \
-  -H "Authorization: Bearer $REMEMBER_API_KEY" \
-  -H "Content-Type: application/json" \
-  -d '{
-    "version_ids": ["6f1c2d0e-8a3b-4d5e-9f10-2a3b4c5d6e7f"],
-    "require": {"pipeline": true, "p1": true, "live_graph": true, "p3": false}
-  }'
-```
-
-The body is at most 1,000 version IDs. It is a read: a read-only token may
-call it. See [Ingest, readiness, documents](https://remember.dev/docs/reference/http-api/ingest).
 
 ## Over MCP
 
@@ -5414,9 +5478,25 @@ Fact retrieval has a configurable database budget (default 120 seconds;
 `REMEMBERSTACK_SELFHOST_RETRIEVAL_DATABASE_BUDGET_S`); if the database cannot answer inside it you get a
 `boundary` result, not a partial one.
 
-## Call it from Python
+## Call an operation
 
-The client has a method per operation:
+**CLI**
+
+```bash
+remember operations run resolve_entity \
+  --arg name=John
+
+remember operations run facts_context \
+  --arg query='Who owns the invoice exporter?'
+
+remember operations run claims_and_sources_context \
+  --arg query='invoice exporter rewrite'
+
+remember operations run combined_context \
+  --arg query='What changed in the billing migration plan?'
+```
+
+**Python SDK**
 
 ```python
 import remember
@@ -5429,12 +5509,60 @@ said = client.claims_and_sources_context("invoice exporter rewrite")
 both = client.combined_context("What changed in the billing migration plan?")
 ```
 
+**TypeScript SDK**
+
+```typescript
+import { Client } from '@rememberdev/client';
+
+const client = Client.fromEnv();
+const candidates = await client.resolveEntity({ name: 'John' });
+const facts = await client.factsContext({ query: 'Who owns the invoice exporter?' });
+const said = await client.claimsAndSourcesContext({ query: 'invoice exporter rewrite' });
+const both = await client.combinedContext({ query: 'What changed in the billing migration plan?' });
+```
+
+**curl**
+
+```bash
+curl -fsS "$REMEMBER_API_URL/operations/resolve_entity" \
+  -H "Authorization: Bearer $REMEMBER_API_KEY" \
+  -H 'Content-Type: application/json' \
+  -d '{"name": "John"}'
+
+curl -fsS "$REMEMBER_API_URL/operations/facts_context" \
+  -H "Authorization: Bearer $REMEMBER_API_KEY" \
+  -H 'Content-Type: application/json' \
+  -d '{"query": "Who owns the invoice exporter?"}'
+
+curl -fsS "$REMEMBER_API_URL/operations/claims_and_sources_context" \
+  -H "Authorization: Bearer $REMEMBER_API_KEY" \
+  -H 'Content-Type: application/json' \
+  -d '{"query": "invoice exporter rewrite"}'
+
+curl -fsS "$REMEMBER_API_URL/operations/combined_context" \
+  -H "Authorization: Bearer $REMEMBER_API_KEY" \
+  -H 'Content-Type: application/json' \
+  -d '{"query": "What changed in the billing migration plan?"}'
+```
+
 All three context helpers accept `query`, `k`, `candidate_k` and `time`.
 `facts_context` also accepts `hops`, `predicate` and `entity_ids`;
 `resolve_entity` accepts `name`. Use `run_operation` to set
 `evidence_per_fact` on `facts_context`, `entity_ids` on
 `claims_and_sources_context`, or `entity_ids`, `hops` and `predicate` on
-`combined_context`:
+`combined_context`. Replace the example UUID with the entity ID for John.
+
+**CLI**
+
+```bash
+remember operations run facts_context \
+  --arg query='invoice exporter owner' \
+  --arg k=10 \
+  --arg evidence_per_fact=2 \
+  --arg entity_ids='["0b6f2d8e-5c1a-4e3b-9d7f-1a2b3c4d5e6f"]'
+```
+
+**Python SDK**
 
 ```python
 facts = client.run_operation(
@@ -5443,9 +5571,32 @@ facts = client.run_operation(
         "query": "invoice exporter owner",
         "k": 10,
         "evidence_per_fact": 2,
-        "entity_ids": [str(john_id)],
+        "entity_ids": ["0b6f2d8e-5c1a-4e3b-9d7f-1a2b3c4d5e6f"],
     },
 )
+```
+
+**TypeScript SDK**
+
+```typescript
+const facts = await client.runOperation({
+  name: 'facts_context',
+  arguments: {
+    query: 'invoice exporter owner',
+    k: 10,
+    evidence_per_fact: 2,
+    entity_ids: ['0b6f2d8e-5c1a-4e3b-9d7f-1a2b3c4d5e6f'],
+  },
+});
+```
+
+**curl**
+
+```bash
+curl -fsS "$REMEMBER_API_URL/operations/facts_context" \
+  -H "Authorization: Bearer $REMEMBER_API_KEY" \
+  -H 'Content-Type: application/json' \
+  -d '{"query": "invoice exporter owner", "k": 10, "evidence_per_fact": 2, "entity_ids": ["0b6f2d8e-5c1a-4e3b-9d7f-1a2b3c4d5e6f"]}'
 ```
 
 `run_operation` returns an `Envelope`, or a `ContextBundleV2` for
@@ -5458,6 +5609,20 @@ as `entity_ids`. Facts are then searched in the anchors and their graph
 neighbours (one hop by default), which keeps "the exporter John owns" from
 matching every exporter in the memory.
 
+**CLI**
+
+```bash
+remember operations run resolve_entity \
+  --arg name=John
+
+# Replace the example UUID with the sole confirmed match's entity_id.
+remember operations run facts_context \
+  --arg query='What does John own?' \
+  --arg entity_ids='["0b6f2d8e-5c1a-4e3b-9d7f-1a2b3c4d5e6f"]'
+```
+
+**Python SDK**
+
 ```python
 resolved = client.resolve_entity("John")
 if resolved.negative is None and len(resolved.entities) == 1:
@@ -5465,26 +5630,41 @@ if resolved.negative is None and len(resolved.entities) == 1:
     facts = client.facts_context("What does John own?", entity_ids=[john_id])
 ```
 
+**TypeScript SDK**
+
+```typescript
+const resolved = await client.resolveEntity({ name: 'John' });
+if (resolved.negative == null && resolved.entities.length === 1) {
+  const johnId = resolved.entities[0].entity_id;
+  const facts = await client.factsContext({ query: 'What does John own?', entityIds: [johnId] });
+  console.log(facts);
+}
+```
+
+**curl**
+
+```bash
+curl -fsS "$REMEMBER_API_URL/operations/resolve_entity" \
+  -H "Authorization: Bearer $REMEMBER_API_KEY" \
+  -H 'Content-Type: application/json' \
+  -d '{"name": "John"}'
+
+# Replace the example UUID with the sole confirmed match's entity_id.
+curl -fsS "$REMEMBER_API_URL/operations/facts_context" \
+  -H "Authorization: Bearer $REMEMBER_API_KEY" \
+  -H 'Content-Type: application/json' \
+  -d '{"query": "What does John own?", "entity_ids": ["0b6f2d8e-5c1a-4e3b-9d7f-1a2b3c4d5e6f"]}'
+```
+
 When a name resolves to more than one candidate, decide which one you mean
 (or pass all of them); see [Handle unknowns and
 ambiguity](https://remember.dev/docs/guides/unknowns-and-ambiguity). An anchor that is not a current
 entity makes the whole call return `unknown_entity`.
 
-## The same from the CLI and MCP
+## Call an operation from MCP
 
-```bash
-remember query "Who owns the invoice exporter?"            # facts_context
-remember query text "Who owns the invoice exporter?" --combined
-
-remember operations run facts_context \
-  --arg query="invoice exporter owner" --arg k=10 --arg evidence_per_fact=2
-remember operations run claims_and_sources_context \
-  --arg query="invoice exporter rewrite" --arg k=20
-remember operations run resolve_entity --arg name=John
-```
-
-Each `--arg` value is parsed as JSON when it can be, so `k=10` is a number
-and `entity_ids='["…"]'` is a list; anything else is a string.
+In the CLI, each `--arg` value is parsed as JSON when it can be. For
+example, `k=10` is a number and `entity_ids='["…"]'` is a list.
 
 An agent connected over MCP sees the four operations as tools with the same
 names and arguments:
@@ -5498,7 +5678,8 @@ names and arguments:
 Do not paste the raw JSON unless the model is good at reading it and you
 have the room. Render the parts that matter, and keep facts and testimony
 under separate headings so the model does not mistake a quote for a
-verdict.
+verdict. The following Python formatter uses the combined result from
+[Call an operation](#call-an-operation).
 
 ```python
 from remember import Envelope
@@ -5542,12 +5723,11 @@ def render_claims(envelope: Envelope) -> str:
         lines.append(f"- {claim.claim_text} ({claim.document_title or claim.doc_id}, {said_at})")
     return "\n".join(lines)
 
-bundle = client.combined_context("What changed in the billing migration plan?")
 context = (
     "## What the memory holds true\n"
-    + render_facts(bundle.facts)
+    + render_facts(both.facts)
     + "\n\n## What sources said\n"
-    + render_claims(bundle.claims_and_sources)
+    + render_claims(both.claims_and_sources)
 )
 ```
 
@@ -5656,6 +5836,21 @@ N", and list the possible ones separately.
 migration went live?" names a time by an event. Ask for the event first,
 read its date, then ask the real question at that date:
 
+**CLI**
+
+```bash
+remember operations run facts_context \
+  --arg query='billing migration went live' \
+  --arg time='{"mode":"history"}'
+
+# Use the confirmed event time here.
+remember operations run facts_context \
+  --arg query='Who owns the invoice exporter?' \
+  --arg time='{"mode":"at","at":"2026-10-01T00:00:00Z"}'
+```
+
+**Python SDK**
+
 ```python
 import remember
 
@@ -5671,6 +5866,38 @@ if dated:
     )
 ```
 
+**TypeScript SDK**
+
+```typescript
+const event = await client.factsContext({
+  query: 'billing migration went live',
+  time: { mode: 'history' },
+});
+const at = event.facts.find(fact => fact.validity.valid_from)?.validity.valid_from;
+if (at) {
+  const owners = await client.factsContext({
+    query: 'Who owns the invoice exporter?',
+    time: { mode: 'at', at },
+  });
+  console.log(owners.facts);
+}
+```
+
+**curl**
+
+```bash
+curl -fsS "$REMEMBER_API_URL/operations/facts_context" \
+  -H "Authorization: Bearer $REMEMBER_API_KEY" \
+  -H 'Content-Type: application/json' \
+  -d '{"query": "billing migration went live", "time": {"mode": "history"}}'
+
+# Use the confirmed event time here.
+curl -fsS "$REMEMBER_API_URL/operations/facts_context" \
+  -H "Authorization: Bearer $REMEMBER_API_KEY" \
+  -H 'Content-Type: application/json' \
+  -d '{"query": "Who owns the invoice exporter?", "time": {"mode": "at", "at": "2026-10-01T00:00:00Z"}}'
+```
+
 Check the event's `valid_precision` before you use its date as an instant.
 If it is `month` or coarser, ask with `overlap` over that month instead of
 `at` its first day. If the event has no date at all, say so rather than
@@ -5682,6 +5909,15 @@ The examples below use a memory that holds the team's notes from May to
 September 2026: the migration was planned for June, then moved to October
 on 17 September.
 
+**CLI**
+
+```bash
+remember operations run facts_context \
+  --arg query='When does the billing migration go live?'
+```
+
+**Python SDK**
+
 ```python
 import remember
 
@@ -5691,11 +5927,39 @@ for fact in now.facts:
     print(fact.label, fact.validity.valid_from, fact.validity.valid_until)
 ```
 
+**TypeScript SDK**
+
+```typescript
+const now = await client.factsContext({
+  query: "When does the billing migration go live?",
+});
+console.log(now.facts);
+```
+
+**curl**
+
+```bash
+curl -fsS "$REMEMBER_API_URL/operations/facts_context" \
+  -H "Authorization: Bearer $REMEMBER_API_KEY" \
+  -H 'Content-Type: application/json' \
+  -d '{"query": "When does the billing migration go live?"}'
+```
+
 This is the default; it returns the October plan.
 
 ## What held at a date
 
 "What was the go-live date on 1 July?"
+
+**CLI**
+
+```bash
+remember operations run facts_context \
+  --arg query='When does the billing migration go live?' \
+  --arg time='{"mode":"at","at":"2026-07-01T00:00:00Z"}'
+```
+
+**Python SDK**
 
 ```python
 july = client.facts_context(
@@ -5704,16 +5968,27 @@ july = client.facts_context(
 )
 ```
 
-This returns the June plan, which held on 1 July, and not the October plan,
-which only began to hold on 17 September.
+**TypeScript SDK**
 
-CLI:
+```typescript
+const july = await client.factsContext({
+  query: "When does the billing migration go live?",
+  time: {"mode": "at", "at": "2026-07-01T00:00:00Z"},
+});
+console.log(july.facts);
+```
+
+**curl**
 
 ```bash
-remember operations run facts_context \
-  --arg query="When does the billing migration go live?" \
-  --arg time='{"mode": "at", "at": "2026-07-01T00:00:00Z"}'
+curl -fsS "$REMEMBER_API_URL/operations/facts_context" \
+  -H "Authorization: Bearer $REMEMBER_API_KEY" \
+  -H 'Content-Type: application/json' \
+  -d '{"query": "When does the billing migration go live?", "time": {"mode": "at", "at": "2026-07-01T00:00:00Z"}}'
 ```
+
+This returns the June plan, which held on 1 July, and not the October plan,
+which only began to hold on 17 September.
 
 MCP:
 
@@ -5731,11 +6006,40 @@ MCP:
 
 "Who owned the invoice exporter during Q3?"
 
+**CLI**
+
+```bash
+remember operations run facts_context \
+  --arg query='Who owns the invoice exporter?' \
+  --arg time='{"mode":"overlap","from":"2026-07-01T00:00:00Z","to":"2026-09-30T23:59:59Z"}'
+```
+
+**Python SDK**
+
 ```python
 q3 = client.facts_context(
     "Who owns the invoice exporter?",
     time={"mode": "overlap", "from": "2026-07-01T00:00:00Z", "to": "2026-09-30T23:59:59Z"},
 )
+```
+
+**TypeScript SDK**
+
+```typescript
+const q3 = await client.factsContext({
+  query: "Who owns the invoice exporter?",
+  time: {"mode": "overlap", "from": "2026-07-01T00:00:00Z", "to": "2026-09-30T23:59:59Z"},
+});
+console.log(q3.facts);
+```
+
+**curl**
+
+```bash
+curl -fsS "$REMEMBER_API_URL/operations/facts_context" \
+  -H "Authorization: Bearer $REMEMBER_API_KEY" \
+  -H 'Content-Type: application/json' \
+  -d '{"query": "Who owns the invoice exporter?", "time": {"mode": "overlap", "from": "2026-07-01T00:00:00Z", "to": "2026-09-30T23:59:59Z"}}'
 ```
 
 Every fact that held at any moment in the window comes back, so a hand-over
@@ -5745,6 +6049,16 @@ in August returns both owners. Read their `validity` to order them.
 
 "Has the migration date ever changed?" "Which owners has the exporter had?"
 
+**CLI**
+
+```bash
+remember operations run facts_context \
+  --arg query='billing migration go-live date' \
+  --arg time='{"mode":"history"}'
+```
+
+**Python SDK**
+
 ```python
 ever = client.facts_context(
     "billing migration go-live date",
@@ -5753,6 +6067,25 @@ ever = client.facts_context(
 for fact in sorted(ever.facts, key=lambda f: f.validity.valid_from or f.validity.ingested_at):
     v = fact.validity
     print(f"{fact.label}: {v.valid_from} → {v.valid_until or 'still holds'}")
+```
+
+**TypeScript SDK**
+
+```typescript
+const ever = await client.factsContext({
+  query: "billing migration go-live date",
+  time: {"mode": "history"},
+});
+console.log(ever.facts);
+```
+
+**curl**
+
+```bash
+curl -fsS "$REMEMBER_API_URL/operations/facts_context" \
+  -H "Authorization: Bearer $REMEMBER_API_KEY" \
+  -H 'Content-Type: application/json' \
+  -d '{"query": "billing migration go-live date", "time": {"mode": "history"}}'
 ```
 
 Use history mode for "ever", "has … changed", biographies and timelines. It
@@ -5792,6 +6125,14 @@ the June meetings say about the go-live?". Claims carry two source times:
 The shipped saved query `examples.claims_as_of` returns claims whose stated
 time overlaps a window:
 
+**CLI**
+
+```bash
+remember query run-saved examples claims_as_of --parameters '["2026-06-01T00:00:00Z", "2026-06-30T23:59:59Z"]'
+```
+
+**Python SDK**
+
 ```python
 june_claims = client.run_saved_query(
     namespace="examples",
@@ -5801,6 +6142,26 @@ june_claims = client.run_saved_query(
 columns = [column["name"] for column in june_claims["columns"]]
 for row in june_claims["rows"]:
     print(dict(zip(columns, row)))
+```
+
+**TypeScript SDK**
+
+```typescript
+const result = await client.runSavedQuery({
+  namespace: 'examples',
+  name: 'claims_as_of',
+  parameters: ["2026-06-01T00:00:00Z", "2026-06-30T23:59:59Z"],
+});
+console.log(result.columns, result.rows);
+```
+
+**curl**
+
+```bash
+curl -fsS "$REMEMBER_API_URL/query/saved/examples/claims_as_of/run" \
+  -H "Authorization: Bearer $REMEMBER_API_KEY" \
+  -H 'Content-Type: application/json' \
+  -d '{"parameters": ["2026-06-01T00:00:00Z", "2026-06-30T23:59:59Z"]}'
 ```
 
 Claims whose time is `unknown` have no window and are left out; the
@@ -5819,6 +6180,15 @@ functions; every statement is checked against it before it runs
 ([Explore memory with SQL](https://remember.dev/docs/guides/sql)). `facts_as_of` takes a world-time
 instant and a belief instant:
 
+**CLI**
+
+```bash
+remember query sql 'SELECT fact_label, valid_from, valid_until, temporal_match FROM facts_as_of($1::timestamptz, $2::timestamptz) WHERE fact_label ~~* $3 ORDER BY valid_from' \
+  --parameters '["2026-07-01T00:00:00Z", "2026-08-01T00:00:00Z", "%migration%"]'
+```
+
+**Python SDK**
+
 ```python
 believed = client.open_query(
     "SELECT fact_label, valid_from, valid_until, temporal_match"
@@ -5829,6 +6199,25 @@ believed = client.open_query(
 )
 for row in believed.rows:
     print(row)
+```
+
+**TypeScript SDK**
+
+```typescript
+const result = await client.openQuery({
+  sql: "SELECT fact_label, valid_from, valid_until, temporal_match FROM facts_as_of($1::timestamptz, $2::timestamptz) WHERE fact_label ~~* $3 ORDER BY valid_from",
+  parameters: ["2026-07-01T00:00:00Z", "2026-08-01T00:00:00Z", "%migration%"],
+});
+console.log(result.rows);
+```
+
+**curl**
+
+```bash
+curl -fsS "$REMEMBER_API_URL/query/sql" \
+  -H "Authorization: Bearer $REMEMBER_API_KEY" \
+  -H 'Content-Type: application/json' \
+  -d '{"sql": "SELECT fact_label, valid_from, valid_until, temporal_match FROM facts_as_of($1::timestamptz, $2::timestamptz) WHERE fact_label ~~* $3 ORDER BY valid_from", "parameters": ["2026-07-01T00:00:00Z", "2026-08-01T00:00:00Z", "%migration%"]}'
 ```
 
 It returns at most 200 rows by default (its third argument, up to 1,000).
@@ -5846,12 +6235,40 @@ clocks as `valid_at` and `believed_at`.
 
 "What has the memory learned since Friday?"
 
+**CLI**
+
+```bash
+remember query run-saved examples changed_since --parameters '["2026-09-18T00:00:00Z"]'
+```
+
+**Python SDK**
+
 ```python
 changes = client.run_saved_query(
     namespace="examples",
     name="changed_since",
     parameters=["2026-09-18T00:00:00Z"],
 )
+```
+
+**TypeScript SDK**
+
+```typescript
+const result = await client.runSavedQuery({
+  namespace: 'examples',
+  name: 'changed_since',
+  parameters: ["2026-09-18T00:00:00Z"],
+});
+console.log(result.columns, result.rows);
+```
+
+**curl**
+
+```bash
+curl -fsS "$REMEMBER_API_URL/query/saved/examples/changed_since/run" \
+  -H "Authorization: Bearer $REMEMBER_API_KEY" \
+  -H 'Content-Type: application/json' \
+  -d '{"parameters": ["2026-09-18T00:00:00Z"]}'
 ```
 
 It lists up to 100 changes, newest first, with the kind of object, its ID,
@@ -6659,6 +7076,14 @@ views and columns is in [Query space memory_v1](https://remember.dev/docs/refere
 
 Ask the deployment what it has:
 
+**CLI**
+
+```bash
+remember query space --pattern 'facts_*'
+```
+
+**Python SDK**
+
 ```python
 import remember
 
@@ -6671,6 +7096,23 @@ for view in space["views"]:
         print(f"  {name} {sql_type}{'' if nullable else ' not null'}")
 ```
 
+**TypeScript SDK**
+
+```typescript
+import { Client } from '@rememberdev/client';
+
+const client = Client.fromEnv();
+const space = await client.describeQuerySpace({ pattern: 'facts_*' });
+console.log(space.views);
+```
+
+**curl**
+
+```bash
+curl -fsS "$REMEMBER_API_URL/query/space?pattern=facts_*" \
+  -H "Authorization: Bearer $REMEMBER_API_KEY"
+```
+
 `describe_query_space(pattern=None, include_examples=False)` returns the
 schema name and version, a hash of the published surface, the views (each
 with `name`, `grain`, `row_key`, `comment`, `columns`), the function names,
@@ -6681,26 +7123,51 @@ queries](https://remember.dev/docs/guides/saved-queries).
 
 To find where something lives, search the query space's descriptions:
 
+**CLI**
+
+```bash
+remember query search-space "contradiction" --k 5
+```
+
+**Python SDK**
+
 ```python
 for hit in client.search_query_space(query="contradiction", k=5):
     print(hit["kind"], hit["name"], "—", hit["purpose"])
 ```
 
-`k` is 1 to 25, default 10. Hits are views, functions, operations or
-examples.
+**TypeScript SDK**
 
-CLI:
+```typescript
+const hits = await client.searchQuerySpace({ query: 'contradiction', k: 5 });
+for (const hit of hits) {
+  console.log(hit.kind, hit.name, hit.purpose);
+}
+```
+
+**curl**
 
 ```bash
-remember query space --pattern 'facts_*'
-remember query space --include-examples
-remember query search-space "contradiction" --k 5
+curl -fsS "$REMEMBER_API_URL/query/space/search?query=contradiction&k=5" \
+  -H "Authorization: Bearer $REMEMBER_API_KEY"
 ```
+
+`k` is 1 to 25, default 10. Hits are views, functions, operations or
+examples.
 
 ## 2. Your first query
 
 `facts_current` holds every fact the memory holds true now, one row per
 fact:
+
+**CLI**
+
+```bash
+remember query sql 'SELECT fact_kind, fact_label, valid_from, valid_until, evidence_count FROM facts_current WHERE fact_label ~~* $1 ORDER BY evidence_count DESC LIMIT 20' \
+  --parameters '["%invoice exporter%"]'
+```
+
+**Python SDK**
 
 ```python
 result = client.open_query(
@@ -6718,6 +7185,29 @@ for row in result.rows:
 print("truncated:", result.truncated)
 ```
 
+**TypeScript SDK**
+
+```typescript
+const result = await client.openQuery({
+  sql: "SELECT fact_kind, fact_label, valid_from, valid_until, evidence_count FROM facts_current WHERE fact_label ~~* $1 ORDER BY evidence_count DESC LIMIT 20",
+  parameters: ["%invoice exporter%"],
+});
+const names = result.columns.map(column => column.name);
+for (const row of result.rows) {
+  console.log(Object.fromEntries(names.map((name, i) => [name, row[i]])));
+}
+console.log('truncated:', result.truncated);
+```
+
+**curl**
+
+```bash
+curl -fsS "$REMEMBER_API_URL/query/sql" \
+  -H "Authorization: Bearer $REMEMBER_API_KEY" \
+  -H 'Content-Type: application/json' \
+  -d '{"sql": "SELECT fact_kind, fact_label, valid_from, valid_until, evidence_count FROM facts_current WHERE fact_label ~~* $1 ORDER BY evidence_count DESC LIMIT 20", "parameters": ["%invoice exporter%"]}'
+```
+
 - Write parameters as `$1`, `$2`, … and pass them in `parameters`. Never
   paste values into the SQL text.
 - Cast a parameter when its type matters: `$1::uuid`, `$2::timestamptz`.
@@ -6731,14 +7221,6 @@ print("truncated:", result.truncated)
 and each column is a dict with `name`, `type` and `nullable`.
 `query_sql(sql=..., parameters=..., max_rows=...)` returns the same result
 as a plain dict.
-
-CLI (prints the result as JSON):
-
-```bash
-remember query sql \
-  "SELECT fact_label, evidence_count FROM facts_current WHERE fact_label ~~* \$1 LIMIT 20" \
-  --parameters '["%invoice exporter%"]'
-```
 
 MCP, for an agent:
 
@@ -6757,6 +7239,8 @@ The MCP server offers `query_sql`, `explain_sql`, `describe_query_space`,
 `run_saved_query` when the deployment serves SQL queries.
 
 ## 3. The views you will use most
+
+Use the client invocation above to run the SQL statements on this page.
 
 | View | One row per |
 |---|---|
@@ -6873,6 +7357,15 @@ result says how many were nominated, confirmed and dropped.
 
 Search joined to current state:
 
+**CLI**
+
+```bash
+remember query sql 'SELECT s.rank, c.claim_text, c.source_handle, c.asserted_at FROM semantic_claims($1, 20) AS s JOIN claims_live AS c ON c.claim_id = s.claim_id ORDER BY s.rank LIMIT 20' \
+  --parameters '["why did the billing migration slip"]'
+```
+
+**Python SDK**
+
 ```python
 result = client.open_query(
     "SELECT s.rank, c.claim_text, c.source_handle, c.asserted_at"
@@ -6884,8 +7377,41 @@ result = client.open_query(
 )
 ```
 
+**TypeScript SDK**
+
+```typescript
+const result = await client.openQuery({
+  sql: "SELECT s.rank, c.claim_text, c.source_handle, c.asserted_at FROM semantic_claims($1, 20) AS s JOIN claims_live AS c ON c.claim_id = s.claim_id ORDER BY s.rank LIMIT 20",
+  parameters: ["why did the billing migration slip"],
+});
+console.log(result.rows);
+```
+
+**curl**
+
+```bash
+curl -fsS "$REMEMBER_API_URL/query/sql" \
+  -H "Authorization: Bearer $REMEMBER_API_KEY" \
+  -H 'Content-Type: application/json' \
+  -d '{"sql": "SELECT s.rank, c.claim_text, c.source_handle, c.asserted_at FROM semantic_claims($1, 20) AS s JOIN claims_live AS c ON c.claim_id = s.claim_id ORDER BY s.rank LIMIT 20", "parameters": ["why did the billing migration slip"]}'
+```
+
 The graph functions take your deployment ID as their first argument. Every
-result carries it:
+result carries it. In the CLI and curl examples, replace the two example
+UUIDs with the returned deployment ID and the entity ID for John. In
+the SDK examples, use the `john_id` or `johnId` from
+[Anchor on entities](https://remember.dev/docs/guides/agent-context#anchor-on-entities).
+
+**CLI**
+
+```bash
+remember query sql 'SELECT count(*) FROM documents_live'
+
+remember query sql 'SELECT hops, relation_ids, node_ids FROM graph_neighborhood($1::uuid, $2::uuid, 2) ORDER BY hops' \
+  --parameters '["12f27cf7-3145-454a-82fb-87ea64dd8912", "0b6f2d8e-5c1a-4e3b-9d7f-1a2b3c4d5e6f"]'
+```
+
+**Python SDK**
 
 ```python
 deployment_id = client.open_query("SELECT count(*) FROM documents_live")["deployment_id"]
@@ -6894,6 +7420,30 @@ neighbours = client.open_query(
     " ORDER BY hops",
     parameters=[deployment_id, str(john_id)],
 )
+```
+
+**TypeScript SDK**
+
+```typescript
+const { deployment_id } = await client.openQuery({ sql: 'SELECT count(*) FROM documents_live' });
+const neighbours = await client.openQuery({
+  sql: 'SELECT hops, relation_ids, node_ids FROM graph_neighborhood($1::uuid, $2::uuid, 2) ORDER BY hops',
+  parameters: [deployment_id, johnId],
+});
+```
+
+**curl**
+
+```bash
+curl -fsS "$REMEMBER_API_URL/query/sql" \
+  -H "Authorization: Bearer $REMEMBER_API_KEY" \
+  -H 'Content-Type: application/json' \
+  -d '{"sql": "SELECT count(*) FROM documents_live"}'
+
+curl -fsS "$REMEMBER_API_URL/query/sql" \
+  -H "Authorization: Bearer $REMEMBER_API_KEY" \
+  -H 'Content-Type: application/json' \
+  -d '{"sql": "SELECT hops, relation_ids, node_ids FROM graph_neighborhood($1::uuid, $2::uuid, 2) ORDER BY hops", "parameters": ["12f27cf7-3145-454a-82fb-87ea64dd8912", "0b6f2d8e-5c1a-4e3b-9d7f-1a2b3c4d5e6f"]}'
 ```
 
 The full argument lists are in [Query space
@@ -6958,11 +7508,39 @@ ambiguity](https://remember.dev/docs/guides/unknowns-and-ambiguity).
 
 ## 7. Check a query without running it
 
+**CLI**
+
+```bash
+remember query explain-sql 'SELECT fact_label FROM facts_current WHERE fact_label ~~* $1' \
+  --parameters '["%exporter%"]'
+```
+
+**Python SDK**
+
 ```python
 plan = client.explain_query(
     "SELECT fact_label FROM facts_current WHERE fact_label ~~* $1",
     parameters=["%exporter%"],
 )
+```
+
+**TypeScript SDK**
+
+```typescript
+const result = await client.explainQuery({
+  sql: "SELECT fact_label FROM facts_current WHERE fact_label ~~* $1",
+  parameters: ["%exporter%"],
+});
+console.log(result.rows);
+```
+
+**curl**
+
+```bash
+curl -fsS "$REMEMBER_API_URL/query/sql/explain" \
+  -H "Authorization: Bearer $REMEMBER_API_KEY" \
+  -H 'Content-Type: application/json' \
+  -d '{"sql": "SELECT fact_label FROM facts_current WHERE fact_label ~~* $1", "parameters": ["%exporter%"]}'
 ```
 
 `explain_query` (and `remember query explain-sql`) validates the statement
@@ -6996,11 +7574,39 @@ The error codes:
 | `execution_error`, `confirmation_failed` | 500 | Failed while running. |
 | `pg_unavailable`, `p1_unavailable`, `graph_unavailable`, `corpus_body_unavailable`, `generation_unavailable` | 503 | A store the query needs is not available. Retry later. |
 
+**CLI**
+
+```bash
+remember query sql 'DELETE FROM facts_current'
+```
+
+**Python SDK**
+
 ```python
 result = client.open_query("DELETE FROM facts_current")
 if result["termination_reason"] != "completed":
     print(result["termination_reason"], result["error_code"], result["error_message"])
     # rejected statement_not_allowed …
+```
+
+**TypeScript SDK**
+
+```typescript
+const result = await client.openQuery({
+  sql: "DELETE FROM facts_current",
+});
+if (result.termination_reason !== 'completed') {
+  console.log(result.termination_reason, result.error_code, result.error_message);
+}
+```
+
+**curl**
+
+```bash
+curl -fsS "$REMEMBER_API_URL/query/sql" \
+  -H "Authorization: Bearer $REMEMBER_API_KEY" \
+  -H 'Content-Type: application/json' \
+  -d '{"sql": "DELETE FROM facts_current", "parameters": []}'
 ```
 
 ## Next
@@ -7034,6 +7640,14 @@ active version unless you ask for a specific one.
 
 ## List them
 
+**CLI**
+
+```bash
+remember query list-saved --namespace examples
+```
+
+**Python SDK**
+
 ```python
 import remember
 
@@ -7043,17 +7657,29 @@ for query in client.list_saved_queries(namespace="examples"):
     print(f"{query['namespace']}.{query['name']} v{query['version']} — {query['description']}")
 ```
 
+**TypeScript SDK**
+
+```typescript
+const queries = await client.listSavedQueries({ namespace: 'examples' });
+for (const query of queries) {
+  console.log(`${query.namespace}.${query.name} v${query.version} — ${query.description}`);
+}
+```
+
+**curl**
+
+```bash
+curl -fsS "$REMEMBER_API_URL/query/saved?namespace=examples" \
+  -H "Authorization: Bearer $REMEMBER_API_KEY"
+```
+
 `list_saved_queries(namespace=None, status=None)` returns, for each saved
 query: `query_id`, `namespace`, `name`, `version`, `status`,
 `description`, `origin`, `assurance`, `query_hash` and the hash of the
 query space it was validated against. Without `status`, only `active`
 versions are listed.
 
-CLI and MCP:
-
-```bash
-remember query list-saved --namespace examples
-```
+Over MCP:
 
 ```json
 {"name": "list_saved_queries", "arguments": {"namespace": "examples"}}
@@ -7093,6 +7719,14 @@ result (`deployment_id`) and every SQL result.
 
 Before you rely on a saved query, read what it does:
 
+**CLI**
+
+```bash
+remember query describe-saved examples documents_about
+```
+
+**Python SDK**
+
 ```python
 detail = client.describe_saved_query(namespace="examples", name="documents_about")
 print(detail["status"], detail["version"])
@@ -7101,27 +7735,73 @@ print(detail["parameter_schema"])
 print(detail["declared_interpretation"])
 ```
 
+**TypeScript SDK**
+
+```typescript
+const detail = await client.describeSavedQuery({ namespace: 'examples', name: 'documents_about' });
+console.log(detail.status, detail.version, detail.sql);
+console.log(detail.parameter_schema, detail.declared_interpretation);
+```
+
+**curl**
+
+```bash
+curl -fsS "$REMEMBER_API_URL/query/saved/examples/documents_about" \
+  -H "Authorization: Bearer $REMEMBER_API_KEY"
+```
+
 The description holds the SQL, the parameter and result schemas, the
 declared interpretation, the default limits, the validation report, and who
 wrote and approved the version. Pass `version=` to see an older one.
 
-```bash
-remember query describe-saved examples documents_about
-```
-
 ## Run one
 
+Replace the example UUID with the entity ID you want to look up. See
+[Anchor on entities](https://remember.dev/docs/guides/agent-context#anchor-on-entities) to find it.
+
+**CLI**
+
+```bash
+remember query run-saved examples documents_about \
+  --parameters '["0b6f2d8e-5c1a-4e3b-9d7f-1a2b3c4d5e6f"]' --max-rows 20
+```
+
+**Python SDK**
+
 ```python
-dana = client.resolve_entity("Dana").entities[0]
 result = client.run_saved_query(
     namespace="examples",
     name="documents_about",
-    parameters=[str(dana.entity_id)],
+    parameters=["0b6f2d8e-5c1a-4e3b-9d7f-1a2b3c4d5e6f"],
     max_rows=20,
 )
 columns = [column["name"] for column in result["columns"]]
 for row in result["rows"]:
     print(dict(zip(columns, row)))
+```
+
+**TypeScript SDK**
+
+```typescript
+const result = await client.runSavedQuery({
+  namespace: 'examples',
+  name: 'documents_about',
+  parameters: ['0b6f2d8e-5c1a-4e3b-9d7f-1a2b3c4d5e6f'],
+  maxRows: 20,
+});
+const columns = result.columns.map(column => column.name);
+for (const row of result.rows) {
+  console.log(Object.fromEntries(columns.map((name, i) => [name, row[i]])));
+}
+```
+
+**curl**
+
+```bash
+curl -fsS "$REMEMBER_API_URL/query/saved/examples/documents_about/run" \
+  -H "Authorization: Bearer $REMEMBER_API_KEY" \
+  -H 'Content-Type: application/json' \
+  -d '{"parameters": ["0b6f2d8e-5c1a-4e3b-9d7f-1a2b3c4d5e6f"], "max_rows": 20}'
 ```
 
 `run_saved_query(namespace, name, parameters=(), version=None,
@@ -7134,12 +7814,7 @@ The result is subject to the same [limits](https://remember.dev/docs/guides/sql#
 query. A `max_rows` you pass overrides the saved query's own default; the
 query's `LIMIT` still applies.
 
-CLI and MCP:
-
-```bash
-remember query run-saved examples documents_about \
-  --parameters '["0b6f2d8e-5c1a-4e3b-9d7f-1a2b3c4d5e6f"]' --max-rows 20
-```
+Over MCP:
 
 ```json
 {
@@ -11822,6 +12497,26 @@ converters handle.
 
 ### Example
 
+**CLI**
+
+```bash
+remember ingest billing-migration.md --source-kind notes --source-ref specs/billing-migration.md --versioning-mode living
+```
+
+**Python SDK**
+
+```python
+print(client.ingest("billing-migration.md", source_kind="notes", source_ref="specs/billing-migration.md", versioning_mode="living"))
+```
+
+**TypeScript SDK**
+
+```typescript
+console.log(await client.ingestFile({ filePath: 'billing-migration.md', sourceKind: 'notes', sourceRef: 'specs/billing-migration.md', versioningMode: 'living' }));
+```
+
+**curl**
+
 ```bash
 curl -s -X POST "$REMEMBER_API_URL/ingest?filename=billing-migration.md&mime=text/markdown&source_kind=notes&source_ref=specs/billing-migration.md&versioning_mode=living" \
   -H "Authorization: Bearer $REMEMBER_API_KEY" \
@@ -11906,6 +12601,38 @@ A version id the deployment does not know is not an error: every stage reads
 | `422` | validation list | Empty or oversized `version_ids`, a malformed UUID, a missing `require` field, or an unknown field. |
 
 ### Example
+
+**CLI**
+
+```bash
+remember readiness 0f9e8d7c-6b5a-4c3d-2e1f-0a9b8c7d6e5f
+```
+
+**Python SDK**
+
+```python
+from uuid import UUID
+
+from remember.models import ReadinessRequirements
+
+report = client.pipeline_readiness(
+    version_ids=(UUID("0f9e8d7c-6b5a-4c3d-2e1f-0a9b8c7d6e5f"),),
+    require=ReadinessRequirements(pipeline=True, p1=True, live_graph=True, p3=False),
+)
+print(report)
+```
+
+**TypeScript SDK**
+
+```typescript
+const report = await client.pipelineReadiness({
+  versionIds: ['0f9e8d7c-6b5a-4c3d-2e1f-0a9b8c7d6e5f'],
+  require: { pipeline: true, p1: true, live_graph: true, p3: false },
+});
+console.log(report);
+```
+
+**curl**
 
 ```bash
 curl -s -X POST "$REMEMBER_API_URL/readiness?include_blockers=true" \
@@ -12011,6 +12738,26 @@ when the document was archived, and `null` for a document that is not.
 | `422` | validation list | `limit` out of range or an unknown `status`. |
 
 ### Example
+
+**CLI**
+
+```bash
+remember documents list --status failed --limit 20
+```
+
+**Python SDK**
+
+```python
+print(client.list_documents(status="failed", limit=20))
+```
+
+**TypeScript SDK**
+
+```typescript
+console.log(await client.listDocuments({ status: 'failed', limit: 20 }));
+```
+
+**curl**
 
 ```bash
 curl -s "$REMEMBER_API_URL/documents?status=failed&limit=20" \
@@ -12240,6 +12987,26 @@ and `archived_at` when it was archived (`null` if it is not), as in
 
 ### Example
 
+**CLI**
+
+```bash
+remember documents search "q3 sales" --family spreadsheet --limit 5
+```
+
+**Python SDK**
+
+```python
+print(client.search_documents(query="q3 sales", filters={"family": ["spreadsheet"]}, k=5, limit=5))
+```
+
+**TypeScript SDK**
+
+```typescript
+console.log(await client.searchDocuments({ query: 'q3 sales', filters: { family: ['spreadsheet'] }, k: 5, limit: 5 }));
+```
+
+**curl**
+
 ```bash
 curl -s -X POST "$REMEMBER_API_URL/documents/search" \
   -H "Authorization: Bearer $REMEMBER_API_KEY" \
@@ -12376,6 +13143,26 @@ timeout is safe.
 
 ### Example
 
+**CLI**
+
+```bash
+remember documents archive a1f3e0b4-1c2d-5e6f-8a9b-0c1d2e3f4a5b
+```
+
+**Python SDK**
+
+```python
+print(client.archive_document(doc_id="a1f3e0b4-1c2d-5e6f-8a9b-0c1d2e3f4a5b"))
+```
+
+**TypeScript SDK**
+
+```typescript
+console.log(await client.archiveDocument({ docId: 'a1f3e0b4-1c2d-5e6f-8a9b-0c1d2e3f4a5b' }));
+```
+
+**curl**
+
 ```bash
 curl -s -X POST "$REMEMBER_API_URL/documents/a1f3e0b4-1c2d-5e6f-8a9b-0c1d2e3f4a5b/archive" \
   -H "Authorization: Bearer $REMEMBER_API_KEY"
@@ -12449,6 +13236,26 @@ Unarchiving a document that is not archived answers `200` with zero counts.
 | `422` | validation list | `doc_id` is not a UUID. |
 
 ### Example
+
+**CLI**
+
+```bash
+remember documents unarchive a1f3e0b4-1c2d-5e6f-8a9b-0c1d2e3f4a5b
+```
+
+**Python SDK**
+
+```python
+print(client.unarchive_document(doc_id="a1f3e0b4-1c2d-5e6f-8a9b-0c1d2e3f4a5b"))
+```
+
+**TypeScript SDK**
+
+```typescript
+console.log(await client.unarchiveDocument({ docId: 'a1f3e0b4-1c2d-5e6f-8a9b-0c1d2e3f4a5b' }));
+```
+
+**curl**
 
 ```bash
 curl -s -X POST "$REMEMBER_API_URL/documents/a1f3e0b4-1c2d-5e6f-8a9b-0c1d2e3f4a5b/unarchive" \
@@ -12539,6 +13346,26 @@ the forget completed, so retrying after a timeout is safe.
 
 ### Example
 
+**CLI**
+
+```bash
+remember documents forget a1f3e0b4-1c2d-5e6f-8a9b-0c1d2e3f4a5b
+```
+
+**Python SDK**
+
+```python
+print(client.forget_document(doc_id="a1f3e0b4-1c2d-5e6f-8a9b-0c1d2e3f4a5b"))
+```
+
+**TypeScript SDK**
+
+```typescript
+console.log(await client.forgetDocument({ docId: 'a1f3e0b4-1c2d-5e6f-8a9b-0c1d2e3f4a5b' }));
+```
+
+**curl**
+
 ```bash
 curl -s -X POST "$REMEMBER_API_URL/documents/a1f3e0b4-1c2d-5e6f-8a9b-0c1d2e3f4a5b/forget" \
   -H "Authorization: Bearer $REMEMBER_API_KEY"
@@ -12562,6 +13389,26 @@ Every forget record of the deployment, oldest first.
 `{"forgets": [...]}`, each item a [`Forget`](https://remember.dev/docs/reference/result-types#forget).
 
 ### Example
+
+**CLI**
+
+```bash
+remember forget list
+```
+
+**Python SDK**
+
+```python
+print(client.list_forgets())
+```
+
+**TypeScript SDK**
+
+```typescript
+console.log(await client.listForgets());
+```
+
+**curl**
 
 ```bash
 curl -s "$REMEMBER_API_URL/forgets" -H "Authorization: Bearer $REMEMBER_API_KEY"
@@ -12595,6 +13442,26 @@ One forget record and its progress.
 | `422` | validation list | `forget_id` is not a UUID. |
 
 ### Example
+
+**CLI**
+
+```bash
+remember forget status 6c1d2e3f-4a5b-4c3d-9e8f-7a6b5c4d3e2f
+```
+
+**Python SDK**
+
+```python
+print(client.get_forget(forget_id="6c1d2e3f-4a5b-4c3d-9e8f-7a6b5c4d3e2f"))
+```
+
+**TypeScript SDK**
+
+```typescript
+console.log(await client.getForget({ forgetId: '6c1d2e3f-4a5b-4c3d-9e8f-7a6b5c4d3e2f' }));
+```
+
+**curl**
 
 ```bash
 curl -s "$REMEMBER_API_URL/forgets/6c1d2e3f-4a5b-4c3d-9e8f-7a6b5c4d3e2f" \
@@ -12680,6 +13547,26 @@ with a cursor keeps seeing the periods as they were when it started.
 
 ### Example
 
+**CLI**
+
+```bash
+remember documents set-effective-periods "$DOC_ID" "$VERSION_ID" --periods '[{"effective_from": "2026-01-01T00:00:00Z", "effective_until": "2027-06-30T00:00:00Z"}]'
+```
+
+**Python SDK**
+
+```python
+print(client.set_effective_periods(doc_id="DOC_ID", version_id="VERSION_ID", periods=[{"effective_from": "2026-01-01T00:00:00Z", "effective_until": "2027-06-30T00:00:00Z"}]))
+```
+
+**TypeScript SDK**
+
+```typescript
+console.log(await client.setEffectivePeriods({ docId: 'DOC_ID', versionId: 'VERSION_ID', periods: [{"effective_from": "2026-01-01T00:00:00Z", "effective_until": "2027-06-30T00:00:00Z"}] }));
+```
+
+**curl**
+
 ```bash
 curl -s -X PUT "$REMEMBER_API_URL/documents/$DOC_ID/versions/$VERSION_ID/effective-periods" \
   -H "Authorization: Bearer $REMEMBER_API_KEY" \
@@ -12747,6 +13634,26 @@ paged read that started earlier still sees the periods it started with.
 | `422` | validation list | `doc_id` is not a UUID. |
 
 ### Example
+
+**CLI**
+
+```bash
+remember documents clear-effective-periods "$DOC_ID"
+```
+
+**Python SDK**
+
+```python
+print(client.clear_effective_time(doc_id="DOC_ID"))
+```
+
+**TypeScript SDK**
+
+```typescript
+console.log(await client.clearEffectiveTime({ docId: 'DOC_ID' }));
+```
+
+**curl**
 
 ```bash
 curl -s -X DELETE "$REMEMBER_API_URL/documents/$DOC_ID/effective-periods" \
@@ -12883,6 +13790,59 @@ and read references with
 
 ### Example
 
+**CLI**
+
+```bash
+remember documents set-references "$DOC_ID" "$VERSION_ID" references.ndjson
+```
+
+**Python SDK**
+
+```python
+from pathlib import Path
+
+from remember.models import ReferenceInput
+
+references = [
+    ReferenceInput.model_validate_json(line)
+    for line in Path("references.ndjson").read_text().splitlines()
+    if line.strip()
+]
+print(client.set_references(doc_id="DOC_ID", version_id="VERSION_ID", references=references))
+```
+
+**TypeScript SDK**
+
+```typescript
+import { readFile } from 'node:fs/promises';
+
+const ndjson = await readFile('references.ndjson', 'utf8');
+const references = ndjson.split(/\r?\n/).filter(line => line.trim()).map(line => JSON.parse(line));
+console.log(await client.setReferences({ docId: 'DOC_ID', versionId: 'VERSION_ID', references }));
+```
+
+**curl**
+
+**CLI**
+
+```bash
+remember documents reference-generations "$DOC_ID" "$VERSION_ID"
+```
+
+**Python SDK**
+
+```python
+print(client.reference_generations(doc_id="DOC_ID", version_id="VERSION_ID"))
+```
+
+**TypeScript SDK**
+
+```typescript
+console.log(await client.referenceGenerations({ docId: 'DOC_ID', versionId: 'VERSION_ID' }));
+```
+
+**curl**
+
 ```bash
 curl -s -X PUT "$REMEMBER_API_URL/documents/$DOC_ID/versions/$VERSION_ID/references" \
   -H "Authorization: Bearer $REMEMBER_API_KEY" \
@@ -13007,6 +13967,26 @@ deployment registers at most 10,000 tags. It carries no document counts.
 
 ### Example
 
+**CLI**
+
+```bash
+remember tags list --query billing
+```
+
+**Python SDK**
+
+```python
+print(client.list_tags(query="billing"))
+```
+
+**TypeScript SDK**
+
+```typescript
+console.log(await client.listTags({ query: 'billing' }));
+```
+
+**curl**
+
 ```bash
 curl -s "$REMEMBER_API_URL/tags?query=billing" \
   -H "Authorization: Bearer $REMEMBER_API_KEY"
@@ -13050,6 +14030,26 @@ memory readable.
 | `422` | validation list | A field is missing or unknown, the name is empty, too long or contains whitespace or a control character, or the description is over 2,000 characters. |
 
 ### Example
+
+**CLI**
+
+```bash
+remember tags create project:billing-migration --description 'Documents about moving invoicing to the new billing provider.'
+```
+
+**Python SDK**
+
+```python
+print(client.create_tag(name="project:billing-migration", description="Documents about moving invoicing to the new billing provider."))
+```
+
+**TypeScript SDK**
+
+```typescript
+console.log(await client.createTag({ name: 'project:billing-migration', description: 'Documents about moving invoicing to the new billing provider.' }));
+```
+
+**curl**
 
 ```bash
 curl -s -X POST "$REMEMBER_API_URL/tags" \
@@ -13103,6 +14103,26 @@ name stops resolving, so a call that still uses it gets `unknown_tag`.
 
 ### Example
 
+**CLI**
+
+```bash
+remember tags update 6b1d2f0e-8c4a-4f1e-9a3b-2d7c5e0f1a42 --name project:billing
+```
+
+**Python SDK**
+
+```python
+print(client.update_tag(tag="6b1d2f0e-8c4a-4f1e-9a3b-2d7c5e0f1a42", name="project:billing"))
+```
+
+**TypeScript SDK**
+
+```typescript
+console.log(await client.updateTag({ tag: '6b1d2f0e-8c4a-4f1e-9a3b-2d7c5e0f1a42', name: 'project:billing' }));
+```
+
+**curl**
+
 ```bash
 curl -s -X PATCH "$REMEMBER_API_URL/tags/6b1d2f0e-8c4a-4f1e-9a3b-2d7c5e0f1a42" \
   -H "Authorization: Bearer $REMEMBER_API_KEY" \
@@ -13139,6 +14159,26 @@ step. The documents themselves are unchanged.
 | `422` | validation list | `tag_id` is not a UUID. |
 
 ### Example
+
+**CLI**
+
+```bash
+remember tags delete 6b1d2f0e-8c4a-4f1e-9a3b-2d7c5e0f1a42
+```
+
+**Python SDK**
+
+```python
+print(client.delete_tag(tag="6b1d2f0e-8c4a-4f1e-9a3b-2d7c5e0f1a42"))
+```
+
+**TypeScript SDK**
+
+```typescript
+console.log(await client.deleteTag({ tag: '6b1d2f0e-8c4a-4f1e-9a3b-2d7c5e0f1a42' }));
+```
+
+**curl**
 
 ```bash
 curl -s -X DELETE "$REMEMBER_API_URL/tags/6b1d2f0e-8c4a-4f1e-9a3b-2d7c5e0f1a42" \
@@ -13200,6 +14240,26 @@ document's tags after the change, ordered by name ignoring letter case.
 | `422` | validation list | `set` together with `add` or `remove`, a list over 64 items, an empty or over-long tag, an unknown field, or `doc_id` not a UUID. |
 
 ### Example
+
+**CLI**
+
+```bash
+remember documents tag a1f3e0b4-1c2d-5e6f-8a9b-0c1d2e3f4a5b --add kind:decision --remove kind:draft
+```
+
+**Python SDK**
+
+```python
+print(client.update_document_tags(doc_id="a1f3e0b4-1c2d-5e6f-8a9b-0c1d2e3f4a5b", add=["kind:decision"], remove=["kind:draft"]))
+```
+
+**TypeScript SDK**
+
+```typescript
+console.log(await client.updateDocumentTags({ docId: 'a1f3e0b4-1c2d-5e6f-8a9b-0c1d2e3f4a5b', add: ['kind:decision'], remove: ['kind:draft'] }));
+```
+
+**curl**
 
 ```bash
 curl -s -X POST "$REMEMBER_API_URL/documents/a1f3e0b4-1c2d-5e6f-8a9b-0c1d2e3f4a5b/tags" \
@@ -13354,6 +14414,26 @@ to read the section.
 | `422` | validation list | A malformed key, a missing `at`, `from` or `to` for its mode, `to` before `from`, a timestamp without a time zone, or `k` out of range. |
 
 ### Example
+
+**CLI**
+
+```bash
+remember documents section-history "$DOC_ID" per-diem
+```
+
+**Python SDK**
+
+```python
+print(client.section_history(doc_id="DOC_ID", section_key="per-diem"))
+```
+
+**TypeScript SDK**
+
+```typescript
+console.log(await client.sectionHistory({ docId: 'DOC_ID', sectionKey: 'per-diem' }));
+```
+
+**curl**
 
 ```bash
 curl -s "$REMEMBER_API_URL/documents/$DOC_ID/sections/per-diem/history" \
@@ -13513,6 +14593,26 @@ instant window has `from` equal to `until` and `until_inclusive: true`.
 
 ### Example
 
+**CLI**
+
+```bash
+remember documents references --doc-id "$DOC_ID" --section-key approvals --direction outgoing --time '{"mode": "overlap", "from": "2026-01-01T00:00:00Z", "to": "2026-12-31T00:00:00Z"}'
+```
+
+**Python SDK**
+
+```python
+print(client.document_references(doc_id="DOC_ID", section_key="approvals", direction="outgoing", time={"mode": "overlap", "from": "2026-01-01T00:00:00Z", "to": "2026-12-31T00:00:00Z"}))
+```
+
+**TypeScript SDK**
+
+```typescript
+console.log(await client.documentReferences({ docId: 'DOC_ID', sectionKey: 'approvals', direction: 'outgoing', time: {"mode": "overlap", "from": "2026-01-01T00:00:00Z", "to": "2026-12-31T00:00:00Z"} }));
+```
+
+**curl**
+
 ```bash
 curl -s -X POST "$REMEMBER_API_URL/documents/references" \
   -H "Authorization: Bearer $REMEMBER_API_KEY" \
@@ -13593,6 +14693,26 @@ false`), `result_schema`, `result_contract` (`envelope` or
 ```
 
 ### Example
+
+**CLI**
+
+```bash
+remember operations list
+```
+
+**Python SDK**
+
+```python
+print(client.list_operations())
+```
+
+**TypeScript SDK**
+
+```typescript
+console.log(await client.listOperations());
+```
+
+**curl**
 
 ```bash
 curl -s "$REMEMBER_API_URL/operations" \
@@ -13676,6 +14796,26 @@ See [Reading a result](https://remember.dev/docs/concepts/reading-results).
 | `503` | `model provider unavailable` | Embedding the query failed at the model provider. Retry later. |
 
 ### Example
+
+**CLI**
+
+```bash
+remember operations run facts_context --arg 'query=Who owns the billing migration?'
+```
+
+**Python SDK**
+
+```python
+print(client.facts_context("Who owns the billing migration?"))
+```
+
+**TypeScript SDK**
+
+```typescript
+console.log(await client.factsContext({ query: 'Who owns the billing migration?' }));
+```
+
+**curl**
 
 ```bash
 curl -s -X POST "$REMEMBER_API_URL/operations/facts_context" \
@@ -13791,6 +14931,26 @@ the real response and omitted here.
 
 ### Example
 
+**CLI**
+
+```bash
+remember resolve Dana
+```
+
+**Python SDK**
+
+```python
+print(client.resolve(name="Dana"))
+```
+
+**TypeScript SDK**
+
+```typescript
+console.log(await client.resolve({ name: 'Dana' }));
+```
+
+**curl**
+
 ```bash
 curl -s -G "$REMEMBER_API_URL/resolve" \
   -H "Authorization: Bearer $REMEMBER_API_KEY" \
@@ -13858,6 +15018,31 @@ contradiction, the other sides in `contradiction`. With `valid_at`,
 
 ### Example
 
+**CLI**
+
+```bash
+remember lookup relations --subject-entity-id "$JOHN_ID" --valid-at 2026-06-01T00:00:00Z
+```
+
+**Python SDK**
+
+```python
+from datetime import datetime
+
+print(client.lookup_relations(
+    subject_entity_id="JOHN_ID",
+    valid_at=datetime.fromisoformat("2026-06-01T00:00:00Z"),
+))
+```
+
+**TypeScript SDK**
+
+```typescript
+console.log(await client.lookupRelations({ subjectEntityId: 'JOHN_ID', validAt: '2026-06-01T00:00:00Z' }));
+```
+
+**curl**
+
 ```bash
 curl -s -G "$REMEMBER_API_URL/lookup/relations" \
   -H "Authorization: Bearer $REMEMBER_API_KEY" \
@@ -13918,6 +15103,26 @@ observation (`kind: "observation"`). No match gives `negative.kind`
 
 ### Example
 
+**CLI**
+
+```bash
+remember lookup observations "$BILLING_MIGRATION_ID" --property-query schedule --k 10
+```
+
+**Python SDK**
+
+```python
+print(client.lookup_observations(entity_id="BILLING_MIGRATION_ID", property_query="schedule", k=10))
+```
+
+**TypeScript SDK**
+
+```typescript
+console.log(await client.lookupObservations({ entityId: 'BILLING_MIGRATION_ID', propertyQuery: 'schedule', k: 10 }));
+```
+
+**curl**
+
 ```bash
 curl -s -G "$REMEMBER_API_URL/lookup/observations" \
   -H "Authorization: Bearer $REMEMBER_API_KEY" \
@@ -13967,6 +15172,26 @@ An unknown relation id gives `negative.kind` `unknown_entity`.
 
 ### Example
 
+**CLI**
+
+```bash
+remember relation hydrate "$RELATION_ID"
+```
+
+**Python SDK**
+
+```python
+print(client.hydrate_relation(relation_id="RELATION_ID"))
+```
+
+**TypeScript SDK**
+
+```typescript
+console.log(await client.hydrateRelation({ relationId: 'RELATION_ID' }));
+```
+
+**curl**
+
 ```bash
 curl -s "$REMEMBER_API_URL/hydrate/relation/$RELATION_ID" \
   -H "Authorization: Bearer $REMEMBER_API_KEY"
@@ -14002,6 +15227,26 @@ recorded decisions, or an unknown id, gives `negative.kind` `known_empty`.
 | `422` | validation list | `relation_id` is not a UUID. |
 
 ### Example
+
+**CLI**
+
+```bash
+remember relation transcript "$RELATION_ID"
+```
+
+**Python SDK**
+
+```python
+print(client.transcript_relation(relation_id="RELATION_ID"))
+```
+
+**TypeScript SDK**
+
+```typescript
+console.log(await client.transcriptRelation({ relationId: 'RELATION_ID' }));
+```
+
+**curl**
 
 ```bash
 curl -s "$REMEMBER_API_URL/transcript/relation/$RELATION_ID" \
@@ -14175,6 +15420,26 @@ entries in rank order.
 
 ### Example
 
+**CLI**
+
+```bash
+remember search claims "billing migration cutover date" --k 20
+```
+
+**Python SDK**
+
+```python
+print(client.search_claims(query="billing migration cutover date", k=20))
+```
+
+**TypeScript SDK**
+
+```typescript
+console.log(await client.searchClaims({ query: 'billing migration cutover date', k: 20 }));
+```
+
+**curl**
+
 ```bash
 curl -s -G "$REMEMBER_API_URL/search/claims" \
   -H "Authorization: Bearer $REMEMBER_API_KEY" \
@@ -14224,6 +15489,26 @@ or too long `documents.tags` list, or `422`
 
 ### Example
 
+**CLI**
+
+```bash
+remember search claims "billing migration cutover date" --k 20 --channel bm25
+```
+
+**Python SDK**
+
+```python
+print(client.search_claims(query="billing migration cutover date", k=20, channel="bm25"))
+```
+
+**TypeScript SDK**
+
+```typescript
+console.log(await client.searchClaims({ query: 'billing migration cutover date', k: 20, channel: 'bm25' }));
+```
+
+**curl**
+
 ```bash
 curl -s -X POST "$REMEMBER_API_URL/search/claims" \
   -H "Authorization: Bearer $REMEMBER_API_KEY" \
@@ -14259,6 +15544,26 @@ As for [`GET /search/claims`](#get-searchclaims).
 
 ### Example
 
+**CLI**
+
+```bash
+remember search chunks "rollback plan" --channel bm25
+```
+
+**Python SDK**
+
+```python
+print(client.search_chunks(query="rollback plan", channel="bm25"))
+```
+
+**TypeScript SDK**
+
+```typescript
+console.log(await client.searchChunks({ query: 'rollback plan', channel: 'bm25' }));
+```
+
+**curl**
+
 ```bash
 curl -s -G "$REMEMBER_API_URL/search/chunks" \
   -H "Authorization: Bearer $REMEMBER_API_KEY" \
@@ -14291,12 +15596,52 @@ As for [`POST /search/claims`](#post-searchclaims).
 
 ### Example
 
+**CLI**
+
+```bash
+remember search chunks "rollback plan" --k 10
+```
+
+**Python SDK**
+
+```python
+print(client.search_chunks(query="rollback plan", k=10))
+```
+
+**TypeScript SDK**
+
+```typescript
+console.log(await client.searchChunks({ query: 'rollback plan', k: 10 }));
+```
+
+**curl**
+
 ```bash
 curl -s -X POST "$REMEMBER_API_URL/search/chunks" \
   -H "Authorization: Bearer $REMEMBER_API_KEY" \
   -H "Content-Type: application/json" \
   -d '{"query": "rollback plan", "k": 10}'
 ```
+
+**CLI**
+
+```bash
+remember search chunks "daily allowance" --time '{"mode": "at", "at": "2026-02-01T00:00:00Z"}'
+```
+
+**Python SDK**
+
+```python
+print(client.search_chunks(query="daily allowance", time={"mode": "at", "at": "2026-02-01T00:00:00Z"}))
+```
+
+**TypeScript SDK**
+
+```typescript
+console.log(await client.searchChunks({ query: 'daily allowance', time: {"mode": "at", "at": "2026-02-01T00:00:00Z"} }));
+```
+
+**curl**
 
 ```bash
 curl -s -X POST "$REMEMBER_API_URL/search/chunks" \
@@ -14341,6 +15686,26 @@ target exists but none of the chunks can be confirmed, `negative.kind` is
 
 ### Example
 
+**CLI**
+
+```bash
+remember query adjacent-chunks "$CHUNK_ID" --window 2
+```
+
+**Python SDK**
+
+```python
+print(client.adjacent_chunks(chunk_id="CHUNK_ID", window=2))
+```
+
+**TypeScript SDK**
+
+```typescript
+console.log(await client.adjacentChunks({ chunkId: 'CHUNK_ID', window: 2 }));
+```
+
+**curl**
+
 ```bash
 curl -s "$REMEMBER_API_URL/chunks/$CHUNK_ID/adjacent?window=2" \
   -H "Authorization: Bearer $REMEMBER_API_KEY"
@@ -14373,6 +15738,26 @@ As for [`GET /chunks/{chunk_id}/adjacent`](#get-chunkschunk_idadjacent).
 an unknown field.
 
 ### Example
+
+**CLI**
+
+```bash
+remember query adjacent-chunks "$CHUNK_ID" --window 1
+```
+
+**Python SDK**
+
+```python
+print(client.adjacent_chunks(chunk_id="CHUNK_ID", window=1))
+```
+
+**TypeScript SDK**
+
+```typescript
+console.log(await client.adjacentChunks({ chunkId: 'CHUNK_ID', window: 1 }));
+```
+
+**curl**
 
 ```bash
 curl -s -X POST "$REMEMBER_API_URL/chunks/adjacent" \
@@ -14493,6 +15878,26 @@ Unknown fields are rejected.
 
 ### Example
 
+**CLI**
+
+```bash
+remember graph neighborhood "$BILLING_MIGRATION_ID" --hops 2 --limit 100 --include-paths
+```
+
+**Python SDK**
+
+```python
+print(client.graph_neighborhood(entity_id="BILLING_MIGRATION_ID", hops=2, limit=100, include_paths=True))
+```
+
+**TypeScript SDK**
+
+```typescript
+console.log(await client.graphNeighborhood({ entityId: 'BILLING_MIGRATION_ID', hops: 2, limit: 100, includePaths: true }));
+```
+
+**curl**
+
 ```bash
 curl -s -X POST "$REMEMBER_API_URL/graph/neighborhood" \
   -H "Authorization: Bearer $REMEMBER_API_KEY" \
@@ -14553,6 +15958,26 @@ paths use. `truncation` is always present.
 As for [`POST /graph/neighborhood`](#post-graphneighborhood).
 
 ### Example
+
+**CLI**
+
+```bash
+remember graph path "$DANA_ID" "$JOHN_ID" --max-hops 3
+```
+
+**Python SDK**
+
+```python
+print(client.graph_path(from_entity_id="DANA_ID", to_entity_id="JOHN_ID", max_hops=3))
+```
+
+**TypeScript SDK**
+
+```typescript
+console.log(await client.graphPath({ fromEntityId: 'DANA_ID', toEntityId: 'JOHN_ID', maxHops: 3 }));
+```
+
+**curl**
 
 ```bash
 curl -s -X POST "$REMEMBER_API_URL/graph/path" \
@@ -14621,6 +16046,26 @@ documents:
 As for [`POST /graph/neighborhood`](#post-graphneighborhood).
 
 ### Example
+
+**CLI**
+
+```bash
+remember graph citation-path "$SPEC_DOC_ID" "$RFC_DOC_ID"
+```
+
+**Python SDK**
+
+```python
+print(client.graph_citation_path(from_doc_id="SPEC_DOC_ID", to_doc_id="RFC_DOC_ID"))
+```
+
+**TypeScript SDK**
+
+```typescript
+console.log(await client.graphCitationPath({ fromDocId: 'SPEC_DOC_ID', toDocId: 'RFC_DOC_ID' }));
+```
+
+**curl**
 
 ```bash
 curl -s -X POST "$REMEMBER_API_URL/graph/citation-path" \
@@ -14771,6 +16216,26 @@ Everything else about the statement is reported inside the `200` result.
 
 ### Example
 
+**CLI**
+
+```bash
+remember query sql 'SELECT source_kind, count(*) AS documents FROM documents_live GROUP BY source_kind ORDER BY documents DESC' --max-rows 50
+```
+
+**Python SDK**
+
+```python
+print(client.open_query("SELECT source_kind, count(*) AS documents FROM documents_live GROUP BY source_kind ORDER BY documents DESC", max_rows=50))
+```
+
+**TypeScript SDK**
+
+```typescript
+console.log(await client.openQuery({ sql: "SELECT source_kind, count(*) AS documents FROM documents_live GROUP BY source_kind ORDER BY documents DESC", maxRows: 50 }));
+```
+
+**curl**
+
 ```bash
 curl -s -X POST "$REMEMBER_API_URL/query/sql" \
   -H "Authorization: Bearer $REMEMBER_API_KEY" \
@@ -14825,6 +16290,26 @@ shape in their place.
 As for `POST /query/sql`.
 
 ### Example
+
+**CLI**
+
+```bash
+remember query explain-sql 'SELECT count(*) FROM facts_current WHERE subject_entity_id = $1::uuid' --parameters '["7c1e5a0e-2f4b-4d8a-9c3e-1b2a3c4d5e6f"]'
+```
+
+**Python SDK**
+
+```python
+print(client.explain_query("SELECT count(*) FROM facts_current WHERE subject_entity_id = $1::uuid", parameters=["7c1e5a0e-2f4b-4d8a-9c3e-1b2a3c4d5e6f"]))
+```
+
+**TypeScript SDK**
+
+```typescript
+console.log(await client.explainQuery({ sql: "SELECT count(*) FROM facts_current WHERE subject_entity_id = $1::uuid", parameters: ["7c1e5a0e-2f4b-4d8a-9c3e-1b2a3c4d5e6f"] }));
+```
+
+**curl**
 
 ```bash
 curl -s -X POST "$REMEMBER_API_URL/query/sql/explain" \
@@ -14884,6 +16369,26 @@ deployment on the same release.
 
 ### Example
 
+**CLI**
+
+```bash
+remember query space --pattern 'facts_*'
+```
+
+**Python SDK**
+
+```python
+print(client.describe_query_space(pattern="facts_*"))
+```
+
+**TypeScript SDK**
+
+```typescript
+console.log(await client.describeQuerySpace({ pattern: 'facts_*' }));
+```
+
+**curl**
+
 ```bash
 curl -s "$REMEMBER_API_URL/query/space?pattern=facts_*" \
   -H "Authorization: Bearer $REMEMBER_API_KEY"
@@ -14926,6 +16431,26 @@ never searches your data.
 | `422` | `{"code": "invalid_parameter", "message": "query must be non-empty"}` | `query` is only whitespace. |
 
 ### Example
+
+**CLI**
+
+```bash
+remember query search-space "current facts" --k 5
+```
+
+**Python SDK**
+
+```python
+print(client.search_query_space(query="current facts", k=5))
+```
+
+**TypeScript SDK**
+
+```typescript
+console.log(await client.searchQuerySpace({ query: 'current facts', k: 5 }));
+```
+
+**curl**
 
 ```bash
 curl -s -G "$REMEMBER_API_URL/query/space/search" \
@@ -14979,6 +16504,26 @@ listed. With `status=draft`, only the latest draft of each query is listed.
 
 ### Example
 
+**CLI**
+
+```bash
+remember query list-saved --namespace examples
+```
+
+**Python SDK**
+
+```python
+print(client.list_saved_queries(namespace="examples"))
+```
+
+**TypeScript SDK**
+
+```typescript
+console.log(await client.listSavedQueries({ namespace: 'examples' }));
+```
+
+**curl**
+
 ```bash
 curl -s "$REMEMBER_API_URL/query/saved?namespace=examples" \
   -H "Authorization: Bearer $REMEMBER_API_KEY"
@@ -15021,6 +16566,26 @@ the positional placeholders in their SQL, listed in
 | `422` | validation list | `version` is not an integer. |
 
 ### Example
+
+**CLI**
+
+```bash
+remember query describe-saved examples claims_about
+```
+
+**Python SDK**
+
+```python
+print(client.describe_saved_query(namespace="examples", name="claims_about"))
+```
+
+**TypeScript SDK**
+
+```typescript
+console.log(await client.describeSavedQuery({ namespace: 'examples', name: 'claims_about' }));
+```
+
+**curl**
 
 ```bash
 curl -s "$REMEMBER_API_URL/query/saved/examples/claims_about" \
@@ -15073,6 +16638,26 @@ Statement problems are reported inside the result, as for `POST /query/sql`.
 | `500` | `execution_error` | The deployment could not read its saved-query registry state. |
 
 ### Example
+
+**CLI**
+
+```bash
+remember query run-saved examples claims_about --parameters "[\"$DANA_ID\"]" --max-rows 20
+```
+
+**Python SDK**
+
+```python
+print(client.run_saved_query(namespace="examples", name="claims_about", parameters=["DANA_ID"], max_rows=20))
+```
+
+**TypeScript SDK**
+
+```typescript
+console.log(await client.runSavedQuery({ namespace: 'examples', name: 'claims_about', parameters: ['DANA_ID'], maxRows: 20 }));
+```
+
+**curl**
 
 ```bash
 curl -s -X POST "$REMEMBER_API_URL/query/saved/examples/claims_about/run" \
@@ -15165,6 +16750,26 @@ The first three fields also appear on every
 | `403` | `credential may not perform this operation` | The credential has the `ingest` scope, which cannot read. |
 
 ### Example
+
+**CLI**
+
+```bash
+remember deployment
+```
+
+**Python SDK**
+
+```python
+print(client.deployment_build_info())
+```
+
+**TypeScript SDK**
+
+```typescript
+console.log(await client.deploymentBuildInfo());
+```
+
+**curl**
 
 ```bash
 curl -s "$REMEMBER_API_URL/deployment" \

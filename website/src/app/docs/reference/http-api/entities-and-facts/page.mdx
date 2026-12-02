@@ -78,11 +78,43 @@ the real response and omitted here.
 
 ### Example
 
+<ClientTabs>
+
+<ClientTab client="cli">
+
+```bash
+remember resolve Dana
+```
+
+</ClientTab>
+
+<ClientTab client="python">
+
+```python
+print(client.resolve(name="Dana"))
+```
+
+</ClientTab>
+
+<ClientTab client="typescript">
+
+```typescript
+console.log(await client.resolve({ name: 'Dana' }));
+```
+
+</ClientTab>
+
+<ClientTab client="curl">
+
 ```bash
 curl -s -G "$REMEMBER_API_URL/resolve" \
   -H "Authorization: Bearer $REMEMBER_API_KEY" \
   --data-urlencode "name=Dana"
 ```
+
+</ClientTab>
+
+</ClientTabs>
 
 ```python
 from remember import Client
@@ -145,12 +177,49 @@ contradiction, the other sides in `contradiction`. With `valid_at`,
 
 ### Example
 
+<ClientTabs>
+
+<ClientTab client="cli">
+
+```bash
+remember lookup relations --subject-entity-id "$JOHN_ID" --valid-at 2026-06-01T00:00:00Z
+```
+
+</ClientTab>
+
+<ClientTab client="python">
+
+```python
+from datetime import datetime
+
+print(client.lookup_relations(
+    subject_entity_id="JOHN_ID",
+    valid_at=datetime.fromisoformat("2026-06-01T00:00:00Z"),
+))
+```
+
+</ClientTab>
+
+<ClientTab client="typescript">
+
+```typescript
+console.log(await client.lookupRelations({ subjectEntityId: 'JOHN_ID', validAt: '2026-06-01T00:00:00Z' }));
+```
+
+</ClientTab>
+
+<ClientTab client="curl">
+
 ```bash
 curl -s -G "$REMEMBER_API_URL/lookup/relations" \
   -H "Authorization: Bearer $REMEMBER_API_KEY" \
   --data-urlencode "subject_entity_id=$JOHN_ID" \
   --data-urlencode "valid_at=2026-06-01T00:00:00Z"
 ```
+
+</ClientTab>
+
+</ClientTabs>
 
 ```python
 from datetime import datetime, UTC
@@ -205,6 +274,34 @@ observation (`kind: "observation"`). No match gives `negative.kind`
 
 ### Example
 
+<ClientTabs>
+
+<ClientTab client="cli">
+
+```bash
+remember lookup observations "$BILLING_MIGRATION_ID" --property-query schedule --k 10
+```
+
+</ClientTab>
+
+<ClientTab client="python">
+
+```python
+print(client.lookup_observations(entity_id="BILLING_MIGRATION_ID", property_query="schedule", k=10))
+```
+
+</ClientTab>
+
+<ClientTab client="typescript">
+
+```typescript
+console.log(await client.lookupObservations({ entityId: 'BILLING_MIGRATION_ID', propertyQuery: 'schedule', k: 10 }));
+```
+
+</ClientTab>
+
+<ClientTab client="curl">
+
 ```bash
 curl -s -G "$REMEMBER_API_URL/lookup/observations" \
   -H "Authorization: Bearer $REMEMBER_API_KEY" \
@@ -212,6 +309,10 @@ curl -s -G "$REMEMBER_API_URL/lookup/observations" \
   --data-urlencode "property_query=schedule" \
   --data-urlencode "k=10"
 ```
+
+</ClientTab>
+
+</ClientTabs>
 
 ```python
 envelope = memory.lookup_observations(
@@ -254,10 +355,42 @@ An unknown relation id gives `negative.kind` `unknown_entity`.
 
 ### Example
 
+<ClientTabs>
+
+<ClientTab client="cli">
+
+```bash
+remember relation hydrate "$RELATION_ID"
+```
+
+</ClientTab>
+
+<ClientTab client="python">
+
+```python
+print(client.hydrate_relation(relation_id="RELATION_ID"))
+```
+
+</ClientTab>
+
+<ClientTab client="typescript">
+
+```typescript
+console.log(await client.hydrateRelation({ relationId: 'RELATION_ID' }));
+```
+
+</ClientTab>
+
+<ClientTab client="curl">
+
 ```bash
 curl -s "$REMEMBER_API_URL/hydrate/relation/$RELATION_ID" \
   -H "Authorization: Bearer $REMEMBER_API_KEY"
 ```
+
+</ClientTab>
+
+</ClientTabs>
 
 ```python
 envelope = memory.hydrate_relation(relation_id=relation_id)
@@ -290,10 +423,42 @@ recorded decisions, or an unknown id, gives `negative.kind` `known_empty`.
 
 ### Example
 
+<ClientTabs>
+
+<ClientTab client="cli">
+
+```bash
+remember relation transcript "$RELATION_ID"
+```
+
+</ClientTab>
+
+<ClientTab client="python">
+
+```python
+print(client.transcript_relation(relation_id="RELATION_ID"))
+```
+
+</ClientTab>
+
+<ClientTab client="typescript">
+
+```typescript
+console.log(await client.transcriptRelation({ relationId: 'RELATION_ID' }));
+```
+
+</ClientTab>
+
+<ClientTab client="curl">
+
 ```bash
 curl -s "$REMEMBER_API_URL/transcript/relation/$RELATION_ID" \
   -H "Authorization: Bearer $REMEMBER_API_KEY"
 ```
+
+</ClientTab>
+
+</ClientTabs>
 
 ```python
 envelope = memory.transcript_relation(relation_id=relation_id)

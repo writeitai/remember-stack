@@ -111,12 +111,44 @@ Unknown fields are rejected.
 
 ### Example
 
+<ClientTabs>
+
+<ClientTab client="cli">
+
+```bash
+remember graph neighborhood "$BILLING_MIGRATION_ID" --hops 2 --limit 100 --include-paths
+```
+
+</ClientTab>
+
+<ClientTab client="python">
+
+```python
+print(client.graph_neighborhood(entity_id="BILLING_MIGRATION_ID", hops=2, limit=100, include_paths=True))
+```
+
+</ClientTab>
+
+<ClientTab client="typescript">
+
+```typescript
+console.log(await client.graphNeighborhood({ entityId: 'BILLING_MIGRATION_ID', hops: 2, limit: 100, includePaths: true }));
+```
+
+</ClientTab>
+
+<ClientTab client="curl">
+
 ```bash
 curl -s -X POST "$REMEMBER_API_URL/graph/neighborhood" \
   -H "Authorization: Bearer $REMEMBER_API_KEY" \
   -H "Content-Type: application/json" \
   -d "{\"entity_id\": \"$BILLING_MIGRATION_ID\", \"hops\": 2, \"limit\": 100, \"include_paths\": true}"
 ```
+
+</ClientTab>
+
+</ClientTabs>
 
 ```python
 from remember import Client
@@ -172,12 +204,44 @@ As for [`POST /graph/neighborhood`](#post-graphneighborhood).
 
 ### Example
 
+<ClientTabs>
+
+<ClientTab client="cli">
+
+```bash
+remember graph path "$DANA_ID" "$JOHN_ID" --max-hops 3
+```
+
+</ClientTab>
+
+<ClientTab client="python">
+
+```python
+print(client.graph_path(from_entity_id="DANA_ID", to_entity_id="JOHN_ID", max_hops=3))
+```
+
+</ClientTab>
+
+<ClientTab client="typescript">
+
+```typescript
+console.log(await client.graphPath({ fromEntityId: 'DANA_ID', toEntityId: 'JOHN_ID', maxHops: 3 }));
+```
+
+</ClientTab>
+
+<ClientTab client="curl">
+
 ```bash
 curl -s -X POST "$REMEMBER_API_URL/graph/path" \
   -H "Authorization: Bearer $REMEMBER_API_KEY" \
   -H "Content-Type: application/json" \
   -d "{\"from_entity_id\": \"$DANA_ID\", \"to_entity_id\": \"$JOHN_ID\", \"max_hops\": 3}"
 ```
+
+</ClientTab>
+
+</ClientTabs>
 
 ```python
 envelope = memory.graph_path(from_entity_id=dana_id, to_entity_id=john_id, max_hops=3)
@@ -240,12 +304,44 @@ As for [`POST /graph/neighborhood`](#post-graphneighborhood).
 
 ### Example
 
+<ClientTabs>
+
+<ClientTab client="cli">
+
+```bash
+remember graph citation-path "$SPEC_DOC_ID" "$RFC_DOC_ID"
+```
+
+</ClientTab>
+
+<ClientTab client="python">
+
+```python
+print(client.graph_citation_path(from_doc_id="SPEC_DOC_ID", to_doc_id="RFC_DOC_ID"))
+```
+
+</ClientTab>
+
+<ClientTab client="typescript">
+
+```typescript
+console.log(await client.graphCitationPath({ fromDocId: 'SPEC_DOC_ID', toDocId: 'RFC_DOC_ID' }));
+```
+
+</ClientTab>
+
+<ClientTab client="curl">
+
 ```bash
 curl -s -X POST "$REMEMBER_API_URL/graph/citation-path" \
   -H "Authorization: Bearer $REMEMBER_API_KEY" \
   -H "Content-Type: application/json" \
   -d "{\"from_doc_id\": \"$SPEC_DOC_ID\", \"to_doc_id\": \"$RFC_DOC_ID\"}"
 ```
+
+</ClientTab>
+
+</ClientTabs>
 
 ```python
 envelope = memory.graph_citation_path(from_doc_id=spec_doc_id, to_doc_id=rfc_doc_id)
