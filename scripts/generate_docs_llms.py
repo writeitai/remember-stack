@@ -109,7 +109,7 @@ def to_markdown(*, text: str, cloud: bool) -> str:
         body,
     )
     body = re.sub(
-        r"^<Tabs>\n|^</Tabs>\n|^</Tab>\n|^</Callout>\n|^</?LeadBlock>\n",
+        r"^</?(?:ClientTabs|Tabs)>\n|^</(?:ClientTab|Tab)>\n|^</Callout>\n|^</?LeadBlock>\n",
         "",
         body,
         flags=re.M,
@@ -117,6 +117,13 @@ def to_markdown(*, text: str, cloud: bool) -> str:
     body = re.sub(
         r'^<Tab label=("[^"]*")>',
         lambda m: f"**{json.loads(m.group(1))}:**",
+        body,
+        flags=re.M,
+    )
+    client_labels = {"cli": "CLI", "python": "Python SDK", "typescript": "TypeScript SDK", "curl": "curl"}
+    body = re.sub(
+        r'^<ClientTab client="(cli|python|typescript|curl)">',
+        lambda m: f"**{client_labels[m.group(1)]}**",
         body,
         flags=re.M,
     )

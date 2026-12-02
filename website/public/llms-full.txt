@@ -418,15 +418,12 @@ is reachable from this machine only. To open it to others, see
 
 ## 2. Choose a client
 
-For the CLI, use `npx @rememberdev/client` after the npm release, or
-`uvx remember`. For the Python SDK examples on this page, install:
+- **CLI**: run `uvx remember`, or build and install the Node.js CLI from source
+  using the [CLI installation instructions](https://remember.dev/docs/reference/cli).
+- **Python SDK**: run `pip install remember` with Python 3.12 or later.
+- **TypeScript SDK**: [build and install the package from source](https://remember.dev/docs/reference/typescript-sdk#build-and-install).
+- **curl**: use curl in your shell.
 
-```bash
-pip install remember
-```
-
-This installs the Python client and the `remember` command. It needs
-Python 3.12 or later.
 The current release is
 [v0.22.12](https://github.com/writeitai/remember-stack/releases/tag/v0.22.12)
 ([on PyPI](https://pypi.org/project/remember/0.22.12/)).
@@ -449,7 +446,17 @@ invoice exporter needs a rewrite. Dana agreed and will tell finance.
 John owns the invoice exporter.
 ```
 
-Then send it:
+Send it to your deployment.
+
+**CLI**
+
+```bash
+uvx remember ingest standup.md \
+  --source-kind file --source-ref notes/standup.md \
+  --source-modified-at 2026-09-17T09:30:00+00:00
+```
+
+**Python SDK**
 
 ```python
 from datetime import UTC, datetime
@@ -466,26 +473,103 @@ version = client.ingest(
 print(version.version_id, version.created)
 ```
 
-The client sends `.md` files as `text/markdown`, whatever Python you run.
+**TypeScript SDK**
 
-`created` is `True` the first time. Send the same bytes again and it is
-`False`: nothing new is stored.
+```typescript
+import { Client } from '@rememberdev/client';
+
+const client = Client.fromEnv();
+const version = await client.ingestFile({
+  filePath: 'standup.md',
+  sourceKind: 'file',
+  sourceRef: 'notes/standup.md',
+  sourceModifiedAt: '2026-09-17T09:30:00+00:00',
+});
+console.log(version.version_id, version.created);
+```
+
+**curl**
+
+```bash
+curl --fail-with-body --silent --show-error \
+  "$REMEMBER_API_URL/ingest" \
+  --url-query 'filename=standup.md' --url-query 'mime=text/markdown' \
+  --url-query 'source_kind=file' --url-query 'source_ref=notes/standup.md' \
+  --url-query 'source_modified_at=2026-09-17T09:30:00+00:00' \
+  -H "Authorization: Bearer $REMEMBER_API_KEY" \
+  -H 'Content-Type: application/octet-stream' --data-binary @standup.md
+```
+
+`created` is true the first time. Send the same bytes again and it is
+false. Nothing new is stored.
 
 ## 5. Wait until it is processed
+
+Use the `version_id` from your ingest result in place of `VERSION_ID`.
+
+**CLI**
+
+```bash
+uvx remember readiness --wait VERSION_ID
+```
+
+**Python SDK**
 
 ```python
 client.wait_for_readiness([version.version_id])
 ```
 
+**TypeScript SDK**
+
+```typescript
+await client.waitForReadiness({ versionIds: [version.version_id] });
+```
+
+**curl**
+
+```bash
+curl --fail-with-body --silent --show-error "$REMEMBER_API_URL/readiness" \
+  -H "Authorization: Bearer $REMEMBER_API_KEY" \
+  -H 'Content-Type: application/json' \
+  -d '{"version_ids":["VERSION_ID"],"require":{"pipeline":true,"p1":true,"live_graph":true,"p3":false}}'
+```
+
+Repeat every 15 seconds or longer until `ready` is true. Stop if a stage
+reports `dead_letter`.
+
 Processing reads, structures and connects the document. It takes minutes.
-`wait_for_readiness` checks every 15 seconds for up to 30 minutes by
-default, and stops with an error at once if a stage fails for good.
+The CLI and SDKs check every 15 seconds for up to 30 minutes by default.
+See [Wait until a document is queryable](https://remember.dev/docs/guides/wait-for-readiness).
 
 ## 6. Ask
+
+**CLI**
+
+```bash
+uvx remember query "Who owns the invoice exporter?"
+```
+
+**Python SDK**
 
 ```python
 result = client.facts_context("Who owns the invoice exporter?")
 print(result.model_dump_json(indent=2))
+```
+
+**TypeScript SDK**
+
+```typescript
+const result = await client.factsContext({ query: 'Who owns the invoice exporter?' });
+console.log(JSON.stringify(result, null, 2));
+```
+
+**curl**
+
+```bash
+curl --fail-with-body --silent --show-error "$REMEMBER_API_URL/operations/facts_context" \
+  -H "Authorization: Bearer $REMEMBER_API_KEY" \
+  -H 'Content-Type: application/json' \
+  -d '{"query":"Who owns the invoice exporter?"}'
 ```
 
 The result is an envelope. Look for:
@@ -498,26 +582,6 @@ The result is an envelope. Look for:
   you asked.
 
 [Reading a result](https://remember.dev/docs/concepts/reading-results) explains every field.
-
-## The same with the CLI
-
-Use `npx @rememberdev/client` after the npm release, or run the published
-Python CLI with `uvx remember`. [CLI installation](https://remember.dev/docs/reference/cli)
-covers testing the Node tarball from source.
-
-```bash
-uvx remember ingest standup.md \
-  --source-kind file --source-ref notes/standup.md \
-  --source-modified-at 2026-09-17T09:30:00+00:00
-
-uvx remember readiness --wait VERSION_ID
-uvx remember query "Who owns the invoice exporter?"
-```
-
-Replace `VERSION_ID` with the `version_id` from the ingest result.
-
-`remember query "<text>"` runs `facts_context`. Add `--combined` to
-`remember query text` to get facts together with claims and source passages.
 
 ## Next
 
