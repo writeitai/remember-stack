@@ -15,9 +15,14 @@ from typing import Final
 from rememberstack.core import Converter
 from rememberstack.core import MarkdownPassthroughConverter
 from rememberstack.model import UnknownConverterError
+from rememberstack.model.metering import ManagedPdfMeterProfile
 
 
-def build_conversion_routes(*, route_names: Mapping[str, str]) -> dict[str, Converter]:
+def build_conversion_routes(
+    *,
+    route_names: Mapping[str, str],
+    managed_pdf_profile: ManagedPdfMeterProfile | None = None,
+) -> dict[str, Converter]:
     """Materialize the configured MIME → converter-name map as a route table.
 
     One converter instance is shared across every MIME type that names it.
@@ -44,6 +49,7 @@ def build_conversion_routes(*, route_names: Mapping[str, str]) -> dict[str, Conv
     pdf_requested = "application/pdf" in route_names
     from pydantic import ValidationError
 
+    from rememberstack.adapters.converters.mistral_ocr import MistralOcrConverter
     from rememberstack.adapters.converters.mistral_ocr import MistralOcrSettings
 
     settings = None
@@ -64,11 +70,17 @@ def build_conversion_routes(*, route_names: Mapping[str, str]) -> dict[str, Conv
     }
     built = {name: _CONVERTER_BUILDERS[name]() for name in sorted(non_pdf_names)}
     if pdf_requested:
-        ocr = built.get("mistral_ocr") or _mistral_ocr()
         assert settings is not None
-        # No pre-OCR byte ceiling: the OCR route sends a larger PDF in page
-        # batches that each fit the provider (D147).
-        built["pdf"] = _pdf(ocr=ocr)
+        if managed_pdf_profile is not None:
+            built["pdf"] = _pdf(
+                ocr=MistralOcrConverter(
+                    settings=settings, managed_pdf_profile=managed_pdf_profile
+                ),
+                provider_limit_bytes=managed_pdf_profile.max_source_bytes,
+            )
+        else:
+            # The stock OCR route batches larger PDFs (D147).
+            built["pdf"] = _pdf(ocr=built.get("mistral_ocr") or _mistral_ocr())
     return {
         mime: built["pdf"] if mime == "application/pdf" else built[name]
         for mime, name in route_names.items()

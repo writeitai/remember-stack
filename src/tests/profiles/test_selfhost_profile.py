@@ -1,5 +1,6 @@
 """The stock self-host profile exposes the complete implemented runtime shape."""
 
+import json
 from pathlib import Path
 import re
 import subprocess
@@ -17,6 +18,7 @@ from rememberstack.profiles.selfhost import _initialize_error_tracking
 from rememberstack.profiles.selfhost import _model_bindings
 from rememberstack.profiles.selfhost import _SUPPORTED_WORKER_STAGES
 from rememberstack.profiles.selfhost import DEFAULT_WORKER_CONCURRENCY
+from rememberstack.profiles.selfhost import SelfHostProfile
 from rememberstack.profiles.selfhost import SelfHostSettings
 from rememberstack.profiles.selfhost import WORKER_CLASSES
 
@@ -231,8 +233,12 @@ def test_postgres_connection_limit_covers_the_stock_stack_ceilings() -> None:
     assert int(limits[0]) >= ceiling + 50
 
 
-def test_stock_compose_empty_meter_scope_is_unconfigured() -> None:
+def test_stock_compose_empty_meter_scope_is_unconfigured(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     """Resolved `${VAR:-}` UUID blanks cannot crash ordinary OSS services."""
+    monkeypatch.setenv("REMEMBERSTACK_SELFHOST_METER_RECEIPT_VERSION", "")
+    monkeypatch.setenv("REMEMBERSTACK_SELFHOST_METER_PDF_TOKEN_PROFILE", "")
     settings = SelfHostSettings.model_validate(
         {
             "deployment_id": uuid4(),
@@ -246,6 +252,53 @@ def test_stock_compose_empty_meter_scope_is_unconfigured() -> None:
     assert settings.meter_ingest_url is None
     assert settings.meter_org_id is None
     assert settings.meter_project_id is None
+    assert settings.meter_receipt_version == "v3"
+    assert settings.meter_pdf_token_profile is None
+
+
+def test_v4_composes_bounded_pdf_and_unread_media(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from rememberstack.adapters.converters.pdf import PdfConverter
+
+    monkeypatch.setenv("REMEMBERSTACK_MISTRAL_OCR_API_KEY", "fixture")
+    monkeypatch.setenv("REMEMBERSTACK_SELFHOST_METER_RECEIPT_VERSION", "v4")
+    with pytest.raises(
+        ValidationError, match="requires managed scope and a bounded PDF profile"
+    ):
+        SelfHostSettings(deployment_id=uuid4())
+    profile_limits = {
+        "max_source_bytes": 100_000,
+        "max_pages": 3,
+        "max_tokens_per_page": 32,
+        "max_ocr_response_bytes": 1_000_000,
+    }
+    monkeypatch.setenv(
+        "REMEMBERSTACK_SELFHOST_METER_PDF_TOKEN_PROFILE", json.dumps(profile_limits)
+    )
+    settings = SelfHostSettings.model_validate(
+        {
+            "deployment_id": uuid4(),
+            "meter_ingest_url": "https://meter.example.test/v1/meter",
+            "meter_ingest_token": "umc_mi_fixture",
+            "meter_identity_key": "umc_mik_fixture_only_abcdefghijklmnopqrstuvwxyz",
+            "meter_org_id": uuid4(),
+            "meter_project_id": uuid4(),
+            "conversion_routes": {
+                "image/png": "image_ocr_description",
+                "video/mp4": "card",
+            },
+        }
+    )
+    profile = object.__new__(SelfHostProfile)
+    profile._settings = settings  # pyright: ignore[reportPrivateUsage]
+    profile._conversion_routes = None  # pyright: ignore[reportPrivateUsage]
+    routes = profile._conversion_route_table()  # pyright: ignore[reportPrivateUsage]
+    pdf = routes["application/pdf"]
+    assert isinstance(pdf, PdfConverter)
+    assert pdf.provider_limit_bytes == 100_000
+    assert pdf.version.endswith(":managed-page-order-v1")
+    assert routes["image/png"].name == routes["video/mp4"].name == "card"
 
 
 def test_selfhost_fact_authority_and_p1_share_bounded_retrieval_pool() -> None:

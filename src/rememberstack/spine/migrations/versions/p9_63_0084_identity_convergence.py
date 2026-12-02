@@ -13,8 +13,8 @@ from sqlalchemy import text
 
 from rememberstack.spine.migrations._helpers import apply_ddl
 
-revision: str = "p9_62_0083"
-down_revision: str | None = "p9_61_0082"
+revision: str = "p9_63_0084"
+down_revision: str | None = "p9_62_0083"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 
@@ -127,8 +127,8 @@ def downgrade() -> None:
             "D166 downgrade refuses a store with identity convergence work:"
             " converge_identities processing rows, identity check requests,"
             " pair verdicts or a seeded generation exist, and the previous"
-            " release cannot read them. The store is left at p9_62_0083, below"
-            " the head (p9_63_0084 was already downgraded): run `upgrade head`"
+            " release cannot read them. The store is left at p9_63_0084, below"
+            " the head (p9_64_0085 was already downgraded): run `upgrade head`"
             " again to restore it"
         )
     op.execute("DROP TABLE IF EXISTS identity_convergence_generations")

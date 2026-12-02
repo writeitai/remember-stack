@@ -1,0 +1,246 @@
+{
+  "capture": {
+    "manifest": {
+      "capture_id": "bcac00597d429e1ae5154b011852de06aa927f94c5eecb4e4e093d10e016dc46",
+      "component_records": [
+        {
+          "classification_digest": "3333333333333333333333333333333333333333333333333333333333333333",
+          "component": "canonical_object",
+          "evidence_digest": "8888888888888888888888888888888888888888888888888888888888888888",
+          "measured_bytes": "0",
+          "operator_mapping_digest": "5555555555555555555555555555555555555555555555555555555555555555",
+          "resource_set_digest": "9999999999999999999999999999999999999999999999999999999999999999"
+        },
+        {
+          "classification_digest": "3333333333333333333333333333333333333333333333333333333333333333",
+          "component": "k_repository",
+          "evidence_digest": "8888888888888888888888888888888888888888888888888888888888888888",
+          "measured_bytes": "0",
+          "operator_mapping_digest": "5555555555555555555555555555555555555555555555555555555555555555",
+          "resource_set_digest": "9999999999999999999999999999999999999999999999999999999999999999"
+        },
+        {
+          "classification_digest": "3333333333333333333333333333333333333333333333333333333333333333",
+          "component": "p3_origin",
+          "evidence_digest": "8888888888888888888888888888888888888888888888888888888888888888",
+          "measured_bytes": "0",
+          "operator_mapping_digest": "5555555555555555555555555555555555555555555555555555555555555555",
+          "resource_set_digest": "9999999999999999999999999999999999999999999999999999999999999999"
+        },
+        {
+          "classification_digest": "3333333333333333333333333333333333333333333333333333333333333333",
+          "component": "postgres_allocated",
+          "evidence_digest": "8888888888888888888888888888888888888888888888888888888888888888",
+          "measured_bytes": "0",
+          "operator_mapping_digest": "5555555555555555555555555555555555555555555555555555555555555555",
+          "resource_set_digest": "9999999999999999999999999999999999999999999999999999999999999999"
+        }
+      ],
+      "contract": "rememberstack.storage_capture.v2",
+      "manifest_digest": "577f458c62cc199698c5d97cc76ae06e870805bd35f173e10417c75efda89819",
+      "native_witness_digest": "6666666666666666666666666666666666666666666666666666666666666666",
+      "page_count": "1",
+      "page_digests": [
+        "ae27d4695b690fd5ed79685b71f873c197c50088f62db056ab51b59594445c6c"
+      ],
+      "provider_manifest_digest": "7777777777777777777777777777777777777777777777777777777777777777",
+      "reference_count": "0",
+      "request": {
+        "classification_digest": "3333333333333333333333333333333333333333333333333333333333333333",
+        "contract": "rememberstack.storage_capture_request.v1",
+        "cut_at_unix_us": "1800000000000000",
+        "deployment_id": "00000000000000000000000000000067",
+        "native_capture_profile_digest": "4444444444444444444444444444444444444444444444444444444444444444",
+        "operator_mapping_digest": "5555555555555555555555555555555555555555555555555555555555555555",
+        "schema_profile_digest": "2222222222222222222222222222222222222222222222222222222222222222",
+        "store_binding_digest": "1111111111111111111111111111111111111111111111111111111111111111"
+      },
+      "resource_observation_count": "0",
+      "set_digest": "1ff8f30d2f1264fff39b9764b495861e3083263726335568b817862a44c266fa",
+      "terminal_count": "2"
+    },
+    "page": {
+      "capture_id": "bcac00597d429e1ae5154b011852de06aa927f94c5eecb4e4e093d10e016dc46",
+      "contract": "rememberstack.storage_capture_page.v2",
+      "member_count": "2",
+      "members": [
+        {
+          "kind": "processing_outcome",
+          "measurement_id": "00000000000000000000000000000001",
+          "opaque_id": "00000000000000000000000000000001",
+          "outcome": "succeeded",
+          "payload_digest": "9871ed002401a75e7a5c33e8652372d267a56a99bdd367f65055571b57c10632",
+          "receipt_digest": "bd7a837548c375645d3e220a855e07713013c418ad87a54e8bb1e8d4b5507cfa",
+          "terminal_contract_version": "rememberstack.document_version_outcome.v3"
+        },
+        {
+          "kind": "processing_outcome",
+          "measurement_id": "00000000000000000000000000000002",
+          "opaque_id": "00000000000000000000000000000002",
+          "outcome": "succeeded",
+          "payload_digest": "67748145164cf163db60cefa517f9422bd6ff9fad1809705600681bf8f5f5066",
+          "receipt_digest": "0624984d8794bfe8d6ac3ebf8820add81c0d91af1492e96814f25d32f9019cab",
+          "terminal_contract_version": "rememberstack.document_version_outcome.v4"
+        }
+      ],
+      "page_digest": "ae27d4695b690fd5ed79685b71f873c197c50088f62db056ab51b59594445c6c",
+      "page_ordinal": "0"
+    }
+  },
+  "kind": "synthetic_d123_receipt_interoperability_vectors",
+  "measurements": {
+    "pdf": {
+      "body": {
+        "canonical_source_bytes": 856,
+        "classifier_version": "route-cost-class-d123-v1",
+        "contract_version": "rememberstack.ingest_measurement.v4",
+        "converter_version": "fixture-pdf-ocr",
+        "cost_class": "doc-scan",
+        "deployment_id": "00000000-0000-0000-0000-000000000067",
+        "encoder_sha256": "446a9538cb6c348e3516120d7c08b09f57c36495e2acfffe59a5bf8b0cfb1a2d",
+        "format_family": "pdf",
+        "ingest_attempt_id": "convert:fixture:1",
+        "max_tokens": 64,
+        "measured_at": "2026-12-01T22:00:00.123456Z",
+        "measurement_algorithm_version": "d123-canonical-tokens-v1",
+        "measurement_id": "00000000-0000-0000-0000-000000000002",
+        "normalizer_version": "unicode-16-white-space-v1",
+        "opaque_lineage_id": "fixture-lineage",
+        "opaque_source_version_id": "fixture-source-version",
+        "org_id": "00000000-0000-0000-0000-000000000065",
+        "processing_profile_id": "d123-26d67379e2978d57ec4c32874e1aaac93caeca1fc26e270d4f6cb1d9f006e22f:doc-scan-standard-v1",
+        "project_id": "00000000-0000-0000-0000-000000000066",
+        "role": "primary",
+        "source_quantity": 2,
+        "source_unit": "page",
+        "tokenizer_version": "tiktoken-0.12.0:o200k_base"
+      },
+      "sha256": "2737552bcfd97370d829a810301ba0de4af5243226a4f3afb0d6863893546b69"
+    },
+    "text": {
+      "body": {
+        "canonical_source_bytes": 856,
+        "classifier_version": "route-cost-class-d123-v1",
+        "contract_version": "rememberstack.ingest_measurement.v4",
+        "converter_version": "fixture-text",
+        "cost_class": "doc-text",
+        "deployment_id": "00000000-0000-0000-0000-000000000067",
+        "encoder_sha256": "446a9538cb6c348e3516120d7c08b09f57c36495e2acfffe59a5bf8b0cfb1a2d",
+        "format_family": "text",
+        "ingest_attempt_id": "convert:fixture:1",
+        "measured_at": "2026-12-01T22:00:00.123456Z",
+        "measured_tokens": 16,
+        "measurement_algorithm_version": "d123-canonical-tokens-v1",
+        "measurement_id": "00000000-0000-0000-0000-000000000003",
+        "normalizer_version": "unicode-16-white-space-v1",
+        "opaque_lineage_id": "fixture-lineage",
+        "opaque_source_version_id": "fixture-text-version",
+        "org_id": "00000000-0000-0000-0000-000000000065",
+        "processing_profile_id": "d123-54c6cb39cdc9adc0f8a5964a7fb2413c7c794cbb90c7a0c9da3c470d8b69cd45:doc-text-standard-v1",
+        "project_id": "00000000-0000-0000-0000-000000000066",
+        "role": "primary",
+        "tokenizer_version": "tiktoken-0.12.0:o200k_base"
+      },
+      "sha256": "dc3f57a8b7a5fd630cb568431575e74bc01d8799ef6f8b8a8cbe6e525e526865"
+    }
+  },
+  "outcomes": {
+    "legacy": {
+      "body": {
+        "completed_at": "2026-11-30T22:01:00Z",
+        "contract_version": "rememberstack.document_version_outcome.v3",
+        "document_version_id": "00000000-0000-0000-0000-000000000064",
+        "measurement_id": "00000000-0000-0000-0000-000000000001",
+        "outcome": "succeeded",
+        "profile_complete": true,
+        "reason_code": null,
+        "version_commit_sequence": 41
+      },
+      "sha256": "bd7a837548c375645d3e220a855e07713013c418ad87a54e8bb1e8d4b5507cfa"
+    },
+    "pdf_blank": {
+      "body": {
+        "completed_at": "2026-12-01T22:01:00Z",
+        "completed_pages": 2,
+        "contract_version": "rememberstack.document_version_outcome.v4",
+        "document_version_id": "00000000-0000-0000-0000-000000000068",
+        "final_tokens": 0,
+        "measurement_digest": "2737552bcfd97370d829a810301ba0de4af5243226a4f3afb0d6863893546b69",
+        "measurement_id": "00000000-0000-0000-0000-000000000002",
+        "outcome": "succeeded",
+        "profile_complete": true,
+        "version_commit_sequence": 42
+      },
+      "disposition": "succeeded",
+      "sha256": "4fc8fbe010d8bc003461ac811c9e41eaf4c59ad010d5fbf60cbb489b6457f027"
+    },
+    "pdf_dense": {
+      "body": {
+        "completed_at": "2026-12-01T22:01:00Z",
+        "completed_pages": 2,
+        "contract_version": "rememberstack.document_version_outcome.v4",
+        "document_version_id": "00000000-0000-0000-0000-000000000068",
+        "final_tokens": 50,
+        "measurement_digest": "2737552bcfd97370d829a810301ba0de4af5243226a4f3afb0d6863893546b69",
+        "measurement_id": "00000000-0000-0000-0000-000000000002",
+        "outcome": "succeeded",
+        "profile_complete": true,
+        "version_commit_sequence": 42
+      },
+      "disposition": "succeeded",
+      "sha256": "0624984d8794bfe8d6ac3ebf8820add81c0d91af1492e96814f25d32f9019cab"
+    },
+    "pdf_failed": {
+      "body": {
+        "completed_at": "2026-12-01T22:01:00Z",
+        "contract_version": "rememberstack.document_version_outcome.v4",
+        "document_version_id": "00000000-0000-0000-0000-000000000068",
+        "measurement_digest": "2737552bcfd97370d829a810301ba0de4af5243226a4f3afb0d6863893546b69",
+        "measurement_id": "00000000-0000-0000-0000-000000000002",
+        "outcome": "failed",
+        "profile_complete": false,
+        "reason_code": "pipeline_terminal_failure"
+      },
+      "disposition": "failed",
+      "sha256": "0e9b8461f8934749d2b1cbd920a60ebacc46a46630f06b759bf5c560898787ba"
+    },
+    "pdf_over_ceiling": {
+      "body": {
+        "completed_at": "2026-12-01T22:01:00Z",
+        "completed_pages": 2,
+        "contract_version": "rememberstack.document_version_outcome.v4",
+        "document_version_id": "00000000-0000-0000-0000-000000000068",
+        "final_tokens": 65,
+        "measurement_digest": "2737552bcfd97370d829a810301ba0de4af5243226a4f3afb0d6863893546b69",
+        "measurement_id": "00000000-0000-0000-0000-000000000002",
+        "outcome": "succeeded",
+        "profile_complete": true,
+        "version_commit_sequence": 42
+      },
+      "disposition": "quarantine",
+      "sha256": "ba100fedc4b5b28b5400b8fa99c01d9581c2112dd57b9c47648874f3e3d02070"
+    },
+    "pdf_wrong_pages": {
+      "body": {
+        "completed_at": "2026-12-01T22:01:00Z",
+        "completed_pages": 1,
+        "contract_version": "rememberstack.document_version_outcome.v4",
+        "document_version_id": "00000000-0000-0000-0000-000000000068",
+        "final_tokens": 50,
+        "measurement_digest": "2737552bcfd97370d829a810301ba0de4af5243226a4f3afb0d6863893546b69",
+        "measurement_id": "00000000-0000-0000-0000-000000000002",
+        "outcome": "succeeded",
+        "profile_complete": true,
+        "version_commit_sequence": 42
+      },
+      "disposition": "quarantine",
+      "sha256": "395b6e3d999da4c0a73c92bd93230aa8ec8aaba15e30ae7382bdf3cf5e9b7ef8"
+    }
+  },
+  "pdf_limits": {
+    "max_ocr_response_bytes": 1000000,
+    "max_pages": 3,
+    "max_source_bytes": 100000,
+    "max_tokens_per_page": 32
+  }
+}

@@ -18,21 +18,30 @@ import hashlib
 import hmac
 import logging
 from typing import Any
+from typing import Literal
 from uuid import UUID
 
 from sqlalchemy import text
 from sqlalchemy.engine import Connection
 from sqlalchemy.engine import Engine
 
+from rememberstack.core.metering import v4_receipt_digest
 from rememberstack.model import ReadinessRequirements
 from rememberstack.model.client import ProcessingLayer
 from rememberstack.model.metering import EVIDENCE_UNIT
+from rememberstack.model.metering import ManagedConversionEvidence
+from rememberstack.model.metering import ManagedDispatchAuthorization
 from rememberstack.model.metering import ManagedDocumentVersionOutcome
+from rememberstack.model.metering import ManagedDocumentVersionOutcomeV4
 from rememberstack.model.metering import ManagedIngestMeasurement
+from rememberstack.model.metering import ManagedIngestMeasurementV4
 from rememberstack.model.metering import ManagedMeasurementDraft
+from rememberstack.model.metering import MeasurementReceipt
+from rememberstack.model.metering import MeterAdmissionResult
 from rememberstack.model.metering import MeterReceiptConflict
 from rememberstack.model.metering import MeterReceiptUnauthorized
 from rememberstack.model.metering import MeterReceiptUnavailable
+from rememberstack.model.metering import OutcomeReceipt
 from rememberstack.model.processing_layers import profile_layers
 from rememberstack.ports.metering import MeterReceiptPort
 from rememberstack.spine.processing_layers import layer_configuration_on
@@ -64,41 +73,53 @@ def record_managed_measurement_on(
 ) -> None:
     """Persist a version's one immutable measurement; a repeat changes nothing."""
     identity_key = draft.identity_key.get_secret_value().encode("utf-8")
-    connection.execute(
-        _INSERT_MEASUREMENT,
-        {
-            "measurement_id": draft.measurement_id,
-            "deployment_id": deployment_id,
-            "doc_id": doc_id,
-            "version_id": version_id,
-            "ingest_attempt_id": draft.ingest_attempt_id,
-            "org_id": draft.org_id,
-            "project_id": draft.project_id,
-            "opaque_lineage_id": _opaque_identity(
-                identity_key=identity_key,
-                domain="lineage",
-                deployment_id=deployment_id,
-                local_id=doc_id,
-            ),
-            "opaque_source_version_id": _opaque_identity(
-                identity_key=identity_key,
-                domain="source-version",
-                deployment_id=deployment_id,
-                local_id=version_id,
-            ),
-            "format_family": draft.format_family,
-            "cost_class": draft.cost_class,
-            "native_quantity": draft.native_quantity,
-            "unit": EVIDENCE_UNIT[draft.cost_class],
-            "canonical_source_bytes": draft.canonical_source_bytes,
-            "classifier_version": draft.classifier_version,
-            "measurement_algorithm_version": draft.measurement_algorithm_version,
-            "processing_profile_id": draft.processing_profile_id,
-            "measured_at": draft.measured_at,
-            "convert_component_version": convert_component_version,
-            "lane": lane,
-        },
-    )
+    values = {
+        "measurement_id": draft.measurement_id,
+        "deployment_id": deployment_id,
+        "doc_id": doc_id,
+        "version_id": version_id,
+        "ingest_attempt_id": draft.ingest_attempt_id,
+        "org_id": draft.org_id,
+        "project_id": draft.project_id,
+        "opaque_lineage_id": _opaque_identity(
+            identity_key=identity_key,
+            domain="lineage",
+            deployment_id=deployment_id,
+            local_id=doc_id,
+        ),
+        "opaque_source_version_id": _opaque_identity(
+            identity_key=identity_key,
+            domain="source-version",
+            deployment_id=deployment_id,
+            local_id=version_id,
+        ),
+        "format_family": draft.format_family,
+        "cost_class": draft.cost_class,
+        "native_quantity": draft.native_quantity,
+        "unit": EVIDENCE_UNIT[draft.cost_class],
+        "canonical_source_bytes": draft.canonical_source_bytes,
+        "classifier_version": draft.classifier_version,
+        "measurement_algorithm_version": draft.measurement_algorithm_version,
+        "processing_profile_id": draft.processing_profile_id,
+        "measured_at": draft.measured_at,
+        "convert_component_version": convert_component_version,
+        "lane": lane,
+    }
+    if draft.token_operands is not None:
+        measurement = ManagedIngestMeasurementV4.model_validate(
+            {
+                **draft.token_operands.model_dump(),
+                **{
+                    key: value
+                    for key, value in values.items()
+                    if key in ManagedIngestMeasurementV4.model_fields
+                },
+            }
+        )
+        values["v4_measurement"] = measurement.model_dump_json(exclude_none=True)
+    else:
+        values["v4_measurement"] = None
+    connection.execute(_INSERT_MEASUREMENT, values)
 
 
 def measurement_state_on(*, connection: Connection, version_id: UUID) -> str | None:
@@ -108,8 +129,38 @@ def measurement_state_on(*, connection: Connection, version_id: UUID) -> str | N
     ).scalar_one_or_none()
 
 
+def accepted_token_measurement_on(
+    *, connection: Connection, version_id: UUID
+) -> tuple[ManagedIngestMeasurementV4, ManagedDispatchAuthorization] | None:
+    """Load the exact approved measurement and dispatch proof for v4 work."""
+    row = (
+        connection.execute(_ACCEPTED_TOKEN_MEASUREMENT, {"version_id": version_id})
+        .mappings()
+        .one_or_none()
+    )
+    if row is None:
+        return None
+    return (
+        ManagedIngestMeasurementV4.model_validate(row["v4_measurement"]),
+        ManagedDispatchAuthorization.model_validate(row["v4_dispatch_authorization"]),
+    )
+
+
+def record_v4_conversion_on(
+    *, connection: Connection, version_id: UUID, evidence: ManagedConversionEvidence
+) -> None:
+    """Commit one immutable token/page result along with the conversion output."""
+    result = connection.execute(
+        _RECORD_V4_CONVERSION, {**evidence.model_dump(), "version_id": version_id}
+    )
+    if result.rowcount != 1:
+        raise MeterReceiptConflict(
+            "canonical conversion conflicts with metering evidence"
+        )
+
+
 class ManagedMeterCatalog:
-    """Replay local v3 receipts and release parked work only after two-hold ACK."""
+    """Replay immutable managed receipts and release work after exact admission."""
 
     def __init__(
         self,
@@ -149,6 +200,9 @@ class ManagedMeterCatalog:
             receipt = _measurement_from_row(row=dict(row))
             try:
                 decision = self._receipts.admit_measurement(measurement=receipt)
+                authorization = _dispatch_authorization(
+                    measurement=receipt, decision=decision
+                )
             except MeterReceiptConflict:
                 self._quarantine_measurement(
                     measurement_id=receipt.measurement_id,
@@ -200,6 +254,16 @@ class ManagedMeterCatalog:
                 )
                 parked += 1
                 continue
+            acceptance = {
+                "measurement_id": receipt.measurement_id,
+                "processing_hold_id": decision.processing_hold_id,
+                "storage_growth_hold_id": decision.storage_growth_hold_id,
+                "v4_dispatch_authorization": (
+                    authorization.model_dump_json()
+                    if authorization is not None
+                    else None
+                ),
+            }
             with self._engine.begin() as connection:
                 current = (
                     connection.execute(
@@ -216,25 +280,14 @@ class ManagedMeterCatalog:
                     current["delivery_state"] == "cancelled"
                     or current["version_status"] == "deleted"
                 ):
-                    connection.execute(
-                        _ACCEPT_MEASUREMENT,
-                        {
-                            "measurement_id": receipt.measurement_id,
-                            "processing_hold_id": decision.processing_hold_id,
-                            "storage_growth_hold_id": decision.storage_growth_hold_id,
-                        },
-                    )
-                    connection.execute(
-                        _INSERT_OUTCOME,
-                        {
-                            "measurement_id": receipt.measurement_id,
-                            "document_version_id": str(current["version_id"]),
-                            "outcome": "failed",
-                            "completed_at": datetime.now(timezone.utc),
-                            "reason_code": "source_forgotten",
-                            "profile_complete": False,
-                            "version_commit_sequence": None,
-                        },
+                    connection.execute(_ACCEPT_MEASUREMENT, acceptance)
+                    _insert_terminal_on(
+                        connection=connection,
+                        measurement_id=receipt.measurement_id,
+                        version_id=str(current["version_id"]),
+                        outcome="failed",
+                        completed_at=datetime.now(timezone.utc),
+                        reason_code="source_forgotten",
                     )
                     accepted += 1
                     continue
@@ -243,14 +296,7 @@ class ManagedMeterCatalog:
                     deployment_id=current["deployment_id"],
                     version_id=current["version_id"],
                 )
-                connection.execute(
-                    _ACCEPT_MEASUREMENT,
-                    {
-                        "measurement_id": receipt.measurement_id,
-                        "processing_hold_id": decision.processing_hold_id,
-                        "storage_growth_hold_id": decision.storage_growth_hold_id,
-                    },
-                )
+                connection.execute(_ACCEPT_MEASUREMENT, acceptance)
             accepted += 1
         return accepted, parked
 
@@ -303,7 +349,6 @@ class ManagedMeterCatalog:
                     if row["version_status"] == "deleted"
                     else "pipeline_terminal_failure"
                 )
-                profile_complete = False
                 sequence = None
             else:
                 # D143 §4.5: certify the profile the version was measured
@@ -333,7 +378,6 @@ class ManagedMeterCatalog:
                     outcome = "failed"
                     completed_at = datetime.now(timezone.utc)
                     reason_code = "processing_profile_changed"
-                    profile_complete = False
                     sequence = None
                 elif failed:
                     outcome = "failed"
@@ -346,7 +390,6 @@ class ManagedMeterCatalog:
                         default=datetime.now(timezone.utc),
                     )
                     reason_code = "pipeline_terminal_failure"
-                    profile_complete = False
                     sequence = None
                 elif version.ready:
                     outcome = "succeeded"
@@ -356,7 +399,6 @@ class ManagedMeterCatalog:
                         if stage.finished_at is not None
                     )
                     reason_code = None
-                    profile_complete = True
                     with self._engine.connect() as connection:
                         sequence = int(
                             connection.execute(_NEXT_COMMIT_SEQUENCE).scalar_one()
@@ -367,20 +409,15 @@ class ManagedMeterCatalog:
                     )
                     continue
             with self._engine.begin() as connection:
-                result = connection.execute(
-                    _INSERT_OUTCOME,
-                    {
-                        "measurement_id": row["measurement_id"],
-                        "document_version_id": str(version_id),
-                        "outcome": outcome,
-                        "completed_at": completed_at,
-                        "reason_code": reason_code,
-                        "profile_complete": profile_complete,
-                        "version_commit_sequence": sequence,
-                    },
+                created += _insert_terminal_on(
+                    connection=connection,
+                    measurement_id=UUID(str(row["measurement_id"])),
+                    version_id=str(version_id),
+                    outcome=outcome,
+                    completed_at=completed_at,
+                    reason_code=reason_code,
+                    sequence=sequence,
                 )
-                if int(result.rowcount or 0) > 0:
-                    created += 1
         return created
 
     def _profile_unreachable(
@@ -515,8 +552,85 @@ def _opaque_identity(
     return base64.urlsafe_b64encode(digest).rstrip(b"=").decode("ascii")
 
 
-def _measurement_from_row(*, row: dict[str, Any]) -> ManagedIngestMeasurement:
+def _dispatch_authorization(
+    *, measurement: MeasurementReceipt, decision: MeterAdmissionResult
+) -> ManagedDispatchAuthorization | None:
+    if (
+        not isinstance(measurement, ManagedIngestMeasurementV4)
+        or decision.decision != "approved"
+    ):
+        return None
+    authorization = decision.dispatch_authorization
+    if authorization is None or authorization.measurement_digest != v4_receipt_digest(
+        receipt=measurement
+    ):
+        raise MeterReceiptConflict("v4 approval does not bind the exact measurement")
+    return authorization
+
+
+def _insert_terminal_on(
+    *,
+    connection: Connection,
+    measurement_id: UUID,
+    version_id: str,
+    outcome: Literal["succeeded", "failed"],
+    completed_at: datetime,
+    reason_code: str | None,
+    sequence: int | None = None,
+) -> int:
+    """Persist the original version's terminal body, once."""
+    # Read the conversion proof after readiness. A due-list read can precede
+    # both the commit of that proof and the success observed by readiness.
+    proof = (
+        connection.execute(
+            _TERMINAL_MEASUREMENT_PROOF, {"measurement_id": measurement_id}
+        )
+        .mappings()
+        .one()
+    )
+    v4_outcome = None
+    if proof["v4_measurement"] is not None:
+        measurement = ManagedIngestMeasurementV4.model_validate(proof["v4_measurement"])
+        final_tokens = proof["v4_final_tokens"]
+        completed_pages = proof["v4_completed_pages"]
+        if outcome == "succeeded" and not measurement.matches_conversion(
+            final_tokens=final_tokens, completed_pages=completed_pages
+        ):
+            outcome = "failed"
+            reason_code = "invalid_conversion_proof"
+            sequence = None
+        v4_outcome = ManagedDocumentVersionOutcomeV4(
+            measurement_id=measurement_id,
+            measurement_digest=v4_receipt_digest(receipt=measurement),
+            document_version_id=version_id,
+            outcome=outcome,
+            completed_at=completed_at,
+            reason_code=reason_code,
+            profile_complete=outcome == "succeeded",
+            version_commit_sequence=sequence,
+            final_tokens=final_tokens if outcome == "succeeded" else None,
+            completed_pages=completed_pages if outcome == "succeeded" else None,
+        ).model_dump_json(exclude_none=True)
+    result = connection.execute(
+        _INSERT_OUTCOME,
+        {
+            "measurement_id": measurement_id,
+            "document_version_id": version_id,
+            "outcome": outcome,
+            "completed_at": completed_at,
+            "reason_code": reason_code,
+            "profile_complete": outcome == "succeeded",
+            "version_commit_sequence": sequence,
+            "v4_outcome": v4_outcome,
+        },
+    )
+    return max(0, result.rowcount or 0)
+
+
+def _measurement_from_row(*, row: dict[str, Any]) -> MeasurementReceipt:
     """Reconstruct the exact immutable wire receipt from local columns."""
+    if row.get("v4_measurement") is not None:
+        return ManagedIngestMeasurementV4.model_validate(row["v4_measurement"])
     return ManagedIngestMeasurement.model_validate(
         {
             "measurement_id": row["measurement_id"],
@@ -539,8 +653,10 @@ def _measurement_from_row(*, row: dict[str, Any]) -> ManagedIngestMeasurement:
     )
 
 
-def _outcome_from_row(*, row: dict[str, Any]) -> ManagedDocumentVersionOutcome:
+def _outcome_from_row(*, row: dict[str, Any]) -> OutcomeReceipt:
     """Reconstruct the exact immutable terminal wire receipt from local columns."""
+    if row.get("v4_outcome") is not None:
+        return ManagedDocumentVersionOutcomeV4.model_validate(row["v4_outcome"])
     return ManagedDocumentVersionOutcome.model_validate(
         {
             "measurement_id": row["measurement_id"],
@@ -561,14 +677,14 @@ _INSERT_MEASUREMENT = text(
       org_id, project_id, opaque_lineage_id, opaque_source_version_id,
       format_family, cost_class, native_quantity, unit, canonical_source_bytes,
       classifier_version, measurement_algorithm_version, processing_profile_id,
-      measured_at, convert_component_version, lane
+      measured_at, convert_component_version, lane, v4_measurement
     ) VALUES (
       :measurement_id, :deployment_id, :doc_id, :version_id, :ingest_attempt_id,
       :org_id, :project_id, :opaque_lineage_id, :opaque_source_version_id,
       :format_family, :cost_class, :native_quantity, :unit,
       :canonical_source_bytes, :classifier_version,
       :measurement_algorithm_version, :processing_profile_id, :measured_at,
-      :convert_component_version, CAST(:lane AS processing_lane)
+      :convert_component_version, CAST(:lane AS processing_lane), CAST(:v4_measurement AS jsonb)
     )
     ON CONFLICT (deployment_id, version_id) DO NOTHING
     """
@@ -579,14 +695,35 @@ _MEASUREMENT_STATE = text(
     "WHERE version_id = :version_id"
 )
 
+_ACCEPTED_TOKEN_MEASUREMENT = text(
+    """
+    SELECT v4_measurement, v4_dispatch_authorization
+    FROM managed_ingest_measurements
+    WHERE version_id = :version_id AND delivery_state = 'accepted'
+      AND v4_measurement IS NOT NULL
+    """
+)
+
+_RECORD_V4_CONVERSION = text(
+    """
+    UPDATE managed_ingest_measurements
+    SET v4_final_tokens = :final_tokens, v4_completed_pages = :completed_pages
+    WHERE version_id = :version_id AND measurement_id = :measurement_id
+      AND delivery_state = 'accepted' AND v4_measurement IS NOT NULL
+      AND (v4_final_tokens IS NULL OR
+           (v4_final_tokens = :final_tokens AND
+            v4_completed_pages IS NOT DISTINCT FROM CAST(:completed_pages AS integer)))
+    """
+)
+
 _INSERT_OUTCOME = text(
     """
     INSERT INTO managed_ingest_outcomes (
       measurement_id, document_version_id, outcome, completed_at, reason_code,
-      profile_complete, version_commit_sequence
+      profile_complete, version_commit_sequence, v4_outcome
     ) VALUES (
       :measurement_id, :document_version_id, :outcome, :completed_at, :reason_code,
-      :profile_complete, :version_commit_sequence
+      :profile_complete, :version_commit_sequence, CAST(:v4_outcome AS jsonb)
     )
     ON CONFLICT (measurement_id) DO NOTHING
     """
@@ -598,7 +735,7 @@ _DUE_MEASUREMENTS = text(
            opaque_lineage_id, opaque_source_version_id, format_family,
            cost_class, native_quantity, unit, canonical_source_bytes,
            classifier_version, measurement_algorithm_version,
-           processing_profile_id, measured_at
+           processing_profile_id, measured_at, v4_measurement
     FROM managed_ingest_measurements
     WHERE delivery_state IN ('pending', 'parked')
       AND (next_attempt_at IS NULL OR next_attempt_at <= statement_timestamp())
@@ -627,6 +764,7 @@ _ACCEPT_MEASUREMENT = text(
     SET delivery_state = 'accepted', decision_reason = NULL,
         processing_hold_id = :processing_hold_id,
         storage_growth_hold_id = :storage_growth_hold_id,
+        v4_dispatch_authorization = CAST(:v4_dispatch_authorization AS jsonb),
         delivery_attempts = delivery_attempts + 1,
         last_attempt_at = statement_timestamp(), next_attempt_at = NULL,
         accepted_at = statement_timestamp()
@@ -675,6 +813,14 @@ _AWAITING_OUTCOMES = text(
            OR COALESCE(v.status::text, 'deleted') IN ('failed', 'deleted'))
     ORDER BY m.accepted_at, m.measurement_id
     LIMIT :limit
+    """
+)
+
+_TERMINAL_MEASUREMENT_PROOF = text(
+    """
+    SELECT v4_measurement, v4_final_tokens, v4_completed_pages
+    FROM managed_ingest_measurements WHERE measurement_id = :measurement_id
+    FOR UPDATE
     """
 )
 
