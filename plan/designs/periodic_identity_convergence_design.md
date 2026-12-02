@@ -1792,7 +1792,8 @@ A failure keeps the item open under §4.3.
      `parked_at = NULL` — so the reversal neither inherits the forward attempt's
      failures (and parks early) nor reports its stale error code;
    - record on the reversal event, as `evidence.kept_by_other_merges`, the completed
-     `folded` and `capped` items, not already reversed (`reversed_at IS NULL`), of the
+     `folded` and `capped` items whose effect still stands (not reversed, or reversed with
+     `reversal_result = 'kept'`; an item reversed as `restored` is left out), of the
      component's other merges that are not wholly inside the detached subtree D and
      whose incoming or target fact touches D (its subject in D, or for an object-side
      item its object): the "another merge's completed folds" residual (§8.4), found from the live root through
@@ -2698,7 +2699,7 @@ arithmetic; the release → wire-model mapping for both System One routes.
     sibling merge (A absorbs B, then C; B split off) reverses only its own items and
     leaves the other merge's items unchanged, recording its completed folds and caps
     that touch B's facts in `kept_by_other_merges` (an item of theirs already reversed
-    is not recorded); **side guard:** an open item of the other merge whose incoming
+    as `restored` is not recorded; one reversed as `kept` is); **side guard:** an open item of the other merge whose incoming
     fact is B's completes as `dropped` with `side_detached` and writes nothing to the
     facts, also when it was taken just before the unmerge committed and applies just
     after, while one whose stored target alone was B's is asked again against its
