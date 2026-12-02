@@ -23338,19 +23338,24 @@ need action from you are marked **Action needed**.
 **Object-store outages are reported more strictly.** The Python and
 TypeScript SDKs now validate the `object_store_unavailable` error envelope on
 every route before decoding anything else, including `/readiness`. A malformed
-envelope keeps its real HTTP status and gets no retry hint. On the server, an
-S3 region redirect is no longer followed after the corpus lock check, so a
-guarded write is sent at most once. A conditional-write `409` is retried, and
-a failed multipart-upload cleanup no longer hides the original error.
-Diagnostic logs for forgetting, mount invalidation and archives no longer
-include provider messages or file names.
+envelope keeps its real HTTP status and gets no retry hint. On the server, the
+engine no longer follows S3 region redirects for any read or write, so a
+guarded write is sent at most once; `REMEMBERSTACK_MINIO_REGION` must match the
+region of every bucket. A conditional-write `409` is now reported as a
+transient `object_store_unavailable` outage, which the caller or the worker
+retries, instead of being treated as an object that already exists. A failed
+multipart-upload cleanup no longer hides the original error. Diagnostics no
+longer include provider messages or file names: logs for forgetting, mount
+invalidation, archives and corpus publication, `remember ops inspect`
+(`last_error`) and Sentry events carry metadata only.
 
 **Managed processing receipts can count tokens.** The engine can report
 processed input to a metered managed host as `o200k_base` token counts,
-without any document text. The tokenizer data ships inside the package, so counting needs no
-network access. This reporting is off unless a managed deployment enables it;
-self-hosted processing and its results are unchanged. The release adds the
-`p9_62_0083` database migration, which `setup` applies as usual.
+without any document text. The tokenizer data ships with the engine and its
+image, so counting needs no network access. This reporting is off unless a
+managed deployment enables it; self-hosted processing and its results are
+unchanged. The release adds the `p9_62_0083` database migration, which
+`setup` applies as usual.
 
 ## 0.22.10 (December 2026)
 
