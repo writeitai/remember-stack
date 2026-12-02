@@ -67,7 +67,7 @@
             <a id="nextFileLink" class="nav" href="z_96f21cdf4a4be28f___init___py.html">&#xbb; next</a>
             &nbsp; &nbsp; &nbsp;
             <a class="nav" href="https://coverage.readthedocs.io/en/7.17.5">coverage.py v7.17.5</a>,
-            created at 2026-11-28 15:30 +0000
+            created at 2026-12-02 01:00 +0000
         </p>
         <aside class="hidden">
             <button type="button" class="button_next_chunk" data-shortcut="j"></button>
@@ -87,7 +87,7 @@
     <p class="pln"><span class="n"><a id="t3" href="#t3">3</a></span><span class="t"><span class="str">The ledger is the sole work-truth (D12/D67): enqueue is idempotent on the</span>&nbsp;</span><span class="r"></span></p>
     <p class="pln"><span class="n"><a id="t4" href="#t4">4</a></span><span class="t"><span class="str">(deployment, target, stage, component version) key; claiming uses SKIP LOCKED</span>&nbsp;</span><span class="r"></span></p>
     <p class="pln"><span class="n"><a id="t5" href="#t5">5</a></span><span class="t"><span class="str">over the (deployment, stage, lane) route; attempts count handler executions that</span>&nbsp;</span><span class="r"></span></p>
-    <p class="pln"><span class="n"><a id="t6" href="#t6">6</a></span><span class="t"><span class="str">actually began; failures keep their full traceback; the DLQ is</span>&nbsp;</span><span class="r"></span></p>
+    <p class="pln"><span class="n"><a id="t6" href="#t6">6</a></span><span class="t"><span class="str">actually began; failures keep the runner&#x27;s diagnostic; the DLQ is</span>&nbsp;</span><span class="r"></span></p>
     <p class="pln"><span class="n"><a id="t7" href="#t7">7</a></span><span class="t"><span class="str">status=&#x27;dead_letter&#x27; rows; billed calls copy their attribution from the locked</span>&nbsp;</span><span class="r"></span></p>
     <p class="pln"><span class="n"><a id="t8" href="#t8">8</a></span><span class="t"><span class="str">running row and callers can never supply it.</span>&nbsp;</span><span class="r"></span></p>
     <p class="pln"><span class="n"><a id="t9" href="#t9">9</a></span><span class="t"><span class="str">&quot;&quot;&quot;</span>&nbsp;</span><span class="r"></span></p>
@@ -853,7 +853,7 @@
     <p class="run run2"><span class="n"><a id="t769" href="#t769">769</a></span><span class="t">        <span class="nam">retryable</span><span class="op">:</span> <span class="nam">bool</span><span class="op">,</span>&nbsp;</span><span class="r"></span></p>
     <p class="run run2"><span class="n"><a id="t770" href="#t770">770</a></span><span class="t">        <span class="nam">dependency_unavailable</span><span class="op">:</span> <span class="nam">bool</span> <span class="op">=</span> <span class="key">False</span><span class="op">,</span>&nbsp;</span><span class="r"></span></p>
     <p class="run run2"><span class="n"><a id="t771" href="#t771">771</a></span><span class="t">    <span class="op">)</span> <span class="op">-&gt;</span> <span class="nam">datetime</span> <span class="op">|</span> <span class="key">None</span><span class="op">:</span>&nbsp;</span><span class="r"></span></p>
-    <p class="pln"><span class="n"><a id="t772" href="#t772">772</a></span><span class="t">        <span class="str">&quot;&quot;&quot;Record a failed attempt with its full traceback; never bury it (core value 6).</span>&nbsp;</span><span class="r"></span></p>
+    <p class="pln"><span class="n"><a id="t772" href="#t772">772</a></span><span class="t">        <span class="str">&quot;&quot;&quot;Record a failed attempt with the runner&#x27;s diagnostic (core value 6).</span>&nbsp;</span><span class="r"></span></p>
     <p class="pln"><span class="n"><a id="t773" href="#t773">773</a></span><span class="t">&nbsp;</span><span class="r"></span></p>
     <p class="pln"><span class="n"><a id="t774" href="#t774">774</a></span><span class="t"><span class="str">        A retryable failure with attempts remaining schedules a retry backoff</span>&nbsp;</span><span class="r"></span></p>
     <p class="pln"><span class="n"><a id="t775" href="#t775">775</a></span><span class="t"><span class="str">        (status failed, defer_reason retry_backoff, not_before in the future) and</span>&nbsp;</span><span class="r"></span></p>
@@ -2789,7 +2789,7 @@
             <a class="nav" href="z_96f21cdf4a4be28f___init___py.html">&#xbb; next</a>
             &nbsp; &nbsp; &nbsp;
             <a class="nav" href="https://coverage.readthedocs.io/en/7.17.5">coverage.py v7.17.5</a>,
-            created at 2026-11-28 15:30 +0000
+            created at 2026-12-02 01:00 +0000
         </p>
     </div>
 </footer>
