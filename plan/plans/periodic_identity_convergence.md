@@ -81,12 +81,17 @@ waits for review.
   skips a pair whose verdict row is unchanged records `no_action`. Auto-merge off is a
   dry run whose merge phase evaluates the guards, without the star rule or any merge,
   and records `would_merge` or `guard_refused`; it still writes `pair_different` links.
-- **Standing cannot-links** (§2, §5 step 3, §8.1–§8.3): nomination, the merge
-  transaction and the guard-refusal query treat an automatic `pair_different` link as
-  excluding only while its verdict stands (`choice = different`, `p_different ≥` the
-  current threshold, both profile hashes current); explicit and `supported_different`
-  links always exclude. Read-time only: no write, lock or constraint, and it covers
-  slice-1 verdict rows.
+- **Standing cannot-links** (the full rule is design §2; used by §5 step 3 and
+  §8.1–§8.3): nomination, the merge transaction, the dry run and the guard-refusal
+  query probe two different closures and treat as excluding an explicit (`human`) row
+  whether effective or retired by an explicit merge, an effective `supported_different`
+  row, and an effective automatic `pair_different` row only while its verdict stands
+  (`choice = different`, `p_different ≥` the current threshold, the current `model`,
+  `question_version` and `state_fingerprint`, both profile hashes current, both
+  entities active). Read-time only: no write, lock or constraint, and it covers
+  slice-1 verdict rows. Automatic upserts keep slice 1's predicate (`basis <> 'human'
+  AND (NOT is_effective OR basis = 'legacy_binary')`), so automation never rewrites a
+  `human` row; a `different` on such a pair records its outcome with no link write.
 - **Outcome log** (§6, §8.3): `outcome`, `guard_kind`, `guard_bar`, `outcome_at` on
   `identity_pair_verdicts`, written by the apply statement and the merge transaction;
   the guard facts in `merge_events.evidence`; the outcome/guard check; the
@@ -115,10 +120,9 @@ waits for review.
   (`_RESTORE_ABSORBED` must match exactly one row); it locks its entities and the live
   root ascending `FOR NO KEY UPDATE`, stamps `principal_id` on the reversal row, clears
   the live root's and the restored entity's profiles in its transaction, writes its
-  `(survivor, absorbed)` explicit cannot-link and re-effects the explicit rows the
-  reversed merge retired, selected by `retired_by_decision_id = merge_id` (one
-  key-ordered statement; `keep_apart` re-effects them too),
-  queues the live roots, returns the existing reversal (`already_reversed: true`) for a reversed
+  `(survivor, absorbed)` explicit cannot-link (explicit rows the reversed merge
+  retired need no write: they stand again once their entities are separate), queues
+  the live roots, returns the existing reversal (`already_reversed: true`) for a reversed
   merge, refuses a reversal row's id, reports `snapshot_erased: true` for a snapshot
   forget scrubbed, and records kept cross-identity supersessions
   (against the live root's whole closure) on its reversal event instead of raising
@@ -145,9 +149,14 @@ waits for review.
   unsafe or the release unmapped, whatever the facts layer says. Verify `jev-1.14`'s two wire ids
   against both routes' model catalogues (free listing calls; D167's WP-R.1 makes the
   same check) and record the result in the PR. Classify a 404 naming the model as
-  unknown as `identity_jev_model_unknown`, a counting refusal that parks and surfaces,
-  not an outage (§7.3). **Release notes and docs** declare
+  unknown as `identity_jev_model_unknown`: an outage with its own code that stops the
+  run's submissions, backs off without counting or parking, is surfaced by `inspect`
+  and the settle report, and resumes by itself once the route serves the release
+  (§7.3). **Release notes and docs** declare
   this upgrade break: such a deployment, API included, no longer starts (§13). They
+  name the configurations it stops: a non-Jev fact engine with no routable System
+  One, and a non-OpenRouter model provider with System One left on its default
+  `openrouter` route. They
   also declare the paid re-key (§13): the verdict key's model changes from the System
   One model setting to the release name and the release enters the generation, so the
   first start re-asks every nominated pair once — one Jev call per nominated pair (two
@@ -161,11 +170,13 @@ waits for review.
   `resolution_exclusions` and `merge_events` with foreign keys to `ingest_principals`
   `ON DELETE SET NULL (principal_id)` and the principal checks, and the outcome
   columns on `identity_pair_verdicts` with their checks and the outcome/guard check,
-  every constraint added `NOT VALID` and none validated (as `p9_21_0042`); (2)
-  autocommit — `VALIDATE CONSTRAINT` for each, then
-  `ix_identity_pair_verdicts_guard_refused`, `ix_merge_events_reversed_by` and
-  `ix_resolution_exclusions_retired_by` `CONCURRENTLY`, resumable, refusing offline `--sql` mode. Downgrades drop what each
-  added.
+  every constraint added `NOT VALID` and never validated (exactly as `p9_21_0042`),
+  plus `COMMENT ON COLUMN` for each new column and `COMMENT ON TABLE` for
+  `resolution_exclusions`, `merge_events`, `identity_pair_verdicts` and `review_queue`,
+  so the catalog contract holds; (2) autocommit — `ix_identity_pair_verdicts_guard_refused`
+  and `ix_merge_events_reversed_by` `CONCURRENTLY`, resumable, refusing offline
+  `--sql` mode. Downgrades drop what each added (the first restores the previous
+  comments).
 - Tests (§15): add the outcome-table and failure-precedence unit items, the in-flight
   metering and release-mapping unit items, PostgreSQL items 5 (effective vs retired
   explicit rows, standing links), 7 (guarded merge, dry run, refusal query), 11(a)

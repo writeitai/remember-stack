@@ -672,7 +672,8 @@ this section states how it meets recognition and profiles.
   Auto-merge is on by default; switched off, the job is a dry run that only logs what
   it would merge. No outcome waits for review. `different` above its threshold writes
   a standing `pair_different` cannot-link, which holds while its verdict does (the
-  threshold met, both profiles unchanged). Anything else waits for either profile to
+  threshold met under the same verdict key, both profiles unchanged, both entities
+  active; D166 design §2). Anything else waits for either profile to
   change.
 - **Reversibility.** Merges use the existing `apply_merge` redirect, snapshot and
   append-only `merge_events`; unmerge replays the snapshot and now also records an

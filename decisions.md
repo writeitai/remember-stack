@@ -9192,9 +9192,12 @@ copy under the attempted lineage's prefix. [D159 stated limits](plan/designs/arc
 > pinned release `jev_release` (`jev-1.14`), and a deployment without a routable,
 > safe System One refuses to build, whatever its facts layer says. Unmerge's fact consolidation
 > reversal records steps a later decision changed instead of raising review rows.
-> An automatic `pair_different` link keeps a pair apart only while its verdict stands
-> (same threshold met, both profiles unchanged), read at nomination with no write;
-> reversing an explicit merge reinstates the explicit cannot-links it retired.
+> Cannot-links are read by a **standing** rule (design §2) with no write: an explicit
+> link binds whenever its entities lie in different closures, including after an
+> explicit merge retired it and explicit reversals separated them again; automation
+> never rewrites an explicit link; an automatic `pair_different` link binds only while
+> its verdict stands (threshold met, same verdict key, both profiles unchanged, both
+> entities active).
 > This supersedes the original entry's proposal path and its "lists and decides
 > pending pair proposals" surface (now: list merges, unmerge, decide a pair).
 
@@ -9225,8 +9228,9 @@ rows add no deadlock edge. Failed requests back off and park after a bounded num
 profile change, reseed or operator release. The job nominates candidate roots by
 spelling over each root's whole closure (D164's indexed trigram/phonetic gather) and by
 profile-vector nearest neighbours (the existing HNSW index), drops pairs with any
-standing cannot-link between the two closures (explicit and recognition-era links always;
-an automatic `pair_different` link while its verdict stands), and never lets similarity decide. For each pair Jev answers one Choice —
+standing cannot-link between the two closures (an explicit link, effective or retired by
+an explicit merge; an effective recognition-era link; an automatic `pair_different` link
+while its verdict stands, design §2), and never lets similarity decide. For each pair Jev answers one Choice —
 `same`, `different` or `insufficient` — over both entities' names, profile summaries,
 salient facts, source claims and linking facts. Every verdict is stored in
 `identity_pair_verdicts` and reused while its key — both entity ids, both profile input
@@ -9245,7 +9249,8 @@ exceed 50 members, re-checking both profile hashes inside the
 merge transaction; a refused pair merges only at the calibrated guarded bar and
 otherwise stays separate as `guard_refused`, writing no review item);
 `different` at `p_different ≥ 0.90` writes a `pair_different` cannot-link that stands
-while its verdict does (threshold met, both profiles unchanged);
+while its verdict does (design §2: threshold met, same verdict key, both profiles
+unchanged, both entities active);
 anything else waits for a profile change. Thresholds and guards are starting points
 calibrated on human-labelled pairs (Wilson lower bounds on precision) as part of
 release qualification; if swapping the two entities changes more than 2 % of labelled

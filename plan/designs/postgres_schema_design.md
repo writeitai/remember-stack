@@ -15,11 +15,10 @@
 > to `ingest_principals`, with a check that only an explicit row carries one;
 > `identity_pair_verdicts` gains the outcome log, its outcome/guard check and its
 > partial index; `merge_events` gains `ix_merge_events_reversed_by`, through which a
-> reversal row is recognised; `resolution_exclusions` gains
-> `ix_resolution_exclusions_retired_by`, through which reversing an explicit merge
-> finds the explicit rows it retired; the review queue holds no identity items, and
+> reversal row is recognised; the review queue holds no identity items, and
 > `consolidation_reversal` is not added. The new constraints are added `NOT VALID` and
-> validated by a separate autocommit revision (D166 §8.4).
+> never validated, as for `p9_21_0042`: the new columns are NULL on every existing row
+> (D166 §8.4).
 
 > **Binding D102 amendment (2026-08-31; anchor rule amended by D167 on
 > 2026-11-30).** Exact same-document T0 replay uses the bounded derived
@@ -915,12 +914,12 @@ CREATE TABLE resolution_exclusions (
   created_by      decision_actor NOT NULL,     -- auto | human (an explicit decision recorded by a principal)
   basis           resolution_exclusion_basis NOT NULL, -- D99/D100 historical recognition rows, human (explicit decision), or pre-D99 binary legacy; D166: pair_different from the identity_pair_verdicts row of the same pair; D167 recognition writes none
   principal_id    uuid,                        -- D166: the trusted principal of an explicit decision; NULL when attribution was untrusted or absent, before principals were recorded, or after the principal was deleted
-  is_effective    boolean NOT NULL,             -- identity convergence (D166) consults only effective rows
+  is_effective    boolean NOT NULL,             -- D166 consults standing rows only (§2): effective supported_different; effective pair_different while its verdict stands; human whether effective or retired by an explicit merge, between different closures
   source_decision_id uuid,                      -- LOGICAL FK: append-only resolution decision supporting an automatic edge
   source_resolver_version text,                 -- resolver generation that produced supported_different
   created_at      timestamptz NOT NULL DEFAULT now(),
   retired_at      timestamptz,
-  retired_by_decision_id uuid,                  -- LOGICAL FK: later decision that withdrew this constraint — a resolution decision, or (D166) the merge_events.merge_id of an explicit merge, whose reversal re-effects the row
+  retired_by_decision_id uuid,                  -- LOGICAL FK: later decision that withdrew this constraint — a resolution decision, or (D166) the merge_events.merge_id of the explicit merge that joined the two closures
   PRIMARY KEY (deployment_id, entity_id_low, entity_id_high),
   CHECK (entity_id_low < entity_id_high),
   CHECK (basis <> 'legacy_binary' OR NOT is_effective),
@@ -929,7 +928,7 @@ CREATE TABLE resolution_exclusions (
   CHECK ((is_effective AND retired_at IS NULL) OR
          (NOT is_effective AND (basis = 'legacy_binary' OR retired_at IS NOT NULL))),
   CHECK (retired_at IS NULL OR retired_by_decision_id IS NOT NULL),
-  -- D166: an automatic row (including one revalidating a retired explicit row) never carries a principal
+  -- D166: only an explicit (human) row carries a principal
   CONSTRAINT ck_resolution_exclusions_principal CHECK (created_by = 'human' OR principal_id IS NULL),
   FOREIGN KEY (deployment_id, entity_id_low)  REFERENCES entities (deployment_id, entity_id),
   FOREIGN KEY (deployment_id, entity_id_high) REFERENCES entities (deployment_id, entity_id),
@@ -937,7 +936,7 @@ CREATE TABLE resolution_exclusions (
     REFERENCES ingest_principals (deployment_id, principal_id) ON DELETE SET NULL (principal_id)
 );
 COMMENT ON TABLE resolution_exclusions IS
-  'Adjudicated positive-difference constraints (D21/D99/D100/D166/D167). Identity convergence consults only standing rows: effective supported_different and human rows, and effective pair_different rows while their pair verdict stands (D166 §2); human means an explicit decision recorded by a principal, automatic writers never overwrite an effective human row, and the newest explicit decision wins. Migration classifies pre-D99 auto rows as ineffective legacy_binary until a new supported-different or explicit decision revalidates the pair. Since D167 recognition writes no row; historical D99/D100 T4 new rows constrained only candidates supplied to their decision. Withdrawal retains the append-only supporting/retiring decision ids.';
+  'Adjudicated positive-difference constraints (D21/D99/D100/D166/D167). Identity convergence consults only standing rows (D166 §2): effective supported_different rows, effective pair_different rows while their pair verdict stands, and human rows whether effective or retired by an explicit merge, whenever their entities lie in different closures; human means an explicit decision recorded by a principal, automatic writers never rewrite a human row, and the newest explicit decision wins. Migration classifies pre-D99 auto rows as ineffective legacy_binary until a new supported-different or explicit decision revalidates the pair. Since D167 recognition writes no row; historical D99/D100 T4 new rows constrained only candidates supplied to their decision. Withdrawal retains the append-only supporting/retiring decision ids.';
 
 -- ─────────────────────────────────────────────────────────────────────────
 -- resolver_versions — per-version tier config + one global threshold set (D17/D22/D96).
@@ -1171,9 +1170,6 @@ CREATE INDEX ix_document_entity_bindings_entity
 CREATE INDEX ix_merge_events_recent ON merge_events (deployment_id, decided_at DESC, merge_id DESC);
 -- D166 §8.4: is this row a reversal? (another row's reversed_by names it; built CONCURRENTLY)
 CREATE INDEX ix_merge_events_reversed_by ON merge_events (reversed_by) WHERE reversed_by IS NOT NULL;
--- D166 §8.4: the explicit rows an explicit merge retired, re-effected when it is reversed (built CONCURRENTLY)
-CREATE INDEX ix_resolution_exclusions_retired_by ON resolution_exclusions (deployment_id, retired_by_decision_id)
-  WHERE retired_by_decision_id IS NOT NULL;
 
 CREATE TABLE identity_convergence_generations (
   deployment_id  uuid PRIMARY KEY REFERENCES deployments,

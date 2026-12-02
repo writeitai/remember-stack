@@ -805,7 +805,8 @@ System One model D126 already uses for fact adjudication — answers one typed q
 salient facts, source claims and any facts that relate them to each other. The answer
 carries a probability per option. Only `same` above a calibrated threshold can merge;
 `different` above its threshold records a cannot-link that stands while its verdict does
-(the same threshold, both profiles unchanged); everything else waits.
+(threshold met under the same verdict key, both profiles unchanged, both entities active;
+D166 design §2); everything else waits.
 
 Why not cluster profile vectors (the earlier D21 design, HAC with a cosine cut)? A profile
 embedding describes what an entity is *about*. Two closely related but distinct
