@@ -282,11 +282,11 @@ To preserve the strict architectural separation where `spine` never imports
    On the direct `typesafe` route, if `TypeSafeSettings.api_key` is missing or
    blank, `TypeSafeSystemOneClient.__init__` raises `ConfigurationError`; on the
    `openrouter` route the same check applies to the deployment's OpenRouter
-   key. The client's key check runs when a Jev handler builds its client; the
-   profile-time checks cover routing and retention
-   (`validate_systemone_routing`), and on the `openrouter` route the key is
-   already present by then, because the `OpenRouterSettings` the profile
-   resolves require it (item 4).
+   key. The client's key check runs when a Jev handler builds its client, as a
+   second guard: the profile build already checks both routes' keys (item 4) —
+   routing and retention (`validate_systemone_routing`), the OpenRouter key
+   through the `OpenRouterSettings` it resolves, and the TypeSafe key on the
+   direct route (D166).
 3. **Spine (`src/rememberstack/spine/fact_adjudication.py`):**
    `FactAdjudicator.__init__` accepts:
    - `engine: Engine`
@@ -306,7 +306,10 @@ To preserve the strict architectural separation where `spine` never imports
    the profile whichever fact engine is selected. The API key depends on the
    route: the deployment's OpenRouter settings are resolved at build on every
    route (they carry the ZDR policy) and `OpenRouterSettings` requires its
-   key, so on the default `openrouter` route a missing key refuses the build;
+   key, which the build also requires to be non-blank after trimming (a
+   whitespace-only key counts as missing, as the client's own check treats it),
+   so on the default `openrouter` route a missing or blank key refuses the
+   build;
    on the direct `typesafe` route the profile also checks
    `TypeSafeSettings.api_key` at build (D166), so a missing key refuses it too,
    and the client's own check (below) is a second guard.

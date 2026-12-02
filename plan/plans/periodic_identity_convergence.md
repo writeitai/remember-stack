@@ -181,17 +181,21 @@ waits for review.
   another's (numbers follow the head at implementation time; today `p9_64_0085`):
   `p9_65_0086` `resolution_exclusions` (`principal_id`, its FK to `ingest_principals`
   `ON DELETE SET NULL (principal_id)` and principal check, `NOT VALID`, never
-  validated, exactly as `p9_21_0042`; column and table comments); `p9_66_0087`
+  validated, exactly as `p9_21_0042`; it locks `ingest_principals` in `SHARE ROW
+  EXCLUSIVE` first, then its table; column and table comments); `p9_66_0087`
   `merge_events` (the same for its `principal_id`; column comments); `p9_67_0088`
   `identity_pair_verdicts` (outcome columns, their checks and the outcome/guard
-  check, `NOT VALID`; column and table comments); `p9_68_0089` comment-only revisions
-  for `resolution_decisions`, `resolver_versions` and `review_queue` (one per table if
-  their locks differ); `p9_69_0090` autocommit — `ix_identity_pair_verdicts_guard_refused`
+  check, `NOT VALID`; column and table comments); `p9_68_0089` one comment-only revision
+  for `resolution_decisions`, `resolver_versions` and `review_queue` (`COMMENT ON`
+  takes `SHARE UPDATE EXCLUSIVE`, which blocks no writer); `p9_69_0090` autocommit — `ix_identity_pair_verdicts_guard_refused`
   and `ix_merge_events_reversed_by` `CONCURRENTLY`, resumable, refusing offline `--sql`
   mode both ways, its downgrade dropping them `CONCURRENTLY IF EXISTS` in
   `autocommit_block()`. Comment texts exactly as the schema design (design §8.4 lists
   them), so the catalog contract holds. Downgrades run in reverse, each fencing only its
-  own table: the `merge_events` one refuses while a `principal_id` is recorded, the
+  own table (the two principal ones take `ingest_principals` first, then their table,
+  since dropping the foreign key also locks it; a decision in flight may meet them in a
+  `40P01`, retried by its caller, the downgrade rerun): the `merge_events` one refuses
+  while a `principal_id` is recorded, the
   `resolution_exclusions` one while a `principal_id` is recorded or any retired
   `human` row exists (as `0084`'s guard refuses); otherwise each drops what it added
   and restores the previous comments. No change to the migration runner.
@@ -229,8 +233,12 @@ waits for review.
   resetting `failed_attempts`, `last_error_code`, `retry_after` and `parked_at`,
   records `kept_by_other_merges`, enqueues a slot), then per-item reversals of its own
   items, newest completed first, with single-fact repairs; the job drains requested
-  reversals (§8.5.4). The item apply's side guard (§8.5.3 step 1) drops an open item
-  whose facts an unmerge of another merge detached (`dropped`, `side_detached`).
+  reversals (§8.5.4). Sides are frozen to the merge event (§8.5.1) for candidates and
+  the guard; the item apply's side guard (§8.5.3 step 1) drops an open item whose
+  incoming fact an unmerge of another merge detached (`dropped`, `side_detached`) and
+  re-asks one whose stored target alone left; a per-item reversal locks its item row,
+  requires `reversed_at IS NULL`, and completes as `kept` when its two facts are in one
+  closure again.
 - Forget sweep step 1 erases (scrubs to a terminal `outcome = erased`,
   `reversal_result = erased`, scoped to the sweep's `_MERGE_COMPONENT` merges)
   consolidation items touching the forgotten document; no review row in any order

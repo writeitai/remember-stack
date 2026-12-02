@@ -839,8 +839,9 @@ that `jev_release` maps to that route's wire id. Any failure refuses the deploym
 profile at startup (an upgrade break declared in §13). Per route, for the **API key**:
 
 - **`openrouter` route** (the default): the key is the deployment's OpenRouter key,
-  which `OpenRouterSettings` requires (an empty or missing key fails the settings), so
-  a missing key refuses the build like any other routing failure.
+  which `OpenRouterSettings` requires (an empty or missing key fails the settings); the
+  build also treats a whitespace-only key as missing, as the client's own check does,
+  so a missing or blank key refuses the build like any other routing failure.
 - **`typesafe` route** (direct): `TypeSafeSettings`, which the profile already reads
   at build, carries the key, so the build checks it too: a missing or blank
   `TypeSafeSettings.api_key` refuses the profile. The client's own key check when a
@@ -1425,17 +1426,20 @@ Fact consolidation is reversed for **the reversed merge's own items only** (§8.
 Another merge's items are never reversed by it, so no ordering across merges is
 needed. Two consequences are named residuals, reported rather than repaired:
 
-- **Sibling and interior merges.** A later merge's completed folds and caps that touched
-  a fact of D — C's fact folded into B's, or B's fact capped by C's — stay where they
-  are when B is split off. The reversal records them on its merge event
+- **Another merge's completed folds.** Another merge's completed folds and caps that
+  touched a fact of D — a sibling's (A later absorbs C and folds C's fact into B's) or
+  a later absorber's (Z absorbs A∪B and caps B's fact) — stay where they are when B is
+  split off. The reversal records them on its merge event
   (`evidence.kept_by_other_merges`: merge id, fact kind and fact id of each), and the
   merge list reports their number and merge ids on the reversed merge's entry (§10.1).
   They are undone only if that later merge is itself reversed.
 - **Chained folds** (§8.5.4): the reversed merge's own item whose applications a later
   fold moved on records `kept`.
 
-Unfinished items of other merges cannot fold a detached fact afterwards: an item's
-apply drops it when its facts are no longer on its merge's sides (§8.5.3 step 1).
+Unfinished items of other merges cannot fold a detached fact afterwards, nor pair
+across a later merge: every item pairs only its own merge's frozen sides (§8.5.1), its
+apply drops it when its incoming fact has left its side, and it is re-asked when only
+its stored target has (§8.5.3 step 1).
 
 The identity effects of reversals of different merges of one component — redirects,
 replayed mentions, cannot-links — commute: reversing C-into-B then B-into-A, or the
@@ -1482,9 +1486,14 @@ attribution obtains it (ingest principal design §2.3–§2.4): the
 request carries full `write` authority; the pair is upserted to its typed
 `ingest_principals` row in **its own short transaction, committed before** the
 decision's transaction takes the identity epoch, and the decision then carries only
-the resulting `principal_id`. The upsert's exclusive row lock is therefore never held
-together with the epoch or any entity, verdict or exclusion lock; inside the decision
-only the foreign key's `FOR KEY SHARE` on the principal row is taken, last (§12). A
+the resulting `principal_id`. The read-only refusals run first, before the upsert, so
+a refused call leaves no principal row behind: `decide_pair`'s identical, unknown,
+retired and unrooted ids and its eventless edge, and unmerge's unknown id, reversal
+row and already-reversed merge (which returns the existing reversal). The checks that
+need the epoch (§8.4 above) run again inside the decision. The upsert's exclusive row
+lock is therefore never held together with the epoch or any entity, verdict or
+exclusion lock; inside the decision only the foreign key's `FOR KEY SHARE` on the
+principal row is taken, with the first principal-bearing write (§12). A
 principal deleted in between makes the decision fail on the foreign key, writing
 nothing, and the call can be retried. Untrusted or absent attribution is ignored, not rejected:
 the decision is recorded with `principal_id` NULL. The principal is never derived from
@@ -1524,14 +1533,19 @@ D161's lock timeout and retried on `55P03` — never close a cycle.
    Every new constraint stays `NOT VALID` and is never validated: every existing row
    holds NULL in the new columns by construction, so it cannot violate them, and every
    later insert and update is checked; a validation scan would add only the planner's
-   `convalidated` flag, which an operator can set online at any time. A foreign key
-   also takes `SHARE ROW EXCLUSIVE` on `ingest_principals`, which conflicts with no
-   lock a writer of the altered table holds while waiting on it (an explicit
-   decision's principal upsert commits before its decision begins, §8.4).
-2. **Comment-only revisions**, one per remaining table whose described contract
+   `convalidated` flag, which an operator can set online at any time. Adding a foreign
+   key also takes `SHARE ROW EXCLUSIVE` on `ingest_principals`, the second lock of the
+   two principal revisions, so each takes it **first** (`LOCK TABLE ingest_principals
+   IN SHARE ROW EXCLUSIVE MODE`), then alters its table — the order a principal
+   delete's `SET NULL` cascade takes them. An explicit decision's foreign-key check
+   takes only `ROW SHARE` on `ingest_principals`, which this mode does not block, so no
+   writer of the altered table waits on the migration's principal lock. Ingest
+   attribution's principal upserts wait while it is held.
+2. **One comment-only revision** for the remaining tables whose described contract
    changed: `resolution_decisions` (`method`), `resolver_versions` (`tier_config` and
    the table comment) and `review_queue` (`review_id`, `item_kind`, `candidate` and the
-   table comment). The comment texts in every revision are exactly the schema design's
+   table comment). `COMMENT ON` takes `SHARE UPDATE EXCLUSIVE`, which conflicts with no
+   reader or row writer, so one revision over three tables closes no cycle. The comment texts in every revision are exactly the schema design's
    (its inline column descriptions are the column comments): for
    `resolution_exclusions` the columns `principal_id`, `reason`, `created_by`, `basis`,
    `is_effective` and `retired_by_decision_id`; for `merge_events` `principal_id`,
@@ -1553,7 +1567,14 @@ Every change is an addition the previous release never reads, so it keeps workin
 waits: it fences writers of its own table only (`LOCK TABLE … IN ACCESS EXCLUSIVE
 MODE` on that one table, then a fresh snapshot), checks only that table, and waits
 under D161's lock timeout with `55P03` retries, which suffices because a revision that
-holds one hot lock cannot close a cycle. The `merge_events` downgrade refuses while
+holds one hot lock cannot close a cycle. The two principal downgrades also drop a
+foreign key, which takes `ACCESS EXCLUSIVE` on `ingest_principals` too; each takes
+`ingest_principals` first, then its table, the order of a principal delete's cascade.
+Ingest attribution stalls while that lock is held. An explicit decision in flight that
+has written the table and then takes its principal key share takes the two in the
+other order, so it can meet such a downgrade in a cycle and one of them ends in
+`40P01`: the decision's caller retries, and the downgrade, a rare operator action that
+rolls back whole, is run again. The `merge_events` downgrade refuses while
 any of its rows records a `principal_id`; the `resolution_exclusions` downgrade
 refuses while any of its rows records a `principal_id` and while **any** retired
 `human` row exists, whatever its entities' closures are now — the previous release
@@ -1603,16 +1624,26 @@ answer and retries.
 **8.5.1 Work items.** The merge transaction inserts, in one set-based statement ordered
 by fact id, one row per current fact (`invalidated_at IS NULL` with current supporting
 evidence) on the **incoming** side — the side with fewer current facts; ties take the
-absorbed side. The two **sides** are defined by the merge event itself, so they stay
-well defined after later merges: the *absorbed side* is the absorbed root's subtree
-(`absorbed_id` and every entity whose redirect chain passes through it), and the
-*survivor side* is the rest of the merged root's closure. Each item records which side
-it came from:
+absorbed side. The two **sides are frozen to the merge event**, so later merges and
+unmerges of other entities never change what a merge's items pair. For a merge event
+with `survivor_id = S` and `absorbed_id = X`, among entities whose merges still stand
+(a reversed merge's redirect is gone):
 
-- every relation and observation whose **subject** is in the incoming side's closure;
-  and
-- every relation whose **object** is in the incoming side's closure and whose subject
-  is outside both closures (the "Melanie met Caroline" shape).
+- the *absorbed side* is X's subtree: X and every entity whose redirect chain reaches
+  X. Only active roots absorb, so it cannot grow after the merge;
+- the *survivor side* is S together with the subtrees of the entities S had absorbed
+  **before** this merge (their unreversed forward merge events into S are older by
+  `(decided_at, merge_id)`; a redirect older than merge events counts as older). It
+  excludes X's subtree, entities S absorbs later, and any root that later absorbs S.
+
+At the merge both sides together are exactly the merged closure. Facts of an entity
+that joins later are paired only by that later merge's own items, so reversing the
+later merge undoes them, and a still-open item of this merge never pairs across a
+later merge's boundary. Each item records which side it came from:
+
+- every relation and observation whose **subject** is on the incoming side; and
+- every relation whose **object** is on the incoming side and whose subject is on
+  neither side (the "Melanie met Caroline" shape).
 
 ```sql
 CREATE TABLE merge_consolidation_items (
@@ -1650,8 +1681,9 @@ CREATE INDEX ix_merge_consolidation_reversal_due
 presentation (the bounded, handle-based JSON that D126 already sends: facts appear as
 `F1…Fn`, source claims as `C1…Cn`, handles local to one call) with the incoming fact as
 the assertion — its statement, chosen window and current supporting claims — and, as
-candidates, the other side's facts with the same subject root (for object-side items:
-relations with the same subject root and predicate whose object is on the other side),
+candidates, facts whose subject is on the item's other side, its sides as frozen in
+§8.5.1 (for object-side items: relations with the same subject and predicate whose
+object is on the other side),
 chosen by the existing `application_snapshot` nomination: exact triple or statement
 first, then full-text relevance, at most 20. If no candidate is nominated, the item
 completes as `distinct` with no provider call (D126's empty-candidate short-circuit).
@@ -1693,17 +1725,18 @@ row insert, and `enqueue_fact_projection_repair` — in one transaction per item
    item that is the outside subject, e.g. Melanie, which also covers the candidates
    because they share that subject). Lock the item row `FOR UPDATE`, require
    `completed_at IS NULL`, and require its `merge_events` row to have `reversed_by IS
-   NULL`; otherwise drop the work (`outcome = dropped`). **Side guard:** require that the
-   merge still joins the item's facts — the incoming fact's subject (for an object-side
-   item, its object) is still on the item's recorded `incoming_side` (§8.5.1: the
-   absorbed side is the absorbed entity's current subtree, the survivor side the rest
-   of the closure of the survivor's live root), and, when the stored answer names a
-   target fact `Fk`, `Fk`'s subject (object, for an object-side item) is on the other
-   side, both within that one live root's closure. A fact whose entity was split off
-   since — an unmerge or `keep_apart` of another merge detached it — fails the guard:
-   the item completes as `dropped` with the reason `side_detached` in its transcript,
-   and nothing is written to the facts. `application_block` holds the identity epoch
-   shared, so no unmerge can move a side while the guard and the write run. Revalidate
+   NULL`; otherwise drop the work (`outcome = dropped`). **Side guard:** the item's sides are the
+   frozen sides of §8.5.1.
+   - If the incoming fact's subject (for an object-side item, its object) is no longer
+     on the item's recorded `incoming_side` — an unmerge or `keep_apart` of another
+     merge split its entity off — the item completes as `dropped` with the reason
+     `side_detached` in its transcript, and nothing is written to the facts.
+   - If only the stored answer's target `Fk` has left the other side, the answer is
+     discarded and the item is asked again against the other side as it is now, by
+     the snapshot-mismatch path below (a stale snapshot is retried).
+
+   `application_block` holds the identity epoch shared, so no unmerge can move a side
+   while the guard and the write run. Revalidate
    the snapshot hash.
 2. **Fold:** re-point **every** application of the incoming fact — both stances, paged,
    no assertion cap — to `Fk`; recompute the touched evidence links and both facts'
@@ -1759,10 +1792,10 @@ A failure keeps the item open under §4.3.
      `parked_at = NULL` — so the reversal neither inherits the forward attempt's
      failures (and parks early) nor reports its stale error code;
    - record on the reversal event, as `evidence.kept_by_other_merges`, the completed
-     `folded` and `capped` items of the component's other merges that are not wholly
-     inside the detached subtree D and whose incoming or target fact touches D (its
-     subject in D, or for an object-side item its object): the sibling/interior
-     residual (§8.4), found from the live root through
+     `folded` and `capped` items, not already reversed (`reversed_at IS NULL`), of the
+     component's other merges that are not wholly inside the detached subtree D and
+     whose incoming or target fact touches D (its subject in D, or for an object-side
+     item its object): the "another merge's completed folds" residual (§8.4), found from the live root through
      `ix_merge_survivor`/`ix_merge_absorbed` and the item primary key's
      `(deployment_id, merge_id)` prefix, ids only, nothing changed;
    - queue the live roots of both sides in `identity_check_requests`, and enqueue the
@@ -1785,7 +1818,12 @@ A failure keeps the item open under §4.3.
    string order, exactly as the profile refresher acquires its batch (`_LOCK_KEYS_BATCH`,
    D164 §1). Every writer of those facts takes the same locks in the same order, so the
    reversal cannot interleave with streaming adjudication or profile refresh on either
-   root:
+   root. It then locks its item row `FOR UPDATE` and requires `reversed_at IS NULL`, so a
+   retry, the job and a concurrent unmerge retry never reverse one item twice. If the
+   incoming fact's subject and `Fk`'s subject (the capped fact's and its successor's,
+   for a cap) are again in one closure — a later merge joined them before the reversal
+   ran — the item completes as `kept` without touching the facts: undoing it would
+   split two facts of one entity again.
    - *fold:* move back exactly the recorded applications that still point at `Fk`,
      recompute both facts, restore `Fk`'s recorded window if it is still the one the fold
      wrote, and reopen the incoming fact with a new adjudication outcome
@@ -2145,8 +2183,9 @@ including `guard_merged` and current `guard_refused` pairs by guard.
   that commits before the decision's transaction begins (§8.4), so the upsert's row
   lock is never held with any lock below. Inside the decision's transaction, inserting
   or updating a row whose `principal_id` references the principal makes the foreign
-  key check take `FOR KEY SHARE` on that `ingest_principals` row, last in the order
-  below (with the exclusion or merge-event write). A concurrent principal delete takes
+  key check take `FOR KEY SHARE` on that `ingest_principals` row with the first
+  principal-bearing write — the reversal or merge event, or the explicit exclusion
+  upsert, whichever comes first. A concurrent principal delete takes
   that row first and then cascades `SET NULL` into exclusion and merge-event rows, so
   it can meet a decision in the opposite order and end in `40P01`; one transaction is
   rolled back and its caller retries. No engine path deletes principals (§8.4), so
@@ -2231,7 +2270,9 @@ including `guard_merged` and current `guard_refused` pairs by guard.
     - The refresher takes its entity locks before its request statement.
     - A merge or unmerge takes the identity-epoch lock exclusive first. That lock
       conflicts with every refresher, which holds it shared, so the two never interleave.
-  - `merge_consolidation_items` rows are locked one at a time by the item apply, and in
+  - `merge_consolidation_items` rows are locked one at a time by the item apply and by
+    each per-item reversal (both after their identity-epoch share and `:obs:` locks,
+    §8.5.3 step 1, §8.5.4 part 2), and in
     primary-key order by unmerge's delete and marker statements (§8.5.4 part 1), which
     run under the identity epoch exclusive and so never interleave with an apply.
 - **Idempotent by construction.**
@@ -2280,9 +2321,11 @@ including `guard_merged` and current `guard_refused` pairs by guard.
 - **Privacy and erasure.**
   - Verdict rows and requests hold ids, hashes, versions, choices, probabilities and
     outcomes, never source text. The forget sweep deletes the verdict rows whose low or
-    high entity it retires: their profile hashes describe a forgotten profile, and the
-    pair cannot be asked again. It locks them in pair order before any exclusion row it
-    touches, the §12 order (verdict rows before exclusions).
+    high entity it retires, and those whose low or high entity is a surviving entity
+    whose profile it clears: their profile hashes describe a profile built with the
+    forgotten document. A retired entity's pair is never asked again; a cleared one is
+    asked again anyway once its profile republishes. It locks them in pair order before
+    any exclusion row it touches, the §12 order (verdict rows before exclusions).
   - Explicit cannot-links and merge events record `principal_id`, a foreign key to the
     caller's typed `ingest_principals` row, `ON DELETE SET NULL (principal_id)`:
     deleting a principal nulls the attribution and keeps the decision. As for ingest
@@ -2302,7 +2345,11 @@ including `guard_merged` and current `guard_refused` pairs by guard.
     or mentions: the sweep strips exactly those entries (an entry naming a fact id it
     erases), keeping the others, so no record points at erased content. The events are found by a
     containment probe on the erased fact ids, restricted to the merges of the sweep's
-    `_MERGE_COMPONENT` and their reversals. Merge events written here carry empty `trigger_lemmas`.
+    `_MERGE_COMPONENT` and their reversals. Two sweeps of different lineages hold the
+    identity epoch shared and can run together, so the scrub and the strip lock the
+    matching `merge_events` rows `ORDER BY merge_id FOR UPDATE` in a locking CTE before
+    updating them, as the exclusion-reason scrub orders its rows; a plain `UPDATE` would
+    visit them in heap order. Merge events written here carry empty `trigger_lemmas`.
 
 ## 13. Removed machinery and reuse boundaries
 
@@ -2606,7 +2653,9 @@ arithmetic; the release → wire-model mapping for both System One routes.
     either order ends in the same identity state; unmerge and `keep_apart` of a merge
     whose snapshot forget scrubbed reverse it and report `snapshot_erased: true`; the
     job does not re-merge an unmerged pair; a non-explicit row with a principal is
-    refused by the check; deleting a principal nulls `principal_id`.
+    refused by the check; deleting a principal nulls `principal_id`; a decision or unmerge
+    refused by a read-only check (identical, unknown or retired id, eventless edge,
+    already reversed) leaves no `ingest_principals` row behind.
     (b) Consolidation: `keep_apart` on one root and unmerge run the reversed merge's
     own consolidation reversals after commit, and reversing a sibling or interior
     merge records the other merges' items touching the detached subtree in
@@ -2648,10 +2697,17 @@ arithmetic; the release → wire-model mapping for both System One routes.
     and enqueues a slot, and an in-flight item apply then drops its work; reversing a
     sibling merge (A absorbs B, then C; B split off) reverses only its own items and
     leaves the other merge's items unchanged, recording its completed folds and caps
-    that touch B's facts in `kept_by_other_merges`; **side guard:** an open item of the
-    other merge whose incoming fact (or chosen target) is B's completes as `dropped`
-    with `side_detached` and writes nothing to the facts, also when it was taken just
-    before the unmerge committed and applies just after; completed folds and caps reverse in per-item transactions while ingestion
+    that touch B's facts in `kept_by_other_merges` (an item of theirs already reversed
+    is not recorded); **side guard:** an open item of the other merge whose incoming
+    fact is B's completes as `dropped` with `side_detached` and writes nothing to the
+    facts, also when it was taken just before the unmerge committed and applies just
+    after, while one whose stored target alone was B's is asked again against its
+    current other side; **frozen sides:** merge 1 (A absorbs B) leaves an item for
+    B's fact `fB` open, then Z absorbs A∪B: the item is asked only against A's side,
+    never Z's facts, and unmerging Z's merge finds no merge-1 fold across it; a
+    per-item reversal locks its item row and does nothing for an item already
+    reversed, and completes as `kept` without touching the facts when a later merge
+    has put the two facts in one closure again; completed folds and caps reverse in per-item transactions while ingestion
     continues, reopening the original facts with `reopened_unmerge` and queueing
     single-fact repairs, including an outside subject's relation; a fact changed later
     is not forced and its item records `reversal_result = kept`; a fold
@@ -2670,7 +2726,8 @@ arithmetic; the release → wire-model mapping for both System One routes.
     item's content (`outcome = erased`) and keeps the finished `reversal_result`
     (`restored` or `kept`); no review row is written in any order. Forget of a
     document whose fact is named in a reversal event's `kept_supersessions` or
-    `kept_by_other_merges` strips that entry and keeps the others. Forget that retires an entity deletes every
+    `kept_by_other_merges` strips that entry and keeps the others. Forget that retires an
+    entity, or clears a surviving entity's profile, deletes every
     `identity_pair_verdicts` row naming it, low or high. A parked item that is erased
     stops being reported as parked.
 18. Settle: `--until-settled` waits for pending, running and failed consolidation
@@ -2693,8 +2750,10 @@ arithmetic; the release → wire-model mapping for both System One routes.
     scanning no table; with a merge transaction holding locks on the other identity
     tables while a revision waits for its own table, the revision waits (or times out
     with `55P03` and is retried) and no `40P01` occurs; the comment-only revisions set
-    exactly the schema design's texts, and the catalog contract test passes on the
-    upgraded schema; the `resolution_exclusions` downgrade refuses while any retired
+    exactly the schema design's texts in one revision, and the catalog contract test
+    passes on the upgraded schema; a principal revision takes `ingest_principals` before
+    its table while an explicit decision with a principal is in flight, and neither
+    waits on the other; the `resolution_exclusions` downgrade refuses while any retired
     `human` row exists (also when its entities share one closure) or a `principal_id`
     is recorded, the `merge_events` downgrade refuses while a `principal_id` is
     recorded, and each drops cleanly otherwise; the autocommit revision builds its two
