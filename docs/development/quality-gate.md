@@ -26,3 +26,5 @@ The full lane remains available locally when wanted:
 REMEMBERSTACK_DATABASE_URL=postgresql+psycopg://rememberstack:<password>@localhost:55432/rememberstack \
   make test-full
 ```
+
+<!-- CI qualification probe for internal prose. -->
