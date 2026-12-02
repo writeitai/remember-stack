@@ -24,6 +24,14 @@ export function TabStrip({
   const id = useId();
   const buttons = useRef<Array<HTMLButtonElement | null>>([]);
 
+  function select(index: number) {
+    onSelect(index);
+    // A client change can resize code panels above this control.
+    requestAnimationFrame(() => {
+      buttons.current[index]?.scrollIntoView({ block: "nearest", inline: "nearest" });
+    });
+  }
+
   function onKeyDown(event: KeyboardEvent, index: number) {
     let next;
     switch (event.key) {
@@ -43,8 +51,8 @@ export function TabStrip({
         return;
     }
     event.preventDefault();
-    onSelect(next);
-    buttons.current[next]?.focus();
+    select(next);
+    buttons.current[next]?.focus({ preventScroll: true });
   }
 
   return (
@@ -60,7 +68,7 @@ export function TabStrip({
             aria-controls={`${id}-panel-${index}`}
             aria-selected={index === active}
             tabIndex={index === active ? 0 : -1}
-            onClick={() => onSelect(index)}
+            onClick={() => select(index)}
             onKeyDown={(event) => onKeyDown(event, index)}
             className={
               index === active

@@ -112,10 +112,11 @@ curl http://localhost:8000/healthz
 `/healthz` answers `{"status":"ok"}` when the API can reach PostgreSQL.
 It is the check Compose itself uses, and it never needs a token.
 
+Run `curl http://localhost:8000/deployment` to see the image's source
+revision (`build_revision`, empty for a locally built image) and the
+model bound to each pipeline seat (`model_bindings`). See
 [Deployment diagnostics](/docs/reference/http-api/deployment#get-deployment)
-reports the source revision the image was built from
-(`build_revision`, empty for a locally built image) and the model bound to
-each pipeline seat (`model_bindings`).
+for the same check in the CLI and SDKs.
 
 ## 5. Send a first document
 

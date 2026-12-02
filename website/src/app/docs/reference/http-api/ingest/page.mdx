@@ -836,7 +836,7 @@ remember documents search "q3 sales" --family spreadsheet --limit 5
 from remember import Client, DocumentSearchFilters
 
 client = Client.from_env()
-page = client.search_documents("q3 sales", filters=DocumentSearchFilters(family=("spreadsheet",)), k=5, limit=5)
+page = client.search_documents("q3 sales", filters=DocumentSearchFilters(family=("spreadsheet",)), k=5)
 for result in page.documents:
     print(result.doc_id, result.file_name, result.matched_by)
 ```
@@ -846,7 +846,7 @@ for result in page.documents:
 <ClientTab client="typescript">
 
 ```typescript
-console.log(await client.searchDocuments({ query: 'q3 sales', filters: { family: ['spreadsheet'] }, k: 5, limit: 5 }));
+console.log(await client.searchDocuments({ query: 'q3 sales', filters: { family: ['spreadsheet'] }, k: 5 }));
 ```
 
 </ClientTab>
@@ -864,8 +864,7 @@ curl -s -X POST "$REMEMBER_API_URL/documents/search" \
 
 </ClientTabs>
 
-`remember documents search "q3 sales" --family spreadsheet` prints the same page
-as JSON. `--tag T` (all), `--any-tag T` and `--not-tag T`, each repeatable,
+The CLI prints the page as JSON. For a ranked search, `--limit` sets `k`. `--tag T` (all), `--any-tag T` and `--not-tag T`, each repeatable,
 fill `filters.tags`, and `--include-archived` sets
 `filters.include_archived`.
 
@@ -1202,6 +1201,9 @@ the forget completed, so retrying after a timeout is safe.
 | `422` | validation list | `doc_id` is not a UUID. |
 
 ### Example
+
+The CLI asks you to confirm before sending the request. The SDKs and
+curl send it immediately.
 
 <ClientTabs>
 
@@ -1746,6 +1748,9 @@ curl -s -X PUT "$REMEMBER_API_URL/documents/$DOC_ID/versions/$VERSION_ID/referen
 </ClientTab>
 
 </ClientTabs>
+
+To build references in code, see the typed input examples in
+[Supply references](/docs/guides/versions-in-force#supply-references).
 
 ## GET /documents/\{doc_id\}/versions/\{version_id\}/references
 

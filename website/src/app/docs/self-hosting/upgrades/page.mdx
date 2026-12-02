@@ -121,8 +121,10 @@ documents again. Keep your source files for this reason. See
     docker compose logs setup
     ```
 
-    Check `build_revision` in the [deployment diagnostics](/docs/reference/http-api/deployment#get-deployment)
-    to see which source commit the new image serves.
+    Run `curl http://localhost:8000/deployment` and check `build_revision`
+    to see which source commit the new image serves. The
+    [deployment diagnostics](/docs/reference/http-api/deployment#get-deployment)
+    also have CLI and SDK examples.
 
 ### Blockizer 07c cutover
 

@@ -98,7 +98,9 @@ docs = remember.Client(api_key="rmb_…", project="docs")   # another covered pr
 
 The key names projects, not addresses. The client asks remember.dev which
 address serves the project, then talks to that address directly with the
-same key. Read deployment information for the project named `docs`.
+same key. The CLI and SDKs resolve the URL automatically. To find the
+deployment URL for curl, use the first HTTP request below and read
+`api_url`. The second request checks the deployment.
 
 <ClientTabs>
 

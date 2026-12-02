@@ -6,6 +6,7 @@ import type { SearchCommand } from "@/components/search/SearchCommand";
 
 export function SearchTrigger() {
   const trigger = useRef<HTMLButtonElement>(null);
+  const returnFocus = useRef<HTMLElement | null>(null);
   const [Dialog, setDialog] = useState<typeof SearchCommand | null>(null);
   const [open, setOpen] = useState(false);
   const [failed, setFailed] = useState(false);
@@ -36,10 +37,20 @@ export function SearchTrigger() {
     };
   }, [Dialog, open]);
 
-  const changeOpen = useCallback((next: boolean) => {
+  const changeOpen = useCallback((next: boolean, source?: HTMLElement) => {
+    if (next) {
+      const active = source ?? document.activeElement;
+      returnFocus.current = active instanceof HTMLElement && active !== document.body
+        ? active
+        : trigger.current;
+    } else {
+      const target = returnFocus.current;
+      requestAnimationFrame(() => {
+        (target?.isConnected ? target : trigger.current)?.focus({ preventScroll: true });
+      });
+    }
     setOpen(next);
     setFailed(false);
-    if (!next) requestAnimationFrame(() => trigger.current?.focus());
   }, []);
 
   useEffect(() => {
@@ -60,7 +71,7 @@ export function SearchTrigger() {
       <button
         ref={trigger}
         type="button"
-        onClick={() => changeOpen(true)}
+        onClick={(event) => changeOpen(true, event.currentTarget)}
         className="inline-flex items-center gap-2 rounded-md border border-border bg-card px-3 py-1.5 text-sm text-muted-foreground outline-none transition-colors hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-4"
         aria-label="Search documentation"
         aria-haspopup="dialog"

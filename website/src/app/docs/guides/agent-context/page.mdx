@@ -75,6 +75,8 @@ Fact retrieval has a configurable database budget (default 120 seconds;
 `REMEMBERSTACK_SELFHOST_RETRIEVAL_DATABASE_BUDGET_S`); if the database cannot answer inside it you get a
 `boundary` result, not a partial one.
 
+<span id="call-it-from-python" />
+
 ## Call an operation
 
 <ClientTabs>
@@ -223,6 +225,9 @@ curl -fsS "$REMEMBER_API_URL/operations/facts_context" \
 `run_operation` returns an `Envelope`, or a `ContextBundleV2` for
 `combined_context`.
 
+In the CLI, each `--arg` value is parsed as JSON when it can be. For
+example, `k=10` is a number and `entity_ids='["…"]'` is a list.
+
 ## Anchor on entities
 
 Resolve the names in the question first, then pass the chosen entity IDs
@@ -294,10 +299,9 @@ When a name resolves to more than one candidate, decide which one you mean
 ambiguity](/docs/guides/unknowns-and-ambiguity). An anchor that is not a current
 entity makes the whole call return `unknown_entity`.
 
-## Call an operation from MCP
+<span id="the-same-from-the-cli-and-mcp" />
 
-In the CLI, each `--arg` value is parsed as JSON when it can be. For
-example, `k=10` is a number and `entity_ids='["…"]'` is a list.
+## Call an operation from MCP
 
 An agent connected over MCP sees the four operations as tools with the same
 names and arguments:

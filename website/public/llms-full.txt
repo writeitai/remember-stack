@@ -501,7 +501,7 @@ is reachable from this machine only. To open it to others, see
   using the [CLI installation instructions](https://remember.dev/docs/reference/cli).
 - **Python SDK**: run `pip install remember` with Python 3.12 or later.
 - **TypeScript SDK**: [build and install the package from source](https://remember.dev/docs/reference/typescript-sdk#build-and-install).
-- **curl**: use curl in your shell.
+- **curl**: use curl 7.87 or later for the upload examples.
 
 The current release is
 [v0.22.12](https://github.com/writeitai/remember-stack/releases/tag/v0.22.12)
@@ -3442,9 +3442,9 @@ anything the facts do not cover. See
 ## Retrieval primitives
 
 Primitives are the building blocks the operations are made of, exposed for
-when you need one exact shape. They are available over HTTP and in the
-Python client. They are not assured operations, and most are not MCP tools;
-the table says which are.
+when you need one exact shape. You can call them from the CLI, both SDKs,
+or over HTTP. The table shows the Python method names and identifies
+the primitives also available as MCP tools.
 
 | Primitive | Client method | What it returns |
 |---|---|---|
@@ -3455,7 +3455,7 @@ the table says which are.
 | Document references | `document_references(chunk_id= or doc_id=, section_key=, direction="both", time=None)` | What a passage, section or document references, and what references it, resolved against the versions in force. Also an MCP tool. |
 | Adjacent chunks | `adjacent_chunks(chunk_id=, window=1)` | The passages either side of a chunk in document order, `window` 1 or 2. Use it when an answer is cut off at a chunk boundary. |
 | Resolve | `resolve(name=, context_entity_ids=())` | Like `resolve_entity`, optionally reordered by up to 8 entities already in focus. |
-| Lookup relations | `lookup_relations(subject_entity_id=, predicate=, object_entity_id=, valid_at=, k=50)` | Relations matching a pattern, current or at one instant, at most `k`. |
+| Lookup relations | `lookup_relations(subject_entity_id=, predicate=, object_entity_id=, valid_at=, limit=50)` | Relations matching a pattern, current or at one instant, with up to `limit` per page. |
 | Lookup observations | `lookup_observations(entity_id=, property_query=, k=10)` | One entity's observations, optionally by property text. |
 | Graph neighbourhood | `graph_neighborhood(entity_id=, hops=2, ...)` | The entities and relations within `hops` (up to 4), capped at `limit` (default 100, up to 500) and paged with `cursor` / `next_cursor`. |
 | Graph path | `graph_path(from_entity_id=, to_entity_id=, max_hops=4)` | Shortest connections between two entities (up to 6 hops). |
@@ -4676,6 +4676,8 @@ The CLI prints the same fields as one JSON line. Use `--filename NAME` to
 choose the stored name; otherwise it uses the file's own name. MIME inference
 still follows the actual source file unless you supply `--mime`.
 
+<span id="three-ways-to-pass-the-body" />
+
 ## Pass a path or bytes
 
 Choose how to supply the document body.
@@ -5325,8 +5327,17 @@ What happens:
 Only the edited passages are extracted again. Passages whose text and
 neighbours did not change reuse the claims they already had.
 
-To use Git's committer timestamp for a committed file, read it with
-`git log -1 --format=%cI -- PATH`. The output includes its UTC offset.
+For a committed file, you can get both the date and source revision from
+Git. The committer timestamp includes its UTC offset.
+
+```bash
+path=specs/billing-migration-plan.md
+remember ingest "$path" \
+  --source-kind file --source-ref "$path" \
+  --source-modified-at "$(git log -1 --format=%cI -- "$path")" \
+  --versioning-mode living \
+  --source-version-ref "git:$(git log -1 --format=%H -- "$path")"
+```
 
 For example, `2026-11-20T14:03:11+01:00` is accepted and recorded
 as `2026-11-20T13:03:11Z`.
@@ -6022,6 +6033,11 @@ version fails.
 Setup is in the [Quickstart](https://remember.dev/docs/start/quickstart). What each stage does
 is in [The pipeline and readiness](https://remember.dev/docs/concepts/pipeline).
 
+<span id="wait-from-the-cli" />
+<span id="wait-with-the-python-client" />
+<span id="wait-with-the-typescript-client" />
+<span id="over-http" />
+
 ## Wait for the versions you ingested
 
 Use the `version_id` returned by ingest in place of `VERSION_ID`.
@@ -6299,6 +6315,8 @@ Fact retrieval has a configurable database budget (default 120 seconds;
 `REMEMBERSTACK_SELFHOST_RETRIEVAL_DATABASE_BUDGET_S`); if the database cannot answer inside it you get a
 `boundary` result, not a partial one.
 
+<span id="call-it-from-python" />
+
 ## Call an operation
 
 **CLI**
@@ -6423,6 +6441,9 @@ curl -fsS "$REMEMBER_API_URL/operations/facts_context" \
 `run_operation` returns an `Envelope`, or a `ContextBundleV2` for
 `combined_context`.
 
+In the CLI, each `--arg` value is parsed as JSON when it can be. For
+example, `k=10` is a number and `entity_ids='["…"]'` is a list.
+
 ## Anchor on entities
 
 Resolve the names in the question first, then pass the chosen entity IDs
@@ -6482,10 +6503,9 @@ When a name resolves to more than one candidate, decide which one you mean
 ambiguity](https://remember.dev/docs/guides/unknowns-and-ambiguity). An anchor that is not a current
 entity makes the whole call return `unknown_entity`.
 
-## Call an operation from MCP
+<span id="the-same-from-the-cli-and-mcp" />
 
-In the CLI, each `--arg` value is parsed as JSON when it can be. For
-example, `k=10` is a number and `entity_ids='["…"]'` is a list.
+## Call an operation from MCP
 
 An agent connected over MCP sees the four operations as tools with the same
 names and arguments:
@@ -8224,9 +8244,8 @@ curl -fsSG "$REMEMBER_API_URL/resolve" \
   --data-urlencode 'name=Dana' --data-urlencode "context_entity_ids=$BILLING_MIGRATION_ID"
 ```
 
-Over MCP, `resolve_entity` is a tool with a single `name` argument. The
-context-ranked `resolve` is available from the Python client and `GET
-/resolve` only.
+The CLI, both SDKs and HTTP support context-ranked resolution. Over MCP,
+`resolve_entity` takes a single `name` argument.
 
 ## Lists that were cut short
 
@@ -9818,10 +9837,11 @@ curl http://localhost:8000/healthz
 `/healthz` answers `{"status":"ok"}` when the API can reach PostgreSQL.
 It is the check Compose itself uses, and it never needs a token.
 
+Run `curl http://localhost:8000/deployment` to see the image's source
+revision (`build_revision`, empty for a locally built image) and the
+model bound to each pipeline seat (`model_bindings`). See
 [Deployment diagnostics](https://remember.dev/docs/reference/http-api/deployment#get-deployment)
-reports the source revision the image was built from
-(`build_revision`, empty for a locally built image) and the model bound to
-each pipeline seat (`model_bindings`).
+for the same check in the CLI and SDKs.
 
 ## 5. Send a first document
 
@@ -12693,8 +12713,10 @@ documents again. Keep your source files for this reason. See
     docker compose logs setup
     ```
 
-    Check `build_revision` in the [deployment diagnostics](https://remember.dev/docs/reference/http-api/deployment#get-deployment)
-    to see which source commit the new image serves.
+    Run `curl http://localhost:8000/deployment` and check `build_revision`
+    to see which source commit the new image serves. The
+    [deployment diagnostics](https://remember.dev/docs/reference/http-api/deployment#get-deployment)
+    also have CLI and SDK examples.
 
 ### Blockizer 07c cutover
 
@@ -14280,7 +14302,7 @@ remember documents search "q3 sales" --family spreadsheet --limit 5
 from remember import Client, DocumentSearchFilters
 
 client = Client.from_env()
-page = client.search_documents("q3 sales", filters=DocumentSearchFilters(family=("spreadsheet",)), k=5, limit=5)
+page = client.search_documents("q3 sales", filters=DocumentSearchFilters(family=("spreadsheet",)), k=5)
 for result in page.documents:
     print(result.doc_id, result.file_name, result.matched_by)
 ```
@@ -14288,7 +14310,7 @@ for result in page.documents:
 **TypeScript SDK**
 
 ```typescript
-console.log(await client.searchDocuments({ query: 'q3 sales', filters: { family: ['spreadsheet'] }, k: 5, limit: 5 }));
+console.log(await client.searchDocuments({ query: 'q3 sales', filters: { family: ['spreadsheet'] }, k: 5 }));
 ```
 
 **curl**
@@ -14300,8 +14322,7 @@ curl -s -X POST "$REMEMBER_API_URL/documents/search" \
   -d '{"query": "q3 sales", "filters": {"family": ["spreadsheet"]}, "k": 5}'
 ```
 
-`remember documents search "q3 sales" --family spreadsheet` prints the same page
-as JSON. `--tag T` (all), `--any-tag T` and `--not-tag T`, each repeatable,
+The CLI prints the page as JSON. For a ranked search, `--limit` sets `k`. `--tag T` (all), `--any-tag T` and `--not-tag T`, each repeatable,
 fill `filters.tags`, and `--include-archived` sets
 `filters.include_archived`.
 
@@ -14614,6 +14635,9 @@ the forget completed, so retrying after a timeout is safe.
 | `422` | validation list | `doc_id` is not a UUID. |
 
 ### Example
+
+The CLI asks you to confirm before sending the request. The SDKs and
+curl send it immediately.
 
 **CLI**
 
@@ -15086,6 +15110,9 @@ curl -s -X PUT "$REMEMBER_API_URL/documents/$DOC_ID/versions/$VERSION_ID/referen
   -H "Content-Type: application/x-ndjson" \
   --data-binary @references.ndjson
 ```
+
+To build references in code, see the typed input examples in
+[Supply references](https://remember.dev/docs/guides/versions-in-force#supply-references).
 
 ## GET /documents/{doc_id}/versions/{version_id}/references
 
@@ -16924,7 +16951,7 @@ curl -s -X POST "$REMEMBER_API_URL/chunks/adjacent" \
   -d "{\"chunk_id\": \"$CHUNK_ID\", \"window\": 1}"
 ```
 
-The `remember` Python client's `adjacent_chunks` uses the `GET` form.
+The CLI and both SDKs use the equivalent `GET` form.
 
 ---
 

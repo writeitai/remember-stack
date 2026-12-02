@@ -108,8 +108,17 @@ What happens:
 Only the edited passages are extracted again. Passages whose text and
 neighbours did not change reuse the claims they already had.
 
-To use Git's committer timestamp for a committed file, read it with
-`git log -1 --format=%cI -- PATH`. The output includes its UTC offset.
+For a committed file, you can get both the date and source revision from
+Git. The committer timestamp includes its UTC offset.
+
+```bash
+path=specs/billing-migration-plan.md
+remember ingest "$path" \
+  --source-kind file --source-ref "$path" \
+  --source-modified-at "$(git log -1 --format=%cI -- "$path")" \
+  --versioning-mode living \
+  --source-version-ref "git:$(git log -1 --format=%H -- "$path")"
+```
 
 For example, `2026-11-20T14:03:11+01:00` is accepted and recorded
 as `2026-11-20T13:03:11Z`.

@@ -19,19 +19,33 @@ function getPreference(): ClientId {
   return "cli";
 }
 
+function notifySubscribers() {
+  for (const listener of subscribers) listener();
+}
+
+function onStorage(event: StorageEvent) {
+  if (event.key !== storageKey && event.key !== null) return;
+  preference = undefined;
+  notifySubscribers();
+}
+
 function subscribe(listener: () => void) {
+  if (!subscribers.size) window.addEventListener("storage", onStorage);
   subscribers.add(listener);
-  return () => { subscribers.delete(listener); };
+  return () => {
+    subscribers.delete(listener);
+    if (!subscribers.size) window.removeEventListener("storage", onStorage);
+  };
 }
 
 function selectClient(client: ClientId) {
-  preference = client;
   try {
     window.localStorage.setItem(storageKey, client);
+    preference = undefined;
   } catch {
-    // The preference remains available for client-side navigation.
+    preference = client;
   }
-  for (const listener of subscribers) listener();
+  notifySubscribers();
 }
 
 const defaultClient = (): ClientId => "cli";
