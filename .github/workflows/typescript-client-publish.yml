@@ -7,6 +7,10 @@ on:
         description: Exact SDK version in packages/typescript-client/package.json
         type: string
         required: true
+      bootstrap:
+        description: Stage the first release for npm maintainer approval
+        type: boolean
+        default: false
 
 permissions: {}
 
@@ -39,12 +43,14 @@ jobs:
       - name: Match the release to the committed package version
         env:
           RELEASE_VERSION: ${{ inputs.version }}
+          BOOTSTRAP: ${{ inputs.bootstrap }}
         run: |
           node --input-type=commonjs <<'NODE'
           const assert = require('node:assert/strict');
           const {name, version} = require('./package.json');
           assert.equal(name, '@rememberdev/client');
           assert.equal(version, process.env.RELEASE_VERSION);
+          if (process.env.BOOTSTRAP === 'true') assert.equal(version, '0.1.0');
           NODE
       - name: Require passing SDK checks on the release commit
         env:
@@ -78,6 +84,7 @@ jobs:
           retention-days: 7
 
   publish:
+    if: ${{ !inputs.bootstrap }}
     needs: pack
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -96,3 +103,31 @@ jobs:
           path: package-artifact
       - name: Publish with npm trusted publishing and provenance
         run: npm publish ./package-artifact/rememberdev-client-*.tgz --access public --ignore-scripts --provenance
+
+  bootstrap:
+    if: inputs.bootstrap
+    needs: pack
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    environment: npm-publish
+    permissions:
+      id-token: write
+    steps:
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          package-manager-cache: false
+          registry-url: https://registry.npmjs.org
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: typescript-client-npm
+          path: package-artifact
+      - name: Stage the first npm release with provenance
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_BOOTSTRAP_TOKEN }}
+        run: |
+          if ! test -n "$NODE_AUTH_TOKEN"; then
+            echo '::error::First release staging requires the temporary npm-publish environment secret.'
+            exit 1
+          fi
+          npm stage publish ./package-artifact/rememberdev-client-0.1.0.tgz --access public --tag bootstrap --ignore-scripts --provenance
