@@ -953,7 +953,7 @@ CREATE TABLE resolver_versions (
   PRIMARY KEY (deployment_id, resolver_version)
 );
 COMMENT ON TABLE resolver_versions IS
-  'Versioned global resolution thresholds plus tier config and review-routing bands (D17/D22/D24/D96). Block-loose and decide-tight; thresholds are golden-set-measured starting points to be re-measured, never committed constants.';
+  'Versioned global resolution thresholds plus tier config (D17/D22/D96); no identity review-routing bands (D166 decides identity without review). Block-loose and decide-tight; thresholds are golden-set-measured starting points to be re-measured, never committed constants.';
 
 -- ─────────────────────────────────────────────────────────────────────────
 -- mentions — the immutable transcript: every entity mention as extracted (D17). ~10⁸ rows ⇒

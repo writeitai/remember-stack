@@ -324,15 +324,8 @@ until the lease expires.
 The stage belongs to the `llm` worker class (D146) and runs only when the facts layer
 is enabled (D143). A deployment whose System One route is not configured, is unsafe,
 or cannot map the pinned release does not start, whatever its facts layer says: its
-deployment profile refuses to build (§7.3). The one configuration failure left to run
-time is a missing API key on the direct `typesafe` route, which is checked when the
-handler builds its client: such a deployment fails a slot's task when it is claimed,
-the ledger retries it under its policy and dead-letters it, and — because a
-dead-lettered run performs no final check — no later slot is re-armed by it. So a
-failing slot is dead-lettered **once per trigger** (a profile change, merge, unmerge or
-explicit decision that enqueues a slot), and the backlog stays durable and resumes at
-the next trigger or at the next deployment setup, which enqueues a slot whenever
-unparked work exists (§9). The operating guide says how to inspect and replay them.
+deployment profile refuses to build (§7.3), including when the route's API key is
+missing, so no configuration failure is left to run time.
 
 ### 4.2 One run
 
@@ -452,8 +445,9 @@ inserts, and takes conflict locks, in that order.
 **Reached.** The run keeps an explicit, in-memory set of the pairs it reached; a
 request is completed only when every pair it sourced is in that set or was deferred
 (step 2), and none of its calls failed. A pair is reached when the apply statement kept
-it (step 6: it passed the fence, whether or not its row needed a write) and its verdict
-is not merge-worthy, or when the merge phase recorded `merged`, `guard_merged`,
+it (step 6: it passed the fence) and its verdict is not merge-worthy, or when its
+cached non-merge-worthy verdict already carries its computed outcome and so needs no
+statement (§6, write; a qualifying `different` still runs the link step), or when the merge phase recorded `merged`, `guard_merged`,
 `guard_refused` or `would_merge` for it. It is **not** reached when the apply statement
 dropped it, when the star rule left it for a later run, or when the merge transaction
 or the dry run skipped it — even though a skip records `no_action` on an unchanged
@@ -662,28 +656,34 @@ CREATE INDEX ix_identity_pair_verdicts_guard_refused
   refresher and merges lock `FOR NO KEY UPDATE`, which conflicts with `FOR SHARE`) and
   then re-queues the entity, so a later run asks on the new hash. The write covers
   every pair whose verdict acts, cached ones included, so consequences always follow
-  the authoritative row. A cached verdict is rewritten when its stored outcome is not
-  the one the current thresholds give. A cached merge-worthy verdict is **not**
-  rewritten: it keeps whatever outcome it carries — any outcome a `same` verdict
-  can have been given, since thresholds and settings may have changed since it was
-  last applied (NULL, `merged`, `guard_merged`, `guard_refused`, `would_merge` or
-  `no_action`) — and goes to the merge phase,
-  which re-evaluates it and replaces that outcome by compare-and-set (§8.2 step 2), so a
-  current guard refusal stays reported (§8.3) while its re-check is pending. Only a
-  fresh verdict — newly asked, so its row is inserted or replaced — starts with
-  `outcome = NULL`; the apply statement is the only writer that sets `outcome` to NULL.
-  A non-merge-worthy cached verdict whose stored outcome is NULL (a
-  row written before outcomes were recorded, or by a previous release) or differs from
-  its computed outcome — for
-  example a cached `different` now below a raised `different_threshold`, which becomes
-  `no_action`, or a cached `insufficient` with a NULL outcome — gets its computed
-  outcome (`pair_different` or `no_action`); a cached row already carrying its
-  computed outcome needs no outcome write. A cached `different` that qualifies always
-  runs the link step, whatever its stored outcome, as the previous release does: the
-  upsert changes nothing on an effective or explicit row and re-effects an automatic
-  row an explicit merge retired once the pair is nominated again (its entities
-  separated by explicit reversals), so a known-different pair is linked again at zero
-  provider calls instead of being nominated on every check. A batch issues at most 20 statements besides metering. The table therefore holds the **latest** verdict per pair:
+  the authoritative row. **Cached verdicts** (key and decision state equal to the
+  row's) are treated by what applying them now gives:
+  - **not merge-worthy, stored outcome already the computed one** (`pair_different` or
+    `no_action`): no outcome write and no pass through the statement — the pair is
+    reached as it stands (§4.2) — except a qualifying `different`, which always runs
+    the link step, whatever its stored outcome: the upsert changes nothing on an
+    effective or explicit row and re-effects an automatic row an explicit merge
+    retired once the pair is nominated again (its entities separated by explicit
+    reversals), so a known-different pair is linked again at zero provider calls;
+  - **not merge-worthy, stored outcome NULL or different** — a cached `different` now
+    below a raised `different_threshold` (becomes `no_action`), a cached `insufficient`
+    with a NULL outcome, or a row a previous release left (below): rewritten through
+    the statement to its computed outcome, with `guard_kind` and `guard_bar` cleared
+    and `outcome_at` set;
+  - **merge-worthy**: not rewritten. It keeps whatever outcome it carries — any outcome
+    value at all, since thresholds, settings and previous-release writes may have
+    changed it since it was last applied — and goes to the merge phase, which
+    re-evaluates it and replaces that outcome by compare-and-set (§8.2 step 2), so a
+    current guard refusal stays reported (§8.3) while its re-check is pending.
+
+  Only a fresh verdict — newly asked, so its row is inserted or replaced — starts with
+  `outcome = NULL`, and the apply statement is the only writer that sets it so; when
+  it writes a row it writes all four outcome columns. **Previous-release rows:** a
+  previous release's verdict upsert does not know the outcome columns, so when it
+  replaces a row it keeps them, and the row can carry the outcome, guard kind and bar
+  of the verdict it replaced. Such a row is handled by the rules above like any cached
+  row — corrected (guard facts cleared) when not merge-worthy, re-evaluated when
+  merge-worthy — and, under a different verdict key, simply re-asked. A batch issues at most 20 statements besides metering. The table therefore holds the **latest** verdict per pair:
   storage is bounded by the number of nominated pairs, not by how often a pair was
   re-asked. Consequential verdicts are copied into their durable records: the merge
   event's evidence or the cannot-link row.
@@ -841,13 +841,15 @@ profile at startup (an upgrade break declared in §13). Per route, for the **API
 - **`openrouter` route** (the default): the key is the deployment's OpenRouter key,
   which `OpenRouterSettings` requires (an empty or missing key fails the settings), so
   a missing key refuses the build like any other routing failure.
-- **`typesafe` route** (direct): the deployment's OpenRouter settings are still
-  resolved at build for their ZDR policy, but `TypeSafeSettings.api_key` is checked
-  only when the identity handler builds its System One client, exactly as for Jev fact
-  adjudication (Jev adjudication design §2). A missing key fails that build, so each
-  claimed slot fails with a configuration error and is dead-lettered, once per
-  trigger, with the backlog resuming at the next trigger or setup (§4.1), and no
-  provider call is made. The facts layer is a
+- **`typesafe` route** (direct): `TypeSafeSettings`, which the profile already reads
+  at build, carries the key, so the build checks it too: a missing or blank
+  `TypeSafeSettings.api_key` refuses the profile. The client's own key check when a
+  handler builds it then never fails for this reason.
+
+On both routes the deployment's OpenRouter settings are resolved at build, because
+they carry the ZDR policy the routing check applies: they come from the deployment's
+OpenRouter model provider, or from explicitly supplied `model_provider_settings`, and
+a deployment with neither is refused whatever its route. The facts layer is a
 stored setting that can be switched on after startup, so a check gated on it would let
 a later switch claim slots with no routable Jev; D167's recognition needs System One
 on every deployment for the same reason. A failed Jev call is classified by its HTTP
@@ -1479,74 +1481,76 @@ the credential. NULL therefore means no trusted attribution, a row recorded befo
 principals were recorded, or a deleted principal. **Known gap,** as for ingest
 attribution: deleting a principal nulls these references, but it is row deletion, not a
 person-grain forget: there is no forget record, sweep or re-ingest guard for principals
-(ingest principal design §2.5). **Invariant:** an engine path deletes an
-`ingest_principals` row only after it has nulled these references itself — under the
-identity epoch, exclusion rows in key order — so the `ON DELETE SET NULL` cascade,
-which updates exclusion and merge-event rows in no key order and without the epoch,
-finds nothing left to update. A raw `DELETE` that skips this step is outside the
-engine's paths: it may meet a decision in a lock cycle and end in `40P01`, and its
-caller retries it.
+(ingest principal design §2.5). **No engine path deletes principals.** A principal
+row is removed only by a raw `DELETE` outside the engine; its `ON DELETE SET NULL`
+cascade updates exclusion and merge-event rows in no key order and without the
+identity epoch, so it may meet a decision in a lock cycle and end in `40P01`, and its
+caller retries it. An engine delete path, if one is added, nulls these references
+itself first, under the identity epoch with exclusion rows in key order.
 
-**Schema and migration.** Two revisions, as the identity convergence tables and their
-hub-guard index were (`0084` and `0085`), so a retry never re-runs committed DDL
-(D161):
+**Schema and migration.** Separate revisions, so a retry never re-runs committed DDL
+(D161) and **no revision waits for a lock on one hot table while holding a lock on
+another**: the live writers take `resolution_exclusions`, `merge_events` and
+`identity_pair_verdicts` in conflicting orders at table grain (the merge transaction
+reads exclusions, locks its verdict row and then inserts its merge event; the apply
+statement writes verdicts, then exclusions; unmerge, `decide_pair` and forget take
+merge events before exclusions), so no single order of `ACCESS EXCLUSIVE` locks over
+several of them is free of a lock cycle with some writer. Each `ALTER TABLE` holds its
+lock to commit; with one hot table per revision, a revision can only wait — bounded by
+D161's lock timeout and retried on `55P03` — never close a cycle.
 
-1. One transactional revision, following `p9_21_0042` exactly:
-   - adds `principal_id uuid` to `resolution_exclusions` and `merge_events`, and the §6
-     outcome columns (`outcome`, `guard_kind`, `guard_bar`, `outcome_at`) to
-     `identity_pair_verdicts`, all nullable with no default;
-   - adds every new constraint `NOT VALID` and never validates it: the two foreign
-     keys `fk_resolution_exclusions_principal` and `fk_merge_events_principal`, the two
-     principal checks, the outcome and guard-kind checks and
-     `ck_identity_pair_verdicts_outcome_guard`. Every existing row holds NULL in the new
-     columns by construction, so it cannot violate them, and every later insert and
-     update is checked; a validation scan would add only the planner's `convalidated`
-     flag, which an operator can set online at any time;
-   - sets the catalog comments to exactly the texts this amendment gives them in the
-     schema design, whose inline column descriptions are the column comments:
-     `COMMENT ON COLUMN` for the new columns (`resolution_exclusions.principal_id`,
-     `merge_events.principal_id`, `identity_pair_verdicts.outcome`, `.guard_kind`,
-     `.guard_bar`, `.outcome_at`) and for the existing columns whose description changed
-     (`resolution_exclusions.reason`, `.created_by`, `.basis`, `.is_effective`,
-     `.retired_by_decision_id`; `merge_events.evidence`, `.blast_radius`, `.decided_by`,
-     `.reversed_by`; `resolution_decisions.method`; `resolver_versions.tier_config`;
-     `review_queue.review_id`,
-     `.item_kind`, `.candidate`; `identity_pair_verdicts.model`), and `COMMENT ON TABLE`
-     for the three tables whose table comment changed (`resolution_exclusions`,
-     `identity_pair_verdicts`, `review_queue`). The `merge_events` table comment is
-     unchanged. D167's own columns (`deployments.document_binding_generation`,
-     `document_entity_bindings.recorded_contract`) are commented by D167's migration.
+1. **One transactional revision per altered table, in this order:**
+   - `resolution_exclusions`: adds `principal_id uuid` (nullable, no default), then
+     `fk_resolution_exclusions_principal` and `ck_resolution_exclusions_principal`,
+     both `NOT VALID`, and sets its column and table comments;
+   - `merge_events`: adds `principal_id uuid`, then `fk_merge_events_principal` and
+     `ck_merge_events_principal`, both `NOT VALID`, and sets its column comments;
+   - `identity_pair_verdicts`: adds `outcome`, `guard_kind`, `guard_bar` and
+     `outcome_at` (nullable, no default), their checks and
+     `ck_identity_pair_verdicts_outcome_guard`, all `NOT VALID`, and sets its column
+     and table comments.
 
-   **Deadlocks are retried, not avoided.** Each `ALTER TABLE` holds its `ACCESS
-   EXCLUSIVE` lock to commit, and the live writers take these tables in conflicting
-   orders at table grain: the merge transaction reads `resolution_exclusions`, locks
-   its verdict row and only then inserts into `merge_events`; the apply statement
-   writes verdicts, then exclusions; unmerge, `decide_pair` and forget take
-   `merge_events` before `resolution_exclusions`. They never deadlock with each other
-   (they serialize on the identity epoch, or their table modes do not conflict), but
-   no order of the revision's `ACCESS EXCLUSIVE` locks avoids every one of them. The
-   migration runner therefore retries SQLSTATE `40P01` exactly as it retries `55P03`
-   (D161): it ends the failed transaction, closes the session and retries from the
-   last committed revision with the same bounded backoff. That is safe for this
-   revision and its downgrade because each is one transaction that rolls back whole.
-
-   Every change is an addition the previous release never reads, so it keeps working
-   (D160). It takes brief catalog locks and scans nothing. Its downgrade, like
-   `0084`'s, first fences writers (it locks `merge_events`, `identity_pair_verdicts`
-   and `resolution_exclusions` exclusively, then reads a fresh snapshot; a deadlock
-   while fencing is retried as above) and **refuses**,
-   leaving the store at this revision, while any `principal_id` is recorded or any
-   retired `human` row has its two entities in different closures (their redirect
-   chains end in different roots): dropping the column would lose attribution, and the
-   previous release reads only effective rows, so it would merge pairs an explicit
-   decision keeps apart. Otherwise it is a plain drop of the columns and constraints
-   and restores the previous comments.
-2. One autocommit revision builds `ix_identity_pair_verdicts_guard_refused` and
+   Every new constraint stays `NOT VALID` and is never validated: every existing row
+   holds NULL in the new columns by construction, so it cannot violate them, and every
+   later insert and update is checked; a validation scan would add only the planner's
+   `convalidated` flag, which an operator can set online at any time. A foreign key
+   also takes `SHARE ROW EXCLUSIVE` on `ingest_principals`, which conflicts with no
+   lock a writer of the altered table holds while waiting on it (an explicit
+   decision's principal upsert commits before its decision begins, §8.4).
+2. **Comment-only revisions**, one per remaining table whose described contract
+   changed: `resolution_decisions` (`method`), `resolver_versions` (`tier_config` and
+   the table comment) and `review_queue` (`review_id`, `item_kind`, `candidate` and the
+   table comment). The comment texts in every revision are exactly the schema design's
+   (its inline column descriptions are the column comments): for
+   `resolution_exclusions` the columns `principal_id`, `reason`, `created_by`, `basis`,
+   `is_effective` and `retired_by_decision_id`; for `merge_events` `principal_id`,
+   `evidence`, `blast_radius`, `decided_by` and `reversed_by` (its table comment is
+   unchanged); for `identity_pair_verdicts` `model`, `outcome`, `guard_kind`,
+   `guard_bar` and `outcome_at`. D167's own columns
+   (`deployments.document_binding_generation`,
+   `document_entity_bindings.recorded_contract`) are commented by D167's migration.
+3. **One autocommit revision** builds `ix_identity_pair_verdicts_guard_refused` and
    `ix_merge_events_reversed_by` (`ON merge_events (reversed_by) WHERE reversed_by IS
    NOT NULL`) `CONCURRENTLY`, resumable and replacing an invalid leftover index as
-   D153/D161 require. Like `0085` it refuses offline `--sql` mode, in both directions.
-   Its downgrade runs `DROP INDEX CONCURRENTLY IF EXISTS` for both indexes inside
+   D153/D161 require, and refuses offline `--sql` mode in both directions; its
+   downgrade runs `DROP INDEX CONCURRENTLY IF EXISTS` for both inside
    `autocommit_block()`, since a concurrent drop cannot run in a transaction.
+
+Every change is an addition the previous release never reads, so it keeps working
+(D160). The transactional revisions take brief catalog locks and scan nothing.
+**Downgrades** run in reverse order and each also holds at most one hot lock while it
+waits: it fences writers of its own table only (`LOCK TABLE … IN ACCESS EXCLUSIVE
+MODE` on that one table, then a fresh snapshot), checks only that table, and waits
+under D161's lock timeout with `55P03` retries, which suffices because a revision that
+holds one hot lock cannot close a cycle. The `merge_events` downgrade refuses while
+any of its rows records a `principal_id`; the `resolution_exclusions` downgrade
+refuses while any of its rows records a `principal_id` and while **any** retired
+`human` row exists, whatever its entities' closures are now — the previous release
+reads only effective rows and writes no cannot-link on unmerge, so after a later
+unmerge it would merge a pair an explicit decision keeps apart. A refusal leaves the
+store at that revision. Otherwise each is a plain drop of what its revision added,
+restoring the previous comments; the comment-only downgrades restore the previous
+texts.
 
 ### 8.5 Fact consolidation after a merge
 
@@ -1913,7 +1917,8 @@ link stops standing as soon as its verdict's `p_different` is below the threshol
 **Rolling upgrade.** Cadence slots carry no generation, so a previous-release worker
 still running during a rolling upgrade can claim a slot enqueued by the new release and
 run its own job. Its writes stay valid under the new schema (D160): verdict rows keyed
-by its own model value with `outcome` NULL (the check allows an all-NULL outcome),
+by its own model value, inserted with `outcome` NULL (the check allows an all-NULL
+outcome) or, when it replaces a row, keeping that row's outcome columns (§6, write),
 `pair_different` links, and, from a release that still writes them, pair proposals in
 the review queue. **Residual, self-healing:** the new release's next check of either
 root misses the cache, because the verdict key's model differs, re-asks the pair under
@@ -2140,9 +2145,8 @@ including `guard_merged` and current `guard_refused` pairs by guard.
   below (with the exclusion or merge-event write). A concurrent principal delete takes
   that row first and then cascades `SET NULL` into exclusion and merge-event rows, so
   it can meet a decision in the opposite order and end in `40P01`; one transaction is
-  rolled back and its caller retries. Engine paths that delete a principal null the
-  references first under the epoch (§8.4 invariant), so only a raw `DELETE` can meet
-  this. Every transaction that takes several of these
+  rolled back and its caller retries. No engine path deletes principals (§8.4), so
+  only a raw `DELETE` can meet this. Every transaction that takes several of these
   takes them in this order: the lineage's lock (forget's record row), then the identity
   epoch (shared by
   the profile refresher and forget's PostgreSQL sweep;
@@ -2156,8 +2160,9 @@ including `guard_merged` and current `guard_refused` pairs by guard.
   writers do not share one order (the merge transaction reads exclusions before it
   inserts its merge event; unmerge and forget take merge events first), which is safe
   among them because their table modes do not conflict and the merge-event writers
-  serialize on the identity epoch; a migration that takes `ACCESS EXCLUSIVE` on several
-  of these tables can still meet them in a cycle, so the runner retries `40P01` (§8.4). Forget's sweep takes the identity epoch
+  serialize on the identity epoch; a migration that took `ACCESS EXCLUSIVE` on several
+  of these tables could meet them in a cycle, so each identity revision alters one of
+  them (§8.4). Forget's sweep takes the identity epoch
   shared right after locking its forget record and before any entity or review row, so
   a merge (which takes it exclusively, then its two entity rows) and a sweep (which can
   clear one entity's profile and retire another) never hold entity rows the other waits
@@ -2336,12 +2341,14 @@ configurations it stops:
 - a deployment whose fact engine is not Jev and that has
   no routable System One account or route, which the previous release tolerated
   because only identity slots needed Jev;
-- a deployment whose model provider is not OpenRouter while System One stays on its
-  default `openrouter` route, so the route has no OpenRouter credential (or one that
-  ZDR routing refuses).
+- a deployment whose model provider is not OpenRouter and that supplies no
+  `model_provider_settings`, on either route: without OpenRouter settings its ZDR
+  policy is unknown (§7.3);
+- a deployment on the direct `typesafe` route without a TypeSafe API key.
 
-Each starts again once it configures a routable System One account (D126) — on
-OpenRouter, or TypeSafe's own API.
+Each starts again once it supplies what is missing: OpenRouter settings (through the
+OpenRouter model provider or `model_provider_settings`), a routable System One route
+under them (D126), and, on the direct route, the TypeSafe key.
 
 **Paid re-key, declared.** Verdicts recorded before identity asked a pinned release
 carry the System One model setting they were asked with in `model`, which is not the
@@ -2680,20 +2687,23 @@ arithmetic; the release → wire-model mapping for both System One routes.
     decision retries; no source text in responses.
 22. Order rule: with `ask_both_orders` set, disagreeing orders yield `insufficient` and
     a merge needs both orders above threshold.
-23. Migration: with a merge transaction paused between its verdict-row lock and
-    `apply_merge` while the transactional revision (and, separately, its downgrade)
-    runs, the resulting `40P01` is retried by the runner and the upgrade (downgrade)
-    completes; the transactional revision adds the principal and outcome columns, every
-    constraint `NOT VALID` (never validated) and the catalog comments, rewriting and
-    scanning no table, and the catalog contract test passes on the upgraded schema; its
-    downgrade refuses while a `principal_id` is recorded or a retired `human` row's
-    entities lie in different closures, and drops cleanly otherwise; the autocommit
-    revision builds its two indexes `CONCURRENTLY`, resumes after interruption, replaces
-    an invalid leftover, drops them `CONCURRENTLY IF EXISTS` on downgrade and refuses
-    offline `--sql` mode both ways; a previous-release worker
-    keeps working against the upgraded schema; both downgrades drop what they added.
-24. Routing: a deployment with no routable System One, or an unmapped `jev_release`,
-    refuses to build its profile with the facts layer on or off; with it routable the job asks
+23. Migration: each transactional revision alters one table and adds its columns,
+    every constraint `NOT VALID` (never validated) and its comments, rewriting and
+    scanning no table; with a merge transaction holding locks on the other identity
+    tables while a revision waits for its own table, the revision waits (or times out
+    with `55P03` and is retried) and no `40P01` occurs; the comment-only revisions set
+    exactly the schema design's texts, and the catalog contract test passes on the
+    upgraded schema; the `resolution_exclusions` downgrade refuses while any retired
+    `human` row exists (also when its entities share one closure) or a `principal_id`
+    is recorded, the `merge_events` downgrade refuses while a `principal_id` is
+    recorded, and each drops cleanly otherwise; the autocommit revision builds its two
+    indexes `CONCURRENTLY`, resumes after interruption, replaces an invalid leftover,
+    drops them `CONCURRENTLY IF EXISTS` on downgrade and refuses offline `--sql` mode
+    both ways; a previous-release worker keeps working against the upgraded schema.
+24. Routing: a deployment with no routable System One, an unmapped `jev_release`, no
+    OpenRouter settings (a non-OpenRouter provider without `model_provider_settings`,
+    on either route) or a blank TypeSafe key on the direct route refuses to build its
+    profile with the facts layer on or off; with it routable the job asks
     `jev_release` through its route's wire id, whatever `REMEMBERSTACK_TYPESAFE_MODEL`
     says; a 404 naming the model as unknown stops the run's submissions, backs its
     pairs' sources off with `identity_jev_model_unknown` without counting (no request

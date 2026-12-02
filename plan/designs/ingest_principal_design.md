@@ -106,10 +106,9 @@ D166 (2026-12-02) reuses these rows to attribute explicit identity decisions:
 `ON DELETE SET NULL (principal_id)`, so deleting a principal also nulls its
 explicit cannot-links' and merges' attribution and keeps the decisions. They
 take the principal from the same header pair under the same §2.3 trust rule. The
-same gap applies to them. Any engine path that deletes a principal first nulls
-these references itself, under D166's identity lock order, so the cascade finds
-nothing to update (D166 design §8.4); a raw `DELETE` may end in `40P01` and be
-retried.
+same gap applies to them. No engine path deletes principals; a raw `DELETE`
+cascades into them outside D166's identity lock order and may end in `40P01`,
+to be retried by its caller (D166 design §8.4).
 
 ### 2.6 Compatibility
 

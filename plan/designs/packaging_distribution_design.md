@@ -366,10 +366,8 @@ PostgreSQL lock timeout defaults to three seconds (`migration_lock_timeout_secon
 Use that default in the release configuration. The timeout applies to each lock
 wait, including the migration guard, view replacements and concurrent index
 creation. A statement may take longer while doing work or acquiring multiple
-locks. On PostgreSQL `55P03`, or a deadlock (`40P01`, amended by D166: a
-transactional revision that takes `ACCESS EXCLUSIVE` on several tables can meet
-live writers in a lock cycle and rolls back whole), the runner ends the failed
-transaction, closes its session and retries from the last committed revision. The five retry
+locks. On PostgreSQL `55P03`, the runner ends the failed transaction, closes
+its session and retries from the last committed revision. The five retry
 delays are 250 ms, 500 ms, one second, two seconds and four seconds. The final
 failure is reported by setup. A new attempt acquires the database guard before
 reading the revision.

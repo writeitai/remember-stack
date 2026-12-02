@@ -581,6 +581,22 @@ alternatives; each line names the choice and why.
   predicate read at nomination: the reseed write violated the retirement check, missed
   rows written before outcomes existed and inverted the lock order; the predicate
   needs no write, lock or constraint.
+- **A floating model alias vs a pinned Jev release.** The pinned `jev_release`: a
+  provider-side upgrade must not change what an unchanged pair is told, and the
+  calibration record must measure the release the job asks; moving releases costs one
+  declared re-ask per pair.
+- **One migration with a deadlock retry vs one revision per table.** One revision per
+  hot table: the live writers take these tables in conflicting orders, so any
+  multi-table `ACCESS EXCLUSIVE` revision can close a lock cycle, and a runner retry
+  helps only when the migration is the transaction aborted, not the job or forget it
+  would abort instead.
+- **Fail identity slots at run time vs refuse the profile at build.** Refuse at build,
+  whatever the facts layer says: a stored facts setting can be switched on later, D167's
+  recognition needs System One anyway, and a slot that fails at claim leaves only
+  dead-lettered work behind.
+- **A new principal table vs reusing `ingest_principals`.** Reuse it, with its
+  trusted-perimeter headers and `ON DELETE SET NULL`: one typed principal per caller
+  across ingest and identity, one erasure story, and no second trust rule.
 - **Reverse chained folds transitively vs state a residual.** A named residual:
   undoing a later merge's fold whole leaves duplicates under a standing merge with no
   way to re-queue its item, and moving single applications back along the chain would

@@ -165,8 +165,9 @@ waits for review.
   (§7.3). **Release notes and docs** declare
   this upgrade break: such a deployment, API included, no longer starts (§13). They
   name the configurations it stops: a non-Jev fact engine with no routable System
-  One, and a non-OpenRouter model provider with System One left on its default
-  `openrouter` route. They
+  One; a non-OpenRouter model provider without `model_provider_settings`, on either
+  route; and the direct `typesafe` route without a TypeSafe key, which the profile now
+  checks at build (§7.3). They
   also declare the paid re-key (§13): the verdict key's model changes from the System
   One model setting to the release name and the release enters the generation, so the
   first start re-asks every nominated pair once — one Jev call per nominated pair (two
@@ -175,27 +176,25 @@ waits for review.
   error (§7.3); heal embedding outages back off without counting and never park, only
   refusals count (§4.2, §4.3); one failure code per request and run (§4.3); the final
   check ignores prepared transactions (§4.1).
-- **Migration runner retries deadlocks** (§8.4, D161 amendment): `spine/migrations/env.py`
-  retries SQLSTATE `40P01` exactly as it retries `55P03` — end the attempt, close the
-  session, retry from the last committed revision with the same backoff — so a
-  transactional revision or downgrade that meets a live merge transaction in a lock
-  cycle rolls back whole and runs again; test: design §15 item 23's paused-merge case.
-- **Migrations** (§8.4; D160-safe additions, D161 lock timeout and retry), two
-  revisions like `0084`/`0085`: (1) transactional — `principal_id uuid` on
-  `resolution_exclusions` and `merge_events` with foreign keys to `ingest_principals`
-  `ON DELETE SET NULL (principal_id)` and the principal checks, and the outcome
-  columns on `identity_pair_verdicts` with their checks and the outcome/guard check,
-  every constraint added `NOT VALID` and never validated (exactly as `p9_21_0042`),
-  plus the catalog comments exactly as the schema design changes them (design §8.4
-  lists them: the new and the re-described columns, and the `resolution_exclusions`,
-  `identity_pair_verdicts` and `review_queue` table comments), so the catalog contract
-  holds; (2) autocommit — `ix_identity_pair_verdicts_guard_refused`
-  and `ix_merge_events_reversed_by` `CONCURRENTLY`, resumable, refusing offline
-  `--sql` mode both ways, its downgrade dropping them `CONCURRENTLY IF EXISTS` in
-  `autocommit_block()`. The first revision's downgrade fences writers and refuses while
-  any `principal_id` is recorded or a retired `human` row's entities lie in different
-  closures (as `0084`'s guard does), and otherwise drops what it added and restores the
-  previous comments.
+- **Migrations** (§8.4; D160-safe additions, D161 lock timeout and `55P03` retry),
+  one hot table per revision so no revision waits for one table's lock while holding
+  another's (numbers follow the head at implementation time; today `p9_64_0085`):
+  `p9_65_0086` `resolution_exclusions` (`principal_id`, its FK to `ingest_principals`
+  `ON DELETE SET NULL (principal_id)` and principal check, `NOT VALID`, never
+  validated, exactly as `p9_21_0042`; column and table comments); `p9_66_0087`
+  `merge_events` (the same for its `principal_id`; column comments); `p9_67_0088`
+  `identity_pair_verdicts` (outcome columns, their checks and the outcome/guard
+  check, `NOT VALID`; column and table comments); `p9_68_0089` comment-only revisions
+  for `resolution_decisions`, `resolver_versions` and `review_queue` (one per table if
+  their locks differ); `p9_69_0090` autocommit — `ix_identity_pair_verdicts_guard_refused`
+  and `ix_merge_events_reversed_by` `CONCURRENTLY`, resumable, refusing offline `--sql`
+  mode both ways, its downgrade dropping them `CONCURRENTLY IF EXISTS` in
+  `autocommit_block()`. Comment texts exactly as the schema design (design §8.4 lists
+  them), so the catalog contract holds. Downgrades run in reverse, each fencing only its
+  own table: the `merge_events` one refuses while a `principal_id` is recorded, the
+  `resolution_exclusions` one while a `principal_id` is recorded or any retired
+  `human` row exists (as `0084`'s guard refuses); otherwise each drops what it added
+  and restores the previous comments. No change to the migration runner.
 - Tests (§15): add the outcome-table and failure-precedence unit items, the in-flight
   metering and release-mapping unit items, PostgreSQL items 5 (effective vs retired
   explicit rows, standing links), 6 (star rule with the outcome log), 7 (guarded merge,

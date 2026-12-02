@@ -307,8 +307,9 @@ To preserve the strict architectural separation where `spine` never imports
    route: the deployment's OpenRouter settings are resolved at build on every
    route (they carry the ZDR policy) and `OpenRouterSettings` requires its
    key, so on the default `openrouter` route a missing key refuses the build;
-   on the direct `typesafe` route `TypeSafeSettings.api_key` is checked only
-   when a handler builds its client (below).
+   on the direct `typesafe` route the profile also checks
+   `TypeSafeSettings.api_key` at build (D166), so a missing key refuses it too,
+   and the client's own check (below) is a second guard.
    Both fact handlers use them: if the engine or the prompt-fallback flag in
    the environment differs from the checked values, building a handler raises
    `ConfigurationError`. The `normalize_relations` handler always wires the
@@ -317,10 +318,9 @@ To preserve the strict architectural separation where `spine` never imports
    the resolver; for `jev` the fact handlers receive
    `build_systemone_provider(settings=<checked TypeSafeSettings>,
    openrouter=<the deployment's OpenRouterSettings>)`, which may add the
-   backup, as `systemone_provider`. The `typesafe` route's API key is checked
-   when a handler builds its client, not when the profile is built; the
-   `openrouter` route's key is required when the profile resolves its
-   OpenRouter settings. Readiness
+   backup, as `systemone_provider`. Both routes' API keys are checked when the
+   profile is built (the OpenRouter key by `OpenRouterSettings`, the TypeSafe
+   key by D166's build check), and again when a handler builds its client. Readiness
    reports `systemone_route` (when not `typesafe`) with either fact engine;
    `systemone_backup*` describes fact adjudication only.
 
