@@ -114,6 +114,70 @@ class ChangedScopeTest(unittest.TestCase):
             {"compatibility", "typescript"},
         )
 
+    def test_shared_outage_fixture_runs_python_and_client_checks(self):
+        self.assertEqual(
+            self.classify(
+                "packages/typescript-client/tests/fixtures/object-store-outage.json"
+            ),
+            {"python", "compatibility", "typescript"},
+        )
+
+    def test_database_reset_helper_runs_integrations_and_compose(self):
+        self.assertEqual(
+            self.classify("src/tests/database_reset.py"),
+            {"python", "workers", "surfaces", "adapters", "compose"},
+        )
+
+    def test_shared_test_support_runs_all_integrations(self):
+        self.assertEqual(
+            self.classify("src/tests/t4_test_doubles.py"),
+            {"python", "workers", "surfaces", "adapters"},
+        )
+
+    def test_shared_fixture_runs_all_integrations(self):
+        self.assertEqual(
+            self.classify("src/tests/fixtures/d166_stage_outputs.json"),
+            {"python", "workers", "surfaces", "adapters"},
+        )
+
+    def test_compose_runs_selfhost_profile_checks(self):
+        self.assertEqual(
+            self.classify("compose.yaml"),
+            {"python", "adapters", "compose", "arm64", "compatibility"},
+        )
+
+    def test_environment_example_runs_selfhost_profile_checks(self):
+        self.assertEqual(
+            self.classify(".env.example"),
+            {"python", "adapters", "compose", "arm64", "compatibility"},
+        )
+
+    def test_shared_engine_core_runs_all_integrations(self):
+        self.assertEqual(
+            self.classify("src/rememberstack/core/chunker.py"),
+            {
+                "python",
+                "workers",
+                "surfaces",
+                "adapters",
+                "compatibility",
+                "typescript",
+            },
+        )
+
+    def test_python_client_runs_all_integrations(self):
+        self.assertEqual(
+            self.classify("src/remember/models.py"),
+            {
+                "python",
+                "workers",
+                "surfaces",
+                "adapters",
+                "compatibility",
+                "typescript",
+            },
+        )
+
     def test_main_push_checks_even_internal_prose(self):
         self.assertEqual(self.classify("plan/example.md", event="push"), FLAGS)
 

@@ -34,8 +34,9 @@ also exercise client checks.
 A job skips only when classification succeeds and returns an explicit
 `false` for that job. Missing and mismatched PR revisions, unclassified
 paths, changes anywhere under `.github/`, pushes to `main`, and manual
-runs select all ordinary jobs. Shared engine modules select all integration
-packs. Unit and integration inventory paths live under `.github/ci/`.
+runs select all ordinary jobs. Shared engine and Python client modules select
+all integration packs. Unit and integration inventory paths live under
+`.github/ci/`.
 
 Each PR supersedes its earlier check runs. Closing a same-repository PR also
 cancels active checks tied to its exact head revision. Pushes to `main` and

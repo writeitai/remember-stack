@@ -68,30 +68,40 @@ while IFS= read -r -d '' path; do
       ;;
     packages/typescript-client/*)
       need compatibility typescript
-      if [[ "$path" == packages/typescript-client/contracts/schemas.json ]]; then
-        need website
-      fi
+      case "$path" in
+        packages/typescript-client/contracts/schemas.json) need website ;;
+        # The Python SDK, CLI and MCP tests also read this fixture.
+        packages/typescript-client/tests/fixtures/object-store-outage.json) need python ;;
+      esac
       ;;
     Dockerfile | Dockerfile.postgres | .dockerignore | compose.yaml | .env.example | docker/*)
       need python compose arm64 compatibility
+      case "$path" in
+        compose.yaml | .env.example) need adapters ;;
+      esac
       ;;
     src/remember/* | src/rememberstack/* | src/tests/* | benchmarks/*)
       need python
       case "$path" in
         src/remember/* | src/rememberstack/*) need compatibility typescript ;;
-        src/tests/conftest.py | src/tests/__init__.py) need workers surfaces adapters ;;
       esac
       case "$path" in
-        src/rememberstack/model/* | src/rememberstack/ports/* | src/rememberstack/spine/* \
-          | src/rememberstack/profiles/* | src/rememberstack/llm/* | src/rememberstack/workers/base.py)
+        src/remember/* | src/rememberstack/core/* | src/rememberstack/model/* | src/rememberstack/ports/* \
+          | src/rememberstack/spine/* | src/rememberstack/profiles/* | src/rememberstack/llm/* \
+          | src/rememberstack/workers/base.py | src/tests/fixtures/*)
           need workers surfaces adapters ;;
+        # Compose mounts the same reset helper that the integration suites use.
+        src/tests/database_reset.py) need workers surfaces adapters compose ;;
         src/rememberstack/workers/* | src/tests/workers/* | src/tests/spine/* | benchmarks/d162_replay.py)
           need workers ;;
-        src/rememberstack/surfaces/* | src/rememberstack/core/* | src/rememberstack/eval/* \
+        src/rememberstack/surfaces/* | src/rememberstack/eval/* \
           | src/tests/surfaces/* | src/tests/eval/*)
           need surfaces ;;
         src/rememberstack/adapters/* | src/tests/adapters/* | src/tests/profiles/* | src/tests/spikes/*)
           need adapters ;;
+        # Top-level Python helpers and conftest are shared across suites.
+        src/tests/*/*) ;;
+        src/tests/*.py) need workers surfaces adapters ;;
       esac
       case "$path" in
         src/rememberstack/profiles/* | src/rememberstack/adapters/selfhost/*) need compose arm64 ;;
