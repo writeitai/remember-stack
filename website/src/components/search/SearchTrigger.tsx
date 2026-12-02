@@ -46,7 +46,11 @@ export function SearchTrigger() {
     } else {
       const target = returnFocus.current;
       requestAnimationFrame(() => {
-        (target?.isConnected ? target : trigger.current)?.focus({ preventScroll: true });
+        if (target?.isConnected) {
+          target.focus({ preventScroll: true });
+          if (document.activeElement === target) return;
+        }
+        trigger.current?.focus({ preventScroll: true });
       });
     }
     setOpen(next);

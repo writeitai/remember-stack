@@ -114,6 +114,7 @@ def to_markdown(*, text: str, cloud: bool) -> str:
         body,
         flags=re.M,
     )
+    body = re.sub(r'^<span id="[a-z0-9-]+" />\n', "", body, flags=re.M)
     body = re.sub(
         r'^<Tab label=("[^"]*")>',
         lambda m: f"**{json.loads(m.group(1))}:**",

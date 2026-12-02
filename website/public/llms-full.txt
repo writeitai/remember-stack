@@ -4676,8 +4676,6 @@ The CLI prints the same fields as one JSON line. Use `--filename NAME` to
 choose the stored name; otherwise it uses the file's own name. MIME inference
 still follows the actual source file unless you supply `--mime`.
 
-<span id="three-ways-to-pass-the-body" />
-
 ## Pass a path or bytes
 
 Choose how to supply the document body.
@@ -6033,11 +6031,6 @@ version fails.
 Setup is in the [Quickstart](https://remember.dev/docs/start/quickstart). What each stage does
 is in [The pipeline and readiness](https://remember.dev/docs/concepts/pipeline).
 
-<span id="wait-from-the-cli" />
-<span id="wait-with-the-python-client" />
-<span id="wait-with-the-typescript-client" />
-<span id="over-http" />
-
 ## Wait for the versions you ingested
 
 Use the `version_id` returned by ingest in place of `VERSION_ID`.
@@ -6315,8 +6308,6 @@ Fact retrieval has a configurable database budget (default 120 seconds;
 `REMEMBERSTACK_SELFHOST_RETRIEVAL_DATABASE_BUDGET_S`); if the database cannot answer inside it you get a
 `boundary` result, not a partial one.
 
-<span id="call-it-from-python" />
-
 ## Call an operation
 
 **CLI**
@@ -6502,8 +6493,6 @@ When a name resolves to more than one candidate, decide which one you mean
 (or pass all of them); see [Handle unknowns and
 ambiguity](https://remember.dev/docs/guides/unknowns-and-ambiguity). An anchor that is not a current
 entity makes the whole call return `unknown_entity`.
-
-<span id="the-same-from-the-cli-and-mcp" />
 
 ## Call an operation from MCP
 
