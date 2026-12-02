@@ -15,7 +15,9 @@
 > to `ingest_principals`, with a check that only an explicit row carries one;
 > `identity_pair_verdicts` gains the outcome log, its outcome/guard check and its
 > partial index; `merge_events` gains `ix_merge_events_reversed_by`, through which a
-> reversal row is recognised; the review queue holds no identity items, and
+> reversal row is recognised; `resolution_exclusions` gains
+> `ix_resolution_exclusions_retired_by`, through which reversing an explicit merge
+> finds the explicit rows it retired; the review queue holds no identity items, and
 > `consolidation_reversal` is not added. The new constraints are added `NOT VALID` and
 > validated by a separate autocommit revision (D166 §8.4).
 
@@ -912,15 +914,13 @@ CREATE TABLE resolution_exclusions (
   reason          text,                        -- why they are known-distinct (evidence / reviewer note)
   created_by      decision_actor NOT NULL,     -- auto | human (an explicit decision recorded by a principal)
   basis           resolution_exclusion_basis NOT NULL, -- D99/D100 historical recognition rows, human (explicit decision), or pre-D99 binary legacy; D166: pair_different from the identity_pair_verdicts row of the same pair; D167 recognition writes none
-  principal_id    uuid,                        -- D166: the principal of an explicit decision; NULL before principals were recorded or after the principal was deleted
-  -- D166: FOREIGN KEY (deployment_id, principal_id) REFERENCES ingest_principals (deployment_id, principal_id) ON DELETE SET NULL (principal_id)
-  -- D166: CHECK (created_by = 'human' OR principal_id IS NULL) — an automatic row (including one revalidating a retired explicit row) never carries a principal
+  principal_id    uuid,                        -- D166: the trusted principal of an explicit decision; NULL when attribution was untrusted or absent, before principals were recorded, or after the principal was deleted
   is_effective    boolean NOT NULL,             -- identity convergence (D166) consults only effective rows
   source_decision_id uuid,                      -- LOGICAL FK: append-only resolution decision supporting an automatic edge
   source_resolver_version text,                 -- resolver generation that produced supported_different
   created_at      timestamptz NOT NULL DEFAULT now(),
   retired_at      timestamptz,
-  retired_by_decision_id uuid,                  -- LOGICAL FK: later decision that withdrew this constraint
+  retired_by_decision_id uuid,                  -- LOGICAL FK: later decision that withdrew this constraint — a resolution decision, or (D166) the merge_events.merge_id of an explicit merge, whose reversal re-effects the row
   PRIMARY KEY (deployment_id, entity_id_low, entity_id_high),
   CHECK (entity_id_low < entity_id_high),
   CHECK (basis <> 'legacy_binary' OR NOT is_effective),
@@ -929,11 +929,15 @@ CREATE TABLE resolution_exclusions (
   CHECK ((is_effective AND retired_at IS NULL) OR
          (NOT is_effective AND (basis = 'legacy_binary' OR retired_at IS NOT NULL))),
   CHECK (retired_at IS NULL OR retired_by_decision_id IS NOT NULL),
+  -- D166: an automatic row (including one revalidating a retired explicit row) never carries a principal
+  CONSTRAINT ck_resolution_exclusions_principal CHECK (created_by = 'human' OR principal_id IS NULL),
   FOREIGN KEY (deployment_id, entity_id_low)  REFERENCES entities (deployment_id, entity_id),
-  FOREIGN KEY (deployment_id, entity_id_high) REFERENCES entities (deployment_id, entity_id)
+  FOREIGN KEY (deployment_id, entity_id_high) REFERENCES entities (deployment_id, entity_id),
+  CONSTRAINT fk_resolution_exclusions_principal FOREIGN KEY (deployment_id, principal_id)
+    REFERENCES ingest_principals (deployment_id, principal_id) ON DELETE SET NULL (principal_id)
 );
 COMMENT ON TABLE resolution_exclusions IS
-  'Adjudicated positive-difference constraints (D21/D99/D100/D166/D167). Identity convergence consults only effective supported_different, pair_different or human rows; human means an explicit decision recorded by a principal, automatic writers never overwrite an effective human row, and the newest explicit decision wins. Migration classifies pre-D99 auto rows as ineffective legacy_binary until a new supported-different or explicit decision revalidates the pair. Since D167 recognition writes no row; historical D99/D100 T4 new rows constrained only candidates supplied to their decision. Withdrawal retains the append-only supporting/retiring decision ids.';
+  'Adjudicated positive-difference constraints (D21/D99/D100/D166/D167). Identity convergence consults only standing rows: effective supported_different and human rows, and effective pair_different rows while their pair verdict stands (D166 §2); human means an explicit decision recorded by a principal, automatic writers never overwrite an effective human row, and the newest explicit decision wins. Migration classifies pre-D99 auto rows as ineffective legacy_binary until a new supported-different or explicit decision revalidates the pair. Since D167 recognition writes no row; historical D99/D100 T4 new rows constrained only candidates supplied to their decision. Withdrawal retains the append-only supporting/retiring decision ids.';
 
 -- ─────────────────────────────────────────────────────────────────────────
 -- resolver_versions — per-version tier config + one global threshold set (D17/D22/D96).
@@ -1034,11 +1038,14 @@ CREATE TABLE merge_events (
   blast_radius    integer,                     -- combined mention_count+degree at merge time (registries §6), recorded for audit
   pre_merge_membership_snapshot jsonb NOT NULL,-- which mentions belonged to which entity BEFORE the merge — replay to un-merge (D21)
   decided_by      decision_actor NOT NULL DEFAULT 'auto', -- auto (the D166 job) | human (an explicit decision recorded by a principal)
-  principal_id    uuid,                        -- D166: the principal of an explicit merge or unmerge; FK to ingest_principals ON DELETE SET NULL (principal_id); CHECK (decided_by = 'human' OR principal_id IS NULL)
+  principal_id    uuid,                        -- D166: the trusted principal of an explicit merge or unmerge; NULL when untrusted or absent
   decided_at      timestamptz NOT NULL DEFAULT now(),
   reversed_by     uuid REFERENCES merge_events,-- the un-merge event that undid this one, if any; a row another row's reversed_by names is a reversal (D166 §8.4); never scrubbed by forget
   FOREIGN KEY (deployment_id, survivor_id) REFERENCES entities (deployment_id, entity_id),
-  FOREIGN KEY (deployment_id, absorbed_id) REFERENCES entities (deployment_id, entity_id)
+  FOREIGN KEY (deployment_id, absorbed_id) REFERENCES entities (deployment_id, entity_id),
+  CONSTRAINT ck_merge_events_principal CHECK (decided_by = 'human' OR principal_id IS NULL),  -- D166
+  CONSTRAINT fk_merge_events_principal FOREIGN KEY (deployment_id, principal_id)
+    REFERENCES ingest_principals (deployment_id, principal_id) ON DELETE SET NULL (principal_id)  -- D166
 );
 COMMENT ON TABLE merge_events IS
   'Append-only merge log enabling un-merge (D21) — the capability no OSS ER system ships. pre_merge_membership_snapshot is the "before" picture replayed to reverse; trigger_lemmas records which lemma drove each merge so merges can be enumerated by trigger when one is questioned (audit metadata: D103 removed the guard that once re-evaluated them automatically); live graph views resolve redirects without a graph rebuild.';
@@ -1164,6 +1171,9 @@ CREATE INDEX ix_document_entity_bindings_entity
 CREATE INDEX ix_merge_events_recent ON merge_events (deployment_id, decided_at DESC, merge_id DESC);
 -- D166 §8.4: is this row a reversal? (another row's reversed_by names it; built CONCURRENTLY)
 CREATE INDEX ix_merge_events_reversed_by ON merge_events (reversed_by) WHERE reversed_by IS NOT NULL;
+-- D166 §8.4: the explicit rows an explicit merge retired, re-effected when it is reversed (built CONCURRENTLY)
+CREATE INDEX ix_resolution_exclusions_retired_by ON resolution_exclusions (deployment_id, retired_by_decision_id)
+  WHERE retired_by_decision_id IS NOT NULL;
 
 CREATE TABLE identity_convergence_generations (
   deployment_id  uuid PRIMARY KEY REFERENCES deployments,

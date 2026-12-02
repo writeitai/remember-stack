@@ -9169,14 +9169,15 @@ copy under the attempted lineage's prefix. [D159 stated limits](plan/designs/arc
 
 ## D166. Periodic identity convergence decided by Jev with a pair decision log
 
-> **Amended 2026-12-02 (autonomous identity, binding on merge).** Following the
+> **Amended 2026-12-02 (autonomous identity, binding when merged).** Following the
 > owner's direction that the system be autonomous and that no identity workflow
 > depend on human review: the job writes **no review proposals**. A merge-worthy
 > `same` that a hub or closure guard refuses stays separate as `guard_refused`, which
 > is not a cannot-link, unless `guarded_merge_accept` is set and `p_same` reaches
 > it; the setting is unset until a passing
 > calibration record on the guarded stratum sets it, so no guarded merge happens on an
-> uncalibrated value (not in the verdict key); with auto-merge off the job is a dry run recording `would_merge`. Each
+> uncalibrated value (not in the verdict key); with auto-merge off the job is a dry run recording `would_merge` or, where a guard
+> would refuse, `guard_refused`. Each
 > verdict row records its last applied outcome, guard and bar (the outcome log
 > D167's qualification reads). **Explicit decisions** — recorded through the API by
 > an authenticated principal (an agent, an operator or a user) — keep the stored
@@ -9188,8 +9189,8 @@ copy under the attempted lineage's prefix. [D159 stated limits](plan/designs/arc
 > `ReviewQueue.decide_merge`, whose `merge_cluster` path is removed; unmerge records
 > kept cross-identity supersessions instead of raising `split_cluster` review items,
 > and every setup retires the queue's remaining identity items. Identity asks the
-> pinned release `jev_release` (`jev-1.14`), and a deployment that can run the job
-> but has no routable System One refuses to build. Unmerge's fact consolidation
+> pinned release `jev_release` (`jev-1.14`), and a deployment without a routable,
+> safe System One refuses to build, whatever its facts layer says. Unmerge's fact consolidation
 > reversal records steps a later decision changed instead of raising review rows.
 > An automatic `pair_different` link keeps a pair apart only while its verdict stands
 > (same threshold met, both profiles unchanged), read at nomination with no write;

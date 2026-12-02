@@ -104,9 +104,11 @@ D166 (2026-12-02) reuses these rows to attribute explicit identity decisions:
 `resolution_exclusions.principal_id` and `merge_events.principal_id` reference
 `ingest_principals (deployment_id, principal_id)` with the same
 `ON DELETE SET NULL (principal_id)`, so deleting a principal also nulls its
-explicit cannot-links' and merges' attribution and keeps the decisions. The
+explicit cannot-links' and merges' attribution and keeps the decisions. They
+take the principal from the same header pair under the same §2.3 trust rule. The
 same gap applies to them, and the person-grain forget target must enumerate
-them.
+them and null them itself, under D166's identity lock order, before deleting the
+principal (D166 design §8.4).
 
 ### 2.6 Compatibility
 

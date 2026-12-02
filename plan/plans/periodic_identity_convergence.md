@@ -79,7 +79,8 @@ waits for review.
   `guard_merged` at `p_same ≥ guarded_merge_accept`, with no cross-setting validation
   (in (0, 1], not in the verdict key, in the generation). A merge transaction that
   skips a pair whose verdict row is unchanged records `no_action`. Auto-merge off is a
-  dry run recording `would_merge`; it still writes `pair_different` links.
+  dry run whose merge phase evaluates the guards, without the star rule or any merge,
+  and records `would_merge` or `guard_refused`; it still writes `pair_different` links.
 - **Standing cannot-links** (§2, §5 step 3, §8.1–§8.3): nomination, the merge
   transaction and the guard-refusal query treat an automatic `pair_different` link as
   excluding only while its verdict stands (`choice = different`, `p_different ≥` the
@@ -115,9 +116,11 @@ waits for review.
   root ascending `FOR NO KEY UPDATE`, stamps `principal_id` on the reversal row, clears
   the live root's and the restored entity's profiles in its transaction, writes its
   `(survivor, absorbed)` explicit cannot-link and re-effects the explicit rows the
-  reversed merge retired (one key-ordered statement; `keep_apart` re-effects them too),
+  reversed merge retired, selected by `retired_by_decision_id = merge_id` (one
+  key-ordered statement; `keep_apart` re-effects them too),
   queues the live roots, returns the existing reversal (`already_reversed: true`) for a reversed
-  merge, refuses a reversal row's id, and records kept cross-identity supersessions
+  merge, refuses a reversal row's id, reports `snapshot_erased: true` for a snapshot
+  forget scrubbed, and records kept cross-identity supersessions
   (against the live root's whole closure) on its reversal event instead of raising
   review items: remove `_flag_ripple` and its `split_cluster` writes. Its consolidation
   reversals — of the reversed merge and of the component's other merges touching the
@@ -138,8 +141,8 @@ waits for review.
   (`REMEMBERSTACK_IDENTITY_JEV_RELEASE`, default `jev-1.14`) replaces
   `TypeSafeSettings.model` for identity and consolidation;
   `TypeSafeSystemOneClient.wire_model_id(release)` maps it per route (shared with
-  D167); the profile refuses to build when the facts layer is on and the System One
-  route is missing, unsafe or the release unmapped. Verify `jev-1.14`'s two wire ids
+  D167); the profile refuses to build whenever the System One route is missing,
+  unsafe or the release unmapped, whatever the facts layer says. Verify `jev-1.14`'s two wire ids
   against both routes' model catalogues (free listing calls; D167's WP-R.1 makes the
   same check) and record the result in the PR. Classify a 404 naming the model as
   unknown as `identity_jev_model_unknown`, a counting refusal that parks and surfaces,
@@ -160,8 +163,8 @@ waits for review.
   columns on `identity_pair_verdicts` with their checks and the outcome/guard check,
   every constraint added `NOT VALID` and none validated (as `p9_21_0042`); (2)
   autocommit — `VALIDATE CONSTRAINT` for each, then
-  `ix_identity_pair_verdicts_guard_refused` and `ix_merge_events_reversed_by`
-  `CONCURRENTLY`, resumable, refusing offline `--sql` mode. Downgrades drop what each
+  `ix_identity_pair_verdicts_guard_refused`, `ix_merge_events_reversed_by` and
+  `ix_resolution_exclusions_retired_by` `CONCURRENTLY`, resumable, refusing offline `--sql` mode. Downgrades drop what each
   added.
 - Tests (§15): add the outcome-table and failure-precedence unit items, the in-flight
   metering and release-mapping unit items, PostgreSQL items 5 (effective vs retired
@@ -215,10 +218,12 @@ waits for review.
   `unmerge_identity`, `decide_identity_pair`) in the shared catalogue; Python SDK
   methods and TypeScript parity entries (D141); OpenAPI export. There is no proposals
   inbox: no `GET /identity/proposals` and no proposal-decision route.
-- The principal is the authenticated caller's `AuthenticatedContext` (D101/D136),
-  resolved to a typed `ingest_principals` row (user, API credential or the
-  deployment's service) exactly as ingest attribution does, and stored as
-  `principal_id` on the explicit cannot-link and merge event.
+- The principal reuses the ingest-principal mechanism as it exists (ingest principal
+  design §2.3–§2.4): the `X-Ingest-Principal-Kind` / `X-Ingest-Principal-Ref` header
+  pair, believed only under `trusted_principal_source` with full `write` authority,
+  upserted to its `ingest_principals` row and stored as `principal_id` on the explicit
+  cannot-link and merge event; untrusted or absent attribution stores NULL and is not
+  rejected. No principal is derived from the credential.
 - `ix_merge_events_recent` on `merge_events (deployment_id, decided_at DESC, merge_id
   DESC)`, built `CONCURRENTLY` (plain table).
 - Tests: design §15 items 11(c) and 21 and the client/parity contract checks.
