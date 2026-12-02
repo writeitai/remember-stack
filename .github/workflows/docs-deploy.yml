@@ -64,8 +64,9 @@ jobs:
         with:
           path: website/out
 
-  # The hosted-service build (DOCS_CLOUD=1) is not deployed from here. UMC's
-  # deploy builds it at UMC's engine pin and serves it at sandbox.remember.dev/docs.
+  # The hosted-service build (DOCS_CLOUD=1) is not deployed from here.
+  # writeitai/ultimate-memory-cloud builds it at its engine pin and serves it
+  # at sandbox.remember.dev/docs.
   # Build it here so it keeps compiling and its links keep resolving.
   build-cloud:
     runs-on: ubuntu-latest
