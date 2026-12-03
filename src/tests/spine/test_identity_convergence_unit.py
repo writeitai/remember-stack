@@ -156,13 +156,11 @@ def test_settings_read_the_identity_prefix(monkeypatch: pytest.MonkeyPatch) -> N
     monkeypatch.setenv("REMEMBERSTACK_IDENTITY_INTERVAL_S", "30")
     monkeypatch.setenv("REMEMBERSTACK_IDENTITY_JEV_RELEASE", "jev-1.15")
     monkeypatch.setenv("REMEMBERSTACK_IDENTITY_GUARDED_MERGE_ACCEPT", "0.99")
-    monkeypatch.setenv("REMEMBERSTACK_IDENTITY_UNMERGE_REVERSAL_BUDGET_S", "4")
     settings = IdentityConvergenceSettings()
     assert settings.auto_merge_enabled is True
     assert settings.interval_s == 30.0
     assert settings.jev_release == "jev-1.15"
     assert settings.guarded_merge_accept == 0.99
-    assert settings.unmerge_reversal_budget_s == 4.0
     bindings = settings.bindings()
     assert bindings["identity_convergence_model"] == "jev-1.15"
     assert bindings["identity_pair_question_version"] == "identity-pair-2026.11a"
@@ -178,7 +176,6 @@ def test_slice_two_settings_defaults_and_bounds() -> None:
     assert settings.jev_release == "jev-1.14"
     assert settings.auto_merge_enabled is False
     assert settings.guarded_merge_accept is None
-    assert settings.unmerge_reversal_budget_s == 10.0
     assert (
         IdentityConvergenceSettings(
             merge_threshold=0.99, guarded_merge_accept=0.5
@@ -189,11 +186,7 @@ def test_slice_two_settings_defaults_and_bounds() -> None:
         IdentityConvergenceSettings(guarded_merge_accept=1.0).guarded_merge_accept
         == 1.0
     )
-    for invalid in (
-        {"guarded_merge_accept": 0.0},
-        {"guarded_merge_accept": 1.01},
-        {"unmerge_reversal_budget_s": 0.0},
-    ):
+    for invalid in ({"guarded_merge_accept": 0.0}, {"guarded_merge_accept": 1.01}):
         with pytest.raises(ValidationError):
             IdentityConvergenceSettings(**invalid)  # type: ignore[arg-type]
 
@@ -356,7 +349,6 @@ def test_generation_hashes_everything_that_changes_how_verdicts_apply() -> None:
         {"jev_concurrency": 1},
         {"max_attempts": 3},
         {"max_backoff_s": 60.0},
-        {"unmerge_reversal_budget_s": 1.0},
     ):
         assert settings.model_copy(update=update).generation() == reference, update
 

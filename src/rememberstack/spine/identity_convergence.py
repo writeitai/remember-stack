@@ -186,7 +186,6 @@ class IdentityConvergenceSettings(BaseSettings):
     guarded_merge_accept: float | None = Field(default=None, gt=0.0, le=1.0)
     """Minimum ``p_same`` for a merge a guard refuses (§8.2 rule 5); unset,
     every guard refusal holds. Not validated against ``merge_threshold``."""
-    unmerge_reversal_budget_s: float = Field(default=10.0, gt=0.0)
     different_threshold: float = Field(default=0.90, gt=0.0, le=1.0)
     hub_document_cap: int = Field(default=3, ge=1)
     max_closure_members: int = Field(default=50, ge=1)
