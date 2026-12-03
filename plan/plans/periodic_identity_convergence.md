@@ -116,10 +116,9 @@ After this slice no identity outcome waits for review. What it ships:
   the two closures. Unmerge reverses any merge shape (newest, sibling, interior),
   refuses stale redirects, returns `already_reversed: true` for a reversed merge,
   reports `snapshot_erased`, writes the explicit `(survivor, absorbed)` link, clears
-  the live root's and restored entity's profiles, queues the live roots and records
-  kept cross-identity supersessions on its reversal event instead of `_flag_ripple`'s
-  `split_cluster` items. Forget's merge-event scrub strips `kept_supersessions` entries
-  naming an erased fact. The HTTP, CLI and MCP surface is slice 4.
+  the live root's and restored entity's profiles and queues the live roots; it leaves
+  cross-identity supersessions as decided, with no record and no `_flag_ripple`
+  `split_cluster` items. The HTTP, CLI and MCP surface is slice 4.
 - **Remove `ReviewQueue.decide_merge`** and its `merge_cluster` handling; no public
   surface called it.
 - **Setup** (§9): every setup retires pending or deferred `merge_cluster` and ripple

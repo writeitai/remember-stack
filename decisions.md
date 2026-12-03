@@ -9193,7 +9193,9 @@ copy under the attempted lineage's prefix. [D159 stated limits](plan/designs/arc
 > it writes the explicit cannot-link between the named ids; on two ids already in one
 > closure it is refused with error code `already_merged`, naming the unreversed
 > forward merge events on the path between them, and the caller unmerges the one it
-> chooses. Unmerge is unchanged. Every refusal carries a stable error code.
+> chooses. Unmerge leaves cross-identity supersessions as decided and **records
+> nothing about them** (no `kept_supersessions`; nothing read it). Every refusal
+> carries a stable error code.
 > **Downgrades are plain** (no per-table refusals); the concurrent-index revision
 > keeps its online-only refusal. **Setup publishes its target generation under the
 > identity epoch held exclusive**, and the merge transaction re-reads the target under
@@ -9211,6 +9213,8 @@ copy under the attempted lineage's prefix. [D159 stated limits](plan/designs/arc
 >   attribution;
 > - *superseded:* the 2026-12-02 amendment's "Unmerge's fact consolidation reversal
 >   records steps a later decision changed" — nothing to reverse;
+> - *superseded:* the 2026-12-02 amendment's "unmerge records kept cross-identity
+>   supersessions" — unmerge records none;
 > - *superseded:* a `keep_apart` "which reverses the merge that put the two named
 >   entities together (the automatic one first among the merge edges on the path
 >   between them, then the newest)" — now refused with `already_merged`.

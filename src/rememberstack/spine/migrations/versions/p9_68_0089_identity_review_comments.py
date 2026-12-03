@@ -67,7 +67,7 @@ _COMMENTS: dict[str, tuple[str, str | None]] = {
     ),
     "COLUMN merge_events.evidence": (
         "why the merge fired (verdict, guard facts; for an explicit decision its"
-        " kind; for a reversal kept_supersessions) — ids and probabilities only",
+        " kind; for a reversal unmerge_of) — ids and probabilities only",
         "why the merge fired (scores, reviewer note)",
     ),
     "COLUMN merge_events.blast_radius": (

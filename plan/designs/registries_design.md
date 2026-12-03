@@ -978,8 +978,8 @@ the ability to correct it:
   recorded with the served model and question version, and re-measured when either changes
   ([design §11](periodic_identity_convergence_design.md#11-calibration-d22)).
 - **Reversibility is an invariant:** any automated decision must be undoable by replaying lineage
-  or by explicit unmerge; what an undo cannot restore is recorded, not queued for review — the
-  kept cross-identity supersessions on the reversal event (D166).
+  or by explicit unmerge; what an undo cannot restore is left as decided, not queued for review —
+  cross-identity supersessions stay closed (D166).
 
 ## 11. Open spikes (do before committing numbers)
 
@@ -988,9 +988,8 @@ the ability to correct it:
 2. **LLM canonical-form consistency on inflected proper nouns + D-M phonetic recall** on declined names (no end-to-end
    Czech ER benchmark exists).
 3. **Un-merge → bi-temporal supersession ripple** — relation validity windows closed across a
-   merged identity are not re-adjudicated on un-merge: D166 records them on the unmerge's
-   reversal event (`kept_supersessions`) instead of raising review items. Measure how often
-   such a kept closure is wrong (this is where silent supersession failure lives; coordinate
+   merged identity are not re-adjudicated on un-merge: D166 leaves them as decided, with no
+   record and no review item. Measure how often such a kept closure is wrong (this is where silent supersession failure lives; coordinate
    with E2 Selection's change-of-state never-drop safeguard, D25/D35).
 4. **Scale load-test** real mentions-per-doc, GIN index sizes, monthly RANGE cadence, static HASH
    child count (64 is the starting point), and streaming throughput on a corpus slice (sized

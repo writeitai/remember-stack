@@ -192,9 +192,7 @@ success, so a sweep can be interrupted and run again at any point.
      profile it clears, are deleted: their profile hashes and probabilities describe a
      profile built with the document; a retired entity's pair is never asked again, a
      cleared one is asked again when its profile republishes. They are locked in pair
-     order before any exclusion row the sweep touches (D166 §12). A reversal event's
-     `kept_supersessions` entries that name an erased fact are
-     stripped, the events locked in `merge_id` order first. Principal attribution of ingest
+     order before any exclusion row the sweep touches (D166 §12). Principal attribution of ingest
      versions is not document content and is not touched by a document forget; deleting a
      principal nulls every such reference (ingest principal design §2.5). D166's explicit
      identity decisions record no principal.

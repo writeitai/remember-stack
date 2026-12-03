@@ -1775,7 +1775,7 @@ cleared, locking them in pair order before any exclusion row (D166 §12)."""
 
 _SCRUB_MERGE_EVENTS = text(
     """
-    WITH scrub AS MATERIALIZED (
+    WITH locked AS (
       SELECT m.merge_id FROM merge_events m
       WHERE m.deployment_id=:deployment_id
         AND (m.survivor_id=ANY(CAST(:exclusive_entity_ids AS uuid[]))
@@ -1786,56 +1786,21 @@ _SCRUB_MERGE_EVENTS = text(
                      LIKE '%' || CAST(ids.value AS text) || '%'))
         AND (cardinality(m.trigger_lemmas) > 0 OR m.evidence IS NOT NULL
              OR m.pre_merge_membership_snapshot <> '{}'::jsonb)
-    ), strip AS MATERIALIZED (
-      SELECT m.merge_id FROM merge_events m
-      WHERE m.deployment_id=:deployment_id
-        AND (m.survivor_id=ANY(CAST(:rationale_entity_ids AS uuid[]))
-             OR m.absorbed_id=ANY(CAST(:rationale_entity_ids AS uuid[])))
-        AND jsonb_typeof(m.evidence->'kept_supersessions') = 'array'
-        AND EXISTS (
-          SELECT 1 FROM unnest(CAST(:exclusive_fact_ids AS uuid[])) AS ids(value)
-          WHERE m.evidence->'kept_supersessions' @> jsonb_build_array(
-                  jsonb_build_object('closed_relation_id', CAST(ids.value AS text)))
-             OR m.evidence->'kept_supersessions' @> jsonb_build_array(
-                  jsonb_build_object(
-                    'superseding_relation_id', CAST(ids.value AS text))))
-    ), locked AS (
-      SELECT m.merge_id, m.merge_id IN (SELECT merge_id FROM scrub) AS scrubbed
-      FROM merge_events m
-      WHERE m.merge_id IN (SELECT merge_id FROM scrub)
-         OR m.merge_id IN (SELECT merge_id FROM strip)
       ORDER BY m.merge_id
       FOR UPDATE OF m
     )
     UPDATE merge_events m SET
-      trigger_lemmas = CASE WHEN locked.scrubbed THEN '{}' ELSE m.trigger_lemmas END,
-      evidence = CASE WHEN locked.scrubbed THEN NULL ELSE jsonb_set(
-        m.evidence, '{kept_supersessions}', (
-          SELECT coalesce(jsonb_agg(kept.entry ORDER BY kept.ordinal), '[]'::jsonb)
-          FROM jsonb_array_elements(m.evidence->'kept_supersessions')
-               WITH ORDINALITY AS kept(entry, ordinal)
-          WHERE NOT (
-            kept.entry->>'closed_relation_id'
-              = ANY(CAST(CAST(:exclusive_fact_ids AS uuid[]) AS text[]))
-            OR kept.entry->>'superseding_relation_id'
-              = ANY(CAST(CAST(:exclusive_fact_ids AS uuid[]) AS text[])))))
-        END,
-      pre_merge_membership_snapshot = CASE WHEN locked.scrubbed
-        THEN '{}'::jsonb ELSE m.pre_merge_membership_snapshot END
+      trigger_lemmas = '{}', evidence = NULL,
+      pre_merge_membership_snapshot = '{}'::jsonb
     FROM locked
     WHERE m.merge_id = locked.merge_id
     """
 )
-"""Scrub merge events that name the document and strip erased facts from
-reversals' ``kept_supersessions``, in one statement (D166 §12).
+"""Scrub merge events that name the document (D166 §12).
 
-The scrub clears the content of events touching a retired entity or naming
-a forgotten mention. The strip removes only the ``kept_supersessions``
-entries naming a fact this sweep erases, keeping the others; its events are
-found by a containment probe restricted to the merges of the sweep's
-``_MERGE_COMPONENT`` and their reversals (a reversal links the same two
-entities). Two sweeps hold the identity epoch shared and can run together,
-so the rows are locked ``ORDER BY merge_id`` in a locking CTE first.
+Clears the content of events touching a retired entity or naming a forgotten
+mention. Two sweeps hold the identity epoch shared and can run together, so
+the rows are locked ``ORDER BY merge_id`` in a locking CTE first.
 ``reversed_by``, which identifies reversals, is never cleared.
 """
 

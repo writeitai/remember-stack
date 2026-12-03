@@ -134,16 +134,11 @@ def apply_merge(
 
 @dataclass(frozen=True)
 class UnmergeResult:
-    """What one reversal did (D166 §8.4).
-
-    ``kept_supersessions`` counts the cross-identity closures recorded on the
-    reversal event.
-    """
+    """What one reversal did (D166 §8.4)."""
 
     reversal_id: UUID
     already_reversed: bool
     snapshot_erased: bool
-    kept_supersessions: int
 
 
 def unmerge(
@@ -183,9 +178,7 @@ def unmerge(
                 code="is_reversal",
             )
         if event["reversed_by"] is not None:
-            return _existing_reversal(
-                connection=connection, deployment_id=deployment_id, event=event
-            )
+            return _existing_reversal(event=event)
         result, targets = _reverse_merge(
             connection=connection,
             deployment_id=deployment_id,
@@ -292,23 +285,6 @@ def _reverse_merge(
             mention_id=UUID(str(mention_id)),
             entity_id=absorbed_id,
         )
-    # The two identities are now the detached subtree and the live root's
-    # whole closure: closures streaming adjudication made across them are
-    # kept as decided and recorded on the reversal (D166 §8.4).
-    kept_supersessions = [
-        {
-            "closed_relation_id": str(closed_id),
-            "superseding_relation_id": str(superseding_id),
-        }
-        for closed_id, superseding_id in connection.execute(
-            _CROSS_IDENTITY_CLOSURES,
-            {
-                "deployment_id": deployment_id,
-                "left_id": live_root,
-                "right_id": absorbed_id,
-            },
-        )
-    ]
     reversal_id = uuid4()
     connection.execute(
         _INSERT_MERGE_EVENT,
@@ -318,11 +294,7 @@ def _reverse_merge(
             "survivor_id": absorbed_id,
             "absorbed_id": survivor_id,
             "trigger_lemmas": [],
-            "evidence": {
-                "decision": "unmerge",
-                "unmerge_of": str(merge_id),
-                "kept_supersessions": kept_supersessions,
-            },
+            "evidence": {"decision": "unmerge", "unmerge_of": str(merge_id)},
             "blast_radius": event["blast_radius"],
             "snapshot": snapshot,
             "decided_by": "human",
@@ -365,7 +337,6 @@ def _reverse_merge(
             reversal_id=reversal_id,
             already_reversed=False,
             snapshot_erased=snapshot == {},
-            kept_supersessions=len(kept_supersessions),
         ),
         targets,
     )
@@ -423,21 +394,12 @@ def refresh_after_identity_change(
         )
 
 
-def _existing_reversal(
-    *, connection: Connection, deployment_id: UUID, event: RowMapping
-) -> UnmergeResult:
+def _existing_reversal(*, event: RowMapping) -> UnmergeResult:
     """The result of a merge already reversed: its existing reversal row."""
-    reversal_id = UUID(str(event["reversed_by"]))
-    evidence = connection.execute(
-        _SELECT_EVENT_EVIDENCE,
-        {"deployment_id": deployment_id, "merge_id": reversal_id},
-    ).scalar_one()
-    kept = evidence.get("kept_supersessions") if isinstance(evidence, dict) else None
     return UnmergeResult(
-        reversal_id=reversal_id,
+        reversal_id=UUID(str(event["reversed_by"])),
         already_reversed=True,
         snapshot_erased=event["pre_merge_membership_snapshot"] == {},
-        kept_supersessions=len(kept) if isinstance(kept, list) else 0,
     )
 
 
@@ -774,14 +736,6 @@ A reversal is a row another row's ``reversed_by`` names, probed through
 """
 
 
-_SELECT_EVENT_EVIDENCE = text(
-    """
-    SELECT evidence FROM merge_events
-    WHERE deployment_id = :deployment_id AND merge_id = :merge_id
-    """
-)
-
-
 _UPSERT_EXPLICIT_CANNOT_LINK = text(
     """
     INSERT INTO resolution_exclusions (
@@ -838,39 +792,5 @@ _SUPERSEDE_DECISION = text(
     """
     UPDATE resolution_decisions SET superseded_by = :superseded_by
     WHERE decision_id = :decision_id
-    """
-)
-
-
-_CROSS_IDENTITY_CLOSURES = text(
-    """
-    WITH RECURSIVE left_side AS (
-        SELECT CAST(:left_id AS uuid) AS entity_id
-        UNION ALL
-        SELECT m.entity_id FROM entities m
-        JOIN left_side ON m.merged_into = left_side.entity_id
-        WHERE m.status = 'merged' AND m.deployment_id = :deployment_id
-    ),
-    right_side AS (
-        SELECT CAST(:right_id AS uuid) AS entity_id
-        UNION ALL
-        SELECT m.entity_id FROM entities m
-        JOIN right_side ON m.merged_into = right_side.entity_id
-        WHERE m.status = 'merged' AND m.deployment_id = :deployment_id
-    )
-    SELECT DISTINCT a.relation_id, a.related_relation_id
-    FROM relation_adjudications a
-    JOIN relations closed ON closed.relation_id = a.relation_id
-    JOIN relations superseding ON superseding.relation_id = a.related_relation_id
-    WHERE a.deployment_id = :deployment_id
-      AND a.outcome IN ('supersede', 'update')
-      AND a.superseded_by IS NULL
-      AND ((closed.subject_entity_id IN (SELECT entity_id FROM left_side)
-            AND superseding.subject_entity_id
-                IN (SELECT entity_id FROM right_side))
-        OR (closed.subject_entity_id IN (SELECT entity_id FROM right_side)
-            AND superseding.subject_entity_id
-                IN (SELECT entity_id FROM left_side)))
-    ORDER BY a.relation_id, a.related_relation_id
     """
 )

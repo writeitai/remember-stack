@@ -1080,7 +1080,7 @@ public spine operations; their helpers are private.
 **No free text.** An explicit decision carries no caller-written text: the cannot-link
 `reason` is a fixed string naming the decision (`explicit:keep_apart`, or
 `explicit:unmerge:{merge_id}`), and merge-event `evidence` holds ids and the decision
-kind and, for a reversal, `unmerge_of` and `kept_supersessions`. Nothing a caller wrote
+kind and, for a reversal, `unmerge_of`. Nothing a caller wrote
 needs bounding, reading back or erasing.
 
 **Forward merge events and reversals.** `merge_events` holds merges and their
@@ -1109,7 +1109,7 @@ until the last passes, and every refusal carries a stable error code:
 Under the identity epoch exclusive, with the `merge_events` row locked `FOR UPDATE`,
 it locks the survivor, the absorbed entity and the survivor's live root in ascending id
 order `FOR NO KEY UPDATE`; restores the absorbed entity; replays the membership
-snapshot; records the kept cross-identity supersessions (below); writes the reversal
+snapshot; writes the reversal
 row (`decided_by = human`) and sets the merge's `reversed_by`; writes an effective
 explicit cannot-link between the merge's survivor and absorbed entity (the same
 unconditional upsert); clears the profiles of the live root and of the restored entity
@@ -1118,7 +1118,7 @@ sides, never a merged row. After commit it refreshes them with the base refreshe
 Without the cannot-link the job would re-ask the pair, receive `same` again and
 re-merge what the caller undid. Explicit rows between the two sides need no write:
 they were never retired, so they bind again once separated. The response carries
-`reversal_id`, `already_reversed`, `snapshot_erased` and the kept-supersession count.
+`reversal_id`, `already_reversed` and `snapshot_erased`.
 
 **One rule for every merge shape.** The reversed merge need not be its component's
 newest, nor its survivor a root: a sibling merge (the anchor absorbed B, then C; B is
@@ -1139,14 +1139,10 @@ merge stay there; mentions decided to an entity of D follow its redirect as usua
 
 **Cross-identity supersessions on unmerge.** A validity window streaming adjudication
 closed *across* the two identities (a relation of one side superseded by a relation of
-the other) was decided as one entity's history and may be wrong once they separate. The
-identities are D and the closure of the survivor's live root after detachment (for an
-interior merge, that root's whole closure). There is no re-adjudication entry point,
-and re-opening silently could be wrong too, so unmerge keeps each such closure and
-records it on the reversal event (`evidence.kept_supersessions`: the closed and
-superseding relation ids; forget strips entries naming a fact it erases, §12), which
-the unmerge response and merge list report. No review item is written; an agent acts
-through the ordinary fact surfaces if it needs to.
+the other) was decided as one entity's history and may be wrong once they separate.
+There is no re-adjudication entry point, and re-opening silently could be wrong too, so
+unmerge leaves each such closure as decided, with no record and no review item; an
+agent acts through the ordinary fact surfaces if it needs to.
 
 The review queue has no identity path: `ReviewQueue.decide_merge`, its `merge_cluster`
 handling and unmerge's `split_cluster` ripple items are removed (§13), and setup
@@ -1319,7 +1315,7 @@ exist for an agent or person who knows better.
 
 | Operation | HTTP | CLI | MCP tool | Authority |
 |---|---|---|---|---|
-| List recent merges (newest first; survivor, absorbed, `decided_by`, `decided_at`, `p_same`, guard facts, its reversal if any, and for a reversed merge its kept-supersession count (§8.4)) | `GET /identity/merges` | `remember identity merges` | `list_identity_merges` | read |
+| List recent merges (newest first; survivor, absorbed, `decided_by`, `decided_at`, `p_same`, guard facts, its reversal if any (§8.4)) | `GET /identity/merges` | `remember identity merges` | `list_identity_merges` | read |
 | Unmerge one merge event | `POST /identity/merges/{merge_id}/unmerge` | `remember identity unmerge MERGE_ID` | `unmerge_identity` | write |
 | Decide a pair (`merge` or `keep_apart`) | `POST /identity/pairs/decision` with `{entity_a, entity_b, decision}` | `remember identity decide ENTITY_A ENTITY_B --merge\|--keep-apart` | `decide_identity_pair` | write |
 
@@ -1473,12 +1469,8 @@ kind, including `guard_merged` and current `guard_refused` pairs by guard.
   - States are sent only through the deployment's System One route, under D126's ZDR
     rules, and are not stored.
   - Forget's existing scrubs (merge-event evidence, exclusion reasons) cover the other
-    rows; they never clear `merge_events.reversed_by` (§8.4). The merge-event scrub
-    also strips, from reversal events, exactly the `kept_supersessions` entries naming
-    a relation the sweep erases, keeping the others, even when the event touches none
-    of the document's entities or mentions; such events are found by a containment
-    probe restricted to the sweep's `_MERGE_COMPONENT` merges and their reversals. Two
-    sweeps hold the epoch shared and can run together, so the scrub and strip lock the
+    rows; they never clear `merge_events.reversed_by` (§8.4). Two sweeps hold the
+    epoch shared and can run together, so the merge-event scrub locks the
     `merge_events` rows `ORDER BY merge_id FOR UPDATE` in a locking CTE first.
 
 ## 13. Removed machinery and reuse boundaries
@@ -1502,8 +1494,8 @@ Removed (no compatibility layer):
   as are `ReviewQueue.decide_merge` and its `merge_cluster` handling; the queue keeps
   its non-identity kinds. No public surface exposed `decide_merge`.
 - **Unmerge's review ripple** (`_flag_ripple` and its `unmerge_supersession_ripple`
-  `split_cluster` items): unmerge records kept cross-identity supersessions on its
-  reversal event instead (§8.4).
+  `split_cluster` items): unmerge leaves cross-identity supersessions as decided, with
+  no record (§8.4).
 
 **Upgrade break, declared.** A deployment whose System One route is missing, unmapped
 or unsafe no longer starts, whether or not its facts layer is enabled: its profile
@@ -1696,8 +1688,8 @@ whole-settle `max_wait_s` cap.
     automatic links, with `decided_by = human`, and queues the survivor; repeating
     either decision changes nothing. Unmerge (newest, sibling and interior merges) locks
     its entities ascending, writes the `(survivor, absorbed)` explicit link and the
-    reversal row, clears both profiles, queues the live roots, records kept
-    supersessions against the live root's whole closure and writes no review row;
+    reversal row, clears both profiles, queues the live roots, keeps cross-identity
+    closures as decided and writes no review row;
     refuses a merge whose absorbed entity was retired, forgotten or redirected
     elsewhere, or whose survivor no longer ends in an active root; returns
     `already_reversed: true` for a reversed merge and refuses a reversal row's id;
@@ -1727,9 +1719,8 @@ whole-settle `max_wait_s` cap.
     rows' profiles are cleared without an embedding call; active roots' profile hashes
     are byte-identical to `main`'s.
 14. **Forget.** Retiring an entity, or clearing a surviving entity's profile, deletes
-    every verdict row naming it, low or high; forgetting a document whose relation is
-    named in a reversal's `kept_supersessions` strips that entry, keeps the others and
-    never clears `reversed_by`.
+    every verdict row naming it, low or high; the merge-event scrub never clears
+    `reversed_by`.
 15. **Settle and scheduling.** `settled: true` with both `remaining` counts zero only
     when no request remains; only parked requests left → `parked_work_remains`; a run
     that completes, heals and merges nothing → `no_progress`; continued progress past
@@ -1754,8 +1745,8 @@ whole-settle `max_wait_s` cap.
 18. **Order rule.** With `ask_both_orders`, disagreeing orders yield `insufficient` and
     a merge needs both orders above threshold.
 19. **Agent surface.** The three operations over HTTP, CLI, MCP and both SDKs; paging
-    newest first by `decided_at`; forward events with their reversals and
-    kept-supersession counts; read/write authority; idempotent unmerge and decision
+    newest first by `decided_at`; forward events with their reversals; read/write
+    authority; idempotent unmerge and decision
     retries; every refusal's code on every surface, `already_merged` with its merge
     ids; no source text or caller identity in responses; a decision request with any
     free-text field refused by the schema.
@@ -1819,6 +1810,9 @@ all four. Removed, each with why:
   keeps its identity effects.
 - **`unmerge_reversal_budget_s`**: it bounded the in-call reversals that no longer
   exist.
+- **`kept_supersessions`** (unmerge's record of cross-identity closures on the
+  reversal event, its count in the unmerge result and forget's strip of erased
+  relations from it): nothing read it.
 - **Forget's erasure of consolidation items** and the per-application provenance the
   review asked for: no item holds forgotten content any more.
 - **`principal_id` on `resolution_exclusions` and `merge_events`**, its foreign key to
