@@ -10,10 +10,9 @@ explicit keep-apart between its closures without touching it, and once
 explicit reversals separate the two entities again it binds again.
 
 Every decision runs in one transaction under the identity epoch exclusive and
-takes its row locks in the §12 order: the epoch, the ``merge_events`` row a
-one-root ``keep_apart`` reverses, every entity row it updates or links in one
-ascending pass, then exclusion rows in key order. Affected profiles are
-refreshed with the base refresher after commit.
+takes its row locks in the §12 order: the epoch, every entity row it updates
+or links in one ascending pass, then exclusion rows in key order. Affected
+profiles are refreshed with the base refresher after commit.
 """
 
 from dataclasses import dataclass
@@ -26,7 +25,6 @@ from sqlalchemy.engine import Engine
 
 from rememberstack.model import IngestPrincipal
 from rememberstack.model import PairDecisionError
-from rememberstack.model import UnmergeError
 from rememberstack.ports.cost_meter import CostMeterPort
 from rememberstack.ports.profile_refresher import ProfileRefresherPort
 from rememberstack.spine.document_catalog import upsert_principal_on
@@ -35,10 +33,7 @@ from rememberstack.spine.identity_merges import apply_merge
 from rememberstack.spine.identity_merges import BLAST_RADIUS_MANY
 from rememberstack.spine.identity_merges import LOCK_IDENTITY_EXCLUSIVE
 from rememberstack.spine.identity_merges import LOCK_MERGE_ENTITIES
-from rememberstack.spine.identity_merges import lock_merge_event_on
 from rememberstack.spine.identity_merges import refresh_after_identity_change
-from rememberstack.spine.identity_merges import reverse_merge_on
-from rememberstack.spine.identity_merges import UnmergeResult
 from rememberstack.spine.identity_merges import upsert_explicit_cannot_link_on
 from rememberstack.spine.profile_refresher import profile_refresh_targets
 
@@ -54,14 +49,12 @@ class PairDecisionResult:
 
     ``roots`` are the current roots of the two named ids after the decision
     (one root after a merge). ``merge_id`` is the merge event an explicit
-    merge wrote, None when the two ids were already one root. ``reversal``
-    is the reversal a one-root ``keep_apart`` performed.
+    merge wrote, None when the two ids were already one root.
     """
 
     decision: PairDecision
     roots: tuple[UUID, ...]
     merge_id: UUID | None
-    reversal: UnmergeResult | None
 
 
 def record_principal(
@@ -96,14 +89,19 @@ def decide_pair(
     Refuses, writing nothing, identical ids, ids unknown in the deployment,
     retired ids and ids whose redirect chain does not end in an active root.
     ``keep_apart`` on two roots writes the explicit cannot-link between the
-    two named ids; on one root it reverses the separating merge and writes
-    only that link. ``merge`` merges the two roots into the older one,
-    retiring the effective automatic cannot-links between their closures.
+    two named ids; on one root it is refused with code ``already_merged``,
+    naming the merge events to unmerge (:func:`unmerge` then separates
+    them). ``merge`` merges the two roots into the older one, retiring the
+    effective automatic cannot-links between their closures.
     """
     if decision not in ("merge", "keep_apart"):
-        raise PairDecisionError(f"unknown pair decision {decision!r}")
+        raise PairDecisionError(
+            f"unknown pair decision {decision!r}", code="unknown_decision"
+        )
     if entity_a == entity_b:
-        raise PairDecisionError("a pair decision needs two different entities")
+        raise PairDecisionError(
+            "a pair decision needs two different entities", code="same_entity"
+        )
     with engine.begin() as connection:
         connection.execute(
             LOCK_IDENTITY_EXCLUSIVE, {"key": f"{deployment_id}:identity-epoch"}
@@ -137,13 +135,11 @@ def decide_pair(
                 identity_interval_s=identity_interval_s,
             )
         else:
-            result, targets = _keep_apart_one_root(
+            raise _refuse_one_closure(
                 connection=connection,
                 deployment_id=deployment_id,
                 chain_a=chain_a,
                 chain_b=chain_b,
-                principal_id=principal_id,
-                identity_interval_s=identity_interval_s,
             )
     if targets:
         refresh_after_identity_change(
@@ -164,12 +160,15 @@ def _redirect_chain(
         _SELECT_REDIRECT_CHAIN, {"deployment_id": deployment_id, "entity_id": entity_id}
     ).all()
     if not rows:
-        raise PairDecisionError(f"entity {entity_id} does not exist")
+        raise PairDecisionError(
+            f"entity {entity_id} does not exist", code="unknown_entity"
+        )
     if str(rows[0][1]) == "retired":
-        raise PairDecisionError(f"entity {entity_id} is retired")
+        raise PairDecisionError(f"entity {entity_id} is retired", code="retired_entity")
     if str(rows[-1][1]) != "active":
         raise PairDecisionError(
-            f"entity {entity_id} does not redirect to an active root"
+            f"entity {entity_id} does not redirect to an active root",
+            code="unrooted_entity",
         )
     return tuple(UUID(str(row[0])) for row in rows)
 
@@ -187,9 +186,7 @@ def _merge(
 ) -> tuple[PairDecisionResult, tuple[UUID, ...]]:
     """Merge the two roots into the older one, regardless of guards and verdicts."""
     if root_a == root_b:
-        return PairDecisionResult(
-            decision="merge", roots=(root_a,), merge_id=None, reversal=None
-        ), ()
+        return PairDecisionResult(decision="merge", roots=(root_a,), merge_id=None), ()
     created = {
         UUID(str(row["entity_id"])): row["created_at"]
         for row in connection.execute(
@@ -233,7 +230,9 @@ def _merge(
         principal_id=principal_id,
     )
     if merge_id is None:
-        raise PairDecisionError(f"entity {absorbed} could not be merged")
+        raise PairDecisionError(
+            f"entity {absorbed} could not be merged", code="merge_failed"
+        )
     connection.execute(
         _RETIRE_AUTOMATIC_LINKS,
         {
@@ -255,7 +254,7 @@ def _merge(
         entity_ids=(survivor, absorbed),
     )
     return PairDecisionResult(
-        decision="merge", roots=(survivor,), merge_id=merge_id, reversal=None
+        decision="merge", roots=(survivor,), merge_id=merge_id
     ), targets
 
 
@@ -293,28 +292,24 @@ def _keep_apart_roots(
         interval_s=identity_interval_s,
     )
     return PairDecisionResult(
-        decision="keep_apart", roots=(root_a, root_b), merge_id=None, reversal=None
+        decision="keep_apart", roots=(root_a, root_b), merge_id=None
     ), ()
 
 
-def _keep_apart_one_root(
+def _refuse_one_closure(
     *,
     connection: Connection,
     deployment_id: UUID,
     chain_a: tuple[UUID, ...],
     chain_b: tuple[UUID, ...],
-    principal_id: UUID | None,
-    identity_interval_s: float,
-) -> tuple[PairDecisionResult, tuple[UUID, ...]]:
-    """Reverse the separating merge and link the two named ids only.
+) -> PairDecisionError:
+    """The ``already_merged`` refusal of a ``keep_apart`` inside one closure.
 
-    Every merge edge on the redirect-tree path between the two ids is a
-    candidate: reversing any one separates them. An automatic edge goes
-    before an explicit one, then the newest in merge order (``merge_seq``,
-    legacy rows first by ``(decided_at, merge_id)``). A path edge with no
-    forward merge event is refused, naming the edge.
+    It names the unreversed forward merge events on the redirect-tree path
+    between the two ids (each side from the id up to their common ancestor);
+    unmerging one of them separates the two. A path edge with no such event
+    contributes nothing.
     """
-    entity_a, entity_b, root = chain_a[0], chain_b[0], chain_a[-1]
     ancestors_b = frozenset(chain_b)
     common = next(entity for entity in chain_a if entity in ancestors_b)
     edges = [
@@ -322,79 +317,24 @@ def _keep_apart_one_root(
         for chain in (chain_a, chain_b)
         for index in range(chain.index(common))
     ]
-    candidates = connection.execute(
-        _SELECT_EDGE_EVENTS,
-        {
-            "deployment_id": deployment_id,
-            "children": [child for child, _ in edges],
-            "parents": [parent for _, parent in edges],
-        },
-    ).mappings()
-    events = []
-    for row in candidates:
-        if row["merge_id"] is None:
-            raise PairDecisionError(
-                f"merge edge {row['child']} -> {row['parent']} has no merge event"
-            )
-        events.append(row)
-    chosen = max(
-        events,
-        key=lambda row: (
-            row["decided_by"] == "auto",
-            row["merge_seq"] is not None,
-            row["merge_seq"] or 0,
-            row["decided_at"],
-            UUID(str(row["merge_id"])).int,
-        ),
+    merge_ids = tuple(
+        UUID(str(value))
+        for value in connection.execute(
+            _SELECT_PATH_MERGE_IDS,
+            {
+                "deployment_id": deployment_id,
+                "children": [child for child, _ in edges],
+                "parents": [parent for _, parent in edges],
+            },
+        ).scalars()
     )
-    event = lock_merge_event_on(
-        connection=connection,
-        deployment_id=deployment_id,
-        merge_id=UUID(str(chosen["merge_id"])),
+    return PairDecisionError(
+        f"entities {chain_a[0]} and {chain_b[0]} are already merged; unmerge one"
+        f" of the merge events {', '.join(str(m) for m in merge_ids) or '(none)'}"
+        " to separate them",
+        code="already_merged",
+        merge_ids=merge_ids,
     )
-    if event is None or event["is_reversal"] or event["reversed_by"] is not None:
-        raise PairDecisionError(f"merge event {chosen['merge_id']} changed")
-    connection.execute(
-        LOCK_MERGE_ENTITIES,
-        {
-            "deployment_id": deployment_id,
-            "entity_ids": [
-                entity_a,
-                entity_b,
-                root,
-                UUID(str(event["survivor_id"])),
-                UUID(str(event["absorbed_id"])),
-            ],
-        },
-    )
-    try:
-        reversal, targets = reverse_merge_on(
-            connection=connection,
-            deployment_id=deployment_id,
-            event=event,
-            principal_id=principal_id,
-            identity_interval_s=identity_interval_s,
-            decision="keep_apart",
-        )
-    except UnmergeError as error:
-        raise PairDecisionError(str(error)) from error
-    upsert_explicit_cannot_link_on(
-        connection=connection,
-        deployment_id=deployment_id,
-        entity_a=entity_a,
-        entity_b=entity_b,
-        principal_id=principal_id,
-        reason=KEEP_APART_REASON,
-    )
-    roots = tuple(
-        _redirect_chain(
-            connection=connection, deployment_id=deployment_id, entity_id=entity
-        )[-1]
-        for entity in (entity_a, entity_b)
-    )
-    return PairDecisionResult(
-        decision="keep_apart", roots=roots, merge_id=None, reversal=reversal
-    ), targets
 
 
 def _closure_members(
@@ -450,35 +390,27 @@ _SELECT_CLOSURE_MEMBERS = text(
     """
 )
 
-_SELECT_EDGE_EVENTS = text(
+_SELECT_PATH_MERGE_IDS = text(
     """
-    SELECT edge.child, edge.parent, event.merge_id, event.decided_by,
-           event.merge_seq, event.decided_at
+    SELECT forward.merge_id
     FROM unnest(CAST(:children AS uuid[]), CAST(:parents AS uuid[]))
-         AS edge(child, parent)
-    LEFT JOIN LATERAL (
-      SELECT forward.merge_id, forward.decided_by::text AS decided_by,
-             forward.merge_seq, forward.decided_at
-      FROM merge_events forward
-      WHERE forward.deployment_id = :deployment_id
-        AND forward.survivor_id = edge.parent
-        AND forward.absorbed_id = edge.child
-        AND forward.reversed_by IS NULL
-        AND NOT EXISTS (
-          SELECT 1 FROM merge_events later
-          WHERE later.reversed_by = forward.merge_id
-            AND later.deployment_id = forward.deployment_id
-        )
-      ORDER BY forward.merge_seq DESC NULLS LAST, forward.decided_at DESC,
-               forward.merge_id DESC
-      LIMIT 1
-    ) event ON true
+         WITH ORDINALITY AS edge(child, parent, position)
+    JOIN merge_events forward
+      ON forward.deployment_id = :deployment_id
+     AND forward.survivor_id = edge.parent
+     AND forward.absorbed_id = edge.child
+     AND forward.reversed_by IS NULL
+    WHERE NOT EXISTS (
+      SELECT 1 FROM merge_events later
+      WHERE later.reversed_by = forward.merge_id
+        AND later.deployment_id = forward.deployment_id
+    )
+    ORDER BY edge.position, forward.decided_at, forward.merge_id
     """
 )
-"""Each path edge's newest unreversed forward merge event, or NULL (§8.4).
+"""The unreversed forward merge events of the path edges, in path order (§8.4).
 
-A forward merge event is a row no other row's ``reversed_by`` names; merge
-order is ``(merge_seq IS NOT NULL, merge_seq, decided_at, merge_id)``.
+A forward merge event is a row no other row's ``reversed_by`` names.
 """
 
 _RETIRE_AUTOMATIC_LINKS = text(

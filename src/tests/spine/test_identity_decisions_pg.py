@@ -500,7 +500,7 @@ def test_keep_apart_on_two_roots_links_the_named_ids_and_upgrades_an_automatic_r
     )
 
     assert result.roots == (root, other)
-    assert result.merge_id is None and result.reversal is None
+    assert result.merge_id is None
     link = _link(database_engine, member, other)
     assert link is not None
     assert (link["basis"], link["created_by"], link["is_effective"]) == (
@@ -550,159 +550,27 @@ def test_the_job_never_merges_across_a_keep_apart_also_after_an_unmerge(
     assert _link(database_engine, member, other)["is_effective"]  # type: ignore[index]
 
 
-# --- keep_apart on one root: the separating merge ----------------------------
+# --- keep_apart inside one closure: refused ---------------------------------
 
 
-def test_keep_apart_on_two_branches_reverses_the_newest_automatic_edge(
+def test_keep_apart_in_one_closure_refuses_naming_the_path_merges(
     database_engine: Engine,
 ) -> None:
-    """Sibling subtrees under the root: both edges are candidates; among two
-    automatic edges the newest in merge order is reversed, only the
-    named-ids link is written, and the other merge stays."""
+    """Two ids already in one closure: ``keep_apart`` writes nothing and is
+    refused with code ``already_merged`` and the unreversed forward merge
+    events on the redirect-tree path between them — both sibling edges, every
+    edge from a descendant up to its ancestor, never an edge off the path —
+    while a path edge with no merge event contributes nothing."""
     anchor = _entity(database_engine, "Nate")
     first = _entity(database_engine, "Nate one")
     second = _entity(database_engine, "Nate two")
-    older = _auto_merge(database_engine, anchor, first)
-    newer = _auto_merge(database_engine, anchor, second)
-    principal = _principal(database_engine, "agent:sibling")
-
-    result = _decide(
-        database_engine, first, second, "keep_apart", principal_id=principal
-    )
-
-    assert result.reversal is not None and not result.reversal.already_reversed
-    assert _event(database_engine, newer)["reversed_by"] == result.reversal.reversal_id
-    assert _event(database_engine, older)["reversed_by"] is None
-    assert result.roots == (anchor, second)
-    reversal = _event(database_engine, result.reversal.reversal_id)
-    assert reversal["decided_by"] == "human"
-    assert reversal["principal_id"] == principal
-    assert reversal["evidence"]["decision"] == "keep_apart"
-    assert _links(database_engine) == {frozenset((first, second))}  # no (A, C) link
-    assert _count(database_engine, "review_queue") == 0
-
-
-def test_keep_apart_reverses_an_automatic_edge_before_a_newer_explicit_one(
-    database_engine: Engine,
-) -> None:
-    """Authority first: the older automatic merge is reversed, not the newer
-    explicit merge on the other branch."""
-    anchor = _entity(database_engine, "Nate")
-    automatic = _entity(database_engine, "Nate A")
-    explicit = _entity(database_engine, "Nate E")
-    auto_merge = _auto_merge(database_engine, anchor, automatic)
-    explicit_merge = _decide(database_engine, anchor, explicit, "merge").merge_id
-    assert explicit_merge is not None
-
-    result = _decide(database_engine, automatic, explicit, "keep_apart")
-
-    assert result.reversal is not None
-    assert _event(database_engine, auto_merge)["reversed_by"] is not None
-    assert _event(database_engine, explicit_merge)["reversed_by"] is None
-    assert _root(database_engine, explicit) == anchor
-    assert _root(database_engine, automatic) == automatic
-
-
-def test_keep_apart_on_a_single_path_reverses_the_newest_edge(
-    database_engine: Engine,
-) -> None:
-    """One path (``c`` is a named id): Y absorbed X, then Z absorbed Y; both
-    automatic, so the newest (Z←Y) is reversed and X stays in Y."""
-    z = _entity(database_engine, "Nate Z")
-    y = _entity(database_engine, "Nate Y")
-    x = _entity(database_engine, "Nate X")
-    inner = _auto_merge(database_engine, y, x)
-    outer = _auto_merge(database_engine, z, y)
-
-    _decide(database_engine, x, z, "keep_apart")
-
-    assert _event(database_engine, outer)["reversed_by"] is not None
-    assert _event(database_engine, inner)["reversed_by"] is None
-    assert (_root(database_engine, x), _root(database_engine, z)) == (y, z)
-    assert _links(database_engine) == {frozenset((x, z))}
-
-
-def test_single_path_t0_to_t3_reverses_the_automatic_edge_not_the_explicit_merge(
-    database_engine: Engine,
-) -> None:
-    """t0 keep_apart(A, X); t1 X absorbs Y automatically; t2 an explicit
-    merge(A, X) absorbs X into A, leaving the A–X link effective but
-    unconsulted; t3 keep_apart(A, Y) reverses X←Y, leaving A∪X merged and
-    the A–X keep-apart overridden."""
-    a = _entity(database_engine, "Caroline A")
-    x = _entity(database_engine, "Caroline X")
-    y = _entity(database_engine, "Caroline Y")
-    _decide(database_engine, a, x, "keep_apart")  # t0
-    automatic = _auto_merge(database_engine, x, y)  # t1
-    explicit = _decide(database_engine, a, x, "merge")  # t2
-    assert explicit.roots == (a,) and explicit.merge_id is not None
-    assert _link(database_engine, a, x)["is_effective"]  # type: ignore[index]
-
-    result = _decide(database_engine, a, y, "keep_apart")  # t3
-
-    assert result.reversal is not None
-    assert _event(database_engine, automatic)["reversed_by"] is not None
-    assert _event(database_engine, explicit.merge_id)["reversed_by"] is None
-    assert _root(database_engine, x) == a
-    assert _root(database_engine, y) == y
-    assert _link(database_engine, a, x)["is_effective"]  # type: ignore[index]
-    assert _links(database_engine) == {frozenset((a, x)), frozenset((a, y))}
-
-
-def test_keep_apart_orders_legacy_rows_first_and_breaks_equal_times_by_id(
-    database_engine: Engine,
-) -> None:
-    """Merge order is ``(merge_seq IS NOT NULL, merge_seq, decided_at,
-    merge_id)``: a legacy row (``merge_seq`` NULL) is older than every
-    numbered row, and two legacy rows at one ``decided_at`` order by id."""
-    anchor = _entity(database_engine, "Nate")
-    first = _entity(database_engine, "Nate one")
-    second = _entity(database_engine, "Nate two")
-    numbered = _auto_merge(database_engine, anchor, first)
-    legacy = _auto_merge(database_engine, anchor, second)
-    with database_engine.begin() as connection:
-        connection.execute(
-            text("UPDATE merge_events SET merge_seq = NULL WHERE merge_id = :m"),
-            {"m": legacy},
-        )
-
-    _decide(database_engine, first, second, "keep_apart")
-
-    assert _event(database_engine, numbered)["reversed_by"] is not None
-    assert _event(database_engine, legacy)["reversed_by"] is None
-
-    # two legacy rows written at the same instant: the larger id is newer
-    third = _entity(database_engine, "Nate three")
-    again = _auto_merge(database_engine, anchor, third)
-    with database_engine.begin() as connection:
-        connection.execute(
-            text(
-                "UPDATE merge_events SET merge_seq = NULL,"
-                " decided_at = TIMESTAMPTZ '2026-01-01 00:00:00+00'"
-                " WHERE merge_id = ANY(:ids)"
-            ),
-            {"ids": [legacy, again]},
-        )
-    newest = max((legacy, again), key=lambda merge_id: merge_id.int)
-    oldest = again if newest == legacy else legacy
-
-    _decide(database_engine, second, third, "keep_apart")
-
-    assert _event(database_engine, newest)["reversed_by"] is not None
-    assert _event(database_engine, oldest)["reversed_by"] is None
-
-
-def test_keep_apart_refuses_a_path_edge_without_a_merge_event(
-    database_engine: Engine,
-) -> None:
-    """A redirect older than merge events has no snapshot to replay and no
-    actor or time to compare: the decision is refused, naming the edge, and
-    nothing is written."""
-    anchor = _entity(database_engine, "Melanie")
-    legacy = _entity(database_engine, "Melanie L")
-    recorded = _entity(database_engine, "Melanie R")
-    _auto_merge(database_engine, anchor, recorded)
-    with database_engine.begin() as connection:
+    deep = _entity(database_engine, "Nate deep")
+    legacy = _entity(database_engine, "Nate legacy")
+    to_deep = _auto_merge(database_engine, first, deep)
+    to_first = _auto_merge(database_engine, anchor, first)
+    to_second = _decide(database_engine, anchor, second, "merge").merge_id
+    assert to_second is not None
+    with database_engine.begin() as connection:  # a redirect older than events
         connection.execute(
             text(
                 "UPDATE entities SET status = 'merged', merged_into = :a"
@@ -710,21 +578,44 @@ def test_keep_apart_refuses_a_path_edge_without_a_merge_event(
             ),
             {"a": anchor, "e": legacy},
         )
-    before = _identity_state(database_engine)
+    _clear_requests(database_engine)
+    before = (
+        _identity_state(database_engine),
+        _count(database_engine, "merge_events"),
+        _count(database_engine, "resolution_exclusions"),
+    )
 
-    with pytest.raises(PairDecisionError, match=f"{legacy} -> {anchor}"):
-        _decide(database_engine, legacy, recorded, "keep_apart")
+    for (a, b), expected in (
+        ((first, second), (to_first, to_second)),  # siblings
+        ((second, first), (to_second, to_first)),
+        ((deep, anchor), (to_deep, to_first)),  # descendant and its ancestor
+        ((first, deep), (to_deep,)),
+        ((legacy, second), (to_second,)),  # the event-less edge names nothing
+        ((legacy, anchor), ()),
+    ):
+        with pytest.raises(PairDecisionError, match="already merged") as refused:
+            _decide(database_engine, a, b, "keep_apart")
+        assert refused.value.code == "already_merged"
+        assert refused.value.merge_ids == expected
+        for merge_id in expected:
+            assert str(merge_id) in str(refused.value)
 
-    assert _identity_state(database_engine) == before
-    assert _count(database_engine, "merge_events") == 1
+    assert (
+        _identity_state(database_engine),
+        _count(database_engine, "merge_events"),
+        _count(database_engine, "resolution_exclusions"),
+    ) == before
+    assert _requests(database_engine) == set()
+    assert _slots(database_engine) == 0
 
 
-def test_the_lookup_and_unmerge_never_take_a_reversal_row(
+def test_the_refusal_and_unmerge_never_take_a_reversal_row(
     database_engine: Engine,
 ) -> None:
     """A reversal is a row another row's ``reversed_by`` names, even after
-    forget cleared its evidence; the lookup takes the newest forward event of
-    a re-merged edge and never a reversal, and unmerge refuses a reversal."""
+    forget cleared its evidence: the refusal lists every unreversed forward
+    event of a re-merged edge and never the reversal, and unmerge refuses a
+    reversal."""
     a = _entity(database_engine, "Caroline")
     b = _entity(database_engine, "Caroline B")
     # B absorbed A once and was undone: its reversal row has the shape of an
@@ -751,61 +642,35 @@ def test_the_lookup_and_unmerge_never_take_a_reversal_row(
     current = uuid4()
     with database_engine.begin() as connection:
         # forget cleared the reversal's evidence; the stale forward event and
-        # the current one are both unreversed (a re-merged edge), and the
-        # current one is legacy, so the reversal row sorts newest of all
+        # the current one are both unreversed (a re-merged edge)
         connection.execute(
             text("UPDATE merge_events SET evidence = NULL WHERE merge_id = :m"),
             {"m": reversal},
         )
         connection.execute(
             text(
-                "INSERT INTO merge_events (merge_id, deployment_id, survivor_id,"
-                " absorbed_id, pre_merge_membership_snapshot, decided_by,"
-                " merge_seq) VALUES (:m, :d, :a, :b, '{}'::jsonb, 'auto', NULL)"
+                "UPDATE merge_events SET decided_at = decided_at - interval '1 day'"
+                " WHERE merge_id = :m"
             ),
-            {"m": current, "d": _DEPLOYMENT, "a": a, "b": b},
+            {"m": stale},
         )
         connection.execute(
             text(
-                "UPDATE merge_events SET merge_seq = NULL,"
-                " decided_at = decided_at - interval '1 day' WHERE merge_id = :m"
+                "INSERT INTO merge_events (merge_id, deployment_id, survivor_id,"
+                " absorbed_id, pre_merge_membership_snapshot, decided_by)"
+                " VALUES (:m, :d, :a, :b, '{}'::jsonb, 'auto')"
             ),
-            {"m": stale},
+            {"m": current, "d": _DEPLOYMENT, "a": a, "b": b},
         )
     assert _event(database_engine, reversal)["reversed_by"] is None
 
     with pytest.raises(UnmergeError, match="is a reversal"):
         _unmerge(database_engine, reversal)
-    result = _decide(database_engine, a, b, "keep_apart")
+    with pytest.raises(PairDecisionError) as refused:
+        _decide(database_engine, a, b, "keep_apart")
 
-    assert result.reversal is not None
-    assert _event(database_engine, current)["reversed_by"] is not None
-    assert _event(database_engine, stale)["reversed_by"] is None
-    assert result.reversal.snapshot_erased  # the current event has no snapshot
-    assert result.roots == (a, b)
-
-
-def test_keep_apart_on_an_interior_merge_detaches_only_the_subtree(
-    database_engine: Engine,
-) -> None:
-    """C into B, then B into A: keep_apart(C, B) reverses C←B, whose survivor
-    is not the root; B stays in A, the live roots A and C are queued and
-    refreshed after commit."""
-    a = _entity(database_engine, "Nate A")
-    b = _entity(database_engine, "Nate B")
-    c = _entity(database_engine, "Nate C")
-    interior = _auto_merge(database_engine, b, c)
-    outer = _auto_merge(database_engine, a, b)
-    _clear_requests(database_engine)
-    refresher = RecordingProfileRefresher()
-
-    _decide(database_engine, c, b, "keep_apart", refresher=refresher)
-
-    assert _event(database_engine, interior)["reversed_by"] is not None
-    assert _event(database_engine, outer)["reversed_by"] is None
-    assert (_root(database_engine, b), _root(database_engine, c)) == (a, c)
-    assert _requests(database_engine) == {a, c}
-    assert {a, c} <= set(refresher.entity_ids)
+    assert refused.value.merge_ids == (stale, current)
+    assert _event(database_engine, current)["reversed_by"] is None
 
 
 # --- merge --------------------------------------------------------------------
@@ -936,9 +801,7 @@ def test_explicit_merge_into_the_older_root_retires_only_automatic_links(
 
     events = _count(database_engine, "merge_events")
     again = _decide(database_engine, older_member, newer_member, "merge")
-    assert again == PairDecisionResult(
-        decision="merge", roots=(older,), merge_id=None, reversal=None
-    )
+    assert again == PairDecisionResult(decision="merge", roots=(older,), merge_id=None)
     assert _count(database_engine, "merge_events") == events
 
 
@@ -1005,7 +868,6 @@ def test_decide_pair_refuses_without_writing(
     "separations",
     [
         ("unmerge_m",),
-        ("keep_apart_m",),
         ("unmerge_x",),
         ("unmerge_m", "unmerge_x"),
         ("unmerge_x", "unmerge_m"),
@@ -1016,9 +878,9 @@ def test_explicit_links_bind_again_after_explicit_reversals(
 ) -> None:
     """keep_apart(X, Y), then an explicit merge M of their roots: the link
     stays effective and unconsulted. Any explicit reversal that separates X
-    and Y — unmerging M, a keep_apart that reverses M, unmerging the merge
-    that brought X into its side, or both in either order — leaves the job
-    unable to nominate or merge them, with no write to the row."""
+    and Y — unmerging M, unmerging the merge that brought X into its side, or
+    both in either order — leaves the job unable to nominate or merge them,
+    with no write to the row."""
     p = _entity(database_engine, "Nate")
     x = _entity(database_engine, "Nate")
     y = _entity(database_engine, "Nate")
@@ -1033,12 +895,6 @@ def test_explicit_links_bind_again_after_explicit_reversals(
     for separation in separations:
         if separation == "unmerge_m":
             _unmerge(database_engine, merged.merge_id)
-        elif separation == "keep_apart_m":
-            result = _decide(database_engine, p, y, "keep_apart")
-            assert result.reversal is not None
-            assert _event(database_engine, merged.merge_id)["reversed_by"] == (
-                result.reversal.reversal_id
-            )
         else:
             _unmerge(database_engine, brought_x)
 
@@ -1168,33 +1024,25 @@ def test_unmerge_check_order_and_refusals(database_engine: Engine) -> None:
     ) == before
 
 
-def test_unmerge_and_keep_apart_report_an_erased_snapshot(
-    database_engine: Engine,
-) -> None:
+def test_unmerge_reports_an_erased_snapshot(database_engine: Engine) -> None:
     """A merge whose snapshot forget scrubbed is still reversed, reporting
-    ``snapshot_erased``, by unmerge and by keep_apart alike."""
-    for decision in ("unmerge", "keep_apart"):
-        survivor = _entity(database_engine, f"Melanie {decision}")
-        absorbed = _entity(database_engine, f"Melanie {decision} x")
-        merge_id = _auto_merge(database_engine, survivor, absorbed)
-        with database_engine.begin() as connection:
-            connection.execute(
-                text(
-                    "UPDATE merge_events SET pre_merge_membership_snapshot ="
-                    " '{}'::jsonb, evidence = NULL WHERE merge_id = :m"
-                ),
-                {"m": merge_id},
-            )
-        if decision == "unmerge":
-            result = _unmerge(database_engine, merge_id)
-        else:
-            reversal = _decide(
-                database_engine, survivor, absorbed, "keep_apart"
-            ).reversal
-            assert reversal is not None
-            result = reversal
-        assert result.snapshot_erased
-        assert _root(database_engine, absorbed) == absorbed
+    ``snapshot_erased``."""
+    survivor = _entity(database_engine, "Melanie")
+    absorbed = _entity(database_engine, "Melanie x")
+    merge_id = _auto_merge(database_engine, survivor, absorbed)
+    with database_engine.begin() as connection:
+        connection.execute(
+            text(
+                "UPDATE merge_events SET pre_merge_membership_snapshot ="
+                " '{}'::jsonb, evidence = NULL WHERE merge_id = :m"
+            ),
+            {"m": merge_id},
+        )
+
+    result = _unmerge(database_engine, merge_id)
+
+    assert result.snapshot_erased
+    assert _root(database_engine, absorbed) == absorbed
 
 
 @pytest.mark.parametrize("order", ["inner_first", "outer_first"])

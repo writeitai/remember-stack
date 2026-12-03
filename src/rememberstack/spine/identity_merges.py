@@ -5,8 +5,8 @@ and points at the survivor through ``merged_into``. Before redirecting, the
 merge records a snapshot of which mentions belonged to which entity, and an
 append-only ``merge_events`` row. ``unmerge`` replays that snapshot, so every
 merge can be undone exactly. D166's identity convergence job, explicit pair
-decisions and tests all merge through :func:`apply_merge`; unmerge and a
-one-root ``keep_apart`` reverse through :func:`reverse_merge_on`.
+decisions and tests all merge through :func:`apply_merge`; :func:`unmerge`
+reverses one merge event.
 
 The gather statement nominates spelling neighbours for identity convergence
 (D166 §5): trigram similarity or a shared Daitch–Mokotoff phonetic code over
@@ -182,7 +182,7 @@ def unmerge(
         connection.execute(  # exclusive: no merge or decision interleaves
             LOCK_IDENTITY_EXCLUSIVE, {"key": f"{deployment_id}:identity-epoch"}
         )
-        event = lock_merge_event_on(
+        event = _lock_merge_event(
             connection=connection, deployment_id=deployment_id, merge_id=merge_id
         )
         if event is None:
@@ -195,13 +195,12 @@ def unmerge(
             return _existing_reversal(
                 connection=connection, deployment_id=deployment_id, event=event
             )
-        result, targets = reverse_merge_on(
+        result, targets = _reverse_merge(
             connection=connection,
             deployment_id=deployment_id,
             event=event,
             principal_id=principal_id,
             identity_interval_s=identity_interval_s,
-            decision="unmerge",
         )
     refresh_after_identity_change(
         profile_refresher=profile_refresher,
@@ -213,7 +212,7 @@ def unmerge(
     return result
 
 
-def lock_merge_event_on(
+def _lock_merge_event(
     *, connection: Connection, deployment_id: UUID, merge_id: UUID
 ) -> RowMapping | None:
     """Lock one merge event ``FOR UPDATE`` and report whether it is a reversal.
@@ -231,24 +230,21 @@ def lock_merge_event_on(
     )
 
 
-def reverse_merge_on(
+def _reverse_merge(
     *,
     connection: Connection,
     deployment_id: UUID,
     event: RowMapping,
     principal_id: UUID | None,
     identity_interval_s: float,
-    decision: str,
 ) -> tuple[UnmergeResult, tuple[UUID, ...]]:
     """Reverse one unreversed forward merge event on an open transaction.
 
     The caller holds the identity epoch exclusive and the event row ``FOR
     UPDATE``. Any merge shape is reversed by the same steps (newest, sibling,
     interior): the absorbed entity's subtree is detached, every other merge
-    stays. ``decision`` is ``unmerge``, which also writes the explicit
-    ``(survivor, absorbed)`` cannot-link, or ``keep_apart``, whose caller
-    writes the named-ids link instead. Returns the result and the profile
-    refresh targets for after commit.
+    stays, and the explicit ``(survivor, absorbed)`` cannot-link is written.
+    Returns the result and the profile refresh targets for after commit.
     """
     merge_id = UUID(str(event["merge_id"]))
     survivor_id = UUID(str(event["survivor_id"]))
@@ -329,7 +325,7 @@ def reverse_merge_on(
             "absorbed_id": survivor_id,
             "trigger_lemmas": [],
             "evidence": {
-                "decision": decision,
+                "decision": "unmerge",
                 "unmerge_of": str(merge_id),
                 "kept_supersessions": kept_supersessions,
             },
@@ -344,15 +340,14 @@ def reverse_merge_on(
     ).rowcount
     if marked != 1:
         raise UnmergeError(f"merge event {merge_id} was reversed concurrently")
-    if decision == "unmerge":
-        upsert_explicit_cannot_link_on(
-            connection=connection,
-            deployment_id=deployment_id,
-            entity_a=survivor_id,
-            entity_b=absorbed_id,
-            principal_id=principal_id,
-            reason=f"explicit:unmerge:{merge_id}",
-        )
+    upsert_explicit_cannot_link_on(
+        connection=connection,
+        deployment_id=deployment_id,
+        entity_a=survivor_id,
+        entity_b=absorbed_id,
+        principal_id=principal_id,
+        reason=f"explicit:unmerge:{merge_id}",
+    )
     # Both roots' profiles no longer describe their closures; the restored
     # entity may still hold a stale member-local profile (D166 §13).
     connection.execute(
