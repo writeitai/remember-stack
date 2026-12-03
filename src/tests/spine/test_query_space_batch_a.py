@@ -37,6 +37,9 @@ from sqlalchemy.engine import Engine
 
 from rememberstack.model import DeploymentBootstrapInput
 from rememberstack.spine import DeploymentBootstrapper
+from rememberstack.spine.migrations.versions.p9_02_0023_query_space_roles import (
+    query_role_name,
+)
 from rememberstack.spine.query_space import build_manifest
 from rememberstack.spine.query_space import DELETION_TARGETS
 from rememberstack.spine.query_space import EXECUTED_TARGETS
@@ -4061,7 +4064,11 @@ def _plan_nodes(*, node: dict[str, Any]) -> Iterator[dict[str, Any]]:
 def test_mention_count_plan_keys_survivor_walk(corpus: _Corpus) -> None:
     """A browse count can walk only the seed named by each resolution."""
     with corpus.engine.begin() as connection:
+        database = connection.exec_driver_sql("SELECT current_database()").scalar_one()
+        role = connection.dialect.identifier_preparer.quote(query_role_name(database))
+        connection.exec_driver_sql(f"SET LOCAL ROLE {role}")
         connection.exec_driver_sql("SET LOCAL jit = off")
+        connection.exec_driver_sql("SET LOCAL work_mem = '16MB'")
         connection.exec_driver_sql("SET LOCAL join_collapse_limit = 1")
         connection.exec_driver_sql("SET LOCAL from_collapse_limit = 1")
         connection.exec_driver_sql("SET LOCAL max_parallel_workers_per_gather = 0")
