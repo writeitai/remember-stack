@@ -1,8 +1,7 @@
 """WP-2.6 acceptance: verdicts write the designed rows (restore/invalidate),
-merges apply reversibly, and the CLI drives the same paths."""
+the CLI drives the same paths, and the queue has no identity path (D166 §8.4)."""
 
 from collections.abc import Iterator
-import json
 from pathlib import Path
 from uuid import UUID
 from uuid import uuid4
@@ -42,7 +41,7 @@ class _FailingProfileRefresher(RecordingProfileRefresher):
         meter: CostMeterPort | None = None,
         call_key: str = "refresh_profile",
     ) -> None:
-        """Fail every post-commit merge projection repair."""
+        """Fail every post-commit profile refresh by entity."""
         del deployment_id, entity_ids, meter, call_key
         raise RuntimeError("provider unavailable")
 
@@ -62,11 +61,7 @@ class _FailingProfileRefresher(RecordingProfileRefresher):
 
 def _queue(*, engine: Engine) -> ReviewQueue:
     """Compose review behavior with an observable profile projection seam."""
-    return ReviewQueue(
-        identity_interval_s=60.0,
-        engine=engine,
-        profile_refresher=RecordingProfileRefresher(),
-    )
+    return ReviewQueue(engine=engine, profile_refresher=RecordingProfileRefresher())
 
 
 @pytest.fixture(scope="module")
@@ -131,31 +126,6 @@ def _entity(*, engine: Engine, name: str) -> UUID:
             {"e": entity_id, "d": _DEPLOYMENT_ID, "n": name},
         )
     return entity_id
-
-
-def _queued_merge(*, engine: Engine, survivor: UUID, absorbed: UUID) -> UUID:
-    """One pending merge_cluster item, as the clusterer would queue it."""
-    review_id = uuid4()
-    with engine.begin() as connection:
-        connection.execute(
-            text(
-                "INSERT INTO review_queue (review_id, deployment_id, item_kind,"
-                " candidate, blast_radius, confidence, expected_impact)"
-                " VALUES (:r, :d, 'merge_cluster', CAST(:c AS jsonb), 120, 0.5, 60)"
-            ),
-            {
-                "r": review_id,
-                "d": _DEPLOYMENT_ID,
-                "c": json.dumps(
-                    {
-                        "survivor_id": str(survivor),
-                        "absorbed_ids": [str(absorbed)],
-                        "trigger_lemma": "klein",
-                    }
-                ),
-            },
-        )
-    return review_id
 
 
 def _withdrawn_fact(*, engine: Engine) -> tuple[UUID, UUID]:
@@ -241,409 +211,10 @@ def test_open_withdrawn_guards_use_the_complete_fact_identity(
     ) == (relation_id,)
 
 
-def test_merge_verdict_performs_a_reversible_human_merge(
-    database_engine: Engine,
-) -> None:
-    """A merge verdict applies the merge with the same reversible mechanism
-    the clusterer uses — decided_by=human, snapshot kept, item closed."""
-    survivor = _entity(engine=database_engine, name="Robert Klein")
-    absorbed = _entity(engine=database_engine, name="R. Klein")
-    review_id = _queued_merge(
-        engine=database_engine, survivor=survivor, absorbed=absorbed
-    )
-    queue = _queue(engine=database_engine)
-    ranked = queue.pending(deployment_id=_DEPLOYMENT_ID)
-    assert [item.review_id for item in ranked] == [review_id]
-
-    events = queue.decide_merge(
-        deployment_id=_DEPLOYMENT_ID,
-        review_id=review_id,
-        verdict="merge",
-        reviewer="jiri",
-        note="same person, checked the emails",
-    )
-    (merge_id,) = events
-    with database_engine.connect() as connection:
-        merged = (
-            connection.execute(
-                text(
-                    "SELECT status::text AS status, merged_into FROM entities"
-                    " WHERE entity_id = :e"
-                ),
-                {"e": absorbed},
-            )
-            .mappings()
-            .one()
-        )
-        event = (
-            connection.execute(
-                text(
-                    "SELECT decided_by::text AS decided_by,"
-                    " pre_merge_membership_snapshot IS NOT NULL AS has_snapshot"
-                    " FROM merge_events WHERE merge_id = :m"
-                ),
-                {"m": merge_id},
-            )
-            .mappings()
-            .one()
-        )
-        review = (
-            connection.execute(
-                text(
-                    "SELECT status::text AS status, verdict::text AS verdict,"
-                    " assigned_to, result_decision_id FROM review_queue"
-                    " WHERE review_id = :r"
-                ),
-                {"r": review_id},
-            )
-            .mappings()
-            .one()
-        )
-    assert merged["status"] == "merged"
-    assert merged["merged_into"] == survivor
-    assert event["decided_by"] == "human"
-    assert event["has_snapshot"] is True
-    assert review["status"] == "accepted"
-    assert review["verdict"] == "merge"
-    assert review["assigned_to"] == "jiri"
-    assert review["result_decision_id"] == merge_id
-
-    # a retried IDENTICAL verdict is an idempotent no-op (a lost CLI
-    # response can re-send); a DIFFERENT verdict is refused:
-    assert (
-        queue.decide_merge(
-            deployment_id=_DEPLOYMENT_ID,
-            review_id=review_id,
-            verdict="merge",
-            reviewer="jiri",
-        )
-        == ()
-    )
-    with database_engine.connect() as connection:
-        event_count = connection.execute(
-            text("SELECT count(*) FROM merge_events")
-        ).scalar_one()
-    assert event_count == 1  # the retry minted nothing
-    with pytest.raises(ReviewDecisionError):
-        queue.decide_merge(
-            deployment_id=_DEPLOYMENT_ID,
-            review_id=review_id,
-            verdict="not_merge",
-            reviewer="jiri",
-        )
-
-
-def test_merge_rebuilds_survivor_from_the_full_redirect_closure(
-    database_engine: Engine,
-) -> None:
-    """Survivor aggregates the closure; absorbed keeps its current local profile."""
-    survivor = _entity(engine=database_engine, name="Robert Klein")
-    absorbed = _entity(engine=database_engine, name="R. Klein")
-    with database_engine.begin() as connection:
-        connection.execute(
-            text(
-                "INSERT INTO observations (observation_id, deployment_id,"
-                " subject_entity_id, statement, evidence_count, normalizer_version)"
-                " VALUES (:first, :deployment, :survivor, 'Robert lives in Prague',"
-                " 1, 'review-test'), (:second, :deployment, :absorbed,"
-                " 'R. Klein works at Acme', 1, 'review-test')"
-            ),
-            {
-                "first": uuid4(),
-                "second": uuid4(),
-                "deployment": _DEPLOYMENT_ID,
-                "survivor": survivor,
-                "absorbed": absorbed,
-            },
-        )
-    provider = FakeModelProvider()
-    refresher = EntityProfileRefresher(
-        identity_interval_s=60.0,
-        engine=database_engine,
-        model_provider=provider,
-        embedding_model="review-profile-test",
-    )
-    refresher.refresh_many(
-        deployment_id=_DEPLOYMENT_ID, entity_ids=(survivor, absorbed)
-    )
-    review_id = _queued_merge(
-        engine=database_engine, survivor=survivor, absorbed=absorbed
-    )
-    queue = ReviewQueue(
-        identity_interval_s=60.0, engine=database_engine, profile_refresher=refresher
-    )
-
-    queue.decide_merge(
-        deployment_id=_DEPLOYMENT_ID,
-        review_id=review_id,
-        verdict="merge",
-        reviewer="jiri",
-    )
-
-    with database_engine.connect() as connection:
-        profiles = {
-            entity_id: (status, summary, cached)
-            for entity_id, status, summary, cached in connection.execute(
-                text(
-                    "SELECT entity_id, status::text, profile_summary,"
-                    " num_nonnulls(profile_summary, embedding, embedding_model,"
-                    " embedding_input_policy_version, embedding_text_hash)"
-                    " FROM entities WHERE entity_id = ANY(:entity_ids)"
-                ),
-                {"entity_ids": [survivor, absorbed]},
-            )
-        }
-    assert profiles[survivor][0] == "active"
-    original_summary = profiles[survivor][1]
-    assert isinstance(original_summary, str)
-    assert set(original_summary.split("; ")) == {
-        "R. Klein works at Acme",
-        "Robert lives in Prague",
-    }
-    assert profiles[absorbed] == ("merged", "R. Klein works at Acme", 5)
-
-    # A lost response after the database verdict but before profile refresh is
-    # repairable by the identical retry without minting another merge event.
-    with database_engine.begin() as connection:
-        connection.execute(
-            text(
-                "UPDATE entities SET profile_summary = NULL, embedding = NULL,"
-                " embedding_model = NULL, embedding_input_policy_version = NULL,"
-                " embedding_text_hash = NULL WHERE entity_id = :entity"
-            ),
-            {"entity": survivor},
-        )
-    assert (
-        queue.decide_merge(
-            deployment_id=_DEPLOYMENT_ID,
-            review_id=review_id,
-            verdict="merge",
-            reviewer="jiri",
-        )
-        == ()
-    )
-    with database_engine.connect() as connection:
-        repaired = connection.execute(
-            text("SELECT profile_summary FROM entities WHERE entity_id = :entity"),
-            {"entity": survivor},
-        ).scalar_one()
-    assert repaired == original_summary
-
-
-def test_merge_resolves_a_stale_survivor_to_its_live_terminal_root(
-    database_engine: Engine,
-) -> None:
-    """A queued survivor may move; applying its proposal must not create a cycle."""
-    from rememberstack.spine.identity_merges import apply_merge
-
-    queued_survivor = _entity(engine=database_engine, name="Queued Survivor")
-    absorbed = _entity(engine=database_engine, name="Queued Target")
-    live_root = _entity(engine=database_engine, name="Live Root")
-    with database_engine.begin() as connection:
-        connection.execute(
-            text(
-                "INSERT INTO observations (observation_id, deployment_id,"
-                " subject_entity_id, statement, evidence_count, normalizer_version)"
-                " VALUES (:observation, :deployment, :entity, 'Target evidence',"
-                " 1, 'review-test')"
-            ),
-            {"observation": uuid4(), "deployment": _DEPLOYMENT_ID, "entity": absorbed},
-        )
-    review_id = _queued_merge(
-        engine=database_engine, survivor=queued_survivor, absorbed=absorbed
-    )
-    with database_engine.begin() as connection:
-        moved = apply_merge(
-            connection=connection,
-            deployment_id=_DEPLOYMENT_ID,
-            survivor_id=live_root,
-            absorbed_id=queued_survivor,
-            trigger_lemmas=[],
-            evidence={},
-            blast_radius=1,
-            decided_by="auto",
-        )
-    assert moved is not None
-    refresher = EntityProfileRefresher(
-        identity_interval_s=60.0,
-        engine=database_engine,
-        model_provider=FakeModelProvider(),
-        embedding_model="review-profile-test",
-    )
-
-    ReviewQueue(
-        identity_interval_s=60.0, engine=database_engine, profile_refresher=refresher
-    ).decide_merge(
-        deployment_id=_DEPLOYMENT_ID,
-        review_id=review_id,
-        verdict="merge",
-        reviewer="jiri",
-    )
-
-    with database_engine.connect() as connection:
-        roots = {
-            UUID(str(entity_id)): UUID(str(root_id))
-            for entity_id, root_id in connection.execute(
-                text(
-                    "SELECT entity_id, survivor_entity_id"
-                    " FROM v_memory_entity_survivor"
-                    " WHERE deployment_id = :deployment"
-                ),
-                {"deployment": _DEPLOYMENT_ID},
-            )
-        }
-        summary = connection.execute(
-            text("SELECT profile_summary FROM entities WHERE entity_id = :entity"),
-            {"entity": live_root},
-        ).scalar_one()
-    assert roots[queued_survivor] == live_root
-    assert roots[absorbed] == live_root
-    assert roots[live_root] == live_root
-    assert summary == "Target evidence"
-
-
-def test_merge_rejects_a_target_absorbed_by_another_cluster(
-    database_engine: Engine,
-) -> None:
-    """A stale blast radius cannot silently swallow a target's newer cluster."""
-    from rememberstack.spine.identity_merges import apply_merge
-
-    survivor = _entity(engine=database_engine, name="Review Survivor")
-    absorbed = _entity(engine=database_engine, name="Review Target")
-    competing_root = _entity(engine=database_engine, name="Competing Root")
-    review_id = _queued_merge(
-        engine=database_engine, survivor=survivor, absorbed=absorbed
-    )
-    with database_engine.begin() as connection:
-        moved = apply_merge(
-            connection=connection,
-            deployment_id=_DEPLOYMENT_ID,
-            survivor_id=competing_root,
-            absorbed_id=absorbed,
-            trigger_lemmas=[],
-            evidence={},
-            blast_radius=1,
-            decided_by="auto",
-        )
-    assert moved is not None
-
-    with pytest.raises(ReviewDecisionError, match="no longer active"):
-        _queue(engine=database_engine).decide_merge(
-            deployment_id=_DEPLOYMENT_ID,
-            review_id=review_id,
-            verdict="merge",
-            reviewer="jiri",
-        )
-    with database_engine.connect() as connection:
-        status = connection.execute(
-            text("SELECT status::text FROM review_queue WHERE review_id = :review"),
-            {"review": review_id},
-        ).scalar_one()
-    assert status == "pending"
-
-
-def test_merge_rejects_a_survivor_retired_after_review_was_queued(
-    database_engine: Engine,
-) -> None:
-    """A stale review cannot redirect an active entity into a retired root."""
-    survivor = _entity(engine=database_engine, name="Retired Survivor")
-    absorbed = _entity(engine=database_engine, name="Still Active Target")
-    review_id = _queued_merge(
-        engine=database_engine, survivor=survivor, absorbed=absorbed
-    )
-    with database_engine.begin() as connection:
-        connection.execute(
-            text("UPDATE entities SET status = 'retired' WHERE entity_id = :entity"),
-            {"entity": survivor},
-        )
-
-    with pytest.raises(ReviewDecisionError, match="no valid terminal redirect"):
-        _queue(engine=database_engine).decide_merge(
-            deployment_id=_DEPLOYMENT_ID,
-            review_id=review_id,
-            verdict="merge",
-            reviewer="jiri",
-        )
-
-    with database_engine.connect() as connection:
-        state = connection.execute(
-            text(
-                "SELECT review.status::text, entity.status::text"
-                " FROM review_queue review CROSS JOIN entities entity"
-                " WHERE review.review_id = :review AND entity.entity_id = :entity"
-            ),
-            {"review": review_id, "entity": absorbed},
-        ).one()
-    assert tuple(state) == ("pending", "active")
-
-
-def test_committed_verdict_reports_profile_failure_and_repairs_on_retry(
-    database_engine: Engine,
-) -> None:
-    """The CLI-facing error says the verdict is durable and retry is repair."""
-    survivor = _entity(engine=database_engine, name="Durable Survivor")
-    absorbed = _entity(engine=database_engine, name="Durable Target")
-    review_id = _queued_merge(
-        engine=database_engine, survivor=survivor, absorbed=absorbed
-    )
-    failing = ReviewQueue(
-        identity_interval_s=60.0,
-        engine=database_engine,
-        profile_refresher=_FailingProfileRefresher(),
-    )
-
-    with pytest.raises(ReviewDecisionError, match="verdict is durable"):
-        failing.decide_merge(
-            deployment_id=_DEPLOYMENT_ID,
-            review_id=review_id,
-            verdict="merge",
-            reviewer="jiri",
-        )
-
-    repaired = RecordingProfileRefresher()
-    events = ReviewQueue(
-        identity_interval_s=60.0, engine=database_engine, profile_refresher=repaired
-    ).decide_merge(
-        deployment_id=_DEPLOYMENT_ID,
-        review_id=review_id,
-        verdict="merge",
-        reviewer="jiri",
-    )
-    assert events == ()
-    assert set(repaired.entity_ids) == {survivor, absorbed}
-    with database_engine.connect() as connection:
-        event_count = connection.execute(
-            text("SELECT count(*) FROM merge_events WHERE absorbed_id = :entity"),
-            {"entity": absorbed},
-        ).scalar_one()
-    assert event_count == 1
-
-
-def test_not_merge_closes_without_touching_entities(database_engine: Engine) -> None:
-    """A not_merge verdict records the rejection and merges nothing."""
-    survivor = _entity(engine=database_engine, name="Jan Novak")
-    absorbed = _entity(engine=database_engine, name="Jana Novakova")
-    review_id = _queued_merge(
-        engine=database_engine, survivor=survivor, absorbed=absorbed
-    )
-    queue = _queue(engine=database_engine)
-    events = queue.decide_merge(
-        deployment_id=_DEPLOYMENT_ID,
-        review_id=review_id,
-        verdict="not_merge",
-        reviewer="jiri",
-    )
-    assert events == ()
-    with database_engine.connect() as connection:
-        merged = connection.execute(
-            text("SELECT count(*) FROM entities WHERE status = 'merged'")
-        ).scalar_one()
-        status = connection.execute(
-            text("SELECT status::text FROM review_queue WHERE review_id = :r"),
-            {"r": review_id},
-        ).scalar_one()
-    assert merged == 0
-    assert status == "rejected"
+def test_the_review_queue_has_no_identity_path() -> None:
+    """D166 §8.4, §13: merge-cluster verdicts are removed; identity is decided
+    by the job and by explicit pair decisions, never through review."""
+    assert not hasattr(ReviewQueue, "decide_merge")
 
 
 def test_restore_support_writes_the_currency_event_and_recounts(
@@ -653,11 +224,7 @@ def test_restore_support_writes_the_currency_event_and_recounts(
     the claim current again, the fact's support recounted."""
     relation, claim_id = _withdrawn_fact(engine=database_engine)
     profile_refresher = RecordingProfileRefresher()
-    queue = ReviewQueue(
-        identity_interval_s=60.0,
-        engine=database_engine,
-        profile_refresher=profile_refresher,
-    )
+    queue = ReviewQueue(engine=database_engine, profile_refresher=profile_refresher)
     review_id = queue.flag_support_withdrawn(
         deployment_id=_DEPLOYMENT_ID,
         fact_kind="relation",
@@ -711,9 +278,7 @@ def test_committed_support_verdict_reports_failure_and_repairs_on_retry(
         diff={},
     )
     failing = ReviewQueue(
-        identity_interval_s=60.0,
-        engine=database_engine,
-        profile_refresher=_FailingProfileRefresher(),
+        engine=database_engine, profile_refresher=_FailingProfileRefresher()
     )
     with pytest.raises(ReviewDecisionError, match="verdict is durable"):
         failing.decide_support_withdrawn(
@@ -725,7 +290,7 @@ def test_committed_support_verdict_reports_failure_and_repairs_on_retry(
 
     repaired = RecordingProfileRefresher()
     ReviewQueue(
-        identity_interval_s=60.0, engine=database_engine, profile_refresher=repaired
+        engine=database_engine, profile_refresher=repaired
     ).decide_support_withdrawn(
         deployment_id=_DEPLOYMENT_ID,
         review_id=review_id,
@@ -751,11 +316,7 @@ def test_invalidate_fact_retires_it_with_a_recorded_adjudication(
     """invalidate_fact: the fact leaves the current layer, adjudicated."""
     relation, claim_id = _withdrawn_fact(engine=database_engine)
     profile_refresher = RecordingProfileRefresher()
-    queue = ReviewQueue(
-        identity_interval_s=60.0,
-        engine=database_engine,
-        profile_refresher=profile_refresher,
-    )
+    queue = ReviewQueue(engine=database_engine, profile_refresher=profile_refresher)
     review_id = queue.flag_support_withdrawn(
         deployment_id=_DEPLOYMENT_ID,
         fact_kind="relation",
@@ -806,9 +367,7 @@ def test_terminal_review_verdicts_rebuild_then_clear_published_profiles(
         model_provider=provider,
         embedding_model="review-profile-test",
     )
-    queue = ReviewQueue(
-        identity_interval_s=60.0, engine=database_engine, profile_refresher=refresher
-    )
+    queue = ReviewQueue(engine=database_engine, profile_refresher=refresher)
     restore_id = queue.flag_support_withdrawn(
         deployment_id=_DEPLOYMENT_ID,
         fact_kind="relation",

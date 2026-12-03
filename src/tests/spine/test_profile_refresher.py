@@ -18,6 +18,8 @@ from sqlalchemy.engine import Engine
 from sqlalchemy.exc import OperationalError
 
 from rememberstack.adapters.testing import FakeModelProvider
+from rememberstack.core.embedding_input_policy import embedding_text_hash
+from rememberstack.core.entity_profile_input import entity_profile_embedding_input
 from rememberstack.model import DeploymentBootstrapInput
 from rememberstack.model import EmbeddingRequest
 from rememberstack.model import EmbeddingResponse
@@ -372,12 +374,13 @@ def test_relation_prose_is_salient_for_both_endpoints(database_engine: Engine) -
     assert len(provider.embedded_texts) == 2
 
 
-def test_merged_member_relation_profile_keeps_its_local_name(
+def test_merged_rows_keep_no_profile_and_cost_no_provider_call(
     database_engine: Engine,
 ) -> None:
-    """nDR member prose does not rewrite its endpoint to the active survivor."""
+    """D166 §13, §15 item 14: a merged row's profile columns are cleared
+    without an embedding call, and the active root's profile input is the
+    closure-aggregated one, rendered exactly as before."""
     employer = uuid4()
-    relation_id = uuid4()
     with database_engine.begin() as connection:
         connection.execute(
             text(
@@ -386,24 +389,26 @@ def test_merged_member_relation_profile_keeps_its_local_name(
             ),
             {"survivor": _FIRST_ENTITY},
         )
+        # a stale member-local profile left from before D166
         connection.execute(
             text(
-                " UPDATE entities SET canonical_name = 'R. Klein',"
-                " status = 'merged', merged_into = :survivor"
+                "UPDATE entities SET canonical_name = 'R. Klein',"
+                " status = 'merged', merged_into = :survivor,"
+                " profile_summary = 'R. Klein works for Acme'"
                 " WHERE entity_id = :member"
             ),
             {"survivor": _FIRST_ENTITY, "member": _SECOND_ENTITY},
         )
         connection.execute(
             text(
-                " INSERT INTO entities (entity_id, deployment_id, canonical_name,"
+                "INSERT INTO entities (entity_id, deployment_id, canonical_name,"
                 " normalized_name) VALUES (:employer, :deployment, 'Acme', 'acme')"
             ),
             {"employer": employer, "deployment": _DEPLOYMENT_ID},
         )
         connection.execute(
             text(
-                " INSERT INTO relations (relation_id, deployment_id,"
+                "INSERT INTO relations (relation_id, deployment_id,"
                 " subject_entity_id, predicate, object_entity_id, evidence_count,"
                 " normalizer_version) VALUES (:relation, :deployment, :member,"
                 " 'works_for', :employer, 1, 'profile-test')"
@@ -411,94 +416,73 @@ def test_merged_member_relation_profile_keeps_its_local_name(
             {
                 "member": _SECOND_ENTITY,
                 "employer": employer,
-                "relation": relation_id,
-                "deployment": _DEPLOYMENT_ID,
-            },
-        )
-
-    results = EntityProfileRefresher(
-        identity_interval_s=60.0,
-        engine=database_engine,
-        model_provider=FakeModelProvider(),
-        embedding_model="profile-embed-test",
-    ).refresh_many(
-        deployment_id=_DEPLOYMENT_ID, entity_ids=(_FIRST_ENTITY, _SECOND_ENTITY)
-    )
-
-    facts = {result.entity_id: result.salient_facts for result in results}
-    assert facts[_FIRST_ENTITY] == ("Robert Klein works for Acme",)
-    assert facts[_SECOND_ENTITY] == ("R. Klein works for Acme",)
-
-
-def test_merged_sibling_relation_profiles_keep_both_local_names(
-    database_engine: Engine,
-) -> None:
-    """A sibling endpoint never renders as the shared outer survivor."""
-    sibling = uuid4()
-    with database_engine.begin() as connection:
-        connection.execute(
-            text(
-                "UPDATE entities SET canonical_name = 'Survivor'"
-                " WHERE entity_id = :survivor"
-            ),
-            {"survivor": _FIRST_ENTITY},
-        )
-        connection.execute(
-            text(
-                "UPDATE entities SET canonical_name = 'Alice', status = 'merged',"
-                " merged_into = :survivor WHERE entity_id = :member"
-            ),
-            {"survivor": _FIRST_ENTITY, "member": _SECOND_ENTITY},
-        )
-        connection.execute(
-            text(
-                "INSERT INTO entities (entity_id, deployment_id, canonical_name,"
-                " normalized_name, status, merged_into) VALUES (:sibling,"
-                " :deployment, 'Bob', 'bob', 'merged', :survivor)"
-            ),
-            {
-                "sibling": sibling,
-                "deployment": _DEPLOYMENT_ID,
-                "survivor": _FIRST_ENTITY,
-            },
-        )
-        connection.execute(
-            text(
-                "INSERT INTO relations (relation_id, deployment_id,"
-                " subject_entity_id, predicate, object_entity_id, evidence_count,"
-                " normalizer_version) VALUES (:relation, :deployment, :member,"
-                " 'works_for', :sibling, 1, 'profile-test')"
-            ),
-            {
                 "relation": uuid4(),
                 "deployment": _DEPLOYMENT_ID,
-                "member": _SECOND_ENTITY,
-                "sibling": sibling,
             },
         )
-
-    results = EntityProfileRefresher(
+    provider = FakeModelProvider()
+    refresher = EntityProfileRefresher(
         identity_interval_s=60.0,
         engine=database_engine,
-        model_provider=FakeModelProvider(),
+        model_provider=provider,
         embedding_model="profile-embed-test",
-    ).refresh_many(deployment_id=_DEPLOYMENT_ID, entity_ids=(_SECOND_ENTITY, sibling))
-
-    facts = {result.entity_id: result.salient_facts for result in results}
-    assert facts[_SECOND_ENTITY] == ("Alice works for Bob",)
-    assert facts[sibling] == ("Alice works for Bob",)
-    assert all(
-        "Survivor" not in fact
-        for entity_id in (_SECOND_ENTITY, sibling)
-        for member_facts in (facts[entity_id],)
-        for fact in member_facts
     )
+
+    member_only = refresher.refresh_many(
+        deployment_id=_DEPLOYMENT_ID, entity_ids=(_SECOND_ENTITY,)
+    )
+    assert provider.embedded_texts == [
+        "ENTITY: Robert Klein\nPROFILE: Robert Klein works for Acme\n"
+        "SALIENT FACTS:\n- Robert Klein works for Acme"
+    ]  # only the root it redirects into is embedded
+    results = {result.entity_id: result for result in member_only}
+    assert results[_SECOND_ENTITY].updated is True
+    assert results[_SECOND_ENTITY].has_evidence is False
+    assert results[_SECOND_ENTITY].salient_facts == ()
+    assert results[_FIRST_ENTITY].salient_facts == ("Robert Klein works for Acme",)
+
+    with database_engine.connect() as connection:
+        stored = {
+            UUID(str(entity_id)): (cached, text_hash)
+            for entity_id, cached, text_hash in connection.execute(
+                text(
+                    "SELECT entity_id, num_nonnulls(profile_summary, embedding,"
+                    " embedding_model, embedding_input_policy_version,"
+                    " embedding_text_hash), embedding_text_hash FROM entities"
+                    " WHERE entity_id = ANY(:ids)"
+                ),
+                {"ids": [_FIRST_ENTITY, _SECOND_ENTITY]},
+            )
+        }
+    assert stored[_SECOND_ENTITY] == (0, None)
+    assert stored[_FIRST_ENTITY][1] == embedding_text_hash(
+        entity_profile_embedding_input(
+            canonical_name="Robert Klein",
+            profile_summary="Robert Klein works for Acme",
+            salient_facts=("Robert Klein works for Acme",),
+        )
+    )
+
+    # a repeat refresh is a no-op and still makes no call for the merged row
+    again = refresher.refresh_many(
+        deployment_id=_DEPLOYMENT_ID, entity_ids=(_SECOND_ENTITY, _FIRST_ENTITY)
+    )
+    assert all(result.updated is False for result in again)
+    assert len(provider.embedded_texts) == 1
+    assert (
+        refresher.refresh(
+            deployment_id=_DEPLOYMENT_ID, entity_id=_SECOND_ENTITY
+        ).has_evidence
+        is False
+    )
+    assert len(provider.embedded_texts) == 1
 
 
 def test_refresh_targets_include_nested_redirect_intermediates(
     database_engine: Engine,
 ) -> None:
-    """Raw fact repair fans out through every retained merged profile to root."""
+    """Raw fact repair fans out through every merged intermediate to the root
+    (merged rows are cleared, the root is rebuilt)."""
     root = uuid4()
     with database_engine.begin() as connection:
         connection.execute(
@@ -624,7 +608,8 @@ def test_backfill_batches_active_entities_and_debounces_on_retry(
 def test_backfill_keyset_pages_every_clusterable_entity(
     database_engine: Engine,
 ) -> None:
-    """A one-row cursor advances through active and merged ids, then terminates."""
+    """A one-row cursor advances through active and merged ids, then
+    terminates; merged rows are only cleared, never embedded."""
     with database_engine.begin() as connection:
         connection.execute(
             text(

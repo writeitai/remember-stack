@@ -100,15 +100,9 @@ document forget (D159): there is no forget record, sweep or re-ingest guard for
 principals. A person-grain forget target is required before this is offered as
 an erasure guarantee, and is the next slice.
 
-D166 (2026-12-02) reuses these rows to attribute explicit identity decisions:
-`resolution_exclusions.principal_id` and `merge_events.principal_id` reference
-`ingest_principals (deployment_id, principal_id)` with the same
-`ON DELETE SET NULL (principal_id)`, so deleting a principal also nulls its
-explicit cannot-links' and merges' attribution and keeps the decisions. They
-take the principal from the same header pair under the same §2.3 trust rule. The
-same gap applies to them. No engine path deletes principals; a raw `DELETE`
-cascades into them outside D166's identity lock order and may end in `40P01`,
-to be retried by its caller (D166 design §8.4).
+D166's explicit identity decisions do not use these rows: since the
+2026-12-03 simplification they record no attribution (D166 design §8.4,
+§16), so principals are referenced only by ingest versions.
 
 ### 2.6 Compatibility
 

@@ -19,6 +19,7 @@ from sqlalchemy import text
 from sqlalchemy.engine import make_url
 
 from remember.mcp_tools import OPEN_QUERY_TOOL_NAMES
+from rememberstack.adapters import OpenRouterSettings
 from rememberstack.core import CONSUMPTION_SKILL_VERSION
 from rememberstack.core import render_consumption_skill
 from rememberstack.core.open_query_prose import CORRECT_FACTS_CURRENT_SQL
@@ -1260,6 +1261,7 @@ def test_selfhost_api_shares_kill_switches_audit_and_e1_embed_gate(
         artifact_store=store,  # type: ignore[arg-type]
         corpusfs_store=store,  # type: ignore[arg-type]
         model_provider=FakeModelProvider(),  # type: ignore[arg-type]
+        model_provider_settings=OpenRouterSettings(api_key="unused"),
     )
 
     captured: list[OpenQueryFacade] = []

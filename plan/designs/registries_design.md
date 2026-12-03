@@ -884,18 +884,16 @@ hub merge and may proceed automatically.
 **Reversal is explicit.** An applied merge is never split automatically. An explicit
 unmerge (HTTP, CLI or MCP, by an agent or a person) replays the merge's snapshot and records
 an explicit cannot-link between its survivor and absorbed entity; a "keep apart" pair
-decision records an explicit cannot-link between the two named entities and, when they share
-one entity, reverses the merge on the path between them — an automatic one first, then the
-newest — without a link between that merge's two sides (D166 design §8.4). Either way the
+decision records an explicit cannot-link between the two named entities, and when they are
+already one merged entity it is refused (`already_merged`), naming the merges on the path
+between them so the caller unmerges the one it chooses (D166 design §8.4). Either way the
 job does not re-merge what was undone, and the newest explicit decision wins over every
 automatic one.
 
-**Consolidate the merged facts.** A merge only redirects the absorbed entity; its facts
-were adjudicated without ever seeing the survivor's. Each merge therefore re-places the
-smaller side's current facts against the other side through ordinary fact adjudication:
-a duplicate folds into its equivalent (its evidence moves over), and an old state left
-open beside a newer one ("lives in Boston" beside "moved to Denver in June 2023") is
-closed at the newer state's known start. Unmerge replays this backwards.
+**Merged facts are not consolidated.** A merge only redirects the absorbed entity; facts
+the two sides had before it stay as adjudicated, so a survivor can show a duplicate fact
+twice or an old open state beside a newer one. Evidence arriving after the merge is placed
+against the whole merged closure (D166 design §14).
 
 Auto-merge is on by default: recognition is allowed to split when unsure (D167) precisely
 because this process merges later.
@@ -930,8 +928,8 @@ the ability to correct it:
   and both SDKs — lists recent merges, unmerges one, and records an explicit pair decision
   (merge, or keep apart)
   ([design §10.1](periodic_identity_convergence_design.md#101-agent-surface-d136-d141-d154)).
-  Each is recorded as `decided_by = human` — the stored label for an explicit decision
-  recorded by a principal — with the caller's principal; the newest
+  Each is recorded as `decided_by = human` — the stored label for an explicit decision,
+  with no attribution of the caller; the newest
   explicit decision wins, and automatic decisions never overwrite one. Every action
   appends a reversible record.
 
@@ -980,9 +978,8 @@ the ability to correct it:
   recorded with the served model and question version, and re-measured when either changes
   ([design §11](periodic_identity_convergence_design.md#11-calibration-d22)).
 - **Reversibility is an invariant:** any automated decision must be undoable by replaying lineage
-  or by explicit unmerge; what an undo cannot restore is recorded, not queued for review — the
-  kept cross-identity supersessions on the reversal event and consolidation steps with
-  `reversal_result = kept` (D166).
+  or by explicit unmerge; what an undo cannot restore is left as decided, not queued for review —
+  cross-identity supersessions stay closed (D166).
 
 ## 11. Open spikes (do before committing numbers)
 
@@ -991,9 +988,8 @@ the ability to correct it:
 2. **LLM canonical-form consistency on inflected proper nouns + D-M phonetic recall** on declined names (no end-to-end
    Czech ER benchmark exists).
 3. **Un-merge → bi-temporal supersession ripple** — relation validity windows closed across a
-   merged identity are not re-adjudicated on un-merge: D166 records them on the unmerge's
-   reversal event (`kept_supersessions`) instead of raising review items. Measure how often
-   such a kept closure is wrong (this is where silent supersession failure lives; coordinate
+   merged identity are not re-adjudicated on un-merge: D166 leaves them as decided, with no
+   record and no review item. Measure how often such a kept closure is wrong (this is where silent supersession failure lives; coordinate
    with E2 Selection's change-of-state never-drop safeguard, D25/D35).
 4. **Scale load-test** real mentions-per-doc, GIN index sizes, monthly RANGE cadence, static HASH
    child count (64 is the starting point), and streaming throughput on a corpus slice (sized

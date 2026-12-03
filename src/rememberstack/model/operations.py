@@ -142,20 +142,52 @@ class ProcessingLayersReport(BaseModel):
     gaps: dict[str, int] = Field(default_factory=dict)
 
 
+class IdentityRemaining(BaseModel):
+    """D166 §10: the identity check requests that keep a deployment from being
+    settled: still workable, or parked until released."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    unparked: int = Field(ge=0)
+    parked: int = Field(ge=0)
+
+
+class IdentityGeneration(BaseModel):
+    """D166 §4.1: the recorded target generation beside this process's own."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    #: The recorded target, or None before any setup recorded one.
+    target: str | None
+    #: When the target's seed completed; None while it is in progress.
+    seeded_at: UTCDateTime | None
+    this_process: str
+
+
+class IdentityGuardRefusals(BaseModel):
+    """D166 §8.3: current guard refusals, counted by the guard that refused."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    hub: int = Field(ge=0)
+    closure: int = Field(ge=0)
+
+
 class IdentityConvergenceStatus(BaseModel):
-    """D166: the needs-identity-check set an operator watches."""
+    """D166: the identity work an operator watches (§10)."""
 
     model_config = ConfigDict(frozen=True, extra="forbid")
 
     #: Requests waiting for an identity check, parked ones included.
     requests: int = Field(ge=0)
-    #: Unparked requests whose backoff has passed (taken by the next run).
-    due: int = Field(ge=0)
-    #: Requests parked after repeated failures; released by a profile change
-    #: or ``remember ops converge-identities --retry-parked``.
-    parked: int = Field(ge=0)
     #: Age in seconds of the oldest request, or None when the set is empty.
     oldest_request_age_s: float | None = Field(default=None, ge=0)
+    remaining: IdentityRemaining
+    #: Remaining rows per stable ``last_error_code``, for example an outage
+    #: whose route does not serve the pinned release.
+    error_codes: dict[str, int]
+    generation: IdentityGeneration
+    current_guard_refusals: IdentityGuardRefusals
 
 
 class OperationalReport(BaseModel):

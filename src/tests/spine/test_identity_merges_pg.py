@@ -1,4 +1,4 @@
-"""Reversible merges: snapshot replay and the un-merge ripple (D21, registries §11.3).
+"""Reversible merges: snapshot replay and closures across an unmerge (D21, D166 §8.4).
 
 The merge and unmerge machinery moved to ``spine/identity_merges.py`` with D166;
 these proofs keep it covered.
@@ -7,12 +7,13 @@ The spike scenario: two entities are merged; a supersession is adjudicated
 under the merged identity across what were originally two different
 endpoints; the merge is reversed. The findings these tests lock:
 identity-set blocking makes the merged identity's history one person's
-history; a cross-identity closure survives un-merge UNCLOSED-BY-MAGIC but
-flagged for review — never silently reopened, never silently kept.
+history; a cross-identity closure survives un-merge as decided — never
+silently reopened — with no record and no review item (D166 §8.4, §13).
 """
 
 from collections.abc import Iterator
 from pathlib import Path
+from typing import Any
 from uuid import UUID
 from uuid import uuid4
 
@@ -21,16 +22,21 @@ from alembic.config import Config
 from pydantic import ValidationError
 import pytest
 from sqlalchemy import create_engine
+from sqlalchemy import event
 from sqlalchemy import text
 from sqlalchemy.engine import Engine
 
+from rememberstack.adapters.testing import FakeModelProvider
 from rememberstack.adapters.testing import RecordingProfileRefresher
 from rememberstack.model import DeploymentBootstrapInput
+from rememberstack.model import MergeApplicationError
 from rememberstack.model import UnmergeError
 from rememberstack.spine import DeploymentBootstrapper
+from rememberstack.spine import EntityProfileRefresher
 from rememberstack.spine.entity_registry import normalized_lemma
 from rememberstack.spine.identity_merges import apply_merge
 from rememberstack.spine.identity_merges import unmerge
+from rememberstack.spine.identity_merges import UnmergeResult
 from rememberstack.spine.settings import load_database_settings
 from tests.database_reset import reset_database
 
@@ -164,7 +170,33 @@ def _relation(
     return UUID(case.apply(app=app)["fact_id"])
 
 
-def test_merged_identity_blocks_across_endpoints_and_unmerge_flags_the_ripple(
+def _reversal_evidence(*, engine: Engine, reversal_id: UUID) -> dict[str, Any]:
+    """The evidence recorded on one reversal event."""
+    with engine.connect() as connection:
+        return connection.execute(
+            text("SELECT evidence FROM merge_events WHERE merge_id = :m"),
+            {"m": reversal_id},
+        ).scalar_one()
+
+
+def _review_rows(*, engine: Engine) -> int:
+    with engine.connect() as connection:
+        return connection.execute(
+            text("SELECT count(*) FROM review_queue")
+        ).scalar_one()
+
+
+def _unmerge(*, engine: Engine, merge_id: UUID) -> UnmergeResult:
+    return unmerge(
+        engine=engine,
+        profile_refresher=RecordingProfileRefresher(),
+        deployment_id=_DEPLOYMENT_ID,
+        merge_id=merge_id,
+        identity_interval_s=60.0,
+    )
+
+
+def test_merged_identity_blocks_across_endpoints_and_unmerge_keeps_the_closure(
     database_engine: Engine,
 ) -> None:
     """The full spike scenario, end to end."""
@@ -192,9 +224,7 @@ def test_merged_identity_blocks_across_endpoints_and_unmerge_flags_the_ripple(
 
     # under the MERGED identity, a new employer for the survivor supersedes
     # the absorbed endpoint's spell — identity-set blocking finds it:
-    new_spell = _relation(
-        engine=database_engine, subject=canonical, object_=newco, prior=old_spell
-    )
+    _relation(engine=database_engine, subject=canonical, object_=newco, prior=old_spell)
     with database_engine.connect() as connection:
         closed = connection.execute(
             text("SELECT valid_until FROM relations WHERE relation_id = :r"),
@@ -203,94 +233,35 @@ def test_merged_identity_blocks_across_endpoints_and_unmerge_flags_the_ripple(
     assert closed is not None  # the merged identity closed the old spell
 
     # the un-merge: the closure crossed what are now two different people —
-    # flagged for review, NEVER silently reopened or silently kept:
-    unmerge(
-        engine=database_engine,
-        profile_refresher=RecordingProfileRefresher(),
-        deployment_id=_DEPLOYMENT_ID,
-        merge_id=merge_id,
-    )
+    # kept as decided, never silently reopened:
+    result = _unmerge(engine=database_engine, merge_id=merge_id)
     with database_engine.connect() as connection:
         still_closed = connection.execute(
             text("SELECT valid_until FROM relations WHERE relation_id = :r"),
             {"r": old_spell},
         ).scalar_one()
-        flagged = (
-            connection.execute(
-                text("SELECT item_kind::text AS item_kind, candidate FROM review_queue")
-            )
-            .mappings()
-            .all()
-        )
     assert still_closed is not None  # no silent reopen
-    (item,) = flagged
-    assert item["item_kind"] == "split_cluster"
-    assert item["candidate"]["reason"] == "unmerge_supersession_ripple"
-    assert item["candidate"]["closed_relation_id"] == str(old_spell)
-    assert item["candidate"]["superseding_relation_id"] == str(new_spell)
-    assert "unmerge_event_id" in item["candidate"]  # full provenance card
-
-
-def test_same_identity_closures_do_not_ripple(database_engine: Engine) -> None:
-    """Codex review: a closure whose BOTH endpoints are the survivor survives
-    the un-merge of that survivor's pair without a flag — only closures that
-    STRADDLE the split identities ripple."""
-    survivor = _entity(engine=database_engine, name="Alice")
-    variant = _entity(engine=database_engine, name="A. Nova")
-    a_co = _entity(engine=database_engine, name="ACo")
-    b_co = _entity(engine=database_engine, name="BCo")
-
-    # merge FIRST, then a same-endpoint (survivor/survivor) job change:
-    with database_engine.begin() as connection:
-        merge_id = apply_merge(
-            connection=connection,
-            deployment_id=_DEPLOYMENT_ID,
-            survivor_id=survivor,
-            absorbed_id=variant,
-            trigger_lemmas=[],
-            evidence={},
-            blast_radius=1,
-            decided_by="auto",
-        )
-    assert merge_id is not None
-    first = _relation(engine=database_engine, subject=survivor, object_=a_co)
-    _relation(engine=database_engine, subject=survivor, object_=b_co, prior=first)
-
-    unmerge(
-        engine=database_engine,
-        profile_refresher=RecordingProfileRefresher(),
-        deployment_id=_DEPLOYMENT_ID,
-        merge_id=merge_id,
+    evidence = _reversal_evidence(
+        engine=database_engine, reversal_id=result.reversal_id
     )
-
-    with database_engine.connect() as connection:
-        flags = connection.execute(
-            text("SELECT count(*) FROM review_queue")
-        ).scalar_one()
-        closure = connection.execute(
-            text(
-                "SELECT count(*) FROM relations"
-                " WHERE valid_until IS NOT NULL AND subject_entity_id = :s"
-            ),
-            {"s": survivor},
-        ).scalar_one()
-    assert closure == 1  # the same-endpoint closure survives, untouched
-    assert flags == 0  # and never ripples
+    assert evidence == {"decision": "unmerge", "unmerge_of": str(merge_id)}
+    assert _review_rows(engine=database_engine) == 0  # no review item
 
 
-def test_nested_split_members_are_flagged(database_engine: Engine) -> None:
-    """Codex review: unmerging B -> A flags a closure whose far side sits on
-    C (merged into B) — the ripple scan walks the FULL post-split closures."""
-    a = _entity(engine=database_engine, name="A Root")
-    b = _entity(engine=database_engine, name="B Mid")
-    c = _entity(engine=database_engine, name="C Leaf")
-    oldco = _entity(engine=database_engine, name="OldCo2")
-    newco = _entity(engine=database_engine, name="NewCo2")
-
-    # C's spell exists; C merges into B, then B merges into A:
+def test_interior_unmerge_detaches_only_the_absorbed_subtree(
+    database_engine: Engine,
+) -> None:
+    """§8.4: unmerging an interior merge (C into B, then B into A) splits C
+    off and keeps B in A; the closure of C's spell by A's survives as
+    decided."""
+    a = _entity(engine=database_engine, name="A Top")
+    b = _entity(engine=database_engine, name="B Middle")
+    c = _entity(engine=database_engine, name="C Bottom")
+    oldco = _entity(engine=database_engine, name="OldCo3")
+    newco = _entity(engine=database_engine, name="NewCo3")
     c_spell = _relation(engine=database_engine, subject=c, object_=oldco)
     with database_engine.begin() as connection:
-        apply_merge(
+        cb_merge = apply_merge(
             connection=connection,
             deployment_id=_DEPLOYMENT_ID,
             survivor_id=b,
@@ -300,7 +271,7 @@ def test_nested_split_members_are_flagged(database_engine: Engine) -> None:
             blast_radius=1,
             decided_by="auto",
         )
-        ba_merge = apply_merge(
+        apply_merge(
             connection=connection,
             deployment_id=_DEPLOYMENT_ID,
             survivor_id=a,
@@ -310,39 +281,35 @@ def test_nested_split_members_are_flagged(database_engine: Engine) -> None:
             blast_radius=1,
             decided_by="auto",
         )
-    assert ba_merge is not None
-
-    # under the A=B=C identity, A's new employer closes C's spell (the
-    # fully-recursive identity block finds the nested member):
+    assert cb_merge is not None
     _relation(engine=database_engine, subject=a, object_=newco, prior=c_spell)
+
+    _unmerge(engine=database_engine, merge_id=cb_merge)
+
     with database_engine.connect() as connection:
         closed = connection.execute(
             text("SELECT valid_until FROM relations WHERE relation_id = :r"),
             {"r": c_spell},
         ).scalar_one()
-    assert closed is not None  # the nested member WAS visible to the block
-
-    # unmerging B -> A: the A-side closure straddles into the B-subtree
-    # (C included) — flagged even though neither endpoint equals B:
-    unmerge(
-        engine=database_engine,
-        profile_refresher=RecordingProfileRefresher(),
-        deployment_id=_DEPLOYMENT_ID,
-        merge_id=ba_merge,
-    )
+    assert closed is not None  # no silent reopen
     with database_engine.connect() as connection:
-        flagged = connection.execute(
-            text(
-                "SELECT candidate->>'closed_relation_id' FROM review_queue"
-                " WHERE item_kind = 'split_cluster'"
+        states = {
+            UUID(str(entity_id)): str(status)
+            for entity_id, status in connection.execute(
+                text(
+                    "SELECT entity_id, status::text FROM entities"
+                    " WHERE entity_id = ANY(:ids)"
+                ),
+                {"ids": [a, b, c]},
             )
-        ).scalar_one()
-    assert flagged == str(c_spell)
+        }
+    assert states == {a: "active", b: "merged", c: "active"}  # B stays in A
 
 
 def test_merge_is_reversible_by_snapshot_replay(database_engine: Engine) -> None:
     """Un-merge (D21): the redirect is removed, the snapshot replayed, the
-    reversal event appended and linked, and a second reversal refused."""
+    reversal event appended and linked; a second call returns the existing
+    reversal (``already_reversed``) and a reversal's own id is refused."""
     robert = _entity(engine=database_engine, name="Robert Klein")
     variant = _entity(engine=database_engine, name="R. Klein")
     doc_id = uuid4()
@@ -419,12 +386,16 @@ def test_merge_is_reversible_by_snapshot_replay(database_engine: Engine) -> None
             {"s": supersessor, "i": decision_by_entity[variant]},
         )
     refresher = RecordingProfileRefresher()
-    reversal = unmerge(
+    result = unmerge(
         engine=database_engine,
         profile_refresher=refresher,
         deployment_id=_DEPLOYMENT_ID,
         merge_id=merge_id,
+        identity_interval_s=60.0,
     )
+    reversal = result.reversal_id
+    assert not result.already_reversed
+    assert not result.snapshot_erased
     with database_engine.connect() as connection:
         active = connection.execute(
             text(
@@ -461,13 +432,240 @@ def test_merge_is_reversible_by_snapshot_replay(database_engine: Engine) -> None
     assert live_entity == variant  # snapshot replay restored the mention
     assert binding_entity == live_entity
     assert set(refresher.entity_ids) >= {robert, variant}
-    with pytest.raises(UnmergeError):
-        unmerge(
-            engine=database_engine,
-            profile_refresher=refresher,
-            deployment_id=_DEPLOYMENT_ID,
-            merge_id=merge_id,
+    again = _unmerge(engine=database_engine, merge_id=merge_id)
+    assert again.already_reversed
+    assert again.reversal_id == reversal
+    with pytest.raises(UnmergeError, match="is a reversal") as refused:
+        _unmerge(engine=database_engine, merge_id=reversal)
+    assert refused.value.code == "is_reversal"
+    with database_engine.connect() as connection:
+        events = connection.execute(
+            text("SELECT count(*) FROM merge_events")
+        ).scalar_one()
+    assert events == 2  # the retry and the refusal wrote nothing
+
+
+def test_unmerge_locks_its_entities_in_one_ascending_pass(
+    database_engine: Engine,
+) -> None:
+    """§8.4, §12: an interior unmerge (C into B, then B into A; C is split
+    off) locks the survivor B, the absorbed C and the live root A in exactly
+    one ascending-id ``FOR NO KEY UPDATE`` pass, before any entity update."""
+    a = _entity(engine=database_engine, name="A Top")
+    b = _entity(engine=database_engine, name="B Middle")
+    c = _entity(engine=database_engine, name="C Bottom")
+    with database_engine.begin() as connection:
+        cb_merge = _merge(connection=connection, survivor=b, absorbed=c)
+        _merge(connection=connection, survivor=a, absorbed=b)
+    assert cb_merge is not None
+    executed: list[tuple[str, Any]] = []
+
+    def capture(
+        conn: Any, cursor: Any, statement: str, parameters: Any, *args: Any
+    ) -> None:
+        del conn, cursor, args
+        executed.append((" ".join(statement.split()), parameters))
+
+    event.listen(database_engine, "before_cursor_execute", capture)
+    try:
+        _unmerge(engine=database_engine, merge_id=cb_merge)
+    finally:
+        event.remove(database_engine, "before_cursor_execute", capture)
+    locks = [
+        (index, statement, parameters)
+        for index, (statement, parameters) in enumerate(executed)
+        if "FOR NO KEY UPDATE" in statement and "FROM entities" in statement
+    ]
+    assert len(locks) == 1, [statement for _, statement, _ in locks]
+    ((index, statement, parameters),) = locks
+    assert "ORDER BY entity_id FOR NO KEY UPDATE" in statement
+    assert {UUID(str(value)) for value in parameters["entity_ids"]} == {a, b, c}
+    first_update = next(
+        position
+        for position, (sql, _) in enumerate(executed)
+        if sql.startswith("UPDATE entities")
+    )
+    assert index < first_update
+
+
+def _merge(*, connection: Any, survivor: UUID, absorbed: UUID) -> UUID | None:
+    """One automatic merge through ``apply_merge``."""
+    return apply_merge(
+        connection=connection,
+        deployment_id=_DEPLOYMENT_ID,
+        survivor_id=survivor,
+        absorbed_id=absorbed,
+        trigger_lemmas=[],
+        evidence={},
+        blast_radius=1,
+        decided_by="auto",
+    )
+
+
+def _observation(*, engine: Engine, entity: UUID, statement: str) -> None:
+    with engine.begin() as connection:
+        connection.execute(
+            text(
+                "INSERT INTO observations (observation_id, deployment_id,"
+                " subject_entity_id, statement, evidence_count, normalizer_version)"
+                " VALUES (:o, :d, :e, :s, 1, 'merge-test')"
+            ),
+            {"o": uuid4(), "d": _DEPLOYMENT_ID, "e": entity, "s": statement},
         )
+
+
+def _refresher(*, engine: Engine) -> EntityProfileRefresher:
+    return EntityProfileRefresher(
+        identity_interval_s=60.0,
+        engine=engine,
+        model_provider=FakeModelProvider(),
+        embedding_model="merge-profile-test",
+    )
+
+
+def test_merge_rebuilds_the_survivor_from_the_full_redirect_closure(
+    database_engine: Engine,
+) -> None:
+    """Ported from the removed ``decide_merge`` suite: after a merge the
+    survivor's profile aggregates its whole closure, and the merged row
+    keeps no profile (D166 §13)."""
+    survivor = _entity(engine=database_engine, name="Robert Klein")
+    absorbed = _entity(engine=database_engine, name="R. Klein")
+    _observation(
+        engine=database_engine, entity=survivor, statement="Robert lives in Prague"
+    )
+    _observation(
+        engine=database_engine, entity=absorbed, statement="R. Klein works at Acme"
+    )
+    refresher = _refresher(engine=database_engine)
+    refresher.refresh_many(
+        deployment_id=_DEPLOYMENT_ID, entity_ids=(survivor, absorbed)
+    )
+    with database_engine.begin() as connection:
+        merge_id = _merge(connection=connection, survivor=survivor, absorbed=absorbed)
+    assert merge_id is not None
+    refresher.refresh_many(
+        deployment_id=_DEPLOYMENT_ID, entity_ids=(survivor, absorbed)
+    )
+    with database_engine.connect() as connection:
+        profiles = {
+            UUID(str(entity_id)): (status, summary, cached)
+            for entity_id, status, summary, cached in connection.execute(
+                text(
+                    "SELECT entity_id, status::text, profile_summary,"
+                    " num_nonnulls(profile_summary, embedding, embedding_model,"
+                    " embedding_input_policy_version, embedding_text_hash)"
+                    " FROM entities WHERE entity_id = ANY(:entity_ids)"
+                ),
+                {"entity_ids": [survivor, absorbed]},
+            )
+        }
+    status, summary, cached = profiles[survivor]
+    assert (status, cached) == ("active", 5)
+    assert isinstance(summary, str)
+    assert set(summary.split("; ")) == {
+        "R. Klein works at Acme",
+        "Robert lives in Prague",
+    }
+    assert profiles[absorbed] == ("merged", None, 0)
+
+
+def test_merge_resolves_a_stale_survivor_to_its_live_terminal_root(
+    database_engine: Engine,
+) -> None:
+    """Ported from the removed ``decide_merge`` suite: a named survivor that
+    was itself merged since resolves to its live root, so the merge cannot
+    create a cycle; the absorbed entity redirects to that root."""
+    named_survivor = _entity(engine=database_engine, name="Named Survivor")
+    absorbed = _entity(engine=database_engine, name="Named Target")
+    live_root = _entity(engine=database_engine, name="Live Root")
+    with database_engine.begin() as connection:
+        assert (
+            _merge(connection=connection, survivor=live_root, absorbed=named_survivor)
+            is not None
+        )
+    with database_engine.begin() as connection:
+        merge_id = _merge(
+            connection=connection, survivor=named_survivor, absorbed=absorbed
+        )
+    assert merge_id is not None
+    with database_engine.connect() as connection:
+        event_row = connection.execute(
+            text(
+                "SELECT survivor_id, absorbed_id FROM merge_events WHERE merge_id = :m"
+            ),
+            {"m": merge_id},
+        ).one()
+        redirects = {
+            UUID(str(entity_id)): (status, merged_into)
+            for entity_id, status, merged_into in connection.execute(
+                text(
+                    "SELECT entity_id, status::text, merged_into FROM entities"
+                    " WHERE entity_id = ANY(:ids)"
+                ),
+                {"ids": [named_survivor, absorbed, live_root]},
+            )
+        }
+    assert tuple(event_row) == (live_root, absorbed)
+    assert redirects == {
+        named_survivor: ("merged", live_root),
+        absorbed: ("merged", live_root),
+        live_root: ("active", None),
+    }
+
+
+def test_merge_refuses_a_target_absorbed_by_another_root(
+    database_engine: Engine,
+) -> None:
+    """Ported from the removed ``decide_merge`` suite: a target another root
+    absorbed meanwhile is refused (``MergeApplicationError``) and nothing is
+    written."""
+    survivor = _entity(engine=database_engine, name="Proposed Survivor")
+    absorbed = _entity(engine=database_engine, name="Proposed Target")
+    competing_root = _entity(engine=database_engine, name="Competing Root")
+    with database_engine.begin() as connection:
+        assert (
+            _merge(connection=connection, survivor=competing_root, absorbed=absorbed)
+            is not None
+        )
+    with pytest.raises(MergeApplicationError, match="no longer active"):
+        with database_engine.begin() as connection:
+            _merge(connection=connection, survivor=survivor, absorbed=absorbed)
+    with database_engine.connect() as connection:
+        state = connection.execute(
+            text(
+                "SELECT (SELECT count(*) FROM merge_events),"
+                " (SELECT merged_into FROM entities WHERE entity_id = :a),"
+                " (SELECT status::text FROM entities WHERE entity_id = :s)"
+            ),
+            {"a": absorbed, "s": survivor},
+        ).one()
+    assert tuple(state) == (1, competing_root, "active")
+
+
+def test_merge_refuses_a_retired_survivor(database_engine: Engine) -> None:
+    """Ported from the removed ``decide_merge`` suite: a survivor retired
+    meanwhile has no valid terminal redirect; the merge is refused and the
+    target stays active."""
+    survivor = _entity(engine=database_engine, name="Retired Survivor")
+    absorbed = _entity(engine=database_engine, name="Still Active Target")
+    with database_engine.begin() as connection:
+        connection.execute(
+            text("UPDATE entities SET status = 'retired' WHERE entity_id = :entity"),
+            {"entity": survivor},
+        )
+    with pytest.raises(MergeApplicationError, match="no valid terminal redirect"):
+        with database_engine.begin() as connection:
+            _merge(connection=connection, survivor=survivor, absorbed=absorbed)
+    with database_engine.connect() as connection:
+        state = connection.execute(
+            text(
+                "SELECT (SELECT count(*) FROM merge_events),"
+                " (SELECT status::text FROM entities WHERE entity_id = :a)"
+            ),
+            {"a": absorbed},
+        ).one()
+    assert tuple(state) == (0, "active")
 
 
 def test_merge_redirect_walks_are_anchored() -> None:

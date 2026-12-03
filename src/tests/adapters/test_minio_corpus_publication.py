@@ -24,6 +24,7 @@ from sqlalchemy import text
 from sqlalchemy.engine import Engine
 from sqlalchemy.pool import QueuePool
 
+from rememberstack.adapters import OpenRouterSettings
 from rememberstack.adapters.selfhost import MinIOObjectStore
 from rememberstack.adapters.testing.model_provider import FakeModelProvider
 from rememberstack.core.corpus_export import CopyFile
@@ -853,6 +854,7 @@ def runner(
         corpusfs_store=state.bucket.store,
         task_queue=RecordingQueue(),
         model_provider=FakeModelProvider(),
+        model_provider_settings=OpenRouterSettings(api_key="unused"),
     )
     monkeypatch.setattr(context, "_handler", lambda *, stage: handler)
     return context

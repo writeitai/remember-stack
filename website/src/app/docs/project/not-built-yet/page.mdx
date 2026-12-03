@@ -58,12 +58,14 @@ absent from the current release; nothing here has a date.
 
 ## Identity
 
-- **Reviewing identity proposals.** Identity convergence records merge
-  proposals in the review queue, but no API, CLI or MCP command lists or
-  decides them, or undoes a merge.
-- **Fact consolidation after a merge.** When two entities merge, their facts
+- **Identity commands.** No API, CLI or MCP command lists merges, undoes a
+  merge, or records your own decision that two entities are the same or
+  different. Identity convergence decides pairs on its own and records each
+  outcome; with automatic merging off it merges nothing.
+- **Combining facts after a merge.** When two entities merge, their facts
   are not compared with each other, so duplicates from both sides stay
-  visible under the survivor. Automatic merging is therefore off by default.
+  visible under the survivor. This is why automatic merging is off by
+  default.
 
 ## Clients
 

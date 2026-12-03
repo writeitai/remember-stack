@@ -214,15 +214,15 @@ transports. Run a small live API check before enabling this default-off backup.
 | `REMEMBERSTACK_OPENROUTER_EMBEDDING_PROVIDER_ORDER` | unset | comma-separated or JSON list | Preferred embedding providers, with fallback. |
 | `REMEMBERSTACK_OPENROUTER_EMBEDDING_PROVIDER_ONLY` | unset | comma-separated or JSON list | Only these embedding providers. Two or more allow fallback within the set; one disables fallback. An embedding order used with it must name the same unique slugs. Not combinable with `REMEMBERSTACK_OPENROUTER_EMBEDDING_PROVIDER`. |
 | `REMEMBERSTACK_OPENROUTER_EMBEDDING_PROVIDER` | unset | string | The one embedding provider, no fallback. The order wins if both are set. |
-| `REMEMBERSTACK_OPENROUTER_ZDR` | `false` | bool | Only zero-data-retention endpoints for chat and embeddings, and for Jev on `REMEMBERSTACK_TYPESAFE_ROUTE=openrouter` (`zdr: true`, `data_collection: deny`). With it on, Jev must use the `openrouter` route: the `typesafe` route is refused for the `jev` fact engine, and for [identity convergence](#identity-convergence) whichever fact engine is selected (its runs then fail until the route is changed). What counts as ZDR follows the OpenRouter account or key policy: strict zero retention needs it to enforce ZDR for each model group used, with Safety Retention excluded; see [models](/docs/self-hosting/models). |
+| `REMEMBERSTACK_OPENROUTER_ZDR` | `false` | bool | Only zero-data-retention endpoints for chat and embeddings, and for Jev on `REMEMBERSTACK_TYPESAFE_ROUTE=openrouter` (`zdr: true`, `data_collection: deny`). With it on, Jev must use the `openrouter` route: the engine refuses to start on the `typesafe` route whichever fact engine is selected, because [identity convergence](#identity-convergence) asks Jev on every deployment. What counts as ZDR follows the OpenRouter account or key policy: strict zero retention needs it to enforce ZDR for each model group used, with Safety Retention excluded; see [models](/docs/self-hosting/models). |
 | `REMEMBERSTACK_OPENROUTER_REASONING_EFFORT` | unset | `none`, `minimal`, `low`, `medium`, `high`, `xhigh`, `max` | Reasoning effort for every chat call. |
 | `REMEMBERSTACK_OPENROUTER_REASONING_EFFORT_MAP` | unset | JSON object | Reasoning effort per model id; wins over the global value. |
 | `REMEMBERSTACK_OPENROUTER_CHAT_THROTTLE_RETRIES` | `3` | int ≥ 0 | Retries of a chat call after HTTP 429, outside the work attempts. |
 | `REMEMBERSTACK_OPENROUTER_CHAT_UPSTREAM_OVERLOAD_MAX_RETRY_AFTER_S` | `30.0` | float > 0 | Longest wait before retrying an overloaded provider. |
 | `REMEMBERSTACK_OPENROUTER_INVALID_COMPLETION_CAPTURE_DIR` | unset | absolute path | Debug only: keep schema-invalid model answers as files. |
 | `REMEMBERSTACK_TYPESAFE_ROUTE` | `openrouter` | `openrouter`, `typesafe` | Who serves Jev, for the `jev` fact engine and for [identity convergence](#identity-convergence) whatever the fact engine. `openrouter` calls OpenRouter's System One endpoint with the deployment's OpenRouter key, base URL and ZDR setting, and ignores the TypeSafe key and base URL. `typesafe` calls TypeSafe's own API with the TypeSafe key. |
-| `REMEMBERSTACK_TYPESAFE_API_KEY` | unset | string | TypeSafe AI key, required on the `typesafe` route by the `jev` fact engine and by [identity convergence](#identity-convergence), whichever fact engine is selected. Also read as `TYPESAFE_AI_API_KEY`. |
-| `REMEMBERSTACK_TYPESAFE_MODEL` | `jev-latest` | string | TypeSafe model, also used by identity convergence. |
+| `REMEMBERSTACK_TYPESAFE_API_KEY` | unset | string | TypeSafe AI key. Required on the `typesafe` route whichever fact engine is selected, because [identity convergence](#identity-convergence) uses it: without it the engine refuses to start. Also read as `TYPESAFE_AI_API_KEY`. |
+| `REMEMBERSTACK_TYPESAFE_MODEL` | `jev-latest` | string | Jev model for fact adjudication. Identity convergence ignores it and asks `REMEMBERSTACK_IDENTITY_JEV_RELEASE`. |
 | `REMEMBERSTACK_TYPESAFE_BASE_URL` | `https://api.typesafe.ai/v1` | URL | TypeSafe API address. |
 | `REMEMBERSTACK_TYPESAFE_TIMEOUT_S` | `30.0` | float | TypeSafe request timeout. |
 
@@ -291,14 +291,26 @@ It asks Jev through the System One route above, whatever
 `REMEMBERSTACK_FACT_ADJUDICATION_ENGINE` is, and runs only while the facts
 layer is on. Every number is a starting point.
 
+The engine refuses to start, whether or not the facts layer is on, when that
+route cannot serve the job: `REMEMBERSTACK_TYPESAFE_ROUTE=typesafe` without
+`REMEMBERSTACK_TYPESAFE_API_KEY`; `REMEMBERSTACK_OPENROUTER_ZDR=true` with the
+`typesafe` route or with a `REMEMBERSTACK_OPENROUTER_BASE_URL` outside
+`https://openrouter.ai`; a blank `REMEMBERSTACK_OPENROUTER_API_KEY`; or a
+`REMEMBERSTACK_IDENTITY_JEV_RELEASE` that is not of the form
+`jev-<major>.<minor>`. An engine composed in Python with a model provider
+other than OpenRouter must pass `model_provider_settings`. See
+[operating the pipeline](/docs/self-hosting/operating#the-engine-checks-the-route-at-start).
+
 | Variable | Default | Type | Purpose |
 |---|---|---|---|
-| `REMEMBERSTACK_IDENTITY_AUTO_MERGE_ENABLED` | `false` | bool | Apply confident `same` verdicts as merges. Off: they become review proposals and no stored identity changes. Merged entities' facts are not consolidated in this release. |
-| `REMEMBERSTACK_IDENTITY_ASK_BOTH_ORDERS` | `false` | bool | Ask each pair in both record orders and keep only an answer both agree on. Each pair then takes two Jev calls instead of one. Changing it asks each pair again when it is next checked. |
-| `REMEMBERSTACK_IDENTITY_MERGE_THRESHOLD` | `0.95` | float 0–1 | Smallest probability of `same` that merges or proposes a merge. |
-| `REMEMBERSTACK_IDENTITY_DIFFERENT_THRESHOLD` | `0.90` | float 0–1 | Smallest probability of `different` that records a permanent "not the same" link. |
-| `REMEMBERSTACK_IDENTITY_HUB_DOCUMENT_CAP` | `3` | int ≥ 1 | An automatic merge is refused, and proposed instead, when both entities are mentioned in more than this many documents. |
-| `REMEMBERSTACK_IDENTITY_MAX_CLOSURE_MEMBERS` | `50` | int ≥ 1 | An automatic merge is refused, and proposed instead, when both entities' merged groups already hold more than this many entities. |
+| `REMEMBERSTACK_IDENTITY_AUTO_MERGE_ENABLED` | `false` | bool | Apply merge-worthy verdicts as merges. Off: a dry run that records each one as `would_merge` or `guard_refused` and changes no entity. A merge does not compare the two entities' facts, so duplicates from both sides stay visible under the survivor. |
+| `REMEMBERSTACK_IDENTITY_JEV_RELEASE` | `jev-1.14` | `jev-<major>.<minor>` | The pinned Jev release the job asks, sent as `typesafe/jev-1.14` on the `openrouter` route and `jev-1.14.0` on the `typesafe` route. A floating name such as `jev-latest` is refused at start. Changing it asks each nominated pair again once. |
+| `REMEMBERSTACK_IDENTITY_ASK_BOTH_ORDERS` | `false` | bool | Ask each pair in both record orders and keep only an answer both agree on. Each pair then takes two Jev calls instead of one. Changing it asks each pair again. |
+| `REMEMBERSTACK_IDENTITY_MERGE_THRESHOLD` | `0.95` | float 0–1 | Smallest probability of `same` that makes a pair merge-worthy. |
+| `REMEMBERSTACK_IDENTITY_GUARDED_MERGE_ACCEPT` | unset | float in (0, 1] | Smallest probability of `same` at which a pair a guard stops merges anyway (`guard_merged`). Unset: every pair a guard stops stays separate (`guard_refused`). |
+| `REMEMBERSTACK_IDENTITY_DIFFERENT_THRESHOLD` | `0.90` | float 0–1 | Smallest probability of `different` that records a "not the same" link, and keeps it standing. |
+| `REMEMBERSTACK_IDENTITY_HUB_DOCUMENT_CAP` | `3` | int ≥ 1 | Hub guard: a merge is stopped when both entities, merged members included, are mentioned in more than this many documents. |
+| `REMEMBERSTACK_IDENTITY_MAX_CLOSURE_MEMBERS` | `50` | int ≥ 1 | Closure guard: a merge is stopped when both entities' merged groups already hold more than this many entities. |
 | `REMEMBERSTACK_IDENTITY_NAME_CANDIDATES` | `10` | int ≥ 0 | Candidates nominated by similar or sound-alike spelling, per changed entity. |
 | `REMEMBERSTACK_IDENTITY_VECTOR_CANDIDATES` | `5` | int ≥ 0 | Candidates nominated by profile-embedding similarity, per changed entity. |
 | `REMEMBERSTACK_IDENTITY_VECTOR_MIN_SIMILARITY` | `0.80` | float | Cosine similarity a vector-nominated candidate needs. |
@@ -309,16 +321,27 @@ layer is on. Every number is a starting point.
 | `REMEMBERSTACK_IDENTITY_BATCH_ENTITIES` | `256` | int ≥ 1 | Queued entities checked per batch. |
 | `REMEMBERSTACK_IDENTITY_RUN_BUDGET_S` | `900` | float > 0 | A run opens no new batch and starts no new Jev call after this many seconds; pairs it did not ask wait for the next run. |
 | `REMEMBERSTACK_IDENTITY_JEV_CONCURRENCY` | `8` | int ≥ 1 | Jev calls in flight per run. |
-| `REMEMBERSTACK_IDENTITY_MAX_ATTEMPTS` | `8` | int ≥ 1 | Failed checks before a queued entity is parked. |
-| `REMEMBERSTACK_IDENTITY_MAX_BACKOFF_S` | `21600` | float > 0 | Longest wait before retrying a failed check; the wait starts at the interval and doubles. |
+| `REMEMBERSTACK_IDENTITY_MAX_ATTEMPTS` | `8` | int ≥ 1 | Failed checks before a queued entity is parked. Outages do not count. |
+| `REMEMBERSTACK_IDENTITY_MAX_BACKOFF_S` | `21600` | float > 0 | Longest wait before retrying a failed check, and between tries during an outage; the wait starts at the interval and doubles. |
 
-Setting changes reach a pair when it is next checked, that is when one of
-its two entities' profiles next changes; this release does not re-check every
-pair when a setting changes. Changing the aliases, sources, text length or the
-order setting, the Jev model or the question version asks a pair again at that
-check. Changing a threshold, a guard or `AUTO_MERGE_ENABLED` asks nothing
-again: the stored probabilities are judged against the new values at that
-check.
+Every setting above except the last six (interval, batch size, run budget,
+concurrency and the retry settings) is part of the deployment's identity
+generation. When it changes, the next `setup` re-checks every entity once
+([settings generations](/docs/self-hosting/operating#settings-generations)).
+Changing the aliases, sources, text length, the order setting or the Jev
+release asks each nominated pair again at that check, one Jev call per pair
+(two with `ASK_BOTH_ORDERS`). Changing a threshold, a guard,
+`GUARDED_MERGE_ACCEPT` or `AUTO_MERGE_ENABLED` asks nothing again: the stored
+probabilities are judged against the new values. Keep these settings the
+same for `setup`, the workers and `remember ops`; a process on another
+generation does no identity work.
+
+Verdicts stored before the job asked a pinned release are keyed by the value
+of `REMEMBERSTACK_TYPESAFE_MODEL` they were asked with. The first start on a
+release that pins `jev-1.14` therefore asks each nominated pair again once,
+one paid Jev call per pair (two with `ASK_BOTH_ORDERS`), unless
+`REMEMBERSTACK_TYPESAFE_MODEL` was already `jev-1.14`: then every cached
+verdict is reused and no call is made.
 
 ## Operations
 

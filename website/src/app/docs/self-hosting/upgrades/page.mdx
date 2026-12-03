@@ -34,7 +34,17 @@ The `setup` service runs before the API and workers every time you run
 3. installs any assured operations and example saved queries the release adds;
 4. checks that the embedding model still matches the stored vectors, then
    re-publishes the search channels, rebuilding entity profile vectors
-   when needed.
+   when needed;
+5. prepares [identity convergence](/docs/self-hosting/operating#identity-convergence):
+   retires any identity review item an earlier release left pending,
+   schedules a run when identity checks are queued, and, when the identity
+   settings generation changed, queues every entity for one check
+   ([settings generations](/docs/self-hosting/operating#settings-generations)).
+
+Like the API and the workers, `setup` refuses to start when identity
+convergence could not reach Jev through the deployment's System One route,
+whatever the fact engine
+([the checks](/docs/self-hosting/operating#the-engine-checks-the-route-at-start)).
 
 The API and the workers start only after `setup` exits successfully. The
 migration session waits up to three seconds per lock by default, and retries
@@ -183,6 +193,30 @@ and zero data retention enabled.
 The downgrade waits for an exclusive lock, then checks for split chunks,
 including any committed during the wait. If it finds a split, rolling back
 past the marker migration requires restoring a pre-upgrade backup.
+
+### Identity convergence with a pinned Jev release
+
+This release asks Jev a pinned release for identity convergence and decides
+pairs without review. Two things change on the upgrade:
+
+- **Some configurations now refuse to start.** `setup`, the API and the
+  workers check at start that identity convergence can reach Jev through the
+  System One route, whichever fact engine is selected. A `typesafe` route
+  without its API key, zero data retention with a route or base URL that
+  cannot honour it, a blank OpenRouter key, or a
+  `REMEMBERSTACK_IDENTITY_JEV_RELEASE` that is not a pinned `jev-<major>.<minor>`
+  stops `setup` with an error that names the setting. Fix the setting before
+  the upgrade:
+  [the engine checks the route at start](/docs/self-hosting/operating#the-engine-checks-the-route-at-start).
+- **Identity pairs are checked again once, at a cost.** The new settings
+  generation queues every profiled entity for one check, and the earlier
+  verdicts were recorded under `REMEMBERSTACK_TYPESAFE_MODEL` rather than the
+  pinned release, so each nominated pair is asked again: one Jev call per
+  pair, two with `REMEMBERSTACK_IDENTITY_ASK_BOTH_ORDERS`. If
+  `REMEMBERSTACK_TYPESAFE_MODEL` was already `jev-1.14`, the earlier verdicts
+  are reused and the re-check makes no Jev call. See
+  `REMEMBERSTACK_IDENTITY_JEV_RELEASE` in the
+  [configuration reference](/docs/reference/configuration#identity-convergence).
 
 ## Several deployments on one PostgreSQL server
 

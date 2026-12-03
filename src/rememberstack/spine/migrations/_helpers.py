@@ -37,6 +37,15 @@ def apply_view_ddl(*, sql: str) -> None:
         op.execute(f"COMMENT ON COLUMN {view}.{column} IS '{escaped_comment}'")
 
 
+def set_comment(*, target: str, comment: str | None) -> None:
+    """Set (or, with ``None``, remove) one ``COMMENT ON`` text verbatim.
+
+    ``target`` is the object clause, e.g. ``COLUMN merge_events.evidence``.
+    """
+    literal = "NULL" if comment is None else "'" + comment.replace("'", "''") + "'"
+    op.execute(f"COMMENT ON {target} IS {literal}")
+
+
 def drop_views(*, view_names: Iterable[str]) -> None:
     """Drop only the named views, dependents first."""
     for view_name in view_names:
