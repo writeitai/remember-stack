@@ -264,10 +264,11 @@ reseed's requests as cache hits under its own rules, and the new generation woul
 apply to entities that do not change again. The recorded target generation (§9) is
 enforced where a run's work takes effect:
 
-- **Completion.** The completion statement (§4.2) deletes rows only while
+- **Completion, backoff and verdicts.** The completion statement (§4.2), the backoff
+  statement (§4.3) and the apply statement (§6) write only while
   `identity_convergence_generations` records the run's own generation as the target
-  (`EXISTS … WHERE generation = :own_generation` in its locking statement); a run whose
-  generation stopped being the target completes nothing.
+  (`EXISTS … WHERE generation = :own_generation` in each); a run whose generation
+  stopped being the target completes, backs off and writes no verdict.
 - **Merges.** Each merge transaction (§8.2) re-reads the target while it holds the
   identity epoch exclusive, after its entity and verdict-row locks, and on a mismatch
   skips the pair, unreached and writing no outcome. Setup publishes a new target only
@@ -554,10 +555,14 @@ CREATE INDEX ix_identity_pair_verdicts_guard_refused
 - **Write.** One statement per batch, `_APPLY_VERDICTS`, of data-modifying common table
   expressions: (1) lock both roots of every pair `FOR SHARE`, ordered by `entity_id`;
   (2) keep a pair only while both are active roots whose `embedding_text_hash` equals
-  the hash it was asked with; (3) upsert the kept verdicts in pair order with
-  `ON CONFLICT … DO UPDATE … WHERE decided_at` equal to the value seen at lookup —
-  **fenced**: a pair that had no row at lookup is only inserted — returning the pairs
-  written; (4) for those pairs only, `pair_different` cannot-links in pair order.
+  the hash it was asked with and the run's generation is the target (§4.1); (3) lock
+  the kept pairs' existing verdict rows in pair order, then upsert the **freshly asked**
+  verdicts in pair order with `ON CONFLICT … DO UPDATE … WHERE decided_at` equal to the
+  value seen at lookup — **fenced**: a pair that had no row at lookup is only
+  inserted — and update a **cached** verdict's outcome only on its held row with the
+  `decided_at` seen at lookup, never inserting it (a row forget erased is not
+  recreated), returning the pairs written; (4) for those pairs only, `pair_different`
+  cannot-links in pair order.
 
   The upsert writes the outcome in the same row (§8.3): `pair_different` or
   `no_action`, and `NULL` for a fresh merge-worthy verdict until the merge phase
@@ -643,8 +648,8 @@ high one.
 - **Pending archive.** A root is not compared while any salient fact has no supporting
   claim that is current testimony, eligible under D153 (either arm below) and in an
   unarchived, undeleted document. An archive commits its mark before its finalizer
-  withdraws the testimony, so in that window the pair waits, unreached and without
-  backoff; the withdrawal's recount and refresh re-queue the entity. The check reuses
+  withdraws the testimony, so in that window the pair waits, neither asked nor decided
+  from a cached verdict, unreached and without backoff; the withdrawal's recount and refresh re-queue the entity. The check reuses
   the source query, so it costs no extra statement.
 - `sources`: for each of the first `sources_per_entity` (starting 3) salient facts, its
   first current supporting claim by `claim_id` (an index-ordered `LIMIT 1` per fact),
@@ -1399,8 +1404,8 @@ kind, including `guard_merged` and current `guard_refused` pairs by guard.
   explicit decisions, unmerge and setup's publish); the `merge_events` row being
   reversed (`FOR UPDATE`, unmerge only, under the epoch exclusive, so no other
   merge-event writer runs beside it); entity rows in ascending id order; pair-verdict
-  rows in pair order (the apply statement's upsert, the merge transaction's lock and
-  outcome write); review and exclusion rows in key order. Setup's publish then writes
+  rows in pair order (the apply statement's lock of the existing rows, then its
+  upsert; the merge transaction's lock and outcome write); review and exclusion rows in key order. Setup's publish then writes
   only the generation row, which a merge transaction reads without a row lock, so the
   two serialize on the epoch alone. This is a **row**-grain order; at table grain the
   writers differ (a merge reads exclusions before inserting its merge event, unmerge

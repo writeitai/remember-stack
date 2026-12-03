@@ -1005,8 +1005,7 @@ def test_concurrent_request_writers_completions_and_backoffs_never_deadlock(
                 max_exponent=6,
                 max_attempts=8,
             )
-        else:
-            params.update(own_generation=generation)
+        params.update(own_generation=generation)
         with database_engine.begin() as connection:
             connection.execute(statement, params)
 
@@ -4342,20 +4341,13 @@ def test_the_second_order_is_never_submitted_after_the_deadline(
 # --- review round 3: pending archives, fenced writes, stale roots, the deadline --
 
 
-def test_a_fact_awaiting_an_archive_withdrawal_never_reaches_jev(
-    database_engine: Engine,
-) -> None:
-    """§7.1: an observation whose only support is a claim of a document whose
-    archive mark is committed, while that claim is still current testimony,
-    is in the published profile; no request carrying it (facts, profile or
-    sources) reaches Jev. Once the finalizer withdraws the testimony and the
-    recount and refresh run, the pair is asked without it."""
-    world = _World(database_engine)
-    caroline = world.entity("Caroline")
-    world.entity("Carolina")
-    secret = "Caroline shared the Marked plan for the bakery"
+def _fact_with_a_sole_source(
+    engine: Engine, entity_id: UUID, secret: str
+) -> tuple[UUID, UUID, UUID]:
+    """One observation of ``entity_id`` whose only support is a claim of its
+    own live document; returns the observation, claim and document ids."""
     observation_id, claim_id, doc_id, chunk_id = uuid4(), uuid4(), uuid4(), uuid4()
-    with database_engine.begin() as connection:
+    with engine.begin() as connection:
         seed_live_document_lineage(
             connection=connection,
             deployment_id=_DEPLOYMENT,
@@ -4385,7 +4377,7 @@ def test_a_fact_awaiting_an_archive_withdrawal_never_reaches_jev(
                 " subject_entity_id, statement, evidence_count, normalizer_version)"
                 " VALUES (:o, :d, :e, :s, 5, 'd166')"
             ),
-            {"o": observation_id, "d": _DEPLOYMENT, "e": caroline, "s": secret},
+            {"o": observation_id, "d": _DEPLOYMENT, "e": entity_id, "s": secret},
         )
         connection.execute(
             text(
@@ -4395,14 +4387,12 @@ def test_a_fact_awaiting_an_archive_withdrawal_never_reaches_jev(
             ),
             {"d": _DEPLOYMENT, "o": observation_id, "c": claim_id, "doc": doc_id},
         )
-    world.publish()
-    with database_engine.connect() as connection:
-        summary = connection.execute(
-            text("SELECT profile_summary FROM entities WHERE entity_id = :e"),
-            {"e": caroline},
-        ).scalar_one()
-    assert secret in summary  # published before the archive
-    with database_engine.begin() as connection:
+    return observation_id, claim_id, doc_id
+
+
+def _archive_mark(engine: Engine, doc_id: UUID) -> None:
+    """Commit a document's archive mark; its finalizer has not run yet."""
+    with engine.begin() as connection:
         connection.execute(
             text(
                 "UPDATE documents SET archived_at = now(), archived_by = 'source'"
@@ -4410,6 +4400,74 @@ def test_a_fact_awaiting_an_archive_withdrawal_never_reaches_jev(
             ),
             {"doc": doc_id},
         )
+
+
+def test_a_cached_same_waits_for_an_archive_withdrawal(database_engine: Engine) -> None:
+    """§7.1: a pending archive holds cached verdicts too. A dry run caches
+    ``same``; the sole source of one of Caroline's salient facts is then
+    archived (mark committed, testimony not yet withdrawn) and auto-merge is
+    switched on. The reseed's run neither merges nor records an outcome from
+    the cached verdict: the pair waits, unreached, and both requests stay
+    without backoff. Once the withdrawal republishes her profile, the pair is
+    decided again."""
+    world = _World(database_engine, auto_merge_enabled=False)
+    caroline = world.entity("Caroline")
+    carolina = world.entity("Carolina")
+    observation_id, claim_id, doc_id = _fact_with_a_sole_source(
+        database_engine, caroline, "Caroline planned a bakery"
+    )
+    world.publish()
+    world.script.set("Caroline", "Carolina", _answer("same", 0.99))
+    world.run()
+    assert world.outcome(caroline, carolina) == ("would_merge", None, None)
+    _archive_mark(database_engine, doc_id)
+    world.settings = world.settings.model_copy(update={"auto_merge_enabled": True})
+    _requeue(world, caroline, carolina)
+    assert len(world.jev.calls) == 1  # no new call
+    assert world.merges() == []
+    assert world.outcome(caroline, carolina) == ("would_merge", None, None)
+    requests = world.requests()
+    assert {caroline, carolina} <= set(requests)
+    assert all(row["failed_attempts"] == 0 for row in requests.values())
+    with database_engine.begin() as connection:
+        connection.execute(
+            text("UPDATE claims SET is_current_testimony = false WHERE claim_id = :c"),
+            {"c": claim_id},
+        )
+        connection.execute(
+            text(
+                "UPDATE observations SET evidence_count = 0 WHERE observation_id = :o"
+            ),
+            {"o": observation_id},
+        )
+    world.publish(caroline)
+    world.run()
+    assert world.merges() == [(caroline, carolina)]
+
+
+def test_a_fact_awaiting_an_archive_withdrawal_never_reaches_jev(
+    database_engine: Engine,
+) -> None:
+    """§7.1: an observation whose only support is a claim of a document whose
+    archive mark is committed, while that claim is still current testimony,
+    is in the published profile; no request carrying it (facts, profile or
+    sources) reaches Jev. Once the finalizer withdraws the testimony and the
+    recount and refresh run, the pair is asked without it."""
+    world = _World(database_engine)
+    caroline = world.entity("Caroline")
+    world.entity("Carolina")
+    secret = "Caroline shared the Marked plan for the bakery"
+    observation_id, claim_id, doc_id = _fact_with_a_sole_source(
+        database_engine, caroline, secret
+    )
+    world.publish()
+    with database_engine.connect() as connection:
+        summary = connection.execute(
+            text("SELECT profile_summary FROM entities WHERE entity_id = :e"),
+            {"e": caroline},
+        ).scalar_one()
+    assert secret in summary  # published before the archive
+    _archive_mark(database_engine, doc_id)
     world.run()
     assert world.jev.calls == []
     requests = world.requests()
@@ -5039,6 +5097,35 @@ def test_a_raised_merge_threshold_records_a_cached_same_no_action(
     assert world.outcome(caroline, carolina) == ("no_action", None, None)
     assert world.requests() == {}
     assert world.review_items() == 0
+
+
+def test_a_cached_outcome_correction_never_recreates_an_erased_verdict(
+    database_engine: Engine, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """§6, §12: a cached verdict's outcome correction updates the row seen at
+    lookup and never inserts it. A cached ``same`` that a raised threshold
+    turns into ``no_action`` is erased (as forget does) between the lookup and
+    the apply statement: no row is recreated, and the pair stays unreached."""
+    world = _World(database_engine, auto_merge_enabled=False)
+    caroline = world.entity("Caroline")
+    carolina = world.entity("Carolina")
+    world.publish()
+    world.script.set("Caroline", "Carolina", _answer("same", 0.96))
+    world.run()
+    assert world.outcome(caroline, carolina) == ("would_merge", None, None)
+    world.settings = world.settings.model_copy(update={"merge_threshold": 0.98})
+    original = IdentityConvergence._apply  # pyright: ignore[reportPrivateUsage]
+
+    def erased_first(self: IdentityConvergence, **kwargs: Any) -> Any:
+        with database_engine.begin() as connection:
+            connection.execute(text("DELETE FROM identity_pair_verdicts"))
+        return original(self, **kwargs)
+
+    monkeypatch.setattr(IdentityConvergence, "_apply", erased_first)
+    _requeue(world, caroline)
+    assert len(world.jev.calls) == 1  # the cached verdict, no new call
+    assert _count(database_engine, "SELECT count(*) FROM identity_pair_verdicts") == 0
+    assert caroline in world.requests()
 
 
 def test_an_emptied_taken_entity_completes_in_the_same_run(
@@ -6108,10 +6195,9 @@ def test_a_run_in_flight_across_a_seed_completes_and_merges_nothing(
     database_engine: Engine,
 ) -> None:
     """§4.1: a run started on the old target, during which setup records a new
-    target, completes no request (the completion statement's generation
-    check) and applies no merge (the merge transaction's re-read): its taken
-    requests stay queued for a target-generation run, and the merge-worthy
-    verdict keeps its NULL outcome."""
+    target, writes no verdict (the apply statement's generation check),
+    completes no request (the completion statement's) and applies no merge:
+    its taken requests stay queued for a target-generation run."""
     world = _World(database_engine)
     a = world.entity("Caroline")
     b = world.entity("Carolina")
@@ -6129,9 +6215,35 @@ def test_a_run_in_flight_across_a_seed_completes_and_merges_nothing(
     world.script.side_effect = reseed
     job.run(deployment_id=_DEPLOYMENT, meter=NoopCostMeter())
     assert world.merges() == []
-    assert world.outcome(a, b) == (None, None, None)
-    assert world.outcome(c, d) == ("no_action", None, None)
+    assert _count(database_engine, "SELECT count(*) FROM identity_pair_verdicts") == 0
     assert {a, b, c, d} <= set(world.requests())
+
+
+def test_a_run_whose_generation_was_replaced_backs_nothing_off(
+    database_engine: Engine,
+) -> None:
+    """§4.1, §4.3: the backoff statement carries the generation check. A run
+    whose call is refused (a counted failure, ``max_attempts`` 1) after setup
+    recorded a new target neither counts the attempt nor parks the request:
+    it stays due for a run of the target generation."""
+    world = _World(database_engine, max_attempts=1)
+    caroline = world.entity("Caroline")
+    carolina = world.entity("Carolina")
+    world.publish()
+
+    def refusing(state: Mapping[str, Any]) -> ScriptedAnswer:
+        del state
+        world.set_target("a-newer-generation")  # setup's first step
+        return ProviderCallError("bad request", status_code=400)
+
+    world.jev = RecordingSystemOne(script=refusing)
+    report = world.run()
+    assert report.failed == 2
+    requests = world.requests()
+    for entity_id in (caroline, carolina):
+        assert requests[entity_id]["failed_attempts"] == 0
+        assert requests[entity_id]["last_error_code"] is None
+        assert requests[entity_id]["parked_at"] is None
 
 
 def test_a_target_switched_before_the_merge_transaction_merges_nothing(
