@@ -164,6 +164,7 @@ quotes again before accepting a new one.
 For project creation, use `Idempotency-Key` (1–160 characters) and reuse it
 for a retry of the same request. An organisation owner can separately fund
 the Credits wallet and request the project's deployment in the console.
+Project creation returns `409` when the organisation's Project slots are full.
 
 Owners can control project creation and spend cap changes in
 **Settings → Agent permissions**. A key creating a project with a cap
@@ -374,7 +375,7 @@ Early closure returns `409` `not_in_grace` if the request has no open grace
 period. If you become the sole owner of another organisation with stored
 memory or a deployment during grace, early closure extends the grace
 period. Check the returned state and `grace_ends_at`. When the
-code is `dispute_open`, `auto_top_up_unsettled` or
+code is `dispute_open`, `auto_top_up_unsettled` or a legacy
 `activation_payment_pending`, wait for the payment issue to resolve or
 contact [Support](/docs/cloud/support) with the code. A deletion status
 of `failed` includes a support code when available.

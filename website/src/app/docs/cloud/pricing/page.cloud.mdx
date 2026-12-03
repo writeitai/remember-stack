@@ -1,15 +1,15 @@
 export const metadata = {
-  title: "Pricing and Credits",
+  title: "Pricing and credits",
   description: "How remember.dev Credits pay for successful processing, retained storage and embeddings used by reads.",
 };
 
-# Pricing and Credits
+# Pricing and credits
 
 <AppliesTo products={["remember.dev"]} />
 
 Buy Credits for your organisation. Its Projects share that balance, and
 remember.dev deducts charges for successful processing, retained storage
-and reads that use embeddings. See [current rates](/pricing/) in EUR or USD.
+and reads that use embeddings. See [current rates](/pricing) in EUR or USD.
 
 ## Buy Credits and set up a Project
 
@@ -18,6 +18,7 @@ whether the purchase is for personal or business use. The console shows
 purchase limits and the available currency. One Credit corresponds to one
 unit of that currency before tax. Base prices exclude tax. Checkout shows
 any applicable tax and the payment total before you commit.
+Credits do not expire.
 
 The personal-use order explains how to request paid service to start once
 payment clears and how withdrawal works. See
@@ -34,7 +35,8 @@ A source version incurs one processing charge when the required processing
 finishes successfully. The meter counts `o200k_base` tokens in the
 extracted text before chunking. It collapses runs of Unicode whitespace to
 one space and trims whitespace from both ends. For PDFs, it uses the OCR
-text from every accepted page in page order.
+text from every accepted page in page order. A successful PDF includes
+every page in its page tree, including blank pages.
 
 - **Text.** We bill the larger of the extracted token count and the text
   minimum shown on the price list. A source below that minimum is billed at
@@ -51,6 +53,9 @@ unchanged source again creates no new version to charge. Supported files
 that are kept as unread file cards count toward storage. See
 [Limits](/docs/cloud/limits#ingest).
 
+Model prompts, output tokens, processing retries and generated claims are
+outside the processing meter. It counts only the normalized extracted input.
+
 ## Retained storage
 
 We use verified daily storage measurements of the Project data, including
@@ -58,16 +63,19 @@ its database, indexes, retained source files and derived artifacts. The
 GiB-month charge is prorated by the number of bytes and seconds the
 measurement covers in that UTC calendar month. For example, a GiB held
 for ten full covered days of a thirty-day UTC month costs one third of the
-monthly GiB rate. A missing measurement produces no estimated charge.
+monthly GiB rate. Operations data, including audit logs, caches and temporary
+upgrade copies, is excluded. A missing measurement produces no estimated
+charge.
 
 ## Reads
 
-A read that calls an embedding model costs twice the provider-reported
-embedding cost, converted to Credits at the conversion in the rate card.
+A read that calls an embedding model uses the provider-reported embedding
+cost multiplied by the factor in the price list. The same price list gives
+the conversion from provider USD to Credits.
 A read without an embedding call has no read charge. The balance and
 spending limits still govern memory access.
 
-## Holds, statements and receipts
+## Holds
 
 A hold reserves Credits while work is pending. A settled charge uses the
 measured amount and releases any unused part of the hold. Open holds already
@@ -75,20 +83,24 @@ count against your available balance. If the balance or a spending limit
 cannot cover a required hold, the work waits. See
 [Spend caps and auto top-up](/docs/cloud/spend-controls).
 
+## Statements and receipts
+
 Your usage statement records Credits charged and the closing balance. The
 purchase receipt records the original payment, including any tax. Corrections
 are recorded as new entries. A new price applies to future usage from its
-effective time. Prior purchases, statements and charges keep their original
-amounts. For help with refunds, see [Leaving remember.dev](/docs/cloud/leaving).
+effective time. An accepted processing quote keeps its quoted rate through
+settlement. Prior purchases, statements and charges keep their original
+amounts. See [unused Credit refunds](/docs/cloud/leaving#unused-credit).
 
 ## Read rates over HTTP
 
-The [price list](/pricing/) reads the same public endpoint you can query by
-currency. Set `REMEMBER_ORIGIN` to the origin that serves these hosted docs.
+The [price list](/pricing) reads the same public endpoint you can query by
+currency. Set `REMEMBER_ORIGIN` to the HTTPS origin of your console. In
+Sandbox, use `https://sandbox.remember.dev`.
 
 ```bash
-curl -fsS "$REMEMBER_ORIGIN/app/api/v1/pricing/rates?currency=eur"
-curl -fsS "$REMEMBER_ORIGIN/app/api/v1/pricing/rates?currency=usd"
+curl --silent --show-error --fail-with-body "$REMEMBER_ORIGIN/app/api/v1/pricing/rates?currency=eur"
+curl --silent --show-error --fail-with-body "$REMEMBER_ORIGIN/app/api/v1/pricing/rates?currency=usd"
 ```
 
 The response gives the effective version and the published rows for that

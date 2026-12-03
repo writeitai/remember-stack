@@ -250,7 +250,7 @@ the ones that only read.
 | `project_status` | `account:read` | `project` (optional) | Project and deployment state, and the next step when there is one. It does not touch the memory |
 | `balance_and_usage` | `account:read` | `period` (optional: `current` or `previous` UTC month) | Owners: balance, monthly cap, spend this period, and spend and usage per project. Members: usage of their projects only, with `balance: null` and `reason: "owner_only"` |
 | `get_billing_links` | `account:read` | none | Console links for buying credits, setting the monthly cap, auto top-up and statements |
-| `create_project` | `account:manage`, owners only | `name` | Creates a project. The organisation owner manages wallet funding in Billing |
+| `create_project` | `account:manage`, owners only | `name` | Creates a project. The organisation owner can then use Projects to request setup |
 | `list_api_keys` | `account:manage` | none | Live keys: your own, or every key in the organisation for an owner. Each names the key or connection that created it, if any |
 | `create_api_key` | `account:manage` | `name`, and optional `projects`, `permissions`, `expires_in_days` (7, 30, 90, 180 or 365) | Creates a key and returns its secret once. Defaults: the credential's projects, and its permissions without `account:manage` |
 | `revoke_api_key` | `account:manage` | `key_id` | Revokes a key, and every key created from it. Members revoke their own keys; owners any key in the organisation |
@@ -277,8 +277,8 @@ Create keys meant to last in the console instead.
 
 ### Money
 
-Open the console links from `get_billing_links` to buy Credits, change a
-cap or manage auto top-up.
+To buy Credits, change a cap or manage auto top-up, an owner uses the
+console links from `get_billing_links`.
 
 ## Protocol
 
