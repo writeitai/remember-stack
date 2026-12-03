@@ -3823,7 +3823,6 @@ def _explicit_merge(
         entity_a=first,
         entity_b=second,
         decision="merge",
-        principal_id=None,
         identity_interval_s=_HOUR,
     )
 

@@ -18,8 +18,8 @@ from sqlalchemy import Connection
 from sqlalchemy import text
 from sqlalchemy.engine import RowMapping
 
-revision: str = "p9_70_0091"
-down_revision: str | None = "p9_69_0090"
+revision: str = "p9_68_0089"
+down_revision: str | None = "p9_67_0088"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 

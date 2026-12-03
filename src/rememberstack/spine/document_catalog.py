@@ -274,11 +274,15 @@ class DocumentCatalog:
                 # principal. Under D55 identical bytes return the existing
                 # version, and re-submission by a different actor must not
                 # rewrite immutable attribution.
-                principal_id = upsert_principal_on(
-                    connection=connection,
-                    deployment_id=record.deployment_id,
-                    principal=record.ingested_by,
-                )
+                principal_id = connection.execute(
+                    _UPSERT_PRINCIPAL,
+                    {
+                        "principal_id": uuid4(),
+                        "deployment_id": record.deployment_id,
+                        "kind": record.ingested_by.kind.value,
+                        "external_ref": record.ingested_by.external_ref,
+                    },
+                ).scalar_one()
             if created:
                 connection.execute(
                     _INSERT_VERSION,
@@ -1108,29 +1112,6 @@ _INSERT_VERSION = text(
     )
     """
 )
-
-
-def upsert_principal_on(
-    *, connection: Connection, deployment_id: UUID, principal: IngestPrincipal
-) -> UUID:
-    """Upsert a typed ``ingest_principals`` row; return its ``principal_id``.
-
-    Shared by ingest attribution and explicit identity decisions (D166 §8.4).
-    """
-    return UUID(
-        str(
-            connection.execute(
-                _UPSERT_PRINCIPAL,
-                {
-                    "principal_id": uuid4(),
-                    "deployment_id": deployment_id,
-                    "kind": principal.kind.value,
-                    "external_ref": principal.external_ref,
-                },
-            ).scalar_one()
-        )
-    )
-
 
 _UPSERT_PRINCIPAL = text(
     """

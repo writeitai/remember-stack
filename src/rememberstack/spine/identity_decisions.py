@@ -1,9 +1,8 @@
-"""Explicit pair decisions: merge or keep apart, by a principal (D166 §8.4).
+"""Explicit pair decisions: merge or keep apart (D166 §8.4).
 
 An explicit decision is recorded through the engine's API rather than by the
 identity convergence job, under the stored label ``human`` ("an explicit
-decision recorded by a principal"), with the caller's ``principal_id`` when
-attribution is trusted. The newest explicit decision wins; automatic
+decision"), with no attribution. The newest explicit decision wins; automatic
 decisions never overwrite one. Explicit cannot-links are never retired: inside
 one closure no cannot-link is consulted, so an explicit merge overrides an
 explicit keep-apart between its closures without touching it, and once
@@ -23,11 +22,9 @@ from sqlalchemy import text
 from sqlalchemy.engine import Connection
 from sqlalchemy.engine import Engine
 
-from rememberstack.model import IngestPrincipal
 from rememberstack.model import PairDecisionError
 from rememberstack.ports.cost_meter import CostMeterPort
 from rememberstack.ports.profile_refresher import ProfileRefresherPort
-from rememberstack.spine.document_catalog import upsert_principal_on
 from rememberstack.spine.identity_convergence import request_identity_checks_on
 from rememberstack.spine.identity_merges import apply_merge
 from rememberstack.spine.identity_merges import BLAST_RADIUS_MANY
@@ -57,21 +54,6 @@ class PairDecisionResult:
     merge_id: UUID | None
 
 
-def record_principal(
-    *, engine: Engine, deployment_id: UUID, principal: IngestPrincipal
-) -> UUID:
-    """Upsert the caller's principal in its own short transaction (§8.4).
-
-    It commits before the decision's transaction takes the identity epoch,
-    so its row lock is never held with any identity lock; the decision then
-    carries only the returned ``principal_id``.
-    """
-    with engine.begin() as connection:
-        return upsert_principal_on(
-            connection=connection, deployment_id=deployment_id, principal=principal
-        )
-
-
 def decide_pair(
     *,
     engine: Engine,
@@ -80,7 +62,6 @@ def decide_pair(
     entity_a: UUID,
     entity_b: UUID,
     decision: PairDecision,
-    principal_id: UUID | None,
     identity_interval_s: float,
     meter: CostMeterPort | None = None,
 ) -> PairDecisionResult:
@@ -120,7 +101,6 @@ def decide_pair(
                 entity_b=entity_b,
                 root_a=chain_a[-1],
                 root_b=chain_b[-1],
-                principal_id=principal_id,
                 identity_interval_s=identity_interval_s,
             )
         elif chain_a[-1] != chain_b[-1]:
@@ -131,7 +111,6 @@ def decide_pair(
                 entity_b=entity_b,
                 root_a=chain_a[-1],
                 root_b=chain_b[-1],
-                principal_id=principal_id,
                 identity_interval_s=identity_interval_s,
             )
         else:
@@ -181,7 +160,6 @@ def _merge(
     entity_b: UUID,
     root_a: UUID,
     root_b: UUID,
-    principal_id: UUID | None,
     identity_interval_s: float,
 ) -> tuple[PairDecisionResult, tuple[UUID, ...]]:
     """Merge the two roots into the older one, regardless of guards and verdicts."""
@@ -227,7 +205,6 @@ def _merge(
         },
         blast_radius=int(blast_radius[1]) if blast_radius is not None else 0,
         decided_by="human",
-        principal_id=principal_id,
     )
     if merge_id is None:
         raise PairDecisionError(
@@ -266,7 +243,6 @@ def _keep_apart_roots(
     entity_b: UUID,
     root_a: UUID,
     root_b: UUID,
-    principal_id: UUID | None,
     identity_interval_s: float,
 ) -> tuple[PairDecisionResult, tuple[UUID, ...]]:
     """Link the two named ids (not their roots); queue both roots."""
@@ -282,7 +258,6 @@ def _keep_apart_roots(
         deployment_id=deployment_id,
         entity_a=entity_a,
         entity_b=entity_b,
-        principal_id=principal_id,
         reason=KEEP_APART_REASON,
     )
     request_identity_checks_on(

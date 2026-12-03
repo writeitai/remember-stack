@@ -49,14 +49,12 @@ def apply_merge(
     evidence: dict[str, object],
     blast_radius: int,
     decided_by: str,
-    principal_id: UUID | None = None,
 ) -> UUID | None:
     """Perform one reversible merge on an open transaction (D21).
 
     Snapshot first, redirect (rowcount-guarded: an already-merged entity
     mints no duplicate event), then the append-only event. Shared by the identity convergence job and explicit pair
-    decisions (``decided_by = human`` with the caller's ``principal_id``) —
-    one mechanism, one audit shape. Returns the merge id, or None if nothing
+    decisions (``decided_by = human``) — one mechanism, one audit shape. Returns the merge id, or None if nothing
     was redirected.
     """
     connection.execute(
@@ -119,7 +117,6 @@ def apply_merge(
             "blast_radius": blast_radius,
             "snapshot": snapshot,
             "decided_by": decided_by,
-            "principal_id": principal_id,
         },
     )
     # The survivor's published profile no longer describes its closure. Clear
@@ -161,7 +158,6 @@ def unmerge(
     profile_refresher: ProfileRefresherPort,
     deployment_id: UUID,
     merge_id: UUID,
-    principal_id: UUID | None,
     identity_interval_s: float,
     meter: CostMeterPort | None = None,
 ) -> UnmergeResult:
@@ -197,7 +193,6 @@ def unmerge(
             connection=connection,
             deployment_id=deployment_id,
             event=event,
-            principal_id=principal_id,
             identity_interval_s=identity_interval_s,
         )
     refresh_after_identity_change(
@@ -233,7 +228,6 @@ def _reverse_merge(
     connection: Connection,
     deployment_id: UUID,
     event: RowMapping,
-    principal_id: UUID | None,
     identity_interval_s: float,
 ) -> tuple[UnmergeResult, tuple[UUID, ...]]:
     """Reverse one unreversed forward merge event on an open transaction.
@@ -330,7 +324,6 @@ def _reverse_merge(
             "blast_radius": event["blast_radius"],
             "snapshot": snapshot,
             "decided_by": "human",
-            "principal_id": principal_id,
         },
     )
     marked = connection.execute(
@@ -343,7 +336,6 @@ def _reverse_merge(
         deployment_id=deployment_id,
         entity_a=survivor_id,
         entity_b=absorbed_id,
-        principal_id=principal_id,
         reason=f"explicit:unmerge:{merge_id}",
     )
     # Both roots' profiles no longer describe their closures; the restored
@@ -384,25 +376,18 @@ def upsert_explicit_cannot_link_on(
     deployment_id: UUID,
     entity_a: UUID,
     entity_b: UUID,
-    principal_id: UUID | None,
     reason: str,
 ) -> None:
     """Write an effective explicit cannot-link, unconditionally (D166 §8.4).
 
     An existing row of any basis becomes ``human``, effective, with the new
-    principal and content-free reason; its retirement and automatic
+    content-free reason; its retirement and automatic
     provenance are cleared. The newest explicit decision wins.
     """
     low, high = canonical_pair(entity_a, entity_b)
     connection.execute(
         _UPSERT_EXPLICIT_CANNOT_LINK,
-        {
-            "deployment_id": deployment_id,
-            "low": low,
-            "high": high,
-            "principal_id": principal_id,
-            "reason": reason,
-        },
+        {"deployment_id": deployment_id, "low": low, "high": high, "reason": reason},
     )
 
 
@@ -710,11 +695,10 @@ _INSERT_MERGE_EVENT = text(
     """
     INSERT INTO merge_events (
         merge_id, deployment_id, survivor_id, absorbed_id, trigger_lemmas,
-        evidence, blast_radius, pre_merge_membership_snapshot, decided_by,
-        principal_id
+        evidence, blast_radius, pre_merge_membership_snapshot, decided_by
     ) VALUES (
         :merge_id, :deployment_id, :survivor_id, :absorbed_id, :trigger_lemmas,
-        :evidence, :blast_radius, :snapshot, :decided_by, :principal_id
+        :evidence, :blast_radius, :snapshot, :decided_by
     )
     """
 ).bindparams(bindparam("evidence", type_=JSON), bindparam("snapshot", type_=JSON))
@@ -805,16 +789,14 @@ _UPSERT_EXPLICIT_CANNOT_LINK = text(
     """
     INSERT INTO resolution_exclusions (
         deployment_id, entity_id_low, entity_id_high, reason, created_by,
-        basis, principal_id, is_effective
+        basis, is_effective
     ) VALUES (
-        :deployment_id, :low, :high, :reason, 'human', 'human',
-        :principal_id, true
+        :deployment_id, :low, :high, :reason, 'human', 'human', true
     )
     ON CONFLICT (deployment_id, entity_id_low, entity_id_high) DO UPDATE SET
         reason = EXCLUDED.reason,
         created_by = 'human',
         basis = 'human',
-        principal_id = EXCLUDED.principal_id,
         is_effective = true,
         retired_at = NULL,
         retired_by_decision_id = NULL,

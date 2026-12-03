@@ -22,7 +22,6 @@ import pytest
 from sqlalchemy import create_engine
 from sqlalchemy import text
 from sqlalchemy.engine import Engine
-from sqlalchemy.exc import IntegrityError
 
 from rememberstack.adapters.testing import FakeModelProvider
 from rememberstack.adapters.testing import identity_answer
@@ -30,8 +29,6 @@ from rememberstack.adapters.testing import NoopCostMeter
 from rememberstack.adapters.testing import RecordingProfileRefresher
 from rememberstack.adapters.testing import RecordingSystemOne
 from rememberstack.model import DeploymentBootstrapInput
-from rememberstack.model import IngestPrincipal
-from rememberstack.model import IngestPrincipalKind
 from rememberstack.model import PairDecisionError
 from rememberstack.model import UnmergeError
 from rememberstack.ports.profile_refresher import ProfileRefresherPort
@@ -43,7 +40,6 @@ from rememberstack.spine.identity_convergence import IdentityConvergenceSettings
 from rememberstack.spine.identity_decisions import decide_pair
 from rememberstack.spine.identity_decisions import PairDecision
 from rememberstack.spine.identity_decisions import PairDecisionResult
-from rememberstack.spine.identity_decisions import record_principal
 from rememberstack.spine.identity_merges import apply_merge
 from rememberstack.spine.identity_merges import unmerge
 from rememberstack.spine.identity_merges import UnmergeResult
@@ -94,7 +90,6 @@ def clean_deployment(database_engine: Engine) -> None:
             "aliases",
             "resolution_decisions",
             "mentions",
-            "ingest_principals",
         ):
             connection.execute(text(f"TRUNCATE TABLE {table} CASCADE"))
         connection.execute(text("TRUNCATE TABLE deployments CASCADE"))
@@ -165,7 +160,6 @@ def _decide(
     entity_b: UUID,
     decision: PairDecision,
     *,
-    principal_id: UUID | None = None,
     refresher: ProfileRefresherPort | None = None,
 ) -> PairDecisionResult:
     return decide_pair(
@@ -175,24 +169,18 @@ def _decide(
         entity_a=entity_a,
         entity_b=entity_b,
         decision=decision,
-        principal_id=principal_id,
         identity_interval_s=_HOUR,
     )
 
 
 def _unmerge(
-    engine: Engine,
-    merge_id: UUID,
-    *,
-    principal_id: UUID | None = None,
-    refresher: ProfileRefresherPort | None = None,
+    engine: Engine, merge_id: UUID, *, refresher: ProfileRefresherPort | None = None
 ) -> UnmergeResult:
     return unmerge(
         engine=engine,
         profile_refresher=refresher or _refresher(engine),
         deployment_id=_DEPLOYMENT,
         merge_id=merge_id,
-        principal_id=principal_id,
         identity_interval_s=_HOUR,
     )
 
@@ -214,14 +202,6 @@ def _auto_merge(engine: Engine, survivor: UUID, absorbed: UUID) -> UUID:
     return merge_id
 
 
-def _principal(engine: Engine, ref: str) -> UUID:
-    return record_principal(
-        engine=engine,
-        deployment_id=_DEPLOYMENT,
-        principal=IngestPrincipal(kind=IngestPrincipalKind.USER, external_ref=ref),
-    )
-
-
 def _root(engine: Engine, entity_id: UUID) -> UUID:
     with engine.connect() as connection:
         status, merged_into = connection.execute(
@@ -238,7 +218,7 @@ def _link(engine: Engine, first: UUID, second: UUID) -> dict[str, Any] | None:
             connection.execute(
                 text(
                     "SELECT basis::text AS basis, created_by::text AS created_by,"
-                    " is_effective, principal_id, reason, retired_at,"
+                    " is_effective, reason, retired_at,"
                     " retired_by_decision_id, source_decision_id,"
                     " source_resolver_version, created_at"
                     " FROM resolution_exclusions WHERE deployment_id = :d"
@@ -272,7 +252,7 @@ def _event(engine: Engine, merge_id: UUID) -> dict[str, Any]:
             connection.execute(
                 text(
                     "SELECT merge_id, survivor_id, absorbed_id,"
-                    " decided_by::text AS decided_by, principal_id, reversed_by,"
+                    " decided_by::text AS decided_by, reversed_by,"
                     " evidence FROM merge_events WHERE merge_id = :m"
                 ),
                 {"m": merge_id},
@@ -473,7 +453,7 @@ def test_keep_apart_on_two_roots_links_the_named_ids_and_upgrades_an_automatic_r
     database_engine: Engine,
 ) -> None:
     """The explicit link joins the two named ids (not their roots), with the
-    principal and the fixed reason; an automatic row for the pair becomes
+    fixed reason; an automatic row for the pair becomes
     explicit with its provenance cleared; both roots and a slot are queued;
     a repeat finds its result in place."""
     root = _entity(database_engine, "Caroline")
@@ -493,11 +473,8 @@ def test_keep_apart_on_two_roots_links_the_named_ids_and_upgrades_an_automatic_r
             {"d": _DEPLOYMENT, "low": low, "high": high, "source": uuid4()},
         )
     _clear_requests(database_engine)
-    principal = _principal(database_engine, "user:keep-apart")
 
-    result = _decide(
-        database_engine, member, other, "keep_apart", principal_id=principal
-    )
+    result = _decide(database_engine, member, other, "keep_apart")
 
     assert result.roots == (root, other)
     assert result.merge_id is None
@@ -508,7 +485,6 @@ def test_keep_apart_on_two_roots_links_the_named_ids_and_upgrades_an_automatic_r
         "human",
         True,
     )
-    assert link["principal_id"] == principal
     assert link["reason"] == "explicit:keep_apart"
     assert link["source_decision_id"] is None
     assert link["source_resolver_version"] is None
@@ -516,7 +492,7 @@ def test_keep_apart_on_two_roots_links_the_named_ids_and_upgrades_an_automatic_r
     assert _requests(database_engine) == {root, other}
     assert _slots(database_engine) == 1
 
-    _decide(database_engine, member, other, "keep_apart", principal_id=principal)
+    _decide(database_engine, member, other, "keep_apart")
     assert _link(database_engine, member, other) == link
     assert _count(database_engine, "merge_events") == 1
 
@@ -682,8 +658,7 @@ def test_explicit_merge_into_the_older_root_retires_only_automatic_links(
     """The merge ignores guards, a ``different`` verdict and every cannot-link;
     it retires the effective automatic links between the two closures, keeps
     an explicit row effective, an already retired row's retirement and a
-    legacy row as they were; it is recorded human with the principal and
-    queues the survivor; repeating it changes nothing."""
+    legacy row as they were; it is recorded human and queues the survivor; repeating it changes nothing."""
     older = _entity(database_engine, "Caroline")
     older_member = _entity(database_engine, "Caroline O")
     newer = _entity(database_engine, "Caroline N")
@@ -767,18 +742,14 @@ def test_explicit_merge_into_the_older_root_retires_only_automatic_links(
                     {"d": _DEPLOYMENT, "doc": doc_id, "e": entity_id},
                 )
     _clear_requests(database_engine)
-    principal = _principal(database_engine, "operator:merge")
 
-    result = _decide(
-        database_engine, newer_member, older_member, "merge", principal_id=principal
-    )
+    result = _decide(database_engine, newer_member, older_member, "merge")
 
     assert result.roots == (older,)
     assert result.merge_id is not None
     event = _event(database_engine, result.merge_id)
     assert (event["survivor_id"], event["absorbed_id"]) == (older, newer)
     assert event["decided_by"] == "human"
-    assert event["principal_id"] == principal
     assert event["evidence"]["decision"] == "merge"
     for kind in ("supported", "pair"):
         link = _link(database_engine, *rows[kind])
@@ -884,8 +855,7 @@ def test_explicit_links_bind_again_after_explicit_reversals(
     x = _entity(database_engine, "Nate")
     y = _entity(database_engine, "Nate")
     brought_x = _auto_merge(database_engine, p, x)
-    principal = _principal(database_engine, "user:bind-again")
-    _decide(database_engine, x, y, "keep_apart", principal_id=principal)
+    _decide(database_engine, x, y, "keep_apart")
     link = _link(database_engine, x, y)
     merged = _decide(database_engine, x, y, "merge")
     assert merged.roots == (p,) and merged.merge_id is not None
@@ -920,8 +890,8 @@ def test_explicit_links_bind_again_after_explicit_reversals(
 
 def test_unmerge_links_stamps_clears_and_queues(database_engine: Engine) -> None:
     """A sibling unmerge (the anchor absorbed B, then C; B is split off):
-    the reversal row and the ``(survivor, absorbed)`` explicit link carry the
-    principal, the live root's and the restored entity's profiles are cleared
+    the reversal row is recorded human, the ``(survivor, absorbed)`` explicit
+    link is written, the live root's and the restored entity's profiles are cleared
     in the transaction, the live roots are queued, no review row is written,
     and the job does not re-merge the pair."""
     anchor = _entity(database_engine, "Melanie")
@@ -938,26 +908,20 @@ def test_unmerge_links_stamps_clears_and_queues(database_engine: Engine) -> None
             {"e": b},
         )
     _clear_requests(database_engine)
-    principal = _principal(database_engine, "agent:unmerge")
 
-    result = _unmerge(
-        database_engine,
-        sibling,
-        principal_id=principal,
-        refresher=RecordingProfileRefresher(),
-    )
+    result = _unmerge(database_engine, sibling, refresher=RecordingProfileRefresher())
 
     assert not result.already_reversed and not result.snapshot_erased
     assert (result.restored, result.kept, result.erased, result.pending) == (0, 0, 0, 0)
     reversal = _event(database_engine, result.reversal_id)
-    assert reversal["principal_id"] == principal
+    assert reversal["decided_by"] == "human"
     assert (reversal["survivor_id"], reversal["absorbed_id"]) == (b, anchor)
     link = _link(database_engine, anchor, b)
     assert link is not None
-    assert (link["basis"], link["is_effective"], link["principal_id"]) == (
+    assert (link["basis"], link["created_by"], link["is_effective"]) == (
+        "human",
         "human",
         True,
-        principal,
     )
     assert link["reason"] == f"explicit:unmerge:{sibling}"
     assert _profiled(database_engine, anchor) == 0
@@ -1074,55 +1038,3 @@ def test_reversals_of_one_component_commute(
         tuple(str(value) for value in canonical_pair(b, c)),
         tuple(str(value) for value in canonical_pair(a, b)),
     }
-
-
-# --- principals ----------------------------------------------------------------
-
-
-def test_only_explicit_rows_carry_a_principal_and_deleting_it_nulls_them(
-    database_engine: Engine,
-) -> None:
-    """The checks refuse a principal on an automatic merge event or
-    cannot-link; deleting the principal nulls ``principal_id`` and keeps the
-    decisions."""
-    a = _entity(database_engine, "Caroline")
-    b = _entity(database_engine, "Caroline B")
-    c = _entity(database_engine, "Caroline C")
-    principal = _principal(database_engine, "user:to-delete")
-    assert _principal(database_engine, "user:to-delete") == principal  # upsert
-    _decide(database_engine, a, b, "keep_apart", principal_id=principal)
-    merged = _decide(database_engine, a, c, "merge", principal_id=principal)
-    assert merged.merge_id is not None
-
-    low, high = canonical_pair(b, c)
-    with pytest.raises(IntegrityError, match="ck_resolution_exclusions_principal"):
-        with database_engine.begin() as connection:
-            connection.execute(
-                text(
-                    "INSERT INTO resolution_exclusions (deployment_id, entity_id_low,"
-                    " entity_id_high, created_by, basis, is_effective, principal_id)"
-                    " VALUES (:d, :low, :high, 'auto', 'pair_different', true, :p)"
-                ),
-                {"d": _DEPLOYMENT, "low": low, "high": high, "p": principal},
-            )
-    with pytest.raises(IntegrityError, match="ck_merge_events_principal"):
-        with database_engine.begin() as connection:
-            connection.execute(
-                text(
-                    "INSERT INTO merge_events (merge_id, deployment_id, survivor_id,"
-                    " absorbed_id, pre_merge_membership_snapshot, decided_by,"
-                    " principal_id) VALUES (:m, :d, :s, :x, '{}'::jsonb, 'auto', :p)"
-                ),
-                {"m": uuid4(), "d": _DEPLOYMENT, "s": b, "x": c, "p": principal},
-            )
-
-    with database_engine.begin() as connection:
-        connection.execute(
-            text("DELETE FROM ingest_principals WHERE principal_id = :p"),
-            {"p": principal},
-        )
-
-    link = _link(database_engine, a, b)
-    assert link is not None and link["principal_id"] is None and link["is_effective"]
-    event = _event(database_engine, merged.merge_id)
-    assert event["principal_id"] is None and event["decided_by"] == "human"

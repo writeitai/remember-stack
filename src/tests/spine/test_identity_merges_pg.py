@@ -189,7 +189,6 @@ def _unmerge(*, engine: Engine, merge_id: UUID) -> UnmergeResult:
         profile_refresher=RecordingProfileRefresher(),
         deployment_id=_DEPLOYMENT_ID,
         merge_id=merge_id,
-        principal_id=None,
         identity_interval_s=60.0,
     )
 
@@ -498,7 +497,6 @@ def test_merge_is_reversible_by_snapshot_replay(database_engine: Engine) -> None
         profile_refresher=refresher,
         deployment_id=_DEPLOYMENT_ID,
         merge_id=merge_id,
-        principal_id=None,
         identity_interval_s=60.0,
     )
     reversal = result.reversal_id
