@@ -57,6 +57,7 @@ from rememberstack.spine.identity_convergence import _BACK_OFF_REQUESTS
 from rememberstack.spine.identity_convergence import _COMPLETE_REQUESTS
 from rememberstack.spine.identity_convergence import _load_closure_aliases
 from rememberstack.spine.identity_convergence import _load_roots
+from rememberstack.spine.identity_convergence import _LOCK_PAIR_VERDICT
 from rememberstack.spine.identity_convergence import _RunState
 from rememberstack.spine.identity_convergence import _SET_NOMINATION_SETTINGS
 from rememberstack.spine.identity_convergence import _VECTOR_NEIGHBOURS
@@ -1803,7 +1804,7 @@ def test_auto_merge_disabled_is_a_dry_run(database_engine: Engine) -> None:
     assert world.outcome(h1, h2) == ("would_merge", "hub", 0.99)
     assert world.outcome(k1, k2) == ("guard_refused", "hub", 0.99)
     assert world.outcome(x, y) == ("no_action", None, None)
-    assert x in world.requests() or y in world.requests()  # the skip: not reached
+    assert {x, y} <= set(world.requests())  # the skip: not reached
     assert {a, b, c, h1, h2, k1, k2}.isdisjoint(world.requests())
     lowered = [" ".join(statement.split()).lower() for statement in statements]
     assert not any("identity-epoch" in st or "pg_advisory" in st for st in lowered)
@@ -1832,6 +1833,67 @@ def test_a_dry_run_writes_nothing_once_its_generation_stopped_being_the_target(
     world.run()
     assert world.outcome(a, b) == (None, None, None)
     assert set(world.requests()) == {a, b}
+
+
+def test_a_dry_run_blocked_on_a_merge_transactions_verdict_lock_writes_nothing(
+    database_engine: Engine, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """§8.3, §12: a merge transaction holds the pair's verdict row ``FOR
+    UPDATE`` (``_LOCK_PAIR_VERDICT``) while the dry run reaches its outcome
+    ``UPDATE``, which waits on the row; the holder commits ``merged``, and
+    the dry run's compare-and-set then matches no row: it writes nothing,
+    the row stays ``merged`` and the pair is not reached."""
+    world = _World(database_engine, auto_merge_enabled=False)
+    a = world.entity("Caroline")
+    b = world.entity("Carolina")
+    world.publish()
+    world.script.set("Caroline", "Carolina", _answer("same", 0.99))
+    low, high = canonical_pair(a, b)
+    entered, locked = threading.Event(), threading.Event()
+    original = IdentityConvergence._dry_run  # pyright: ignore[reportPrivateUsage]
+
+    def after_the_lock(self: IdentityConvergence, **kwargs: Any) -> Any:
+        entered.set()
+        assert locked.wait(60)
+        return original(self, **kwargs)
+
+    monkeypatch.setattr(IdentityConvergence, "_dry_run", after_the_lock)
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        run = pool.submit(world.run)
+        assert entered.wait(60)  # the batch wrote the fresh verdict, outcome NULL
+        with database_engine.begin() as holder:
+            seen = (
+                holder.execute(
+                    _LOCK_PAIR_VERDICT,
+                    {"deployment_id": _DEPLOYMENT, "low": low, "high": high},
+                )
+                .mappings()
+                .one()
+            )
+            assert (seen["outcome"], seen["outcome_at"]) == (None, None)
+            locked.set()
+            _wait_for_a_lock_wait(database_engine)  # the dry run's UPDATE waits
+            assert not run.done()
+            # the outcome columns exactly as the merge transaction writes them
+            holder.execute(
+                text(
+                    "UPDATE identity_pair_verdicts SET outcome = 'merged',"
+                    " guard_kind = NULL, guard_bar = NULL, outcome_at = now()"
+                    " WHERE deployment_id = :d AND entity_id_low = :l"
+                    " AND entity_id_high = :h"
+                ),
+                {"d": _DEPLOYMENT, "l": low, "h": high},
+            )
+        run.result(timeout=60)
+    row = world.verdict(a, b)
+    assert (row["outcome"], row["guard_kind"], row["guard_bar"]) == (
+        "merged",
+        None,
+        None,
+    )
+    assert row["decided_at"] == seen["decided_at"]  # the verdict itself unchanged
+    assert set(world.requests()) == {a, b}  # not reached: nothing completed
+    assert world.merges() == []
 
 
 def test_guard_that_starts_refusing_before_the_merge_is_recorded(
@@ -2280,7 +2342,11 @@ def test_availability_failure_stops_the_run_early(database_engine: Engine) -> No
     assert report.stopped_early is True
     assert report.checks == 1
     assert world.merges() == []
-    assert all(row["failed_attempts"] <= 1 for row in world.requests().values())
+    # the one request the run took backs off uncounted; the other is untouched
+    assert sorted(
+        (row["failed_attempts"], row["outage_backoffs"], row["last_error_code"] or "")
+        for row in world.requests().values()
+    ) == [(0, 0, ""), (0, 1, "identity_jev_unavailable")]
 
 
 def test_a_jev_outage_backs_off_without_counting_and_never_parks(
@@ -2326,6 +2392,31 @@ def test_a_jev_outage_backs_off_without_counting_and_never_parks(
     world.jev = answering
     world.run(ignore_retry_after=True)
     assert world.root_of(carolina) == world.root_of(caroline)
+
+
+def test_a_counted_failure_resets_the_outage_exponent(database_engine: Engine) -> None:
+    """§4.3: an outage grows ``outage_backoffs`` uncounted; a later counted
+    failure (a refused request) counts one attempt and resets the outage
+    exponent to 0."""
+    world = _World(database_engine)
+    caroline = world.entity("Caroline")
+    carolina = world.entity("Carolina")
+    world.publish()
+    world.jev = RecordingSystemOne(
+        script=lambda state: ProviderCallError("overloaded", status_code=503)
+    )
+    world.run(ignore_retry_after=True)
+    for row in world.requests().values():
+        assert (row["failed_attempts"], row["outage_backoffs"]) == (0, 1)
+    world.jev = RecordingSystemOne(
+        script=lambda state: ProviderCallError("bad request", status_code=400)
+    )
+    world.run(ignore_retry_after=True)
+    requests = world.requests()
+    assert set(requests) == {caroline, carolina}
+    for row in requests.values():
+        assert (row["failed_attempts"], row["outage_backoffs"]) == (1, 0)
+        assert row["last_error_code"] == "identity_jev_rejected"
 
 
 def test_an_outage_backs_off_every_request_the_run_took(
@@ -2380,7 +2471,8 @@ def test_an_unknown_model_backs_off_without_parking_and_resumes(
     assert set(requests) == {caroline, carolina}
     for row in requests.values():
         assert row["last_error_code"] == "identity_jev_model_unknown"
-        assert row["failed_attempts"] == 0 and row["parked_at"] is None
+        assert (row["failed_attempts"], row["outage_backoffs"]) == (0, 3)
+        assert row["parked_at"] is None
     status = world.job().status(deployment_id=_DEPLOYMENT)
     assert status.error_codes == {"identity_jev_model_unknown": 2}
     assert status.remaining == {"unparked": 2, "parked": 0}
@@ -5587,21 +5679,39 @@ def test_a_pair_different_link_stands_only_while_its_verdict_does(
     # only, nothing was written to the link
     world.settings = world.settings.model_copy(update={"different_threshold": 0.90})
     assert requeue() == 0
-    # a re-key re-opens it (one call)
-    with database_engine.begin() as connection:
-        connection.execute(text("UPDATE identity_pair_verdicts SET model = 'jev-1.13'"))
-    assert requeue() == 1
-    assert len(world.jev.calls) == calls + 1
+    # a re-key of the release, the question version or the state
+    # fingerprint re-opens it (one call each), and the re-asked verdict,
+    # under the current key, stands again
+    for rekeyed, (column, stale) in enumerate(
+        (
+            ("model", "jev-1.13"),
+            ("question_version", "identity-pair-old"),
+            ("state_fingerprint", "old-fingerprint"),
+        ),
+        start=1,
+    ):
+        with database_engine.begin() as connection:
+            connection.execute(
+                text(f"UPDATE identity_pair_verdicts SET {column} = :v"), {"v": stale}
+            )
+        assert requeue() == 1, column
+        assert len(world.jev.calls) == calls + rekeyed, column
+        assert world.verdict(caroline, carolina)[column] != stale
+        assert requeue() == 0, column
+    calls += 3
     # a republished profile re-opens it (one call)
     _add_observation(database_engine, caroline, "Caroline adopted a dog")
     world.publish(caroline)
     world.run()
-    assert len(world.jev.calls) == calls + 2
+    assert len(world.jev.calls) == calls + 1
     assert _count(database_engine, "SELECT count(*) FROM resolution_exclusions") == 1
-    # an explicit row keeps excluding whatever the verdict says
+    # an explicit row keeps excluding whatever the verdict says; an unlinked
+    # pair checked in the same run is asked (the positive control)
     gina = world.entity("Gina")
     ginny = world.entity("Ginny")
-    world.publish(gina, ginny)
+    kate = world.entity("Kate")
+    world.entity("Katie")
+    world.publish(gina, ginny, kate, world.ids["Katie"])
     _insert_exclusion(database_engine, gina, ginny, basis="human")
     world.settings = world.settings.model_copy(update={"different_threshold": 0.99})
     with database_engine.begin() as connection:
@@ -5609,13 +5719,185 @@ def test_a_pair_different_link_stands_only_while_its_verdict_does(
         request_identity_checks_on(
             connection=connection,
             deployment_id=_DEPLOYMENT,
-            entity_ids=(gina,),
+            entity_ids=(gina, kate),
             interval_s=_HOUR,
         )
     world.run()
-    assert not any(
-        pair == frozenset(("Gina", "Ginny")) for pair in _pair_calls(world.jev)
+    asked = _pair_calls(world.jev)
+    assert frozenset(("Gina", "Ginny")) not in asked
+    assert frozenset(("Kate", "Katie")) in asked
+
+
+def _requeue(world: _World, *entity_ids: UUID) -> IdentityRunReport:
+    """Queue ``entity_ids`` again and run the job once."""
+    with world.engine.begin() as connection:
+        request_identity_checks_on(
+            connection=connection,
+            deployment_id=_DEPLOYMENT,
+            entity_ids=entity_ids,
+            interval_s=_HOUR,
+        )
+    return world.run()
+
+
+def test_an_absorbed_entity_reopens_a_pair_different_link(
+    database_engine: Engine,
+) -> None:
+    """§2, §5 step 3: a ``pair_different`` link stands only while both its
+    entities are active. Once Carolina is absorbed into another root, the
+    link no longer separates Caroline from that root's closure: the next
+    check nominates the new root through Carolina's spelling and asks the
+    pair once under a new verdict key, with no write to the link."""
+    world = _World(database_engine)
+    caroline = world.entity("Caroline")
+    carolina = world.entity("Carolina")
+    root = world.entity("Root Person")  # no spelling or vector neighbour
+    world.publish()
+    world.script.set("Caroline", "Carolina", _answer("different", 0.95))
+    world.run()
+    assert world.outcome(caroline, carolina) == ("pair_different", None, None)
+    assert frozenset(("Caroline", "Root Person")) not in _pair_calls(world.jev)
+    link = _count(
+        database_engine, "SELECT count(*) FROM resolution_exclusions WHERE is_effective"
     )
+    assert link == 1
+    # standing: Caroline's check nominates nothing
+    assert _requeue(world, caroline).pairs_nominated == 0
+    # Carolina absorbed into Root Person, whose profile then describes its
+    # closure, as a merge and its refresh leave it
+    world.merge_member(root, carolina)
+    world.publish(root)
+    calls = len(world.jev.calls)
+    _requeue(world, caroline)
+    assert _pair_calls(world.jev)[calls:] == [frozenset(("Caroline", "Root Person"))]
+    assert world.outcome(caroline, root) == ("no_action", None, None)
+    with database_engine.connect() as connection:
+        row = (
+            connection.execute(
+                text(
+                    "SELECT basis::text, is_effective, retired_at"
+                    " FROM resolution_exclusions WHERE deployment_id = :d"
+                ),
+                {"d": _DEPLOYMENT},
+            )
+            .mappings()
+            .one()
+        )
+    assert dict(row) == {
+        "basis": "pair_different",
+        "is_effective": True,
+        "retired_at": None,
+    }
+
+
+def test_a_standing_supported_different_link_stops_nomination_and_merge(
+    database_engine: Engine,
+) -> None:
+    """§2, §5 step 3: an effective ``supported_different`` link between a
+    member of one closure and the other root keeps the pair from nomination
+    (no call, no merge), while an unlinked ``same`` pair in the same run is
+    asked and merged; once the link is retired (no longer effective) the
+    pair is nominated and merged."""
+    world = _World(database_engine)
+    melanie = world.entity("Melanie")
+    melania = world.entity("Melania")
+    member = world.entity("Mel Ania")
+    world.merge_member(melania, member)
+    nate = world.entity("Nate")
+    nathan = world.entity("Nathan")
+    world.publish(melanie, melania, nate, nathan)
+    world.script.set("Melanie", "Melania", _answer("same", 0.99))
+    world.script.set("Nate", "Nathan", _answer("same", 0.99))
+    _insert_exclusion(database_engine, melanie, member, basis="supported_different")
+    world.run()
+    asked = _pair_calls(world.jev)
+    assert frozenset(("Melanie", "Melania")) not in asked
+    assert frozenset(("Nate", "Nathan")) in asked  # the positive control
+    assert world.root_of(nathan) == nate
+    assert (world.root_of(melanie), world.root_of(melania)) == (melanie, melania)
+    # not nominated, so neither side waits on the pair
+    assert {melanie, melania}.isdisjoint(world.requests())
+    with database_engine.begin() as connection:
+        connection.execute(
+            text(
+                "UPDATE resolution_exclusions SET is_effective = false,"
+                " retired_at = now(), retired_by_decision_id = gen_random_uuid()"
+            )
+        )
+    _requeue(world, melanie)
+    assert frozenset(("Melanie", "Melania")) in _pair_calls(world.jev)
+    assert world.root_of(melania) == melanie
+
+
+def test_a_new_question_version_or_state_fingerprint_reasks_a_cached_verdict(
+    database_engine: Engine, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """§6: the verdict key holds the question version and the state
+    fingerprint. Changing the current question version, or a setting that
+    shapes the state Jev sees, re-asks a cached pair exactly once and stores
+    the new value; an unchanged key then reuses it with zero calls."""
+    from rememberstack.spine import identity_convergence
+
+    world = _World(database_engine)
+    caroline = world.entity("Caroline")
+    carolina = world.entity("Carolina")
+    world.publish()
+    world.run()
+    assert len(world.jev.calls) == 1
+    _requeue(world, caroline)
+    assert len(world.jev.calls) == 1  # cached
+    monkeypatch.setattr(
+        identity_convergence, "IDENTITY_PAIR_QUESTION_VERSION", "identity-pair-next"
+    )
+    _requeue(world, caroline)
+    assert len(world.jev.calls) == 2
+    assert world.verdict(caroline, carolina)["question_version"] == (
+        "identity-pair-next"
+    )
+    _requeue(world, caroline)
+    assert len(world.jev.calls) == 2  # cached under the new key
+    before = world.settings.state_fingerprint()
+    world.settings = world.settings.model_copy(update={"max_chars_per_text": 399})
+    assert world.settings.state_fingerprint() != before
+    _requeue(world, caroline)
+    assert len(world.jev.calls) == 3
+    assert world.verdict(caroline, carolina)["state_fingerprint"] == (
+        world.settings.state_fingerprint()
+    )
+    _requeue(world, caroline)
+    assert len(world.jev.calls) == 3
+
+
+def test_the_status_reads_the_generation_before_the_verdicts(
+    database_engine: Engine,
+) -> None:
+    """§12 table order: the status reader reads the generations table before
+    any verdict query, and reports the recorded target."""
+    world = _World(database_engine)
+    job = world.job()
+    statements: list[str] = []
+
+    def capture(conn: Any, cursor: Any, statement: str, *args: Any) -> None:
+        del conn, cursor, args
+        statements.append(statement)
+
+    event.listen(database_engine, "before_cursor_execute", capture)
+    try:
+        status = job.status(deployment_id=_DEPLOYMENT)
+    finally:
+        event.remove(database_engine, "before_cursor_execute", capture)
+    generation = next(
+        index
+        for index, statement in enumerate(statements)
+        if "identity_convergence_generations" in statement
+    )
+    verdicts = next(
+        index
+        for index, statement in enumerate(statements)
+        if "identity_pair_verdicts" in statement
+    )
+    assert generation < verdicts
+    assert status.generation.target == job.generation
 
 
 # --- slice 2: generation seeding and generation-aware runs (§9, §4.1) --------------

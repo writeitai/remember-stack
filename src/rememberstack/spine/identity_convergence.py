@@ -2837,7 +2837,8 @@ def identity_status_on(
     ``last_error_code``. ``current_guard_refusals`` is the §8.3 query's count
     by guard, and ``outcomes`` the outcome log by kind, ``would_merge``
     counted only where no standing explicit or ``supported_different``
-    cannot-link now separates the pair.
+    cannot-link now separates the pair. The generations table is read before
+    any verdict query, in the §12 table order.
     """
     parameters = {"deployment_id": deployment_id}
     requests = connection.execute(_REQUEST_COUNTS, parameters).mappings().one()
