@@ -133,11 +133,20 @@ def _ensure_index(*, connection: Connection, spec: _IndexSpec) -> None:
         raise RuntimeError(f"D166 index {spec.name} is not valid after its build")
 
 
+_OFFLINE_REFUSAL = (
+    "D166 identity indexes require an online migration: p9_68_0089 builds and"
+    " drops ix_identity_pair_verdicts_guard_refused and"
+    " ix_merge_events_reversed_by with CREATE/DROP INDEX CONCURRENTLY, which"
+    " cannot run inside the single transaction of offline --sql mode; run"
+    " `upgrade` (or `downgrade`) against the database instead"
+)
+
+
 def upgrade() -> None:
     """Build both indexes online, resuming an interrupted build."""
     context = op.get_context()
     if context.as_sql:
-        raise RuntimeError("D166 identity indexes require an online migration")
+        raise RuntimeError(_OFFLINE_REFUSAL)
     connection = op.get_bind()
     with context.autocommit_block():
         for spec in _INDEX_SPECS:
@@ -148,7 +157,7 @@ def downgrade() -> None:
     """Drop both indexes concurrently."""
     context = op.get_context()
     if context.as_sql:
-        raise RuntimeError("D166 identity indexes require an online migration")
+        raise RuntimeError(_OFFLINE_REFUSAL)
     connection = op.get_bind()
     with context.autocommit_block():
         for spec in reversed(_INDEX_SPECS):

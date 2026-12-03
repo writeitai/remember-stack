@@ -2589,7 +2589,9 @@ def test_d166_downgrade_refuses_persisted_identity_work() -> None:
                     {"d": deployment_id, "id": uuid4(), "low": low, "high": high},
                 )
             with pytest.raises(
-                RuntimeError, match="D166 downgrade refuses.*run `upgrade head` again"
+                RuntimeError,
+                match=r"D166 downgrade refuses.*left at p9_63_0084 \(every later"
+                r" revision was already downgraded\): run `upgrade head` again",
             ):
                 command.downgrade(config=config, revision="p9_62_0083")
             # each revision commits on its own: the index revision rolled back,
@@ -2860,7 +2862,8 @@ def test_d166_outcome_indexes_build_online_resume_and_refuse_offline_sql() -> No
     reset_database(config=config)
     command.upgrade(config=config, revision="p9_67_0088")
     with pytest.raises(
-        RuntimeError, match="D166 identity indexes require an online migration"
+        RuntimeError,
+        match="D166 identity indexes require an online migration.*offline --sql mode",
     ):
         command.upgrade(config=config, revision="p9_67_0088:p9_68_0089", sql=True)
     engine = create_engine(database_url)
@@ -2924,7 +2927,8 @@ def test_d166_outcome_indexes_build_online_resume_and_refuse_offline_sql() -> No
                 )
         command.upgrade(config=config, revision="head")  # a rerun is a no-op
         with pytest.raises(
-            RuntimeError, match="D166 identity indexes require an online migration"
+            RuntimeError,
+            match="D166 identity indexes require an online migration.*offline --sql",
         ):
             command.downgrade(config=config, revision="p9_68_0089:p9_67_0088", sql=True)
         command.downgrade(config=config, revision="p9_67_0088")
