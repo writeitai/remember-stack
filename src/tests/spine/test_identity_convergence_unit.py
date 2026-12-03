@@ -612,16 +612,10 @@ class _StubConvergence:
         unparked, parked = (
             self._remaining.pop(0) if len(self._remaining) > 1 else self._remaining[0]
         )
-        nothing = {"unparked": 0, "parked": 0}
         return IdentityStatus(
             requests=unparked + parked,
             oldest_age_s=None,
-            remaining={
-                "requests": {"unparked": unparked, "parked": parked},
-                "consolidation_items": dict(nothing),
-                "requested_reversals": dict(nothing),
-                "repairs": dict(nothing),
-            },
+            remaining={"unparked": unparked, "parked": parked},
             error_codes={"identity_jev_model_unknown": unparked} if unparked else {},
             generation=IdentityGenerationStatus(
                 target=self._target, seeded_at=None, this_process="g"
@@ -660,15 +654,7 @@ def test_settle_repeats_until_nothing_remains() -> None:
     assert result.report.runs == 3 and result.report.completed == 4
     assert result.released_parked == 2
     report = result.as_dict()
-    assert report["remaining"] == {
-        kind: {"unparked": 0, "parked": 0}
-        for kind in (
-            "requests",
-            "consolidation_items",
-            "requested_reversals",
-            "repairs",
-        )
-    }
+    assert report["remaining"] == {"unparked": 0, "parked": 0}
     assert report["stopped_because"] is None
     assert report["generation"] == {
         "target": "g",

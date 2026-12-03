@@ -171,16 +171,10 @@ def test_ops_converge_identities_refuses_a_generation_mismatch(
     class _Convergence:
         def status(self, *, deployment_id: UUID) -> IdentityStatus:
             del deployment_id
-            nothing = {"unparked": 0, "parked": 0}
             return IdentityStatus(
                 requests=3,
                 oldest_age_s=1.0,
-                remaining={
-                    "requests": {"unparked": 3, "parked": 0},
-                    "consolidation_items": dict(nothing),
-                    "requested_reversals": dict(nothing),
-                    "repairs": dict(nothing),
-                },
+                remaining={"unparked": 3, "parked": 0},
                 error_codes={},
                 generation=IdentityGenerationStatus(
                     target="the-target", seeded_at=None, this_process="an-older-process"
@@ -232,5 +226,5 @@ def test_ops_converge_identities_refuses_a_generation_mismatch(
         "this_process": "an-older-process",
     }
     assert report["released_parked"] == 0 and report["runs"] == 0
-    assert report["remaining"]["requests"] == {"unparked": 3, "parked": 0}
+    assert report["remaining"] == {"unparked": 3, "parked": 0}
     assert engine.disposed

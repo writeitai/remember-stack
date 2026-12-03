@@ -351,15 +351,7 @@ def test_inspect_reports_the_identity_check_backlog(database_engine: Engine) -> 
     empty = catalog.inspect(deployment_id=_DEPLOYMENT_ID).identity_convergence
     assert empty.requests == 0
     assert empty.oldest_request_age_s is None
-    assert empty.remaining.model_dump() == {
-        kind: {"unparked": 0, "parked": 0}
-        for kind in (
-            "requests",
-            "consolidation_items",
-            "requested_reversals",
-            "repairs",
-        )
-    }
+    assert empty.remaining.model_dump() == {"unparked": 0, "parked": 0}
     assert empty.error_codes == {}
     assert empty.current_guard_refusals.model_dump() == {"hub": 0, "closure": 0}
     assert empty.generation.target is None and empty.generation.seeded_at is None
@@ -405,7 +397,7 @@ def test_inspect_reports_the_identity_check_backlog(database_engine: Engine) -> 
         )
     status = catalog.inspect(deployment_id=_DEPLOYMENT_ID).identity_convergence
     assert status.requests == 4
-    assert status.remaining.requests.model_dump() == {"unparked": 3, "parked": 1}
+    assert status.remaining.model_dump() == {"unparked": 3, "parked": 1}
     assert status.error_codes == {
         "identity_jev_model_unknown": 1,
         "identity_jev_rejected": 1,

@@ -142,28 +142,14 @@ class ProcessingLayersReport(BaseModel):
     gaps: dict[str, int] = Field(default_factory=dict)
 
 
-class IdentityWorkCount(BaseModel):
-    """Rows of one kind of identity work: still workable, or needing a release."""
+class IdentityRemaining(BaseModel):
+    """D166 §10: the identity check requests that keep a deployment from being
+    settled: still workable, or parked until released."""
 
     model_config = ConfigDict(frozen=True, extra="forbid")
 
     unparked: int = Field(ge=0)
     parked: int = Field(ge=0)
-
-
-class IdentityRemaining(BaseModel):
-    """D166 §10: every kind of work that keeps a deployment from being settled.
-
-    Merge fact consolidation items, requested reversals and their repairs
-    never park; ``parked`` is kept for a uniform shape.
-    """
-
-    model_config = ConfigDict(frozen=True, extra="forbid")
-
-    requests: IdentityWorkCount
-    consolidation_items: IdentityWorkCount
-    requested_reversals: IdentityWorkCount
-    repairs: IdentityWorkCount
 
 
 class IdentityGeneration(BaseModel):

@@ -912,7 +912,6 @@ def test_unmerge_links_stamps_clears_and_queues(database_engine: Engine) -> None
     result = _unmerge(database_engine, sibling, refresher=RecordingProfileRefresher())
 
     assert not result.already_reversed and not result.snapshot_erased
-    assert (result.restored, result.kept, result.erased, result.pending) == (0, 0, 0, 0)
     reversal = _event(database_engine, result.reversal_id)
     assert reversal["decided_by"] == "human"
     assert (reversal["survivor_id"], reversal["absorbed_id"]) == (b, anchor)

@@ -137,19 +137,13 @@ class UnmergeResult:
     """What one reversal did (D166 §8.4).
 
     ``kept_supersessions`` counts the cross-identity closures recorded on the
-    reversal event. The consolidation counts (``restored``, ``kept``,
-    ``erased``, ``pending``) describe the reversed merge's own consolidation
-    items; no merge has any before fact consolidation exists, so they are 0.
+    reversal event.
     """
 
     reversal_id: UUID
     already_reversed: bool
     snapshot_erased: bool
     kept_supersessions: int
-    restored: int
-    kept: int
-    erased: int
-    pending: int
 
 
 def unmerge(
@@ -361,10 +355,6 @@ def _reverse_merge(
             already_reversed=False,
             snapshot_erased=snapshot == {},
             kept_supersessions=len(kept_supersessions),
-            restored=0,
-            kept=0,
-            erased=0,
-            pending=0,
         ),
         targets,
     )
@@ -437,10 +427,6 @@ def _existing_reversal(
         already_reversed=True,
         snapshot_erased=event["pre_merge_membership_snapshot"] == {},
         kept_supersessions=len(kept) if isinstance(kept, list) else 0,
-        restored=0,
-        kept=0,
-        erased=0,
-        pending=0,
     )
 
 

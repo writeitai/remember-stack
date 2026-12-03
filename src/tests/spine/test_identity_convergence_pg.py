@@ -2381,7 +2381,7 @@ def test_an_unknown_model_backs_off_without_parking_and_resumes(
         assert row["failed_attempts"] == 0 and row["parked_at"] is None
     status = world.job().status(deployment_id=_DEPLOYMENT)
     assert status.error_codes == {"identity_jev_model_unknown": 2}
-    assert status.remaining["requests"] == {"unparked": 2, "parked": 0}
+    assert status.remaining == {"unparked": 2, "parked": 0}
     world.jev = answering
     with database_engine.begin() as connection:
         connection.execute(
@@ -5887,15 +5887,7 @@ def test_the_settle_report_counts_outcomes_and_remaining_work(
     )
     report = result.as_dict()
     assert result.settled and result.stopped_because is None
-    assert report["remaining"] == {
-        kind: {"unparked": 0, "parked": 0}
-        for kind in (
-            "requests",
-            "consolidation_items",
-            "requested_reversals",
-            "repairs",
-        )
-    }
+    assert report["remaining"] == {"unparked": 0, "parked": 0}
     assert report["verdicts"]["would_merge"] == 2  # type: ignore[index]
     assert report["verdicts"]["guard_refused"] == 1  # type: ignore[index]
     assert report["current_guard_refusals"] == {"hub": 1, "closure": 0}
@@ -5925,10 +5917,7 @@ def test_the_settle_report_counts_outcomes_and_remaining_work(
     )
     assert parked.stopped_because == "parked_work_remains"
     assert parked.as_dict()["error_codes"] == {"identity_jev_rejected": 1}
-    assert parked.as_dict()["remaining"]["requests"] == {  # type: ignore[index]
-        "unparked": 0,
-        "parked": 1,
-    }
+    assert parked.as_dict()["remaining"] == {"unparked": 0, "parked": 1}
 
 
 def test_a_prepared_transaction_does_not_rearm_the_slot(

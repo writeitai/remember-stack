@@ -99,9 +99,6 @@ IDENTITY_CONVERGENCE_VERSION: Final = "identity-convergence-2026.12a"
 Bumped for the slice-2 outcome semantics (the outcome log, guarded merges,
 the dry run), so the generation changes and setup reseeds once (§9)."""
 
-MERGE_CONSOLIDATION_VERSION: Final = "merge-consolidation-2026.11a"
-"""Names the merge fact consolidation question (§8.5); part of the generation."""
-
 SEED_PAGE_SIZE: Final = 10_000
 """Roots queued per keyset page of a generation seed (§9)."""
 
@@ -169,8 +166,7 @@ class IdentityConvergenceSettings(BaseSettings):
     Env prefix ``REMEMBERSTACK_IDENTITY_``. Thresholds apply to cached
     probabilities when a verdict is used, so changing one needs no provider
     call (the generation changes, and setup reseeds, §9).
-    ``auto_merge_enabled`` stays off until merge fact consolidation ships:
-    with it off the job is a dry run that records every qualifying ``same``
+    ``auto_merge_enabled`` is off by default: with it off the job is a dry run that records every qualifying ``same``
     as ``would_merge`` or ``guard_refused`` and changes no stored identity.
     """
 
@@ -227,7 +223,6 @@ class IdentityConvergenceSettings(BaseSettings):
                 "hub_document_cap": self.hub_document_cap,
                 "jev_release": self.jev_release,
                 "max_closure_members": self.max_closure_members,
-                "merge_consolidation_version": MERGE_CONSOLIDATION_VERSION,
                 "merge_threshold": self.merge_threshold,
                 "name_candidates": self.name_candidates,
                 "question_version": IDENTITY_PAIR_QUESTION_VERSION,
@@ -823,14 +818,13 @@ class IdentityGenerationStatus:
 class IdentityStatus:
     """What ``inspect`` and the settle report show about identity work (§10).
 
-    ``remaining`` has one entry per kind of work that keeps a deployment from
-    being settled, each split into ``unparked`` and ``parked`` rows; merge
-    fact consolidation does not exist yet, so its three kinds count zero.
+    ``remaining`` counts the identity check requests that keep a deployment
+    from being settled, split into ``unparked`` and ``parked``.
     """
 
     requests: int
     oldest_age_s: float | None
-    remaining: dict[str, dict[str, int]]
+    remaining: dict[str, int]
     error_codes: dict[str, int]
     generation: IdentityGenerationStatus
     current_guard_refusals: dict[str, int]
@@ -839,9 +833,7 @@ class IdentityStatus:
     @property
     def settled(self) -> bool:
         """True exactly when every remaining count is zero."""
-        return all(
-            count == 0 for kind in self.remaining.values() for count in kind.values()
-        )
+        return all(count == 0 for count in self.remaining.values())
 
     @property
     def generation_matches(self) -> bool:
@@ -2803,7 +2795,7 @@ def converge_identities(
         if not status.generation_matches:
             stopped = "generation_mismatch"
         elif until_settled and not status.settled:
-            if all(kind["unparked"] == 0 for kind in status.remaining.values()):
+            if status.remaining["unparked"] == 0:
                 stopped = "parked_work_remains"
             elif run.completed == 0 and run.merges == 0 and run.healed == 0:
                 stopped = "no_progress"
@@ -2828,9 +2820,7 @@ def identity_status_on(
 ) -> IdentityStatus:
     """Read the §10 status on one connection (``inspect`` and the settle report).
 
-    ``remaining`` counts requests by parked state; merge fact consolidation
-    items, requested reversals and their repairs do not exist yet, so those
-    kinds count zero. ``error_codes`` counts the remaining requests by
+    ``remaining`` counts requests by parked state. ``error_codes`` counts the remaining requests by
     ``last_error_code``. ``current_guard_refusals`` is the §8.3 query's count
     by guard, and ``outcomes`` the outcome log by kind, ``would_merge``
     counted only where no standing explicit or ``supported_different``
@@ -2857,18 +2847,12 @@ def identity_status_on(
     outcomes: dict[str, int] = dict.fromkeys(OUTCOMES, 0)
     for outcome, count in connection.execute(_OUTCOME_COUNTS, parameters):
         outcomes[str(outcome)] = int(count)
-    nothing = {"unparked": 0, "parked": 0}
     return IdentityStatus(
         requests=int(requests["requests"]),
         oldest_age_s=requests["oldest_age_s"],
         remaining={
-            "requests": {
-                "unparked": int(requests["unparked"]),
-                "parked": int(requests["parked"]),
-            },
-            "consolidation_items": dict(nothing),
-            "requested_reversals": dict(nothing),
-            "repairs": dict(nothing),
+            "unparked": int(requests["unparked"]),
+            "parked": int(requests["parked"]),
         },
         error_codes={
             str(code): int(count)
