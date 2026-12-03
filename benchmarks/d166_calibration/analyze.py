@@ -127,9 +127,9 @@ def select_different_threshold(
     """The smallest ``different_threshold`` that passes the cannot-link gate.
 
     Fitted on both strata: a cannot-link applies whatever the merge guards say.
-    At the value, no pair labelled ``same`` is cannot-linked, and the Wilson
-    lower bound on ``different`` precision is at least 0.95 both over every
-    pair and over the real pairs alone. The second bound keeps a source-format
+    At the value the Wilson lower bound on ``different`` precision is at least
+    0.95 both over every pair and over the real pairs alone; a few ``same``
+    pairs among the cannot-links are tolerated while both bounds hold. The second bound keeps a source-format
     shortcut ("a real title means `different`") from carrying the setting on
     synthetic pairs: nearly every real pair is ``different``. With no passing
     value the setting stays unset and the default applies.
@@ -139,8 +139,7 @@ def select_different_threshold(
         option="different",
         positives=positives,
         accepts=lambda selection: (
-            selection.correct == selection.accepted
-            and selection.lower_bound >= DIFFERENT_PRECISION_FLOOR
+            selection.lower_bound >= DIFFERENT_PRECISION_FLOOR
             and wilson_lower_bound(successes=selection.real_correct, n=selection.real)
             >= DIFFERENT_PRECISION_FLOOR
         ),
@@ -607,9 +606,8 @@ def markdown(
     if result["different"].threshold is None:
         lines.append(
             "`different_threshold` stays unset (the default applies): no value "
-            "passed the cannot-link gate, which needs no `same` pair cannot-linked "
-            "and a Wilson lower bound of at least 0.95 over all pairs and over "
-            "the real pairs alone."
+            "passed the cannot-link gate, a Wilson lower bound of at least 0.95 "
+            "over all pairs and over the real pairs alone."
         )
     guarded = result["guarded"]
     if guarded.threshold is None:

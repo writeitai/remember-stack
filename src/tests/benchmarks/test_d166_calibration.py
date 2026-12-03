@@ -207,19 +207,18 @@ def test_recall_counts_every_labelled_positive() -> None:
 # --- different_threshold ---------------------------------------------------------
 
 
-def test_different_threshold_cannot_link_no_same_pair() -> None:
+def test_different_threshold_tolerates_errors_within_the_bound() -> None:
     items = [
         *_scored("different", "different", 0.98, n=200),
+        *_scored("same", "different", 0.98, n=2),
         *_scored("same", "different", 0.70, n=30),
         *_scored("different", "different", 0.70, n=10),
     ]
     selection = select_different_threshold(items=items)
     assert selection.threshold == math.nextafter(0.70, math.inf)
-    assert (selection.accepted, selection.correct) == (200, 200)
+    assert (selection.accepted, selection.correct) == (202, 200)
+    assert selection.lower_bound >= 0.95
     assert selection.recall == pytest.approx(200 / 210)
-    # a `same` pair among the best scores leaves the setting unset
-    spoiled = [*items, *_scored("same", "different", 0.98)]
-    assert select_different_threshold(items=spoiled).threshold is None
 
 
 def test_different_threshold_needs_the_real_pairs_alone_to_pass() -> None:
@@ -230,6 +229,9 @@ def test_different_threshold_needs_the_real_pairs_alone_to_pass() -> None:
     selection = select_different_threshold(items=enough_real)
     assert selection.threshold == 0.9
     assert (selection.real, selection.real_correct) == (73, 73)
+    # one real `same` pair among them drops the real-only bound below 0.95
+    spoiled = [*enough_real, *_scored("same", "different", 0.9)]
+    assert select_different_threshold(items=spoiled).threshold is None
 
 
 def test_different_threshold_boundary_at_73() -> None:
