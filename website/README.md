@@ -96,6 +96,10 @@ The cloud build is deployed from `writeitai/ultimate-memory-cloud` (UMC),
 not from here. UMC's deploy workflow checks out this repository at the engine
 revision UMC pins: `git_commit_sha` in `infra/fleet-worker/engine-pin.json`.
 It builds the website with `DOCS_CLOUD=1` (`web/scripts/bundle-cloud-docs.sh`).
+The sandbox bundler defaults `DOCS_LLM_LINK_ORIGIN` to `https://sandbox.remember.dev` so
+the links in both agent-readable docs files open on the sandbox. Without this
+setting the links use `https://remember.dev`, including in a cloud build for
+the public host. HTML metadata and sitemap URLs use the canonical host.
 The result is served at `https://sandbox.remember.dev/docs`, which is not
 indexed. A cloud docs change merged here reaches the sandbox only when UMC's
 engine pin advances to a commit that contains it.
