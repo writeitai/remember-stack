@@ -1104,7 +1104,7 @@ class IdentityConvergence:
                 " the run takes no batch",
                 self._generation,
                 target,
-                extra={"error_code": GENERATION_MISMATCH},
+                extra={"error_code": "identity_generation_mismatch"},
             )
         return False
 
