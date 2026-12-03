@@ -13,13 +13,18 @@ what the memory holds, and reading it.
 
 ## Credits
 
-- **1 credit = €1**, excluding tax. Tax is calculated and added at checkout.
 - You buy credits through Stripe Checkout under **Billing**, choosing the
-  amount. The console shows the minimum and maximum you can buy at once.
+  amount and whether the purchase is for personal or business use. The
+  console shows the minimum and maximum you can buy at once. Check the
+  total including any tax before confirming payment.
 - Credits belong to the organisation. Every project in it draws on the same
   balance.
 - **Credits do not expire.**
 - There is no free tier and no trial balance.
+
+The personal-use purchase form explains the request for service to
+start once your payment clears. If you need to withdraw from a purchase,
+see [consumer withdrawal](/docs/cloud/leaving#withdraw-from-a-consumer-agreement).
 
 Your organisation's first purchase also activates its Default project; see
 [Organisations, projects and members](/docs/cloud/organisations-and-projects). Each
@@ -28,18 +33,10 @@ into the same balance.
 
 ## The four charges
 
-<Callout type="note" title="Provisional rates">
-
-The rates below are development rates (rate version `dev-eur-2026-09-v4`,
-in force since 23 September 2026). They are provisional: they will be
-replaced when prices are published, and a new rate never changes a charge
-already made.
-
-</Callout>
+See [current rates](#see-the-current-rates) for the applicable units and
+amounts.
 
 ### Active project
-
-**20 credits per active project per month** (provisional).
 
 A project is charged only while its deployment is ready to serve you. The
 charge is prorated to the second across the UTC calendar month: a project
@@ -56,8 +53,6 @@ balance or a cap cannot cover the next day's hold, the project is stopped
 until it can; see [Spend caps and auto top-up](/docs/cloud/spend-controls).
 
 ### Processed text
-
-**20 credits per million characters** of processed text (provisional).
 
 This is charged once for each new document version that finishes
 processing successfully. The quantity is the number of characters in the
@@ -80,8 +75,6 @@ data. An SVG is read as text and charged as processed text. See [Limits](/docs/c
 
 ### Stored data
 
-**3 credits per GiB per month** (provisional).
-
 Once a day each deployment measures what it holds, and remember.dev charges
 for that day: gibibytes held multiplied by the part of the day the project
 was active. The console shows the rate per GiB-month.
@@ -100,15 +93,10 @@ never estimates a storage charge.
 
 ### Reads
 
-**Twice the embedding cost of the read** (provisional).
-
 A read that searches by meaning turns your question into an embedding, and
-the embedding provider reports what that call cost. remember.dev charges
-twice that cost, converted from US dollars to credits at the exchange rate
-recorded in the rate version: in `dev-eur-2026-09-v4`, 1.752696 credits per
-US dollar of provider cost (2 × 0.876348, the ECB reference rate of 23
-September 2026). A read that makes no embedding call, such as a SQL query,
-costs nothing.
+the embedding provider reports what that call cost. The rate card defines
+the charge and how the provider cost is converted to credits. A read that
+makes no embedding call, such as a SQL query, costs nothing.
 
 Every memory read counts: searches, the assured operations, graph queries,
 SQL queries, the document list and the other read routes, whether they come
@@ -175,7 +163,8 @@ they are never forfeited, including when you close your account. Write to
 
 ## See the current rates
 
-The rate card is public:
+Check the pricing information in **Billing** for rates and available
+purchase amounts.
 
 The public rates endpoint is a raw HTTP read. The CLI and SDKs have no
 public pricing command or method.
@@ -186,8 +175,7 @@ curl -s https://remember.dev/app/api/v1/pricing/rates
 
 The response lists each charge with its unit and rate in credits,
 including the `read` line. Until prices are published it
-answers `404` with `pricing_not_published`; the provisional rates are the
-ones on this page. A new rate applies from the
+answers `404` with `pricing_not_published`. A new rate applies from the
 time it takes effect; it never changes a charge already made.
 
 ## Related
