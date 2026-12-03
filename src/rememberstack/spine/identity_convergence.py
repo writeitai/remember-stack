@@ -4021,10 +4021,17 @@ _OUTCOME_COUNTS = text(
     FROM identity_pair_verdicts v
     WHERE v.deployment_id = :deployment_id
       AND v.outcome IS NOT NULL
-      AND (v.outcome <> 'would_merge' OR"""
-    + _NO_STANDING_LINK_SQL.format(low="v.entity_id_low", high="v.entity_id_high")
-    + """)
+      AND v.outcome <> 'would_merge'
     GROUP BY v.outcome
+    UNION ALL
+    SELECT 'would_merge', count(*)
+    FROM would
+    WHERE"""
+    + _NO_STANDING_LINK_SQL.format(
+        low="would.entity_id_low", high="would.entity_id_high"
+    )
+    + """
+    HAVING count(*) > 0
     """
 )
 """The outcome log by kind as last applied (§10), ``would_merge`` counted only

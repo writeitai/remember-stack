@@ -6024,7 +6024,11 @@ def test_the_settle_report_counts_outcomes_and_remaining_work(
     _insert_exclusion(database_engine, nate, nathan, basis="human")
     assert job.status(deployment_id=_DEPLOYMENT).outcomes["would_merge"] == 1
     assert world.outcome(nate, nathan)[0] == "would_merge"  # the residual row
-    del caroline, carolina, gina, ginny
+    # a supported_different link on the other one: none is counted
+    _insert_exclusion(database_engine, caroline, carolina, basis="supported_different")
+    outcomes = job.status(deployment_id=_DEPLOYMENT).outcomes
+    assert (outcomes["would_merge"], outcomes["guard_refused"]) == (0, 1)
+    del gina, ginny
     with database_engine.begin() as connection:
         connection.execute(
             text(
