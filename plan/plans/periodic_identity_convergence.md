@@ -229,9 +229,10 @@ waits for review.
   existing rows stay NULL; column comments); `p9_67_0088`
   `identity_pair_verdicts` (outcome columns, their checks and the outcome/guard
   check, `NOT VALID`; column and table comments; makes
-  `identity_convergence_generations.seeded_at` nullable and deletes that table's rows so
-  the next setup reseeds — only setup writes that table, so this second table closes no
-  lock cycle); `p9_68_0089` `identity_check_requests` (`outage_backoffs smallint NOT
+  `identity_convergence_generations.seeded_at` nullable, deleting no row (the slice's
+  `IDENTITY_CONVERGENCE_VERSION` bump reseeds) — only setup writes that table, so this
+  second table closes no lock cycle; its downgrade deletes the generation rows and
+  restores `NOT NULL`); `p9_68_0089` `identity_check_requests` (`outage_backoffs smallint NOT
   NULL DEFAULT 0`, metadata only; column comment); `p9_69_0090` one comment-only
   revision for `resolution_decisions`, `resolver_versions` and `review_queue`
   (`COMMENT ON` takes `SHARE UPDATE EXCLUSIVE`, which blocks no writer); `p9_70_0091`
@@ -295,6 +296,10 @@ waits for review.
   consolidation items touching the forgotten document; no review row in any order
   (archive and forget design §3.3). A reversal step whose fact a later decision changed
   records `reversal_result = kept` instead of a review row.
+- On a `MERGE_CONSOLIDATION_VERSION` change, setup's reseed re-asks open items whose
+  stored `question_version` differs (sets it, clears `answer` and `snapshot_hash`,
+  resets the retry state; design §9). The check needs consolidation items, so it lands
+  here, not in slice 2.
 - Consolidation items and requested reversals never park: past `max_attempts` they
   keep retrying at the 6 h backoff cap, counted as `unparked` work with their codes
   (design §4.3); the item table has no `parked_at`.

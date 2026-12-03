@@ -325,7 +325,9 @@ recorded target generation (§9) is therefore enforced where a run's work takes 
   nothing; its taken rows stay queued (or are re-seeded) for a run of the target.
 - **Merges.** Each merge transaction (§8.2) re-reads the target under the identity
   epoch, after its entity and verdict-row locks; on a mismatch it skips the pair,
-  which is not reached. The dry run checks the same before each outcome write.
+  which is not reached and writes no outcome. The dry run puts the same check inside
+  each outcome `UPDATE`'s predicate (`EXISTS … WHERE generation = :own_generation`), so
+  a dry run whose generation stopped being the target writes nothing.
 - **Start of run.** A run whose generation differs from the target, or that finds no
   target row — a fresh store, or a stock start racing its own setup — takes no batch
   and goes straight to its final check, exactly as the overlapping-slot yield does:
@@ -391,9 +393,10 @@ run's start) is spent, or a provider-availability failure occurs:
      profile; a root without evidence is cleared (not counted as healed) and its
      request completes in this run;
    - **provider failure:** classified like a Jev failure (§7.3). An embedder outage
-     (no status, 408, 429, 5xx or a deployment-wide 401/402/403/404) backs the chunk's
-     requests off without counting an attempt (code `identity_heal_unavailable`), so
-     an outage never parks them and the run opens no further heal. A refusal of the
+     (no status, 408, 429, 5xx or a deployment-wide 401/402/403/404) is an outage of
+     the run: it backs off every request the run took and did not complete without counting an attempt (code
+     `identity_heal_unavailable`, §4.2 end), so an outage never parks them, and the run
+     opens no further heal. A refusal of the
      input (the embedder's explicit input rejection) counts an attempt (code
      `identity_heal_rejected`); when the embedder rejects one input of a
      multi-entity chunk, each entity of that chunk is healed alone, so only the
@@ -520,7 +523,9 @@ every minute forever, and it never blocks healthy work behind it:
 
 - **Backoff.** Each failure increments `failed_attempts`, records the stable error code,
   and sets `retry_after = now() + min(interval_s × 2^(failed_attempts − 1), 6 h)`
-  (starting points). Batches take only due rows, so a failing row never occupies the
+  (starting points). Both this exponent and the outage exponent below are clamped at
+  the first value that reaches the 6 h cap before the power is taken, so a row that
+  keeps failing never computes an overflowing delay. Batches take only due rows, so a failing row never occupies the
   head of the queue.
 - **Outages do not count.** A provider outage — Jev (§7.3, code
   `identity_jev_unavailable`) or the embedder during a heal (§4.2 step 2, code
@@ -923,8 +928,8 @@ status:
 - **Unknown model.** A 404 whose provider error says the requested model does not
   exist: the configured release is not served on this route, which every pair would
   meet. It is handled as an outage with its own code, `identity_jev_model_unknown`: the
-  run stops submitting, the sources of the pairs that met it back off without counting
-  an attempt, so nothing parks, and `inspect` and the settle report surface the code
+  run stops submitting and backs off every request the run took and did not complete without counting
+  an attempt (§4.2), so nothing parks, and `inspect` and the settle report surface the code
   (the latest code per request and the number of requests carrying it), so an operator
   sees a route that does not serve the release rather than a generic outage. Once the
   route serves the release, the next due run succeeds and the backlog resumes with no
@@ -933,8 +938,8 @@ status:
   the client's retries), 408, 429, 5xx, and the deployment-wide refusals (401, 402,
   403, and any other 404: an invalid key, exhausted credits, a forbidden or missing
   route). The run
-  submits no new call, and the sources of the pairs that failed back off without
-  counting an attempt (§4.3), so rows stay queued until the route works again instead
+  submits no new call and backs off every request the run took and did not complete without counting an
+  attempt (§4.2, §4.3), so rows stay queued until the route works again instead
   of parking the whole backlog while a key or credit problem lasts.
 
 Each call is metered on the run's work-attempt meter with `tier = "identity_pair_jev"` and
@@ -1137,7 +1142,8 @@ Each merge is one transaction:
    an overlapping run may already have recorded one, even the same value) — the four
    fields its compare-and-set uses; a mismatch skips the pair. It also re-reads the
    recorded target generation (§4.1, generation-aware runs) and skips the pair, not
-   reached, when the target is no longer this run's generation. This is the apply
+   reached and **writing no outcome** (not even a skip's `no_action`), when the target
+   is no longer this run's generation: the outcome belongs to a run of the target. This is the apply
    statement's predicate, checked
    under the exclusive epoch on the locked rows; no state is rebuilt. Holding the row
    lock to commit means the transaction's own outcome write (step 4, or `guard_refused`
@@ -1603,15 +1609,14 @@ D161's lock timeout and retried on `55P03` — never close a cycle.
    - `identity_pair_verdicts`: adds `outcome`, `guard_kind`, `guard_bar` and
      `outcome_at` (nullable, no default), their checks and
      `ck_identity_pair_verdicts_outcome_guard`, all `NOT VALID`, sets its column and
-     table comments, makes `identity_convergence_generations.seeded_at` nullable (the
-     seed's completion is recorded separately from its target, §9; with its column
-     comment) and deletes that table's rows, so
-     the next setup reseeds (§9) and every pair's outcome is computed from its cached
-     verdict with zero provider calls — on a first upgrade and after a downgrade
-     dropped the columns alike. Its downgrade locks `identity_convergence_generations`
-     after `identity_pair_verdicts`, deletes its rows (a target with `seeded_at` NULL
-     has no meaning to the previous release, and its setup reseeds from no row) and
-     then restores `seeded_at NOT NULL`;
+     table comments, and makes `identity_convergence_generations.seeded_at` nullable
+     (the seed's completion is recorded separately from its target, §9; with its column
+     comment). It deletes no generation row: the release that adds these columns bumps
+     `IDENTITY_CONVERGENCE_VERSION`, so its setup reseeds anyway and every pair's outcome
+     is computed from its cached verdict with zero provider calls. Its downgrade locks
+     `identity_convergence_generations` after `identity_pair_verdicts`, deletes its rows
+     (a target with `seeded_at` NULL has no meaning to the previous release) and then
+     restores `seeded_at NOT NULL`;
    - `identity_check_requests`: adds `outage_backoffs smallint NOT NULL DEFAULT 0` (a
      constant default, so no row is rewritten) and its column comment. A
      previous-release upsert does not reset it; a request it re-queues keeps its
@@ -1673,9 +1678,7 @@ would lose attribution. A refusal leaves the store at that revision, with the
 revisions above it already downgraded. Two losses follow, both named residuals: the
 `identity_pair_verdicts` outcome columns were dropped (their revision lies above both
 principal revisions), so recorded outcomes are gone — re-upgrading re-adds them empty,
-and that revision's upgrade deletes the recorded convergence generations so the next
-setup reseeds and every pair's outcome is recomputed from its cached verdict with zero
-provider calls; and a completed `merge_events` downgrade drops `merge_seq`, so after a
+and they stay empty until each pair is next checked or a generation change reseeds; and a completed `merge_events` downgrade drops `merge_seq`, so after a
 re-upgrade the rows it had numbered lose their numbers and become legacy (§8.5.1),
 ordered by `(decided_at, merge_id)` — transaction-start time, which is not always the
 order the merges took effect. The
@@ -2960,7 +2963,7 @@ arithmetic; the release → wire-model mapping for both System One routes.
     `principal_id`, drops cleanly after an explicit `UPDATE … SET principal_id = NULL`,
     and drops cleanly otherwise; the verdicts downgrade, after locking the verdicts
     table and then `identity_convergence_generations`, deletes the generation rows and
-    restores `seeded_at NOT NULL`, after which the previous release's setup reseeds;
+    restores `seeded_at NOT NULL`;
     with an explicit decision carrying a principal in
     flight, a principal downgrade (which takes `ingest_principals` before its table)
     either waits for it or meets it in `40P01`, after which the decision is retried by
@@ -2974,8 +2977,8 @@ arithmetic; the release → wire-model mapping for both System One routes.
     on either route) or a blank TypeSafe key on the direct route refuses to build its
     profile with the facts layer on or off; with it routable the job asks
     `jev_release` through its route's wire id, whatever `REMEMBERSTACK_TYPESAFE_MODEL`
-    says; a 404 naming the model as unknown stops the run's submissions, backs its
-    pairs' sources off with `identity_jev_model_unknown` without counting (no request
+    says; a 404 naming the model as unknown stops the run's submissions, backs off
+    every request the run took and did not complete with `identity_jev_model_unknown` without counting (no request
     parks however long it lasts), is reported by `inspect` and the settle report, and
     the backlog resumes by itself once the route answers.
 
