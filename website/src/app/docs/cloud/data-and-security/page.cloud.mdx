@@ -63,13 +63,13 @@ Billing measurements from each deployment include extracted token counts,
 accepted PDF page counts, format and processing-profile identifiers, source
 and retained byte counts, and embedding token counts and provider-reported
 costs for reads. The records include timestamps, outcomes and opaque
-identifiers. These measurements
-carry no document text, file names or content hashes.
+identifiers. These measurements carry no document text, file names or
+content hashes.
 
 For model cost accounting, deployments also report call metadata such as the
 model name, processing stage or call site, input and output token counts,
-provider cost, elapsed time and outcome. These records also carry no document
-text, file names or content hashes.
+provider cost, elapsed time and outcome. Call identifiers can include digests
+derived from model inputs.
 
 API keys and MCP refresh tokens are stored only as hashes. A key's secret
 is shown once and cannot be recovered.
