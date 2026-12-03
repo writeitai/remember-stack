@@ -1,4 +1,4 @@
-"""D166 calibration harness: Wilson bounds, thresholds, the ledger, labels, states."""
+"""D166 calibration harness: Wilson bounds, thresholds, the run, labels, states."""
 
 from collections.abc import Callable
 from collections.abc import Iterator
@@ -6,10 +6,9 @@ from collections.abc import Mapping
 from collections.abc import Sequence
 from datetime import datetime
 from datetime import UTC
-from decimal import Decimal
-import fcntl
 import json
 from pathlib import Path
+import re
 from typing import Any
 from uuid import UUID
 
@@ -26,19 +25,17 @@ from benchmarks.d166_calibration.analyze import swap_outcome
 from benchmarks.d166_calibration.analyze import wilson_lower_bound
 from benchmarks.d166_calibration.extract import extraction_job
 from benchmarks.d166_calibration.extract import similarity_band
+from benchmarks.d166_calibration.fixture import blind
 from benchmarks.d166_calibration.fixture import estimate
 from benchmarks.d166_calibration.fixture import merge_labels
 from benchmarks.d166_calibration.fixture import read_jsonl
 from benchmarks.d166_calibration.fixture import request_bytes
 from benchmarks.d166_calibration.fixture import sample
 from benchmarks.d166_calibration.fixture import sample_report
-from benchmarks.d166_calibration.fixture import states_digest
 from benchmarks.d166_calibration.fixture import write_jsonl
-from benchmarks.d166_calibration.run import ledger_header
-from benchmarks.d166_calibration.run import read_ledger
-from benchmarks.d166_calibration.run import reservation
 from benchmarks.d166_calibration.run import run
 from benchmarks.d166_calibration.run import RunRefusedError
+from benchmarks.d166_calibration.run import state_sha256
 from benchmarks.d166_calibration.run import wire_model
 from benchmarks.d166_calibration.synthesize import synthesize
 import httpx
@@ -49,6 +46,7 @@ from rememberstack.adapters.testing.systemone import identity_answer
 from rememberstack.adapters.testing.systemone import RecordingSystemOne
 from rememberstack.adapters.typesafe import TypeSafeSettings
 from rememberstack.adapters.typesafe import TypeSafeSystemOneClient
+from rememberstack.model import ProviderCallError
 from rememberstack.spine.identity_convergence import _swap_state
 from rememberstack.spine.identity_convergence import IDENTITY_PAIR_QUESTION_VERSION
 from rememberstack.spine.identity_convergence import identity_question
@@ -294,9 +292,11 @@ def _row(
     pair_id: str, order: str, answer: PairAnswer, served: str = "jev-1.14.0"
 ) -> dict[str, Any]:
     return {
-        "kind": "answer",
         "pair_id": pair_id,
         "order": order,
+        "state_sha256": state_sha256(_pair(pair_id)["states"][order]),
+        "release": RELEASE,
+        "question_version": IDENTITY_PAIR_QUESTION_VERSION,
         "served_model": f"typesafe/{served}",
         "choice": answer.choice,
         "p_same": answer.p_same,
@@ -311,10 +311,6 @@ def _both(
     pair_id: str, forward: PairAnswer, reverse: PairAnswer | None = None
 ) -> list[dict[str, Any]]:
     return [_row(pair_id, "ab", forward), _row(pair_id, "ba", reverse or forward)]
-
-
-def _header(fixture: list[dict[str, Any]]) -> dict[str, Any]:
-    return ledger_header(records=fixture, route="typesafe", release=RELEASE)
 
 
 def _complete() -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
@@ -345,7 +341,7 @@ def test_analyze_sets_ask_both_orders_above_tolerance_and_remeasures() -> None:
         for row in rows
     ]
     fixture += [_record("x", "ambiguous")]
-    report = analyze(fixture=fixture, header=_header(fixture), rows=rows)
+    report = analyze(fixture=fixture, rows=rows)
     assert report["provisional"] is False, report["reasons"]
     assert report["labelled"] == report["measured"] == 440
     assert report["order_swap_disagreement"] == pytest.approx(10 / 440)
@@ -371,8 +367,9 @@ def test_analyze_sets_ask_both_orders_above_tolerance_and_remeasures() -> None:
 def test_analyze_is_provisional_while_a_labelled_pair_lacks_an_order() -> None:
     fixture, rows = _complete()
     rows = [row for row in rows if (row["pair_id"], row["order"]) != ("s0", "ba")]
-    rows.append({"kind": "invalid", "pair_id": "s0", "order": "ba", "error": "bad"})
-    report = analyze(fixture=fixture, header=_header(fixture), rows=rows)
+    invalid = {**_row("s0", "ba", _answer("same", 0.99)), "error": "bad"}
+    rows.append({key: value for key, value in invalid.items() if key != "choice"})
+    report = analyze(fixture=fixture, rows=rows)
     assert report["provisional"] is True
     assert (report["labelled"], report["measured"], report["missing"]) == (440, 439, 1)
     assert report["reasons"] == [
@@ -386,7 +383,7 @@ def test_analyze_is_provisional_while_a_labelled_pair_lacks_an_order() -> None:
 def test_analyze_is_provisional_while_a_label_is_pending() -> None:
     fixture, rows = _complete()
     fixture.append(_record("pending", None))
-    report = analyze(fixture=fixture, header=_header(fixture), rows=rows)
+    report = analyze(fixture=fixture, rows=rows)
     assert report["provisional"] is True
     assert report["reasons"] == ["1 pair(s) are unlabelled or await adjudication"]
 
@@ -394,7 +391,8 @@ def test_analyze_is_provisional_while_a_label_is_pending() -> None:
 def test_analyze_enforces_each_stratum_s_labelled_minimums() -> None:
     fixture, rows = _complete()
     fixture = [record for record in fixture if record["pair_id"] not in {"s0", "gd0"}]
-    report = analyze(fixture=fixture, header=_header(fixture), rows=rows)
+    rows = [row for row in rows if row["pair_id"] not in {"s0", "gd0"}]
+    report = analyze(fixture=fixture, rows=rows)
     assert report["provisional"] is True
     assert report["reasons"] == [
         "the main stratum has 149 `same` and 100 `different` labels; it needs 150 "
@@ -413,7 +411,7 @@ def test_different_threshold_is_fitted_on_both_strata() -> None:
         else row
         for row in rows
     ]
-    report = analyze(fixture=fixture, header=_header(fixture), rows=rows)
+    report = analyze(fixture=fixture, rows=rows)
     assert report["result"]["different"].threshold is None
     main_only = [
         Scored(
@@ -427,21 +425,23 @@ def test_different_threshold_is_fitted_on_both_strata() -> None:
     assert select_different_threshold(items=main_only).threshold == 0.99
 
 
-def test_analyze_refuses_a_ledger_for_other_states_versions_or_mixed_models() -> None:
+def test_analyze_refuses_answers_to_other_states_versions_or_models() -> None:
     fixture = [_record("s0", "same")]
     rows = _both("s0", _answer("same", 0.99))
-    other = _header([_record("other", "same")])
-    with pytest.raises(AnalysisRefusedError, match="fixture_states_sha256"):
-        analyze(fixture=fixture, header=other, rows=rows)
-    stale = {**_header(fixture), "question_version": "identity-pair-2000.01a"}
-    with pytest.raises(AnalysisRefusedError, match="question_version"):
-        analyze(fixture=fixture, header=stale, rows=rows)
+    with pytest.raises(AnalysisRefusedError, match="another state"):
+        analyze(fixture=[_record("other", "same")], rows=rows)
+    stale = [{**rows[0], "question_version": "identity-pair-2000.01a"}, rows[1]]
+    with pytest.raises(AnalysisRefusedError, match="asked with question"):
+        analyze(fixture=fixture, rows=stale)
     retired = [{**fixture[0], "renderer": "retired-renderer"}]
     with pytest.raises(AnalysisRefusedError, match="another question or renderer"):
-        analyze(fixture=retired, header=_header(retired), rows=rows)
+        analyze(fixture=retired, rows=rows)
     mixed = [rows[0], _row("s0", "ba", _answer("same", 0.99), served="jev-1.15.0")]
-    with pytest.raises(AnalysisRefusedError, match="several served models"):
-        analyze(fixture=fixture, header=_header(fixture), rows=mixed)
+    with pytest.raises(AnalysisRefusedError, match="several served_models"):
+        analyze(fixture=fixture, rows=mixed)
+    releases = [rows[0], {**rows[1], "release": "jev-1.15"}]
+    with pytest.raises(AnalysisRefusedError, match="several releases"):
+        analyze(fixture=fixture, rows=releases)
 
 
 # --- the paid run: recording double and a mocked TypeSafe transport ----------------
@@ -477,7 +477,6 @@ def _run(path: Path, client: Any, **overrides: Any) -> dict[str, Any]:
         "client": client,
         "route": "typesafe",
         "release": RELEASE,
-        "authorized_budget_usd": Decimal("1"),
         "max_calls": 100,
         "answers_path": path,
     }
@@ -487,10 +486,6 @@ def _run(path: Path, client: Any, **overrides: Any) -> dict[str, Any]:
 @pytest.mark.parametrize(
     ("override", "message"),
     [
-        ({"authorized_budget_usd": None}, "finite"),
-        ({"authorized_budget_usd": Decimal("Infinity")}, "finite"),
-        ({"authorized_budget_usd": Decimal("NaN")}, "finite"),
-        ({"authorized_budget_usd": Decimal(0)}, "positive"),
         ({"max_calls": None}, "max-calls"),
         ({"max_calls": 0}, "max-calls"),
         ({"route": "openrouter"}, "typesafe"),
@@ -517,11 +512,11 @@ def test_wire_model_matches_each_route_and_refuses_aliases() -> None:
             wire_model(release=alias, route="typesafe")
 
 
-def test_run_asks_the_exact_question_in_both_orders_and_resumes(tmp_path: Path) -> None:
+def test_run_asks_the_exact_question_in_both_orders(tmp_path: Path) -> None:
     double = _double()
     path = tmp_path / "answers.jsonl"
     report = _run(path, double)
-    assert report["calls"] == 4 and report["stopped"] is None
+    assert report == {"calls": 4, "stopped": None}
     records = [_pair("p1"), _pair("p2")]
     assert [call.state for call in double.calls] == [
         records[0]["states"]["ab"],
@@ -531,47 +526,50 @@ def test_run_asks_the_exact_question_in_both_orders_and_resumes(tmp_path: Path) 
     ]
     assert all(call.questions == identity_question() for call in double.calls)
     assert {call.model for call in double.calls} == {"jev-1.14.0"}
-    header, rows = read_ledger(path=path)
-    assert header == ledger_header(records=records, route="typesafe", release=RELEASE)
-    assert [row["kind"] for row in rows] == ["pending", "answer"] * 4
-    answered = [row for row in rows if row["kind"] == "answer"]
-    assert answered[0]["served_model"] == "typesafe/jev-1.14.0"
-    assert answered[0]["choice"] == "same" and answered[0]["p_same"] == 0.9
+    rows = read_jsonl(path=path)
+    assert [(row["pair_id"], row["order"]) for row in rows] == [
+        ("p1", "ab"),
+        ("p1", "ba"),
+        ("p2", "ab"),
+        ("p2", "ba"),
+    ]
+    assert rows[0]["served_model"] == "typesafe/jev-1.14.0"
+    assert rows[0]["choice"] == "same" and rows[0]["p_same"] == 0.9
+    assert rows[0]["state_sha256"] == state_sha256(records[0]["states"]["ab"])
+    assert rows[0]["release"] == RELEASE
 
-    assert _run(path, double)["calls"] == 0 and len(double.calls) == 4
-    with pytest.raises(RunRefusedError, match="another fixture"):
-        _run(path, double, release="jev-1.15")
+    # a re-run starts from scratch
+    assert _run(path, double) == {"calls": 4, "stopped": None}
+    assert len(read_jsonl(path=path)) == 4 and len(double.calls) == 8
 
 
-def test_run_stops_before_a_call_its_budget_cannot_cover(tmp_path: Path) -> None:
+def test_run_stops_at_max_calls(tmp_path: Path) -> None:
     double = _double()
-    reserved = reservation(model="jev-1.14.0", state=_pair("p1")["states"]["ab"])
-    # each recorded call costs $0.000004: room for two reservations, not three
-    report = _run(
-        tmp_path / "answers.jsonl",
-        double,
-        authorized_budget_usd=reserved + Decimal("0.000004") * 2 - Decimal("1e-12"),
+    assert _run(tmp_path / "answers.jsonl", double, max_calls=3) == {
+        "calls": 3,
+        "stopped": "max_calls",
+    }
+    assert (
+        len(double.calls) == 3 and len(read_jsonl(path=tmp_path / "answers.jsonl")) == 3
     )
-    assert report["stopped"] == "budget"
-    assert report["calls"] == len(double.calls) == 2
-
-
-def test_run_stops_at_max_calls_across_resumes(tmp_path: Path) -> None:
-    double = _double()
-    path = tmp_path / "answers.jsonl"
-    assert _run(path, double, max_calls=3)["stopped"] == "max_calls"
-    assert _run(path, double, max_calls=3)["calls"] == 0
-    assert len(double.calls) == 3
 
 
 def test_run_records_an_invalid_answer_without_stopping(tmp_path: Path) -> None:
     double = RecordingSystemOne(script=lambda state: {"identity": {"choice": "maybe"}})
-    report = _run(tmp_path / "answers.jsonl", double)
-    assert report["calls"] == 4 and report["stopped"] is None
-    _, rows = read_ledger(path=tmp_path / "answers.jsonl")
-    invalid = [row for row in rows if row["kind"] == "invalid"]
-    assert len(invalid) == 4 and all("unknown option" in r["error"] for r in invalid)
-    assert all(row["cost_usd"] == "0.000004" for row in invalid)
+    assert _run(tmp_path / "answers.jsonl", double)["calls"] == 4
+    rows = read_jsonl(path=tmp_path / "answers.jsonl")
+    assert len(rows) == 4 and all("unknown option" in row["error"] for row in rows)
+    assert all(row["cost_usd"] == "0.000004" for row in rows)
+
+
+def test_a_provider_failure_stops_the_run_after_writing_earlier_answers(
+    tmp_path: Path,
+) -> None:
+    replies = iter([_typesafe_answer(input_tokens=500), httpx.Response(401, text="no")])
+    with pytest.raises(ProviderCallError):
+        _run(tmp_path / "answers.jsonl", _typesafe(lambda request: next(replies)))
+    rows = read_jsonl(path=tmp_path / "answers.jsonl")
+    assert [(row["pair_id"], row["order"]) for row in rows] == [("p1", "ab")]
 
 
 def _typesafe(handler: Any) -> TypeSafeSystemOneClient:
@@ -580,7 +578,6 @@ def _typesafe(handler: Any) -> TypeSafeSystemOneClient:
             route="typesafe", api_key="test-key", base_url="https://typesafe.test/v1"
         ),
         client=httpx.Client(transport=httpx.MockTransport(handler)),
-        retry=False,  # as the CLI builds it: one ledger attempt, one request
     )
 
 
@@ -595,153 +592,6 @@ def _typesafe_answer(input_tokens: int) -> httpx.Response:
             "usage": {"input_tokens": input_tokens, "output_tokens": 3},
         },
     )
-
-
-def test_the_reservation_is_request_bytes_plus_overhead(tmp_path: Path) -> None:
-    state = _pair("p1")["states"]["ab"]
-    tokens = len(request_bytes(model="jev-1.14.0", state=state)) + 512
-    reserved = reservation(model="jev-1.14.0", state=state)
-    assert reserved == tokens * Decimal("0.000000042")
-
-    # a charge at the bound fits a budget of exactly one reservation
-    at_bound = _run(
-        tmp_path / "at.jsonl",
-        _typesafe(lambda request: _typesafe_answer(input_tokens=tokens)),
-        authorized_budget_usd=reserved,
-    )
-    assert at_bound["stopped"] == "budget" and at_bound["calls"] == 1
-    _, rows = read_ledger(path=tmp_path / "at.jsonl")
-    assert Decimal(rows[-1]["cost_usd"]) == reserved
-
-    # one token above the bound is a hard stop
-    above = _run(
-        tmp_path / "above.jsonl",
-        _typesafe(lambda request: _typesafe_answer(input_tokens=tokens + 1)),
-    )
-    assert above["stopped"] == "reservation_exceeded" and above["calls"] == 1
-
-
-def test_one_ledger_attempt_is_one_request(tmp_path: Path) -> None:
-    posts: list[httpx.Request] = []
-
-    def handler(request: httpx.Request) -> httpx.Response:
-        posts.append(request)
-        if len(posts) == 1:
-            raise httpx.ReadTimeout("slow")
-        return _typesafe_answer(input_tokens=500)
-
-    path = tmp_path / "answers.jsonl"
-    report = _run(path, _typesafe(handler), max_calls=1)
-    assert report["stopped"] == "unresolved" and len(posts) == 1
-    _, rows = read_ledger(path=path)
-    assert [row["kind"] for row in rows] == ["pending", "unresolved"]
-    with pytest.raises(RunRefusedError, match="unknown charge"):
-        _run(path, _typesafe(handler))
-    assert len(posts) == 1
-
-
-def test_a_resume_asks_failed_orders_again_and_keeps_their_charges(
-    tmp_path: Path,
-) -> None:
-    replies = iter(
-        [
-            httpx.Response(500, json={"usage": {"input_tokens": 500}}),
-            *(_typesafe_answer(input_tokens=500) for _ in range(4)),
-        ]
-    )
-    client = _typesafe(lambda request: next(replies))
-    path = tmp_path / "answers.jsonl"
-    assert _run(path, client)["stopped"] == "provider_error"
-    # the failed attempt counts against the lifetime call limit
-    limited = _run(path, client, max_calls=4)
-    assert limited["stopped"] == "max_calls" and limited["calls"] == 3
-    resumed = _run(path, client, max_calls=5)
-    assert resumed["stopped"] is None and resumed["calls"] == 1
-    _, rows = read_ledger(path=path)
-    p1_ab = [
-        row["kind"] for row in rows if (row["pair_id"], row["order"]) == ("p1", "ab")
-    ]
-    assert p1_ab == ["pending", "provider_error", "pending", "answer"]
-    charged = [Decimal(row["cost_usd"]) for row in rows if "cost_usd" in row]
-    assert charged == [500 * Decimal("0.000000042")] * 5
-
-
-def test_an_invalid_order_is_asked_again_on_resume(tmp_path: Path) -> None:
-    answers = iter(
-        [
-            {"identity": {"choice": "maybe"}},
-            *(
-                identity_answer(
-                    choice="same", p_same=0.9, p_different=0.05, p_insufficient=0.05
-                )
-                for _ in range(4)
-            ),
-        ]
-    )
-    double = RecordingSystemOne(script=lambda state: next(answers))
-    path = tmp_path / "answers.jsonl"
-    assert _run(path, double)["calls"] == 4
-    assert _run(path, double)["calls"] == 1
-    assert double.calls[0].state == double.calls[4].state
-
-
-def test_a_second_runner_is_refused_while_the_first_holds_the_lock(
-    tmp_path: Path,
-) -> None:
-    path = tmp_path / "answers.jsonl"
-    double = _double()
-    with (tmp_path / "answers.jsonl.lock").open("a") as held:
-        fcntl.flock(held.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
-        with pytest.raises(RunRefusedError, match="only one may run"):
-            _run(path, double)
-        fcntl.flock(held.fileno(), fcntl.LOCK_UN)
-    assert double.calls == [] and not path.exists()
-    assert _run(path, double)["calls"] == 4
-
-
-def test_run_records_a_billable_provider_error_and_stops(tmp_path: Path) -> None:
-    def handler(request: httpx.Request) -> httpx.Response:
-        del request
-        return httpx.Response(500, json={"usage": {"input_tokens": 500}})
-
-    report = _run(tmp_path / "answers.jsonl", _typesafe(handler))
-    assert report["stopped"] == "provider_error" and report["calls"] == 1
-    _, rows = read_ledger(path=tmp_path / "answers.jsonl")
-    assert rows[-1]["kind"] == "provider_error"
-    assert rows[-1]["error_code"] == "http_500"
-    assert Decimal(rows[-1]["cost_usd"]) == Decimal(500) * Decimal("0.000000042")
-    assert report["spent_usd"] == "0.000021"
-
-
-def test_an_unknown_charge_blocks_every_resume(tmp_path: Path) -> None:
-    path = tmp_path / "answers.jsonl"
-    client = _typesafe(lambda request: httpx.Response(401, text="bad key"))
-    report = _run(path, client)
-    assert report["stopped"] == "unresolved"
-    _, rows = read_ledger(path=path)
-    assert rows[-1]["kind"] == "unresolved" and rows[-1]["error_code"] == "http_401"
-    with pytest.raises(RunRefusedError, match="unknown charge"):
-        _run(path, _double())
-
-    # a crash mid-call leaves a pending row: also blocked
-    crashed = tmp_path / "crashed.jsonl"
-    header = ledger_header(
-        records=[_pair("p1"), _pair("p2")], route="typesafe", release=RELEASE
-    )
-    pending = {"kind": "pending", "pair_id": "p1", "order": "ab", "reserved_usd": "1"}
-    crashed.write_text(json.dumps(header) + "\n" + json.dumps(pending) + "\n")
-    with pytest.raises(RunRefusedError, match="unknown charge"):
-        _run(crashed, _double())
-
-
-def test_an_unexpected_error_is_recorded_unresolved_and_raised(tmp_path: Path) -> None:
-    def script(state: Mapping[str, Any]) -> Mapping[str, Any]:
-        raise KeyError("bug")
-
-    with pytest.raises(KeyError):
-        _run(tmp_path / "answers.jsonl", RecordingSystemOne(script=script))
-    _, rows = read_ledger(path=tmp_path / "answers.jsonl")
-    assert [row["kind"] for row in rows] == ["pending", "unresolved"]
 
 
 # --- the state Jev receives ------------------------------------------------------------
@@ -932,24 +782,41 @@ def test_merge_labels_agreement_adjudication_and_construction() -> None:
             ),
         ],
         adjudication=lines("m3", {"b": "different"}),
+        cross_check=lines("x1", {"a": "same", "b": "same", "c": "ambiguous"}),
     )
     labels = {record["pair_id"]: record["label"] for record in merged}
     assert labels == {
-        "a": "same",
-        "b": "different",
+        "a": "same",  # the Claude consensus and the cross-family label agree
+        "b": "excluded",  # they disagree
         "c": "ambiguous",
-        "d": None,
+        "d": None,  # awaits adjudication
         "syn": "same",
     }
     assert report["agreed"] == 2 and report["disagreed"] == 2
     assert report["agreement"] == 0.5
     assert report["awaiting_adjudication"] == 1
+    assert (report["cross_agreed"], report["excluded_by_cross_check"]) == (2, 1)
     by_id = {record["pair_id"]: record for record in merged}
-    assert [vote["labeller"] for vote in by_id["b"]["labels"]] == ["m1", "m2", "m3"]
+    assert [vote["labeller"] for vote in by_id["b"]["labels"]] == [
+        "m1",
+        "m2",
+        "m3",
+        "x1",
+    ]
+    awaiting, report = merge_labels(
+        fixture=fixture,
+        labellers=[lines("m1", {"a": "same"}), lines("m2", {"a": "same"})],
+        adjudication=[],
+        cross_check=[],
+    )
+    assert awaiting[0]["label"] is None and report["awaiting_cross_check"] == 1
     assert by_id["syn"]["labels"][0]["labeller"] == "construction"
     with pytest.raises(ValueError, match="label must be one of"):
         merge_labels(
-            fixture=fixture, labellers=[lines("m1", {"a": "yes"}), []], adjudication=[]
+            fixture=fixture,
+            labellers=[lines("m1", {"a": "yes"}), []],
+            adjudication=[],
+            cross_check=[],
         )
 
 
@@ -964,19 +831,28 @@ def test_merge_labels_refuses_reused_labeller_ids() -> None:
             fixture=fixture,
             labellers=[vote("m1", "same"), vote("m1", "same")],
             adjudication=[],
+            cross_check=[],
         )
     with pytest.raises(ValueError, match="also labelled this pair"):
         merge_labels(
             fixture=fixture,
             labellers=[vote("m1", "same"), vote("m2", "different")],
             adjudication=vote("m2", "different"),
+            cross_check=[],
+        )
+    with pytest.raises(ValueError, match="cross-family labeller reuses"):
+        merge_labels(
+            fixture=fixture,
+            labellers=[vote("m1", "same"), vote("m2", "same")],
+            adjudication=[],
+            cross_check=vote("m1", "same"),
         )
 
 
 def test_sample_round_robins_strata_and_keeps_every_synthetic() -> None:
     def real(pair_id: str, band: str, stratum: str = "main") -> dict[str, Any]:
         return {
-            "pair_id": pair_id,
+            **_pair(pair_id),
             "stratum": stratum,
             "source": {"kind": "store", "store": "conv-26"},
             "nominated_by": ["vector"],
@@ -990,7 +866,7 @@ def test_sample_round_robins_strata_and_keeps_every_synthetic() -> None:
     ]
     synthetic = [
         {
-            "pair_id": "syn",
+            **_pair("syn"),
             "stratum": "main",
             "source": {"kind": "synthetic", "class": "nickname"},
             "nominated_by": [],
@@ -1060,25 +936,18 @@ _COUNT_FEATURES: dict[str, Callable[[int, int], int]] = {
 }
 
 
-def _visible(record: Mapping[str, Any]) -> tuple[int, int, bool]:
-    """What a shortcut could read from the rendered state: the two records'
-    fact counts and whether a source title is a synthetic conversation's."""
+_NEUTRAL_TITLE = re.compile(r"Conversation \d+ — session \d+")
+
+
+def _counts(record: Mapping[str, Any]) -> tuple[int, int]:
+    """The two records' fact counts, as a shortcut could read them."""
     state = record["states"]["ab"]
-    titles = [
-        source["document"]
-        for side in ("entity_a", "entity_b")
-        for source in state[side]["sources"]
-    ]
-    return (
-        len(state["entity_a"]["facts"]),
-        len(state["entity_b"]["facts"]),
-        any(title.startswith("Synthetic conversation") for title in titles),
-    )
+    return len(state["entity_a"]["facts"]), len(state["entity_b"]["facts"])
 
 
 def _count_rules(records: Sequence[Mapping[str, Any]]) -> Iterator[list[bool]]:
     """Every ``feature >= cut`` rule's predictions, and their negations."""
-    counts = [_visible(record)[:2] for record in records]
+    counts = [_counts(record) for record in records]
     for feature in _COUNT_FEATURES.values():
         for cut in range(0, 18):
             predicted = [feature(a, b) >= cut for a, b in counts]
@@ -1101,59 +970,64 @@ def test_fact_counts_do_not_give_the_synthetic_label_away(stratum: str) -> None:
 
 
 @pytest.mark.parametrize("stratum", ["main", "guarded"])
-def test_no_count_or_title_shortcut_separates_the_fixture_labels(stratum: str) -> None:
+def test_no_count_shortcut_separates_the_fixture_labels(stratum: str) -> None:
     records = [
         record
         for record in read_jsonl(path=FIXTURE)
         if record["stratum"] == stratum and record["label"] in {"same", "different"}
     ]
-    # fact counts alone, over every labelled pair of the stratum
     assert _best_accuracy(records, "label") <= 0.70
-    # within one title kind (synthetic titles are shared by both labels)
-    synthetic = [record for record in records if _visible(record)[2]]
-    assert _best_accuracy(synthetic, "label") <= 0.70
-    # and no title or title-and-count rule, used as the merge decision, passes
-    # the merge criterion: 125 merges and none labelled `different`
-    titled = [_visible(record)[2] for record in records]
-    for predicted in [titled, *_count_rules(records)]:
-        merged = [
-            record
-            for record, count_rule, title in zip(
-                records, predicted, titled, strict=True
-            )
-            if count_rule and title
+
+
+def test_every_source_title_has_the_same_neutral_form() -> None:
+    for record in read_jsonl(path=FIXTURE):
+        for order in ("ab", "ba"):
+            for side in ("entity_a", "entity_b"):
+                for source in record["states"][order][side]["sources"]:
+                    assert _NEUTRAL_TITLE.fullmatch(source["document"])
+        assert record["source"]["titles"]  # provenance kept outside the state
+
+
+def test_blind_keeps_everything_but_the_title() -> None:
+    record = {
+        "pair_id": "conv-26:a:b",
+        "source": {"kind": "store", "store": "conv-26"},
+        "states": {"ab": _engine_state(), "ba": _swap_state(_engine_state())},
+    }
+    blinded = blind(record)
+    state = blinded["states"]["ab"]
+    titles = [s["document"] for s in state["entity_a"]["sources"]]
+    assert len({title.split(" — ")[0] for title in titles}) == 1
+    assert [title.split(" — ")[1] for title in titles] == ["session 1", "session 2"]
+    assert blinded["source"]["titles"] == [
+        "LoCoMo conv-1 — session D1",
+        "LoCoMo conv-1 — session D2",
+        "LoCoMo conv-1 — session D3",
+    ]
+    assert blinded["states"]["ba"] == _swap_state(state)
+    for side in ("entity_a", "entity_b"):
+        original = record["states"]["ab"][side]
+        assert list(state[side]) == list(original)
+        assert [{**source, "document": ""} for source in state[side]["sources"]] == [
+            {**source, "document": ""} for source in original["sources"]
         ]
-        assert not (
-            len(merged) >= 125 and all(record["label"] == "same" for record in merged)
-        )
 
 
-def test_estimate_reserves_more_than_it_expects(tmp_path: Path) -> None:
+def test_estimate_bounds_the_spend_at_max_calls(tmp_path: Path) -> None:
     records = [_pair("p1"), _pair("p2")]
     path = tmp_path / "fixture.jsonl.gz"
     write_jsonl(path=path, records=records)
     report = estimate(records=read_jsonl(path=path), model="jev-1.14.0")
     assert report["calls"] == 4 and report["remeasure_calls"] == 0
-    assert report["reserved_input_tokens"] > report["expected_input_tokens"]
-    reserved = sum(
-        (
-            reservation(model="jev-1.14.0", state=record["states"][order])
-            for record in records
-            for order in ("ab", "ba")
-        ),
-        Decimal(0),
+    largest = len(request_bytes(model="jev-1.14.0", state=records[0]["states"]["ab"]))
+    assert report["largest_request_bytes"] == largest
+    per_attempt = (largest + 512) * 0.000000042
+    assert float(report["bound_usd_per_attempt"]) == pytest.approx(
+        per_attempt, abs=1e-6
     )
-    assert Decimal(report["reserved_usd"]) == reserved.quantize(Decimal("0.0001"))
-
-
-def test_states_digest_ignores_labels_and_sees_states() -> None:
-    record = {**_pair("p1"), "label": None}
-    assert states_digest(records=[record]) == states_digest(
-        records=[{**record, "label": "same"}]
+    assert float(report["bound_usd_at_max_calls"]) == pytest.approx(
+        4 * 4 * per_attempt, abs=1e-4
     )
-    changed = _pair("p1")
-    changed["states"]["ab"]["entity_a"]["names"] = ["Kat"]
-    assert states_digest(records=[record]) != states_digest(records=[changed])
 
 
 def test_similarity_band_by_nomination_source() -> None:
@@ -1174,18 +1048,18 @@ def test_similarity_band_by_nomination_source() -> None:
 # --- the checked-in fixture -----------------------------------------------------------
 
 
-def test_checked_in_fixture_is_labelled_and_meets_the_minimums() -> None:
+def test_checked_in_fixture_meets_the_minimums() -> None:
     records = read_jsonl(path=FIXTURE)
     assert len({record["pair_id"] for record in records}) == len(records)
     assert all(
-        record["label"] in {"same", "different", "ambiguous"} for record in records
+        record["label"] in {"same", "different", "ambiguous", "excluded", None}
+        for record in records
     )
-    labelled = [record for record in records if record["label"] != "ambiguous"]
     for stratum, minimum_pairs, minimum_same, minimum_different in (
         ("main", 300, 150, 100),
         ("guarded", 200, 130, 60),
     ):
-        in_stratum = [record for record in labelled if record["stratum"] == stratum]
+        in_stratum = [record for record in records if record["stratum"] == stratum]
         assert len(in_stratum) >= minimum_pairs
         assert sum(record["label"] == "same" for record in in_stratum) >= minimum_same
         assert (
@@ -1210,7 +1084,7 @@ def test_checked_in_fixture_keeps_the_renderer_order_and_current_synthetics() ->
                 assert list(source) == ["claim", "document", "date"]
         assert json.dumps(record["states"]["ba"]) == json.dumps(_swap_state(state))
         if record["source"]["kind"] == "synthetic":
-            built = synthetic.pop(record["pair_id"])
+            built = blind(synthetic.pop(record["pair_id"]))
             assert json.dumps(record["states"]) == json.dumps(built["states"])
             assert record["label"] == record["expected"] == built["expected"]
     assert synthetic == {}

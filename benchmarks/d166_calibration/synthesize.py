@@ -228,14 +228,18 @@ def _facts(person: dict[str, str], *, subject: str) -> list[str]:
 
 
 def _entity(
-    rng: Random, *, names: list[str], facts: list[str], speaker: str, sessions: int
+    rng: Random, *, names: list[str], facts: list[str], speaker: str
 ) -> dict[str, object]:
-    """The §7.1 payload of one record, its sources drawn from ``sessions``."""
+    """The §7.1 payload of one record, its sources drawn from 30 sessions.
+
+    Real LoCoMo conversations have 19 to 32 sessions; the sample step gives
+    every title, real or synthetic, the same neutral form.
+    """
     facts = facts[:PROFILE_SALIENT_FACT_LIMIT]
     conversation = rng.randint(1, 99)
     sources = []
     for fact in facts[:3]:
-        session = rng.randint(1, sessions)
+        session = rng.randint(1, 30)
         sources.append(
             {
                 "claim": f"{speaker} mentioned: {fact}",
@@ -318,8 +322,8 @@ def _people(
     )
     facts_a, facts_b = _split(rng, pools=pools, same=same, counts=MAIN_COUNTS)
     return (
-        _entity(rng, names=names[0], facts=facts_a, speaker=one["speaker"], sessions=3),
-        _entity(rng, names=names[1], facts=facts_b, speaker=two["speaker"], sessions=3),
+        _entity(rng, names=names[0], facts=facts_a, speaker=one["speaker"]),
+        _entity(rng, names=names[1], facts=facts_b, speaker=two["speaker"]),
         [linking] if linking in facts_a else [],
     )
 
@@ -454,15 +458,9 @@ def _inflection(rng: Random, expected: str) -> Built:
     pools = (_group_facts(one, name=singular), _group_facts(two, name=plural))
     facts_a, facts_b = _split(rng, pools=pools, same=same, counts=MAIN_COUNTS)
     return (
+        _entity(rng, names=[singular], facts=facts_a, speaker=one["speaker"]),
         _entity(
-            rng, names=[singular], facts=facts_a, speaker=one["speaker"], sessions=3
-        ),
-        _entity(
-            rng,
-            names=[plural, f"the {plural}"],
-            facts=facts_b,
-            speaker=two["speaker"],
-            sessions=3,
+            rng, names=[plural, f"the {plural}"], facts=facts_b, speaker=two["speaker"]
         ),
         [],
     )
@@ -505,13 +503,9 @@ def _abbreviation(rng: Random, expected: str) -> Built:
     pools = (_organisation_facts(one, name=full), _organisation_facts(two, name=short))
     facts_a, facts_b = _split(rng, pools=pools, same=same, counts=MAIN_COUNTS)
     return (
-        _entity(rng, names=[full], facts=facts_a, speaker=one["speaker"], sessions=3),
+        _entity(rng, names=[full], facts=facts_a, speaker=one["speaker"]),
         _entity(
-            rng,
-            names=[short, f"the {short}"],
-            facts=facts_b,
-            speaker=two["speaker"],
-            sessions=3,
+            rng, names=[short, f"the {short}"], facts=facts_b, speaker=two["speaker"]
         ),
         [],
     )
@@ -531,15 +525,15 @@ def _other(
 
 
 def _established_same_name(rng: Random, expected: str) -> Built:
-    return _guarded(rng, expected, counts=((5, 8), (5, 8)), aliases=(1, 3), sessions=24)
+    return _guarded(rng, expected, counts=((5, 8), (5, 8)), aliases=(1, 3))
 
 
 def _many_document_fragments(rng: Random, expected: str) -> Built:
-    return _guarded(rng, expected, counts=((2, 4), (4, 8)), aliases=(1, 3), sessions=24)
+    return _guarded(rng, expected, counts=((2, 4), (4, 8)), aliases=(1, 3))
 
 
 def _large_closure(rng: Random, expected: str) -> Built:
-    return _guarded(rng, expected, counts=((2, 8), (2, 8)), aliases=(5, 10), sessions=3)
+    return _guarded(rng, expected, counts=((2, 8), (2, 8)), aliases=(5, 10))
 
 
 def _guarded(
@@ -548,7 +542,6 @@ def _guarded(
     *,
     counts: tuple[tuple[int, int], tuple[int, int]],
     aliases: tuple[int, int],
-    sessions: int,
 ) -> Built:
     """Two namesake records; one person (``same``) or two (``different``)."""
     one = _pick_person(rng)
@@ -563,14 +556,12 @@ def _guarded(
             names=_aliases(rng, one, count=rng.randint(*aliases)),
             facts=facts_a,
             speaker=one["speaker"],
-            sessions=sessions,
         ),
         _entity(
             rng,
             names=_aliases(rng, two, count=rng.randint(*aliases)),
             facts=facts_b,
             speaker=two["speaker"],
-            sessions=sessions,
         ),
         [],
     )

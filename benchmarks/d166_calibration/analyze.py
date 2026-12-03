@@ -27,7 +27,7 @@ import math
 from typing import Any
 
 from benchmarks.d166_calibration.fixture import outdated_rows
-from benchmarks.d166_calibration.fixture import states_digest
+from benchmarks.d166_calibration.run import state_sha256
 from rememberstack.spine.identity_convergence import combine_orders
 from rememberstack.spine.identity_convergence import IDENTITY_PAIR_QUESTION_VERSION
 from rememberstack.spine.identity_convergence import IDENTITY_STATE_RENDERER_VERSION
@@ -264,47 +264,48 @@ def order_swap_disagreement(
 
 
 def analyze(
-    *,
-    fixture: list[dict[str, Any]],
-    header: Mapping[str, Any],
-    rows: Sequence[Mapping[str, Any]],
+    *, fixture: list[dict[str, Any]], rows: Sequence[Mapping[str, Any]]
 ) -> dict[str, Any]:
-    """Apply design §11 to a labelled fixture and its answers ledger.
+    """Apply design §11 to a labelled fixture and the run's answers.
 
-    Refuses a ledger written for other states, another question or renderer,
-    a fixture row rendered by another version, or answers from more than one
-    served model.
+    Refuses a fixture row rendered by another question or renderer version,
+    an answer to a state other than the fixture's, and answers from another
+    question version, several releases or several served models.
     """
-    expected = {
-        "fixture_states_sha256": states_digest(records=fixture),
-        "question_version": IDENTITY_PAIR_QUESTION_VERSION,
-        "renderer": IDENTITY_STATE_RENDERER_VERSION,
-    }
-    for key, value in expected.items():
-        if header.get(key) != value:
-            raise AnalysisRefusedError(
-                f"the answers ledger's {key} is {header.get(key)!r}, not {value!r}"
-            )
     outdated = outdated_rows(records=fixture)
     if outdated:
         raise AnalysisRefusedError(
             f"{len(outdated)} fixture row(s), first {outdated[0]}, were rendered by "
             "another question or renderer version"
         )
-    served = sorted({str(row["served_model"]) for row in rows if "served_model" in row})
-    if len(served) > 1:
-        raise AnalysisRefusedError(f"answers come from several served models: {served}")
-    by_order: dict[tuple[str, str], PairAnswer] = {}
+    states = {
+        (str(record["pair_id"]), order): state_sha256(record["states"][order])
+        for record in fixture
+        for order in ("ab", "ba")
+    }
     for row in rows:
         key = (str(row["pair_id"]), str(row["order"]))
-        if row["kind"] == "answer":
-            by_order[key] = PairAnswer(
-                choice=str(row["choice"]),
-                p_same=float(row["p_same"]),
-                p_different=float(row["p_different"]),
-                p_insufficient=float(row["p_insufficient"]),
-                confidence=float(row["confidence"]),
+        if states.get(key) != row["state_sha256"]:
+            raise AnalysisRefusedError(f"{key} was answered on another state")
+        if row["question_version"] != IDENTITY_PAIR_QUESTION_VERSION:
+            raise AnalysisRefusedError(
+                f"{key} was asked with question {row['question_version']!r}"
             )
+    for field in ("release", "served_model"):
+        found = sorted({str(row[field]) for row in rows})
+        if len(found) > 1:
+            raise AnalysisRefusedError(f"answers come from several {field}s: {found}")
+    by_order = {
+        (str(row["pair_id"]), str(row["order"])): PairAnswer(
+            choice=str(row["choice"]),
+            p_same=float(row["p_same"]),
+            p_different=float(row["p_different"]),
+            p_insufficient=float(row["p_insufficient"]),
+            confidence=float(row["confidence"]),
+        )
+        for row in rows
+        if "choice" in row
+    }
     labelled = [
         record for record in fixture if record.get("label") in ("same", "different")
     ]
@@ -316,11 +317,12 @@ def analyze(
     ]
     reasons = _incomplete(fixture=fixture, labelled=labelled, complete=complete)
     report: dict[str, Any] = {
-        "header": dict(header),
-        "served_model": served[0] if served else None,
+        "release": rows[0]["release"] if rows else None,
+        "served_model": rows[0]["served_model"] if rows else None,
         "labelled": len(labelled),
         "measured": len(complete),
         "missing": len(labelled) - len(complete),
+        "excluded": sum(record.get("label") == "excluded" for record in fixture),
         "provisional": bool(reasons),
         "reasons": reasons,
     }
@@ -485,18 +487,18 @@ def markdown(
     *, report: Mapping[str, Any], fixture_sha256: str, answers_sha256: str
 ) -> str:
     """The ``benchmarks/d166.md`` results section for one calibration run."""
-    header = report["header"]
     lines = [
         f"### Calibration run, {date.today().isoformat()}",
         "",
-        f"- Question version `{header['question_version']}`, renderer "
-        f"`{header['renderer']}`.",
-        f"- Route `{header['route']}`, release `{header['release']}` (wire model "
-        f"`{header['wire_model']}`); served model: `{report['served_model']}`.",
-        f"- Fixture SHA-256 `{fixture_sha256}` (states "
-        f"`{header['fixture_states_sha256']}`); answers SHA-256 `{answers_sha256}`.",
+        f"- Question version `{IDENTITY_PAIR_QUESTION_VERSION}`, renderer "
+        f"`{IDENTITY_STATE_RENDERER_VERSION}`.",
+        f"- TypeSafe direct route, release `{report['release']}`; served model: "
+        f"`{report['served_model']}`.",
+        f"- Fixture SHA-256 `{fixture_sha256}`; answers SHA-256 `{answers_sha256}`.",
         f"- Coverage: {report['measured']} of {report['labelled']} labelled pairs "
-        f"have a valid answer in both orders; {report['missing']} do not.",
+        f"have a valid answer in both orders; {report['missing']} do not. "
+        f"{report['excluded']} real pair(s) are excluded because the cross-family "
+        "labeller disagreed with the Claude consensus.",
     ]
     if report["provisional"]:
         lines += [

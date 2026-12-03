@@ -10,8 +10,10 @@ import hashlib
 import json
 import math
 from pathlib import Path
+import re
 from typing import Any
 
+from rememberstack.spine.identity_convergence import _swap_state
 from rememberstack.spine.identity_convergence import IDENTITY_PAIR_QUESTION_VERSION
 from rememberstack.spine.identity_convergence import identity_question
 from rememberstack.spine.identity_convergence import IDENTITY_STATE_RENDERER_VERSION
@@ -24,8 +26,11 @@ TYPESAFE_USD_PER_INPUT_TOKEN = Decimal("0.000000042")
 BYTES_PER_TOKEN = 3
 """Typical bytes per token of JSON English text, for the expected spend only."""
 
-RESERVED_OVERHEAD_TOKENS = 512
-"""Billable tokens a provider may add to the request's own, reserved per call."""
+OVERHEAD_TOKENS = 512
+"""Billable tokens a provider may add to a request's own, in the spend bound."""
+
+ATTEMPTS_PER_CALL = 4
+"""HTTP attempts per ``TypeSafeSystemOneClient.evaluate``: one plus three retries."""
 
 ORDERS = ("ab", "ba")
 
@@ -79,7 +84,51 @@ def sample(
         ),
         *synthetic,
     ]
-    return [{**record, "label": None, "labels": []} for record in chosen]
+    return [{**blind(record), "label": None, "labels": []} for record in chosen]
+
+
+_SESSION = re.compile(r"session\s+D?(\d+)\s*$")
+
+
+def blind(record: Mapping[str, Any]) -> dict[str, Any]:
+    """Give every source title of a pair the same neutral form.
+
+    Real titles name the LoCoMo conversation and synthetic ones say so, which
+    would tell Jev and the labellers which pairs are synthetic. Each title
+    becomes ``Conversation <n> — session <k>``: ``n`` is derived from the pair
+    id (one number per pair, real or synthetic) and ``k`` is the title's own
+    session number. The original titles are kept in ``source.titles``, which
+    neither Jev nor the labellers are shown. Nothing else in the state changes.
+    """
+    number = int(_digest(str(record["pair_id"]))[:8], 16) % 90 + 10
+    originals: set[str] = set()
+
+    def neutral(title: str) -> str:
+        match = _SESSION.search(title)
+        if match is None:
+            raise ValueError(f"{record['pair_id']}: no session in title {title!r}")
+        originals.add(title)
+        return f"Conversation {number} — session {match.group(1)}"
+
+    state = record["states"]["ab"]
+    blinded = {
+        **state,
+        **{
+            side: {
+                **state[side],
+                "sources": [
+                    {**source, "document": neutral(str(source["document"]))}
+                    for source in state[side]["sources"]
+                ],
+            }
+            for side in ("entity_a", "entity_b")
+        },
+    }
+    return {
+        **record,
+        "source": {**record["source"], "titles": sorted(originals)},
+        "states": {"ab": blinded, "ba": _swap_state(blinded)},
+    }
 
 
 def stratum_key(record: Mapping[str, Any]) -> str:
@@ -147,8 +196,9 @@ def merge_labels(
     fixture: list[dict[str, Any]],
     labellers: Sequence[Sequence[Mapping[str, Any]]],
     adjudication: Sequence[Mapping[str, Any]],
+    cross_check: Sequence[Mapping[str, Any]],
 ) -> tuple[list[dict[str, Any]], dict[str, Any]]:
-    """Fold two labellers' JSONL and the adjudicator's into the fixture.
+    """Fold the labellers', adjudicator's and cross-family labeller's JSONL in.
 
     Each labeller line is ``{pair_id, labeller, label, rationale}`` with
     ``label`` one of same, different or ambiguous. The two files must not
@@ -159,6 +209,12 @@ def merge_labels(
     (``None``) until there is one. ``ambiguous`` is recorded and excluded from
     the measurement. Every labeller line is kept on the pair with its id and
     rationale.
+
+    The final label of a real pair is the Claude consensus (agreement or
+    adjudication) only where the cross-family labeller (``cross_check``, a
+    model of another family) gives the same answer; where it answers
+    otherwise the pair is ``excluded``, and until it has answered the pair
+    stays unlabelled.
     """
     if len(labellers) != 2:
         raise ValueError("merge-labels needs exactly two independent labellers")
@@ -169,6 +225,14 @@ def merge_labels(
     }
     if shared:
         raise ValueError(f"both vote files carry labeller id(s) {sorted(shared)}")
+    crossed = _by_pair(cross_check)
+    reused = {str(row["labeller"]) for row in crossed.values()} & (
+        {str(row["labeller"]) for row in first.values()}
+        | {str(row["labeller"]) for row in second.values()}
+        | {str(row["labeller"]) for row in adjudicated.values()}
+    )
+    if reused:
+        raise ValueError(f"the cross-family labeller reuses id(s) {sorted(reused)}")
     merged: list[dict[str, Any]] = []
     stats: Counter[str] = Counter()
     for record in fixture:
@@ -202,6 +266,17 @@ def merge_labels(
                     stats["adjudicated"] += 1
                     votes.append(adjudicated[pair_id])
                     label = str(adjudicated[pair_id]["label"])
+        if label is not None:
+            if pair_id not in crossed:
+                stats["awaiting_cross_check"] += 1
+                label = None
+            else:
+                votes.append(crossed[pair_id])
+                if crossed[pair_id]["label"] == label:
+                    stats["cross_agreed"] += 1
+                else:
+                    stats["excluded"] += 1
+                    label = "excluded"
         merged.append(
             {
                 **record,
@@ -220,6 +295,9 @@ def merge_labels(
         "disagreed": stats["disagreed"],
         "adjudicated": stats["adjudicated"],
         "awaiting_adjudication": stats["disagreed"] - stats["adjudicated"],
+        "cross_agreed": stats["cross_agreed"],
+        "excluded_by_cross_check": stats["excluded"],
+        "awaiting_cross_check": stats["awaiting_cross_check"],
         "labels": dict(
             sorted(Counter(f"{r['stratum']}|{r['label']}" for r in merged).items())
         ),
@@ -265,25 +343,13 @@ def outdated_rows(*, records: Sequence[Mapping[str, Any]]) -> list[str]:
     ]
 
 
-def states_digest(*, records: Sequence[Mapping[str, Any]]) -> str:
-    """SHA-256 of every pair id and its states, in order: what Jev is asked.
-
-    Labels are not part of it, so re-folding labels keeps an answers ledger
-    valid, while any change to a state invalidates it.
-    """
-    digest = hashlib.sha256()
-    for record in sorted(records, key=lambda r: r["pair_id"]):
-        line = json.dumps([record["pair_id"], record["states"]], ensure_ascii=False)
-        digest.update(line.encode("utf-8") + b"\n")
-    return digest.hexdigest()
-
-
 def estimate(*, records: Sequence[Mapping[str, Any]], model: str) -> dict[str, Any]:
     """Jev calls and spend for asking every pair in both orders; no calls.
 
-    ``expected`` uses bytes / 3 tokens; ``reserved`` is the run's own
-    per-call upper bound (bytes + ``RESERVED_OVERHEAD_TOKENS``, a token being
-    at least one byte), which is what the budget must cover.
+    ``expected`` uses bytes / 3 tokens. ``bound`` is the most the run can
+    spend: every call is at most ``ATTEMPTS_PER_CALL`` HTTP attempts, and each
+    attempt bills at most the largest request's bytes plus
+    ``OVERHEAD_TOKENS`` input tokens (a token is at least one byte).
     """
     sizes = [
         len(request_bytes(model=model, state=record["states"][order]))
@@ -291,25 +357,26 @@ def estimate(*, records: Sequence[Mapping[str, Any]], model: str) -> dict[str, A
         for order in ORDERS
     ]
     expected = sum(math.ceil(size / BYTES_PER_TOKEN) for size in sizes)
-    reserved = sum(size + RESERVED_OVERHEAD_TOKENS for size in sizes)
+    per_attempt = (max(sizes, default=0) + OVERHEAD_TOKENS) * (
+        TYPESAFE_USD_PER_INPUT_TOKEN
+    )
     return {
         "pairs": len(records),
         "calls": len(sizes),
         "remeasure_calls": 0,
         "model": model,
         "expected_input_tokens": expected,
-        "reserved_input_tokens": reserved,
         "expected_usd": f"{expected * TYPESAFE_USD_PER_INPUT_TOKEN:.4f}",
-        "reserved_usd": f"{reserved * TYPESAFE_USD_PER_INPUT_TOKEN:.4f}",
+        "largest_request_bytes": max(sizes, default=0),
+        "bound_usd_per_attempt": f"{per_attempt:.6f}",
+        "bound_usd_at_max_calls": f"{len(sizes) * ATTEMPTS_PER_CALL * per_attempt:.4f}",
         "notes": [
             "Both orders are asked for every pair, so the ask_both_orders"
             " re-measure combines answers already collected: no extra calls.",
             "TypeSafe direct route: $0.042 per million input tokens, output free"
             " (priced locally in adapters/typesafe.py). Expected tokens are request"
-            " bytes / 3. Before each call the run reserves request bytes + 512"
-            " tokens, a verified upper bound because a token is at least one byte.",
-            "The OpenRouter route is not supported for the paid run: its charge is"
-            " known only from the response, so a budget cannot be enforced"
-            " before a call.",
+            " bytes / 3.",
+            "Bound: --max-calls x 4 HTTP attempts (the adapter retries up to three"
+            " times) x (largest request bytes + 512) tokens x the input price.",
         ],
     }

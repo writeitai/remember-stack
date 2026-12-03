@@ -3,8 +3,9 @@
 The candidate fixture `candidates.jsonl.gz` holds the pairs the identity
 question is calibrated on (design
 [§11](../../plan/designs/periodic_identity_convergence_design.md#11-calibration-d22)).
-It was first checked in unlabelled; the labels it now carries were set by this
-procedure on 2026-12-03 (results in [benchmarks/d166.md](../d166.md#labels)).
+Its synthetic labels come from construction; its real pairs' Claude labels
+were set by this procedure on 2026-12-03, and their final labels wait for the
+cross-family step (results in [benchmarks/d166.md](../d166.md#labels)).
 This file is the procedure that sets the labels. It must run
 before the paid measurement is analysed, and it makes no Jev call.
 
@@ -32,11 +33,14 @@ Each pair record carries the exact state Jev is asked on, in both entity
 orders: `states.ab` (the lower entity id is `entity_a`) and `states.ba` (the
 two records exchanged). Give the labeller:
 
-1. both rendered states, unchanged; and
+1. both rendered states, unchanged. Every source title in them has the same
+   neutral form, `Conversation <n> — session <k>`, for real and synthetic
+   pairs alike, so neither the labeller nor Jev can tell which is which; and
 2. for a real pair (`source.kind == "store"`), the public LoCoMo excerpts it
-   needs: every session named in either record's `sources[].document`
-   (titled `LoCoMo conv-NN — session DN`), plus any session in which one of
-   the record's `names` occurs. Read the sessions from the pinned dataset
+   needs: every session listed in the record's `source.titles` (the original
+   titles, `LoCoMo conv-NN — session DN`, kept outside the states), plus any
+   session in which one of the record's `names` occurs. Give the excerpts
+   without their conversation id, as the session text only. Read the sessions from the pinned dataset
    (`benchmarks/locomo/dataset.py`, SHA-256
    `79fa87e90f04081343b8c8debecb80a9a6842b76a7aa537dc9fdf651ea698ff4`) for the
    conversation in `source.store`.
@@ -70,18 +74,26 @@ rationale that names the deciding evidence.
    labeller of the disputed pair.
 5. **Still ambiguous means excluded.** An adjudicator answer of `ambiguous`
    leaves the pair out of the measurement.
-6. **Fold the files into the fixture** and record the agreement:
+6. **A cross-family labeller** (GPT-6.2 sol, a model of another family) labels
+   every real pair the same way, blinded to the Claude answers, in the same
+   JSONL format with its own labeller id. A real pair's final label is the
+   Claude consensus (steps 3–4) only where the cross-family label is the
+   same; otherwise the pair is `excluded` and counted. Until the cross-family
+   label exists the pair stays unlabelled and the analysis is provisional.
+7. **Fold the files into the fixture** and record the agreement:
 
    ```bash
    uv run python -m benchmarks.d166_calibration merge-labels \
-     --labels labeller_a.jsonl labeller_b.jsonl --adjudication adjudicator.jsonl
+     --labels labeller_a.jsonl labeller_b.jsonl --adjudication adjudicator.jsonl \
+     --cross-check cross_family.jsonl
    ```
 
    This rewrites `candidates.jsonl.gz` with `label` set and every labeller line
    (labeller id, label, rationale) kept in `labels`. It prints the number of
    real pairs both labellers labelled, how many agreed, the agreement share,
    how many disagreements were adjudicated, how many still wait for the
-   adjudicator, and the label counts per stratum. A pair waiting for
+   adjudicator, how many the cross-family labeller confirmed, excluded or has
+   not yet labelled, and the label counts per stratum. A pair waiting for
    adjudication keeps `"label": null` and is not measured. Run it again after
    the adjudicator finishes; it always starts from the labeller files. Run it
    again, with the same files, after the fixture is rebuilt with `sample`:
@@ -95,10 +107,10 @@ Record the labeller and adjudicator model ids and the agreement report in
 
 The design's minimums apply to the labelled pairs, not to the candidates:
 
-- main stratum: at least 300 pairs, at least 150 `same` and at least 100
-  `different`;
-- guarded stratum: at least 200 pairs, at least 130 `same` and at least 60
-  `different`;
+- main stratum: at least 150 `same` and at least 100 `different` (of at
+  least 300 candidates);
+- guarded stratum: at least 130 `same` and at least 60 `different` (of at
+  least 200 candidates);
 - `guarded_merge_accept` additionally needs at least 50 real (store) pairs
   among the qualifying ones. The ten retained stores supply only 44 guarded
   pairs in total, so this setting stays unset (design §11 item 4) whatever
