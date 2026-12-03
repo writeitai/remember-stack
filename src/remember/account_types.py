@@ -70,17 +70,10 @@ class StatementSummary(TypedDict):
     statement_version: int
 
 
-class StatementDetail(TypedDict):
-    closing_balance: str
+class StatementDetail(StatementSummary):
     credit_entry_ids: list[str]
-    currency: BillingCurrency | None
     line_items: list[dict[str, JsonValue]]
     org_id: str
-    period_end: str
-    period_start: str
-    published_at: str
-    statement_id: str
-    statement_version: int
 
 
 class SpendGate(TypedDict):
@@ -120,9 +113,7 @@ class MountSessionReplay(TypedDict):
     session_id: str
 
 
-class MountSessionCreated(TypedDict):
-    expires_at: str
-    session_id: str
+class MountSessionCreated(MountSessionReplay):
     ticket: str
 
 

@@ -456,6 +456,86 @@
         "arguments": "self, *, key_id: str",
         "returns": "dict[str, object]",
         "property": false
+      },
+      "get_organisation": {
+        "arguments": "self",
+        "returns": "AccountTypes.Organisation",
+        "property": false
+      },
+      "get_billing_status": {
+        "arguments": "self",
+        "returns": "AccountTypes.BillingStatus",
+        "property": false
+      },
+      "get_auto_top_up": {
+        "arguments": "self",
+        "returns": "AccountTypes.AutoTopUpSettings",
+        "property": false
+      },
+      "list_credit_grants": {
+        "arguments": "self",
+        "returns": "list[AccountTypes.CreditGrant]",
+        "property": false
+      },
+      "list_ledger_entries": {
+        "arguments": "self, *, limit: int=50",
+        "returns": "list[AccountTypes.LedgerEntry]",
+        "property": false
+      },
+      "get_purchase_options": {
+        "arguments": "self, *, currency: AccountTypes.BillingCurrency | None=None",
+        "returns": "AccountTypes.PurchaseOptions",
+        "property": false
+      },
+      "list_statements": {
+        "arguments": "self",
+        "returns": "list[AccountTypes.StatementSummary]",
+        "property": false
+      },
+      "get_statement": {
+        "arguments": "self, *, statement_id: str",
+        "returns": "AccountTypes.StatementDetail",
+        "property": false
+      },
+      "get_spend_gate": {
+        "arguments": "self, *, deployment_id: str",
+        "returns": "AccountTypes.SpendGate",
+        "property": false
+      },
+      "get_spend_usage": {
+        "arguments": "self, *, deployment_id: str",
+        "returns": "AccountTypes.SpendUsage",
+        "property": false
+      },
+      "list_processing_quotes": {
+        "arguments": "self, *, project_id: str",
+        "returns": "AccountTypes.ProcessingQuoteList",
+        "property": false
+      },
+      "continue_processing_quote": {
+        "arguments": "self, *, project_id: str, quote_id: str, quote_digest: str",
+        "returns": "AccountTypes.ProcessingQuote",
+        "property": false
+      },
+      "create_mount_session": {
+        "arguments": "self, *, project_id: str, idempotency_key: str",
+        "returns": "AccountTypes.MountSessionStart",
+        "property": false
+      },
+      "get_mount_session": {
+        "arguments": "self, *, session_id: str",
+        "returns": "AccountTypes.MountSession",
+        "property": false
+      },
+      "close_mount_session": {
+        "arguments": "self, *, session_id: str",
+        "returns": "AccountTypes.MountSession",
+        "property": false
+      },
+      "revoke_self": {
+        "arguments": "self",
+        "returns": "None",
+        "property": false
       }
     }
   },

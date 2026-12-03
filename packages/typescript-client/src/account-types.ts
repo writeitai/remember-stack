@@ -58,17 +58,10 @@ export interface StatementSummary {
   statement_version: number;
 }
 
-export interface StatementDetail {
-  closing_balance: string;
+export interface StatementDetail extends StatementSummary {
   credit_entry_ids: Array<string>;
-  currency: BillingCurrency | null;
   line_items: Array<Record<string, JsonValue>>;
   org_id: string;
-  period_end: string;
-  period_start: string;
-  published_at: string;
-  statement_id: string;
-  statement_version: number;
 }
 
 export interface SpendGate {
@@ -108,9 +101,7 @@ export interface MountSessionReplay {
   session_id: string;
 }
 
-export interface MountSessionCreated {
-  expires_at: string;
-  session_id: string;
+export interface MountSessionCreated extends MountSessionReplay {
   ticket: string;
 }
 

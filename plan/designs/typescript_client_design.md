@@ -18,8 +18,10 @@ provides `MemoryClient`, `Client`, `RememberClient` (an alias), `AccountApi`,
 `resolveConnection`, the Python client's exported model types and typed errors.
 The issuer owns its account API; this repository owns memory HTTP and client
 behavior. The public provider contract contains only issuer metadata,
-ResolvedProject and an object-shaped whoami response. The named account methods
-forward the issuer's project and key results as JSON. Project creation and
+ResolvedProject and an object-shaped whoami response. The named remember.dev
+account methods cover organisation, billing, spend, quote, mount, Project and
+key operations. They use the signed-key issuer's endpoint and preserve its
+JSON fields. Project creation and
 activation expose the issuer's payment fields through `ProjectActivationResult`,
 with optional `checkout` and support for issuer-specific fields in the JSON.
 
@@ -93,7 +95,8 @@ saved-query execution/discovery; primitive search, resolve, hydration,
 transcripts and graph operations; deployment build information; pipeline
 readiness and waiting; binary/path ingestion; document listing, metadata search,
 archive, unarchive and forget (D159); all four connector methods; `fromEnv`;
-and the `account` identity, read, project setup and key management methods.
+and the `account` identity, organisation, billing, spend, quote, mount,
+Project setup and key management methods.
 Connector methods work against a deployment composing that port and propagate
 its refusal otherwise. They do not add `/connectors` to the standard exported
 deployment profile. No method returns a fabricated success for an absent API.

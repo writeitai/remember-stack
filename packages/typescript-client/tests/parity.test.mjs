@@ -59,7 +59,7 @@ for(const scenario of fixture.failures)test(`${scenario.typescriptMethod}: share
 });
 
 
-for (const scenario of fixture.accountCases) test(`${scenario.typescriptMethod}: Python account parity ${scenario.reply.payment ?? ''} ${JSON.stringify(scenario.typescriptOptions)}`, async () => {
+for (const scenario of fixture.accountCases) test(`${scenario.typescriptMethod}: Python account parity ${scenario.reply?.payment ?? scenario.status} ${JSON.stringify(scenario.typescriptOptions)}`, async () => {
   const wire = [];
   const client = new Client({
     apiKey: scenario.key,
@@ -76,16 +76,21 @@ for (const scenario of fixture.accountCases) test(`${scenario.typescriptMethod}:
         assert.match(idempotencyKey, /^[\da-f]{8}-[\da-f]{4}-4[\da-f]{3}-[89ab][\da-f]{3}-[\da-f]{12}$/);
         idempotencyKey = '<uuid4>';
       }
+      const url = new URL(request.url);
+      if (request.query) url.search = request.query.toString();
       wire.push({
-        method: request.method, url: request.url, idempotencyKey,
+        method: request.method, url: url.href, idempotencyKey,
         contentType: headers.get('content-type'),
         body: request.body === undefined ? null : JSON.parse(request.body),
       });
-      return Response.json(scenario.reply, {status: scenario.status});
+      return scenario.status === 204
+        ? new Response(null, {status: 204})
+        : Response.json(scenario.reply, {status: scenario.status});
     }},
   });
   try {
-    assert.deepEqual(await client.account[scenario.typescriptMethod](scenario.typescriptOptions), scenario.result);
+    const result = await client.account[scenario.typescriptMethod](scenario.typescriptOptions);
+    assert.deepEqual(result, scenario.status === 204 ? undefined : scenario.result);
     assert.deepEqual(wire, [scenario.wire]);
   } finally {client.close();}
 });

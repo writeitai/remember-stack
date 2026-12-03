@@ -1,6 +1,6 @@
 export const metadata = {
   title: "Files and mounts",
-  description: "Whether you can browse a remember.dev project's memory as files, and what to use instead.",
+  description: "Browse an eligible remember.dev project's corpus as files, or query it through the CLI, SDK and MCP.",
 };
 
 # Files and mounts
@@ -12,14 +12,17 @@ one folder per entity and per document, with an index file at every level,
 so an agent can explore it with `ls`, `cat` and `grep`. See
 [Filesystem views](/docs/self-hosting/filesystem-views).
 
-remember.dev does not offer this yet. You cannot mount a remember.dev
-project on macOS, Linux or Windows, or inside a sandbox such as E2B or
-Daytona, and there is no download of the tree.
+When corpus mounting is enabled for your remember.dev project, the
+`remember mount` command opens a read-only mount with the installed
+`mountable` helper. Use a project key with `memory:read` and run
+`remember mount --help` for the local mount arguments. The
+[mount session commands](/docs/reference/cli#remember-mount-sessions) also
+let you inspect or close a session from the terminal.
 
-## What to use instead
+## Query the corpus
 
-Everything the folder tree shows is available through the same client,
-CLI and MCP tools you use for questions:
+You can also find documents, passages and related facts through the CLI,
+SDK and MCP:
 
 - **Your coding agent** reads the memory through [hosted MCP](/docs/cloud/hosted-mcp)
   or `remember mcp`: entities with `resolve_entity`, what is true with
