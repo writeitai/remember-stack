@@ -912,6 +912,12 @@ def test_every_published_route_is_gated_or_named_ungated() -> None:
         ("POST", "/documents/{doc_id}/forget"),
         ("GET", "/forgets"),
         ("GET", "/forgets/{forget_id}"),
+        # D166: the merge list is an administrative read and unmerge and pair
+        # decisions are administrative writes, like archive; their profile
+        # refreshes are recorded on the surface cost ledger.
+        ("GET", "/identity/merges"),
+        ("POST", "/identity/merges/{merge_id}/unmerge"),
+        ("POST", "/identity/pairs/decision"),
     }
     schema = json.loads(
         (Path(__file__).parents[3] / "openapi.json").read_text(encoding="utf-8")

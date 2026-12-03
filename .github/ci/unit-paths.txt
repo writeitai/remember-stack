@@ -106,6 +106,7 @@ src/tests/surfaces/test_document_archive_clients.py
 src/tests/surfaces/test_document_forget_clients.py
 src/tests/surfaces/test_document_search_clients.py
 src/tests/surfaces/test_document_tags_surfaces.py
+src/tests/surfaces/test_identity_surfaces.py
 src/tests/surfaces/test_document_tag_context_surfaces.py
 src/tests/surfaces/test_document_archive_http.py
 src/tests/surfaces/test_document_inventory_http.py
