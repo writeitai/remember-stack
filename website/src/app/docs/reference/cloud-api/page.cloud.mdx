@@ -22,6 +22,8 @@ https://remember.dev/app/api
 Every path on this page is relative to it, for example
 `https://remember.dev/app/api/v1/orgs`. This is the account API that
 [`client.account`](/docs/reference/python-sdk#clientaccount) calls.
+For browser-session calls from the sandbox console, use its own origin
+with the same `/app/api` prefix.
 
 ## Authentication
 
@@ -111,15 +113,16 @@ the cookie on its own; there is no refresh route.
 |---|---|---|---|
 | `GET` | `/v1/orgs/{org_id}/members` | session member | Members with `role`, `state`, `email`, `name` |
 | `POST` | `/v1/orgs/{org_id}/members` | session owner | Add an existing account. Body `email`, `role` (`MEMBER` or `OWNER`) |
+| `DELETE` | `/v1/orgs/{org_id}/members/{membership_id}` | session owner | Remove a member and revoke their project access and credentials. Returns `204` |
 | `GET` | `/v1/orgs/{org_id}/invites` | session owner | Invitations with `state` and `expires_at` |
 | `POST` | `/v1/orgs/{org_id}/invites` | session owner | Invite. Body `email`, `role` (default `MEMBER`), optional `idempotency_key` |
 | `POST` | `/v1/orgs/{org_id}/invites/{invite_id}/resend` | session owner | Resend; at most once a minute (`429` otherwise) |
 | `POST` | `/v1/orgs/{org_id}/invites/{invite_id}/revoke` | session owner | Revoke |
 | `POST` | `/v1/invites/accept` | session | Body `token` from the invitation email. The signed-in email must match |
 
-There is no route to remove a member or change a role. Owners remove
-members with the `remove_member` tool of
-[hosted MCP](/docs/cloud/hosted-mcp#account-tools).
+The last owner cannot be removed. The browser route takes the membership
+ID. The `remove_member` tool of [hosted MCP](/docs/cloud/hosted-mcp#account-tools)
+takes a user ID or email.
 
 ## Projects
 
@@ -137,6 +140,14 @@ members with the `remove_member` tool of
 | `GET` | `/v1/orgs/{org_id}/projects/{project_id}/processing-quotes` | session member or covered key `account:read` | Pending processing quotes, with quoted limits and digests |
 | `POST` | `/v1/orgs/{org_id}/projects/{project_id}/processing-quotes/{quote_id}/continue` | session member or covered key `account:manage` | Accept the quote by sending its `quote_digest`. Returns the quote's current state |
 | `GET` | `/v1/orgs/{org_id}/projects/{project_id}/intake` | session member | Ingest counts for the project: totals, per-day buckets and failure reasons, with no document names. Query `days` (default 14) |
+
+The processing quote list returns up to 200 open quotes the caller can
+act on. A quote states the maximum processing charge and a separate
+storage estimate. After acceptance, check its state. `continued` records
+acceptance, and `funded` means the service admitted the work. Funding still
+depends on the balance and caps. If the API returns `409` with
+`quote_changed`, `quote_superseded`, or `quote_expired`, read the current
+quotes again before accepting a new one.
 
 `POST /v1/orgs/{org_id}/projects` answers `409` when billing is not active,
 when the Default project has not been activated, or when
@@ -248,7 +259,7 @@ An API key cannot obtain either.
 |---|---|---|---|
 | `GET` | `/v1/pricing/rates` | public | The published rate card: `rate_version_id`, `currency`, `effective_from`, `development_pricing`, `charges` (including the `read` line), `agentic_retrieval_included`. `404` `pricing_not_published` when none is published |
 | `GET` | `/v1/orgs/{org_id}/billing/purchase-options` | session member, key `account:read` owner | Optional query `currency` (`eur` or `usd`). Returns allowed and recommended amounts and `credits_per_currency_unit` |
-| `POST` | `/v1/orgs/{org_id}/billing/checkout-session` | session owner | Start a Stripe Checkout. Body optional `amount_credits` (whole number), `save_payment_method`. Returns `checkout_session_id` and `url`. `400` `amount_BELOW_MINIMUM`, `amount_NOT_INTEGER` and similar |
+| `POST` | `/v1/orgs/{org_id}/billing/checkout-session` | session owner | Start a Stripe Checkout. Optional fields are `amount_credits` (whole number), `currency`, `save_payment_method`, `buyer_capacity` (`consumer` or `business`) and `start_now` (default `false`, allowed only with `consumer`). Returns `checkout_session_id` and `url`. `400` `amount_BELOW_MINIMUM`, `amount_NOT_INTEGER` and similar |
 | `GET` | `/v1/orgs/{org_id}/billing/status` | session member, key `account:read` owner | `billing_state` (`AWAITING_PAYMENT`, `ACTIVE`, `SUSPENDED`), `balance_credits`, `monthly_cap_credits` |
 | `GET` | `/v1/orgs/{org_id}/billing/ledger` | session member, key `account:read` owner | Ledger entries, newest first. Query `limit` (1–200, default 50) |
 | `GET` | `/v1/orgs/{org_id}/billing/grants` | session member, key `account:read` owner | Credit grants from purchases, with `status` |
