@@ -98,8 +98,9 @@ revision UMC pins: `git_commit_sha` in `infra/fleet-worker/engine-pin.json`.
 It builds the website with `DOCS_CLOUD=1` (`web/scripts/bundle-cloud-docs.sh`).
 The sandbox deploy passes `DOCS_LLM_LINK_ORIGIN=https://sandbox.remember.dev`
 so links in both agent-readable docs files open on the sandbox. The generator
-uses `https://remember.dev` by default, and the public hosted deployment passes
-that origin to the bundler. HTML metadata and sitemap URLs use the canonical host.
+uses `https://remember.dev` by default. When preparing the public hosted
+bundle for the switch, pass `DOCS_LLM_LINK_ORIGIN=https://remember.dev` to
+the bundler. HTML metadata and sitemap URLs use the canonical host.
 The result is served at `https://sandbox.remember.dev/docs`, which is not
 indexed. A cloud docs change merged here reaches the sandbox only when UMC's
 engine pin advances to a commit that contains it.
