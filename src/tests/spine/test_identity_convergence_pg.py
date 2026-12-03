@@ -5483,6 +5483,59 @@ def test_a_standing_explicit_link_stops_the_merge_and_records_no_action(
     assert supported.outcome(x, y) == ("no_action", None, None)
 
 
+def test_a_different_verdict_leaves_an_explicit_keep_apart_untouched(
+    database_engine: Engine,
+) -> None:
+    """§8.4: an automatic ``different`` verdict between two ids an explicit
+    ``keep_apart`` (committed while Jev answers) links records
+    ``pair_different`` but writes no link: the row stays explicit
+    (``basis = human``), effective, with its reason unchanged."""
+    world = _World(database_engine)
+    a = world.entity("Caroline")
+    b = world.entity("Carolina")
+    world.publish()
+    world.script.set("Caroline", "Carolina", _answer("different", 0.97))
+
+    def keep_apart(left: str, right: str) -> None:
+        del left, right
+        decide_pair(
+            engine=database_engine,
+            profile_refresher=RecordingProfileRefresher(),
+            deployment_id=_DEPLOYMENT,
+            entity_a=a,
+            entity_b=b,
+            decision="keep_apart",
+            identity_interval_s=_HOUR,
+        )
+
+    def link() -> dict[str, Any]:
+        with database_engine.connect() as connection:
+            return dict(
+                connection.execute(
+                    text(
+                        "SELECT * FROM resolution_exclusions WHERE deployment_id = :d"
+                    ),
+                    {"d": _DEPLOYMENT},
+                )
+                .mappings()
+                .one()
+            )
+
+    world.script.side_effect = keep_apart
+    report = world.run()
+    world.script.side_effect = None
+    assert world.outcome(a, b) == ("pair_different", None, None)
+    assert report.cannot_links == 0
+    row = link()
+    assert (row["basis"], row["created_by"], row["is_effective"], row["reason"]) == (
+        "human",
+        "human",
+        True,
+        "explicit:keep_apart",
+    )
+    assert row["retired_at"] is None and row["source_decision_id"] is None
+
+
 def test_a_pair_different_link_stands_only_while_its_verdict_does(
     database_engine: Engine,
 ) -> None:
