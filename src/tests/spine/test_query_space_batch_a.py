@@ -4051,6 +4051,41 @@ def test_identity_reads_skip_unrequested_entity_count_aggregates(
     assert "sum(" in plans["counts"]
 
 
+def _plan_nodes(*, node: dict[str, Any]) -> Iterator[dict[str, Any]]:
+    """Walk the analyzed plan, including nested and recursive subplans."""
+    yield node
+    for child in node.get("Plans", ()):
+        yield from _plan_nodes(node=child)
+
+
+def test_mention_count_plan_keys_survivor_walk(corpus: _Corpus) -> None:
+    """A browse count can walk only the seed named by each resolution."""
+    with corpus.engine.begin() as connection:
+        connection.exec_driver_sql("SET LOCAL jit = off")
+        connection.exec_driver_sql("SET LOCAL join_collapse_limit = 1")
+        connection.exec_driver_sql("SET LOCAL from_collapse_limit = 1")
+        connection.exec_driver_sql("SET LOCAL max_parallel_workers_per_gather = 0")
+        plan = connection.execute(
+            text("""
+                EXPLAIN (ANALYZE, VERBOSE, FORMAT JSON, TIMING OFF)
+                SELECT count(*) FROM memory_v1.entity_document_mentions
+                WHERE deployment_id = :deployment
+                """),
+            {"deployment": _DEPLOYMENT_ID},
+        ).scalar_one()[0]["Plan"]
+    nodes = tuple(_plan_nodes(node=plan))
+    survivor_seeds = [
+        node
+        for node in nodes
+        if node.get("Relation Name") == "entities" and node.get("Alias") == "seed"
+    ]
+    assert survivor_seeds
+    for seed in survivor_seeds:
+        conditions = f"{seed.get('Index Cond', '')} {seed.get('Filter', '')}"
+        assert "seed.deployment_id = m.deployment_id" in conditions
+        assert "seed.entity_id = rd.entity_id" in conditions
+
+
 def test_fact_identity_reads_skip_unrequested_evidence_counts(corpus: _Corpus) -> None:
     """ID-only fact checks prune statistics while requested counts still run."""
     plans: dict[str, str] = {}
