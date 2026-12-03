@@ -26430,6 +26430,14 @@ published as `rememberstack`.
 The engine is pre-1.0. A minor version can change the API; changes that
 need action from you are marked **Action needed**.
 
+## 0.22.13 (December 2026)
+
+**Documentation opens search on demand.** The site loads the search dialog
+when you open it and downloads its index when you enter a query. Examples
+use client tabs that remember your selection across pages. The
+[agent setup guide](https://remember.dev/docs/start/connect-your-agent) leads with the CLI for
+agents that have a shell.
+
 ## 0.22.12 (December 2026)
 
 **Duplicate entities are checked by a background job.** A new
