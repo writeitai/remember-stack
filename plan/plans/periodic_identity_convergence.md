@@ -218,23 +218,23 @@ waits for review.
   never parks.
 - **Migrations** (§8.4; D160-safe additions, D161 lock timeout and `55P03` retry),
   one hot table per revision so no revision waits for one table's lock while holding
-  another's (numbers follow the head at implementation time; today `p9_64_0085`):
-  `p9_65_0086` `resolution_exclusions` (`principal_id`, its FK to `ingest_principals`
+  another's. Assign revision numbers from the Alembic head at implementation time.
+  Start with `resolution_exclusions` (`principal_id`, its FK to `ingest_principals`
   `ON DELETE SET NULL (principal_id)` and principal check, `NOT VALID`, never
   validated, exactly as `p9_21_0042`; it locks `ingest_principals` in `SHARE ROW
-  EXCLUSIVE` first, then its table; column and table comments); `p9_66_0087`
+  EXCLUSIVE` first, then its table; column and table comments); then
   `merge_events` (the same for its `principal_id`; the sequence
   `merge_events_merge_seq` and `merge_seq bigint` added with no default, then its
   default set to `nextval(…)` in a separate statement, so no row is rewritten and
-  existing rows stay NULL; column comments); `p9_67_0088`
+  existing rows stay NULL; column comments); then
   `identity_pair_verdicts` (outcome columns, their checks and the outcome/guard
   check, `NOT VALID`; column and table comments; makes
   `identity_convergence_generations.seeded_at` nullable and deletes that table's rows so
   the next setup reseeds — only setup writes that table, so this second table closes no
-  lock cycle); `p9_68_0089` `identity_check_requests` (`outage_backoffs smallint NOT
-  NULL DEFAULT 0`, metadata only; column comment); `p9_69_0090` one comment-only
+  lock cycle); then `identity_check_requests` (`outage_backoffs smallint NOT
+  NULL DEFAULT 0`, metadata only; column comment); then one comment-only
   revision for `resolution_decisions`, `resolver_versions` and `review_queue`
-  (`COMMENT ON` takes `SHARE UPDATE EXCLUSIVE`, which blocks no writer); `p9_70_0091`
+  (`COMMENT ON` takes `SHARE UPDATE EXCLUSIVE`, which blocks no writer); then
   autocommit — `ix_identity_pair_verdicts_guard_refused`
   and `ix_merge_events_reversed_by` `CONCURRENTLY`, resumable, refusing offline `--sql`
   mode both ways, its downgrade dropping them `CONCURRENTLY IF EXISTS` in
