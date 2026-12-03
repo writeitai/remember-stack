@@ -98,16 +98,56 @@ docs = remember.Client(api_key="rmb_…", project="docs")   # another covered pr
 
 The key names projects, not addresses. The client asks remember.dev which
 address serves the project, then talks to that address directly with the
-same key. With plain HTTP, do the same yourself:
+same key. The CLI and SDKs resolve the URL automatically. To find the
+deployment URL for curl, use the first HTTP request below and read
+`api_url`. The second request checks the deployment.
+
+<ClientTabs>
+
+<ClientTab client="cli">
+
+```bash
+remember deployment --project docs
+```
+
+</ClientTab>
+
+<ClientTab client="python">
+
+```python
+from remember import Client
+
+print(Client.from_env(project="docs").deployment_build_info())
+```
+
+</ClientTab>
+
+<ClientTab client="typescript">
+
+```typescript
+import { Client } from '@rememberdev/client';
+
+console.log(await Client.fromEnv({ project: 'docs' }).deploymentBuildInfo());
+```
+
+</ClientTab>
+
+<ClientTab client="curl">
 
 ```bash
 curl -s "https://remember.dev/app/api/v1/keys/self/project?project=docs" \
   -H "Authorization: Bearer $REMEMBER_API_KEY"
 # {"project": "…", "name": "docs", "api_url": "https://<deployment-id>.dp.remember.dev"}
 
-curl -s https://<deployment-id>.dp.remember.dev/deployment \
+curl -s "$REMEMBER_API_URL/deployment" \
   -H "Authorization: Bearer $REMEMBER_API_KEY"
 ```
+
+Set `REMEMBER_API_URL` to the `api_url` from the account response before reading deployment information.
+
+</ClientTab>
+
+</ClientTabs>
 
 `project` takes a project id, slug or name; without it you get the key's
 default project. Any valid key can ask, including one with only memory
@@ -133,7 +173,10 @@ ends. Create keys that should last in the console.
 Choose **Revoke** next to the key in **Settings → API keys**. Every key it
 created is revoked with it.
 
-A key can also revoke itself, without a browser session:
+A key can also revoke itself over HTTP. The CLI's `remember logout`
+revokes a key stored by login and clears that login. Use this request
+when revoking a manually supplied key. The SDKs do not expose a self-revoke
+method.
 
 ```bash
 curl -s -X DELETE https://remember.dev/app/api/v1/keys/self \

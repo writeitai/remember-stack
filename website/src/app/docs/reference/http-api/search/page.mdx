@@ -163,6 +163,39 @@ entries in rank order.
 
 ### Example
 
+<ClientTabs>
+
+<ClientTab client="cli">
+
+```bash
+remember search claims "billing migration cutover date" --k 20
+```
+
+</ClientTab>
+
+<ClientTab client="python">
+
+```python
+from remember import Client
+
+client = Client.from_env()
+envelope = client.search_claims(query="billing migration cutover date", k=20)
+for claim in envelope.evidence:
+    print(claim.claim_text, claim.document_title)
+```
+
+</ClientTab>
+
+<ClientTab client="typescript">
+
+```typescript
+console.log(await client.searchClaims({ query: 'billing migration cutover date', k: 20 }));
+```
+
+</ClientTab>
+
+<ClientTab client="curl">
+
 ```bash
 curl -s -G "$REMEMBER_API_URL/search/claims" \
   -H "Authorization: Bearer $REMEMBER_API_KEY" \
@@ -170,14 +203,9 @@ curl -s -G "$REMEMBER_API_URL/search/claims" \
   --data-urlencode "k=20"
 ```
 
-```python
-from remember import Client
+</ClientTab>
 
-memory = Client()
-envelope = memory.search_claims(query="billing migration cutover date", k=20)
-for claim in envelope.evidence:
-    print(claim.claim_text, claim.document_title)
-```
+</ClientTabs>
 
 ## POST /search/claims
 
@@ -212,12 +240,44 @@ or too long `documents.tags` list, or `422`
 
 ### Example
 
+<ClientTabs>
+
+<ClientTab client="cli">
+
+```bash
+remember search claims "billing migration cutover date" --k 20 --channel bm25
+```
+
+</ClientTab>
+
+<ClientTab client="python">
+
+```python
+print(client.search_claims(query="billing migration cutover date", k=20, channel="bm25"))
+```
+
+</ClientTab>
+
+<ClientTab client="typescript">
+
+```typescript
+console.log(await client.searchClaims({ query: 'billing migration cutover date', k: 20, channel: 'bm25' }));
+```
+
+</ClientTab>
+
+<ClientTab client="curl">
+
 ```bash
 curl -s -X POST "$REMEMBER_API_URL/search/claims" \
   -H "Authorization: Bearer $REMEMBER_API_KEY" \
   -H "Content-Type: application/json" \
   -d '{"query": "billing migration cutover date", "k": 20, "channel": "bm25"}'
 ```
+
+</ClientTab>
+
+</ClientTabs>
 
 The `remember` Python client's `search_claims` uses `GET`, and the `POST` form
 when you pass `documents` or `time`.
@@ -247,6 +307,36 @@ As for [`GET /search/claims`](#get-searchclaims).
 
 ### Example
 
+<ClientTabs>
+
+<ClientTab client="cli">
+
+```bash
+remember search chunks "rollback plan" --channel bm25
+```
+
+</ClientTab>
+
+<ClientTab client="python">
+
+```python
+envelope = client.search_chunks(query="rollback plan", channel="bm25")
+for chunk in envelope.chunks:
+    print(chunk.document_title, chunk.char_start, chunk.chunk_text[:80])
+```
+
+</ClientTab>
+
+<ClientTab client="typescript">
+
+```typescript
+console.log(await client.searchChunks({ query: 'rollback plan', channel: 'bm25' }));
+```
+
+</ClientTab>
+
+<ClientTab client="curl">
+
 ```bash
 curl -s -G "$REMEMBER_API_URL/search/chunks" \
   -H "Authorization: Bearer $REMEMBER_API_KEY" \
@@ -254,11 +344,9 @@ curl -s -G "$REMEMBER_API_URL/search/chunks" \
   --data-urlencode "channel=bm25"
 ```
 
-```python
-envelope = memory.search_chunks(query="rollback plan", channel="bm25")
-for chunk in envelope.chunks:
-    print(chunk.document_title, chunk.char_start, chunk.chunk_text[:80])
-```
+</ClientTab>
+
+</ClientTabs>
 
 ## POST /search/chunks
 
@@ -279,6 +367,34 @@ As for [`POST /search/claims`](#post-searchclaims).
 
 ### Example
 
+<ClientTabs>
+
+<ClientTab client="cli">
+
+```bash
+remember search chunks "rollback plan" --k 10
+```
+
+</ClientTab>
+
+<ClientTab client="python">
+
+```python
+print(client.search_chunks(query="rollback plan", k=10))
+```
+
+</ClientTab>
+
+<ClientTab client="typescript">
+
+```typescript
+console.log(await client.searchChunks({ query: 'rollback plan', k: 10 }));
+```
+
+</ClientTab>
+
+<ClientTab client="curl">
+
 ```bash
 curl -s -X POST "$REMEMBER_API_URL/search/chunks" \
   -H "Authorization: Bearer $REMEMBER_API_KEY" \
@@ -286,12 +402,48 @@ curl -s -X POST "$REMEMBER_API_URL/search/chunks" \
   -d '{"query": "rollback plan", "k": 10}'
 ```
 
+</ClientTab>
+
+</ClientTabs>
+
+<ClientTabs>
+
+<ClientTab client="cli">
+
+```bash
+remember search chunks "daily allowance" --time '{"mode": "at", "at": "2026-02-01T00:00:00Z"}'
+```
+
+</ClientTab>
+
+<ClientTab client="python">
+
+```python
+print(client.search_chunks(query="daily allowance", time={"mode": "at", "at": "2026-02-01T00:00:00Z"}))
+```
+
+</ClientTab>
+
+<ClientTab client="typescript">
+
+```typescript
+console.log(await client.searchChunks({ query: 'daily allowance', time: {"mode": "at", "at": "2026-02-01T00:00:00Z"} }));
+```
+
+</ClientTab>
+
+<ClientTab client="curl">
+
 ```bash
 curl -s -X POST "$REMEMBER_API_URL/search/chunks" \
   -H "Authorization: Bearer $REMEMBER_API_KEY" \
   -H "Content-Type: application/json" \
   -d '{"query": "daily allowance", "time": {"mode": "at", "at": "2026-02-01T00:00:00Z"}}'
 ```
+
+</ClientTab>
+
+</ClientTabs>
 
 The `remember` Python client's `search_chunks` uses `GET`, and the `POST` form
 when you pass `documents` or `time`.
@@ -329,14 +481,42 @@ target exists but none of the chunks can be confirmed, `negative.kind` is
 
 ### Example
 
+<ClientTabs>
+
+<ClientTab client="cli">
+
+```bash
+remember query adjacent-chunks "$CHUNK_ID" --window 2
+```
+
+</ClientTab>
+
+<ClientTab client="python">
+
+```python
+envelope = client.adjacent_chunks(chunk_id=chunk_id, window=2)
+```
+
+</ClientTab>
+
+<ClientTab client="typescript">
+
+```typescript
+console.log(await client.adjacentChunks({ chunkId: 'CHUNK_ID', window: 2 }));
+```
+
+</ClientTab>
+
+<ClientTab client="curl">
+
 ```bash
 curl -s "$REMEMBER_API_URL/chunks/$CHUNK_ID/adjacent?window=2" \
   -H "Authorization: Bearer $REMEMBER_API_KEY"
 ```
 
-```python
-envelope = memory.adjacent_chunks(chunk_id=chunk_id, window=2)
-```
+</ClientTab>
+
+</ClientTabs>
 
 ## POST /chunks/adjacent
 
@@ -362,6 +542,34 @@ an unknown field.
 
 ### Example
 
+<ClientTabs>
+
+<ClientTab client="cli">
+
+```bash
+remember query adjacent-chunks "$CHUNK_ID" --window 1
+```
+
+</ClientTab>
+
+<ClientTab client="python">
+
+```python
+print(client.adjacent_chunks(chunk_id="CHUNK_ID", window=1))
+```
+
+</ClientTab>
+
+<ClientTab client="typescript">
+
+```typescript
+console.log(await client.adjacentChunks({ chunkId: 'CHUNK_ID', window: 1 }));
+```
+
+</ClientTab>
+
+<ClientTab client="curl">
+
 ```bash
 curl -s -X POST "$REMEMBER_API_URL/chunks/adjacent" \
   -H "Authorization: Bearer $REMEMBER_API_KEY" \
@@ -369,4 +577,8 @@ curl -s -X POST "$REMEMBER_API_URL/chunks/adjacent" \
   -d "{\"chunk_id\": \"$CHUNK_ID\", \"window\": 1}"
 ```
 
-The `remember` Python client's `adjacent_chunks` uses the `GET` form.
+</ClientTab>
+
+</ClientTabs>
+
+The CLI and both SDKs use the equivalent `GET` form.

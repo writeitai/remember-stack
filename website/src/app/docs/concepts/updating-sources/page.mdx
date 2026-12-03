@@ -27,6 +27,19 @@ its **versioning mode**.
 You choose the mode when you ingest, and it needs a source
 (`source_kind` and `source_ref`):
 
+<ClientTabs>
+
+<ClientTab client="cli">
+
+```bash
+remember ingest specs/billing-migration.md \
+  --source-kind notes --source-ref specs/billing-migration.md --versioning-mode living
+```
+
+</ClientTab>
+
+<ClientTab client="python">
+
 ```python
 import remember
 
@@ -38,6 +51,37 @@ with remember.Client() as memory:
         versioning_mode="living",
     )
 ```
+
+</ClientTab>
+
+<ClientTab client="typescript">
+
+```typescript
+const version = await client.ingestFile({
+  filePath: 'specs/billing-migration.md',
+  sourceKind: 'notes',
+  sourceRef: 'specs/billing-migration.md',
+  versioningMode: 'living',
+});
+console.log(version.doc_id, version.version_id, version.created);
+```
+
+</ClientTab>
+
+<ClientTab client="curl">
+
+```bash
+curl -fsS "$REMEMBER_API_URL/ingest" \
+  --url-query 'filename=billing-migration.md' --url-query 'mime=text/markdown' \
+  --url-query 'source_kind=notes' --url-query 'source_ref=specs/billing-migration.md' \
+  --url-query 'versioning_mode=living' \
+  -H "Authorization: Bearer $REMEMBER_API_KEY" \
+  -H 'Content-Type: application/octet-stream' --data-binary @specs/billing-migration.md
+```
+
+</ClientTab>
+
+</ClientTabs>
 
 `snapshot` is the default because it is the safe one: it never removes
 anything. Use `living` when "the newest version is what we mean now" is

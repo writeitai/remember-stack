@@ -232,6 +232,39 @@ does the same and also accepts `context_entity_ids` to reorder candidates.
 
 ### Example
 
+<ClientTabs>
+
+<ClientTab client="cli">
+
+```bash
+remember operations run resolve_entity --arg 'name=billing migration'
+```
+
+</ClientTab>
+
+<ClientTab client="python">
+
+```python
+from remember import Client
+
+memory = Client.from_env()
+envelope = memory.resolve_entity("billing migration")
+ids = [candidate.entity_id for candidate in envelope.entities]
+```
+
+</ClientTab>
+
+<ClientTab client="typescript">
+
+```typescript
+const envelope = await client.resolveEntity({ name: 'billing migration' });
+const ids = envelope.entities.map(candidate => candidate.entity_id);
+```
+
+</ClientTab>
+
+<ClientTab client="curl">
+
 ```bash
 curl -s -X POST "$REMEMBER_API_URL/operations/resolve_entity" \
   -H "Authorization: Bearer $REMEMBER_API_KEY" \
@@ -239,13 +272,9 @@ curl -s -X POST "$REMEMBER_API_URL/operations/resolve_entity" \
   -d '{"name": "billing migration"}'
 ```
 
-```python
-from remember import Client
+</ClientTab>
 
-memory = Client()
-envelope = memory.resolve_entity("billing migration")
-ids = [candidate.entity_id for candidate in envelope.entities]
-```
+</ClientTabs>
 
 ## claims_and_sources_context
 
@@ -293,6 +322,41 @@ existed than `k`, or when a channel returned its full `candidate_k` (then
 
 ### Example
 
+<ClientTabs>
+
+<ClientTab client="cli">
+
+```bash
+remember operations run claims_and_sources_context --arg 'query=When is the billing migration cutover?' --arg k=20
+```
+
+</ClientTab>
+
+<ClientTab client="python">
+
+```python
+envelope = memory.claims_and_sources_context(
+    "When is the billing migration cutover?", k=20,
+)
+for claim in envelope.evidence:
+    print(claim.asserted_at, claim.document_title, claim.claim_text)
+```
+
+</ClientTab>
+
+<ClientTab client="typescript">
+
+```typescript
+const envelope = await client.claimsAndSourcesContext({ query: 'When is the billing migration cutover?', k: 20 });
+for (const claim of envelope.evidence) {
+  console.log(claim.asserted_at, claim.document_title, claim.claim_text);
+}
+```
+
+</ClientTab>
+
+<ClientTab client="curl">
+
 ```bash
 curl -s -X POST "$REMEMBER_API_URL/operations/claims_and_sources_context" \
   -H "Authorization: Bearer $REMEMBER_API_KEY" \
@@ -300,14 +364,9 @@ curl -s -X POST "$REMEMBER_API_URL/operations/claims_and_sources_context" \
   -d '{"query": "When is the billing migration cutover?", "k": 20}'
 ```
 
-```python
-envelope = memory.run_operation(
-    name="claims_and_sources_context",
-    arguments={"query": "When is the billing migration cutover?", "k": 20},
-)
-for claim in envelope.evidence:
-    print(claim.asserted_at, claim.document_title, claim.claim_text)
-```
+</ClientTab>
+
+</ClientTabs>
 
 ## facts_context
 
@@ -376,6 +435,47 @@ graph or search index cannot answer, the result is `negative.kind`
 
 ### Example
 
+Set `BILLING_MIGRATION_ID` to a confirmed entity ID before running the
+example. See [Anchor on entities](/docs/guides/agent-context#anchor-on-entities).
+
+<ClientTabs>
+
+<ClientTab client="cli">
+
+```bash
+remember operations run facts_context --arg 'query=who owns what' \
+  --arg "entity_ids=[\"$BILLING_MIGRATION_ID\"]" \
+  --arg 'time={"mode":"at","at":"2026-06-01T00:00:00Z"}'
+```
+
+</ClientTab>
+
+<ClientTab client="python">
+
+```python
+envelope = memory.facts_context(
+    "who owns what",
+    entity_ids=["BILLING_MIGRATION_ID"],
+    time={"mode": "at", "at": "2026-06-01T00:00:00Z"},
+)
+```
+
+</ClientTab>
+
+<ClientTab client="typescript">
+
+```typescript
+const envelope = await client.factsContext({
+  query: 'who owns what',
+  entityIds: ['BILLING_MIGRATION_ID'],
+  time: { mode: 'at', at: '2026-06-01T00:00:00Z' },
+});
+```
+
+</ClientTab>
+
+<ClientTab client="curl">
+
 ```bash
 curl -s -X POST "$REMEMBER_API_URL/operations/facts_context" \
   -H "Authorization: Bearer $REMEMBER_API_KEY" \
@@ -383,6 +483,10 @@ curl -s -X POST "$REMEMBER_API_URL/operations/facts_context" \
   -d "{\"query\": \"who owns what\", \"entity_ids\": [\"$BILLING_MIGRATION_ID\"],
        \"time\": {\"mode\": \"at\", \"at\": \"2026-06-01T00:00:00Z\"}}"
 ```
+
+</ClientTab>
+
+</ClientTabs>
 
 A trimmed response (empty arrays and some fields left out):
 
@@ -447,14 +551,6 @@ A trimmed response (empty arrays and some fields left out):
 }
 ```
 
-```python
-envelope = memory.facts_context(
-    "who owns what",
-    entity_ids=[billing_migration_id],
-    time={"mode": "at", "at": "2026-06-01T00:00:00Z"},
-)
-```
-
 ## combined_context
 
 Return `claims_and_sources_context` and `facts_context` for the same query in
@@ -501,6 +597,38 @@ second is the memory's view. See [Reading a result](/docs/concepts/reading-resul
 
 ### Example
 
+<ClientTabs>
+
+<ClientTab client="cli">
+
+```bash
+remember operations run combined_context --arg 'query=billing migration status and risks'
+```
+
+</ClientTab>
+
+<ClientTab client="python">
+
+```python
+bundle = memory.combined_context("billing migration status and risks")
+said = bundle.claims_and_sources.evidence
+held = bundle.facts.facts
+```
+
+</ClientTab>
+
+<ClientTab client="typescript">
+
+```typescript
+const bundle = await client.combinedContext({ query: 'billing migration status and risks' });
+const said = bundle.claims_and_sources.evidence;
+const held = bundle.facts.facts;
+```
+
+</ClientTab>
+
+<ClientTab client="curl">
+
 ```bash
 curl -s -X POST "$REMEMBER_API_URL/operations/combined_context" \
   -H "Authorization: Bearer $REMEMBER_API_KEY" \
@@ -508,11 +636,9 @@ curl -s -X POST "$REMEMBER_API_URL/operations/combined_context" \
   -d '{"query": "billing migration status and risks"}'
 ```
 
-```python
-bundle = memory.combined_context("billing migration status and risks")
-said = bundle.claims_and_sources.evidence
-held = bundle.facts.facts
-```
+</ClientTab>
+
+</ClientTabs>
 
 ## Descriptor reference
 

@@ -25,6 +25,21 @@ living](/docs/concepts/updating-sources).
 A document is identified by `source_kind` + `source_ref`. Send the edited
 file with the same pair:
 
+<ClientTabs>
+
+<ClientTab client="cli">
+
+```bash
+remember ingest specs/billing-migration-plan.md \
+  --source-kind file --source-ref specs/billing-migration-plan.md \
+  --source-modified-at 2026-09-17T14:00:00Z \
+  --versioning-mode living --source-version-ref git:4f2c9e1
+```
+
+</ClientTab>
+
+<ClientTab client="python">
+
 ```python
 from datetime import UTC, datetime
 
@@ -43,6 +58,40 @@ v2 = client.ingest(
 print(v2.doc_id, v2.version_id, v2.created)
 ```
 
+</ClientTab>
+
+<ClientTab client="typescript">
+
+```typescript
+const version = await client.ingestFile({
+  filePath: 'specs/billing-migration-plan.md',
+  sourceKind: 'file',
+  sourceRef: 'specs/billing-migration-plan.md',
+  sourceModifiedAt: '2026-09-17T14:00:00Z',
+  versioningMode: 'living',
+  sourceVersionRef: 'git:4f2c9e1',
+});
+console.log(version.doc_id, version.version_id, version.created);
+```
+
+</ClientTab>
+
+<ClientTab client="curl">
+
+```bash
+curl -fsS "$REMEMBER_API_URL/ingest" \
+  --url-query 'filename=billing-migration-plan.md' --url-query 'mime=text/markdown' \
+  --url-query 'source_kind=file' --url-query 'source_ref=specs/billing-migration-plan.md' \
+  --url-query 'source_modified_at=2026-09-17T14:00:00Z' --url-query 'versioning_mode=living' \
+  --url-query 'source_version_ref=git:4f2c9e1' \
+  -H "Authorization: Bearer $REMEMBER_API_KEY" \
+  -H 'Content-Type: application/octet-stream' --data-binary @specs/billing-migration-plan.md
+```
+
+</ClientTab>
+
+</ClientTabs>
+
 What happens:
 
 - **Changed bytes** create a new version of the same document: the same
@@ -59,8 +108,8 @@ What happens:
 Only the edited passages are extracted again. Passages whose text and
 neighbours did not change reuse the claims they already had.
 
-Pass Git's committer timestamp directly to the CLI. `git log --format=%cI`
-includes the commit's UTC offset.
+For a committed file, you can get both the date and source revision from
+Git. The committer timestamp includes its UTC offset.
 
 ```bash
 path=specs/billing-migration-plan.md
@@ -71,7 +120,7 @@ remember ingest "$path" \
   --source-version-ref "git:$(git log -1 --format=%H -- "$path")"
 ```
 
-For a committed file, `2026-11-20T14:03:11+01:00` is accepted and recorded
+For example, `2026-11-20T14:03:11+01:00` is accepted and recorded
 as `2026-11-20T13:03:11Z`.
 
 ## Choose snapshot or living
@@ -147,6 +196,11 @@ source](/docs/concepts/updating-sources#two-different-problems).
 
 ## A sync loop for a folder of specs
 
+This Python program adds scheduling logic around the ingest and readiness
+operations. Use the single-file commands above and the
+[readiness example](/docs/guides/wait-for-readiness) to write the same
+loop around another client.
+
 ```python
 from datetime import UTC, datetime
 from pathlib import Path
@@ -182,7 +236,11 @@ signal that the file is gone, and its claims keep counting. When a file
 leaves the folder, archive its document. Each document the loop above
 sent lists its `source_ref` as `source_uri`, so one pass over
 `list_documents` finds the ones whose file is gone, and the ones whose file
-came back:
+came back. The script keeps a local ledger of its own archives. The
+individual [list](/docs/reference/http-api/ingest#get-documents),
+[archive](/docs/reference/http-api/ingest#post-documentsdoc_idarchive) and
+[unarchive](/docs/reference/http-api/ingest#post-documentsdoc_idunarchive)
+calls have examples for each client.
 
 ```python
 import json

@@ -16,6 +16,19 @@ or give your agent the [Remember skill](/docs/start/skills) to run it through MC
 
 ## 1. You send the document
 
+<ClientTabs>
+
+<ClientTab client="cli">
+
+```bash
+remember ingest notes/2026-09-17-standup.md \
+  --source-kind file --source-ref notes/2026-09-17-standup.md --source-modified-at 2026-09-17T09:30:00Z
+```
+
+</ClientTab>
+
+<ClientTab client="python">
+
 ```python
 from datetime import UTC, datetime
 
@@ -29,6 +42,36 @@ version = client.ingest(
     source_modified_at=datetime(2026, 9, 17, 9, 30, tzinfo=UTC),
 )
 ```
+
+</ClientTab>
+
+<ClientTab client="typescript">
+
+```typescript
+const version = await client.ingestFile({
+  filePath: 'notes/2026-09-17-standup.md',
+  sourceKind: 'file',
+  sourceRef: 'notes/2026-09-17-standup.md',
+  sourceModifiedAt: '2026-09-17T09:30:00Z',
+});
+```
+
+</ClientTab>
+
+<ClientTab client="curl">
+
+```bash
+curl -fsS "$REMEMBER_API_URL/ingest" \
+  --url-query 'filename=2026-09-17-standup.md' --url-query 'mime=text/markdown' \
+  --url-query 'source_kind=file' --url-query 'source_ref=notes/2026-09-17-standup.md' \
+  --url-query 'source_modified_at=2026-09-17T09:30:00Z' \
+  -H "Authorization: Bearer $REMEMBER_API_KEY" \
+  -H 'Content-Type: application/octet-stream' --data-binary @notes/2026-09-17-standup.md
+```
+
+</ClientTab>
+
+</ClientTabs>
 
 RememberStack stores the file straight away and returns a `version_id`. The
 `source_kind` and `source_ref` pair names where the file lives, so a later
@@ -82,17 +125,89 @@ now has an end date, the October fact starts, and both keep their evidence.
 This takes minutes, not milliseconds, because every stage above does real
 work. You can ask when a document is ready:
 
+<ClientTabs>
+
+<ClientTab client="cli">
+
+```bash
+remember readiness VERSION_ID --wait
+```
+
+</ClientTab>
+
+<ClientTab client="python">
+
 ```python
 client.wait_for_readiness([version.version_id])
 ```
+
+</ClientTab>
+
+<ClientTab client="typescript">
+
+```typescript
+await client.waitForReadiness({ versionIds: [version.version_id] });
+```
+
+</ClientTab>
+
+<ClientTab client="curl">
+
+```bash
+curl -fsS "$REMEMBER_API_URL/readiness?include_blockers=true" \
+  -H "Authorization: Bearer $REMEMBER_API_KEY" \
+  -H 'Content-Type: application/json' \
+  -d '{"version_ids": ["VERSION_ID"], "require": {"pipeline": true, "p1": true, "live_graph": true, "p3": false}}'
+```
+
+Use the `version_id` from ingest in place of `VERSION_ID`. Poll as described in the readiness guide below.
+
+</ClientTab>
+
+</ClientTabs>
 
 See [Wait until a document is queryable](/docs/guides/wait-for-readiness).
 
 ## 5. Your agent asks
 
+<ClientTabs>
+
+<ClientTab client="cli">
+
+```bash
+remember query 'When does the billing migration ship?'
+```
+
+</ClientTab>
+
+<ClientTab client="python">
+
 ```python
 result = client.facts_context("When does the billing migration ship?")
 ```
+
+</ClientTab>
+
+<ClientTab client="typescript">
+
+```typescript
+const result = await client.factsContext({ query: 'When does the billing migration ship?' });
+```
+
+</ClientTab>
+
+<ClientTab client="curl">
+
+```bash
+curl -fsS "$REMEMBER_API_URL/operations/facts_context" \
+  -H "Authorization: Bearer $REMEMBER_API_KEY" \
+  -H 'Content-Type: application/json' \
+  -d '{"query": "When does the billing migration ship?"}'
+```
+
+</ClientTab>
+
+</ClientTabs>
 
 `facts_context` finds the entities in the question, walks the graph around
 them, and ranks the facts it finds there. The result contains:

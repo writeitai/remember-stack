@@ -64,8 +64,6 @@ This is the format RememberStack's own long-conversation benchmark uses
 from dataclasses import dataclass
 from datetime import UTC, datetime
 
-import remember
-
 @dataclass
 class Turn:
     turn_id: str
@@ -90,18 +88,75 @@ turns = [
          "Agreed. I will tell finance today."),
 ]
 
-client = remember.Client.from_env()
 body = render_session("Billing migration stand-up — 2026-09-17", ["Dana", "John"], turns)
+with open("standup-2026-09-17.md", "w", encoding="utf-8") as file:
+    file.write(body)
+```
+
+Send the rendered file with one of these clients.
+
+<ClientTabs>
+
+<ClientTab client="cli">
+
+```bash
+remember ingest standup-2026-09-17.md \
+  --title 'Billing migration stand-up — 2026-09-17' \
+  --source-kind meeting --source-ref standup/2026-09-17 \
+  --source-modified-at 2026-09-17T09:30:00Z
+```
+
+</ClientTab>
+
+<ClientTab client="python">
+
+```python
+from datetime import datetime
+
+import remember
+
+client = remember.Client.from_env()
 version = client.ingest(
-    body.encode("utf-8"),
-    filename="standup-2026-09-17.md",
+    "standup-2026-09-17.md",
     title="Billing migration stand-up — 2026-09-17",
     source_kind="meeting",
     source_ref="standup/2026-09-17",
-    source_modified_at=turns[0].at,
+    source_modified_at=datetime.fromisoformat("2026-09-17T09:30:00Z"),
 )
 print(version.version_id, version.created)
 ```
+
+</ClientTab>
+
+<ClientTab client="typescript">
+
+```typescript
+const version = await client.ingestFile({
+  filePath: 'standup-2026-09-17.md',
+  title: 'Billing migration stand-up — 2026-09-17',
+  sourceKind: 'meeting',
+  sourceRef: 'standup/2026-09-17',
+  sourceModifiedAt: '2026-09-17T09:30:00Z',
+});
+console.log(version.version_id, version.created);
+```
+
+</ClientTab>
+
+<ClientTab client="curl">
+
+```bash
+curl -fsS "$REMEMBER_API_URL/ingest" \
+  --url-query 'filename=standup-2026-09-17.md' --url-query 'mime=text/markdown' \
+  --url-query 'title=Billing migration stand-up — 2026-09-17' --url-query 'source_kind=meeting' \
+  --url-query 'source_ref=standup/2026-09-17' --url-query 'source_modified_at=2026-09-17T09:30:00Z' \
+  -H "Authorization: Bearer $REMEMBER_API_KEY" \
+  -H 'Content-Type: application/octet-stream' --data-binary @standup-2026-09-17.md
+```
+
+</ClientTab>
+
+</ClientTabs>
 
 Three choices in that call matter:
 
@@ -112,16 +167,7 @@ Three choices in that call matter:
   time (or its end time, consistently). Every claim extracted from the
   document gets it as `asserted_at`, the time the source made the
   statement. Never leave it as the moment you happened to upload.
-- **A `.md` `filename`.** Bytes have no path, so the client takes the MIME
-  type from `filename`: `standup-2026-09-17.md` is sent as `text/markdown`.
-
-The same file from the CLI:
-
-```bash
-remember ingest standup-2026-09-17.md \
-  --source-kind meeting --source-ref standup/2026-09-17 \
-  --source-modified-at 2026-09-17T09:30:00+00:00
-```
+- **A `.md` filename.** The client can infer the MIME type from the extension: `standup-2026-09-17.md` is sent as `text/markdown`.
 
 From an agent over MCP, pass the rendered text:
 
@@ -152,18 +198,64 @@ document that is exactly Tuesday.
 
 **Re-send one growing document in `living` mode.** If you must keep one
 document per conversation, send the full rendered conversation each time it
-grows, with the same source pair and `versioning_mode="living"`:
+grows, with the same source pair and `versioning_mode="living"`. Use the
+latest rendered file as `support-4411.md` and supply the time of its latest
+turn.
+
+<ClientTabs>
+
+<ClientTab client="cli">
+
+```bash
+remember ingest support-4411.md \
+  --source-kind chat --source-ref support/4411 --versioning-mode living \
+  --source-modified-at 2026-09-17T09:32:05Z
+```
+
+</ClientTab>
+
+<ClientTab client="python">
 
 ```python
 version = client.ingest(
-    body.encode("utf-8"),
-    filename="support-4411.md",
+    "support-4411.md",
     source_kind="chat",
     source_ref="support/4411",
-    source_modified_at=last_turn_at,
+    source_modified_at=datetime.fromisoformat("2026-09-17T09:32:05Z"),
     versioning_mode="living",
 )
 ```
+
+</ClientTab>
+
+<ClientTab client="typescript">
+
+```typescript
+const version = await client.ingestFile({
+  filePath: 'support-4411.md',
+  sourceKind: 'chat',
+  sourceRef: 'support/4411',
+  versioningMode: 'living',
+  sourceModifiedAt: '2026-09-17T09:32:05Z',
+});
+```
+
+</ClientTab>
+
+<ClientTab client="curl">
+
+```bash
+curl -fsS "$REMEMBER_API_URL/ingest" \
+  --url-query 'filename=support-4411.md' --url-query 'mime=text/markdown' \
+  --url-query 'source_kind=chat' --url-query 'source_ref=support/4411' \
+  --url-query 'versioning_mode=living' --url-query 'source_modified_at=2026-09-17T09:32:05Z' \
+  -H "Authorization: Bearer $REMEMBER_API_KEY" \
+  -H 'Content-Type: application/octet-stream' --data-binary @support-4411.md
+```
+
+</ClientTab>
+
+</ClientTabs>
 
 Each send is a new version. Unchanged passages reuse their earlier
 extraction. In living mode the latest
