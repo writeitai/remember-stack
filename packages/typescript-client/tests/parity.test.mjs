@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import {readFileSync,mkdtempSync,writeFileSync,rmSync} from 'node:fs';
 import {join} from 'node:path';
 import {tmpdir} from 'node:os';
-import {AccountApi,Client,InputValidationError,MemoryClient} from '../dist/index.js';
+import {AccountApi,Client,InputValidationError,MemoryApiError,MemoryClient} from '../dist/index.js';
 const fixture=JSON.parse(readFileSync(new URL('./fixtures/python-methods.json',import.meta.url)));
 const inventory=JSON.parse(readFileSync(new URL('../contracts/parity.json',import.meta.url)));
 
@@ -59,7 +59,7 @@ for(const scenario of fixture.failures)test(`${scenario.typescriptMethod}: share
 });
 
 
-for (const scenario of fixture.accountCases) test(`${scenario.typescriptMethod}: Python account parity ${scenario.reply.payment ?? ''} ${JSON.stringify(scenario.typescriptOptions)}`, async () => {
+for (const scenario of fixture.accountCases) test(`${scenario.typescriptMethod}: Python account parity ${scenario.reply?.payment ?? scenario.status} ${JSON.stringify(scenario.typescriptOptions)}`, async () => {
   const wire = [];
   const client = new Client({
     apiKey: scenario.key,
@@ -76,16 +76,21 @@ for (const scenario of fixture.accountCases) test(`${scenario.typescriptMethod}:
         assert.match(idempotencyKey, /^[\da-f]{8}-[\da-f]{4}-4[\da-f]{3}-[89ab][\da-f]{3}-[\da-f]{12}$/);
         idempotencyKey = '<uuid4>';
       }
+      const url = new URL(request.url);
+      if (request.query) url.search = request.query.toString();
       wire.push({
-        method: request.method, url: request.url, idempotencyKey,
+        method: request.method, url: url.href, idempotencyKey,
         contentType: headers.get('content-type'),
         body: request.body === undefined ? null : JSON.parse(request.body),
       });
-      return Response.json(scenario.reply, {status: scenario.status});
+      return scenario.status === 204
+        ? new Response(null, {status: 204})
+        : Response.json(scenario.reply, {status: scenario.status});
     }},
   });
   try {
-    assert.deepEqual(await client.account[scenario.typescriptMethod](scenario.typescriptOptions), scenario.result);
+    const result = await client.account[scenario.typescriptMethod](scenario.typescriptOptions);
+    assert.deepEqual(result, scenario.status === 204 ? undefined : scenario.result);
     assert.deepEqual(wire, [scenario.wire]);
   } finally {client.close();}
 });
@@ -103,6 +108,24 @@ test('account writes validate the idempotency header and path segment before tra
     }
     await assert.rejects(client.account.startActivationCheckout({projectId: '..'}), InputValidationError);
     assert.equal(calls, 0);
+  } finally {client.close();}
+});
+
+test('named account operations reject malformed success replies', async () => {
+  const {issuer, key} = fixture.accountCases[0];
+  const client = new Client({apiKey: key, transport: {request: async request => {
+    if (request.url.includes('/.well-known/')) {
+      return Response.json({issuer, remember_account_endpoint: issuer + '/app/api'});
+    }
+    return Response.json({});
+  }}});
+  try {
+    await assert.rejects(client.account.listCreditGrants(), {
+      name: MemoryApiError.name, detail: /did not return an array/,
+    });
+    await assert.rejects(client.account.revokeSelf(), {
+      name: MemoryApiError.name, detail: /did not return HTTP 204/,
+    });
   } finally {client.close();}
 });
 

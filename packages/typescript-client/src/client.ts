@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { basename } from 'node:path';
+import type * as AccountTypes from './account-types';
 import type * as Models from './generated';
 import { resolveConnection, EngineRoute, type Connection } from './connection';
 import { nodeHttp, discoveryTransport, bounded, checkedResponse, checkedAccountResponse, looksMoved, readRoute, transportError, type HttpClient, type HttpTransport, type ClientAgents } from './http';
@@ -471,6 +472,7 @@ type AccountRequest = RequestOptions & {
   params?: Record<string, string | number>;
   body?: AccountObject;
   idempotencyKey?: string;
+  noContent?: boolean;
 };
 
 /** Encode an opaque account ID as a single non-traversing path segment. */
@@ -588,26 +590,119 @@ export class AccountApi {
     return this.#object({method: 'DELETE', path: `${this.#orgPath('keys')}/${accountId(keyId)}`, signal});
   }
 
+  /** Read the organisation bound to this key. */
+  async getOrganisation({signal}: RequestOptions = {}): Promise<AccountTypes.Organisation> {
+    return this.#object({method: 'GET', path: this.#orgPath(), signal});
+  }
+
+  /** Read the organisation's balance and billing state. */
+  async getBillingStatus({signal}: RequestOptions = {}): Promise<AccountTypes.BillingStatus> {
+    return this.#object({method: 'GET', path: this.#orgPath('billing/status'), signal});
+  }
+
+  /** Read auto top-up settings and payment method availability. */
+  async getAutoTopUp({signal}: RequestOptions = {}): Promise<AccountTypes.AutoTopUpSettings> {
+    return this.#object({method: 'GET', path: this.#orgPath('billing/auto-top-up'), signal});
+  }
+
+  /** List credit purchase grants. */
+  async listCreditGrants({signal}: RequestOptions = {}): Promise<AccountTypes.CreditGrant[]> {
+    return this.#array({method: 'GET', path: this.#orgPath('billing/grants'), signal});
+  }
+
+  /** List the most recent ledger entries. */
+  async listLedgerEntries({limit = 50, signal}: RequestOptions & {limit?: number} = {}): Promise<AccountTypes.LedgerEntry[]> {
+    return this.#array({method: 'GET', path: this.#orgPath('billing/ledger'), signal, params: {limit}});
+  }
+
+  /** Read purchase amounts and currency options. */
+  async getPurchaseOptions({currency, signal}: RequestOptions & {currency?: AccountTypes.BillingCurrency} = {}): Promise<AccountTypes.PurchaseOptions> {
+    return this.#object({method: 'GET', path: this.#orgPath('billing/purchase-options'), signal, params: currency === undefined ? undefined : {currency}});
+  }
+
+  /** List published billing statements. */
+  async listStatements({signal}: RequestOptions = {}): Promise<AccountTypes.StatementSummary[]> {
+    return this.#array({method: 'GET', path: this.#orgPath('billing/statements'), signal});
+  }
+
+  /** Read a published billing statement. */
+  async getStatement({statementId, signal}: RequestOptions & {statementId: string}): Promise<AccountTypes.StatementDetail> {
+    return this.#object({method: 'GET', path: `${this.#orgPath('billing/statements')}/${accountId(statementId)}`, signal});
+  }
+
+  /** Read dispatch admission and headroom for a deployment. */
+  async getSpendGate({deploymentId, signal}: RequestOptions & {deploymentId: string}): Promise<AccountTypes.SpendGate> {
+    return this.#object({method: 'GET', path: this.#spendSafetyPath(deploymentId) + '/gate', signal});
+  }
+
+  /** Read deployment spend, estimates and settlement adjustments. */
+  async getSpendUsage({deploymentId, signal}: RequestOptions & {deploymentId: string}): Promise<AccountTypes.SpendUsage> {
+    return this.#object({method: 'GET', path: this.#spendSafetyPath(deploymentId) + '/usage', signal});
+  }
+
+  /** List processing quotes for a project. */
+  async listProcessingQuotes({projectId, signal}: RequestOptions & {projectId: string}): Promise<AccountTypes.ProcessingQuoteList> {
+    return this.#object({method: 'GET', path: this.#projectPath(projectId) + '/processing-quotes', signal});
+  }
+
+  /** Continue processing using the digest of the quoted terms. */
+  async continueProcessingQuote({projectId, quoteId, quoteDigest, signal}: RequestOptions & {projectId: string; quoteId: string; quoteDigest: string}): Promise<AccountTypes.ProcessingQuote> {
+    return this.#object({method: 'POST', path: `${this.#projectPath(projectId)}/processing-quotes/${accountId(quoteId)}/continue`, signal, body: {quote_digest: quoteDigest}});
+  }
+
+  /** Open a mount session. Only the initial response contains the one-time ticket. */
+  async createMountSession({projectId, idempotencyKey, signal}: RequestOptions & {projectId: string; idempotencyKey: string}): Promise<AccountTypes.MountSessionStart> {
+    return this.#object({method: 'POST', path: this.#orgPath('mount-sessions'), signal, body: {project_id: projectId, idempotency_key: idempotencyKey}});
+  }
+
+  /** Read mount session metadata. */
+  async getMountSession({sessionId, signal}: RequestOptions & {sessionId: string}): Promise<AccountTypes.MountSession> {
+    return this.#object({method: 'GET', path: `${this.#orgPath('mount-sessions')}/${accountId(sessionId)}`, signal});
+  }
+
+  /** Close a mount session and return the revoked record. */
+  async closeMountSession({sessionId, signal}: RequestOptions & {sessionId: string}): Promise<AccountTypes.MountSession> {
+    return this.#object({method: 'DELETE', path: `${this.#orgPath('mount-sessions')}/${accountId(sessionId)}`, signal});
+  }
+
+  /** Revoke this bearer key and all of its descendants. */
+  async revokeSelf({signal}: RequestOptions = {}): Promise<void> {
+    await this.#request({method: 'DELETE', path: '/v1/keys/self', signal, noContent: true});
+  }
+
+  #spendSafetyPath(deploymentId: string): string {
+    return `${this.#orgPath('deployments')}/${accountId(deploymentId)}/spend-safety`;
+  }
+
   /** Address one project in the signed key's organisation. */
   #projectPath(projectId: string): string {
     return `${this.#orgPath('projects')}/${accountId(projectId)}`;
   }
 
   /** Use the organisation claim for routing. The issuer authorizes the call. */
-  #orgPath(resource: 'projects' | 'keys'): string {
+  #orgPath(resource = ''): string {
     this.#assertOpen();
     const organisation = this.#connection?.claims?.org;
     if (!organisation) throw new AccountApiUnavailable({detail: 'this account call needs an organisation-bound signed key'});
-    return `/v1/orgs/${accountId(organisation)}/${resource}`;
+    const path = `/v1/orgs/${accountId(organisation)}`;
+    return resource ? `${path}/${resource}` : path;
   }
 
   /** Check that the account endpoint returned a JSON object. */
-  async #object(request: AccountRequest): Promise<AccountObject> {
-    return objectResponse({value: await this.#request(request)});
+  async #object<T extends object = AccountObject>(request: AccountRequest): Promise<T> {
+    return objectResponse({value: await this.#request(request)}) as T;
+  }
+
+  async #array<T extends object>(request: AccountRequest): Promise<T[]> {
+    const value = await this.#request(request);
+    if (!Array.isArray(value)) {
+      throw new MemoryApiError({statusCode: 200, detail: `${request.method} ${request.path} did not return an array of objects`});
+    }
+    return value.map(item => objectResponse({value: item}) as T);
   }
 
   /** Send the request only to the signed key's issuer account endpoint. */
-  async #request({method, path, params, body, idempotencyKey, signal}: AccountRequest): Promise<Models.JsonValue> {
+  async #request({method, path, params, body, idempotencyKey, noContent, signal}: AccountRequest): Promise<Models.JsonValue> {
     this.#assertOpen();
     const c=this.#connection;
     if(!c?.claims||!c.authorization)throw new AccountApiUnavailable({detail:'connection has no issuer account API'});
@@ -629,6 +724,13 @@ export class AccountApi {
         }});
       }
       catch(error){if(activeSignal.aborted)throw activeSignal.reason;throw transportError({error});}
+      if (noContent && response.ok) {
+        if (response.status !== 204) {
+          await response.body?.cancel();
+          throw new MemoryApiError({statusCode: response.status, detail: `${method} ${path} did not return HTTP 204`});
+        }
+        return null;
+      }
       return await checkedAccountResponse({response, authorization}) as Models.JsonValue;
     }});
   }

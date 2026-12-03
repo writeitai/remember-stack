@@ -305,8 +305,8 @@ npm connector libraries on the client machine.
 
 ## Issuer account
 
-`client.account` uses the signed key's organisation for project and key
-management. Each method takes a named options object and accepts `signal`.
+`client.account` uses the signed key's organisation for account operations.
+Each method takes a named options object and accepts `signal`.
 The results use the account API's snake_case JSON fields.
 
 | Method | Result |
@@ -319,11 +319,35 @@ The results use the account API's snake_case JSON fields.
 | `listKeys()` | Visible key metadata. |
 | `createKey({ name, projects?, permissions?, defaultProjectId?, lifetimeDays? })` | The new key's metadata and its one-time `key` secret. |
 | `revokeKey({ keyId })` | Metadata for the revoked key. Its descendants are revoked too. |
+| `revokeSelf()` | Revokes the presenting key and its descendants. Resolves to `undefined`. |
+| `getOrganisation()` | Organisation ID, slug, name and kind. |
+| `getBillingStatus()` | Credit balance, billing state, currency and monthly cap. |
+| `getAutoTopUp()` | Auto top-up settings and payment method availability. |
+| `listCreditGrants()` | Credit grants and their status. |
+| `listLedgerEntries({ limit? })` | Recent ledger entries. Defaults to 50, up to 200. |
+| `getPurchaseOptions({ currency? })` | Purchase amounts for the account default or `"eur"` or `"usd"`. |
+| `listStatements()` | Published statements. |
+| `getStatement({ statementId })` | One statement with line items and ledger entry IDs. |
+| `getSpendGate({ deploymentId })` | Dispatch decision and headroom. |
+| `getSpendUsage({ deploymentId })` | Provider spend estimates, settlements and adjustments in USD. |
+| `listProcessingQuotes({ projectId })` | The project's pending quotes, including their digests and maximum charges. |
+| `continueProcessingQuote({ projectId, quoteId, quoteDigest })` | Records acceptance of the quoted terms. |
+| `createMountSession({ projectId, idempotencyKey })` | Session ID and expiry. Check for `ticket` on the first receipt. |
+| `getMountSession({ sessionId })` | Session metadata. |
+| `closeMountSession({ sessionId })` | Revokes the remote mount session and returns its metadata. |
 
 Project reads require `account:read`. Project writes require an owner key
 with `account:manage` and coverage for an existing project. Key management
 requires `account:manage`. Pass project IDs or `"org:*"` in `projects` to
 choose coverage and an array of scope names in `permissions`.
+
+Billing reads require an owner key with `account:read`. Organisation,
+deployment spend and quote reads use `account:read`. Quote continuation
+uses `account:manage` on a covered project. Self-revocation works with any
+valid bearer key. The CLI reference explains
+[quote continuation](/docs/reference/cli#remember-projects) and
+[mount ticket handling](/docs/reference/cli#remember-mount-sessions).
+The package exports the typed account responses.
 
 For `createProject` and `startActivationCheckout`, the client generates a UUID
 unless you pass `idempotencyKey`. Reuse the key to retry the same request.

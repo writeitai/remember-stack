@@ -519,6 +519,828 @@
         "method": "DELETE",
         "url": "https://account-methods.invalid/app/api/v1/orgs/10000000-0000-0000-0000-000000000001/keys/key-fixture"
       }
+    },
+    {
+      "argv": [
+        "organisation"
+      ],
+      "issuer": "https://account-methods.invalid",
+      "key": "rmb_eyJhbGciOiJFUzI1NiJ9.eyJpc3MiOiAiaHR0cHM6Ly9hY2NvdW50LW1ldGhvZHMuaW52YWxpZCIsICJvcmciOiAiMTAwMDAwMDAtMDAwMC0wMDAwLTAwMDAtMDAwMDAwMDAwMDAxIn0.fixture",
+      "method": "get_organisation",
+      "reply": {
+        "id": "10000000-0000-0000-0000-000000000001",
+        "kind": "personal",
+        "name": null,
+        "slug": "fixture"
+      },
+      "result": {
+        "id": "10000000-0000-0000-0000-000000000001",
+        "kind": "personal",
+        "name": null,
+        "slug": "fixture"
+      },
+      "status": 200,
+      "typescriptMethod": "getOrganisation",
+      "typescriptOptions": {},
+      "wire": {
+        "body": null,
+        "contentType": null,
+        "idempotencyKey": null,
+        "method": "GET",
+        "url": "https://account-methods.invalid/app/api/v1/orgs/10000000-0000-0000-0000-000000000001"
+      }
+    },
+    {
+      "argv": [
+        "billing",
+        "status"
+      ],
+      "issuer": "https://account-methods.invalid",
+      "key": "rmb_eyJhbGciOiJFUzI1NiJ9.eyJpc3MiOiAiaHR0cHM6Ly9hY2NvdW50LW1ldGhvZHMuaW52YWxpZCIsICJvcmciOiAiMTAwMDAwMDAtMDAwMC0wMDAwLTAwMDAtMDAwMDAwMDAwMDAxIn0.fixture",
+      "method": "get_billing_status",
+      "reply": {
+        "balance_credits": "10.000000",
+        "billing_state": "ACTIVE",
+        "currency": "usd",
+        "monthly_cap_credits": null,
+        "org_id": "10000000-0000-0000-0000-000000000001"
+      },
+      "result": {
+        "balance_credits": "10.000000",
+        "billing_state": "ACTIVE",
+        "currency": "usd",
+        "monthly_cap_credits": null,
+        "org_id": "10000000-0000-0000-0000-000000000001"
+      },
+      "status": 200,
+      "typescriptMethod": "getBillingStatus",
+      "typescriptOptions": {},
+      "wire": {
+        "body": null,
+        "contentType": null,
+        "idempotencyKey": null,
+        "method": "GET",
+        "url": "https://account-methods.invalid/app/api/v1/orgs/10000000-0000-0000-0000-000000000001/billing/status"
+      }
+    },
+    {
+      "argv": [
+        "billing",
+        "auto-top-up"
+      ],
+      "issuer": "https://account-methods.invalid",
+      "key": "rmb_eyJhbGciOiJFUzI1NiJ9.eyJpc3MiOiAiaHR0cHM6Ly9hY2NvdW50LW1ldGhvZHMuaW52YWxpZCIsICJvcmciOiAiMTAwMDAwMDAtMDAwMC0wMDAwLTAwMDAtMDAwMDAwMDAwMDAxIn0.fixture",
+      "method": "get_auto_top_up",
+      "reply": {
+        "can_enable": true,
+        "currency": "usd",
+        "has_payment_method": true,
+        "is_enabled": false,
+        "monthly_ceiling_cash": "50.00",
+        "org_id": "10000000-0000-0000-0000-000000000001",
+        "settings_version": 1,
+        "threshold_credits": "1.00",
+        "top_up_amount_credits": "10.00"
+      },
+      "result": {
+        "can_enable": true,
+        "currency": "usd",
+        "has_payment_method": true,
+        "is_enabled": false,
+        "monthly_ceiling_cash": "50.00",
+        "org_id": "10000000-0000-0000-0000-000000000001",
+        "settings_version": 1,
+        "threshold_credits": "1.00",
+        "top_up_amount_credits": "10.00"
+      },
+      "status": 200,
+      "typescriptMethod": "getAutoTopUp",
+      "typescriptOptions": {},
+      "wire": {
+        "body": null,
+        "contentType": null,
+        "idempotencyKey": null,
+        "method": "GET",
+        "url": "https://account-methods.invalid/app/api/v1/orgs/10000000-0000-0000-0000-000000000001/billing/auto-top-up"
+      }
+    },
+    {
+      "argv": [
+        "billing",
+        "grants"
+      ],
+      "issuer": "https://account-methods.invalid",
+      "key": "rmb_eyJhbGciOiJFUzI1NiJ9.eyJpc3MiOiAiaHR0cHM6Ly9hY2NvdW50LW1ldGhvZHMuaW52YWxpZCIsICJvcmciOiAiMTAwMDAwMDAtMDAwMC0wMDAwLTAwMDAtMDAwMDAwMDAwMDAxIn0.fixture",
+      "method": "list_credit_grants",
+      "reply": [
+        {
+          "created_at": "2026-10-02T12:00:00Z",
+          "currency": "usd",
+          "grant_id": "10000000-0000-0000-0000-000000000003",
+          "granted_amount": "10.00",
+          "status": "succeeded"
+        }
+      ],
+      "result": [
+        {
+          "created_at": "2026-10-02T12:00:00Z",
+          "currency": "usd",
+          "grant_id": "10000000-0000-0000-0000-000000000003",
+          "granted_amount": "10.00",
+          "status": "succeeded"
+        }
+      ],
+      "status": 200,
+      "typescriptMethod": "listCreditGrants",
+      "typescriptOptions": {},
+      "wire": {
+        "body": null,
+        "contentType": null,
+        "idempotencyKey": null,
+        "method": "GET",
+        "url": "https://account-methods.invalid/app/api/v1/orgs/10000000-0000-0000-0000-000000000001/billing/grants"
+      }
+    },
+    {
+      "argv": [
+        "billing",
+        "ledger"
+      ],
+      "issuer": "https://account-methods.invalid",
+      "key": "rmb_eyJhbGciOiJFUzI1NiJ9.eyJpc3MiOiAiaHR0cHM6Ly9hY2NvdW50LW1ldGhvZHMuaW52YWxpZCIsICJvcmciOiAiMTAwMDAwMDAtMDAwMC0wMDAwLTAwMDAtMDAwMDAwMDAwMDAxIn0.fixture",
+      "method": "list_ledger_entries",
+      "reply": [
+        {
+          "amount": "10.000000",
+          "balance_after": "10.000000",
+          "balance_before": "0",
+          "created_at": "2026-10-02T12:00:00Z",
+          "credit_entry_id": "10000000-0000-0000-0000-000000000003",
+          "description": "Wallet purchase",
+          "entry_type": "purchase",
+          "ledger_position": 3
+        }
+      ],
+      "result": [
+        {
+          "amount": "10.000000",
+          "balance_after": "10.000000",
+          "balance_before": "0",
+          "created_at": "2026-10-02T12:00:00Z",
+          "credit_entry_id": "10000000-0000-0000-0000-000000000003",
+          "description": "Wallet purchase",
+          "entry_type": "purchase",
+          "ledger_position": 3
+        }
+      ],
+      "status": 200,
+      "typescriptMethod": "listLedgerEntries",
+      "typescriptOptions": {},
+      "wire": {
+        "body": null,
+        "contentType": null,
+        "idempotencyKey": null,
+        "method": "GET",
+        "url": "https://account-methods.invalid/app/api/v1/orgs/10000000-0000-0000-0000-000000000001/billing/ledger?limit=50"
+      }
+    },
+    {
+      "argv": [
+        "billing",
+        "ledger",
+        "--limit",
+        "7"
+      ],
+      "issuer": "https://account-methods.invalid",
+      "key": "rmb_eyJhbGciOiJFUzI1NiJ9.eyJpc3MiOiAiaHR0cHM6Ly9hY2NvdW50LW1ldGhvZHMuaW52YWxpZCIsICJvcmciOiAiMTAwMDAwMDAtMDAwMC0wMDAwLTAwMDAtMDAwMDAwMDAwMDAxIn0.fixture",
+      "method": "list_ledger_entries",
+      "reply": [
+        {
+          "amount": "10.000000",
+          "balance_after": "10.000000",
+          "balance_before": "0",
+          "created_at": "2026-10-02T12:00:00Z",
+          "credit_entry_id": "10000000-0000-0000-0000-000000000003",
+          "description": "Wallet purchase",
+          "entry_type": "purchase",
+          "ledger_position": 3
+        }
+      ],
+      "result": [
+        {
+          "amount": "10.000000",
+          "balance_after": "10.000000",
+          "balance_before": "0",
+          "created_at": "2026-10-02T12:00:00Z",
+          "credit_entry_id": "10000000-0000-0000-0000-000000000003",
+          "description": "Wallet purchase",
+          "entry_type": "purchase",
+          "ledger_position": 3
+        }
+      ],
+      "status": 200,
+      "typescriptMethod": "listLedgerEntries",
+      "typescriptOptions": {
+        "limit": 7
+      },
+      "wire": {
+        "body": null,
+        "contentType": null,
+        "idempotencyKey": null,
+        "method": "GET",
+        "url": "https://account-methods.invalid/app/api/v1/orgs/10000000-0000-0000-0000-000000000001/billing/ledger?limit=7"
+      }
+    },
+    {
+      "argv": [
+        "billing",
+        "purchase-options"
+      ],
+      "issuer": "https://account-methods.invalid",
+      "key": "rmb_eyJhbGciOiJFUzI1NiJ9.eyJpc3MiOiAiaHR0cHM6Ly9hY2NvdW50LW1ldGhvZHMuaW52YWxpZCIsICJvcmciOiAiMTAwMDAwMDAtMDAwMC0wMDAwLTAwMDAtMDAwMDAwMDAwMDAxIn0.fixture",
+      "method": "get_purchase_options",
+      "reply": {
+        "activation_credits": 75,
+        "currency": "usd",
+        "currency_locked": false,
+        "maximum_credits": 1000,
+        "minimum_credits": 10,
+        "recommended_credits": 50,
+        "suggested_credits": [
+          10,
+          50,
+          100
+        ],
+        "wallet_minimum_credits": 10
+      },
+      "result": {
+        "activation_credits": 75,
+        "currency": "usd",
+        "currency_locked": false,
+        "maximum_credits": 1000,
+        "minimum_credits": 10,
+        "recommended_credits": 50,
+        "suggested_credits": [
+          10,
+          50,
+          100
+        ],
+        "wallet_minimum_credits": 10
+      },
+      "status": 200,
+      "typescriptMethod": "getPurchaseOptions",
+      "typescriptOptions": {},
+      "wire": {
+        "body": null,
+        "contentType": null,
+        "idempotencyKey": null,
+        "method": "GET",
+        "url": "https://account-methods.invalid/app/api/v1/orgs/10000000-0000-0000-0000-000000000001/billing/purchase-options"
+      }
+    },
+    {
+      "argv": [
+        "billing",
+        "purchase-options",
+        "--currency",
+        "eur"
+      ],
+      "issuer": "https://account-methods.invalid",
+      "key": "rmb_eyJhbGciOiJFUzI1NiJ9.eyJpc3MiOiAiaHR0cHM6Ly9hY2NvdW50LW1ldGhvZHMuaW52YWxpZCIsICJvcmciOiAiMTAwMDAwMDAtMDAwMC0wMDAwLTAwMDAtMDAwMDAwMDAwMDAxIn0.fixture",
+      "method": "get_purchase_options",
+      "reply": {
+        "activation_credits": 75,
+        "currency": "eur",
+        "currency_locked": false,
+        "maximum_credits": 1000,
+        "minimum_credits": 10,
+        "recommended_credits": 50,
+        "suggested_credits": [
+          10,
+          50,
+          100
+        ],
+        "wallet_minimum_credits": 10
+      },
+      "result": {
+        "activation_credits": 75,
+        "currency": "eur",
+        "currency_locked": false,
+        "maximum_credits": 1000,
+        "minimum_credits": 10,
+        "recommended_credits": 50,
+        "suggested_credits": [
+          10,
+          50,
+          100
+        ],
+        "wallet_minimum_credits": 10
+      },
+      "status": 200,
+      "typescriptMethod": "getPurchaseOptions",
+      "typescriptOptions": {
+        "currency": "eur"
+      },
+      "wire": {
+        "body": null,
+        "contentType": null,
+        "idempotencyKey": null,
+        "method": "GET",
+        "url": "https://account-methods.invalid/app/api/v1/orgs/10000000-0000-0000-0000-000000000001/billing/purchase-options?currency=eur"
+      }
+    },
+    {
+      "argv": [
+        "billing",
+        "statements"
+      ],
+      "issuer": "https://account-methods.invalid",
+      "key": "rmb_eyJhbGciOiJFUzI1NiJ9.eyJpc3MiOiAiaHR0cHM6Ly9hY2NvdW50LW1ldGhvZHMuaW52YWxpZCIsICJvcmciOiAiMTAwMDAwMDAtMDAwMC0wMDAwLTAwMDAtMDAwMDAwMDAwMDAxIn0.fixture",
+      "method": "list_statements",
+      "reply": [
+        {
+          "closing_balance": "10.000000",
+          "currency": "usd",
+          "period_end": "2026-10-03T12:00:00Z",
+          "period_start": "2026-10-02T12:00:00Z",
+          "published_at": "2026-10-03T12:00:00Z",
+          "statement_id": "10000000-0000-0000-0000-000000000003",
+          "statement_version": 1
+        }
+      ],
+      "result": [
+        {
+          "closing_balance": "10.000000",
+          "currency": "usd",
+          "period_end": "2026-10-03T12:00:00Z",
+          "period_start": "2026-10-02T12:00:00Z",
+          "published_at": "2026-10-03T12:00:00Z",
+          "statement_id": "10000000-0000-0000-0000-000000000003",
+          "statement_version": 1
+        }
+      ],
+      "status": 200,
+      "typescriptMethod": "listStatements",
+      "typescriptOptions": {},
+      "wire": {
+        "body": null,
+        "contentType": null,
+        "idempotencyKey": null,
+        "method": "GET",
+        "url": "https://account-methods.invalid/app/api/v1/orgs/10000000-0000-0000-0000-000000000001/billing/statements"
+      }
+    },
+    {
+      "argv": [
+        "billing",
+        "statement",
+        "10000000-0000-0000-0000-000000000003"
+      ],
+      "issuer": "https://account-methods.invalid",
+      "key": "rmb_eyJhbGciOiJFUzI1NiJ9.eyJpc3MiOiAiaHR0cHM6Ly9hY2NvdW50LW1ldGhvZHMuaW52YWxpZCIsICJvcmciOiAiMTAwMDAwMDAtMDAwMC0wMDAwLTAwMDAtMDAwMDAwMDAwMDAxIn0.fixture",
+      "method": "get_statement",
+      "reply": {
+        "closing_balance": "10.000000",
+        "credit_entry_ids": [
+          "10000000-0000-0000-0000-000000000003"
+        ],
+        "currency": "usd",
+        "line_items": [
+          {
+            "amount": "10.000000",
+            "entry_type": "purchase"
+          }
+        ],
+        "org_id": "10000000-0000-0000-0000-000000000001",
+        "period_end": "2026-10-03T12:00:00Z",
+        "period_start": "2026-10-02T12:00:00Z",
+        "published_at": "2026-10-03T12:00:00Z",
+        "statement_id": "10000000-0000-0000-0000-000000000003",
+        "statement_version": 1
+      },
+      "result": {
+        "closing_balance": "10.000000",
+        "credit_entry_ids": [
+          "10000000-0000-0000-0000-000000000003"
+        ],
+        "currency": "usd",
+        "line_items": [
+          {
+            "amount": "10.000000",
+            "entry_type": "purchase"
+          }
+        ],
+        "org_id": "10000000-0000-0000-0000-000000000001",
+        "period_end": "2026-10-03T12:00:00Z",
+        "period_start": "2026-10-02T12:00:00Z",
+        "published_at": "2026-10-03T12:00:00Z",
+        "statement_id": "10000000-0000-0000-0000-000000000003",
+        "statement_version": 1
+      },
+      "status": 200,
+      "typescriptMethod": "getStatement",
+      "typescriptOptions": {
+        "statementId": "10000000-0000-0000-0000-000000000003"
+      },
+      "wire": {
+        "body": null,
+        "contentType": null,
+        "idempotencyKey": null,
+        "method": "GET",
+        "url": "https://account-methods.invalid/app/api/v1/orgs/10000000-0000-0000-0000-000000000001/billing/statements/10000000-0000-0000-0000-000000000003"
+      }
+    },
+    {
+      "argv": [
+        "spend",
+        "gate",
+        "10000000-0000-0000-0000-000000000004"
+      ],
+      "issuer": "https://account-methods.invalid",
+      "key": "rmb_eyJhbGciOiJFUzI1NiJ9.eyJpc3MiOiAiaHR0cHM6Ly9hY2NvdW50LW1ldGhvZHMuaW52YWxpZCIsICJvcmciOiAiMTAwMDAwMDAtMDAwMC0wMDAwLTAwMDAtMDAwMDAwMDAwMDAxIn0.fixture",
+      "method": "get_spend_gate",
+      "reply": {
+        "ceiling_usd": "20.00",
+        "decision": "allow",
+        "estimate_spent_usd": "1.00",
+        "has_active_key": true,
+        "has_policy": true,
+        "headroom_mode": "estimate_primary",
+        "is_parked": false,
+        "reason_code": "within_ceiling"
+      },
+      "result": {
+        "ceiling_usd": "20.00",
+        "decision": "allow",
+        "estimate_spent_usd": "1.00",
+        "has_active_key": true,
+        "has_policy": true,
+        "headroom_mode": "estimate_primary",
+        "is_parked": false,
+        "reason_code": "within_ceiling"
+      },
+      "status": 200,
+      "typescriptMethod": "getSpendGate",
+      "typescriptOptions": {
+        "deploymentId": "10000000-0000-0000-0000-000000000004"
+      },
+      "wire": {
+        "body": null,
+        "contentType": null,
+        "idempotencyKey": null,
+        "method": "GET",
+        "url": "https://account-methods.invalid/app/api/v1/orgs/10000000-0000-0000-0000-000000000001/deployments/10000000-0000-0000-0000-000000000004/spend-safety/gate"
+      }
+    },
+    {
+      "argv": [
+        "spend",
+        "usage",
+        "10000000-0000-0000-0000-000000000004"
+      ],
+      "issuer": "https://account-methods.invalid",
+      "key": "rmb_eyJhbGciOiJFUzI1NiJ9.eyJpc3MiOiAiaHR0cHM6Ly9hY2NvdW50LW1ldGhvZHMuaW52YWxpZCIsICJvcmciOiAiMTAwMDAwMDAtMDAwMC0wMDAwLTAwMDAtMDAwMDAwMDAwMDAxIn0.fixture",
+      "method": "get_spend_usage",
+      "reply": {
+        "adjustment_usd": "0.10",
+        "adjustments": [
+          {
+            "adjustment_id": "adjustment",
+            "applied_at": "2026-10-02T12:00:00Z",
+            "cost_usd": "0.10",
+            "occurred_at": "2026-10-02T12:00:00Z",
+            "settlement_id": "10000000-0000-0000-0000-000000000003",
+            "source": "fixture"
+          }
+        ],
+        "deployment_id": "10000000-0000-0000-0000-000000000004",
+        "estimate_spent_usd": "1.00",
+        "headroom_mode": "estimate_primary",
+        "org_id": "10000000-0000-0000-0000-000000000001",
+        "settled_usd": "0.80",
+        "work_usd": "0.70"
+      },
+      "result": {
+        "adjustment_usd": "0.10",
+        "adjustments": [
+          {
+            "adjustment_id": "adjustment",
+            "applied_at": "2026-10-02T12:00:00Z",
+            "cost_usd": "0.10",
+            "occurred_at": "2026-10-02T12:00:00Z",
+            "settlement_id": "10000000-0000-0000-0000-000000000003",
+            "source": "fixture"
+          }
+        ],
+        "deployment_id": "10000000-0000-0000-0000-000000000004",
+        "estimate_spent_usd": "1.00",
+        "headroom_mode": "estimate_primary",
+        "org_id": "10000000-0000-0000-0000-000000000001",
+        "settled_usd": "0.80",
+        "work_usd": "0.70"
+      },
+      "status": 200,
+      "typescriptMethod": "getSpendUsage",
+      "typescriptOptions": {
+        "deploymentId": "10000000-0000-0000-0000-000000000004"
+      },
+      "wire": {
+        "body": null,
+        "contentType": null,
+        "idempotencyKey": null,
+        "method": "GET",
+        "url": "https://account-methods.invalid/app/api/v1/orgs/10000000-0000-0000-0000-000000000001/deployments/10000000-0000-0000-0000-000000000004/spend-safety/usage"
+      }
+    },
+    {
+      "argv": [
+        "projects",
+        "quotes",
+        "10000000-0000-0000-0000-000000000002"
+      ],
+      "issuer": "https://account-methods.invalid",
+      "key": "rmb_eyJhbGciOiJFUzI1NiJ9.eyJpc3MiOiAiaHR0cHM6Ly9hY2NvdW50LW1ldGhvZHMuaW52YWxpZCIsICJvcmciOiAiMTAwMDAwMDAtMDAwMC0wMDAwLTAwMDAtMDAwMDAwMDAwMDAxIn0.fixture",
+      "method": "list_processing_quotes",
+      "reply": {
+        "quotes": [
+          {
+            "cost_class": "doc-text",
+            "currency": "USD",
+            "deployment_id": "10000000-0000-0000-0000-000000000004",
+            "expires_at": "2026-10-03T12:00:00Z",
+            "issued_at": "2026-10-02T12:00:00Z",
+            "max_processing_credits": "0.00125",
+            "measured_tokens": 125,
+            "org_id": "10000000-0000-0000-0000-000000000001",
+            "project_id": "10000000-0000-0000-0000-000000000002",
+            "quote_digest": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "quote_id": "10000000-0000-0000-0000-000000000003",
+            "rate_version_id": "test-rate",
+            "state": "awaiting_continuation",
+            "storage_estimate_credits": "0.00001"
+          }
+        ]
+      },
+      "result": {
+        "quotes": [
+          {
+            "cost_class": "doc-text",
+            "currency": "USD",
+            "deployment_id": "10000000-0000-0000-0000-000000000004",
+            "expires_at": "2026-10-03T12:00:00Z",
+            "issued_at": "2026-10-02T12:00:00Z",
+            "max_processing_credits": "0.00125",
+            "measured_tokens": 125,
+            "org_id": "10000000-0000-0000-0000-000000000001",
+            "project_id": "10000000-0000-0000-0000-000000000002",
+            "quote_digest": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "quote_id": "10000000-0000-0000-0000-000000000003",
+            "rate_version_id": "test-rate",
+            "state": "awaiting_continuation",
+            "storage_estimate_credits": "0.00001"
+          }
+        ]
+      },
+      "status": 200,
+      "typescriptMethod": "listProcessingQuotes",
+      "typescriptOptions": {
+        "projectId": "10000000-0000-0000-0000-000000000002"
+      },
+      "wire": {
+        "body": null,
+        "contentType": null,
+        "idempotencyKey": null,
+        "method": "GET",
+        "url": "https://account-methods.invalid/app/api/v1/orgs/10000000-0000-0000-0000-000000000001/projects/10000000-0000-0000-0000-000000000002/processing-quotes"
+      }
+    },
+    {
+      "argv": [
+        "projects",
+        "continue-quote",
+        "10000000-0000-0000-0000-000000000002",
+        "10000000-0000-0000-0000-000000000003",
+        "--quote-digest",
+        "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+      ],
+      "issuer": "https://account-methods.invalid",
+      "key": "rmb_eyJhbGciOiJFUzI1NiJ9.eyJpc3MiOiAiaHR0cHM6Ly9hY2NvdW50LW1ldGhvZHMuaW52YWxpZCIsICJvcmciOiAiMTAwMDAwMDAtMDAwMC0wMDAwLTAwMDAtMDAwMDAwMDAwMDAxIn0.fixture",
+      "method": "continue_processing_quote",
+      "reply": {
+        "cost_class": "doc-text",
+        "currency": "USD",
+        "deployment_id": "10000000-0000-0000-0000-000000000004",
+        "expires_at": "2026-10-03T12:00:00Z",
+        "issued_at": "2026-10-02T12:00:00Z",
+        "max_processing_credits": "0.00125",
+        "measured_tokens": 125,
+        "org_id": "10000000-0000-0000-0000-000000000001",
+        "project_id": "10000000-0000-0000-0000-000000000002",
+        "quote_digest": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "quote_id": "10000000-0000-0000-0000-000000000003",
+        "rate_version_id": "test-rate",
+        "state": "continued",
+        "storage_estimate_credits": "0.00001"
+      },
+      "result": {
+        "cost_class": "doc-text",
+        "currency": "USD",
+        "deployment_id": "10000000-0000-0000-0000-000000000004",
+        "expires_at": "2026-10-03T12:00:00Z",
+        "issued_at": "2026-10-02T12:00:00Z",
+        "max_processing_credits": "0.00125",
+        "measured_tokens": 125,
+        "org_id": "10000000-0000-0000-0000-000000000001",
+        "project_id": "10000000-0000-0000-0000-000000000002",
+        "quote_digest": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "quote_id": "10000000-0000-0000-0000-000000000003",
+        "rate_version_id": "test-rate",
+        "state": "continued",
+        "storage_estimate_credits": "0.00001"
+      },
+      "status": 200,
+      "typescriptMethod": "continueProcessingQuote",
+      "typescriptOptions": {
+        "projectId": "10000000-0000-0000-0000-000000000002",
+        "quoteDigest": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "quoteId": "10000000-0000-0000-0000-000000000003"
+      },
+      "wire": {
+        "body": {
+          "quote_digest": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        },
+        "contentType": "application/json",
+        "idempotencyKey": null,
+        "method": "POST",
+        "url": "https://account-methods.invalid/app/api/v1/orgs/10000000-0000-0000-0000-000000000001/projects/10000000-0000-0000-0000-000000000002/processing-quotes/10000000-0000-0000-0000-000000000003/continue"
+      }
+    },
+    {
+      "argv": [
+        "mount-sessions",
+        "create",
+        "10000000-0000-0000-0000-000000000002",
+        "--idempotency-key",
+        "mount-attempt"
+      ],
+      "issuer": "https://account-methods.invalid",
+      "key": "rmb_eyJhbGciOiJFUzI1NiJ9.eyJpc3MiOiAiaHR0cHM6Ly9hY2NvdW50LW1ldGhvZHMuaW52YWxpZCIsICJvcmciOiAiMTAwMDAwMDAtMDAwMC0wMDAwLTAwMDAtMDAwMDAwMDAwMDAxIn0.fixture",
+      "method": "create_mount_session",
+      "reply": {
+        "expires_at": "2026-10-03T12:00:00Z",
+        "session_id": "10000000-0000-0000-0000-000000000003",
+        "ticket": "synthetic-ticket"
+      },
+      "result": {
+        "expires_at": "2026-10-03T12:00:00Z",
+        "session_id": "10000000-0000-0000-0000-000000000003",
+        "ticket": "synthetic-ticket"
+      },
+      "status": 201,
+      "typescriptMethod": "createMountSession",
+      "typescriptOptions": {
+        "idempotencyKey": "mount-attempt",
+        "projectId": "10000000-0000-0000-0000-000000000002"
+      },
+      "wire": {
+        "body": {
+          "idempotency_key": "mount-attempt",
+          "project_id": "10000000-0000-0000-0000-000000000002"
+        },
+        "contentType": "application/json",
+        "idempotencyKey": null,
+        "method": "POST",
+        "url": "https://account-methods.invalid/app/api/v1/orgs/10000000-0000-0000-0000-000000000001/mount-sessions"
+      }
+    },
+    {
+      "argv": [
+        "mount-sessions",
+        "create",
+        "10000000-0000-0000-0000-000000000002",
+        "--idempotency-key",
+        "mount-attempt"
+      ],
+      "issuer": "https://account-methods.invalid",
+      "key": "rmb_eyJhbGciOiJFUzI1NiJ9.eyJpc3MiOiAiaHR0cHM6Ly9hY2NvdW50LW1ldGhvZHMuaW52YWxpZCIsICJvcmciOiAiMTAwMDAwMDAtMDAwMC0wMDAwLTAwMDAtMDAwMDAwMDAwMDAxIn0.fixture",
+      "method": "create_mount_session",
+      "reply": {
+        "expires_at": "2026-10-03T12:00:00Z",
+        "session_id": "10000000-0000-0000-0000-000000000003"
+      },
+      "result": {
+        "expires_at": "2026-10-03T12:00:00Z",
+        "session_id": "10000000-0000-0000-0000-000000000003"
+      },
+      "status": 200,
+      "typescriptMethod": "createMountSession",
+      "typescriptOptions": {
+        "idempotencyKey": "mount-attempt",
+        "projectId": "10000000-0000-0000-0000-000000000002"
+      },
+      "wire": {
+        "body": {
+          "idempotency_key": "mount-attempt",
+          "project_id": "10000000-0000-0000-0000-000000000002"
+        },
+        "contentType": "application/json",
+        "idempotencyKey": null,
+        "method": "POST",
+        "url": "https://account-methods.invalid/app/api/v1/orgs/10000000-0000-0000-0000-000000000001/mount-sessions"
+      }
+    },
+    {
+      "argv": [
+        "mount-sessions",
+        "show",
+        "10000000-0000-0000-0000-000000000003"
+      ],
+      "issuer": "https://account-methods.invalid",
+      "key": "rmb_eyJhbGciOiJFUzI1NiJ9.eyJpc3MiOiAiaHR0cHM6Ly9hY2NvdW50LW1ldGhvZHMuaW52YWxpZCIsICJvcmciOiAiMTAwMDAwMDAtMDAwMC0wMDAwLTAwMDAtMDAwMDAwMDAwMDAxIn0.fixture",
+      "method": "get_mount_session",
+      "reply": {
+        "created_at": "2026-10-02T12:00:00Z",
+        "expires_at": "2026-10-03T12:00:00Z",
+        "project_id": "10000000-0000-0000-0000-000000000002",
+        "revoked_at": null,
+        "session_id": "10000000-0000-0000-0000-000000000003"
+      },
+      "result": {
+        "created_at": "2026-10-02T12:00:00Z",
+        "expires_at": "2026-10-03T12:00:00Z",
+        "project_id": "10000000-0000-0000-0000-000000000002",
+        "revoked_at": null,
+        "session_id": "10000000-0000-0000-0000-000000000003"
+      },
+      "status": 200,
+      "typescriptMethod": "getMountSession",
+      "typescriptOptions": {
+        "sessionId": "10000000-0000-0000-0000-000000000003"
+      },
+      "wire": {
+        "body": null,
+        "contentType": null,
+        "idempotencyKey": null,
+        "method": "GET",
+        "url": "https://account-methods.invalid/app/api/v1/orgs/10000000-0000-0000-0000-000000000001/mount-sessions/10000000-0000-0000-0000-000000000003"
+      }
+    },
+    {
+      "argv": [
+        "mount-sessions",
+        "close",
+        "10000000-0000-0000-0000-000000000003"
+      ],
+      "issuer": "https://account-methods.invalid",
+      "key": "rmb_eyJhbGciOiJFUzI1NiJ9.eyJpc3MiOiAiaHR0cHM6Ly9hY2NvdW50LW1ldGhvZHMuaW52YWxpZCIsICJvcmciOiAiMTAwMDAwMDAtMDAwMC0wMDAwLTAwMDAtMDAwMDAwMDAwMDAxIn0.fixture",
+      "method": "close_mount_session",
+      "reply": {
+        "created_at": "2026-10-02T12:00:00Z",
+        "expires_at": "2026-10-03T12:00:00Z",
+        "project_id": "10000000-0000-0000-0000-000000000002",
+        "revoked_at": "2026-10-02T12:00:00Z",
+        "session_id": "10000000-0000-0000-0000-000000000003"
+      },
+      "result": {
+        "created_at": "2026-10-02T12:00:00Z",
+        "expires_at": "2026-10-03T12:00:00Z",
+        "project_id": "10000000-0000-0000-0000-000000000002",
+        "revoked_at": "2026-10-02T12:00:00Z",
+        "session_id": "10000000-0000-0000-0000-000000000003"
+      },
+      "status": 200,
+      "typescriptMethod": "closeMountSession",
+      "typescriptOptions": {
+        "sessionId": "10000000-0000-0000-0000-000000000003"
+      },
+      "wire": {
+        "body": null,
+        "contentType": null,
+        "idempotencyKey": null,
+        "method": "DELETE",
+        "url": "https://account-methods.invalid/app/api/v1/orgs/10000000-0000-0000-0000-000000000001/mount-sessions/10000000-0000-0000-0000-000000000003"
+      }
+    },
+    {
+      "argv": [
+        "keys",
+        "revoke-self"
+      ],
+      "issuer": "https://account-methods.invalid",
+      "key": "rmb_eyJhbGciOiJFUzI1NiJ9.eyJpc3MiOiAiaHR0cHM6Ly9hY2NvdW50LW1ldGhvZHMuaW52YWxpZCIsICJvcmciOiAiMTAwMDAwMDAtMDAwMC0wMDAwLTAwMDAtMDAwMDAwMDAwMDAxIn0.fixture",
+      "method": "revoke_self",
+      "reply": null,
+      "result": null,
+      "status": 204,
+      "typescriptMethod": "revokeSelf",
+      "typescriptOptions": {},
+      "wire": {
+        "body": null,
+        "contentType": null,
+        "idempotencyKey": null,
+        "method": "DELETE",
+        "url": "https://account-methods.invalid/app/api/v1/keys/self"
+      }
     }
   ],
   "accountErrors": [

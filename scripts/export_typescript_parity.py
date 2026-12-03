@@ -17,6 +17,7 @@ import tempfile
 from typing import Any
 from uuid import UUID
 
+from cloud_client_cases import cloud_account_cases
 import httpx
 from pydantic import BaseModel
 from pydantic import SecretStr
@@ -2060,9 +2061,12 @@ def account_method_fixtures() -> list[dict[str, Any]]:
         ("revoke_key", {"key_id": key_info["id"]}, {**key_info, "state": "revoked"}),
     ]
     cases = []
-    for method, options, reply in scenarios:
+    legacy = [
+        (method, options, reply, 201 if method == "create_key" else 200, "")
+        for method, options, reply in scenarios
+    ]
+    for method, options, reply, status, command in [*legacy, *cloud_account_cases()]:
         wire: list[dict[str, Any]] = []
-        status = 201 if method == "create_key" else 200
 
         def answer(
             request: httpx.Request,
@@ -2092,7 +2096,11 @@ def account_method_fixtures() -> list[dict[str, Any]]:
                     "body": json.loads(request.content) if request.content else None,
                 }
             )
-            return httpx.Response(status, json=reply)
+            return (
+                httpx.Response(status)
+                if status == 204
+                else httpx.Response(status, json=reply)
+            )
 
         with Client(
             api_key=key,
@@ -2103,6 +2111,7 @@ def account_method_fixtures() -> list[dict[str, Any]]:
         (request,) = wire
         cases.append(
             {
+                **({"argv": command.split()} if command else {}),
                 "method": method,
                 "typescriptMethod": camel(value=method),
                 "typescriptOptions": {

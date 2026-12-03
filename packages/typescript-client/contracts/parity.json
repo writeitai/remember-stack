@@ -12,10 +12,25 @@
         "property": false,
         "returns": "None"
       },
+      "close_mount_session": {
+        "arguments": "self, *, session_id: str",
+        "property": false,
+        "returns": "AccountTypes.MountSession"
+      },
+      "continue_processing_quote": {
+        "arguments": "self, *, project_id: str, quote_id: str, quote_digest: str",
+        "property": false,
+        "returns": "AccountTypes.ProcessingQuote"
+      },
       "create_key": {
         "arguments": "self, *, name: str, projects: Sequence[str] | Literal['org:*'] | None=None, permissions: Sequence[str] | None=None, default_project_id: str | None=None, lifetime_days: int | None=None",
         "property": false,
         "returns": "dict[str, object]"
+      },
+      "create_mount_session": {
+        "arguments": "self, *, project_id: str, idempotency_key: str",
+        "property": false,
+        "returns": "AccountTypes.MountSessionStart"
       },
       "create_project": {
         "arguments": "self, *, name: str, monthly_subcap_credits: str | None=None, idempotency_key: str | None=None",
@@ -27,25 +42,90 @@
         "property": false,
         "returns": "object"
       },
+      "get_auto_top_up": {
+        "arguments": "self",
+        "property": false,
+        "returns": "AccountTypes.AutoTopUpSettings"
+      },
+      "get_billing_status": {
+        "arguments": "self",
+        "property": false,
+        "returns": "AccountTypes.BillingStatus"
+      },
+      "get_mount_session": {
+        "arguments": "self, *, session_id: str",
+        "property": false,
+        "returns": "AccountTypes.MountSession"
+      },
+      "get_organisation": {
+        "arguments": "self",
+        "property": false,
+        "returns": "AccountTypes.Organisation"
+      },
       "get_project": {
         "arguments": "self, *, project_id: str",
         "property": false,
         "returns": "dict[str, object]"
+      },
+      "get_purchase_options": {
+        "arguments": "self, *, currency: AccountTypes.BillingCurrency | None=None",
+        "property": false,
+        "returns": "AccountTypes.PurchaseOptions"
+      },
+      "get_spend_gate": {
+        "arguments": "self, *, deployment_id: str",
+        "property": false,
+        "returns": "AccountTypes.SpendGate"
+      },
+      "get_spend_usage": {
+        "arguments": "self, *, deployment_id: str",
+        "property": false,
+        "returns": "AccountTypes.SpendUsage"
+      },
+      "get_statement": {
+        "arguments": "self, *, statement_id: str",
+        "property": false,
+        "returns": "AccountTypes.StatementDetail"
+      },
+      "list_credit_grants": {
+        "arguments": "self",
+        "property": false,
+        "returns": "list[AccountTypes.CreditGrant]"
       },
       "list_keys": {
         "arguments": "self",
         "property": false,
         "returns": "dict[str, object] | list[object]"
       },
+      "list_ledger_entries": {
+        "arguments": "self, *, limit: int=50",
+        "property": false,
+        "returns": "list[AccountTypes.LedgerEntry]"
+      },
+      "list_processing_quotes": {
+        "arguments": "self, *, project_id: str",
+        "property": false,
+        "returns": "AccountTypes.ProcessingQuoteList"
+      },
       "list_projects": {
         "arguments": "self",
         "property": false,
         "returns": "dict[str, object]"
       },
+      "list_statements": {
+        "arguments": "self",
+        "property": false,
+        "returns": "list[AccountTypes.StatementSummary]"
+      },
       "revoke_key": {
         "arguments": "self, *, key_id: str",
         "property": false,
         "returns": "dict[str, object]"
+      },
+      "revoke_self": {
+        "arguments": "self",
+        "property": false,
+        "returns": "None"
       },
       "set_project_spend_cap": {
         "arguments": "self, *, project_id: str, monthly_subcap_credits: str | None",

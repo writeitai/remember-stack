@@ -72,6 +72,19 @@ schemas. If a route or shape changes, review the affected clients and extend the
 behavior cases, regenerate the applicable artifacts, then refresh the fingerprints
 with `uv run --locked python scripts/check_client_api.py --write`.
 
+The same check exercises the signed-key cloud account inventory against the
+reviewed UMC revision in `scripts/cloud_client_contract.json`. It runs the
+Python CLI for the account additions and checks that every tagged route has
+coverage. The Node suite runs the same cases against the CLI and SDK. To
+verify against a UMC customer export, run
+`uv run --locked python scripts/check_client_api.py --cloud-openapi FILE`.
+After reconciling changes, add `--cloud-revision COMMIT_SHA` to refresh the
+reviewed fingerprints. Login, OAuth revocation, key introspection and
+Project resolution have separate issuer protocol tests. The SDKs leave
+device sign-in and OAuth revocation to the CLI's credential lifecycle.
+Browser-session settings and Checkout, operator, internal and Stripe
+delivery routes are outside the signed-key inventory.
+
 The exclusions are enumerated in `scripts/check_client_api.py`:
 
 - The guarded export covers the supported client API, including client diagnostics.

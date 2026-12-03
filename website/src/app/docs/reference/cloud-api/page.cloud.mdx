@@ -134,6 +134,8 @@ members with the `remove_member` tool of
 | `DELETE` | `/v1/orgs/{org_id}/projects/{project_id}/members/{membership_id}` | session owner | Revoke an assignment |
 | `PUT` | `/v1/orgs/{org_id}/projects/{project_id}/spend-cap` | session owner, owner key `account:manage` | Set or clear the monthly sub-cap. Body `monthly_subcap_credits` (decimal string ≥0 or `null`). Returns the updated project |
 | `POST` | `/v1/orgs/{org_id}/projects/{project_id}/activation-checkout` | owner key `account:manage` | Pay for an unpaid project's activation or open Checkout. Send an empty request body |
+| `GET` | `/v1/orgs/{org_id}/projects/{project_id}/processing-quotes` | session member or covered key `account:read` | Pending processing quotes, with quoted limits and digests |
+| `POST` | `/v1/orgs/{org_id}/projects/{project_id}/processing-quotes/{quote_id}/continue` | session member or covered key `account:manage` | Accept the quote by sending its `quote_digest`. Returns the quote's current state |
 | `GET` | `/v1/orgs/{org_id}/projects/{project_id}/intake` | session member | Ingest counts for the project: totals, per-day buckets and failure reasons, with no document names. Query `days` (default 14) |
 
 `POST /v1/orgs/{org_id}/projects` answers `409` when billing is not active,
@@ -245,7 +247,7 @@ An API key cannot obtain either.
 | Method | Path | Auth | Purpose |
 |---|---|---|---|
 | `GET` | `/v1/pricing/rates` | public | The published rate card: `rate_version_id`, `currency`, `effective_from`, `development_pricing`, `charges` (including the `read` line), `agentic_retrieval_included`. `404` `pricing_not_published` when none is published |
-| `GET` | `/v1/orgs/{org_id}/billing/purchase-options` | session member, key `account:read` owner | `currency`, `minimum_credits`, `maximum_credits`, `recommended_credits`, `suggested_credits`, `credits_per_currency_unit` |
+| `GET` | `/v1/orgs/{org_id}/billing/purchase-options` | session member, key `account:read` owner | Optional query `currency` (`eur` or `usd`). Returns allowed and recommended amounts and `credits_per_currency_unit` |
 | `POST` | `/v1/orgs/{org_id}/billing/checkout-session` | session owner | Start a Stripe Checkout. Body optional `amount_credits` (whole number), `save_payment_method`. Returns `checkout_session_id` and `url`. `400` `amount_BELOW_MINIMUM`, `amount_NOT_INTEGER` and similar |
 | `GET` | `/v1/orgs/{org_id}/billing/status` | session member, key `account:read` owner | `billing_state` (`AWAITING_PAYMENT`, `ACTIVE`, `SUSPENDED`), `balance_credits`, `monthly_cap_credits` |
 | `GET` | `/v1/orgs/{org_id}/billing/ledger` | session member, key `account:read` owner | Ledger entries, newest first. Query `limit` (1–200, default 50) |
@@ -281,6 +283,23 @@ carries a `completeness` of `complete`, `partial`, `unavailable` or
 | `GET` | `/v1/orgs/{org_id}/deployments/{deployment_id}/spend-safety/usage` | session member, key `account:read` | Estimated and settled provider cost in USD, with adjustments |
 
 These describe remember.dev's provider-cost safeguard, not your credits.
+
+## Mount sessions
+
+These routes require a covered key with `memory:read` and a project with
+corpus mounting enabled. Session lookup and closure also require the
+session's originating account member.
+
+| Method | Path | Result |
+|---|---|---|
+| `POST` | `/v1/orgs/{org_id}/mount-sessions` | Send `project_id` and `idempotency_key` in JSON. `201` returns the session ID, expiry and one-time `ticket`. A replay returns `200` with the original session ID and expiry. |
+| `GET` | `/v1/orgs/{org_id}/mount-sessions/{session_id}` | Session metadata, including `revoked_at`. |
+| `DELETE` | `/v1/orgs/{org_id}/mount-sessions/{session_id}` | Idempotently closes the session and returns its metadata. |
+
+Keep the ticket out of logs. If a replay confirms creation and the ticket
+was lost, close the session before creating one with a fresh idempotency key.
+Both SDKs and CLIs expose these operations.
+[CLI reference](/docs/reference/cli#remember-mount-sessions)
 
 ## Settings and onboarding
 

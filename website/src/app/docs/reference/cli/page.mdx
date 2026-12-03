@@ -67,6 +67,10 @@ For remember.dev:
 | | [`switch`](#remember-switch) | Choose the default project for the stored key. |
 | | [`projects`](#remember-projects) | List, create, cap and start activation for projects. |
 | | [`keys`](#remember-keys) | List, create and revoke API keys. |
+| | [`organisation`](#remember-organisation) | Show the organisation bound to your key. |
+| | [`billing`](#remember-billing) | Read the balance, credit grants, ledger, statements and purchase options. |
+| | [`spend`](#remember-spend) | Inspect dispatch headroom and provider spend. |
+| | [`mount-sessions`](#remember-mount-sessions) | Create, inspect or close a remote mount session. |
 
 </Cloud>
 
@@ -971,6 +975,8 @@ does not cover the project.
 | `remember projects create --name NAME [--monthly-cap CREDITS] [--idempotency-key KEY]` | The new project ID and its activation payment outcome. Omit the cap for no project limit. |
 | `remember projects set-cap PROJECT_ID (--monthly-cap CREDITS \| --clear)` | The project with its new cap or with the cap cleared. |
 | `remember projects activate PROJECT_ID [--idempotency-key KEY]` | The activation payment outcome for an unpaid project. |
+| `remember projects quotes PROJECT_ID` | Processing quotes awaiting a decision, with their maximum charges and digests. |
+| `remember projects continue-quote PROJECT_ID QUOTE_ID --quote-digest DIGEST` | Accept the quoted terms. Processing starts when Credits and caps allow. |
 
 Use `account:read` for `list` and `show`. Writes require an organisation
 owner's key with `account:manage`. The key must cover an existing project
@@ -999,6 +1005,13 @@ switches. If a switch blocks the request, the command exits 1 with
 `agent_permission_disabled`. The JSON error's `agent_action` includes the
 issuer's instruction and Settings URL.
 
+Use a key covering the project with `account:read` to list quotes or
+`account:manage` to continue one. Copy the quote ID and exact digest from
+the list after reviewing the quoted charge. If the result is uncertain, read
+the quote list or retry the same quote ID and digest. An already accepted
+quote returns its current state. A changed, superseded or expired quote
+can return a conflict. Review fresh terms before accepting a new quote.
+
 ### `remember keys`
 
 ```text
@@ -1006,9 +1019,10 @@ remember keys list
 remember keys create --name NAME [--permission SCOPE]... [--project PROJECT_ID]...
 remember keys create --name NAME --all-projects
 remember keys revoke KEY_ID
+remember keys revoke-self
 ```
 
-All three commands require `account:manage`. List shows key metadata. A
+List, create and revoke by ID require `account:manage`. List shows key metadata. A
 member sees their own keys and an owner sees the organisation's keys.
 Revoke returns the revoked key's metadata. It also revokes its descendants.
 
@@ -1022,10 +1036,64 @@ coverage and permissions excluding `account:manage`. You can also pass
 Create prints the new secret on its own line. With `--json`, it returns the
 metadata and the secret in `key`. Capture it at creation to use it later.
 
-`projects` and `keys` use the credential from `remember login` by default.
-Each subcommand also accepts `--api-key`, ahead of `REMEMBER_API_KEY` and the
-stored key. The signed key determines the issuer and organisation. See the
-[project setup guide](/docs/cloud/setup-project-from-agent).
+`revoke-self` revokes the presenting key and its descendants. It works with
+any valid key and repeated revocation succeeds. The command prints
+`{"revoked":true}` with `--json`. If it used your stored login, the local
+file still references the revoked key. Use `remember logout` to revoke a
+stored login and clear local credentials in one operation.
+
+### `remember organisation`
+
+Returns the key's organisation ID, slug, name and kind. Requires
+`account:read`.
+
+### `remember billing`
+
+These reads require an organisation owner's key with `account:read`.
+Money and Credits in billing records use decimal strings where the API
+returns fractional amounts.
+
+| Command | Result |
+|---|---|
+| `remember billing status` | Credit balance, billing state, currency and monthly cap. |
+| `remember billing auto-top-up` | Settings, payment method availability and recent top-up activity. |
+| `remember billing grants` | Credit grants and their status. |
+| `remember billing ledger [--limit N]` | Recent ledger entries, balance before and after each entry. Defaults to 50. The range is 1–200. |
+| `remember billing purchase-options [--currency eur\|usd]` | Allowed and suggested purchase amounts. Omit currency to use the account default. |
+| `remember billing statements` | Published statements. |
+| `remember billing statement STATEMENT_ID` | One statement with its line items and ledger entry IDs. |
+
+### `remember spend`
+
+Use the deployment ID from `remember projects show PROJECT_ID`. These
+reads require `account:read` and access to the deployment.
+
+| Command | Result |
+|---|---|
+| `remember spend gate DEPLOYMENT_ID` | Dispatch decision, reason and estimate-based headroom. |
+| `remember spend usage DEPLOYMENT_ID` | Provider spend estimates, settlements and adjustments in USD. |
+
+### `remember mount-sessions`
+
+For Projects with corpus mounting enabled, a key with `memory:read` can
+create a remote mount session. Use `remember mount` to mount the project
+locally and pass its ticket directly to the mount helper.
+
+| Command | Result |
+|---|---|
+| `remember mount-sessions create PROJECT_ID --idempotency-key KEY` | Session ID, expiry and a one-time `ticket` on first creation. |
+| `remember mount-sessions show SESSION_ID` | Session metadata, including expiry and revocation time. |
+| `remember mount-sessions close SESSION_ID` | Revokes the remote session and returns its metadata. Safe to repeat. |
+
+Keep the ticket out of logs. Retrying creation with the same idempotency
+key returns the original session ID and expiry. To recover a lost ticket,
+close that session and create a new one with a fresh idempotency key.
+`remember unmount` detaches the local filesystem.
+
+These account commands accept `--json` for JSON output and `--api-key` to
+override `REMEMBER_API_KEY` and the stored login. The signed key determines
+the issuer and organisation. See the [account API](/docs/reference/cloud-api)
+and [project setup guide](/docs/cloud/setup-project-from-agent).
 
 </Cloud>
 
