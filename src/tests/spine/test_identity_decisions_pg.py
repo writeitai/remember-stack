@@ -273,7 +273,7 @@ def _event(engine: Engine, merge_id: UUID) -> dict[str, Any]:
                 text(
                     "SELECT merge_id, survivor_id, absorbed_id,"
                     " decided_by::text AS decided_by, principal_id, reversed_by,"
-                    " evidence, merge_seq FROM merge_events WHERE merge_id = :m"
+                    " evidence FROM merge_events WHERE merge_id = :m"
                 ),
                 {"m": merge_id},
             )
@@ -779,7 +779,6 @@ def test_explicit_merge_into_the_older_root_retires_only_automatic_links(
     assert (event["survivor_id"], event["absorbed_id"]) == (older, newer)
     assert event["decided_by"] == "human"
     assert event["principal_id"] == principal
-    assert event["merge_seq"] is not None
     assert event["evidence"]["decision"] == "merge"
     for kind in ("supported", "pair"):
         link = _link(database_engine, *rows[kind])

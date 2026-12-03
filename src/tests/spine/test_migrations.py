@@ -2736,11 +2736,6 @@ def _d166_seed(*, engine: Engine, slug: str) -> tuple[UUID, UUID, UUID]:
     return deployment_id, low, high
 
 
-_D166_MERGE_EVENT = (
-    "INSERT INTO merge_events (merge_id, deployment_id, survivor_id, absorbed_id,"
-    " pre_merge_membership_snapshot, decided_by) VALUES (:m, :d, :low, :high,"
-    " CAST('{}' AS jsonb), CAST(:by AS decision_actor))"
-)
 _D166_MERGE_EVENT_BY = (
     "INSERT INTO merge_events (merge_id, deployment_id, survivor_id, absorbed_id,"
     " pre_merge_membership_snapshot, decided_by, principal_id) VALUES (:m, :d,"
@@ -2860,10 +2855,6 @@ def test_d166_principal_downgrades_refuse_until_principals_are_cleared() -> None
         ):
             command.downgrade(config=config, revision="p9_64_0085")
         assert _head_revision(database_url=database_url) == "p9_65_0086"
-        assert (
-            _d166_column(engine=engine, table="merge_events", column="merge_seq")
-            is None
-        )
         with engine.begin() as connection:
             connection.execute(
                 text("UPDATE resolution_exclusions SET principal_id = NULL")
@@ -2885,12 +2876,6 @@ def test_d166_principal_downgrades_refuse_until_principals_are_cleared() -> None
         with engine.connect() as connection:
             assert (
                 connection.execute(
-                    text("SELECT to_regclass('public.merge_events_merge_seq')")
-                ).scalar_one()
-                is None
-            )
-            assert (
-                connection.execute(
                     text("SELECT count(*) FROM resolution_exclusions")
                 ).scalar_one()
                 == 1
@@ -2901,51 +2886,6 @@ def test_d166_principal_downgrades_refuse_until_principals_are_cleared() -> None
         reset_database(config=config)
         command.upgrade(config=config, revision="head")
     assert _head_revision(database_url=database_url) == "p9_70_0091"
-
-
-def test_d166_merge_seq_numbers_only_new_merge_events() -> None:
-    """Existing merge events stay NULL (legacy); every new insert, even one
-    naming no ``merge_seq`` as the previous release's does, draws the next
-    value of the owned sequence."""
-    database_url = _database_url()
-    config = _alembic_config(database_url=database_url)
-    reset_database(config=config)
-    command.upgrade(config=config, revision="p9_65_0086")
-    engine = create_engine(database_url)
-    legacy = uuid4()
-    try:
-        deployment_id, low, high = _d166_seed(engine=engine, slug="d166-merge-seq")
-        values = {"d": deployment_id, "low": low, "high": high, "by": "auto"}
-        with engine.begin() as connection:
-            connection.execute(text(_D166_MERGE_EVENT), {**values, "m": legacy})
-        command.upgrade(config=config, revision="head")
-        column = _d166_column(engine=engine, table="merge_events", column="merge_seq")
-        assert column is not None
-        assert column["not_null"] is False
-        assert column["default_value"] == "nextval('merge_events_merge_seq'::regclass)"
-        new_ids = [uuid4(), uuid4()]
-        with engine.begin() as connection:
-            for merge_id in new_ids:
-                connection.execute(text(_D166_MERGE_EVENT), {**values, "m": merge_id})
-        with engine.connect() as connection:
-            seqs: dict[UUID, int | None] = {
-                merge_id: merge_seq
-                for merge_id, merge_seq in connection.execute(
-                    text("SELECT merge_id, merge_seq FROM merge_events")
-                )
-            }
-            owner = connection.execute(
-                text("SELECT pg_get_serial_sequence('merge_events', 'merge_seq')")
-            ).scalar_one()
-        assert seqs[legacy] is None
-        first, second = seqs[new_ids[0]], seqs[new_ids[1]]
-        assert first is not None and second is not None
-        assert second > first
-        assert owner == "public.merge_events_merge_seq"
-    finally:
-        engine.dispose()
-        reset_database(config=config)
-        command.upgrade(config=config, revision="head")
 
 
 def test_d166_outcome_log_and_seed_target_downgrade() -> None:

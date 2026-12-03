@@ -54,9 +54,7 @@ def apply_merge(
     """Perform one reversible merge on an open transaction (D21).
 
     Snapshot first, redirect (rowcount-guarded: an already-merged entity
-    mints no duplicate event), then the append-only event, whose
-    ``merge_seq`` the column default draws under the identity epoch (D166
-    §8.5.1). Shared by the identity convergence job and explicit pair
+    mints no duplicate event), then the append-only event. Shared by the identity convergence job and explicit pair
     decisions (``decided_by = human`` with the caller's ``principal_id``) —
     one mechanism, one audit shape. Returns the merge id, or None if nothing
     was redirected.
