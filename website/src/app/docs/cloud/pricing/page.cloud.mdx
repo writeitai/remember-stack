@@ -87,16 +87,17 @@ cannot cover a required hold, the work waits. See
 
 Your usage statement records Credits charged and the closing balance. The
 purchase receipt records the original payment, including any tax. Corrections
-are recorded as new entries. A new price applies to future usage from its
-effective time. An accepted processing quote keeps its quoted rate through
-settlement. Prior purchases, statements and charges keep their original
-amounts. See [unused Credit refunds](/docs/cloud/leaving#unused-credit).
+are recorded as new entries. A new price applies to future usage once it
+takes effect for your organisation. An accepted processing quote keeps its
+quoted rate through settlement. Prior purchases, statements and charges
+keep their original amounts. See [unused Credit refunds](/docs/cloud/leaving#unused-credit).
 
 ## Read rates over HTTP
 
 The <a href="/pricing">price list</a> reads the same public endpoint you can query by
 currency. Set `REMEMBER_ORIGIN` to the HTTPS origin of your console. In
 Sandbox, use `https://sandbox.remember.dev`.
+The browser price list is at `$REMEMBER_ORIGIN/pricing`.
 
 ```bash
 curl --silent --show-error --fail-with-body "$REMEMBER_ORIGIN/app/api/v1/pricing/rates?currency=eur"
@@ -104,11 +105,12 @@ curl --silent --show-error --fail-with-body "$REMEMBER_ORIGIN/app/api/v1/pricing
 ```
 
 The response gives the effective version and the published rows for that
-currency. `minimum_billable_quantity` uses the row's price unit. For a text
-row priced per million tokens, multiply that field by one million to get the
-minimum token count. The PDF row's `source_unit_minimum_credits` is the minimum
-in Credits per accepted page. `404 pricing_not_published` means the current
-price list is unavailable for that currency.
+currency. `minimum_billable_quantity` uses the row's price unit. For the
+`doc-text` rate class, multiply that field by one million to get the minimum
+token count. The `doc-scan` row's `source_unit_minimum_credits` is the minimum
+in Credits per accepted page. The `read` row supplies `provider_cost_multiplier`
+and `usd_to_credit`. `404 pricing_not_published` means the current price list
+is unavailable for that currency.
 
 ## Related
 
