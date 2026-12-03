@@ -533,9 +533,9 @@ events; `changes_visible` is a UNION view over its typed change sources. Every
 arm emits a synthetic `(object_kind, event_id)` key. Proving key uniqueness
 across the underlying ID spaces is a Batch A manifest obligation. The
 value `human` of `identity_events_visible.method` and `.decided_by` and of
-`mentions_live.resolution_method` means an explicit decision recorded by a
-principal (an agent, an operator or a user) through the engine's API (D166,
-amended 2026-12-02), not necessarily a person; the stored value, the view
+`mentions_live.resolution_method` means an explicit decision recorded through the
+engine's API by an agent, an operator or a user (D166, amended 2026-12-02; no
+attribution is stored), not necessarily a person; the stored value, the view
 definitions, their column comments and the manifest are unchanged, so
 `surface_manifest_hash` does not roll.
 

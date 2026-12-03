@@ -673,8 +673,7 @@ this section states how it meets recognition and profiles.
   otherwise stays separate, recorded as a guard refusal.
   Auto-merge is on by default; switched off, the job is a dry run (D166 design §8.3):
   it changes no entity or merge and records what it would merge or what a guard would
-  refuse, and it still records `pair_different` links and drains explicit merges'
-  consolidation work. No outcome waits for review. `different` above its threshold writes
+  refuse, and it still records `pair_different` links. No outcome waits for review. `different` above its threshold writes
   a standing `pair_different` cannot-link, which holds while its verdict does (the
   threshold met under the same verdict key, both profiles unchanged, both entities
   active; D166 design §2). Anything else waits for either profile to
@@ -682,15 +681,15 @@ this section states how it meets recognition and profiles.
 - **Reversibility.** Merges use the existing `apply_merge` redirect, snapshot and
   append-only `merge_events`; unmerge replays the snapshot and now also records an
   explicit (`human`) cannot-link so the job does not re-merge what a caller undid. An explicit
-  pair decision (merge, or keep apart) wins over every automatic one. Merge and
+  pair decision (merge, or keep apart) wins over every automatic one; keeping apart two
+  entities already merged is refused (`already_merged`), naming the merges a caller may
+  unmerge. Merge and
   unmerge refresh affected profiles through the same base refresher, whose publication
   re-queues the survivor. The minimal identity surface (HTTP, CLI, MCP) lists merges,
   unmerges, and records explicit pair decisions.
-- **Fact consolidation.** Facts of the two sides were adjudicated separately, so each
-  merge re-places the smaller side's current facts against the other side through the
-  ordinary D118 writer and D126 Jev questions (plus a consolidation-only succession
-  question): duplicates fold by support moves, superseded states are capped at the
-  successor's known start. Unmerge reverses it from the transcript.
+- **No fact consolidation.** A merge is a redirect: facts the two sides had before it
+  are not compared again (D166 design §14); evidence arriving later is placed against
+  the whole merged closure by ordinary fact adjudication.
 - **Split early, merge late.** Recognition may leave fragments when unsure (D167); this
   is the process that merges them once their evidence supports a confident verdict.
 

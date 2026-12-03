@@ -32,12 +32,11 @@ TypeSafe AI's System One model (`jev-latest`), the default engine, alongside the
 generative prompt engine.
 **Also used by:** [D166 periodic identity convergence](periodic_identity_convergence_design.md),
 which asks Jev one `same` / `different` / `insufficient` Choice per candidate entity
-pair, and re-places a merged entity's facts against the survivor's (merge fact
-consolidation: this design's `match`/`stance` questions, a `window_action` of
-`keep`/`use_incoming`, and a consolidation-only `succession` Choice). Both use this
-design's System One route and ZDR rules, never the optional availability backup, and no
-generative fallback, independent of which fact adjudication engine is selected. The
-streaming question set and its generations are unchanged.
+pair through this design's System One route and ZDR rules, never the optional
+availability backup, and with no generative fallback, independent of which fact
+adjudication engine is selected. D166 asks no fact-adjudication question (merge fact
+consolidation was removed on 2026-12-03); the streaming question set and its
+generations are unchanged.
 
 ---
 
