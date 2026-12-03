@@ -6,18 +6,23 @@ each real pair was nominated by spelling or profile vector, and each synthetic
 therefore means no ``different``-labelled pair among the merges.
 
 A threshold ``t`` accepts a pair when Jev chose the option with probability
-``≥ t``, as the engine's ``verdict_outcome`` does. The search domain is the
-observed scores of that option: each distinct set of accepted pairs is
-evaluated at the smallest observed score in it, which is the value published,
-at full round-trip precision, so applying it reproduces exactly the decisions
-analysed.
+``≥ t``, as the engine's ``verdict_outcome`` does. Each distinct set of
+accepted pairs is evaluated at the lowest cutoff that yields it: the next
+float above the highest observed score it leaves out, or, for the set of
+every pair, the lowest observed score. That cutoff is the value published, at
+full round-trip precision, so applying it reproduces exactly the decisions
+analysed. A guarded pair merges only when it is merge-worthy first, so
+``guarded_merge_accept`` is fitted and reported on its effective cutoff,
+``max(merge_threshold, guarded_merge_accept)``.
 
 Nothing is published unless the measurement is complete: every fixture pair
 labelled (none pending), each stratum's labelled minimums met, and every
-labelled pair answered validly in both orders. Otherwise the result is
-provisional and lists why.
+labelled pair answered validly in both orders, and each stratum holding its
+minimum of labelled (non-ambiguous) pairs, in total and per label. Otherwise
+the result is provisional and lists why.
 """
 
+from collections import Counter
 from collections.abc import Callable
 from collections.abc import Mapping
 from collections.abc import Sequence
@@ -26,6 +31,7 @@ from datetime import date
 import math
 from typing import Any
 
+from benchmarks.d166_calibration.fixture import duplicate_pair_ids
 from benchmarks.d166_calibration.fixture import outdated_rows
 from benchmarks.d166_calibration.run import state_sha256
 from rememberstack.spine.identity_convergence import combine_orders
@@ -43,11 +49,11 @@ DIFFERENT_PRECISION_FLOOR = 0.95
 ORDER_SWAP_TOLERANCE = 0.02
 GUARDED_MIN_QUALIFYING = 125
 GUARDED_MIN_REAL = 50
-LABELLED_MINIMUMS: dict[str, tuple[int, int]] = {
-    "main": (150, 100),
-    "guarded": (130, 60),
+LABELLED_MINIMUMS: dict[str, tuple[int, int, int]] = {
+    "main": (300, 150, 100),
+    "guarded": (200, 130, 60),
 }
-"""Per stratum, the labelled ``same`` and ``different`` pairs §11 requires."""
+"""Per stratum, the labelled pairs §11 requires: in total, ``same``, ``different``."""
 
 
 class AnalysisRefusedError(ValueError):
@@ -130,19 +136,22 @@ def select_different_threshold(
 
 
 def select_guarded_merge_accept(
-    *, items: list[Scored], positives: int | None = None
+    *, items: list[Scored], merge_threshold: float, positives: int | None = None
 ) -> Selection:
     """The smallest ``guarded_merge_accept`` meeting §11 item 4, else unset.
 
-    At value ``v`` the stratum's pairs at or above it (Jev chose ``same`` with
-    ``p_same ≥ v``) must number at least 125, at least 50 of them real pairs
-    from the stores, none labelled ``different``, with a Wilson lower bound on
-    ``same`` precision of at least 0.97.
+    A guarded pair merges only when it is merge-worthy and clears the guard,
+    so at value ``v`` the pairs accepted are those where Jev chose ``same``
+    with ``p_same ≥ max(merge_threshold, v)``. They must number at least 125,
+    at least 50 of them real pairs from the stores, none labelled
+    ``different``, with a Wilson lower bound on ``same`` precision of at least
+    0.97.
     """
     return _select(
         items=items,
         option="same",
         positives=positives,
+        floor=merge_threshold,
         accepts=lambda selection: (
             selection.accepted >= GUARDED_MIN_QUALIFYING
             and selection.real >= GUARDED_MIN_REAL
@@ -153,17 +162,26 @@ def select_guarded_merge_accept(
 
 
 def evaluate_at(
-    *, items: list[Scored], option: str, threshold: float | None
+    *,
+    items: list[Scored],
+    option: str,
+    threshold: float | None,
+    floor: float | None = None,
 ) -> Selection:
-    """The decisions one threshold makes on ``items`` (``None`` accepts nothing)."""
+    """The decisions one threshold makes on ``items`` (``None`` accepts nothing).
+
+    ``floor`` is a threshold the pair must also clear (``merge_threshold`` for
+    a guarded pair).
+    """
     positives = sum(item.label == option for item in items)
+    cutoff = None if threshold is None else max(threshold, floor or threshold)
     chosen = (
         []
-        if threshold is None
+        if cutoff is None
         else [
             item
             for item in items
-            if item.answer.choice == option and _p(item.answer, option) >= threshold
+            if item.answer.choice == option and _p(item.answer, option) >= cutoff
         ]
     )
     correct = sum(item.label == option for item in chosen)
@@ -183,17 +201,31 @@ def _select(
     option: str,
     positives: int | None,
     accepts: Callable[[Selection], bool],
+    floor: float | None = None,
 ) -> Selection:
-    """Scan the observed scores upwards; return the first that ``accepts``."""
+    """Scan the acceptance sets from largest to smallest; return the first accepted.
+
+    Each set is evaluated at its lowest cutoff: the lowest observed score (or
+    ``floor``, when the pair must also clear it) for the largest set, then the
+    next float above each observed score in turn.
+    """
     if positives is None:
         positives = sum(item.label == option for item in items)
     scores = sorted(
         {_p(item.answer, option) for item in items if item.answer.choice == option}
     )
-    for score in scores:
-        found = evaluate_at(items=items, option=option, threshold=score)
+    if not scores:
+        return Selection(
+            threshold=None, accepted=0, correct=0, lower_bound=0.0, recall=0.0
+        )
+    start = scores[0] if floor is None else max(floor, scores[0])
+    cutoffs = [start] + [
+        math.nextafter(score, math.inf) for score in scores if score >= start
+    ]
+    for cutoff in cutoffs:
+        found = evaluate_at(items=items, option=option, threshold=cutoff, floor=floor)
         selection = Selection(
-            threshold=score,
+            threshold=cutoff,
             accepted=found.accepted,
             correct=found.correct,
             lower_bound=found.lower_bound,
@@ -272,6 +304,13 @@ def analyze(
     an answer to a state other than the fixture's, and answers from another
     question version, several releases or several served models.
     """
+    duplicates = duplicate_pair_ids(records=fixture)
+    if duplicates:
+        raise AnalysisRefusedError(f"duplicate pair ids, first {duplicates[0]}")
+    answered = Counter((str(row["pair_id"]), str(row["order"])) for row in rows)
+    repeated = sorted(key for key, count in answered.items() if count > 1)
+    if repeated:
+        raise AnalysisRefusedError(f"{repeated[0]} was answered more than once")
     outdated = outdated_rows(records=fixture)
     if outdated:
         raise AnalysisRefusedError(
@@ -380,15 +419,20 @@ def _incomplete(
     pending = sum(record.get("label") is None for record in fixture)
     if pending:
         reasons.append(f"{pending} pair(s) are unlabelled or await adjudication")
-    for stratum, (minimum_same, minimum_different) in LABELLED_MINIMUMS.items():
+    for stratum, (total, minimum_same, minimum_different) in LABELLED_MINIMUMS.items():
         same = sum(r["stratum"] == stratum and r["label"] == "same" for r in labelled)
         different = sum(
             r["stratum"] == stratum and r["label"] == "different" for r in labelled
         )
-        if same < minimum_same or different < minimum_different:
+        if (
+            same + different < total
+            or same < minimum_same
+            or different < minimum_different
+        ):
             reasons.append(
-                f"the {stratum} stratum has {same} `same` and {different} "
-                f"`different` labels; it needs {minimum_same} and {minimum_different}"
+                f"the {stratum} stratum has {same + different} labelled pairs, "
+                f"{same} `same` and {different} `different`; it needs {total}, "
+                f"{minimum_same} and {minimum_different}"
             )
     if len(complete) < len(labelled):
         reasons.append(
@@ -437,11 +481,21 @@ def _measure(
     scored = _scored(records=records, by_order=by_order, both_orders=both_orders)
     main = [item for item in scored if not item.guarded]
     guarded = [item for item in scored if item.guarded]
+    merge = select_merge_threshold(items=main)
     return {
-        "merge": select_merge_threshold(items=main),
+        "merge": merge,
         "different": select_different_threshold(items=scored),
-        "guarded": select_guarded_merge_accept(items=guarded),
+        "guarded": select_guarded_merge_accept(
+            items=guarded, merge_threshold=_merge_cutoff(merge)
+        ),
     }
+
+
+def _merge_cutoff(merge: Selection) -> float:
+    """The merge threshold a guarded pair must clear first: fitted, else default."""
+    if merge.threshold is not None:
+        return merge.threshold
+    return IdentityConvergenceSettings.model_validate({}).merge_threshold
 
 
 _SETTINGS: tuple[tuple[str, str, str], ...] = (
@@ -471,6 +525,7 @@ def _by_source(
                 items=[item for item in pools[name] if item.real == (source == "real")],
                 option=option,
                 threshold=result[name].threshold,
+                floor=_merge_cutoff(result["merge"]) if name == "guarded" else None,
             )
             for source in ("real", "synthetic")
         }

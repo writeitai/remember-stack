@@ -7,6 +7,7 @@ from collections.abc import Sequence
 from datetime import datetime
 from datetime import UTC
 import json
+import math
 from pathlib import Path
 import re
 from typing import Any
@@ -123,28 +124,23 @@ def test_merge_threshold_needs_125_correct_merges() -> None:
     )
 
 
-def test_merge_threshold_is_the_smallest_observed_score_past_a_hard_negative() -> None:
+def test_merge_threshold_is_the_lowest_cutoff_above_a_hard_negative() -> None:
     items = [
         *_scored("same", "same", 0.99, n=125),
         *_scored("same", "same", 0.90, n=20),
         *_scored("different", "same", 0.92, n=1),
     ]
     selection = select_merge_threshold(items=items)
-    assert selection.threshold == 0.99  # the smallest observed score of the set
+    # the lowest cutoff accepting exactly the 0.99 pairs
+    assert selection.threshold == math.nextafter(0.92, math.inf)
     assert selection.accepted == 125
     assert selection.recall == pytest.approx(125 / 145)
 
 
-def test_published_cutoff_reproduces_the_analysed_decisions() -> None:
-    items = [
-        *_scored("same", "same", 0.97004, n=125),
-        *_scored("different", "same", 0.97001),
-    ]
-    selection = select_merge_threshold(items=items)
-    value = float(published(selection))  # the string written to benchmarks/d166.md
-    assert published(selection) == "0.97004" and value == selection.threshold
+def _merges(items: list[Scored], value: float) -> list[Scored]:
+    """The pairs the engine merges at ``merge_threshold = value``."""
     settings = IdentityConvergenceSettings(merge_threshold=value)
-    merged = [
+    return [
         item
         for item in items
         if verdict_outcome(
@@ -155,8 +151,35 @@ def test_published_cutoff_reproduces_the_analysed_decisions() -> None:
         )
         == "merge_worthy"
     ]
+
+
+@pytest.mark.parametrize(("accepted", "rejected"), [(0.97004, 0.97001), (0.99, 0.80)])
+def test_published_cutoff_is_the_lowest_and_reproduces_the_decisions(
+    accepted: float, rejected: float
+) -> None:
+    items = [
+        *_scored("same", "same", accepted, n=125),
+        *_scored("different", "same", rejected),
+    ]
+    selection = select_merge_threshold(items=items)
+    value = float(published(selection))  # the string written to benchmarks/d166.md
+    assert value == selection.threshold == math.nextafter(rejected, math.inf)
+    merged = _merges(items, value)
     assert len(merged) == selection.accepted == 125
     assert all(item.label == "same" for item in merged)
+    # the reverse order's scores, anywhere above the rejected one, decide alike
+    reverse = [
+        Scored(
+            pair_id=item.pair_id,
+            label=item.label,
+            real=item.real,
+            answer=_answer("same", (rejected + accepted) / 2)
+            if item.label == "same"
+            else item.answer,
+        )
+        for item in items
+    ]
+    assert len(_merges(reverse, value)) == 125
 
 
 def test_merge_threshold_unset_when_a_hard_negative_sits_at_the_top() -> None:
@@ -191,7 +214,7 @@ def test_different_threshold_tolerates_errors_within_the_bound() -> None:
         *_scored("different", "different", 0.70, n=10),
     ]
     selection = select_different_threshold(items=items)
-    assert selection.threshold == 0.98
+    assert selection.threshold == math.nextafter(0.70, math.inf)
     assert selection.accepted == 202
     assert selection.lower_bound >= 0.95
     assert selection.recall == pytest.approx(200 / 210)
@@ -218,20 +241,26 @@ def test_guarded_accept_at_125_with_50_real_and_no_error() -> None:
         *_scored("same", "same", 0.99, real=False, n=75),
         *_scored("different", "same", 0.90, real=False, n=3),
     ]
-    selection = select_guarded_merge_accept(items=items)
-    assert selection.threshold == 0.99
+    selection = select_guarded_merge_accept(items=items, merge_threshold=0.5)
+    assert selection.threshold == math.nextafter(0.90, math.inf)
     assert selection.accepted == 125
     assert selection.real == 50
 
 
 def test_guarded_accept_unset_below_125_or_50_real() -> None:
     too_few = _scored("same", "same", 0.99, real=True, n=124)
-    assert select_guarded_merge_accept(items=too_few).threshold is None
+    assert (
+        select_guarded_merge_accept(items=too_few, merge_threshold=0.5).threshold
+        is None
+    )
     too_synthetic = [
         *_scored("same", "same", 0.99, real=True, n=49),
         *_scored("same", "same", 0.99, real=False, n=200),
     ]
-    assert select_guarded_merge_accept(items=too_synthetic).threshold is None
+    assert (
+        select_guarded_merge_accept(items=too_synthetic, merge_threshold=0.5).threshold
+        is None
+    )
 
 
 def test_guarded_accept_unset_with_a_hard_negative_among_them() -> None:
@@ -239,7 +268,19 @@ def test_guarded_accept_unset_with_a_hard_negative_among_them() -> None:
         *_scored("same", "same", 0.98, real=True, n=200),
         *_scored("different", "same", 0.99, real=True, n=1),
     ]
-    assert select_guarded_merge_accept(items=items).threshold is None
+    assert (
+        select_guarded_merge_accept(items=items, merge_threshold=0.5).threshold is None
+    )
+
+
+def test_guarded_acceptance_needs_the_merge_threshold_first() -> None:
+    items = _scored("same", "same", 0.95, real=True, n=200)
+    assert (
+        select_guarded_merge_accept(items=items, merge_threshold=0.99).threshold is None
+    )
+    # a guard value below the merge threshold is published as the merge threshold
+    passing = select_guarded_merge_accept(items=items, merge_threshold=0.9)
+    assert passing.threshold == 0.95 and passing.accepted == 200
 
 
 # --- analyze ----------------------------------------------------------------------
@@ -316,13 +357,13 @@ def _both(
 def _complete() -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
     """A fixture meeting both strata's minimums, answered correctly in both orders.
 
-    Main: 150 `same` (50 real) and 100 `different` (all real); guarded: 130
-    synthetic `same` and 60 real `different`.
+    Main: 150 `same` (50 real) and 150 `different` (all real), 300 in all;
+    guarded: 130 synthetic `same` and 70 real `different`, 200 in all.
     """
     fixture = [_record(f"s{i}", "same", real=i < 50) for i in range(150)]
-    fixture += [_record(f"d{i}", "different") for i in range(100)]
+    fixture += [_record(f"d{i}", "different") for i in range(150)]
     fixture += [_record(f"gs{i}", "same", "guarded", real=False) for i in range(130)]
-    fixture += [_record(f"gd{i}", "different", "guarded") for i in range(60)]
+    fixture += [_record(f"gd{i}", "different", "guarded") for i in range(70)]
     rows = []
     for record in fixture:
         choice = str(record["label"])
@@ -332,8 +373,8 @@ def _complete() -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
 
 def test_analyze_sets_ask_both_orders_above_tolerance_and_remeasures() -> None:
     fixture, rows = _complete()
-    # ten swaps of `same` pairs fall to insufficient: 10 / 440 > 2 %
-    swapped = {f"s{i}" for i in range(50, 60)}
+    # eleven swaps of `same` pairs fall to insufficient: 11 / 500 > 2 %
+    swapped = {f"s{i}" for i in range(50, 61)}
     rows = [
         _row(row["pair_id"], "ba", _answer("insufficient", 0.6))
         if row["pair_id"] in swapped and row["order"] == "ba"
@@ -343,22 +384,22 @@ def test_analyze_sets_ask_both_orders_above_tolerance_and_remeasures() -> None:
     fixture += [_record("x", "ambiguous")]
     report = analyze(fixture=fixture, rows=rows)
     assert report["provisional"] is False, report["reasons"]
-    assert report["labelled"] == report["measured"] == 440
-    assert report["order_swap_disagreement"] == pytest.approx(10 / 440)
+    assert report["labelled"] == report["measured"] == 500
+    assert report["order_swap_disagreement"] == pytest.approx(11 / 500)
     assert report["ask_both_orders"] is True
     assert report["single_order"]["merge"].accepted == 150
-    # combined: the swapped ten are insufficient, 140 merges remain
+    # combined: the swapped eleven are insufficient, 139 merges remain
     assert report["result"]["merge"].threshold == pytest.approx(0.99)
-    assert report["result"]["merge"].accepted == 140
+    assert report["result"]["merge"].accepted == 139
     assert report["result"]["guarded"].threshold is None  # no real guarded `same`
     by_source = report["by_source"]["merge"]
     assert (by_source["real"].accepted, by_source["real"].recall) == (50, 1.0)
-    assert (by_source["synthetic"].accepted, by_source["synthetic"].correct) == (90, 90)
-    assert by_source["synthetic"].recall == pytest.approx(90 / 100)
+    assert (by_source["synthetic"].accepted, by_source["synthetic"].correct) == (89, 89)
+    assert by_source["synthetic"].recall == pytest.approx(89 / 100)
     text = markdown(report=report, fixture_sha256="f" * 64, answers_sha256="a" * 64)
-    assert "| `merge_threshold` | `0.99` | all | 140 |" in text
+    assert "| `merge_threshold` | `0.99` | all | 139 |" in text
     assert "| `merge_threshold` | `0.99` | real | 50 |" in text
-    assert "| `merge_threshold` | `0.99` | synthetic | 90 |" in text
+    assert "| `merge_threshold` | `0.99` | synthetic | 89 |" in text
     assert "| `guarded_merge_accept` | `unset` | all |" in text
     assert f"Question version `{IDENTITY_PAIR_QUESTION_VERSION}`" in text
     assert "typesafe/jev-1.14.0" in text
@@ -371,7 +412,7 @@ def test_analyze_is_provisional_while_a_labelled_pair_lacks_an_order() -> None:
     rows.append({key: value for key, value in invalid.items() if key != "choice"})
     report = analyze(fixture=fixture, rows=rows)
     assert report["provisional"] is True
-    assert (report["labelled"], report["measured"], report["missing"]) == (440, 439, 1)
+    assert (report["labelled"], report["measured"], report["missing"]) == (500, 499, 1)
     assert report["reasons"] == [
         "1 labelled pair(s) lack a valid answer in both orders"
     ]
@@ -394,11 +435,25 @@ def test_analyze_enforces_each_stratum_s_labelled_minimums() -> None:
     rows = [row for row in rows if row["pair_id"] not in {"s0", "gd0"}]
     report = analyze(fixture=fixture, rows=rows)
     assert report["provisional"] is True
+    # main misses a per-label minimum; guarded meets both but misses its total
     assert report["reasons"] == [
-        "the main stratum has 149 `same` and 100 `different` labels; it needs 150 "
-        "and 100",
-        "the guarded stratum has 130 `same` and 59 `different` labels; it needs 130 "
-        "and 60",
+        "the main stratum has 299 labelled pairs, 149 `same` and 150 `different`; "
+        "it needs 300, 150 and 100",
+        "the guarded stratum has 199 labelled pairs, 130 `same` and 69 "
+        "`different`; it needs 200, 130 and 60",
+    ]
+
+
+def test_analyze_excludes_ambiguous_pairs_from_the_totals() -> None:
+    fixture, rows = _complete()
+    fixture = [
+        {**record, "label": "ambiguous"} if record["pair_id"] == "d0" else record
+        for record in fixture
+    ]
+    report = analyze(fixture=fixture, rows=rows)
+    assert report["reasons"] == [
+        "the main stratum has 299 labelled pairs, 150 `same` and 149 `different`; "
+        "it needs 300, 150 and 100"
     ]
 
 
@@ -516,7 +571,8 @@ def test_run_asks_the_exact_question_in_both_orders(tmp_path: Path) -> None:
     double = _double()
     path = tmp_path / "answers.jsonl"
     report = _run(path, double)
-    assert report == {"calls": 4, "stopped": None}
+    # the spend is summed from the receipts: $0.000004 per recorded call
+    assert report == {"calls": 4, "spent_usd": "0.000016", "stopped": None}
     records = [_pair("p1"), _pair("p2")]
     assert [call.state for call in double.calls] == [
         records[0]["states"]["ab"],
@@ -539,7 +595,7 @@ def test_run_asks_the_exact_question_in_both_orders(tmp_path: Path) -> None:
     assert rows[0]["release"] == RELEASE
 
     # a re-run starts from scratch
-    assert _run(path, double) == {"calls": 4, "stopped": None}
+    assert _run(path, double)["calls"] == 4
     assert len(read_jsonl(path=path)) == 4 and len(double.calls) == 8
 
 
@@ -547,6 +603,7 @@ def test_run_stops_at_max_calls(tmp_path: Path) -> None:
     double = _double()
     assert _run(tmp_path / "answers.jsonl", double, max_calls=3) == {
         "calls": 3,
+        "spent_usd": "0.000012",
         "stopped": "max_calls",
     }
     assert (
@@ -896,7 +953,7 @@ def test_synthesize_is_deterministic_and_meets_the_plan() -> None:
     assert first == second
     report = sample_report(records=first)
     assert report["synthetic_expected"] == {
-        "main|different": 100,
+        "main|different": 160,
         "main|same": 160,
         "guarded|different": 95,
         "guarded|same": 135,
@@ -1043,6 +1100,66 @@ def test_similarity_band_by_nomination_source() -> None:
     assert similarity_band(nominated_by=["spelling"], spelling=0.1, vector=0.5) == (
         "spelling:phonetic"
     )
+
+
+def test_duplicate_pair_ids_are_refused_everywhere(tmp_path: Path) -> None:
+    twice = [_pair("p1"), _pair("p1")]
+    with pytest.raises(ValueError, match="duplicate pair ids"):
+        sample(extracted=twice, synthetic=[], main_real=10, guarded_real=10)
+    with pytest.raises(RunRefusedError, match="duplicate pair ids"):
+        _run(tmp_path / "answers.jsonl", _double(), records=twice)
+    labelled = [{**_record("p1", "same"), "labels": []}] * 2
+    with pytest.raises(ValueError, match="duplicate pair ids"):
+        merge_labels(
+            fixture=labelled, labellers=[[], []], adjudication=[], cross_check=[]
+        )
+    with pytest.raises(AnalysisRefusedError, match="duplicate pair ids"):
+        analyze(fixture=labelled, rows=[])
+    rows = _both("p1", _answer("same", 0.99))
+    with pytest.raises(AnalysisRefusedError, match="answered more than once"):
+        analyze(fixture=[_record("p1", "same")], rows=[*rows, rows[0]])
+
+
+SYNTHETIC_CLASSES = {
+    ("main", "different"): {
+        "same_first_name",
+        "same_name_other_role",
+        "family_member",
+        "nickname",
+        "inflection",
+        "abbreviation",
+        "endpoint_vs_service",
+        "numbered_decisions",
+        "provider_vs_product",
+        "person_vs_group_or_event",
+    },
+    ("main", "same"): {
+        "nickname",
+        "possessive",
+        "inflection",
+        "abbreviation",
+        "thin_profile_fragment",
+    },
+    ("guarded", "different"): {
+        "established_same_name",
+        "many_document_fragments",
+        "large_closure",
+    },
+    ("guarded", "same"): {
+        "established_same_name",
+        "many_document_fragments",
+        "large_closure",
+    },
+}
+
+
+def test_the_fixture_covers_every_failure_class() -> None:
+    found: dict[tuple[str, str], set[str]] = {}
+    for record in read_jsonl(path=FIXTURE):
+        if record["source"]["kind"] == "synthetic":
+            key = (record["stratum"], record["expected"])
+            found.setdefault(key, set()).add(record["source"]["class"])
+    assert found == SYNTHETIC_CLASSES
 
 
 # --- the checked-in fixture -----------------------------------------------------------

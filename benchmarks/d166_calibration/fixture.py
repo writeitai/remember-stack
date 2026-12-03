@@ -57,6 +57,18 @@ def write_jsonl(*, path: Path, records: Iterable[Mapping[str, Any]]) -> None:
     path.write_bytes(data)
 
 
+def duplicate_pair_ids(*, records: Iterable[Mapping[str, Any]]) -> list[str]:
+    """Pair ids that occur more than once: each would count as extra evidence."""
+    counts = Counter(str(record["pair_id"]) for record in records)
+    return sorted(pair_id for pair_id, count in counts.items() if count > 1)
+
+
+def _require_unique(records: Iterable[Mapping[str, Any]]) -> None:
+    duplicates = duplicate_pair_ids(records=records)
+    if duplicates:
+        raise ValueError(f"duplicate pair ids, first {duplicates[0]}")
+
+
 # --- sample -------------------------------------------------------------------
 
 
@@ -72,8 +84,10 @@ def sample(
     Real pairs are stratified by nomination source and similarity band and
     drawn round-robin across strata (each stratum in SHA-256 order of its pair
     ids) up to ``main_real`` main and ``guarded_real`` guarded pairs, so small
-    strata are kept whole and large ones are capped evenly.
+    strata are kept whole and large ones are capped evenly. A pair id given
+    twice (a store extracted twice, say) is refused.
     """
+    _require_unique([*extracted, *synthetic])
     chosen = [
         *_round_robin(
             records=[r for r in extracted if r["stratum"] == "main"], limit=main_real
@@ -218,6 +232,7 @@ def merge_labels(
     """
     if len(labellers) != 2:
         raise ValueError("merge-labels needs exactly two independent labellers")
+    _require_unique(fixture)
     first, second = (_by_pair(rows) for rows in labellers)
     adjudicated = _by_pair(adjudication)
     shared = {str(row["labeller"]) for row in first.values()} & {

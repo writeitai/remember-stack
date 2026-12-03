@@ -10,6 +10,7 @@ The spend bound is ``max_calls`` × the adapter's at most four HTTP attempts
 per call × the price of the largest request (see ``fixture.estimate``).
 """
 
+from decimal import Decimal
 import hashlib
 import json
 from pathlib import Path
@@ -17,6 +18,7 @@ import re
 from typing import Any
 from typing import Literal
 
+from benchmarks.d166_calibration.fixture import duplicate_pair_ids
 from benchmarks.d166_calibration.fixture import ORDERS
 from benchmarks.d166_calibration.fixture import outdated_rows
 from rememberstack.model import ProviderCallUsage
@@ -62,6 +64,9 @@ def check_run(
         )
     if max_calls is None or max_calls <= 0:
         raise RunRefusedError("the paid run needs a positive --max-calls")
+    duplicates = duplicate_pair_ids(records=records)
+    if duplicates:
+        raise RunRefusedError(f"duplicate pair ids, first {duplicates[0]}")
     outdated = outdated_rows(records=records)
     if outdated:
         raise RunRefusedError(
@@ -90,7 +95,8 @@ def run(
     """Ask every pair in both orders, at most ``max_calls`` calls, from scratch.
 
     An invalid answer is recorded and the run goes on; any other failure is
-    raised after the answers already received are written.
+    raised after the answers already received are written. The report gives
+    the actual spend, summed from every call's receipt.
     """
     model = check_run(
         records=records, route=route, release=release, max_calls=max_calls
@@ -98,12 +104,13 @@ def run(
     limit = max_calls or 0  # positive: checked above
     questions = identity_question()
     calls = 0
+    spent = Decimal(0)
     answers_path.parent.mkdir(parents=True, exist_ok=True)
     with answers_path.open("w", encoding="utf-8") as handle:
         for record in records:
             for order in ORDERS:
                 if calls >= limit:
-                    return {"calls": calls, "stopped": "max_calls"}
+                    return _report(calls=calls, spent=spent, stopped="max_calls")
                 state = record["states"][order]
                 calls += 1
                 try:
@@ -115,6 +122,7 @@ def run(
                     if error.usage is None:
                         raise
                     usage, row = error.usage, {"error": str(error)}
+                spent += usage.cost_usd
                 row = {
                     "pair_id": record["pair_id"],
                     "order": order,
@@ -126,7 +134,12 @@ def run(
                 }
                 handle.write(json.dumps(row) + "\n")
                 handle.flush()
-    return {"calls": calls, "stopped": None}
+    return _report(calls=calls, spent=spent, stopped=None)
+
+
+def _report(*, calls: int, spent: Decimal, stopped: str | None) -> dict[str, Any]:
+    """Calls made and the actual spend, summed from the provider's receipts."""
+    return {"calls": calls, "spent_usd": str(spent), "stopped": stopped}
 
 
 def _answer(*, answers: Any) -> dict[str, Any]:

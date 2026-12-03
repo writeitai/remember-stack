@@ -12,7 +12,11 @@ Main stratum, where every pair's fact counts are drawn alike for both labels
   a first name), ``same_name_other_role`` (one full name, a different role and
   relation to the speaker), ``family_member`` (two relatives who share a
   surname; the relation between them, when one record shows it, is a linking
-  fact);
+  fact), ``endpoint_vs_service`` (an API endpoint and the service implementing
+  it), ``numbered_decisions`` (two numbered decisions such as D12 and D21),
+  ``provider_vs_product`` (a company and the hosted product it runs) and
+  ``person_vs_group_or_event`` (a person and a group or event named after
+  them);
 - hard positives (``same``): ``possessive`` and ``thin_profile_fragment``;
 - both labels: ``nickname`` (a short name for the same person, or for a
   namesake), ``inflection`` (singular and plural names of one recurring group,
@@ -122,6 +126,10 @@ _PLAN: tuple[tuple[str, str, str, int, str | None], ...] = (
     ("abbreviation", "main", "different", 15, None),
     ("abbreviation", "main", "same", 30, None),
     ("thin_profile_fragment", "main", "same", 40, None),
+    ("endpoint_vs_service", "main", "different", 15, None),
+    ("numbered_decisions", "main", "different", 15, None),
+    ("provider_vs_product", "main", "different", 15, None),
+    ("person_vs_group_or_event", "main", "different", 15, None),
     ("established_same_name", "guarded", "different", 45, "hub"),
     ("established_same_name", "guarded", "same", 45, "hub"),
     ("many_document_fragments", "guarded", "different", 20, "hub"),
@@ -521,6 +529,183 @@ def _other(
             return other
 
 
+# --- main stratum: two related things that are not one -------------------------
+
+_RESOURCES = ("orders", "invoices", "shipments", "accounts", "tickets", "reports")
+_TEAMS = ("payments", "platform", "growth", "billing", "search", "identity")
+_LANGUAGES = ("Go", "Rust", "Python", "Kotlin", "TypeScript")
+_REGIONS = ("eu-west", "us-east", "ap-south", "eu-north")
+_TOPICS = (
+    "PostgreSQL as the reference database",
+    "nightly backups to object storage",
+    "a single API gateway",
+    "monthly releases",
+    "English as the documentation language",
+    "OpenTelemetry for tracing",
+    "feature flags for every launch",
+    "two reviewers for every change",
+)
+_AREAS = ("storage", "ingestion", "search", "billing", "deployment", "security")
+_COMPANY = ("Larkspur", "Quillon", "Brightwater", "Tessaract", "Halvard", "Orrin")
+_PRODUCTS = ("Notes", "Drive", "Mail", "Boards", "Forms", "Chat")
+_EVENTS = ("birthday party", "book club", "wedding", "running group", "art show")
+_MONTHS = ("January", "March", "May", "July", "September", "November")
+
+
+def _unrelated(
+    rng: Random,
+    *,
+    names: tuple[list[str], list[str]],
+    pools: tuple[list[str], list[str]],
+    speaker: str,
+    link: str | None = None,
+) -> Built:
+    """A main-stratum ``different`` pair of two related referents.
+
+    ``link`` is a fact in the second pool relating the two; when the second
+    record shows it, it is also a linking fact, as the engine would render it.
+    """
+    facts_a, facts_b = _split(rng, pools=pools, same=False, counts=MAIN_COUNTS)
+    return (
+        _entity(rng, names=names[0], facts=facts_a, speaker=speaker),
+        _entity(rng, names=names[1], facts=facts_b, speaker=speaker),
+        [link] if link is not None and link in facts_b else [],
+    )
+
+
+def _endpoint_vs_service(rng: Random, _: str) -> Built:
+    resource = rng.choice(_RESOURCES)
+    version = rng.randint(1, 4)
+    endpoint = f"/v{version}/{resource}"
+    service = f"{resource.capitalize()} Service"
+    speaker = rng.choice(_SPEAKERS)
+    link = f"The {service} implements the {endpoint} endpoint."
+    return _unrelated(
+        rng,
+        names=(
+            [endpoint, f"the {endpoint} endpoint"],
+            [service, f"the {resource} service"],
+        ),
+        pools=(
+            [
+                f"The {endpoint} endpoint returns a list of {resource} as JSON.",
+                f"The {endpoint} endpoint requires an API key.",
+                f"The {endpoint} endpoint allows {rng.randint(10, 500)} requests "
+                "a minute.",
+                f"The {endpoint} endpoint was added in release {rng.randint(2, 9)}.",
+                f"{speaker} reported a timeout on the {endpoint} endpoint.",
+                f"The {endpoint} endpoint accepts a page parameter.",
+                f"The {endpoint} endpoint is described in the API reference.",
+                f"The {endpoint} endpoint returns 404 for an unknown id.",
+            ],
+            [
+                link,
+                f"The {service} runs in the {rng.choice(_REGIONS)} region.",
+                f"The {service} is owned by the {rng.choice(_TEAMS)} team.",
+                f"The {service} is written in {rng.choice(_LANGUAGES)}.",
+                f"The {service} stores its data in PostgreSQL.",
+                f"{speaker} restarted the {service} on {rng.choice(_WEEKDAYS)}.",
+                f"The {service} has {rng.randint(2, 12)} replicas.",
+                f"The {service} was deployed in {rng.randint(2019, 2023)}.",
+            ],
+        ),
+        speaker=speaker,
+        link=link,
+    )
+
+
+def _decision_facts(rng: Random, *, name: str, speaker: str) -> list[str]:
+    """Eight facts about one numbered decision."""
+    return [
+        f"{name} chooses {rng.choice(_TOPICS)}.",
+        f"{name} was accepted in {rng.choice(_MONTHS)} {rng.randint(2019, 2023)}.",
+        f"{name} applies to the {rng.choice(_AREAS)} component.",
+        f"{name} was proposed by {rng.choice(_FIRST)}.",
+        f"{name} is recorded in the decision log.",
+        f"{name} was amended {rng.randint(1, 3)} times.",
+        f"{speaker} cited {name} in a design review.",
+        f"{name} replaced an older decision.",
+    ]
+
+
+def _numbered_decisions(rng: Random, _: str) -> Built:
+    tens, ones = rng.sample(range(1, 10), 2)
+    first, second = f"D{tens}{ones}", f"D{ones}{tens}"  # D12 beside D21
+    if rng.random() < 0.5:
+        second = f"D{tens}{ones + 1 if ones < 9 else ones - 1}"  # D12 beside D13
+    speaker = rng.choice(_SPEAKERS)
+    return _unrelated(
+        rng,
+        names=([first, f"decision {first}"], [second, f"decision {second}"]),
+        pools=(
+            _decision_facts(rng, name=first, speaker=speaker),
+            _decision_facts(rng, name=second, speaker=speaker),
+        ),
+        speaker=speaker,
+    )
+
+
+def _provider_vs_product(rng: Random, _: str) -> Built:
+    company = rng.choice(_COMPANY)
+    provider = f"{company} Labs"
+    product = f"{company} {rng.choice(_PRODUCTS)}"
+    speaker = rng.choice(_SPEAKERS)
+    link = f"{provider} operates {product}."
+    return _unrelated(
+        rng,
+        names=([provider, company], [product]),
+        pools=(
+            [
+                f"{provider} is a software company based in {rng.choice(_CITIES)}.",
+                f"{provider} was founded in {rng.randint(2005, 2018)}.",
+                f"{provider} employs about {rng.randint(40, 900)} people.",
+                f"{provider} raised a funding round in {rng.randint(2019, 2023)}.",
+                f"{speaker} interviewed at {provider}.",
+                f"{provider} has an office in {rng.choice(_CITIES)}.",
+                f"{provider} publishes an engineering blog.",
+                f"{provider} hired a new chief executive.",
+            ],
+            [
+                link,
+                f"{product} is a hosted app.",
+                f"{product} costs {rng.randint(3, 20)} dollars a month.",
+                f"{product} syncs across devices.",
+                f"{speaker} uses {product} for work.",
+                f"{product} launched in {rng.randint(2019, 2023)}.",
+                f"{product} had an outage in {rng.choice(_MONTHS)}.",
+                f"{product} has a free tier.",
+            ],
+        ),
+        speaker=speaker,
+        link=link,
+    )
+
+
+def _person_vs_group_or_event(rng: Random, _: str) -> Built:
+    person = _pick_person(rng)
+    first = person["first"]
+    event = f"{first}'s {rng.choice(_EVENTS)}"
+    speaker = person["speaker"]
+    return _unrelated(
+        rng,
+        names=([first, f"{first} {person['last']}"], [event]),
+        pools=(
+            _guarded_facts(person, subject=first),
+            [
+                f"{event} was held in {person['city']} in {rng.choice(_MONTHS)}.",
+                f"{speaker} went to {event}.",
+                f"{event} had about {rng.randint(8, 60)} people.",
+                f"{rng.choice(_FIRST)} organised {event}.",
+                f"{speaker} brought snacks to {event}.",
+                f"{event} ran late.",
+                f"{event} was first held in {rng.randint(2015, 2022)}.",
+                f"{speaker} took photos at {event}.",
+            ],
+        ),
+        speaker=speaker,
+    )
+
+
 # --- guarded stratum -------------------------------------------------------------
 
 
@@ -606,4 +791,8 @@ _BUILDERS: dict[str, Callable[[Random, str], Built]] = {
     "established_same_name": _established_same_name,
     "many_document_fragments": _many_document_fragments,
     "large_closure": _large_closure,
+    "endpoint_vs_service": _endpoint_vs_service,
+    "numbered_decisions": _numbered_decisions,
+    "provider_vs_product": _provider_vs_product,
+    "person_vs_group_or_event": _person_vs_group_or_event,
 }
