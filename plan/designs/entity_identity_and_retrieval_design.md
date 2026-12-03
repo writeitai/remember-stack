@@ -296,9 +296,16 @@ and canonical lemma. Replay is allowed only when both hold:
 1. exactly one active binding row with `recorded_contract` `document-t0-v2` or
    `explicit` exists and that row has a valid anchor source (see "Which rows
    count" below); and
-2. no other active entity bound to the same document and lemma, under any
-   contract including `document-t0-v1`, has an effective explicit cannot-link
-   (`resolution_exclusions` basis `human`) with the anchored entity.
+2. no other entity bound to the same document and lemma, under any contract
+   including `document-t0-v1`, belongs to a different closure (its live root
+   differs from the anchored entity's) that is separated from the anchored
+   entity's closure by an effective explicit cannot-link
+   (`resolution_exclusions` basis `human`) between **any member of one closure
+   and any member of the other**. This is the cross-closure lookup D166 uses
+   when it nominates and merges pairs
+   ([periodic identity convergence §5](periodic_identity_convergence_design.md#5-nomination)),
+   restricted to the explicit arm: an explicit link made before an entity was
+   absorbed still binds its whole closure.
 
 An explicit decision or any v2 decision for a second same-name entity creates
 another counted row and therefore a durable conflict. Rule 2 covers the split
@@ -308,9 +315,14 @@ unmerge then restored the absorbed Jan by removing the redirect, without
 rewriting any mention. The restored Jan's row is still v1, so rule 1 alone
 would replay later mentions to the survivor; the cannot-link that the unmerge
 or a `keep_apart` decision records between the two entities stops that, and
-those mentions take the ordinary cascade. The check reads only this document's
-binding rows for the lemma and probes `resolution_exclusions` by its primary
-key for each pair with the anchored entity, so it stays bounded. Supersession never erases a membership row: retaining a known
+those mentions take the ordinary cascade. The same holds when one side was
+later absorbed: an explicit link between A and B still refuses replay to C
+after A merged into C and C earned the anchor. The check runs in the first
+lemma-locked transaction, which also holds the identity epoch shared, so no
+merge or unmerge changes the closures while it reads them. It reads only this
+document's binding rows for the lemma, and does one indexed cross-closure
+lookup per other root it finds there; it adds no work when the document has a
+single entity for the name. Supersession never erases a membership row: retaining a known
 split can only disable the optimization, not cause a false replay.
 Merged/retired entities do not count while inactive; unmerge reactivates their
 conservative conflict.
@@ -341,7 +353,9 @@ membership history. They are still deleted by archive and forget, and D166's
 hub guard counts every row, whatever its contract, as a document in which an
 entity is mentioned
 ([periodic identity convergence §8.2](periodic_identity_convergence_design.md#82-merges-direct-one-step-at-a-time-guarded)),
-but they neither authorize nor block replay.
+but they never authorize replay and never count as a second row; a v1 row
+blocks replay only through replay rule 2, when an explicit cannot-link
+separates its entity's closure from the anchored one.
 
 Why v1 rows must not count: a v1 row records that some entity was used for a
 name in a document, under the match-biased policy. If it counted, the first
@@ -356,7 +370,10 @@ uses that count to recognize hubs.
 insert, by the live-lineage rebuild that runs when an archived lineage comes
 back or a version is removed (`LifecycleCatalog.rebuild_live_document_bindings`
 through `live_binding_rows`), and by the setup rebuild
-(`DocumentBindingRebuilder`). All three apply the same rule to a decision:
+(`DocumentBindingRebuilder`). All three apply the same rule to a decision,
+including the conservative alias expansion of a coordinate-less decision (the
+live-lineage rebuild today selects only v1-coordinate decisions and passes an
+empty alias map; it takes the same inputs as setup):
 
 | Decision | `recorded_contract` | Anchors the row? |
 |---|---|---|
@@ -395,18 +412,31 @@ deployments bootstrap `document-t0-v2`.
 not a rolling upgrade; this is a deliberate exception to D160, acceptable
 because the engine is pre-launch with one hosted deployment. Before the
 migration runs, every previous-release process that can write identity state
-is stopped: normalize workers, archive, unarchive and version-removal
-lifecycle writers, reconciliation and setup. The normalize queue is drained
-first, so every item has either succeeded or been dead-lettered. Only then do
-the migration and setup run, and only then do D167 processes start. So no
-previous-release trigger insert, retry or destructive binding rebuild can run
-once the explicit pass has begun, and no compatibility release or fencing is
-needed. Normalize items the previous release dead-lettered are replayed after
-the cutover and simply re-run: a reference that the old attempt had already
-committed under a random mention id is recognized again, which can add a
-duplicate mention and, at worst, one extra fragment that D166 merges; the
-effect is bounded by those dead-lettered claims. Rolling back to the previous
-release after the cutover is not supported; a defect is fixed forward.
+is stopped, in this order:
+
+1. Every producer stops: the API is stopped, no CLI ingestion or lifecycle
+   command (archive, unarchive, version removal, forget) is run, and no new
+   reconciliation or convergence run is scheduled.
+2. The previous release's workers keep running until the work ledger
+   (`processing_state`) holds no pending, running or retrying item of any
+   kind, so in-flight extraction finishes and the normalize work it enqueues
+   completes on the previous release too.
+3. Every dead-lettered normalize item is replayed on the previous release
+   (the existing dead-letter replay) and drained as in step 2. An item that
+   still fails is repaired at its cause and replayed again; the cutover does
+   not start while a normalize item is dead-lettered. So D167 never resumes a
+   claim that the previous release had partly recognized under random mention
+   ids, which it could not find and would recognize a second time, possibly
+   minting a new entity beside a fact application that already names the old
+   one.
+4. The previous release's processes stop, and `processing_state` is checked
+   once more for pending, running, retrying or dead-lettered normalize items.
+
+Only then do the migration and setup run, and only then do D167 processes
+start. So no previous-release trigger insert, retry or destructive binding
+rebuild can run once the explicit pass has begun, and no compatibility
+release or fencing is needed. Rolling back to the previous release after the
+cutover is not supported; a defect is fixed forward.
 
 Upgrading an existing deployment, inside that cutover:
 
@@ -441,14 +471,20 @@ Upgrading an existing deployment, inside that cutover:
    `document-t0-v2`, keeping v1 already disables replay for the new release.
    On successful verification setup sets `document-t0-v2` in one statement.
 3. Only a deployment whose generation is NULL (never built, or cleared for
-   repair) runs the full D102 rebuild over all decisions, now with the
-   derivation table above, and its full-history verifier before setting
-   `document-t0-v2`. Both the rebuild page and the verifier page select only
-   decisions that satisfy the live-carriage predicate, and the rebuild writes
-   each document's rows under its lineage lock after re-checking it, exactly
-   like the explicit pass; today they filter only `deleted_at`. An archived
-   lineage gets its rows back through the live-lineage rebuild when it is
-   unarchived.
+   repair) runs the **full repair**: for every document that has binding rows
+   or live decisions, it runs the live-lineage rebuild, which under the
+   document's lineage lock re-checks the live-carriage predicate, deletes the
+   document's whole binding prefix and reinserts it from that document's
+   live-carried decisions through the derivation table above. Replacing each
+   document's projection, rather than upserting into it, is what removes a
+   stale anchor or a row of removed testimony left by an earlier defect; a
+   document with rows and no live decisions ends with none. The full-history
+   verifier then checks the result before setup sets `document-t0-v2`; both
+   it and the rebuild select only decisions that satisfy the live-carriage
+   predicate (today they filter only `deleted_at`). The explicit pass of step 2
+   stays an upsert scoped to explicit decisions: at v1 no v2 anchor exists for
+   it to leave stale. An archived lineage gets its rows back through the
+   live-lineage rebuild when it is unarchived.
 
 No row is deleted and no provider is called. On the first upgrade no row is
 `v2` yet, so the projection authorizes nothing until new decisions arrive.
@@ -923,8 +959,9 @@ attempt that published the normalization: that attempt can stall past its
 lease while a requeued attempt resolves the same reference, so only a lookup
 under the lemma lock is safe. Every such decision was made after
 the normalization was published, so the bound loses nothing, and it lets
-PostgreSQL prune the monthly `resolution_decisions` partitions to the one or
-two that can hold it instead of probing every partition under the lemma lock.
+PostgreSQL prune every monthly `resolution_decisions` partition older than the
+publication: for recent work that leaves one or two, and even a late replay
+of a dead-lettered item probes only the partitions since its normalization.
 If a decision exists, the resolver returns it with no provider call and no
 write. Because T3/T4 run outside the lock, two overlapping attempts on the same
 reference (for example after a lease expired and the reaper requeued the item)
@@ -980,13 +1017,17 @@ cannot exercise it.
 
 Calibration set and rule (starting values, recorded with the served Jev model):
 
-- at least 300 labelled cases, of which at least 150 are `same` cases that
-  **reach T4** (a pair, or a multi-candidate snapshot whose correct entity is
-  among the candidates, with at least one candidate carrying profile evidence
-  and not accepted by T3), at least 100 are hard `different` (same or similar
-  name, different referent), and at least 50 are multi-candidate snapshots;
-  names-only and T3-accepted cases are kept in the suite but do not count
-  toward the 150; private deployments may add their own labels. The sizing
+- at least 300 labelled cases that **reach T4** under the production routing
+  (blocking keeps at least one candidate that carries profile evidence, and T3
+  does not accept): at least 150 `same` (a pair, or a multi-candidate snapshot
+  whose correct entity is among the candidates), at least 100 hard `different`
+  (a plausible wrong candidate of the same or a similar name), and at least 50
+  multi-candidate snapshots, some with the correct entity among the candidates
+  and some without. Names-only and T3-accepted cases stay in the suite for the
+  pooled checks but count toward none of these quotas, so the threshold is
+  always tested against plausible wrong candidates. A committed choice in a
+  multi-candidate case is correct only when it names the labelled candidate
+  id; private deployments may add their own labels. The sizing
   follows from the bound: the 95% Wilson lower bound on precision for *n*
   committed matches with no false match is *n* / (*n* + 1.96²), which reaches
   0.97 only at *n* ≥ 125 (with one false match, *n* ≥ 185). A threshold of
@@ -1412,7 +1453,8 @@ generations are abandoned, not dual-run. Sequencing:
 - The v2 upgrade deletes no binding row: existing rows keep
   `recorded_contract=document-t0-v1`, explicit-decision rows are relabelled
   `explicit`, no provider is called, and `document-t0-v2` is set only after
-  verification. v1 rows neither authorize nor block replay, and D166's
+  verification. v1 rows never authorize replay and block it only through an
+  explicit cannot-link (replay rule 2), and D166's
   document count still sees them. A later version of an existing lineage then pays one
   recognition per name in its changed content and replays afterwards.
 - A peer anchor/profile update does not repeat a completed match. Changed
@@ -1485,14 +1527,24 @@ generations are abandoned, not dual-run. Sequencing:
   makes no backup call and the attempt takes dependency backoff.
 - With a recognition coordinate, every attempt's committed-decision lookup is
   bounded by `decided_at >= normalized_at` and its plan touches only the
-  matching partitions. An attempt that published the normalization, stalled
+  partitions from publication onward (none older). An attempt that published
+  the normalization, stalled
   past its lease and resumed after a requeued attempt resolved the same
   reference returns that decision and writes nothing, also on a provider-free
   path.
 - After an unmerge restores an entity whose binding row in a document is
   still v1, a later exact mention of that name in the document does not
   replay to the survivor while an explicit cannot-link separates the two; it
-  takes the ordinary cascade. Two overlapping attempts on one reference that both
+  takes the ordinary cascade.
+- With an explicit cannot-link between A and B, A merged into C and C the
+  document's sole v2 anchor, a later exact mention does not replay to C while
+  B's v1 row is in the document.
+- A pre-D102 explicit conflict survives archive and unarchive: the live-lineage
+  rebuild expands it over the aliases exactly as setup does.
+- A NULL-generation repair removes a stale v2 anchor and rows of removed
+  testimony, including in a document with rows but no live decisions.
+- Calibration rejects a set whose hard `different` or multi-candidate quota is
+  met only by cases that end at blocking, names-only minting or T3. Two overlapping attempts on one reference that both
   pass the first check leave exactly one live decision and one mention: the
   second commit finds the first under the lemma lock. The explicit pass, its
   verifier and the full rebuild ignore archived documents. Without a

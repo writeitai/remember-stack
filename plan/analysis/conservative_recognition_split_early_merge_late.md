@@ -776,20 +776,31 @@ unmerge removes a redirect, `keep_apart` refuses on already-merged entities):
 
 1. **Replay respects explicit splits.** An unmerge that only removes a redirect
    leaves the restored entity's binding row at v1, so it is not counted; replay
-   now also refuses when the anchored entity has an effective explicit
-   cannot-link with another active entity bound to the same document and
-   lemma, whatever that row's contract.
+   now also refuses when an effective explicit cannot-link separates the
+   anchored entity's closure from the closure of another entity bound to the
+   same document and lemma, whatever that row's contract. Closures, not the
+   two ids, are compared, because an explicit link made before one side was
+   absorbed still binds its whole closure (D166's nomination rule).
 2. **No publisher shortcut.** A recognition attempt that published the
    normalization can stall past its lease while a requeued attempt resolves
    the same reference, so every attempt looks up the committed decision under
    the lemma lock before any provider-free commit.
-3. and 4. **Quiescent cutover instead of compatibility machinery.** Previous-
-   release workers and lifecycle writers are stopped and the normalize queue
-   drained before the migration; dead-lettered older work simply re-runs; no
-   rollback after the cutover. No compatibility release or fencing.
+3. and 4. **Quiescent cutover instead of compatibility machinery.** Producers
+   stop, the previous release drains the whole work ledger, and its
+   dead-lettered normalize items are replayed on it until none remain; only
+   then do its processes stop and the migration run. Replaying an old
+   dead-lettered claim under D167 instead was rejected: D167 cannot see the
+   old attempt's randomly identified decisions, so it could mint a new entity
+   beside a fact application that already names the old one. No rollback
+   after the cutover; no compatibility release or fencing.
 5. **Rebuilds use live testimony.** The explicit pass, its verifier and the
-   full rebuild use the live-lineage rebuild's carriage predicate and write
-   each document under its lineage lock after re-checking it.
+   full repair use the live-lineage rebuild's carriage predicate and write
+   each document under its lineage lock after re-checking it. The full repair
+   is the live-lineage rebuild run for every document, so it replaces rows
+   (removing stale anchors) and shares the alias expansion of coordinate-less
+   explicit decisions.
 6. **T4 calibrated on T4 alone.** `t4_match_accept` and its Wilson bound use
-   only cases that reach T4 and committed T4 matches; the whole cascade keeps
-   its pooled precision floor and canary checks.
+   only cases that reach T4 and committed T4 matches; the `same`, hard
+   `different` and multi-candidate quotas count only T4-reaching cases, so
+   the threshold always meets plausible wrong candidates; the whole cascade
+   keeps its pooled precision floor and canary checks.
