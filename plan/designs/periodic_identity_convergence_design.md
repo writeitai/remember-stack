@@ -1344,7 +1344,9 @@ exist for an agent or person who knows better.
 
 Thresholds are measured, not assumed:
 
-1. **Labelled pairs**, human-adjudicated, drawn from the nominator on the retained
+1. **Labelled pairs**, labelled independently by Claude agents and cross-checked by
+   GPT-6.2 sol; pairs where they disagree are excluded; neither family is Jev. They are
+   drawn from the nominator on the retained
    LoCoMo Full-v45 stores (stratified by nomination source and similarity band), plus
    synthetic hard negatives for each known failure class and hard positives (nickname,
    possessive, inflection, abbreviation, thin-profile fragment). Starting size ≥ 300
