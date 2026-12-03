@@ -24,6 +24,20 @@ release. What it serves is on
 
 </Cloud>
 
+## 0.22.14 (December 2026)
+
+**Faster current-mention counts.** The query space looks up the survivor of
+each mention's resolution by deployment and entity. Document and entity
+counts keep the same visibility and merge rules.
+
+**Action needed for saved queries.** Migration `p9_65_0086` changes the
+query-space manifest. Revalidate active user saved-query versions against the
+new manifest before running them again. See the [query-space reference](/docs/reference/query-space).
+
+**Action needed for native storage capture.** Drain in-flight captures before
+the migration and install the new guard and catalog helpers for
+`p9_65_0086` before starting new captures.
+
 ## 0.22.13 (December 2026)
 
 **Documentation opens search on demand.** The site loads the search dialog
