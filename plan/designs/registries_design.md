@@ -265,8 +265,8 @@ recognition is unsure it mints, and D166's periodic convergence merges later
   or v2 membership for a second exact entity is a conservative conflict. Each
   row records the contract that last wrote it; `document-t0-v1` rows never
   authorize replay and count as a conflict only through that explicit
-  cannot-link (an unmerge that only removes a redirect leaves the restored
-  entity's row v1 and relies on it); they are retained because D166 counts an
+  cannot-link (an unmerge that writes no snapshot decision in a document leaves
+  the restored entity's row there v1 and relies on it); they are retained because D166 counts an
   entity's documents from them. `deployments.document_binding_generation`
   gates projection completeness and survives unrelated resolver-generation
   bumps. An anchor hit, like every provider-free decision (candidate-free and

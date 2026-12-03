@@ -311,8 +311,11 @@ An explicit decision or any v2 decision for a second same-name entity creates
 another counted row and therefore a durable conflict. Rule 2 covers the split
 that leaves no counted row: a document had v1 rows for two people called Jan,
 one was merged into the other, the survivor later earned a v2 anchor, and an
-unmerge then restored the absorbed Jan by removing the redirect, without
-rewriting any mention. The restored Jan's row is still v1, so rule 1 alone
+unmerge then restored the absorbed Jan. Unmerge replays the merge's membership
+snapshot as explicit (`human`) decisions, which raise rows to `explicit`, but
+it writes none for this document when the absorbed Jan's mentions there were
+still decided to him (removing the redirect already restores them) or when
+forget erased the snapshot. The restored Jan's row is then still v1, so rule 1 alone
 would replay later mentions to the survivor; the cannot-link that the unmerge
 or a `keep_apart` decision records between the two entities stops that, and
 those mentions take the ordinary cascade. The same holds when one side was
@@ -377,7 +380,7 @@ empty alias map; it takes the same inputs as setup):
 
 | Decision | `recorded_contract` | Anchors the row? |
 |---|---|---|
-| `decided_by = 'human'`: an explicit decision ([D166 §8.4](periodic_identity_convergence_design.md#84-explicit-decisions)) with a `document_t0` coordinate of any contract | `explicit`, at that coordinate | no |
+| `decided_by = 'human'`: an explicit decision, such as an unmerge's snapshot replay ([D166 §8.4](periodic_identity_convergence_design.md#84-explicit-decisions)), with a `document_t0` coordinate of any contract | `explicit`, at that coordinate | no |
 | `decided_by = 'human'` without a coordinate (pre-D102 rows) | not written by the trigger (it has no document/lemma); setup and the v1 → v2 explicit pass expand it conservatively over the entity's canonical aliases in the mention's document, as D102's rebuild does, as `explicit` | no |
 | automatic, `document_t0.contract = 'document-t0-v2'` | `document-t0-v2` | yes when `recognition_basis` is `t3_match`, `t4_match`, `mint_no_candidates`, `mint_names_only`, `t4_new` or `t4_unsure`; never for `document_replay` |
 | automatic, `document_t0.contract = 'document-t0-v1'` (historical: written before the cutover, so only the two rebuilds meet it) | `document-t0-v1` | the D102 rule: `T4_small` and not new |

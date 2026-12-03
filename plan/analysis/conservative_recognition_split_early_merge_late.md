@@ -422,9 +422,11 @@ auto-merge. So rows stay, carry `recorded_contract`, and only `v2` and
 `explicit` rows take part in replay and conflict detection. Rows written by
 explicit decisions (resolution decisions stored with `decided_by = 'human'`,
 which means an explicit decision) are relabelled `explicit`, so an explicitly
-recorded split still blocks replay. A split that an unmerge records only by
-removing a redirect writes no such decision; there the explicit cannot-link
-between the two entities blocks replay instead (design §3.1.2, replay rule 2).
+recorded split still blocks replay. An unmerge writes such decisions only for
+snapshot mentions that the merge had moved; where the absorbed entity's
+mentions were still decided to it, or forget erased the snapshot, it writes
+none, and the explicit cannot-link between the two entities blocks replay
+instead (design §3.1.2, replay rule 2).
 
 **One-time cost on existing lineages.** After the rebuild, the first mention of
 each name in the changed content of an existing lineage pays a full
@@ -772,10 +774,11 @@ and with the owner's autonomy direction:
 **Post-merge review fixes (2026-12-03).** A GPT-6.2 sol review of the merged
 alignment found six majors, fixed in the designs, with the owner's simplicity
 direction (D166 is simplified at the same time: no merge fact consolidation,
-unmerge removes a redirect, `keep_apart` refuses on already-merged entities):
+no `principal_id`, `keep_apart` refuses on already-merged entities):
 
-1. **Replay respects explicit splits.** An unmerge that only removes a redirect
-   leaves the restored entity's binding row at v1, so it is not counted; replay
+1. **Replay respects explicit splits.** An unmerge that writes no snapshot
+   decision in a document (the mentions there were still decided to the
+   absorbed entity) leaves the restored entity's binding row at v1, so it is not counted; replay
    now also refuses when an effective explicit cannot-link separates the
    anchored entity's closure from the closure of another entity bound to the
    same document and lemma, whatever that row's contract. Closures, not the

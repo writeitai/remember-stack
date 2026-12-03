@@ -26,7 +26,8 @@ exactly D99's measured failure, so D167 lands against these D166 capabilities
    (`guard_refused`, `guard_merged`); no review queue; the stored value
    `human` meaning an explicit decision; explicit pair decisions
    (`decide_pair`, where `keep_apart` refuses on entities that are already
-   merged); unmerge as removal of a redirect; the pinned Jev release
+   merged); unmerge that replays its snapshot as explicit decisions and writes an
+   explicit cannot-link; the pinned Jev release
    (`REMEMBERSTACK_IDENTITY_JEV_RELEASE`, default `jev-1.14`) with
    `TypeSafeSystemOneClient.wire_model_id`; and the build-time refusal without
    a routable System One. D167 uses all of these and duplicates none.

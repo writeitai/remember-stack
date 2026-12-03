@@ -9363,7 +9363,8 @@ retirement; fact consolidation after merges. Jev latency remains to be measured.
 > - document replay also refuses when an effective explicit cannot-link
 >   separates the anchored entity's closure from the closure of another entity
 >   bound to the same document and lemma, whatever that row's contract, so
->   replay cannot undo an unmerge that only removed a redirect, even after one
+>   replay cannot undo an unmerge that wrote no snapshot decision in that
+>   document, even after one
 >   side was absorbed elsewhere;
 > - every attempt with a recognition coordinate looks up the committed
 >   decision under the lemma lock before any provider-free commit (no shortcut
