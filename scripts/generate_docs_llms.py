@@ -33,8 +33,8 @@ CLOUD_SUMMARY = (
     " remember.dev runs RememberStack for you, one isolated deployment per project."
 )
 AGENT_NOTE = (
-    "Agents with a shell: use the CLI with `npx @rememberdev/client` after the npm release, "
-    "or `uvx remember`. Use `query` for facts and `query text --combined` for source passages. "
+    "Agents with a shell use the published CLI with `uvx remember`. "
+    "Use `query` for facts and `query text --combined` for source passages. "
     "Over MCP, resolve entities first (`resolve_entity`), then ask for facts "
     "(`facts_context`, with `time` for history), then claims and sources "
     "(`claims_and_sources_context`), then SQL queries over the query space. When the "
