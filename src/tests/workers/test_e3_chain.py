@@ -368,9 +368,7 @@ class _E3Rig:
             handler=ReconcileHandler(
                 catalog=LifecycleCatalog(engine=engine),
                 review_queue=ReviewQueue(
-                    identity_interval_s=60.0,
-                    engine=engine,
-                    profile_refresher=profile_refresher,
+                    engine=engine, profile_refresher=profile_refresher
                 ),
                 profile_refresher=profile_refresher,
                 chunker_version=chunker_version(params=_PARAMS),

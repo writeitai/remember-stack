@@ -301,7 +301,7 @@ class EntityProfileRefresher:
                 entity_id
                 for entity_id in ordered_ids
                 if (row := entities_by_id.get(entity_id)) is not None
-                and str(row["status"]) in {"active", "merged"}
+                and str(row["status"]) == "active"
             )
             facts_by_id = _load_salient_facts_many(
                 connection=connection,
@@ -325,10 +325,10 @@ class EntityProfileRefresher:
                     continue
                 facts = (
                     facts_by_id.get(entity_id, ())
-                    if str(entity["status"]) in {"active", "merged"}
+                    if str(entity["status"]) == "active"
                     else ()
                 )
-                if str(entity["status"]) not in {"active", "merged"} or not facts:
+                if str(entity["status"]) != "active" or not facts:
                     empty_or_inactive_ids.append(entity_id)
                     to_clear_ids.append(entity_id)
                     continue
@@ -414,7 +414,7 @@ class EntityProfileRefresher:
                 entity_id
                 for entity_id in entity_ids
                 if (row := entities_by_id.get(entity_id)) is not None
-                and str(row["status"]) in {"active", "merged"}
+                and str(row["status"]) == "active"
             )
             facts_by_id = _load_salient_facts_many(
                 connection=connection,
@@ -440,10 +440,10 @@ class EntityProfileRefresher:
                     continue
                 facts = (
                     facts_by_id.get(entity_id, ())
-                    if str(entity["status"]) in {"active", "merged"}
+                    if str(entity["status"]) == "active"
                     else ()
                 )
-                if str(entity["status"]) not in {"active", "merged"} or not facts:
+                if str(entity["status"]) != "active" or not facts:
                     empty_or_inactive_ids.append(entity_id)
                     continue
                 current = _prepared_profile(entity=entity, facts=facts)
@@ -668,7 +668,10 @@ class EntityProfileRefresher:
         meter: CostMeterPort | None = None,
         call_key: str = "backfill_profile",
     ) -> ProfileBackfillResult:
-        """Refresh every active/merged entity through bounded UUID-keyset pages.
+        """Refresh every active entity through bounded UUID-keyset pages.
+
+        Merged rows are paged too: they keep no profile (D166 §13), so their
+        profile columns are cleared without a provider call.
 
         Deployment setup runs this after a profile-policy migration vacates
         legacy vectors and before it republishes the entity semantic channel.
@@ -861,7 +864,7 @@ def _locked_profile_state(
         .mappings()
         .one_or_none()
     )
-    if entity is None or str(entity["status"]) not in {"active", "merged"}:
+    if entity is None or str(entity["status"]) != "active":
         return entity, ()
     return entity, _load_salient_facts(
         connection=connection, deployment_id=deployment_id, entity_id=entity_id
@@ -902,7 +905,7 @@ def _terminal_profile_result(
             input_hash=None,
             salient_facts=(),
         )
-    if str(entity["status"]) in {"active", "merged"} and facts:
+    if str(entity["status"]) == "active" and facts:
         return None
     updated = _clear_profile(
         connection=connection, deployment_id=deployment_id, entity_id=entity_id
@@ -1139,7 +1142,7 @@ _SELECT_PROFILE_MEMBER_IDS_MANY = text(
       JOIN entities entity
         ON entity.deployment_id = :deployment_id
        AND entity.entity_id = requested.entity_id
-       AND entity.status IN ('active', 'merged')
+       AND entity.status = 'active'
       UNION ALL
       SELECT members.profile_entity_id, child.entity_id,
              members.path || child.entity_id
@@ -1174,7 +1177,7 @@ _SELECT_PROFILE_MEMBER_IDS = text(
       FROM entities entity
       WHERE entity.deployment_id = :deployment_id
         AND entity.entity_id = :entity_id
-        AND entity.status IN ('active', 'merged')
+        AND entity.status = 'active'
       UNION ALL
       SELECT child.entity_id, members.path || child.entity_id
       FROM members
@@ -1234,7 +1237,7 @@ _SELECT_SALIENT_FACTS = text(
       JOIN entities root
         ON root.deployment_id = :deployment_id
        AND root.entity_id = requested.entity_id
-       AND root.status IN ('active', 'merged')
+       AND root.status = 'active'
       UNION ALL
       SELECT members.profile_entity_id, child.entity_id,
              members.path || child.entity_id
@@ -1320,12 +1323,10 @@ _SELECT_SALIENT_FACTS = text(
     SELECT selected.profile_entity_id, selected.kind, selected.statement,
            CASE WHEN subject_member.member_entity_id IS NOT NULL
                 THEN profile.canonical_name
-                WHEN profile.status = 'merged' THEN subject_raw.canonical_name
                 ELSE subject.canonical_name END,
            selected.predicate,
            CASE WHEN object_member.member_entity_id IS NOT NULL
                 THEN profile.canonical_name
-                WHEN profile.status = 'merged' THEN object_raw.canonical_name
                 ELSE object.canonical_name END,
            selected.valid_from, selected.valid_until, selected.valid_precision::text,
            selected.fact_id, selected.subject_entity_id, selected.object_entity_id
@@ -1341,12 +1342,6 @@ _SELECT_SALIENT_FACTS = text(
       ON object_member.profile_entity_id = selected.profile_entity_id
      AND object_member.member_entity_id = selected.object_entity_id
      AND selected.kind = 'relation'
-    LEFT JOIN entities subject_raw
-      ON subject_raw.deployment_id = :deployment_id
-     AND subject_raw.entity_id = selected.subject_entity_id
-    LEFT JOIN entities object_raw
-      ON object_raw.deployment_id = :deployment_id
-     AND object_raw.entity_id = selected.object_entity_id
     LEFT JOIN LATERAL (
       WITH RECURSIVE up(entity_id, status, merged_into, path) AS (
         SELECT entity.entity_id, entity.status, entity.merged_into,
@@ -1457,7 +1452,7 @@ _UPDATE_PROFILE = text(
       embedding_text_hash = :text_hash,
       updated_at = now()
     WHERE deployment_id = :deployment_id AND entity_id = :entity_id
-      AND status IN ('active', 'merged')
+      AND status = 'active'
     """
 )
 
@@ -1478,7 +1473,7 @@ _UPDATE_PROFILE_MANY = text(
     ) AS payload(entity_id, profile_summary, embedding, text_hash)
     WHERE entities.deployment_id = :deployment_id
       AND entities.entity_id = payload.entity_id
-      AND entities.status IN ('active', 'merged')
+      AND entities.status = 'active'
     RETURNING entities.entity_id
     """
 )

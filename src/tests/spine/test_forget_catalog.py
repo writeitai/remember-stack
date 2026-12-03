@@ -803,8 +803,8 @@ def test_shared_survivor_profile_rebuild_removes_forgotten_phrase(
     assert provider.embedded_texts
     assert all(_TOKEN not in profile_input for profile_input in provider.embedded_texts)
     with seeded_engine.connect() as connection:
-        for entity_id in (_MERGED_SURVIVOR_ID, _SHARED_ENTITY_ID):
-            row = connection.execute(
+        rows = {
+            entity_id: connection.execute(
                 text(
                     "SELECT profile_summary, embedding IS NOT NULL,"
                     " embedding_text_hash FROM entities"
@@ -812,10 +812,15 @@ def test_shared_survivor_profile_rebuild_removes_forgotten_phrase(
                 ),
                 {"deployment": _DEPLOYMENT_ID, "entity": entity_id},
             ).one()
-            assert _TOKEN not in str(row.profile_summary)
-            assert "control claim" in str(row.profile_summary)
-            assert row[1] is True
-            assert row.embedding_text_hash != embedding_text_hash(old_input)
+            for entity_id in (_MERGED_SURVIVOR_ID, _SHARED_ENTITY_ID)
+        }
+    survivor = rows[_MERGED_SURVIVOR_ID]
+    assert _TOKEN not in str(survivor.profile_summary)
+    assert "control claim" in str(survivor.profile_summary)
+    assert survivor[1] is True
+    assert survivor.embedding_text_hash != embedding_text_hash(old_input)
+    # the merged member keeps no profile at all (D166 §13)
+    assert tuple(rows[_SHARED_ENTITY_ID]) == (None, False, None)
 
 
 @pytest.mark.parametrize("phase", ("selection", "claimify"))
@@ -2905,3 +2910,176 @@ def test_a_merge_and_a_sweep_serialize_on_the_identity_epoch(
         release.set()
         pool.shutdown(wait=True)
         event.remove(seeded_engine, "before_cursor_execute", pause)
+
+
+def _verdict(*, connection: Connection, first: UUID, second: UUID) -> None:
+    """One recorded pair verdict between two entities (ids and hashes only)."""
+    low, high = sorted((first, second), key=lambda value: value.int)
+    connection.execute(
+        text(
+            "INSERT INTO identity_pair_verdicts (deployment_id, entity_id_low,"
+            " entity_id_high, low_profile_hash, high_profile_hash, model,"
+            " served_model, question_version, state_fingerprint, state_hash,"
+            " choice, p_same, p_different, p_insufficient, confidence,"
+            " nominated_by) VALUES (:d, :low, :high, 'h-low', 'h-high', 'jev-1.14',"
+            " 'jev-1.14', 'q', 'f', 's', 'different', 0.05, 0.9, 0.05, 0.9,"
+            " ARRAY['spelling'])"
+        ),
+        {"d": _DEPLOYMENT_ID, "low": low, "high": high},
+    )
+
+
+def test_forget_deletes_the_verdicts_of_retired_and_profile_cleared_entities(
+    seeded_engine: Engine,
+) -> None:
+    """D166 §12, §15 item 17: a verdict row naming an entity the sweep retires,
+    or a surviving entity whose profile it clears, is deleted, low or high;
+    other verdicts stay."""
+    others = (
+        UUID("75000000-0000-0000-0000-0000000000e1"),
+        UUID("75000000-0000-0000-0000-0000000000e2"),
+        # sorts below every fixture entity: the touched ids are the high side
+        UUID("00000000-0000-0000-0000-0000000000e3"),
+    )
+    with seeded_engine.begin() as connection:
+        for index, other in enumerate(others):
+            connection.execute(
+                text(
+                    "INSERT INTO entities (entity_id, deployment_id, canonical_name,"
+                    " normalized_name) VALUES (:e, :d, :n, lower(:n))"
+                ),
+                {"e": other, "d": _DEPLOYMENT_ID, "n": f"Verdict Other {index}"},
+            )
+        connection.execute(
+            text(
+                "UPDATE entities SET profile_summary = 'shared profile'"
+                " WHERE entity_id = :e"
+            ),
+            {"e": _SHARED_ENTITY_ID},
+        )
+        _verdict(connection=connection, first=_EXCLUSIVE_ENTITY_ID, second=others[0])
+        _verdict(connection=connection, first=_SHARED_ENTITY_ID, second=others[1])
+        _verdict(connection=connection, first=others[2], second=_SHARED_ENTITY_ID)
+        _verdict(connection=connection, first=others[2], second=_EXCLUSIVE_ENTITY_ID)
+        _verdict(connection=connection, first=others[0], second=others[1])
+
+    forget = _hide(engine=seeded_engine)
+    ForgetCatalog(engine=seeded_engine).sweep_postgres(forget=forget)
+
+    with seeded_engine.connect() as connection:
+        remaining = {
+            frozenset((UUID(str(low)), UUID(str(high))))
+            for low, high in connection.execute(
+                text(
+                    "SELECT entity_id_low, entity_id_high FROM identity_pair_verdicts"
+                    " WHERE deployment_id = :d"
+                ),
+                {"d": _DEPLOYMENT_ID},
+            )
+        }
+        retired = connection.execute(
+            text("SELECT status::text FROM entities WHERE entity_id = :e"),
+            {"e": _EXCLUSIVE_ENTITY_ID},
+        ).scalar_one()
+    assert retired == "retired"
+    assert remaining == {frozenset(others[:2])}
+
+
+def test_forget_strips_erased_facts_from_kept_supersessions(
+    seeded_engine: Engine,
+) -> None:
+    """D166 §12, §15 item 17: forget strips each ``kept_supersessions`` entry
+    naming a fact it erases from a reversal of the document's merge
+    component — even one touching no forgotten mention — and keeps the other
+    entries, the reversal link and the ids; a reversal outside the component
+    is not examined."""
+    partner = UUID("75000000-0000-0000-0000-0000000000e4")
+    outside_a = UUID("75000000-0000-0000-0000-0000000000e5")
+    outside_b = UUID("75000000-0000-0000-0000-0000000000e6")
+    surviving_fact = UUID("75000000-0000-0000-0000-0000000000e7")
+    erased_entry = {
+        "closed_relation_id": str(_EXCLUSIVE_RELATION_ID),
+        "superseding_relation_id": str(_SHARED_RELATION_ID),
+    }
+    kept_entry = {
+        "closed_relation_id": str(_SHARED_RELATION_ID),
+        "superseding_relation_id": str(surviving_fact),
+    }
+    with seeded_engine.begin() as connection:
+        for entity_id, name in (
+            (partner, "Partner"),
+            (outside_a, "Outside A"),
+            (outside_b, "Outside B"),
+        ):
+            connection.execute(
+                text(
+                    "INSERT INTO entities (entity_id, deployment_id, canonical_name,"
+                    " normalized_name) VALUES (:e, :d, :n, lower(:n))"
+                ),
+                {"e": entity_id, "d": _DEPLOYMENT_ID, "n": name},
+            )
+        reversals = {}
+        for survivor, absorbed in (
+            (partner, _SHARED_ENTITY_ID),
+            (outside_a, outside_b),
+        ):
+            forward = _record_merge(
+                connection=connection, survivor=survivor, absorbed=absorbed
+            )
+            reversal = _record_merge(
+                connection=connection, survivor=absorbed, absorbed=survivor
+            )
+            connection.execute(
+                text(
+                    "UPDATE merge_events SET reversed_by = :r,"
+                    ' evidence = \'{"decision": "merge"}\'::jsonb'
+                    " WHERE merge_id = :m"
+                ),
+                {"r": reversal, "m": forward},
+            )
+            connection.execute(
+                text(
+                    "UPDATE merge_events SET decided_by = 'human',"
+                    " evidence = CAST(:evidence AS jsonb) WHERE merge_id = :m"
+                ),
+                {
+                    "m": reversal,
+                    "evidence": json.dumps(
+                        {
+                            "decision": "unmerge",
+                            "unmerge_of": str(forward),
+                            "kept_supersessions": [erased_entry, kept_entry],
+                        }
+                    ),
+                },
+            )
+            reversals[survivor] = (forward, reversal)
+
+    forget = _hide(engine=seeded_engine)
+    ForgetCatalog(engine=seeded_engine).sweep_postgres(forget=forget)
+
+    with seeded_engine.connect() as connection:
+        rows = {
+            UUID(str(row["merge_id"])): row
+            for row in connection.execute(
+                text(
+                    "SELECT merge_id, evidence, reversed_by FROM merge_events"
+                    " WHERE deployment_id = :d"
+                ),
+                {"d": _DEPLOYMENT_ID},
+            ).mappings()
+        }
+    forward, reversal = reversals[partner]
+    assert rows[reversal]["evidence"] == {
+        "decision": "unmerge",
+        "unmerge_of": str(forward),
+        "kept_supersessions": [kept_entry],
+    }
+    assert rows[forward]["reversed_by"] == reversal
+    assert rows[forward]["evidence"] == {"decision": "merge"}
+    outside_forward, outside_reversal = reversals[outside_a]
+    assert rows[outside_reversal]["evidence"]["kept_supersessions"] == [
+        erased_entry,
+        kept_entry,
+    ]
+    assert rows[outside_forward]["reversed_by"] == outside_reversal

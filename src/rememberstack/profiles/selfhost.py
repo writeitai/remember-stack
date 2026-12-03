@@ -2072,9 +2072,7 @@ class SelfHostProfile:
             return ReconcileHandler(
                 catalog=LifecycleCatalog(engine=self._engine),
                 review_queue=ReviewQueue(
-                    engine=self._engine,
-                    identity_interval_s=self._identity_interval(),
-                    profile_refresher=profile_refresher,
+                    engine=self._engine, profile_refresher=profile_refresher
                 ),
                 profile_refresher=profile_refresher,
                 chunker_version=chunk_generation,
