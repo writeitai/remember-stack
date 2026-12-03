@@ -152,10 +152,10 @@ After this slice no identity outcome waits for review. What it ships:
   requests, replacing slice 1's `{requests, due, parked}`; `stopped_because` is one of
   `generation_mismatch`, `parked_work_remains`, `no_progress`, `max_wait_exceeded`,
   and `--max-wait-s` caps the whole settle.
-- **Migrations** (§8.4), one hot table per transactional revision: `p9_65_0086` the
+- **Migrations** (§8.4), one hot table per transactional revision: `p9_66_0087` the
   outcome log and nullable `seeded_at` (its downgrade deletes the generation rows and
-  restores `NOT NULL`); `p9_66_0087` `outage_backoffs`; `p9_67_0088` comments on five
-  tables; `p9_68_0089` the two partial indexes built `CONCURRENTLY`, refusing offline
+  restores `NOT NULL`); `p9_67_0088` `outage_backoffs`; `p9_68_0089` comments on five
+  tables; `p9_69_0090` the two partial indexes built `CONCURRENTLY`, refusing offline
   `--sql` mode. Downgrades are plain.
 - Tests (§15): the unit items for outcomes, failure precedence, in-flight metering,
   release mapping and the settle loop; PostgreSQL items 7, 8, 9, 11, 12 (including

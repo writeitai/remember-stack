@@ -257,8 +257,9 @@ recognition is unsure it mints, and D166's periodic convergence merges later
   and upserts a derived `document_entity_bindings` membership row. A D167
   confident match (T3 or T4 at threshold) or mint stores a source decision id
   plus partition time; replays and explicit decisions (stored with
-  `decided_by = human`) store membership only. Exactly one active row with a
-  still-current v2 source authorizes replay; an explicit re-decision or other membership for a second exact entity remains a
+  `decided_by = human`) store membership only.
+  Exactly one active row with a still-current v2 source authorizes replay; an
+  explicit decision or other membership for a second exact entity remains a
   conservative conflict. Each row records the contract that last wrote it;
   `document-t0-v1` rows and sources neither authorize nor block replay but are
   retained (D166 counts an entity's documents from them). `deployments.document_binding_generation`
