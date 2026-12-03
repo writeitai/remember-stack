@@ -309,6 +309,8 @@ Both SDKs and CLIs expose these operations.
 | `PUT` | `/v1/orgs/{org_id}/settings` | session owner | Body any of `onboarding_state`, `alpha_terms_version` (≤64) |
 | `GET` | `/v1/orgs/{org_id}/onboarding` | session member | Same as settings |
 | `PUT` | `/v1/orgs/{org_id}/onboarding` | session owner | Same as settings |
+| `GET` | `/v1/orgs/{org_id}/settings/agent-permissions` | session owner | Read the switches for agent Project creation and changes to Project spending caps |
+| `PATCH` | `/v1/orgs/{org_id}/settings/agent-permissions` | session owner | Set `agents_can_create_projects`, `agents_can_change_spending_caps`, or both. An omitted switch keeps its current value |
 
 ## Product news
 
@@ -316,7 +318,9 @@ Both SDKs and CLIs expose these operations.
 |---|---|---|---|
 | `GET` | `/v1/account/product-news` | session | Your recorded choice: `news` is `true`, `false`, or `null` when none is recorded |
 | `PUT` | `/v1/account/product-news` | session | Body `news`. `false` stops product news for your address |
+| `POST` | `/v1/newsletter/subscriptions` | public | Body `email` and the form's `consent_version`. Returns `202` `check_your_inbox`. Follow the confirmation email to subscribe |
 | `POST` | `/v1/newsletter/unsubscriptions` | public | Body `email`. Stops product news for that address. The same `202` answer whether or not it was subscribed |
+| `POST` | `/v1/newsletter/unsubscriptions/welcome` | public | Body `token` from the welcome email. A valid request returns `204` |
 
 ## Support
 
@@ -337,6 +341,40 @@ Requesting again while a closure is open returns the existing record. The
 `read_export_…` names are historical: the window is for cancelling, and
 there is no export. See
 [Closing a project](/docs/cloud/leaving).
+
+## Account deletion
+
+These routes use the signed-in person's browser session. See
+[Delete your account](/docs/cloud/leaving#delete-your-account) for the
+console workflow and its effects on your organisations.
+
+| Method | Path | Purpose |
+|---|---|---|
+| `GET` | `/v1/account/deletion` | Return the latest status, or `404` `deletion_not_found` when no request exists |
+| `POST` | `/v1/account/deletion` | Request deletion. Send `Idempotency-Key` and a JSON body with `confirmation` (your email), `acknowledgement` (`permanently delete`), `acknowledge_sole_owner_closures` and `refund_unused_balance` |
+| `POST` | `/v1/account/deletion/cancel` | Cancel before the closure starts |
+| `POST` | `/v1/account/deletion/close-now` | Request early closure during grace. Body `acknowledgement` (`permanently delete`). The service may refuse early closure when it cannot complete it safely |
+
+Requesting and cancelling require a recent sign-in. If the API returns
+`fresh_sign_in_required`, sign in again and check the status before
+retrying. A status of `failed` includes a support code when available.
+
+## Consumer withdrawal
+
+These routes use a signed-in buyer's browser session. Use the
+[withdrawal form](/docs/cloud/leaving#withdraw-from-a-consumer-agreement)
+in the console to submit a notice.
+
+| Method | Path | Purpose |
+|---|---|---|
+| `GET` | `/v1/withdrawals/credits` | Query `org_id`. Return the signed-in buyer's purchases eligible to show a withdrawal link in that organisation |
+| `GET` | `/v1/withdrawals/contract` | Optional query `order_id`. Return the agreement label, contact defaults and any existing receipt. Omit the ID for the free account agreement |
+| `POST` | `/v1/withdrawals/contract` | Submit `name`, `email` and `order_id` for the displayed purchase, or omit `order_id` for the free account agreement. Repeating the notice returns the same receipt |
+
+An unsigned request returns `401`. The API refuses a recorded business
+purchase with `403` and a purchase the session cannot identify with
+`404`. Use the email or postal instructions if you need to send a
+notice about a purchase you cannot access through the form.
 
 ## Hosted MCP and OAuth
 

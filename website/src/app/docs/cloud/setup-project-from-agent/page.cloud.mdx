@@ -15,6 +15,13 @@ a paid Default project activation and a free project slot.
 
 ## Sign in and create the project
 
+The agent needs an owner credential with `account:manage`. Under
+**Settings → General → Agent permissions**, an owner can allow or
+disable agent Project creation and changes to Project spending caps
+independently. Both are allowed by default. If a call returns
+`agent_permission_disabled`, ask an owner to make the change in the
+console or enable that action for the organisation.
+
 In the commands below, use `npx @rememberdev/client` after the npm release,
 or substitute `uvx remember` for `remember`. Both accept the same flags.
 

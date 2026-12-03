@@ -1,0 +1,69 @@
+export const metadata = {
+  title: "Use the console",
+  description: "Choose a project, upload and inspect a document, search memory and check usage in the remember.dev console.",
+};
+
+# Use the console
+
+<AppliesTo products={["remember.dev"]} />
+
+Open [the console](/app) and select the organisation and Project you want
+to work in. **Overview** shows the active Project and how to connect an
+agent. On first setup, follow the prompts to fund the organisation, set
+its spending limit, connect an agent or upload a file, and try a search.
+Only owners can buy Credits or set the organisation's cap. Select a ready
+deployment before opening its memory. If it is still starting or blocked,
+check [Projects](/docs/cloud/organisations-and-projects#activation-and-deployment-states)
+for the state and what you can do next.
+
+## Upload a document
+
+1. Select the destination Project, then choose **Add documents**.
+2. Choose or drop one [supported file](/docs/guides/file-types). The
+   browser checks the [upload limit](/docs/cloud/limits#ingest). An owner
+   or a member who has access to the Project can upload.
+3. Keep the page open until you see the upload result. **The deployment
+   accepted this file** means the file reached the engine. Processing
+   continues after the upload, and an identical file already present
+   does not create another version.
+4. Open **Memory → Documents** and expand **Processing details** on the
+   document. A newer version can be processing or failed while an older
+   version is still served. If a stage says **Retrying**, wait for the
+   engine's retry. For **No conversion route**, check the file type. For
+   **Waiting for budget**, check [Billing and caps](/docs/cloud/spend-controls).
+   For **Retries exhausted**, send the failure message and version ID to
+   [Support](/docs/cloud/support).
+
+If you cancel after the upload has started sending, or the engine accepts
+the upload but the document list cannot confirm the result, check **Memory
+→ Documents** before sending the same file again. Use the
+[ingest guide](/docs/guides/ingest-files) when several files belong to the
+same source lineage or you need to supply a source date.
+
+## Find memory and check its source
+
+In **Memory**, choose what to search. Clear the query to browse that kind
+of result. Search and filters apply to the selected Project.
+
+| What to search | What you can inspect |
+|---|---|
+| Documents | Filter by processing status, file type, dates and tags. Sort by upload date or name. Select **Archived** to see archived documents. Expand **Processing details** to inspect the latest version |
+| Claims | Search what a document states and narrow by document or source edition. Open a claim to see its source passage |
+| Entities | Look up people, organisations and other named things. Open one to read its profile and follow related memory |
+| Observations | Open a recorded observation and follow the claims that support it |
+| Relations | Filter by entity, predicate or validity and open a relation to follow its supporting memory. **Still believed**, **Valid now** and **Visible history** answer different [time questions](/docs/concepts/time) |
+
+If a result link is missing, check the selected Project and search again.
+If there are no matches, clear filters and check that the source has
+finished processing. See [Evidence and provenance](/docs/concepts/evidence)
+for how to cite the source passage behind an answer.
+
+## Inspect usage and billing
+
+Open **Usage** and select a period or Project. Owners can see organisation
+totals and the wallet balance. Members see usage for Projects they can
+access. **Measurement status** explains whether figures are complete,
+partial, stale or unavailable. An unavailable meter has no figure yet.
+Use **Billing** for the balance, Credits purchases, caps, auto top-up,
+statements and receipts. See [Pricing and credits](/docs/cloud/pricing)
+for the charge rules and where to find current rates.
