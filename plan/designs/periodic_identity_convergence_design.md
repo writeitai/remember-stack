@@ -2265,13 +2265,10 @@ exist for an agent or person who knows better.
 
 Thresholds are measured, not assumed:
 
-1. **Labelled pairs**, drawn from the nominator on the retained
+1. **Labelled pairs**, human-adjudicated, drawn from the nominator on the retained
    LoCoMo Full-v45 stores (stratified by nomination source and similarity band), plus
    synthetic hard negatives for each known failure class and hard positives (nickname,
-   possessive, inflection, abbreviation, thin-profile fragment). Synthetic pairs are
-   labelled by construction; nominated pairs are labelled independently by two model
-   families (Claude and GPT), neither of which is Jev, and a pair on which they
-   disagree, or that either calls ambiguous, is excluded. Starting size ≥ 300
+   possessive, inflection, abbreviation, thin-profile fragment). Starting size ≥ 300
    pairs, ≥ 150 `same`, ≥ 100 hard `different`: the 0.97 bound below needs at least 125
    qualifying pairs (item 3), so fewer `same` pairs could never pass. Public pairs are a checked-in fixture;
    private deployments may add labels in their own `golden_pairs`.
