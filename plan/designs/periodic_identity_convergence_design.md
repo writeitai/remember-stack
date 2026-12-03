@@ -2265,10 +2265,13 @@ exist for an agent or person who knows better.
 
 Thresholds are measured, not assumed:
 
-1. **Labelled pairs**, human-adjudicated, drawn from the nominator on the retained
+1. **Labelled pairs**, drawn from the nominator on the retained
    LoCoMo Full-v45 stores (stratified by nomination source and similarity band), plus
    synthetic hard negatives for each known failure class and hard positives (nickname,
-   possessive, inflection, abbreviation, thin-profile fragment). Starting size ≥ 300
+   possessive, inflection, abbreviation, thin-profile fragment). Synthetic pairs are
+   labelled by construction; nominated pairs are labelled independently by two model
+   families (Claude and GPT), neither of which is Jev, and a pair on which they
+   disagree, or that either calls ambiguous, is excluded. Starting size ≥ 300
    pairs, ≥ 150 `same`, ≥ 100 hard `different`: the 0.97 bound below needs at least 125
    qualifying pairs (item 3), so fewer `same` pairs could never pass. Public pairs are a checked-in fixture;
    private deployments may add labels in their own `golden_pairs`.
@@ -2295,9 +2298,12 @@ Thresholds are measured, not assumed:
    pairs — the setting stays unset and every guard refusal holds (§8.2 rule 5); it is
    never set on less evidence.
 5. **Record** in `benchmarks/d166.md` with the release and served model id. The
-   thresholds' defaults are the values of the latest passing record for the current
-   question version and release; a new question version or release needs a new
-   record. **Residual, owned by the operator:** the thresholds are settings, not tied
+   thresholds' defaults are max(the latest passing record's value for the current
+   question version and release, the shipped default): calibration can raise a
+   threshold, never lower it. Item 3's criterion selects the calibrated value; a
+   higher shipped default accepts a subset of the pairs that value accepted, so it
+   keeps their measured precision, though its Wilson bound over fewer pairs may be
+   looser. A new question version or release needs a new record. **Residual, owned by the operator:** the thresholds are settings, not tied
    to the release they were calibrated on. An operator who overrides `jev_release`
    keeps the configured thresholds, which no record then covers, until they calibrate
    that release and set its record's values; nothing refuses the combination.

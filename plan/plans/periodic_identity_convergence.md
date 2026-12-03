@@ -368,8 +368,8 @@ decides merges — the reversibility path (slice 4) — must be reachable before
 default.
 
 - **Protocol identity, together with the flip (no paid run).** It lands with or after
-  the calibration record, in the flip's pull request, and pins the calibrated
-  thresholds. New protocol identity
+  the calibration record, in the flip's pull request, and pins the thresholds the
+  max rule below selects (max of the calibrated value and the shipped default). New protocol identity
   after `full-v47` with the §5.1 settlement step of the
   [LoCoMo design](../designs/locomo_benchmark_design.md#51-identity-settlement-d166),
   auto-merge pinned on, and the identity settings, configured release and question
