@@ -12931,6 +12931,30 @@ The downgrade waits for an exclusive lock, then checks for split chunks,
 including any committed during the wait. If it finds a split, rolling back
 past the marker migration requires restoring a pre-upgrade backup.
 
+### Identity convergence with a pinned Jev release
+
+This release asks Jev a pinned release for identity convergence and decides
+pairs without review. Two things change on the upgrade:
+
+- **Some configurations now refuse to start.** `setup`, the API and the
+  workers check at start that identity convergence can reach Jev through the
+  System One route, whichever fact engine is selected. A `typesafe` route
+  without its API key, zero data retention with a route or base URL that
+  cannot honour it, a blank OpenRouter key, or a
+  `REMEMBERSTACK_IDENTITY_JEV_RELEASE` that is not a pinned `jev-<major>.<minor>`
+  stops `setup` with an error that names the setting. Fix the setting before
+  the upgrade:
+  [the engine checks the route at start](https://remember.dev/docs/self-hosting/operating#the-engine-checks-the-route-at-start).
+- **Identity pairs are checked again once, at a cost.** The new settings
+  generation queues every profiled entity for one check, and the earlier
+  verdicts were recorded under `REMEMBERSTACK_TYPESAFE_MODEL` rather than the
+  pinned release, so each nominated pair is asked again: one Jev call per
+  pair, two with `REMEMBERSTACK_IDENTITY_ASK_BOTH_ORDERS`. If
+  `REMEMBERSTACK_TYPESAFE_MODEL` was already `jev-1.14`, the earlier verdicts
+  are reused and the re-check makes no Jev call. See
+  `REMEMBERSTACK_IDENTITY_JEV_RELEASE` in the
+  [configuration reference](https://remember.dev/docs/reference/configuration#identity-convergence).
+
 ## Several deployments on one PostgreSQL server
 
 The Compose file runs one deployment with its own PostgreSQL. If you run
