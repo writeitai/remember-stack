@@ -14,6 +14,7 @@ from rememberstack.adapters.testing import identity_answer
 from rememberstack.model import ProviderInvalidResponseError
 from rememberstack.spine.identity_convergence import alias_digest
 from rememberstack.spine.identity_convergence import apply_star_rule
+from rememberstack.spine.identity_convergence import backoff_exponent_cap
 from rememberstack.spine.identity_convergence import backoff_slot
 from rememberstack.spine.identity_convergence import canonical_pair
 from rememberstack.spine.identity_convergence import closure_guard_refuses
@@ -23,6 +24,7 @@ from rememberstack.spine.identity_convergence import decision_state_hash
 from rememberstack.spine.identity_convergence import hub_guard_refuses
 from rememberstack.spine.identity_convergence import identity_slot_target
 from rememberstack.spine.identity_convergence import IdentityConvergenceSettings
+from rememberstack.spine.identity_convergence import merge_decision
 from rememberstack.spine.identity_convergence import next_slot
 from rememberstack.spine.identity_convergence import PairAnswer
 from rememberstack.spine.identity_convergence import render_state
@@ -282,6 +284,123 @@ def test_outcome_table_at_threshold_boundaries() -> None:
     )
 
 
+@pytest.mark.parametrize("auto_merge", [True, False])
+def test_merge_phase_outcome_table_at_the_guarded_bar(auto_merge: bool) -> None:
+    """§8.2 rule 5, §8.3: no guard merges (``would_merge`` in a dry run); a
+    guard refuses at any p_same while ``guarded_merge_accept`` is unset (bar
+    NULL), refuses below a set bar with the bar recorded, and at or above it
+    merges as ``guard_merged`` (a dry run's ``would_merge`` with the guard and
+    bar), also when the bar is set below ``merge_threshold``."""
+    merged = "merged" if auto_merge else "would_merge"
+    guarded = "guard_merged" if auto_merge else "would_merge"
+    assert merge_decision(
+        p_same=0.95, guard_kind=None, guarded_merge_accept=None, auto_merge=auto_merge
+    ) == (merged, None, None)
+    assert merge_decision(
+        p_same=0.95, guard_kind=None, guarded_merge_accept=0.99, auto_merge=auto_merge
+    ) == (merged, None, None)
+    for kind in ("hub", "closure"):
+        assert merge_decision(
+            p_same=1.0,
+            guard_kind=kind,
+            guarded_merge_accept=None,
+            auto_merge=auto_merge,
+        ) == ("guard_refused", kind, None)
+        assert merge_decision(
+            p_same=0.9899,
+            guard_kind=kind,
+            guarded_merge_accept=0.99,
+            auto_merge=auto_merge,
+        ) == ("guard_refused", kind, 0.99)
+        assert merge_decision(
+            p_same=0.99,
+            guard_kind=kind,
+            guarded_merge_accept=0.99,
+            auto_merge=auto_merge,
+        ) == (guarded, kind, 0.99)
+        # set below merge_threshold: every merge-worthy pair clears it
+        assert merge_decision(
+            p_same=0.95,
+            guard_kind=kind,
+            guarded_merge_accept=0.5,
+            auto_merge=auto_merge,
+        ) == (guarded, kind, 0.5)
+
+
+def test_generation_hashes_everything_that_changes_how_verdicts_apply() -> None:
+    """§9: thresholds (the guarded bar included), guards, nomination limits,
+    auto-merge, the release and the state configuration change the
+    generation; the cadence, budgets and backoff settings do not."""
+    settings = IdentityConvergenceSettings()
+    reference = settings.generation()
+    assert IdentityConvergenceSettings().generation() == reference
+    for update in (
+        {"auto_merge_enabled": True},
+        {"jev_release": "jev-1.15"},
+        {"merge_threshold": 0.96},
+        {"different_threshold": 0.91},
+        {"guarded_merge_accept": 0.99},
+        {"hub_document_cap": 4},
+        {"max_closure_members": 51},
+        {"name_candidates": 11},
+        {"vector_candidates": 6},
+        {"vector_min_similarity": 0.81},
+        {"ask_both_orders": True},
+        {"aliases_per_entity": 3},
+    ):
+        assert settings.model_copy(update=update).generation() != reference, update
+    for update in (
+        {"interval_s": 30.0},
+        {"batch_entities": 8},
+        {"run_budget_s": 10.0},
+        {"jev_concurrency": 1},
+        {"max_attempts": 3},
+        {"max_backoff_s": 60.0},
+        {"unmerge_reversal_budget_s": 1.0},
+    ):
+        assert settings.model_copy(update=update).generation() == reference, update
+
+
+def test_backoff_exponents_clamp_at_the_first_value_reaching_the_cap() -> None:
+    """§4.3: 60 s × 2^9 = 30,720 s is the first delay at or past 6 h."""
+    assert backoff_exponent_cap(interval_s=60.0, max_backoff_s=21_600.0) == 9
+    assert 60.0 * 2**8 < 21_600.0 <= 60.0 * 2**9
+    assert backoff_exponent_cap(interval_s=3600.0, max_backoff_s=21_600.0) == 3
+    assert backoff_exponent_cap(interval_s=21_600.0, max_backoff_s=21_600.0) == 0
+    assert backoff_exponent_cap(interval_s=60.0, max_backoff_s=30.0) == 0
+
+
+def test_one_failure_code_per_request_and_run() -> None:
+    """§4.3: a counting failure takes precedence over an outage; between two
+    failures of one class the first observed is kept; an outage code stops
+    the run's submissions."""
+    from uuid import uuid4
+
+    from rememberstack.adapters.testing import NoopCostMeter
+    from rememberstack.spine.identity_convergence import _RunState
+    from rememberstack.spine.identity_convergence import IdentityRunReport
+
+    state = _RunState(
+        report=IdentityRunReport(), meter=NoopCostMeter(), deadline=math.inf
+    )
+    first, second, third = uuid4(), uuid4(), uuid4()
+    state.fail(entity_id=first, code="identity_jev_unavailable")
+    assert state.outage == "identity_jev_unavailable"
+    state.fail(entity_id=first, code="identity_jev_rejected")  # counting wins
+    state.fail(entity_id=first, code="identity_jev_invalid_response")  # first kept
+    state.fail(entity_id=first, code="identity_heal_unavailable")
+    state.fail(entity_id=second, code="identity_heal_rejected")
+    state.fail(entity_id=second, code="identity_jev_model_unknown")  # outage loses
+    state.fail(entity_id=third, code="identity_heal_unavailable")
+    state.fail(entity_id=third, code="identity_jev_model_unknown")  # first kept
+    assert state.failed == {
+        first: "identity_jev_rejected",
+        second: "identity_heal_rejected",
+        third: "identity_heal_unavailable",
+    }
+    assert state.outage == "identity_jev_unavailable"  # the run's first outage
+
+
 def test_both_orders_combine_conservatively() -> None:
     """Disagreeing orders yield insufficient; probabilities take the smaller value."""
     same = PairAnswer("same", 0.97, 0.01, 0.02, 0.97)
@@ -459,12 +578,20 @@ def test_identity_readiness_bindings_are_a_fixed_target() -> None:
 
 
 class _StubConvergence:
-    """Scripted runs and backlogs for the settle loop."""
+    """Scripted runs and statuses for the settle loop."""
 
-    def __init__(self, *, runs: list[dict[str, int]], backlogs: list[tuple[int, int]]):
+    def __init__(
+        self,
+        *,
+        runs: list[dict[str, int]],
+        remaining: list[tuple[int, int]],
+        target: str | None = "g",
+    ):
         self._runs = runs
-        self._backlogs = backlogs
+        self._remaining = remaining
+        self._target = target
         self.released = 0
+        self.runs = 0
 
     def release_parked(self, *, deployment_id: UUID) -> int:
         del deployment_id
@@ -476,18 +603,39 @@ class _StubConvergence:
         assert ignore_retry_after is True
         from rememberstack.spine.identity_convergence import IdentityRunReport
 
+        self.runs += 1
         report = IdentityRunReport(runs=1)
         for name, value in self._runs.pop(0).items():
             setattr(report, name, value)
         return report
 
-    def backlog(self, *, deployment_id: UUID):
+    def status(self, *, deployment_id: UUID):
         del deployment_id
-        from rememberstack.spine.identity_convergence import IdentityBacklog
+        from rememberstack.spine.identity_convergence import IdentityGenerationStatus
+        from rememberstack.spine.identity_convergence import IdentityStatus
+        from rememberstack.spine.identity_convergence import OUTCOMES
 
-        requests, parked = self._backlogs.pop(0)
-        return IdentityBacklog(
-            requests=requests, due=requests - parked, parked=parked, oldest_age_s=None
+        # one entry per call (the check before the first run, then one per
+        # run); the last entry repeats
+        unparked, parked = (
+            self._remaining.pop(0) if len(self._remaining) > 1 else self._remaining[0]
+        )
+        nothing = {"unparked": 0, "parked": 0}
+        return IdentityStatus(
+            requests=unparked + parked,
+            oldest_age_s=None,
+            remaining={
+                "requests": {"unparked": unparked, "parked": parked},
+                "consolidation_items": dict(nothing),
+                "requested_reversals": dict(nothing),
+                "repairs": dict(nothing),
+            },
+            error_codes={"identity_jev_model_unknown": unparked} if unparked else {},
+            generation=IdentityGenerationStatus(
+                target=self._target, seeded_at=None, this_process="g"
+            ),
+            current_guard_refusals={"hub": 1, "closure": 0},
+            outcomes=dict.fromkeys(OUTCOMES, 0),
         )
 
 
@@ -508,40 +656,84 @@ def _settle(stub: _StubConvergence, *, until_settled: bool, retry_parked: bool):
     )
 
 
-def test_settle_repeats_until_no_request_remains() -> None:
-    """Settled means no request, parked or not; progress keeps the loop going."""
+def test_settle_repeats_until_nothing_remains() -> None:
+    """§10: settled means every remaining count is zero; progress keeps the
+    loop going; the report carries the §10 fields."""
     stub = _StubConvergence(
         runs=[{"completed": 3}, {"merges": 1}, {"completed": 1}],
-        backlogs=[(2, 0), (1, 0), (0, 0)],
+        remaining=[(4, 0), (2, 0), (1, 0), (0, 0)],
     )
     result = _settle(stub, until_settled=True, retry_parked=True)
     assert result.settled and result.exit_code == 0
     assert result.report.runs == 3 and result.report.completed == 4
     assert result.released_parked == 2
-    assert result.as_dict()["remaining"] == {"requests": 0, "due": 0, "parked": 0}
+    report = result.as_dict()
+    assert report["remaining"] == {
+        kind: {"unparked": 0, "parked": 0}
+        for kind in (
+            "requests",
+            "consolidation_items",
+            "requested_reversals",
+            "repairs",
+        )
+    }
+    assert report["stopped_because"] is None
+    assert report["generation"] == {
+        "target": "g",
+        "seeded_at": None,
+        "this_process": "g",
+    }
+    assert report["current_guard_refusals"] == {"hub": 1, "closure": 0}
+    assert report["error_codes"] == {}
+    assert set(report["verdicts"]) == {  # type: ignore[arg-type]
+        "merged",
+        "guard_merged",
+        "guard_refused",
+        "would_merge",
+        "pair_different",
+        "no_action",
+    }
+    assert "proposals" not in report
 
 
 def test_settle_stops_on_parked_rows_and_on_no_progress() -> None:
     """Only parked rows left, or a run that changes nothing, exits non-zero."""
     parked = _settle(
-        _StubConvergence(runs=[{"completed": 1}], backlogs=[(2, 2)]),
+        _StubConvergence(runs=[{"completed": 1}], remaining=[(3, 2), (0, 2)]),
         until_settled=True,
         retry_parked=False,
     )
-    assert parked.stopped_because == "parked_requests_remain"
+    assert parked.stopped_because == "parked_work_remains"
     assert parked.exit_code == 1
     stuck = _settle(
-        _StubConvergence(runs=[{"failed": 2}], backlogs=[(2, 0)]),
+        _StubConvergence(runs=[{"failed": 2}], remaining=[(2, 0)]),
         until_settled=True,
         retry_parked=False,
     )
     assert stuck.stopped_because == "no_progress"
+    assert stuck.as_dict()["error_codes"] == {"identity_jev_model_unknown": 2}
     single = _settle(
-        _StubConvergence(runs=[{"completed": 1}], backlogs=[(5, 0)]),
+        _StubConvergence(runs=[{"completed": 1}], remaining=[(5, 0)]),
         until_settled=False,
         retry_parked=False,
     )
     assert single.exit_code == 0 and not single.settled
+
+
+@pytest.mark.parametrize("target", [None, "another-generation"])
+def test_settle_refuses_on_a_generation_mismatch(target: str | None) -> None:
+    """§10: no target, or another one, refuses before releasing or taking any
+    request, with ``generation_mismatch`` and a non-zero exit."""
+    stub = _StubConvergence(runs=[], remaining=[(3, 1)], target=target)
+    result = _settle(stub, until_settled=True, retry_parked=True)
+    assert result.stopped_because == "generation_mismatch"
+    assert result.exit_code == 1
+    assert stub.released == 0 and stub.runs == 0
+    assert result.as_dict()["generation"] == {
+        "target": target,
+        "seeded_at": None,
+        "this_process": "g",
+    }
 
 
 @pytest.mark.parametrize("concurrency", [1, 8])
@@ -755,7 +947,7 @@ def test_a_rejected_embedding_input_backs_off_only_its_entity() -> None:
         deployment_id=uuid4(), entity_ids=(good, bad, other), state=state
     )
     assert refresher.calls == [(good, bad, other), (good,), (bad,), (other,)]
-    assert state.failed == {bad: "identity_profile_heal_failed"}
+    assert state.failed == {bad: "identity_heal_rejected"}
     assert state.report.healed == 2
 
 
@@ -836,7 +1028,7 @@ def test_the_heal_refreshes_one_embedding_batch_at_a_time() -> None:
         third,
     ]
     assert len(set(refresher.call_keys)) == len(refresher.call_keys)
-    assert state.failed == {bad: "identity_profile_heal_failed"}
+    assert state.failed == {bad: "identity_heal_rejected"}
     assert state.report.healed == len(entity_ids) - 1
 
 
@@ -881,7 +1073,7 @@ def test_a_rejected_lone_heal_is_not_asked_twice() -> None:
         deployment_id=uuid4(), entity_ids=(lone,), state=state
     )
     assert len(calls) == 1
-    assert state.failed == {lone: "identity_profile_heal_failed"}
+    assert state.failed == {lone: "identity_heal_rejected"}
 
 
 @pytest.mark.parametrize(
@@ -955,13 +1147,17 @@ def test_a_404_naming_the_model_unknown_is_its_own_outage_code(
 
 @pytest.mark.parametrize(
     ("status_code", "code", "stops"),
-    [(400, "identity_jev_rejected", False), (503, "identity_jev_unavailable", True)],
+    [
+        (400, "identity_jev_rejected", False),
+        (503, "identity_jev_unavailable", True),
+        (404, "identity_jev_model_unknown", True),
+    ],
 )
 def test_a_refused_jev_call_fails_only_its_pair(
     status_code: int, code: str, stops: bool
 ) -> None:
     """§7.3: a refusal of the request (400) fails that pair alone and the run goes on; an
-    outage stops submitting."""
+    outage, including a 404 naming the model unknown, stops submitting."""
     from collections.abc import Mapping
     from typing import Any
     from typing import cast
@@ -980,7 +1176,9 @@ def test_a_refused_jev_call_fails_only_its_pair(
     def script(state: Mapping[str, Any]) -> Any:
         names = {state["entity_a"]["names"][0], state["entity_b"]["names"][0]}
         if "Bad" in names:
-            return ProviderCallError("refused", status_code=status_code)
+            return ProviderCallError(
+                '{"error": {"code": "model_not_found"}}', status_code=status_code
+            )
         return identity_answer(
             choice="insufficient", p_same=0.1, p_different=0.1, p_insufficient=0.8
         )
@@ -1045,7 +1243,7 @@ def test_a_refused_jev_call_fails_only_its_pair(
 
 def test_the_in_flight_check_reads_only_writers_of_this_database() -> None:
     """§4.1: a writer counts only when its backend is connected to this
-    database (or it is a prepared transaction of this database)."""
+    database; prepared transactions are not counted."""
     from rememberstack.spine.identity_convergence import _WRITERS_IN_FLIGHT
 
     sql = " ".join(str(_WRITERS_IN_FLIGHT).split())
@@ -1053,4 +1251,151 @@ def test_the_in_flight_check_reads_only_writers_of_this_database() -> None:
     assert "a.datname = current_database()" in sql
     assert "l.locktype = 'transactionid'" in sql and "l.granted" in sql
     assert "l.pid <> pg_backend_pid()" in sql
-    assert "FROM pg_prepared_xacts WHERE database = current_database()" in sql
+    assert "pg_prepared_xacts" not in sql
+
+
+def test_an_unexpected_call_error_is_raised_after_every_call_in_flight_is_metered() -> (
+    None
+):
+    """§7.3: a programming error from one call stops submissions; the calls
+    already in flight are collected and metered under their call keys first,
+    and the error is returned to be raised after the writes."""
+    from collections.abc import Mapping
+    import time
+    from typing import Any
+    from typing import cast
+    from uuid import uuid4
+
+    from sqlalchemy.engine import Engine
+
+    from rememberstack.adapters.testing import NoopCostMeter
+    from rememberstack.adapters.testing import RecordingSystemOne
+    from rememberstack.spine.identity_convergence import _Root
+    from rememberstack.spine.identity_convergence import _RunState
+    from rememberstack.spine.identity_convergence import IdentityConvergence
+    from rememberstack.spine.identity_convergence import IdentityRunReport
+
+    class _Meter:
+        def __init__(self) -> None:
+            self.keys: list[str] = []
+
+        def record(self, **kwargs: Any) -> None:
+            self.keys.append(kwargs["call_key"])
+
+    def script(state: Mapping[str, Any]) -> Any:
+        names = {state["entity_a"]["names"][0], state["entity_b"]["names"][0]}
+        if "Bug" in names:
+            return RuntimeError("a programming error")
+        time.sleep(0.2)  # still in flight when the error is collected
+        return identity_answer(
+            choice="insufficient", p_same=0.1, p_different=0.1, p_insufficient=0.8
+        )
+
+    jev = RecordingSystemOne(script=script)
+    job = IdentityConvergence(
+        engine=cast(Engine, None),
+        systemone=jev,
+        model="jev-1.14",
+        wire_model="typesafe/jev-1.14",
+        profile_refresher=None,
+        embedding_model="embed",
+        settings=IdentityConvergenceSettings(jev_concurrency=3),
+    )
+    names = ["Bug", "Anna", "Bella", "Cara", "Dora"]
+    ids = {name: uuid4() for name in names}
+    roots = {
+        ids[name]: _Root(
+            entity_id=ids[name],
+            created_at=datetime(2026, 1, 1, tzinfo=UTC),
+            canonical_name=name,
+            profile_summary="p",
+            profile_hash=f"h-{name}",
+            profiled=True,
+            members=(ids[name],),
+        )
+        for name in names
+    }
+    keys = [
+        canonical_pair(ids["Bug"], ids["Anna"]),
+        canonical_pair(ids["Anna"], ids["Bella"]),
+        canonical_pair(ids["Bella"], ids["Cara"]),
+        canonical_pair(ids["Cara"], ids["Dora"]),
+    ]
+    name_of = {value: name for name, value in ids.items()}
+
+    def entity(name: str) -> dict[str, object]:
+        return {"names": [name], "profile": "p", "facts": [], "sources": []}
+
+    meter = _Meter()
+    state = _RunState(
+        report=IdentityRunReport(), meter=NoopCostMeter(), deadline=math.inf
+    )
+    verdicts, failures, stop, raise_after = job._ask(  # pyright: ignore[reportPrivateUsage]
+        keys=keys,
+        roots=roots,
+        states={
+            key: render_state(
+                entity_a=entity(name_of[key[0]]),
+                entity_b=entity(name_of[key[1]]),
+                linking=[],
+            )
+            for key in keys
+        },
+        decision_states={key: f"decision-{index}" for index, key in enumerate(keys)},
+        meter=meter,  # type: ignore[arg-type]
+        state=state,
+    )
+    assert isinstance(raise_after, RuntimeError)
+    assert len(jev.calls) == 3  # the fourth pair is never submitted
+    assert set(verdicts) == set(keys[1:3])  # both in-flight calls were collected
+    assert len(meter.keys) == 2 and len(set(meter.keys)) == 2
+    assert failures == {} and stop is False
+
+
+def test_an_embedder_outage_backs_off_uncounted_and_opens_no_further_heal() -> None:
+    """§4.2 step 2: an embedder outage during a heal is an outage of the run:
+    the chunk's requests record ``identity_heal_unavailable`` (uncounted),
+    the run's outage is set, and no further chunk is healed."""
+    from typing import Any
+    from typing import cast
+    from uuid import uuid4
+
+    from sqlalchemy.engine import Engine
+
+    from rememberstack.adapters.testing import NoopCostMeter
+    from rememberstack.adapters.testing import RecordingSystemOne
+    from rememberstack.model import ProviderCallError
+    from rememberstack.spine.identity_convergence import _RunState
+    from rememberstack.spine.identity_convergence import IdentityConvergence
+    from rememberstack.spine.identity_convergence import IdentityRunReport
+    from rememberstack.spine.profile_refresher import PROFILE_EMBED_BATCH_SIZE
+
+    calls: list[tuple[Any, ...]] = []
+
+    class _Down:
+        def refresh_many(self, **kwargs: Any) -> Any:
+            calls.append(tuple(kwargs["entity_ids"]))
+            raise ProviderCallError("embedder down", status_code=503)
+
+    job = IdentityConvergence(
+        engine=cast(Engine, None),
+        systemone=RecordingSystemOne(script=lambda state: None),  # type: ignore[arg-type,return-value]
+        model="jev-1.14",
+        wire_model="typesafe/jev-1.14",
+        profile_refresher=_Down(),  # type: ignore[arg-type]
+        embedding_model="embed",
+        settings=IdentityConvergenceSettings(),
+    )
+    state = _RunState(
+        report=IdentityRunReport(), meter=NoopCostMeter(), deadline=math.inf
+    )
+    entity_ids = tuple(uuid4() for _ in range(PROFILE_EMBED_BATCH_SIZE + 1))
+    state.taken.update(entity_ids)
+    job._heal(  # pyright: ignore[reportPrivateUsage]
+        deployment_id=uuid4(), entity_ids=entity_ids, state=state
+    )
+    assert calls == [entity_ids[:PROFILE_EMBED_BATCH_SIZE]]  # no second chunk
+    assert state.outage == "identity_heal_unavailable"
+    assert state.failed == dict.fromkeys(
+        entity_ids[:PROFILE_EMBED_BATCH_SIZE], "identity_heal_unavailable"
+    )

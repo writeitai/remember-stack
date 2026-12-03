@@ -1387,6 +1387,20 @@ class SelfHostProfile:
         p1_index.configure_channels(
             deployment_id=self._settings.deployment_id, include_entity=True
         )
+        from rememberstack.spine.identity_convergence import (  # noqa: PLC0415
+            IdentityConvergenceSettings,
+        )
+        from rememberstack.spine.identity_convergence import (  # noqa: PLC0415
+            prepare_identity_convergence,
+        )
+
+        # D166 §9: retire the queue's identity items, re-arm stranded work and
+        # seed a changed generation, after the profiles above are published.
+        prepare_identity_convergence(
+            engine=self._engine,
+            deployment_id=self._settings.deployment_id,
+            settings=IdentityConvergenceSettings.model_validate({}),
+        )
         self.seed_corpus_work()
 
     def api(self, *, ingest_scope_routes: Collection[tuple[str, str]] = ()) -> FastAPI:

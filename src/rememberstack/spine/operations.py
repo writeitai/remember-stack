@@ -23,7 +23,8 @@ from rememberstack.model import PoisonTargetReport
 from rememberstack.model import ProjectionSnapshotState
 from rememberstack.model.operations import IdentityConvergenceStatus
 from rememberstack.model.operations import ProcessingLayersReport
-from rememberstack.spine.identity_convergence import IDENTITY_BACKLOG
+from rememberstack.spine.identity_convergence import identity_status_on
+from rememberstack.spine.identity_convergence import IdentityConvergenceSettings
 from rememberstack.spine.lifecycle import CURRENCY_CACHE_MISMATCH_SQL
 from rememberstack.spine.processing_layers import layer_states_on
 
@@ -43,10 +44,21 @@ class OperationalSettings(BaseSettings):
 class OperationalCatalog:
     """Build a coherent deployment report without a dashboard or control plane."""
 
-    def __init__(self, *, engine: Engine, settings: OperationalSettings) -> None:
-        """Bind an engine and the single explicit sample bound."""
+    def __init__(
+        self,
+        *,
+        engine: Engine,
+        settings: OperationalSettings,
+        identity_settings: IdentityConvergenceSettings,
+    ) -> None:
+        """Bind an engine, the single explicit sample bound and the identity settings.
+
+        The identity settings give this process's convergence generation and
+        the thresholds the current guard refusals are read under (D166 §10).
+        """
         self._engine = engine
         self._settings = settings
+        self._identity_settings = identity_settings
 
     def inspect(self, *, deployment_id: UUID) -> OperationalReport:
         """Return aggregate truth plus bounded evidence in one repeatable-read view."""
@@ -80,7 +92,11 @@ class OperationalCatalog:
                 f"{row['layer']}_{row['kind']}": int(row["count"])
                 for row in connection.execute(_LAYER_GAPS, parameters).mappings()
             }
-            identity = connection.execute(IDENTITY_BACKLOG, parameters).mappings().one()
+            identity = identity_status_on(
+                connection=connection,
+                deployment_id=deployment_id,
+                settings=self._identity_settings,
+            )
         return OperationalReport(
             deployment_id=deployment_id,
             generated_at=generated_at,
@@ -92,11 +108,19 @@ class OperationalCatalog:
             processing_layers=ProcessingLayersReport(
                 claims=states.claims, facts=states.facts, gaps=gaps
             ),
-            identity_convergence=IdentityConvergenceStatus(
-                requests=identity["requests"],
-                due=identity["due"],
-                parked=identity["parked"],
-                oldest_request_age_s=identity["oldest_age_s"],
+            identity_convergence=IdentityConvergenceStatus.model_validate(
+                {
+                    "requests": identity.requests,
+                    "oldest_request_age_s": identity.oldest_age_s,
+                    "remaining": identity.remaining,
+                    "error_codes": identity.error_codes,
+                    "generation": {
+                        "target": identity.generation.target,
+                        "seeded_at": identity.generation.seeded_at,
+                        "this_process": identity.generation.this_process,
+                    },
+                    "current_guard_refusals": identity.current_guard_refusals,
+                }
             ),
         )
 

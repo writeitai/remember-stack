@@ -143,3 +143,94 @@ def test_ops_converge_identities_refuses_while_the_facts_layer_is_off(
     assert "identity_convergence_held" in captured.err
     assert "REMEMBERSTACK_SELFHOST_FACTS_LAYER=true" in captured.err
     assert engine.disposed
+
+
+def test_ops_converge_identities_refuses_a_generation_mismatch(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """D166 §10: when this process's generation is not the recorded target the
+    command refuses before releasing or taking any request, prints the report
+    with ``stopped_because = generation_mismatch`` and the generation, and
+    exits non-zero."""
+    from types import SimpleNamespace
+
+    from rememberstack.profiles import selfhost as selfhost_module
+    from rememberstack.spine import identity_convergence as convergence_module
+    from rememberstack.spine.identity_convergence import IdentityGenerationStatus
+    from rememberstack.spine.identity_convergence import IdentityStatus
+    from rememberstack.spine.identity_convergence import OUTCOMES
+
+    engine = _Engine()
+    monkeypatch.setenv("REMEMBERSTACK_INTERNAL_OPS", "1")
+    monkeypatch.setattr(settings_module, "load_database_settings", lambda: _Settings())
+    monkeypatch.setattr(sqlalchemy, "create_engine", lambda _url: engine)
+    monkeypatch.setattr(
+        convergence_module, "identity_convergence_held", lambda **_: False
+    )
+
+    class _Convergence:
+        def status(self, *, deployment_id: UUID) -> IdentityStatus:
+            del deployment_id
+            nothing = {"unparked": 0, "parked": 0}
+            return IdentityStatus(
+                requests=3,
+                oldest_age_s=1.0,
+                remaining={
+                    "requests": {"unparked": 3, "parked": 0},
+                    "consolidation_items": dict(nothing),
+                    "requested_reversals": dict(nothing),
+                    "repairs": dict(nothing),
+                },
+                error_codes={},
+                generation=IdentityGenerationStatus(
+                    target="the-target", seeded_at=None, this_process="an-older-process"
+                ),
+                current_guard_refusals={"hub": 0, "closure": 0},
+                outcomes=dict.fromkeys(OUTCOMES, 0),
+            )
+
+        def release_parked(self, **_: object) -> int:
+            raise AssertionError("a mismatched generation releases nothing")
+
+        def run(self, **_: object) -> None:
+            raise AssertionError("a mismatched generation takes no request")
+
+    class _Profile:
+        def identity_convergence(self) -> _Convergence:
+            return _Convergence()
+
+        def close(self) -> None:
+            pass
+
+    monkeypatch.setattr(
+        selfhost_module.EngineSettings,
+        "from_env",
+        lambda: SimpleNamespace(
+            deployment=SimpleNamespace(deployment_id=_DEPLOYMENT_ID)
+        ),
+    )
+    monkeypatch.setattr(
+        selfhost_module.SelfHostProfile, "from_settings", lambda _settings: _Profile()
+    )
+    result = cli_main(
+        [
+            "ops",
+            "converge-identities",
+            "--deployment",
+            str(_DEPLOYMENT_ID),
+            "--until-settled",
+            "--retry-parked",
+        ]
+    )
+    assert result == 1
+    report = json.loads(capsys.readouterr().out)
+    assert report["stopped_because"] == "generation_mismatch"
+    assert report["settled"] is False
+    assert report["generation"] == {
+        "target": "the-target",
+        "seeded_at": None,
+        "this_process": "an-older-process",
+    }
+    assert report["released_parked"] == 0 and report["runs"] == 0
+    assert report["remaining"]["requests"] == {"unparked": 3, "parked": 0}
+    assert engine.disposed
