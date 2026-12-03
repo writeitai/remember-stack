@@ -116,14 +116,13 @@ its processing before the expensive work starts. If the hold is refused,
 the document waits unprocessed; it has not failed. When you add credit or
 raise the limit, processing continues.
 
-**The project itself.** An active project needs a hold for the rest of the
-current UTC day, placed at the start of each day. If the balance or a cap
-cannot cover it, the project is parked:
+**The project itself.** A funded project needs a storage hold for the rest
+of the current UTC day. If the balance or a cap cannot cover it, the
+project is parked:
 
 - no new work starts: new documents wait unprocessed, and nothing fails;
 - every memory read stops too, including the document list, with `423`;
   only readiness, deployment information and `/healthz` still answer;
-- the active-project charge stops at the same moment;
 - your data, keys and hostname are kept.
 
 When a purchase or a higher limit makes the next hold possible, the project
@@ -135,7 +134,8 @@ after the purchase; until then reads get `dispatch_parked:PROJECT_PARKED`.
 the storage it will add. If a project's daily storage measurement is
 missing for 48 hours, the project stops accepting data that would grow its
 storage until measurement resumes; reads continue while the balance and
-caps allow. You are not charged for that period.
+caps allow. Storage charges require a verified measurement for the
+covered period.
 
 ### Provider-cost safeguard
 
