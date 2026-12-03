@@ -829,10 +829,17 @@ convergence to merge later
 ([analysis](../analysis/conservative_recognition_split_early_merge_late.md#9-locomo-qualification)).
 Full-v47 cannot measure it: Full-v47 pins the pre-D163 query-surface manifest,
 pins `document-t0-v1`, and has no convergence settle step. The qualification
-therefore runs under the first protocol identity that pins the current D163
-surface, D166's settle step with the convergence job and auto-merge enabled
-(§5.1), and D167's recognition identity. D167 defines no protocol without the
-settle step.
+therefore runs under D167's protocol identity: the bump after D166's own
+identity, which keeps D166's pins (the current D163 surface, the settle step of
+§5.1 with the convergence job and auto-merge enabled, and the identity
+bindings) and adds D167's recognition identity. D166's identity is never
+scored; its gate is replay qualification. The single paid `conv-42` run for
+both decisions happens on D167's identity, after D167's implementation has
+landed. D167 defines no protocol without the settle step.
+
+**Settled means settled.** Answering waits for the identity settlement of
+§5.1: the pinned `--max-wait-s`, and a result with `settled = true`, no parked
+requests and no stop reason, by D166's definition of settled.
 
 **What the protocol pins for recognition.** `E3_NORMALIZER_VERSION` does not
 change under D167, so the stage component versions alone cannot fingerprint
@@ -870,15 +877,20 @@ It passes when all of these hold:
    none of those is caused by identity (an unmerged fragment, a wrong merge, or
    a fact split across fragments);
 3. each `conv-42` speaker is exactly one active entity after settle, no merge
-   joins two people, and no current guard refusal (D166 §8.3's query) involves a
-   speaker; and
+   joins two people, and no current guard refusal (D166 §8.3's query: a
+   current `guard_refused` outcome, a pair a hub or closure guard tripped that
+   stayed below `guarded_merge_accept`) involves a speaker.
+   `guard_merged` pairs (a guard tripped, merged at the stricter bar) are
+   reported, not gated; and
 4. the D22 same-name canaries stay at zero false merges.
 
 The run also reports active entities before and after settle, merges applied,
-the `recognition_basis` distribution, Jev T4 call count and latency, and spend
-by tier. A failure blocks merging the D167 implementation; it is fixed by a
-reviewed design change and a fresh run. The paid run needs the usual explicit
-authorization of revision, call budget and spend ceiling.
+guard refusals by kind, the `recognition_basis` distribution, Jev T4 and
+identity call counts, latency and any rate-limit backoff under their combined
+load on one key, and spend by tier. A failure is a defect in the shipped
+system: it is fixed by a reviewed design or code change and a fresh run, never
+by a switch back to match-biased recognition. The paid run needs the usual
+explicit authorization of revision, call budget and spend ceiling.
 
 ## 9. State and failure rules
 

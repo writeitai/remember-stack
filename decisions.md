@@ -9356,11 +9356,37 @@ retirement; fact consolidation after merges. Jev latency remains to be measured.
 > binding contract, while the decision it is derived from keeps its stored actor value
 > `decided_by = 'human'`, which D166 defines as an explicit decision recorded by a
 > principal (an agent, an operator or a user).
+>
+> **Alignment with D166 slices 1–2 (2026-12-02/03).** The recognition cut lands after
+> D166's calibration harness and its auto-merge flip with fact consolidation
+> (D166 slices 5 and 6).
+> D166's LoCoMo protocol identity (settle step, identity bindings, auto-merge on)
+> lands with or before its auto-merge flip and is never scored; replay
+> qualification is its gate. D167 adds one more protocol bump for its own
+> recognition bindings, and the single paid `conv-42` run happens on that final
+> D167 identity, compared with 182/191.
+> Settled means `settled = true`, zero parked requests and
+> `stopped_because = null` under a pinned `--max-wait-s`. Following the owner's
+> autonomy direction there is no review queue: D166 slice 2 decides
+> guard-refused pairs at the stricter threshold `guarded_merge_accept` (unset until its
+> calibration passes, so such pairs stay separate) and records each outcome in the
+> pair decision log, redefines the stored actor and basis value `human` as an
+> explicit decision recorded by a principal, and lands the shared `jev-1.14`
+> release mapping. A missing or
+> unsafe System One route refuses the profile at build. Recognition classifies
+> Jev failures with D166's `jev_unavailable` after separating accounting and
+> invalid-answer failures: an outage takes dependency backoff, and a
+> 400/413/422 refusal fails the normalize item non-retryably and visibly; no
+> failure mints. The owner lifted hosted gates, so
+> D167 ships without holds or kill switches. The clauses below are updated to
+> match.
 
 **Status:** accepted 2026-11-30 (owner direction), binding when merged.
 **Date:** 2026-11-30.
 **Depends on:** D166 (periodic identity convergence). D167's implementation does
-not ship before D166's convergence job and LoCoMo settle step are on `main`.
+not ship before D166's merge fact consolidation, its auto-merge flip and the
+labelled fixture and Wilson harness its calibration reuses (D166 slices 3, 5
+and 6) are on `main`.
 
 **Decision.** When recognition (the per-mention identity decision made during
 ingestion) is unsure, it creates a new, ordinary, merge-eligible entity instead
@@ -9428,17 +9454,19 @@ merges them; text channels are unaffected. LoCoMo answers only after D166's
 settle step. Recognition makes fewer and cheaper provider calls; convergence
 work grows with the number of mints. Jev becomes a required provider for every
 deployment, through the existing D126 port, routing and ZDR rules; an
-OpenRouter key suffices. A Jev outage never mints or matches: the error
-propagates and the normalize work item takes the work ledger's existing
-dependency-unavailable retry path (the adapter attaches HTTP status codes so
-429/5xx/529 rejections are recognized, as connection failures already are).
-T4 requests a versioned Jev release pinned in the resolver configuration
-(starting Jev 1.14; the providers document no requestable dated ID) and
-records the served model ID in every decision; a release change is a new
-resolver generation with a new calibration. Existing decisions and
-over-merged entities are not changed; their repair is fresh re-ingestion into
-a new deployment, gated by the owner, and no re-recognition machinery is
-designed. D166 owns merge-triggered consolidation of the survivor's facts
+OpenRouter key suffices, and a missing or unsafe route refuses the profile at
+build. A Jev outage never mints or matches: the error propagates and the
+normalize work item takes the work ledger's existing dependency-unavailable
+retry path. Failures are classified as in D166: accounting failures are
+non-retryable, invalid answers retry, and `jev_unavailable` separates outages
+(dependency backoff) from 400/413/422 refusals, which fail the normalize item
+non-retryably with code `recognition_jev_refused`. T4
+requests the versioned Jev release that D166 also pins (starting Jev 1.14; the
+providers document no requestable dated ID) and records the served model ID in
+every decision; a release change is a new resolver generation with a new
+calibration. Existing decisions and over-merged entities are not changed;
+their repair is fresh re-ingestion into a new deployment, and no
+re-recognition machinery is designed. D166 owns merge-triggered consolidation of the survivor's facts
 through the existing fact adjudication. Its hub guard counts distinct
 documents per root, its closure guard fires only when both closures are large,
 and absorption is star-shaped (at most one merge per connected component of
@@ -9461,8 +9489,10 @@ first mention of each name in changed content of an existing lineage pays one
 recognition instead of a v1 replay.
 
 **Qualification.** A fresh `conv-42` LoCoMo ingestion on the D166-plus-D167
-revision, under a new protocol identity that pins the D163 surface, D166's
-settle step with auto-merge on, and recognition through readiness
+revision, under D167's final protocol identity: the bump after D166's own
+(never-scored) identity, keeping its pins (the D163 surface, the settle step
+with auto-merge on, the identity bindings) and adding recognition through
+readiness
 (`document-t0-v2`, `resolver_version`, `t4_match_accept`, the pinned Jev
 release). It is answered and judged with the published run's settings
 (`openai/gpt-6-luna-pro`, high reasoning, `k=50`, `candidate_k=200`) and
@@ -9470,10 +9500,13 @@ compared with the `conv-42` subset of the published
 Full-v45-ingestion/Full-v46-answering result (external run record,
 2026-11-16: 182 of 199 native-judge, 191 of 199 Mem0-style). It must reach at
 least 182 native and at least 191 Mem0-style correct answers; no newly wrong
-answer under either judge may be caused by identity; each speaker must be one
-entity after settle with no current hub- or closure-guard refusal (D166 §8.3);
-and the D22
-same-name canaries must hold. A failure blocks merging the implementation.
+answer under either judge may be caused by identity; the settle step must
+report `settled = true` with zero parked requests and `stopped_because = null`
+under the pinned `--max-wait-s`; each
+speaker must be one entity after settle with no current guard refusal (D166
+§8.3's query); and the D22 same-name canaries must hold. A
+failure is a defect fixed forward by a reviewed change and a fresh run; there is
+no switch back to match bias.
 
 **Rejected.** Keep match bias and make convergence stricter (convergence
 cannot undo recognition matches); generative T4 with a confidence threshold

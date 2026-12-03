@@ -293,7 +293,7 @@ below the threshold is not a match at all; it is a `t4_unsure` mint.
 The primary-key prefix makes the lemma-locked lookup bounded to this document
 and canonical lemma. Replay is allowed only when exactly one active binding
 row with `recorded_contract` `document-t0-v2` or `explicit` exists and that row
-has a valid anchor source (see "Which rows count" below). An explicit re-decision
+has a valid anchor source (see "Which rows count" below). An explicit decision
 or any v2 decision for a second same-name entity creates another counted row
 and therefore a durable conflict. Supersession never erases a membership row: retaining a known
 split can only disable the optimization, not cause a false replay.
@@ -345,8 +345,8 @@ through `live_binding_rows`), and by the setup rebuild
 
 | Decision | `recorded_contract` | Anchors the row? |
 |---|---|---|
-| `decided_by = 'human'` (an explicit decision recorded by a principal: re-decision, unmerge restore) with a `document_t0` coordinate of any contract | `explicit`, at that coordinate | no |
-| `decided_by = 'human'` without a coordinate (pre-D102) | not written by the trigger (it has no document/lemma); setup and the v1 → v2 explicit pass expand it conservatively over the entity's canonical aliases in the mention's document, as D102's rebuild does, as `explicit` | no |
+| `decided_by = 'human'`: an explicit decision recorded by a principal (the snapshot replay of an unmerge, including one a `keep_apart` pair decision triggers, [D166 §8.4](periodic_identity_convergence_design.md#84-explicit-decisions)) with a `document_t0` coordinate of any contract | `explicit`, at that coordinate | no |
+| `decided_by = 'human'` without a coordinate (pre-D102 rows) | not written by the trigger (it has no document/lemma); setup and the v1 → v2 explicit pass expand it conservatively over the entity's canonical aliases in the mention's document, as D102's rebuild does, as `explicit` | no |
 | automatic, `document_t0.contract = 'document-t0-v2'` | `document-t0-v2` | yes when `recognition_basis` is `t3_match`, `t4_match`, `mint_no_candidates`, `mint_names_only`, `t4_new` or `t4_unsure`; never for `document_replay` |
 | automatic, `document_t0.contract = 'document-t0-v1'` (written by the previous release during a rolling upgrade, D160, or historical) | `document-t0-v1` | the D102 rule: `T4_small` and not new |
 | automatic, no `document_t0` coordinate (pre-D102) | not written by the trigger; the setup rebuild's conservative alias expansion writes `document-t0-v1` | no |
@@ -367,7 +367,7 @@ explicit`, and is never lowered. Anchors follow the contract:
   v2 or explicit row's anchor;
 - when the contract rises from v1, a v1 anchor is cleared rather than carried
   into a counted row;
-- an explicit write keeps an existing v2 anchor, because an explicit caller re-affirming an
+- an explicit write keeps an existing v2 anchor, because a principal re-affirming an
   entity in the document does not withdraw the document's decision. The live-lineage rebuild selects live
 decisions of all three kinds, not only v1, and inserts each row with its
 derived contract, so unarchive and version removal never erase v2 or explicit
@@ -478,9 +478,15 @@ resolver configuration stores the release in route-independent form,
 `tier_config`; switching `REMEMBERSTACK_TYPESAFE_ROUTE` therefore never changes
 the resolver definition. The resolver passes that release through
 `SystemOnePort.evaluate(model=…)` and stays route-agnostic. The System One
-adapter, which knows its route, sends the documented wire ID for it: `jev-X.Y`
-becomes `jev-X.Y.0` on the direct TypeSafe route and `typesafe/jev-X.Y` on
-OpenRouter (neither provider documents a requestable dated ID). The shared
+adapter, which knows its route, sends that route's wire ID for it (for Jev
+1.14, `jev-1.14.0` on the direct TypeSafe route and `typesafe/jev-1.14` on
+OpenRouter; neither provider documents a requestable dated ID). The mapping is
+the one `TypeSafeSystemOneClient` keeps for D166's identity job, whose own pin
+(`IdentityConvergenceSettings.jev_release`) defaults to the same `jev-1.14`, so
+one release answers both identity decisions; a release the mapping does not
+know refuses the profile at build. Recognition keeps its release in the
+resolver generation rather than reading the identity setting, because
+`t4_match_accept` is calibrated against it. The shared
 `REMEMBERSTACK_TYPESAFE_MODEL` setting governs fact adjudication only. Every
 decision records the served model ID that the provider returns. Changing the
 release is a new resolver generation and requires a new D22 calibration
@@ -495,6 +501,19 @@ whichever fact adjudication engine is selected. `systemone_backup` and its
 settings describe fact adjudication only, because recognition never uses the
 backup (below).
 
+**Profile build.** Recognition is on the ingestion path, so the self-host
+profile validates the primary System One route whichever fact adjudication
+engine is selected (`validate_systemone_routing` over the checked
+`TypeSafeSettings` with no backup: route, zero-data-retention rules and the
+deployment's OpenRouter settings) and refuses to build when it fails, before it
+serves readiness or takes a task; the D166 plan makes the same refusal for the
+identity job. The `openai_decisions` backup and prompt fallback are checked only
+for the `jev` fact engine, because only fact adjudication uses them. The
+`normalize_relations` handler constructs its own primary
+`TypeSafeSystemOneClient` from those checked settings (never the backup
+wrapper), as the identity job does; the route's API key is checked when the
+client is constructed.
+
 **Validation.** The answer is valid only when all of these hold, the same
 checks as D166's identity question
 ([§7.2](periodic_identity_convergence_design.md#72-question)): the chosen
@@ -505,19 +524,46 @@ supplied options, no more and no fewer; every probability is finite and in
 tolerance. Anything else is an invalid provider response: a visible,
 retryable worker failure, never a silent mint or match.
 
-**Outages.** A System One outage never mints. The resolver lets the provider
-error propagate, and the normalize work item takes the work ledger's existing
-dependency-unavailable retry path (`_dependency_unavailable` in
-`workers/base.py`, then the jittered dependency backoff): the attempt is
-retried later, its claim and normalization output are kept, and exhausted
-attempts reach the DLQ, where they stay replayable. Already-recognized
-references of the claim are not recognized again on retry (§3.3.4). For every
-transient failure to be recognized on that path, the adapter attaches the HTTP
-`status_code` to every `TypeSafeProviderError` it raises for a response of 400
-or above, as the native Decisions adapter already does, so the worker's
-`_TRANSIENT_HTTP_STATUS` set (408, 429, 5xx including 520–524, 529) applies;
-connection failures and timeouts are recognized by their chained transport
-cause. **Recognition uses the primary Jev client only**, as D166's identity
+**Failures.** A failed T4 call never becomes a mint or a match. The resolver
+classifies it in this order, the same order D166's identity job uses
+([D166 §7.3](periodic_identity_convergence_design.md#73-provider-routing-and-metering)):
+
+1. **Accounting failure** (`ProviderAccountingError`): non-retryable, exactly as
+   in every other paid stage, so a call whose cost cannot be recorded is never
+   repeated and paid twice.
+2. **Invalid answer** (`ProviderInvalidResponseError`, or an answer that fails
+   the validation above): a visible, retryable worker failure.
+3. Any other `ProviderCallError` is classified with D166's `jev_unavailable`
+   rule and its `JEV_REQUEST_REFUSALS` set (400, 413, 422) in
+   `spine/identity_convergence.py`. The adapter attaches the HTTP
+   `status_code` to every error it raises for a response of 400 or above.
+   - **Outage**: no status (a connection failure or timeout after the
+     client's retries) or any status outside 400/413/422, including 408, 429,
+     5xx, 529 and the deployment-wide 401, 402, 403 and 404. The resolver
+     raises a typed System One outage error that subclasses
+     `ProviderCallError`, so it keeps the original `usage` (metered by the
+     worker boundary) and `status_code`, and that the worker's
+     `_dependency_unavailable` recognizes. The normalize work item takes the
+     work ledger's dependency-unavailable retry path (jittered dependency
+     backoff): the attempt is retried later, its claim and normalization output
+     are kept, and exhausted attempts reach the DLQ, where they stay
+     replayable.
+   - **Refusal** (400, 413 or 422): the provider rejected this request's
+     content. Retrying the same state cannot help, so the resolver raises a
+     typed non-retryable refusal error (also a `ProviderCallError` subclass,
+     with D158 error code `recognition_jev_refused`). The normalize work item
+     fails visibly to the DLQ and is replayable once the cause is fixed. It is
+     deliberately not turned into a mint: a refusal that is really
+     deployment-wide (a release ID the route rejects, a question-schema
+     defect) would otherwise degrade every ambiguous mention silently into a
+     fragment that D166 could not repair either, because its own calls would
+     be refused the same way. The state is bounded (candidate, alias and fact
+     caps), so a genuine per-mention refusal is not expected.
+
+Already-recognized references of the claim are not recognized again on retry or
+replay (§3.3.4).
+
+**Recognition uses the primary Jev client only**, as D166's identity
 job does ([D166 §7.3](periodic_identity_convergence_design.md#73-provider-routing-and-metering)):
 the resolver is composed with `TypeSafeSystemOneClient` itself, never with the
 `AvailabilityFallbackSystemOne` wrapper, so D126's opt-in `openai_decisions`
@@ -894,10 +940,17 @@ cannot exercise it.
 
 Calibration set and rule (starting values, recorded with the served Jev model):
 
-- at least 200 labelled pairs, of which at least 60 are `same` and at least
-  100 are hard `different` (same or similar name, different referent), plus at
-  least 50 multi-candidate snapshots; private deployments may add their own
-  labels;
+- at least 300 labelled cases, of which at least 150 are `same` (a pair, or a
+  multi-candidate snapshot whose correct entity is among the candidates) and
+  at least 100 are hard `different` (same or similar name, different
+  referent), and at least 50 are multi-candidate snapshots; private
+  deployments may add their own labels. The sizing follows from the bound: the
+  95% Wilson lower bound on precision for *n* committed matches with no false
+  match is *n* / (*n* + 1.96²), which reaches 0.97 only at *n* ≥ 125 (with one
+  false match, *n* ≥ 185). Precision is measured over committed matches, and a
+  threshold of 0.90 or more leaves some true `same` cases below it, so 150
+  `same` cases is the smallest set that can qualify, with headroom only when
+  no committed match is false. These sizes match D166's calibration set;
 - `t4_match_accept` is the smallest threshold at which the Wilson 95% lower
   bound on recognition match precision (committed matches that are correct)
   is at least 0.97 and no hard canary (§8) is falsely matched. If no threshold
@@ -1212,16 +1265,16 @@ Minimum rows:
 | T4 System One question | one Jev `Choice` over the §3.2 state; options are the selectable candidate handles, `NEW` and `UNSURE`; valid only with a supplied chosen option and a distribution over exactly the supplied options, each finite in [0, 1], summing to one within tolerance, with the chosen option the argmax; anything else is an invalid provider response |
 | T4 decision rule | `p = probabilities[choice]`; `match` only for a selectable candidate with `p ≥ ResolutionThresholds.t4_match_accept` (starting 0.90); `p` is stored as the decision confidence; otherwise mint with `t4_new` or `t4_unsure`; no tie rule, no generative fallback |
 | names-only rule | when no candidate has a non-empty profile description or salient fact, mint with `mint_names_only`; no T3 embedding and no System One call |
-| composition | the `normalize_relations` handler always receives a `SystemOnePort` for T4, built and routing/ZDR-checked as in D126 even when fact adjudication uses the `prompt` engine |
-| T4 model | route-independent `t4_release` (starting `jev-1.14`) in `resolver_versions.tier_config`; the resolver passes it through `SystemOnePort`; the adapter maps it to `jev-X.Y.0` (direct) or `typesafe/jev-X.Y` (OpenRouter); never an alias; the served model ID is recorded in every T4 decision; readiness `entity_resolution` reports the release, with `resolver_version` and `t4_match_accept`, and `systemone_route` (when not `typesafe`) is emitted whichever fact engine is selected, while `systemone_backup*` describes fact adjudication only |
-| T4 outage | the resolver uses the primary `TypeSafeSystemOneClient` only, never the `openai_decisions` backup; System One errors propagate; the adapter sets `status_code` on every HTTP ≥ 400 error so the worker classifies 408/429/5xx/520–524/529 as dependency-unavailable, as it already does for connection failures and timeouts; dependency backoff; no mint, no match, no generative fallback |
+| composition | profile build validates the primary System One route (route, ZDR, OpenRouter settings; no backup) whichever fact engine is selected and refuses to build on failure; the `normalize_relations` handler constructs a primary `TypeSafeSystemOneClient` from the checked settings, never the backup wrapper; the API key is checked at client construction |
+| T4 model | route-independent `t4_release` (starting `jev-1.14`, the same pinned release as D166's identity job) in `resolver_versions.tier_config`; the resolver passes it through `SystemOnePort`; the adapter maps it with `TypeSafeSystemOneClient.wire_model_id` (shared with D166) to `jev-X.Y.0` (direct) or `typesafe/jev-X.Y` (OpenRouter); never an alias; the served model ID is recorded in every T4 decision; readiness `entity_resolution` reports the release, with `resolver_version` and `t4_match_accept`, and `systemone_route` (when not `typesafe`) is emitted whichever fact engine is selected, while `systemone_backup*` describes fact adjudication only |
+| T4 failures | the resolver uses the primary `TypeSafeSystemOneClient` only, never the `openai_decisions` backup; `ProviderAccountingError` is non-retryable; `ProviderInvalidResponseError` is a retryable invalid answer; any other `ProviderCallError` is classified by D166's `jev_unavailable`: an outage raises a typed `ProviderCallError` subclass that `_dependency_unavailable` recognizes (dependency backoff), a 400/413/422 refusal raises a typed non-retryable `ProviderCallError` subclass with code `recognition_jev_refused` (DLQ, replayable); no failure mints, matches or falls back to a generative call |
 | retry idempotency | `resolve` takes an optional recognition coordinate (normalizer generation, output coordinate, `normalized_at`, published-in-this-attempt); with it, `mention_id` = UUIDv5 over deployment, claim, generation and coordinate, and unless this attempt published the normalization the first lemma-locked transaction looks up a live decision for that id with `decided_at >= normalized_at` (partition-pruned) and returns it with no provider call; the second, post-T3/T4 transaction repeats that lookup under the lemma lock before writing and returns a decision that committed meanwhile; without it, `uuid4` and no lookup (§3.3.4) |
 | provider-free decisions | `document_replay`, `mint_no_candidates` and `mint_names_only` commit in the first lemma-locked transaction; only T3/T4 use the unlocked two-transaction path |
 | document-local binding | primary key `(deployment_id, doc_id, canonical_lemma, entity_id)` plus `recorded_contract`; the trigger, live-lineage rebuild and setup rebuild share the §3.1.2 derivation table; the contract only rises v1 < v2 < explicit; only v2/explicit rows replay or conflict; one active counted row with a current v2 anchor authorizes, zero/conflict fails to the global cascade |
 | decision snapshot | retain candidate evidence/completeness and input digest; D151 matches follow an active canonical target, while creation rechecks candidate/local identity sets under the lemma lock |
 | resolution decision features | every decision stamps `document-t0-v2`, `doc_id`, canonical lemma and one `recognition_basis`; T4 also retains candidate completeness/order, every T3 score/gate, selectability, chosen option, full probability distribution, threshold and serving Jev model, plus one bounded T3 outcome reason; no provisional authority |
 | document-local T0 decision | normal mention plus method `T0`, `is_new_entity=false`, the source decision's confidence, `recognition_basis=document_replay`, document contract/coordinate and source decision id; no T1/T2, embedding, or System One call |
-| review/re-decision and unmerge restore | use the same binding writer for the decision's document/canonical lemma/entity; an explicit split creates its conflict row before commit; merge status filtering and unmerge reactivation remain fail-closed |
+| unmerge restore (including one a `keep_apart` pair decision triggers) | use the same binding writer for the decision's document/canonical lemma/entity; an explicit split creates its conflict row before commit; merge status filtering and unmerge reactivation remain fail-closed |
 | resolution decision method | `T4_small` remains the method value for the T4 tier; features name the engine (`jev`) and serving model, and `resolver_version` distinguishes D99 pairwise, D100 generative and D167 Jev rows; provider-free mints record `T0`; retain `T4_frontier` only for historical readability |
 | `resolution_exclusions` | recognition writes none; D166 writes `pair_different` rows from Jev `different` verdicts; explicit pair decisions (`decide_pair(keep_apart)`) and unmerge write `human` rows (explicit decisions recorded by a principal); historical D99/D100 automatic rows keep their existing basis/effectiveness |
 | T3 upsert | embed name+profile (+ salient facts) when they exist |
@@ -1325,7 +1378,7 @@ generations are abandoned, not dual-run. Sequencing:
   root; retirement, source archive and forget remain checked.
 - Archive and forget remove document bindings; clearing readiness disables replay; rebuild
   restores rows with their recorded contract and keeps explicit memberships.
-- Explicit re-decision/unmerge restore writes binding membership before it can
+- An unmerge restore (including one a `keep_apart` pair decision triggers) writes binding membership before it can
   expose a split; version removal or lineage archive clears the document's
   bindings so reingest cannot reuse archived evidence.
 - T4 sees every candidate jointly; candidates without profile evidence are
@@ -1343,9 +1396,12 @@ generations are abandoned, not dual-run. Sequencing:
   away from one, or a chosen option that is not the argmax is an invalid
   provider response and retries visibly; a provider failure never becomes a
   mint or a match. The committed confidence equals `probabilities[choice]`.
-- A System One connection failure, timeout, or HTTP 408/429/5xx/520–524/529
+- A System One connection failure, timeout, or HTTP 401/402/403/404/408/429/5xx/529
   rejection fails the normalize attempt as dependency-unavailable (dependency
-  backoff) and keeps the claim's normalization output. When the claim's third
+  backoff), keeps the claim's normalization output and meters any usage the
+  error carries. An HTTP 400, 413 or 422 refusal fails the item non-retryably
+  with code `recognition_jev_refused` and creates no entity. An accounting
+  failure is non-retryable; an invalid answer is a retryable worker failure. When the claim's third
   reference fails after two committed, the retry returns the two committed
   decisions without provider calls or new rows and recognizes only the third:
   the retried attempt creates no duplicate entity, also in a same-name conflict
@@ -1358,6 +1414,11 @@ generations are abandoned, not dual-run. Sequencing:
   recorded. Readiness reports `entity_resolution`, `resolver_version`,
   `t4_match_accept` and `systemone_route` (when not `typesafe`) with either
   fact engine; `systemone_backup*` reflects fact adjudication only.
+- A missing or unsafe System One route (for example the direct TypeSafe route
+  under zero data retention) refuses the self-host profile at build, whichever
+  fact engine is selected.
+- The D166 hub guard's distinct-document count is unchanged by the
+  `recorded_contract` column: it reads every binding row.
 - The binding trigger, live-lineage rebuild and setup rebuild produce the same
   rows and `recorded_contract` for the same decisions; an explicit decision raises
   a v1 or v2 row to `explicit` and never lowers it; unarchive keeps v2, explicit and
