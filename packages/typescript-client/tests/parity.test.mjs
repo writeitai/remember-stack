@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import {readFileSync,mkdtempSync,writeFileSync,rmSync} from 'node:fs';
 import {join} from 'node:path';
 import {tmpdir} from 'node:os';
-import {AccountApi,Client,InputValidationError,MemoryClient} from '../dist/index.js';
+import {AccountApi,Client,InputValidationError,MemoryApiError,MemoryClient} from '../dist/index.js';
 const fixture=JSON.parse(readFileSync(new URL('./fixtures/python-methods.json',import.meta.url)));
 const inventory=JSON.parse(readFileSync(new URL('../contracts/parity.json',import.meta.url)));
 
@@ -108,6 +108,24 @@ test('account writes validate the idempotency header and path segment before tra
     }
     await assert.rejects(client.account.startActivationCheckout({projectId: '..'}), InputValidationError);
     assert.equal(calls, 0);
+  } finally {client.close();}
+});
+
+test('named account operations reject malformed success replies', async () => {
+  const {issuer, key} = fixture.accountCases[0];
+  const client = new Client({apiKey: key, transport: {request: async request => {
+    if (request.url.includes('/.well-known/')) {
+      return Response.json({issuer, remember_account_endpoint: issuer + '/app/api'});
+    }
+    return Response.json({});
+  }}});
+  try {
+    await assert.rejects(client.account.listCreditGrants(), {
+      name: MemoryApiError.name, detail: /did not return an array/,
+    });
+    await assert.rejects(client.account.revokeSelf(), {
+      name: MemoryApiError.name, detail: /did not return HTTP 204/,
+    });
   } finally {client.close();}
 });
 

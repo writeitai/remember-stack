@@ -307,9 +307,10 @@ defaults.
 Billing reads require an owner key with `account:read`. Organisation,
 deployment spend and quote reads use `account:read`. Quote continuation
 uses `account:manage` on a covered project. Self-revocation works with any
-valid bearer key. For permissions, retries and mount ticket handling, see the
-[CLI account reference](/docs/reference/cli#remember-billing). Typed account
-response dictionaries are available from `remember.account_types`.
+valid bearer key. The CLI reference explains
+[quote continuation](/docs/reference/cli#remember-projects) and
+[mount ticket handling](/docs/reference/cli#remember-mount-sessions).
+Typed account response dictionaries are available from `remember.account_types`.
 
 Both activation methods generate a UUID for `Idempotency-Key` unless you
 provide `idempotency_key`. Reuse it to retry the same request.

@@ -226,6 +226,20 @@ def test_sdk_calls_account_route(route: AccountRoute) -> None:
     _assert_wire(route, request)
 
 
+def test_credit_grants_require_an_array() -> None:
+    fake = FakeAccount({"grants": []})
+    with Client(api_key=TOKEN, transport=fake.transport) as client:
+        with pytest.raises(MemoryApiError, match="did not return an array"):
+            client.account.list_credit_grants()
+
+
+def test_revoke_self_requires_no_content() -> None:
+    fake = FakeAccount({"revoked": True})
+    with Client(api_key=TOKEN, transport=fake.transport) as client:
+        with pytest.raises(MemoryApiError, match="did not return HTTP 204"):
+            client.account.revoke_self()
+
+
 @pytest.mark.parametrize("route", ROUTES, ids=lambda route: route.sdk)
 def test_cli_calls_account_route(
     route: AccountRoute,

@@ -511,7 +511,7 @@ def check_cli(*, argv: list[str], responses: dict[str, Any]) -> Iterator[WirePro
         yield probe
 
 
-def check_cloud_cli(case: dict[str, Any]) -> None:
+def check_cloud_cli(case: dict[str, Any], *, quote_changed: bool = False) -> None:
     """Run the Python command and compare its wire and result with the SDK."""
     issuer = case["issuer"]
     expected = case["wire"]
@@ -528,6 +528,8 @@ def check_cloud_cli(case: dict[str, Any]) -> None:
                 },
             )
         calls.append(request)
+        if quote_changed:
+            return httpx.Response(409, json={"detail": {"code": "quote_changed"}})
         if case["status"] == 204:
             return httpx.Response(204)
         return httpx.Response(case["status"], json=case["reply"])
@@ -545,9 +547,18 @@ def check_cloud_cli(case: dict[str, Any]) -> None:
         redirect_stderr(stderr),
     ):
         exit_code = cli.main([*case["argv"], "--json", "--api-key", case["key"]])
-    assert exit_code == 0 and not stderr.getvalue(), (case["argv"], stderr.getvalue())
-    result = {"revoked": True} if case["status"] == 204 else case["result"]
-    assert json.loads(stdout.getvalue()) == result, case["argv"]
+    if quote_changed:
+        assert exit_code == 1 and not stdout.getvalue(), case["argv"]
+        diagnostic = stderr.getvalue()
+        assert case["key"] not in diagnostic, "CLI refusal disclosed the bearer"
+        assert json.loads(diagnostic)["error"]["code"] == "quote_changed"
+    else:
+        assert exit_code == 0 and not stderr.getvalue(), (
+            case["argv"],
+            stderr.getvalue(),
+        )
+        result = {"revoked": True} if case["status"] == 204 else case["result"]
+        assert json.loads(stdout.getvalue()) == result, case["argv"]
     (request,) = calls
     assert request.method == expected["method"] and str(request.url) == expected["url"]
     assert request.headers["authorization"] == "Bearer " + case["key"]
@@ -565,12 +576,17 @@ def verify_cloud_clients(
     revision: str | None = None,
 ) -> None:
     """Check executable account coverage against the reviewed UMC inventory."""
+    if revision is None and not CLOUD_CONTRACT.is_file():
+        raise ValueError(
+            f"Missing reviewed cloud account contract: {CLOUD_CONTRACT.name}"
+        )
     pinned = (
         json.loads(CLOUD_CONTRACT.read_text(encoding="utf-8"))
-        if CLOUD_CONTRACT.exists()
-        else {}
+        if revision is None
+        else None
     )
     if document is None:
+        assert pinned is not None
         routes = set(pinned["operations"])
         operations = {}
     else:
@@ -594,6 +610,8 @@ def verify_cloud_clients(
         if "argv" in case:
             cli_routes.add(route)
             check_cloud_cli(case)
+            if case["method"] == "continue_processing_quote":
+                check_cloud_cli(case, quote_changed=True)
             if document is not None:
                 validate_sample(
                     document=document,
@@ -649,6 +667,7 @@ def verify_cloud_clients(
                 encoding="utf-8",
             )
         else:
+            assert pinned is not None
             old = pinned["operations"]
             drift = sorted(
                 route

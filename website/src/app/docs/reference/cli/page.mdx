@@ -1038,8 +1038,9 @@ metadata and the secret in `key`. Capture it at creation to use it later.
 
 `revoke-self` revokes the presenting key and its descendants. It works with
 any valid key and repeated revocation succeeds. The command prints
-`{"revoked":true}` with `--json`. Use `remember logout` to revoke the stored
-login and clear local credentials.
+`{"revoked":true}` with `--json`. If it used your stored login, the local
+file still references the revoked key. Use `remember logout` to revoke a
+stored login and clear local credentials in one operation.
 
 ### `remember organisation`
 
@@ -1091,7 +1092,8 @@ close that session and create a new one with a fresh idempotency key.
 
 These account commands accept `--json` for JSON output and `--api-key` to
 override `REMEMBER_API_KEY` and the stored login. The signed key determines
-the issuer and organisation. [Account API](/docs/reference/cloud-api)
+the issuer and organisation. See the [account API](/docs/reference/cloud-api)
+and [project setup guide](/docs/cloud/setup-project-from-agent).
 
 </Cloud>
 
