@@ -204,9 +204,7 @@ a periodic job that:
   stricter threshold `guarded_merge_accept` (unset until its own calibration
   passes, so until then it stays separate) instead of being queued for a
   person, and the outcome is recorded in the pair decision log; a
-  confident `different` writes a cannot-link;
-- consolidates the survivor's facts after each merge through the existing fact
-  adjudication; and
+  confident `different` writes a cannot-link; and
 - gives the LoCoMo protocol a settle step
   (`remember ops converge-identities --until-settled`) that runs the job to
   completion before any question is answered.
@@ -422,10 +420,11 @@ guard counts the distinct documents per entity from these same rows; deleting
 them would make long-established hubs look small and let two of them
 auto-merge. So rows stay, carry `recorded_contract`, and only `v2` and
 `explicit` rows take part in replay and conflict detection. Rows written by
-explicit decisions (the snapshot replay of an unmerge, including the one a
-`keep_apart` pair decision triggers; their stored actor stays `human`, meaning
-an explicit decision recorded by a principal) are relabelled `explicit`, so an
-explicitly recorded split still blocks replay.
+explicit decisions (resolution decisions stored with `decided_by = 'human'`,
+which means an explicit decision) are relabelled `explicit`, so an explicitly
+recorded split still blocks replay. A split that an unmerge records only by
+removing a redirect writes no such decision; there the explicit cannot-link
+between the two entities blocks replay instead (design §3.1.2, replay rule 2).
 
 **One-time cost on existing lineages.** After the rebuild, the first mention of
 each name in the changed content of an existing lineage pays a full
@@ -479,12 +478,12 @@ Effects on reads:
   fragment's facts. Two fragments can hold the same proposition twice, or an
   old and a new state without the old one being closed, until they are merged.
   A D166 merge is a redirect: the survivor's reads and profile then include
-  both fragments' facts, which on their own would remain as parallel facts
-  on the survivor. D166 owns the fix: a merge triggers consolidation of the
-  survivor's facts through the existing fact adjudication, so duplicates are
-  joined and an older state is closed by the same rules that apply at ingestion
-  ([D166 §8.5](../designs/periodic_identity_convergence_design.md#85-fact-consolidation-after-a-merge)). Until
-  that consolidation finishes, the duplicates are visible. Match bias had the mirror-image problem:
+  both fragments' facts, and evidence that arrives after the merge is placed
+  against the whole closure. Facts that the two fragments accumulated before
+  the merge are not re-adjudicated against each other, so a duplicate or an
+  unclosed older state stays as a parallel fact on the survivor, each with
+  correct evidence. This is an accepted residual of the simplified D166.
+  Match bias had the mirror-image problem:
   facts about two different things were adjudicated against each other on one
   over-merged entity.
 
@@ -546,8 +545,8 @@ protocol's default answer model is `openai/gpt-6-luna`).
 - The settle step is `remember ops converge-identities --deployment ID
   --until-settled --max-wait-s <pinned>`. Answering starts only when it
   reports `settled = true`, zero parked requests and `stopped_because = null`;
-  "settled" is D166's definition at the pinned protocol, which also covers
-  merge fact consolidation. Answering and both judges
+  "settled" is D166's definition at the pinned protocol. Answering and both
+  judges
   (native semantic and Mem0-style) follow.
 
 ### 9.3 The comparison
@@ -590,8 +589,8 @@ qualification is therefore a defect in the shipped system. It is fixed forward
 by a reviewed change to the design or code (for example the threshold or the
 Jev instructions) and a fresh qualification run, never by a hidden fallback to
 match bias. D167's implementation still cannot merge before D166's auto-merge
-flip and fact consolidation (plan, dependency on D166), because without them
-recognition would only fragment.
+flip (plan, dependency on D166), because without it recognition would only
+fragment.
 
 ## 10. Failure modes
 
@@ -638,8 +637,9 @@ recognition would only fragment.
 5. **A wrong first decision is replayed.** The D102 trade remains, but it now
    applies only to confident matches and mints. A replayed mint can only
    under-merge across documents.
-6. **Facts split across fragments.** Duplicate or unsuperseded facts exist until
-   the merge and D166's merge-triggered consolidation finish (§8.2).
+6. **Facts split across fragments.** Duplicate or unsuperseded facts exist
+   across fragments, and after their merge they stay as parallel facts on the
+   survivor; only later evidence is placed against the whole closure (§8.2).
 7. **Profile quality of small fragments.** A fragment with one or two claims has
    a thin profile, which makes D166's nomination and Jev decision harder. The
    settle step and the conv-42 identity gate measure whether that matters.
@@ -715,8 +715,10 @@ the owner's direction:
 
 1. **Repairing existing stores:** fresh re-ingestion into a new deployment.
    No re-recognition machinery is designed (§7).
-2. **Facts when fragments merge:** D166 owns merge-triggered consolidation of
-   the survivor's facts through the existing fact adjudication (§8.2).
+2. **Facts when fragments merge:** first resolved as merge-triggered
+   consolidation in D166; the owner's later simplification of D166 removed it,
+   so facts accumulated before a merge stay as parallel facts on the survivor
+   (§8.2).
 3. **Jev as a required dependency:** accepted. Jev is already the default fact
    engine and an OpenRouter key is enough. An outage never mints; it takes the
    work ledger's dependency-unavailable retry path (§10, failure 2).
@@ -732,8 +734,7 @@ autonomous-identity amendment merged, the supervisor aligned D167 with them
 and with the owner's autonomy direction:
 
 1. **Order.** The recognition cut (WP-R.2/R.3) lands after D166's calibration
-   harness and its auto-merge flip with fact consolidation (D166 slices 5 and
-   6).
+   harness and its auto-merge flip.
 2. **Two protocol identities, one paid run.** D166's identity (settle step,
    identity bindings, auto-merge on) lands with its flip and is never scored.
    D167 bumps the protocol once more for its recognition bindings, and the
@@ -746,8 +747,8 @@ and with the owner's autonomy direction:
    so they stay separate) and records the outcome in the pair decision log;
    D167's speaker gate uses D166 §8.3's current-guard-refusals query (§9.3).
 5. **Explicit decisions.** D166 redefines the stored actor and cannot-link
-   basis value `human` as "an explicit decision recorded by a principal" and
-   records the principal; the stored value is not renamed (an in-place enum
+   basis value `human` as "an explicit decision"; the stored value is not
+   renamed (an in-place enum
    rename is unsafe for the previous release, D160). D167 keeps its own binding
    contract value `recorded_contract = 'explicit'` and filters explicit
    decisions with `decided_by = 'human'` (index `ix_resdec_explicit`).
@@ -767,3 +768,28 @@ and with the owner's autonomy direction:
     intended shape"): D167 has no kill switch or hosted hold, and a failed
     qualification is a defect fixed forward, not a reason to switch back to
     match bias.
+
+**Post-merge review fixes (2026-12-03).** A GPT-6.2 sol review of the merged
+alignment found six majors, fixed in the designs, with the owner's simplicity
+direction (D166 is simplified at the same time: no merge fact consolidation,
+unmerge removes a redirect, `keep_apart` refuses on already-merged entities):
+
+1. **Replay respects explicit splits.** An unmerge that only removes a redirect
+   leaves the restored entity's binding row at v1, so it is not counted; replay
+   now also refuses when the anchored entity has an effective explicit
+   cannot-link with another active entity bound to the same document and
+   lemma, whatever that row's contract.
+2. **No publisher shortcut.** A recognition attempt that published the
+   normalization can stall past its lease while a requeued attempt resolves
+   the same reference, so every attempt looks up the committed decision under
+   the lemma lock before any provider-free commit.
+3. and 4. **Quiescent cutover instead of compatibility machinery.** Previous-
+   release workers and lifecycle writers are stopped and the normalize queue
+   drained before the migration; dead-lettered older work simply re-runs; no
+   rollback after the cutover. No compatibility release or fencing.
+5. **Rebuilds use live testimony.** The explicit pass, its verifier and the
+   full rebuild use the live-lineage rebuild's carriage predicate and write
+   each document under its lineage lock after re-checking it.
+6. **T4 calibrated on T4 alone.** `t4_match_accept` and its Wilson bound use
+   only cases that reach T4 and committed T4 matches; the whole cascade keeps
+   its pooled precision floor and canary checks.

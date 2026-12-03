@@ -9349,6 +9349,33 @@ retirement; fact consolidation after merges. Jev latency remains to be measured.
 
 ## D167. Conservative recognition: split early, merge late
 
+> **Post-merge review fixes and D166 simplification (2026-12-03).** A GPT-6.2
+> sol review of the alignment found six majors, fixed in the designs with the
+> owner's simplicity direction:
+> - document replay also refuses when the anchored entity has an effective
+>   explicit cannot-link with another active entity bound to the same document
+>   and lemma, whatever that row's contract, so replay cannot undo an unmerge
+>   that only removed a redirect;
+> - every attempt with a recognition coordinate looks up the committed
+>   decision under the lemma lock before any provider-free commit (no shortcut
+>   for the attempt that published the normalization);
+> - D167 reaches an existing deployment by a **quiescent cutover** (previous-
+>   release workers and lifecycle writers stopped, the normalize queue drained,
+>   then migration and setup), a deliberate exception to D160 for a pre-launch
+>   engine with one hosted deployment; older dead-lettered work simply re-runs,
+>   and there is no rollback after the cutover;
+> - the explicit pass, its verifier and the full rebuild use the live-lineage
+>   rebuild's carriage predicate and write each document under its lineage
+>   lock;
+> - `t4_match_accept` and its Wilson bound are chosen on cases that reach T4
+>   and committed T4 matches only, while the whole cascade keeps its pooled
+>   precision floor and canaries.
+>
+> The simplified D166 has no merge fact consolidation (facts accumulated before
+> a merge stay as parallel facts on the survivor), no `principal_id`, and a
+> `keep_apart` that refuses on already-merged entities; references to those
+> below are superseded.
+>
 > **Amended 2026-12-02 (with D166's autonomous-identity amendment).**
 > The binding contract value for rows derived from explicit decisions is named
 > `explicit`, not `human`, and their partial index is `ix_resdec_explicit`, not
@@ -9384,9 +9411,8 @@ retirement; fact consolidation after merges. Jev latency remains to be measured.
 **Status:** accepted 2026-11-30 (owner direction), binding when merged.
 **Date:** 2026-11-30.
 **Depends on:** D166 (periodic identity convergence). D167's implementation does
-not ship before D166's merge fact consolidation, its auto-merge flip and the
-labelled fixture and Wilson harness its calibration reuses (D166 slices 3, 5
-and 6) are on `main`.
+not ship before D166's auto-merge flip and the labelled fixture and Wilson
+harness its calibration reuses are on `main`.
 
 **Decision.** When recognition (the per-mention identity decision made during
 ingestion) is unsure, it creates a new, ordinary, merge-eligible entity instead
@@ -9466,8 +9492,9 @@ providers document no requestable dated ID) and records the served model ID in
 every decision; a release change is a new resolver generation with a new
 calibration. Existing decisions and over-merged entities are not changed;
 their repair is fresh re-ingestion into a new deployment, and no
-re-recognition machinery is designed. D166 owns merge-triggered consolidation of the survivor's facts
-through the existing fact adjudication. Its hub guard counts distinct
+re-recognition machinery is designed. A D166 merge is a redirect: facts the
+fragments accumulated before it stay as parallel facts on the survivor. D166's
+hub guard counts distinct
 documents per root, its closure guard fires only when both closures are large,
 and absorption is star-shaped (at most one merge per connected component of
 qualifying pairs per run, always into the component's oldest root), so

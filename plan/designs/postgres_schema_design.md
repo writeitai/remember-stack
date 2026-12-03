@@ -32,8 +32,8 @@
 > column, `document_entity_bindings.recorded_contract`, and one partial index,
 > `ix_resdec_explicit`; `t4_match_accept` and the pinned T4 release live in the
 > existing `resolver_versions` JSON. The index covers explicit decisions, whose
-> stored actor value stays `human` (D166: an explicit decision recorded by a
-> principal); D167's own binding contract value for them is `explicit`.
+> stored actor value stays `human` (D166: an explicit decision); D167's own
+> binding contract value for them is `explicit`.
 
 > **Binding D98/D157 amendment (2026-11-14).** PostgreSQL 18 is also the live graph
 > execution host. Private live views over normalized authority data are the
