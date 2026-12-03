@@ -13,8 +13,7 @@ and [superseded protocol history](../analysis/locomo-protocol-history-through-v3
 > identity when auto-merge is on. The next protocol identity after `full-v47` runs
 > with auto-merge on and adds the identity settlement step in
 > [§5.1](#51-identity-settlement-d166); `full-v47` stays the executable protocol until
-> that identity exists, and the engine's auto-merge default turns on only with or
-> after it, so no `full-v47` run sees merges it neither pins nor settles. Contract:
+> that identity exists. When it lands is in the [plan](../plans/periodic_identity_convergence.md). Contract:
 > [periodic identity convergence](periodic_identity_convergence_design.md).
 
 ## 1. Acceptance boundary

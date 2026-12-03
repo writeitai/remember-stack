@@ -666,7 +666,7 @@ separate subsystem. Type comes free with extraction:
   dropped — and is **re-derivable from its immutable claim** if the entity is later retyped, so
   no quarantine table is needed (claims are the durable record, D2).
 - **Cross-mention type disagreement on the core type is a cheap over-merge signal** (Washington
-  person/place ⇒ two referents likely merged) — logged for D24 review; a SELECT, not machinery.
+  person/place ⇒ two referents likely merged) — logged as a health signal; a SELECT, not machinery.
 - Low-confidence mentions abstain to the `other:` floor, **never** dumped into `Concept`
   (`Concept` is a positive type, not the unknown bin).
 

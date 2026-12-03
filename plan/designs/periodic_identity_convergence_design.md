@@ -511,7 +511,11 @@ every minute forever, and it never blocks healthy work behind it:
   work: the final check schedules their next attempt (§4.1, at most one run per 6 h
   each), `inspect` and the settle report count them under `unparked` with their error
   codes, and `--until-settled` retries them on every run (it ignores `retry_after`)
-  and exits `no_progress` when a run completes none of them (§10).
+  and exits `no_progress` when a run completes none of them (§10). **Cost bound:** at
+  the 6 h cap a failing item is attempted at most 4 times a day, and an attempt makes
+  at most one Jev call, so it costs at most 4 calls per item per day (a reversal makes
+  none). The remedy for items that keep failing is a `MERGE_CONSOLIDATION_VERSION`
+  bump, which re-asks them under the new question at the next setup (§9).
 - **Scheduling.** The final check's three branches (§4.1) decide. Due work or a
   writing transaction in flight means the immediate next slot. Otherwise backing-off
   rows mean `slot = ceil(max(next slot start, min(retry_after)) / interval_s)`, so
@@ -563,12 +567,10 @@ Nomination is recall-oriented, cheap and indexed. It never decides.
    check is one indexed lookup over the cross product of both closures' member ids,
    plus a primary-key probe of the verdict row and the two entities' status and hashes
    for each `pair_different` hit; §8.2 repeats its explicit and `supported_different`
-   arms inside the merge transaction. Keeping the `pair_different` arm here is what
-   stops a known-different neighbour from taking one of a source's nomination slots
-   on every check; dropping it in favour of the cached-verdict lookup would compare the
-   alias digest too, but that lookup runs after the slots are filled, so the slots
-   would be spent. The alias residual (§2, §12) is the accepted price. It writes
-   nothing and takes no lock.
+   arms inside the merge transaction. The `pair_different` arm keeps a known-different
+   neighbour from taking one of a source's nomination slots on every check; the alias
+   residual (§2, §12) is its price (alternatives: analysis §12). It writes nothing and
+   takes no lock.
 
 The union is at most 15 candidates per changed root. Nomination asymmetry does not
 lose pairs: when a candidate's own profile later changes, its own check nominates by
@@ -1356,7 +1358,10 @@ roots under the epoch, then:
   between the two closures (above); and it queues the survivor, inserts the consolidation items
   and enqueues the next slot exactly as §8.2 step 4 does, so a decision on an idle
   deployment is still processed. Merging two ids that are already one root returns
-  that root and changes nothing.
+  that root and changes nothing. **Residual:** that includes confirming an existing
+  automatic merge — nothing records the confirmation, so the merge stays
+  `decided_by = auto` and remains the first candidate a later `keep_apart` on those
+  ids reverses.
 
 `decide_pair` is idempotent in effect: repeating a decision finds its result already
 in place. It follows the lock order of §12: the identity epoch exclusive, then — for
@@ -1440,13 +1445,15 @@ where they were decided, for every merge shape alike.
 
 Fact consolidation is reversed for **the reversed merge's own items only** (§8.5.4).
 Another merge's items are never reversed by it, so no ordering across merges is
-needed. Two consequences are named residuals, reported rather than repaired:
+needed. Two consequences are named residuals:
 
 - **Another merge's completed folds.** Another merge's completed folds and caps that
   touched a fact of D — a sibling's (A later absorbs C and folds C's fact into B's) or
   a later absorber's (Z absorbs A∪B and caps B's fact) — stay where they are when B is
-  split off. They are undone only if that other merge is itself reversed; nothing
-  records them beyond that merge's own per-item state (§8.5.4).
+  split off. They are undone only if that other merge is itself reversed. This
+  residual is **named, not reported**: no response or list flags it, so a caller who
+  unmerges sees only the reversed merge's own counts and must not read them as a
+  complete account of what the detached entity still carries.
 - **Chained folds** (§8.5.4): the reversed merge's own item whose applications a later
   fold moved on records `kept`.
 
@@ -1551,7 +1558,10 @@ D161's lock timeout and retried on `55P03` — never close a cycle.
      table comments, and deletes the rows of `identity_convergence_generations`, so
      the next setup reseeds (§9) and every pair's outcome is computed from its cached
      verdict with zero provider calls — on a first upgrade and after a downgrade
-     dropped the columns alike.
+     dropped the columns alike. That second table closes no lock cycle: only setup
+     writes `identity_convergence_generations`, and setup neither runs during a
+     migration nor touches `identity_pair_verdicts`, so no transaction holds one of the
+     two while waiting for the other.
 
    Every new constraint stays `NOT VALID` and is never validated: every existing row
    holds NULL in the new columns by construction, so it cannot violate them, and every
@@ -1606,7 +1616,9 @@ principal revisions), so recorded outcomes are gone — re-upgrading re-adds the
 and that revision's upgrade deletes the recorded convergence generations so the next
 setup reseeds and every pair's outcome is recomputed from its cached verdict with zero
 provider calls; and a completed `merge_events` downgrade drops `merge_seq`, so after a
-re-upgrade the rows it had numbered lose their numbers and become legacy (§8.5.1). The
+re-upgrade the rows it had numbered lose their numbers and become legacy (§8.5.1),
+ordered by `(decided_at, merge_id)` — transaction-start time, which is not always the
+order the merges took effect. The
 indexes and comments simply come back on the next upgrade. An operator who wants the downgrade clears the refusal deliberately — by
 nulling the recorded principals with an explicit statement (`UPDATE … SET principal_id
 = NULL`) on that table, accepting the loss of attribution — or does not downgrade.
@@ -1678,7 +1690,8 @@ with `survivor_id = S` and `absorbed_id = X`, among entities whose merges still 
   deployment's merges took effect: the epoch serializes every merge-event writer, and
   each draws after the previous one committed. A rolled-back insert leaves a gap, never
   an inversion. Rows that existed before the column was added keep `merge_seq` NULL and
-  are **legacy**: they order by `(decided_at, merge_id)` among themselves and before
+  are **legacy**: they order by `(decided_at, merge_id)` among themselves — their
+  transaction-start time, not always the order they took effect — and before
   every numbered row, as a redirect older than merge events orders before every
   merge event. The order is therefore `(merge_seq IS NOT NULL, merge_seq, decided_at,
   merge_id)`. `decided_at` is otherwise for display only.
@@ -1864,9 +1877,7 @@ A failure keeps the item open under §4.3.
    undoing it would split two facts of one entity again. **Residual:** this `kept` is
    terminal: if the merge that re-joined them is itself reversed later, its own
    reversal undoes only its own items, so this item's fold stays and nothing restores
-   it. Leaving the reversal requested while the sides are joined would need a waiting
-   state that some later reversal re-arms, or it would re-arm a slot every backoff
-   interval for as long as the join stands. A fact's side entity is the
+   it (why it is not left requested: analysis §12). A fact's side entity is the
    one that puts it on its side, as for the side guard (§8.5.3 step 1): its subject for
    a subject-side item, its object for an object-side item, whose two facts share one
    outside subject by construction; for a cap, the capped fact's and its successor's.
@@ -1928,11 +1939,7 @@ build such a chain while a due reversal waits. It can still form while a request
 reversal is pending but not due — backing off, so the run applies the later
 merge's open item first — or during an unmerge's in-call reversal loop running beside
 a job that applies that item onto the fact the reversal has not reached yet.
-Following the chain was weighed and not taken: undoing merge 2's fold whole would leave
-A's and Z's duplicate facts under a merge that still stands, with its item already
-completed and no way to queue it again, and moving single applications back along the
-chain would also have to unwind windows that passed through several facts. The case is
-visible rather than silent: the reversed merge reports the step as `kept`, counted by
+Why the chain is not followed: analysis §12. The case is visible rather than silent: the reversed merge reports the step as `kept`, counted by
 the unmerge response and the merge list.
 
 Belief history stays correct: `consolidated_into` is a close event and
@@ -1977,7 +1984,8 @@ in, so forget and unmerge can run in either order:
 `identity_convergence_generations(deployment_id PRIMARY KEY, generation text NOT NULL,
 seeded_at timestamptz NOT NULL)` records the generation whose seed completed. The
 generation is the SHA-256 of: `IDENTITY_CONVERGENCE_VERSION`,
-`IDENTITY_PAIR_QUESTION_VERSION`, the configured `jev_release`, the state fingerprint
+`IDENTITY_PAIR_QUESTION_VERSION`, `MERGE_CONSOLIDATION_VERSION`, the configured
+`jev_release`, the state fingerprint
 (including `ask_both_orders`), the three thresholds (`merge_threshold`,
 `different_threshold`, `guarded_merge_accept`), both guards, the nomination limits and
 `auto_merge_enabled`.
@@ -2002,8 +2010,10 @@ Setup then compares the recorded generation with the current one. If they differ
 
 1. inserts every active root with a published profile into `identity_check_requests`
    in keyset pages of 10,000 ordered by entity id (the §3.2 statement, which also
-   releases parked requests); if `MERGE_CONSOLIDATION_VERSION` changed, it also makes
-   failing consolidation items due again (`retry_after = now()`);
+   releases parked requests); it also makes every open consolidation item whose stored
+   `question_version` differs from the current `MERGE_CONSOLIDATION_VERSION` due again
+   (`retry_after = now()`, its failure count reset), so a version bump — which changes
+   the generation — re-asks them under the new question;
 2. enqueues a slot, then records the new generation.
 
 An interrupted seed simply runs again at the next setup. Because thresholds and
@@ -2110,9 +2120,10 @@ Operations (`remember ops`, D159 pattern):
 
   `requests` counts `identity_check_requests` rows; `consolidation_items` open
   `merge_consolidation_items` (`completed_at IS NULL`); `requested_reversals` items
-  with `reversal_requested_at` set and `reversed_at` NULL — these two never park
-  (§4.3), so their `parked` count is always 0 and a failing one is counted
-  `unparked`, with its code in `error_codes`; `repairs` the
+  with `reversal_requested_at` set and `reversed_at` NULL. Every entry keeps `parked`
+  for a uniform shape; it is always 0 for the kinds that never park (consolidation
+  items and requested reversals, §4.3), whose failing rows count as `unparked` with
+  their codes in `error_codes`; `repairs` the
   `label_relation` work rows with `origin = merge_consolidation`, `unparked` being
   `pending`, `running` or `failed` and `parked` being `dead_letter`. `settled` is
   true exactly when every count is zero; `stopped_because` is null when the command
@@ -2843,8 +2854,8 @@ arithmetic; the release → wire-model mapping for both System One routes.
 22. Order rule: with `ask_both_orders` set, disagreeing orders yield `insufficient` and
     a merge needs both orders above threshold.
 23. Migration: each transactional revision alters one table and adds its columns,
-    every constraint `NOT VALID` (never validated) and its comments, rewriting no
-    table and scanning none but `merge_events` for its backfill; with a merge
+    every constraint `NOT VALID` (never validated) and its comments, rewriting and
+    scanning no table; with a merge
     transaction holding locks on the other identity tables while a revision waits for
     its own table, the revision waits (or times out with `55P03` and is retried) and no
     `40P01` occurs; the comment-only revision sets exactly the schema design's texts,

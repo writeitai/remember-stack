@@ -18,9 +18,11 @@ and the pull request that flips the default to `true` (slice 6) carries the
 calibration record, or immediately follows the one that does, and lands only after the
 agent surface (slice 4), the reversibility path of automatic merges. **The flip never
 lands without its benchmark protocol:** the new LoCoMo protocol identity — its §5.1
-settle step, `REMEMBERSTACK_IDENTITY_AUTO_MERGE_ENABLED=true` pinned, and the identity
-bindings in `_model_bindings` — lands in the flip's pull request or one before it, so
-no `full-v47` run ever sees timing-dependent merges it does not pin or settle. The
+settle step, `REMEMBERSTACK_IDENTITY_AUTO_MERGE_ENABLED=true` and the calibrated
+thresholds pinned, and the identity bindings in `_model_bindings` — lands together with
+the flip, with or after the calibration record, so no `full-v47` run ever sees
+timing-dependent merges it does not pin or settle, and the protocol never pins
+uncalibrated thresholds. The
 paid conv-42 run is a separate step after it. Releases keep their normal cadence;
 nothing here holds a release.
 
@@ -158,7 +160,8 @@ waits for review.
   or deferred `merge_cluster` item (HAC-era and `identity_pair`) and ripple
   `split_cluster` item; enqueues a slot whenever unparked identity work exists,
   generation change or not (work a dead-lettered slot stranded resumes at the next
-  start); generation seeding as before. Forget deletes the verdict rows of entities it
+  start); generation seeding (§9), new in this slice, with `MERGE_CONSOLIDATION_VERSION`
+  in the generation hash. Forget deletes the verdict rows of entities it
   retires and of surviving entities whose profile it clears (§12). Bump
   `IDENTITY_CONVERGENCE_VERSION` for the new outcome semantics.
 - **Member-local profile retirement** (§13): the refresher keeps profiles on active
@@ -202,7 +205,9 @@ waits for review.
   default set to `nextval(…)` in a separate statement, so no row is rewritten and
   existing rows stay NULL; column comments); `p9_67_0088`
   `identity_pair_verdicts` (outcome columns, their checks and the outcome/guard
-  check, `NOT VALID`; column and table comments); `p9_68_0089` one comment-only revision
+  check, `NOT VALID`; column and table comments; deletes the
+  `identity_convergence_generations` rows so the next setup reseeds — only setup writes
+  that table, so this second table closes no lock cycle); `p9_68_0089` one comment-only revision
   for `resolution_decisions`, `resolver_versions` and `review_queue` (`COMMENT ON`
   takes `SHARE UPDATE EXCLUSIVE`, which blocks no writer); `p9_69_0090` autocommit — `ix_identity_pair_verdicts_guard_refused`
   and `ix_merge_events_reversed_by` `CONCURRENTLY`, resumable, refusing offline `--sql`
@@ -323,11 +328,14 @@ waits for review.
 
 **Delivery state:** not started.
 
-Requires slice 4 merged: auto-merge on changes stored identity without review, so the
-agent surface that lists, unmerges and decides merges — the reversibility path — must
-be reachable before it is the default.
+Requires slices 3 and 4 merged: auto-merge on needs fact consolidation (slice 3) and
+changes stored identity without review, so the agent surface that lists, unmerges and
+decides merges — the reversibility path (slice 4) — must be reachable before it is the
+default.
 
-- **Protocol identity, with or before the flip (no paid run).** New protocol identity
+- **Protocol identity, together with the flip (no paid run).** It lands with or after
+  the calibration record, in the flip's pull request, and pins the calibrated
+  thresholds. New protocol identity
   after `full-v47` with the §5.1 settlement step of the
   [LoCoMo design](../designs/locomo_benchmark_design.md#51-identity-settlement-d166),
   auto-merge pinned on, and the identity settings, configured release and question
@@ -340,7 +348,7 @@ be reachable before it is the default.
   plan, steps 2–3), and its WP-R.5 bumps the protocol once more to pin them.
 - Set the threshold defaults to the record's values (`guarded_merge_accept` only if the
   guarded stratum passed) and flip `auto_merge_enabled` to `true`, in the pull request
-  that carries the calibration record or the one right after it, and never before the
+  that carries the calibration record or the one right after it, together with the
   protocol identity above.
 - Replay qualification on private clones of the retained stores with auto-merge on
   (§15), reported in the same record: zero labelled-`different` merges, and no labelled

@@ -584,8 +584,9 @@ alternatives; each line names the choice and why.
   also reversed other merges' items touching the detached side was weighed and
   rejected: it needs newest-first ordering across merges, a wait rule behind backing-off
   or parked siblings and a monotonic completion order, while an item apply's side guard
-  already stops new wrong folds; what stays (completed folds of later merges) is a
-  named, reported residual.
+  already stops new wrong folds; what stays (completed folds of other merges) is a
+  named residual, not reported: an unmerge's counts cover its own merge only, so a
+  caller cannot read them as everything the detached entity still carries.
 - **Retire `pair_different` links at reseed vs a standing predicate.** A standing
   predicate read at nomination: the reseed write violated the retirement check, missed
   rows written before outcomes existed and inverted the lock order; the predicate
@@ -615,6 +616,18 @@ alternatives; each line names the choice and why.
   only between the two branch edges under their deepest common entity could undo an
   explicit merge above an automatic one on a single path and revive a keep-apart the
   explicit merge had overridden.
+- **Filter known-different pairs at nomination vs at the cached-verdict lookup.** At
+  nomination, by the standing `pair_different` arm: the lookup would also compare the
+  alias digest, but it runs after each source's nomination slots are filled, so
+  known-different neighbours would spend those slots on every check; the alias
+  residual is the price.
+- **A reversal whose sides were re-joined: keep it requested vs record `kept`.** Record
+  `kept`, a terminal residual: a requested reversal with joined sides would re-arm a
+  slot every backoff interval for as long as the join stands, or need a waiting state
+  that some later reversal re-arms.
+- **Another merge's completed folds: report vs name.** Named, not reported: a read-time
+  report (`kept_by_other_merges`) was built and dropped as machinery whose only job was
+  to report the residual; each item's own state records what it did.
 - **Reverse chained folds transitively vs state a residual.** A named residual:
   undoing a later merge's fold whole leaves duplicates under a standing merge with no
   way to re-queue its item, and moving single applications back along the chain would
