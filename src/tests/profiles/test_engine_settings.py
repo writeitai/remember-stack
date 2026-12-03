@@ -74,8 +74,6 @@ def test_from_settings_keeps_no_state_on_local_disk_and_takes_engine_options() -
         ("https://openrouter.ai/api/v1", ["nebius/bf16"], True),
         ("https://openrouter.ai:443/api/v1", ["nebius/bf16"], True),
         ("https://OPENROUTER.AI/api/v1/", ["nebius/bf16"], True),
-        ("https://openrouter.ai:8443/api/v1", ["nebius/bf16"], False),
-        ("https://router.example.invalid/api/v1", ["nebius/bf16"], False),
         ("https://openrouter.ai/api/v1", None, False),
     ],
 )
@@ -104,6 +102,30 @@ def test_d162_ceiling_requires_the_normalized_endpoint_and_a_hard_pin(
         assert embed._hosted_embedding is hosted  # noqa: SLF001
     finally:
         profile.close()
+
+
+@pytest.mark.parametrize(
+    "base_url",
+    ("https://openrouter.ai:8443/api/v1", "https://router.example.invalid/api/v1"),
+)
+def test_a_zdr_deployment_off_openrouter_refuses_to_build(base_url: str) -> None:
+    """Under ZDR, System One may only go to OpenRouter itself; identity needs
+    System One on every deployment, so such a profile no longer builds
+    (D166 §7.3), and so no D162 ceiling is ever applied to it."""
+    from rememberstack.adapters.typesafe import ConfigurationError
+
+    settings = replace(
+        _settings(),
+        model_provider=OpenRouterSettings(
+            api_key="offline",
+            base_url=base_url,
+            embedding_provider_only=["nebius/bf16"],
+            embedding_provider_order=["nebius/bf16"],
+            zdr=True,
+        ),
+    )
+    with pytest.raises(ConfigurationError, match="provider.zdr has no authority"):
+        SelfHostProfile.from_settings(settings)
 
 
 def test_customer_sql_can_bypass_the_pooler(monkeypatch) -> None:  # noqa: ANN001
@@ -492,13 +514,16 @@ def test_readiness_reports_the_checked_fact_settings(
 def test_identity_convergence_uses_the_primary_jev_client_only(
     monkeypatch: pytest.MonkeyPatch, engine: str
 ) -> None:
-    """D166 §7.3: identity asks Jev whatever the fact engine, never the backup."""
+    """D166 §6, §7.3: identity asks the pinned release through the primary
+    client's wire id whatever the fact engine and the System One model
+    setting, never the backup; the verdict key stores the release name."""
     from rememberstack.adapters.typesafe import TypeSafeSystemOneClient
     from rememberstack.workers import ConvergeIdentitiesHandler
 
     monkeypatch.setenv("REMEMBERSTACK_FACT_ADJUDICATION_ENGINE", engine)
     monkeypatch.setenv("REMEMBERSTACK_TYPESAFE_ROUTE", "openrouter")
     monkeypatch.setenv("REMEMBERSTACK_TYPESAFE_BACKUP", "openai_decisions")
+    monkeypatch.setenv("REMEMBERSTACK_TYPESAFE_MODEL", "jev-latest")
     monkeypatch.setenv("REMEMBERSTACK_OPENAI_DECISIONS_API_KEY", "native-key")
     profile = SelfHostProfile.from_settings(_settings())
     try:
@@ -511,27 +536,111 @@ def test_identity_convergence_uses_the_primary_jev_client_only(
     systemone.close()
     assert isinstance(handler, ConvergeIdentitiesHandler)
     assert convergence.settings.auto_merge_enabled is False
+    assert convergence._model == "jev-1.14"  # noqa: SLF001
+    assert convergence._wire_model == "typesafe/jev-1.14"  # noqa: SLF001
 
 
-def test_identity_without_a_known_route_fails_its_task_not_the_profile() -> None:
-    """A provider whose OpenRouter policy is unknown still serves other stages."""
+def _bare_profile(**overrides: object) -> SelfHostProfile:
+    """Build a profile on an unused engine; the caller disposes nothing."""
     from unittest.mock import MagicMock
 
     import sqlalchemy
 
+    arguments: dict[str, object] = {
+        "settings": SelfHostSettings(deployment_id=UUID(int=153)),
+        "engine": sqlalchemy.create_engine(
+            "postgresql+psycopg://unused@127.0.0.1:1/none"
+        ),
+        "raw_store": MagicMock(),
+        "artifact_store": MagicMock(),
+        "corpusfs_store": MagicMock(),
+        "model_provider": MagicMock(),
+        "model_provider_settings": OpenRouterSettings(api_key="child-key"),
+        **overrides,
+    }
+    return SelfHostProfile(**arguments)  # type: ignore[arg-type]
+
+
+@pytest.mark.parametrize("engine", ("prompt", "jev"))
+@pytest.mark.parametrize(
+    ("environment", "overrides", "message"),
+    (
+        # no OpenRouter settings: a non-OpenRouter provider, on either route
+        (
+            {"ROUTE": "openrouter"},
+            {"model_provider_settings": None},
+            "OpenRouter settings",
+        ),
+        (
+            {"ROUTE": "typesafe", "TYPESAFE_API_KEY": "direct-key"},
+            {"model_provider_settings": None},
+            "OpenRouter settings",
+        ),
+        # unsafe under ZDR (the primary route alone is checked for identity)
+        (
+            {"ROUTE": "typesafe", "TYPESAFE_API_KEY": "direct-key"},
+            {"model_provider_settings": OpenRouterSettings(api_key="k", zdr=True)},
+            "ROUTE=openrouter",
+        ),
+        # a blank key on either route
+        (
+            {"ROUTE": "openrouter"},
+            {"model_provider_settings": OpenRouterSettings(api_key="   ")},
+            "REMEMBERSTACK_OPENROUTER_API_KEY",
+        ),
+        ({"ROUTE": "typesafe"}, {}, "REMEMBERSTACK_TYPESAFE_API_KEY"),
+        (
+            {"ROUTE": "typesafe", "TYPESAFE_API_KEY": "  "},
+            {},
+            "REMEMBERSTACK_TYPESAFE_API_KEY",
+        ),
+        # an unpinned release
+        (
+            {"ROUTE": "openrouter", "JEV_RELEASE": "jev-latest"},
+            {},
+            "jev-<major>.<minor>",
+        ),
+    ),
+)
+def test_a_deployment_without_a_routable_jev_release_refuses_to_build(
+    monkeypatch: pytest.MonkeyPatch,
+    engine: str,
+    environment: dict[str, str],
+    overrides: dict[str, object],
+    message: str,
+) -> None:
+    """D166 §4.1, §7.3, §13: whatever the facts layer says, the profile
+    refuses when identity could not ask Jev, instead of failing its slots."""
     from rememberstack.adapters.typesafe import ConfigurationError
 
-    engine = sqlalchemy.create_engine("postgresql+psycopg://unused@127.0.0.1:1/none")
-    try:
-        profile = SelfHostProfile(
-            settings=SelfHostSettings(deployment_id=UUID(int=149)),
-            engine=engine,
-            raw_store=MagicMock(),
-            artifact_store=MagicMock(),
-            corpusfs_store=MagicMock(),
-            model_provider=MagicMock(),
+    monkeypatch.setenv("REMEMBERSTACK_FACT_ADJUDICATION_ENGINE", engine)
+    monkeypatch.setenv("REMEMBERSTACK_TYPESAFE_BACKUP", "none")
+    monkeypatch.delenv("REMEMBERSTACK_TYPESAFE_API_KEY", raising=False)
+    monkeypatch.delenv("TYPESAFE_AI_API_KEY", raising=False)
+    monkeypatch.setenv("REMEMBERSTACK_TYPESAFE_ROUTE", environment["ROUTE"])
+    if "TYPESAFE_API_KEY" in environment:
+        monkeypatch.setenv(
+            "REMEMBERSTACK_TYPESAFE_API_KEY", environment["TYPESAFE_API_KEY"]
         )
-        with pytest.raises(ConfigurationError, match="OpenRouter settings"):
-            profile.identity_convergence()
-    finally:
-        engine.dispose()
+    if "JEV_RELEASE" in environment:
+        monkeypatch.setenv(
+            "REMEMBERSTACK_IDENTITY_JEV_RELEASE", environment["JEV_RELEASE"]
+        )
+    with pytest.raises(ConfigurationError, match=message):
+        _bare_profile(**overrides)
+
+
+@pytest.mark.parametrize("engine", ("prompt", "jev"))
+def test_the_direct_route_with_its_key_builds_and_maps_the_release(
+    monkeypatch: pytest.MonkeyPatch, engine: str
+) -> None:
+    """A routable direct TypeSafe configuration still builds; identity asks
+    the release's direct wire id."""
+    monkeypatch.setenv("REMEMBERSTACK_FACT_ADJUDICATION_ENGINE", engine)
+    monkeypatch.setenv("REMEMBERSTACK_TYPESAFE_BACKUP", "none")
+    monkeypatch.setenv("REMEMBERSTACK_TYPESAFE_ROUTE", "typesafe")
+    monkeypatch.setenv("REMEMBERSTACK_TYPESAFE_API_KEY", "direct-key")
+    profile = _bare_profile()
+    convergence = profile.identity_convergence()
+    convergence._systemone.close()  # type: ignore[attr-defined]  # noqa: SLF001
+    assert convergence._wire_model == "jev-1.14.0"  # noqa: SLF001

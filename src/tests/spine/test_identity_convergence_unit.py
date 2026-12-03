@@ -7,6 +7,7 @@ import json
 import math
 from uuid import UUID
 
+from pydantic import ValidationError
 import pytest
 
 from rememberstack.adapters.testing import identity_answer
@@ -151,13 +152,48 @@ def test_settings_read_the_identity_prefix(monkeypatch: pytest.MonkeyPatch) -> N
     """Every setting is configurable as REMEMBERSTACK_IDENTITY_*."""
     monkeypatch.setenv("REMEMBERSTACK_IDENTITY_AUTO_MERGE_ENABLED", "true")
     monkeypatch.setenv("REMEMBERSTACK_IDENTITY_INTERVAL_S", "30")
+    monkeypatch.setenv("REMEMBERSTACK_IDENTITY_JEV_RELEASE", "jev-1.15")
+    monkeypatch.setenv("REMEMBERSTACK_IDENTITY_GUARDED_MERGE_ACCEPT", "0.99")
+    monkeypatch.setenv("REMEMBERSTACK_IDENTITY_UNMERGE_REVERSAL_BUDGET_S", "4")
     settings = IdentityConvergenceSettings()
     assert settings.auto_merge_enabled is True
     assert settings.interval_s == 30.0
-    bindings = settings.bindings(model="jev-latest")
-    assert bindings["identity_convergence_model"] == "jev-latest"
+    assert settings.jev_release == "jev-1.15"
+    assert settings.guarded_merge_accept == 0.99
+    assert settings.unmerge_reversal_budget_s == 4.0
+    bindings = settings.bindings()
+    assert bindings["identity_convergence_model"] == "jev-1.15"
     assert bindings["identity_pair_question_version"] == "identity-pair-2026.11a"
     assert '"auto_merge_enabled":true' in bindings["identity_convergence_settings"]
+    assert '"guarded_merge_accept":0.99' in bindings["identity_convergence_settings"]
+
+
+def test_slice_two_settings_defaults_and_bounds() -> None:
+    """The pinned release defaults to jev-1.14, auto-merge stays off (a dry
+    run), and the guarded bar is unset until a guarded-stratum record sets it:
+    in (0, 1] when set and never checked against ``merge_threshold``."""
+    settings = IdentityConvergenceSettings()
+    assert settings.jev_release == "jev-1.14"
+    assert settings.auto_merge_enabled is False
+    assert settings.guarded_merge_accept is None
+    assert settings.unmerge_reversal_budget_s == 10.0
+    assert (
+        IdentityConvergenceSettings(
+            merge_threshold=0.99, guarded_merge_accept=0.5
+        ).guarded_merge_accept
+        == 0.5
+    )
+    assert (
+        IdentityConvergenceSettings(guarded_merge_accept=1.0).guarded_merge_accept
+        == 1.0
+    )
+    for invalid in (
+        {"guarded_merge_accept": 0.0},
+        {"guarded_merge_accept": 1.01},
+        {"unmerge_reversal_budget_s": 0.0},
+    ):
+        with pytest.raises(ValidationError):
+            IdentityConvergenceSettings(**invalid)  # type: ignore[arg-type]
 
 
 def test_valid_answer_is_accepted() -> None:
@@ -415,7 +451,7 @@ def test_identity_readiness_bindings_are_a_fixed_target() -> None:
     would break the frozen full-v47 ingest pin; this pins the exact keys so
     that later addition cannot silently drop one.
     """
-    assert set(IdentityConvergenceSettings().bindings(model="jev-latest")) == {
+    assert set(IdentityConvergenceSettings().bindings()) == {
         "identity_convergence_model",
         "identity_pair_question_version",
         "identity_convergence_settings",
@@ -541,7 +577,8 @@ def test_the_reverse_order_is_not_asked_after_the_forward_order_failed(
     job = IdentityConvergence(
         engine=cast(Engine, None),
         systemone=jev,
-        model="jev-latest",
+        model="jev-1.14",
+        wire_model="typesafe/jev-1.14",
         profile_refresher=None,
         embedding_model="embed",
         settings=IdentityConvergenceSettings(
@@ -634,7 +671,8 @@ def test_the_post_merge_refresh_raises_an_accounting_error_and_logs_others() -> 
         return IdentityConvergence(
             engine=cast(Engine, None),
             systemone=RecordingSystemOne(script=lambda state: None),  # type: ignore[arg-type,return-value]
-            model="jev-latest",
+            model="jev-1.14",
+            wire_model="typesafe/jev-1.14",
             profile_refresher=refresher,  # type: ignore[arg-type]
             embedding_model="embed",
             settings=IdentityConvergenceSettings(),
@@ -703,7 +741,8 @@ def test_a_rejected_embedding_input_backs_off_only_its_entity() -> None:
     job = IdentityConvergence(
         engine=cast(Engine, None),
         systemone=RecordingSystemOne(script=lambda state: None),  # type: ignore[arg-type,return-value]
-        model="jev-latest",
+        model="jev-1.14",
+        wire_model="typesafe/jev-1.14",
         profile_refresher=refresher,  # type: ignore[arg-type]
         embedding_model="embed",
         settings=IdentityConvergenceSettings(),
@@ -772,7 +811,8 @@ def test_the_heal_refreshes_one_embedding_batch_at_a_time() -> None:
     job = IdentityConvergence(
         engine=cast(Engine, None),
         systemone=RecordingSystemOne(script=lambda state: None),  # type: ignore[arg-type,return-value]
-        model="jev-latest",
+        model="jev-1.14",
+        wire_model="typesafe/jev-1.14",
         profile_refresher=refresher,  # type: ignore[arg-type]
         embedding_model="embed",
         settings=IdentityConvergenceSettings(),
@@ -827,7 +867,8 @@ def test_a_rejected_lone_heal_is_not_asked_twice() -> None:
     job = IdentityConvergence(
         engine=cast(Engine, None),
         systemone=RecordingSystemOne(script=lambda state: None),  # type: ignore[arg-type,return-value]
-        model="jev-latest",
+        model="jev-1.14",
+        wire_model="typesafe/jev-1.14",
         profile_refresher=_Rejecting(),  # type: ignore[arg-type]
         embedding_model="embed",
         settings=IdentityConvergenceSettings(),
@@ -873,6 +914,46 @@ def test_jev_outages_are_everything_but_a_refusal_of_the_request(
 
 
 @pytest.mark.parametrize(
+    ("status_code", "body", "unknown"),
+    [
+        (
+            404,
+            '{"error": {"message": "The model `jev-9.9.0` does not exist",'
+            ' "code": "model_not_found"}}',
+            True,
+        ),
+        (404, '{"error": {"message": "Model typesafe/jev-9.9 not found"}}', True),
+        (404, '{"detail": "unknown model jev-9.9.0"}', True),
+        (404, "Not Found", False),
+        (
+            404,
+            '{"error": {"message": "No endpoints found matching your data policy"}}',
+            False,
+        ),
+        (400, '{"error": {"message": "The model `jev-9.9.0` does not exist"}}', False),
+        (None, "model not found", False),
+    ],
+)
+def test_a_404_naming_the_model_unknown_is_its_own_outage_code(
+    status_code: int | None, body: str, unknown: bool
+) -> None:
+    """§7.3: only a 404 saying the model does not exist is
+    ``identity_jev_model_unknown``; every other 404 stays a plain outage."""
+    from rememberstack.adapters.typesafe import TypeSafeProviderError
+    from rememberstack.spine.identity_convergence import JEV_MODEL_UNKNOWN
+    from rememberstack.spine.identity_convergence import jev_model_unknown
+    from rememberstack.spine.identity_convergence import jev_unavailable
+
+    error = TypeSafeProviderError(
+        f"TypeSafe returned {status_code}: {body}", status_code=status_code
+    )
+    assert JEV_MODEL_UNKNOWN == "identity_jev_model_unknown"
+    assert jev_model_unknown(error=error) is unknown
+    if status_code == 404:
+        assert jev_unavailable(error=error) is True  # an outage either way
+
+
+@pytest.mark.parametrize(
     ("status_code", "code", "stops"),
     [(400, "identity_jev_rejected", False), (503, "identity_jev_unavailable", True)],
 )
@@ -908,7 +989,8 @@ def test_a_refused_jev_call_fails_only_its_pair(
     job = IdentityConvergence(
         engine=cast(Engine, None),
         systemone=jev,
-        model="jev-latest",
+        model="jev-1.14",
+        wire_model="typesafe/jev-1.14",
         profile_refresher=None,
         embedding_model="embed",
         settings=IdentityConvergenceSettings(ask_both_orders=False, jev_concurrency=1),

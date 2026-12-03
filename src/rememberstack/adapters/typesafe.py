@@ -2,6 +2,7 @@
 
 from decimal import Decimal
 from decimal import InvalidOperation
+import re
 import time
 from typing import Any
 from typing import Literal
@@ -64,6 +65,24 @@ class TypeSafeSettings(BaseSettings):
     OpenRouter key. Cost comes from OpenRouter's reported ``usage.cost``.
     ``typesafe`` calls TypeSafe's own API with ``api_key`` and ``base_url``.
     """
+
+
+_JEV_RELEASE = re.compile(r"jev-(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)")
+
+
+def jev_wire_model_id(*, release: str, route: Literal["typesafe", "openrouter"]) -> str:
+    """Map a pinned Jev release to the wire model id of one System One route.
+
+    ``jev-X.Y`` is ``jev-X.Y.0`` on TypeSafe's own API and ``typesafe/jev-X.Y``
+    on OpenRouter. Anything not of the form ``jev-<major>.<minor>``, a floating
+    alias such as ``jev-latest`` included, cannot be pinned and is refused.
+    """
+    if _JEV_RELEASE.fullmatch(release) is None:
+        raise ConfigurationError(
+            f"Jev release {release!r} is not of the form jev-<major>.<minor>;"
+            " set REMEMBERSTACK_IDENTITY_JEV_RELEASE to a pinned release"
+        )
+    return f"{release}.0" if route == "typesafe" else f"typesafe/{release}"
 
 
 #: Hosts that serve OpenRouter's API. ``provider.zdr`` only has authority
@@ -155,6 +174,10 @@ class TypeSafeSystemOneClient(SystemOnePort):
         self._zdr = zdr
         self._url = systemone_url(base_url=self._settings.base_url)
         self._client = client or httpx.Client(timeout=self._settings.timeout_s)
+
+    def wire_model_id(self, release: str) -> str:
+        """The wire model id of a pinned Jev release on this client's route."""
+        return jev_wire_model_id(release=release, route=self._settings.route)
 
     def evaluate(
         self,

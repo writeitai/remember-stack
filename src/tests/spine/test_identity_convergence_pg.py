@@ -250,7 +250,8 @@ class _World:
         return IdentityConvergence(
             engine=self.engine,
             systemone=self.jev,
-            model="jev-latest",
+            model="jev-1.14",
+            wire_model="typesafe/jev-1.14",
             profile_refresher=self.refresher(),
             embedding_model=_EMBED_MODEL,
             settings=self.settings,
@@ -1243,7 +1244,8 @@ def test_cached_verdicts_and_every_key_component_reask_once(
     database_engine: Engine,
 ) -> None:
     """Equal key: zero calls; changed hash, model, question or state config: one.
-    The call carries the configured model and the §7.2 question."""
+    The call carries the pinned release's wire id and the §7.2 question; the
+    verdict key stores the release name (§6)."""
     from rememberstack.spine.identity_convergence import identity_question
 
     world = _World(database_engine)
@@ -1253,8 +1255,12 @@ def test_cached_verdicts_and_every_key_component_reask_once(
     world.run()
     assert len(world.jev.calls) == 1
     (call,) = world.jev.calls
-    assert call.model == "jev-latest"
+    assert call.model == "typesafe/jev-1.14"
     assert call.questions == identity_question()
+    with database_engine.connect() as connection:
+        assert connection.execute(
+            text("SELECT array_agg(DISTINCT model) FROM identity_pair_verdicts")
+        ).scalar_one() == ["jev-1.14"]
 
     def requeue() -> None:
         with database_engine.begin() as connection:
@@ -2968,7 +2974,8 @@ def test_final_check_reads_a_newer_snapshot_under_a_repeatable_read_engine(
     job = IdentityConvergence(
         engine=repeatable,
         systemone=world.jev,
-        model="jev-latest",
+        model="jev-1.14",
+        wire_model="typesafe/jev-1.14",
         profile_refresher=world.refresher(),
         embedding_model=_EMBED_MODEL,
         settings=world.settings,

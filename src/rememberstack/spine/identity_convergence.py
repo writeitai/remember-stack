@@ -53,6 +53,7 @@ import hashlib
 import json
 import logging
 import math
+import re
 import time
 from typing import Any
 from typing import Final
@@ -105,6 +106,9 @@ JEV_TIER: Final = "identity_pair_jev"
 JEV_UNAVAILABLE: Final = "identity_jev_unavailable"
 """Failure code of a Jev outage: backs off without counting an attempt (§4.3)."""
 
+JEV_MODEL_UNKNOWN: Final = "identity_jev_model_unknown"
+"""Failure code of an outage whose route does not serve the pinned release (§7.3)."""
+
 PROBABILITY_SUM_TOLERANCE: Final = 1e-3
 """How far the three option probabilities may sum from 1 and still be valid."""
 
@@ -132,7 +136,13 @@ class IdentityConvergenceSettings(BaseSettings):
 
     auto_merge_enabled: bool = False
     ask_both_orders: bool = False
+    jev_release: str = "jev-1.14"
+    """Pinned Jev release identity asks (§6), mapped per route; never an alias."""
     merge_threshold: float = Field(default=0.95, gt=0.0, le=1.0)
+    guarded_merge_accept: float | None = Field(default=None, gt=0.0, le=1.0)
+    """Minimum ``p_same`` for a merge a guard refuses (§8.2 rule 5); unset,
+    every guard refusal holds. Not validated against ``merge_threshold``."""
+    unmerge_reversal_budget_s: float = Field(default=10.0, gt=0.0)
     different_threshold: float = Field(default=0.90, gt=0.0, le=1.0)
     hub_document_cap: int = Field(default=3, ge=1)
     max_closure_members: int = Field(default=50, ge=1)
@@ -162,10 +172,10 @@ class IdentityConvergenceSettings(BaseSettings):
             }
         )
 
-    def bindings(self, *, model: str) -> dict[str, str]:
-        """Non-secret readiness bindings: the settings, model and question (§10)."""
+    def bindings(self) -> dict[str, str]:
+        """Non-secret readiness bindings: the settings, release and question (§10)."""
         return {
-            "identity_convergence_model": model,
+            "identity_convergence_model": self.jev_release,
             "identity_pair_question_version": IDENTITY_PAIR_QUESTION_VERSION,
             "identity_convergence_settings": json.dumps(
                 self.model_dump(mode="json"), sort_keys=True, separators=(",", ":")
@@ -290,6 +300,25 @@ def jev_unavailable(*, error: ProviderCallError) -> bool:
     would otherwise fail and park every pair until an operator acted.
     """
     return error.status_code not in JEV_REQUEST_REFUSALS
+
+
+_MODEL_UNKNOWN_WORDING: Final = re.compile(
+    r"model_not_found|unknown model|no such model"
+    r"|\bmodel\b.{0,120}?\b(?:does not exist|not found|is unknown)",
+    re.IGNORECASE,
+)
+
+
+def jev_model_unknown(*, error: ProviderCallError) -> bool:
+    """Whether a failed Jev call says the requested model does not exist (§7.3).
+
+    A 404 whose provider error names the model as unknown or not found means
+    the route does not serve the pinned release, which every pair would meet:
+    an outage with its own code, ``identity_jev_model_unknown``. Any other 404
+    (a missing route, no endpoint for the request's data policy) stays a plain
+    outage. The provider error text is carried in the error message.
+    """
+    return error.status_code == 404 and bool(_MODEL_UNKNOWN_WORDING.search(str(error)))
 
 
 def canonical_pair(first: UUID, second: UUID) -> tuple[UUID, UUID]:
@@ -789,6 +818,7 @@ class IdentityConvergence:
         engine: Engine,
         systemone: SystemOnePort,
         model: str,
+        wire_model: str,
         profile_refresher: Any,
         embedding_model: str,
         settings: IdentityConvergenceSettings,
@@ -797,13 +827,16 @@ class IdentityConvergence:
 
         ``systemone`` must be the primary Jev client only: an availability
         backup's probabilities are not calibrated against these thresholds
-        and would be cached under the Jev model key (§7.3). ``profile_refresher``
+        and would be cached under the Jev model key (§7.3). ``model`` is the
+        pinned release stored in the verdict key; ``wire_model`` is the id the
+        client's route serves it under, which every call sends (§6). ``profile_refresher``
         is the base :class:`EntityProfileRefresher` (its ``refresh_many``
         results are read by the heal step).
         """
         self._engine = engine
         self._systemone = systemone
         self._model = model
+        self._wire_model = wire_model
         self._profile_refresher = profile_refresher
         self._embedding_model = embedding_model
         self._settings = settings
@@ -1780,7 +1813,7 @@ class IdentityConvergence:
         """One Jev call on a worker thread; errors are returned, not raised."""
         try:
             return self._systemone.evaluate(
-                model=self._model, state=state, questions=questions
+                model=self._wire_model, state=state, questions=questions
             )
         except Exception as error:  # error-contract: raised later on the run thread
             return error
