@@ -625,7 +625,13 @@ class _StubConvergence:
         )
 
 
-def _settle(stub: _StubConvergence, *, until_settled: bool, retry_parked: bool):
+def _settle(
+    stub: _StubConvergence,
+    *,
+    until_settled: bool,
+    retry_parked: bool,
+    max_wait_s: float | None = None,
+):
     from typing import cast
 
     from rememberstack.adapters.testing import NoopCostMeter
@@ -638,7 +644,7 @@ def _settle(stub: _StubConvergence, *, until_settled: bool, retry_parked: bool):
         meter=NoopCostMeter(),
         until_settled=until_settled,
         retry_parked=retry_parked,
-        max_wait_s=1800.0,
+        max_wait_s=1800.0 if max_wait_s is None else max_wait_s,
     )
 
 
@@ -696,6 +702,26 @@ def test_settle_stops_on_parked_rows_and_on_no_progress() -> None:
         retry_parked=False,
     )
     assert single.exit_code == 0 and not single.settled
+
+
+def test_settle_stops_after_the_run_in_progress_once_max_wait_is_spent() -> None:
+    """§10: continued progress past ``--max-wait-s`` stops with
+    ``max_wait_exceeded`` after the run in progress; with time left the same
+    progress keeps the loop going."""
+    spent = _StubConvergence(
+        runs=[{"completed": 1}, {"completed": 1}], remaining=[(5, 0), (4, 0)]
+    )
+    result = _settle(spent, until_settled=True, retry_parked=False, max_wait_s=0.0)
+    assert result.stopped_because == "max_wait_exceeded"
+    assert result.exit_code == 1 and not result.settled
+    assert spent.runs == 1  # the run in progress finished, no further run
+    assert result.as_dict()["remaining"] == {"unparked": 4, "parked": 0}
+    control = _StubConvergence(
+        runs=[{"completed": 1}, {"completed": 4}], remaining=[(5, 0), (4, 0), (0, 0)]
+    )
+    settled = _settle(control, until_settled=True, retry_parked=False)
+    assert settled.stopped_because is None and settled.settled
+    assert control.runs == 2
 
 
 @pytest.mark.parametrize("target", [None, "another-generation"])
@@ -862,6 +888,73 @@ def test_the_post_merge_refresh_raises_an_accounting_error_and_logs_others() -> 
         meter=NoopCostMeter(),
     )
     assert accounting.calls == 1 and other.calls == 1
+
+
+def test_the_refresh_after_an_explicit_change_logs_failures_and_raises_accounting(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """§8.4: after an explicit decision or unmerge commits, a failed refresh
+    is logged with its code at ERROR and not raised (the queued, unprofiled
+    roots are healed by the job); a ProviderAccountingError is raised."""
+    import logging
+    from typing import Any
+    from typing import cast
+    from uuid import uuid4
+
+    from rememberstack.model import ProviderAccountingError
+    from rememberstack.ports.profile_refresher import ProfileRefresherPort
+    from rememberstack.spine.identity_merges import refresh_after_identity_change
+
+    class _Failing:
+        def __init__(self, error: Exception) -> None:
+            self.error = error
+            self.calls: list[dict[str, Any]] = []
+
+        def refresh_many(self, **kwargs: Any) -> None:
+            self.calls.append(kwargs)
+            raise self.error
+
+    entity_ids = (uuid4(), uuid4())
+    deployment_id = uuid4()
+
+    def refresh(refresher: _Failing) -> None:
+        refresh_after_identity_change(
+            profile_refresher=cast(ProfileRefresherPort, refresher),
+            deployment_id=deployment_id,
+            entity_ids=entity_ids,
+            meter=None,
+            call_key="profile:unmerge:test",
+        )
+
+    other = _Failing(RuntimeError("embedder down"))
+    with caplog.at_level(logging.ERROR, logger="rememberstack.spine.identity_merges"):
+        refresh(other)  # not raised
+    (record,) = [
+        record
+        for record in caplog.records
+        if record.name == "rememberstack.spine.identity_merges"
+    ]
+    assert record.levelno == logging.ERROR
+    assert getattr(record, "error_code", None) == "identity_explicit_refresh_failed"
+    assert record.exc_info is not None and record.exc_info[1] is other.error
+    assert other.calls == [
+        {
+            "deployment_id": deployment_id,
+            "entity_ids": entity_ids,
+            "meter": None,
+            "call_key": "profile:unmerge:test",
+        }
+    ]
+    caplog.clear()
+    accounting = _Failing(ProviderAccountingError("usage missing"))
+    with pytest.raises(ProviderAccountingError):
+        refresh(accounting)
+    assert len(accounting.calls) == 1
+    assert not [
+        record
+        for record in caplog.records
+        if record.name == "rememberstack.spine.identity_merges"
+    ]
 
 
 def test_a_rejected_embedding_input_backs_off_only_its_entity() -> None:
@@ -1135,7 +1228,12 @@ def test_a_404_naming_the_model_unknown_is_its_own_outage_code(
     ("status_code", "body", "code", "stops"),
     [
         (400, '{"error": {"code": "model_not_found"}}', "identity_jev_rejected", False),
-        (503, '{"error": {"code": "model_not_found"}}', "identity_jev_unavailable", True),
+        (
+            503,
+            '{"error": {"code": "model_not_found"}}',
+            "identity_jev_unavailable",
+            True,
+        ),
         (
             404,
             '{"error": {"code": "model_not_found"}}',
@@ -1256,7 +1354,7 @@ def test_an_unexpected_call_error_is_raised_after_every_call_in_flight_is_metere
     already in flight are collected and metered under their call keys first,
     and the error is returned to be raised after the writes."""
     from collections.abc import Mapping
-    import time
+    import threading
     from typing import Any
     from typing import cast
     from uuid import uuid4
@@ -1277,11 +1375,15 @@ def test_an_unexpected_call_error_is_raised_after_every_call_in_flight_is_metere
         def record(self, **kwargs: Any) -> None:
             self.keys.append(kwargs["call_key"])
 
+    failed = threading.Event()
+
     def script(state: Mapping[str, Any]) -> Any:
         names = {state["entity_a"]["names"][0], state["entity_b"]["names"][0]}
         if "Bug" in names:
+            failed.set()
             return RuntimeError("a programming error")
-        time.sleep(0.2)  # still in flight when the error is collected
+        # in flight until the error is returned, so no slot frees before it
+        assert failed.wait(10)
         return identity_answer(
             choice="insufficient", p_same=0.1, p_different=0.1, p_insufficient=0.8
         )
