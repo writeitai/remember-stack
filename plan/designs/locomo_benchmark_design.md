@@ -8,12 +8,12 @@ and [image-input parity analysis](../analysis/locomo_image_input_parity_20261110
 and [unpublished-branch audit](../analysis/locomo_unpublished_branch_audit_20261111.md)
 and [superseded protocol history](../analysis/locomo-protocol-history-through-v38.md).
 
-> **D166 amendment (accepted on merge; not implemented).** Identity convergence
+> **Amended by D166 (2026-12-02); delivery state in the [plan](../plans/periodic_identity_convergence.md).** Identity convergence
 > leaves the ingestion stages and becomes a periodic job whose merges change stored
-> identity when auto-merge is on. The next protocol identity after `full-v46` runs
+> identity when auto-merge is on. The next protocol identity after `full-v47` runs
 > with auto-merge on and adds the identity settlement step in
-> [§5.1](#51-identity-settlement-d166); `full-v46` stays the executable protocol until
-> the implementation introduces that identity. Contract:
+> [§5.1](#51-identity-settlement-d166); `full-v47` stays the executable protocol until
+> that identity exists. When it lands is in the [plan](../plans/periodic_identity_convergence.md). Contract:
 > [periodic identity convergence](periodic_identity_convergence_design.md).
 
 ## 1. Acceptance boundary
@@ -41,7 +41,7 @@ and spend ceiling.
 ## 2. Fixed protocol
 
 ```text
-protocol                 RS-LoCoMo-Full-v46 (full-v46)
+protocol                 RS-LoCoMo-Full-v47 (full-v47)
 dataset commit           3eb6f2c585f5e1699204e3c3bdf7adc5c28cb376
 dataset SHA-256           79fa87e90f04081343b8c8debecb80a9a6842b76a7aa537dc9fdf651ea698ff4
 categories               1, 2, 3, 4
@@ -254,6 +254,10 @@ Full-v46 inherits the Full-v45 reader, including the PR593 completeness update,
 and adds `desc-prompt-v2` image readings. It requires new visual products;
 ingested representations can differ. The document-adapter format stays at the
 reader-catalog-v45 generation because that wire/rendering format is unchanged.
+Full-v47, the current protocol, keeps Full-v46's models and reader, attests
+per-version corpus markers and frozen ready-folder inventories, and tells the answer
+agent that the P3 mount is a live corpus with frozen run inventories (adapter
+generation `locomo-full-adapter-2026.11-corpus-markers-v47`).
 
 ## 3. Ingestion mapping
 
@@ -478,22 +482,27 @@ change which entity `resolve_entity` and the graph return, so answers must not s
 while it is still working. The protocol therefore:
 
 1. pins `REMEMBERSTACK_IDENTITY_AUTO_MERGE_ENABLED=true` (the engine default, pinned
-   explicitly) and the calibrated thresholds in the worker environment, and requires the identity bindings (configured Jev
-   model, question version, thresholds, auto-merge) in the readiness report to equal
+   explicitly) and the calibrated thresholds in **one identity environment shared by
+   setup, the workers and the settle command**, so all three compute the same
+   convergence generation (a mismatch would make the workers and the settle command
+   yield, D166 design §4.1), and requires the identity bindings (configured Jev
+   release, question version, thresholds, auto-merge) in the readiness report to equal
    the pinned values;
 2. after the sample's readiness report is true, runs
-   `remember ops converge-identities --deployment "$REMEMBERSTACK_SELFHOST_DEPLOYMENT_ID" --until-settled`
-   and refuses to answer unless it exits successfully with `remaining = 0`: no identity
-   request or consolidation item left (parked included), no unfinished requested
-   reversal, and no consolidation label/profile repair pending, running, failed or
-   dead-lettered (design §10);
-3. stores the settlement report (merges, cannot-links, review proposals by reason,
-   Jev calls and cost) and its SHA-256 in `run.json`, and repeats the readiness check
-   before answering; and
-4. performs no human review: review proposals written by the hub or closure guards
-   stay pending and are reported, never accepted, so operator action cannot become a
-   hidden answer tool (the D99 rule). The identity administration operations (list,
-   unmerge, decide) are not part of the answer catalog in §6.
+   `remember ops converge-identities --deployment "$REMEMBERSTACK_SELFHOST_DEPLOYMENT_ID" --until-settled --max-wait-s <pinned>`,
+   where the `--max-wait-s` value is fixed by the protocol and part of its
+   fingerprint, and answers only when the command's JSON reports `settled = true`,
+   `stopped_because = null` and every count in `remaining` equal to zero.
+   `remaining` is the object D166 defines once (design §10): `unparked` and `parked`
+   counts for identity requests, open consolidation items, requested reversals and
+   consolidation repairs;
+3. stores the settlement report (merges, cannot-links, outcomes by kind, the report's
+   `current_guard_refusals` by guard, Jev calls and cost) and its SHA-256 in
+   `run.json`, and repeats the readiness check before answering; and
+4. records no explicit decision: the job decides every pair itself (D166 has no
+   review queue), and the identity administration operations (list merges, unmerge,
+   decide a pair) are neither called by the protocol nor part of the answer catalog
+   in §6, so operator action cannot become a hidden answer tool (the D99 rule).
 
 With auto-merge off the job writes no identity change and the settlement step is a
 diagnostic only; a protocol identity that measures identity convergence runs with it
@@ -600,7 +609,7 @@ before any final answer. The first two remain prompt discipline. D99 makes
 only the content-before-`Unknown` rule a harness guard as specified above; the
 harness does not try to judge whether evidence was subjectively “useful.”
 
-Full-v46 requires the best-supported answer to each scored question, including
+Full-v46 (and Full-v47, which inherits it) requires the best-supported answer to each scored question, including
 an inference when the conclusion is not stated verbatim. Prefer direct statements,
 then clear conversational implications, then the most plausible interpretation
 of retrieved clues using ordinary general knowledge. For a relative-date question,
@@ -733,12 +742,12 @@ uv run --extra benchmark python -m benchmarks.locomo prepare-images \
 uv run --extra benchmark python -m benchmarks.locomo prepare \
   --dataset /absolute/path/locomo10.json \
   --tier smoke \
-  --protocol full-v46 \
+  --protocol full-v47 \
   --images /private/locomo-image-inputs \
   --output .benchmark-runs/locomo-smoke
 ```
 
-`--protocol` exists only on `prepare`. Execution uses `full-v46`; later stages
+`--protocol` exists only on `prepare`. Execution uses `full-v47`; later stages
 read the immutable current choice from the saved run. Historical protocols are
 read-only and cannot be selected as an execution fallback.
 
@@ -861,7 +870,7 @@ It passes when all of these hold:
    none of those is caused by identity (an unmerged fragment, a wrong merge, or
    a fact split across fragments);
 3. each `conv-42` speaker is exactly one active entity after settle, no merge
-   joins two people, and no hub- or closure-guard review proposal involves a
+   joins two people, and no current guard refusal (D166 §8.3's query) involves a
    speaker; and
 4. the D22 same-name canaries stay at zero false merges.
 

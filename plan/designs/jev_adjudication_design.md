@@ -13,7 +13,10 @@
 > `normalize_relations` handler. Recognition passes a route-independent
 > pinned release (`jev-1.14`, from the resolver configuration) as the `model`
 > argument, never `REMEMBERSTACK_TYPESAFE_MODEL`; the adapter maps it to its
-> route's wire ID (`jev-1.14.0` direct, `typesafe/jev-1.14` on OpenRouter).
+> route's wire ID (`jev-1.14.0` direct, `typesafe/jev-1.14` on OpenRouter) with
+> `TypeSafeSystemOneClient.wire_model_id(release)`. D166 identity convergence and
+> merge fact consolidation do the same with `REMEMBERSTACK_IDENTITY_JEV_RELEASE`
+> (default `jev-1.14`).
 > The adapter attaches the HTTP `status_code` to every error for a response of
 > 400 or above, so the worker classifies 408, 429, 5xx and 529 rejections, like
 > connection failures, as dependency outages; a recognition outage retries and
@@ -246,7 +249,7 @@ sibling `TypeSafeSettings` class:
 | Setting | Type | Default | Description |
 | :--- | :--- | :--- | :--- |
 | `api_key` | `str \| None` | `None` | Authentication bearer token. Plain string matching repo conventions (`OpenRouterSettings.api_key`). Required on the `typesafe` route (System One is always used for recognition, D167); the `openrouter` route uses the deployment's OpenRouter key. |
-| `model` | `str` | `"jev-latest"` | Model identifier for fact adjudication. Note: `jev-latest` is an unpinned floating tag pointing to TypeSafe's flagship System One model. Recognition ignores it and passes its own pinned release (D167). |
+| `model` | `str` | `"jev-latest"` | Model identifier for fact adjudication. Note: `jev-latest` is an unpinned floating tag pointing to TypeSafe's flagship System One model. Recognition (D167) and identity convergence (D166) ignore it and pass their own pinned releases. |
 | `base_url` | `str` | `"https://api.typesafe.ai/v1"` | API base URL. Ignored on the `openrouter` route. |
 | `route` | `Literal["typesafe", "openrouter"]` | `"openrouter"` | Who serves System One (see *System One through OpenRouter*). Env: `REMEMBERSTACK_TYPESAFE_ROUTE`. |
 | `timeout_s` | `float` | `30.0` | Client HTTP timeout in seconds (matching `timeout_s` convention). |
@@ -279,9 +282,11 @@ To preserve the strict architectural separation where `spine` never imports
    On the direct `typesafe` route, if `TypeSafeSettings.api_key` is missing or
    blank, `TypeSafeSystemOneClient.__init__` raises `ConfigurationError`; on the
    `openrouter` route the same check applies to the deployment's OpenRouter
-   key. The key check runs when a Jev handler builds its client, not when the
-   profile is built; the profile-time checks cover routing and retention
-   (`validate_systemone_routing`).
+   key. The client's key check runs when a Jev handler builds its client, as a
+   second guard: the profile build already checks both routes' keys (item 4) —
+   routing and retention (`validate_systemone_routing`), the OpenRouter key
+   through the `OpenRouterSettings` it resolves, and the TypeSafe key on the
+   direct route (D166).
 3. **Spine (`src/rememberstack/spine/fact_adjudication.py`):**
    `FactAdjudicator.__init__` accepts:
    - `engine: Engine`
@@ -295,7 +300,19 @@ To preserve the strict architectural separation where `spine` never imports
    When the profile is built it reads `FactAdjudicationSettings` and always
    reads `TypeSafeSettings` (D167: recognition uses System One whichever fact
    engine is selected), checks route, ZDR, backup and prompt fallback against
-   the deployment's OpenRouter settings, and keeps those checked settings.
+   the deployment's OpenRouter settings, and keeps those checked settings. A
+   route that is not configured or fails the routing or ZDR check, or (D166) an
+   identity `jev_release` that cannot be mapped to the route's wire id, refuses
+   the profile whichever fact engine is selected. The API key depends on the
+   route: the deployment's OpenRouter settings are resolved at build on every
+   route (they carry the ZDR policy) and `OpenRouterSettings` requires its
+   key, which the build also requires to be non-blank after trimming (a
+   whitespace-only key counts as missing, as the client's own check treats it),
+   so on the default `openrouter` route a missing or blank key refuses the
+   build;
+   on the direct `typesafe` route the profile also checks
+   `TypeSafeSettings.api_key` at build (D166), so a missing key refuses it too,
+   and the client's own check (below) is a second guard.
    Both fact handlers use them: if the engine or the prompt-fallback flag in
    the environment differs from the checked values, building a handler raises
    `ConfigurationError`. The `normalize_relations` handler always wires the
@@ -304,8 +321,9 @@ To preserve the strict architectural separation where `spine` never imports
    the resolver; for `jev` the fact handlers receive
    `build_systemone_provider(settings=<checked TypeSafeSettings>,
    openrouter=<the deployment's OpenRouterSettings>)`, which may add the
-   backup, as `systemone_provider`. The selected route's API key is checked
-   when a handler builds its client, not when the profile is built. Readiness
+   backup, as `systemone_provider`. Both routes' API keys are checked when the
+   profile is built (the OpenRouter key by `OpenRouterSettings`, the TypeSafe
+   key by D166's build check), and again when a handler builds its client. Readiness
    reports `systemone_route` (when not `typesafe`) with either fact engine;
    `systemone_backup*` describes fact adjudication only.
 

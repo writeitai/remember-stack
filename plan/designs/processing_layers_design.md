@@ -481,7 +481,7 @@ parameters are decoded, before any embedding call, nomination, planning or confi
 | `search_claims` | claims | — |
 | `resolve`, `lookup_relations`, `lookup_observations`, `transcript_relation`, `hydrate_relation`, `graph/neighborhood`, `graph/path` | facts | — |
 | `facts_context`, `resolve_entity` (operations) | facts | — |
-| D166 identity surface: list merges, unmerge, list and decide pair proposals | facts | — |
+| D166 identity surface: list merges, unmerge, decide a pair (merge or keep apart) | facts | — |
 | `claims_and_sources_context` | sources, claims | facts when `entity_ids` is non-empty (entity scoping reads mentions in every channel) |
 | `combined_context` | sources, claims, facts | facts when `entity_ids` is non-empty |
 | sandbox views and functions | per view (§7.5) | facts for a claim search with an `entity_id` filter |

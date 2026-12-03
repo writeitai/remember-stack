@@ -2,7 +2,7 @@
 
 **Status** Accepted; implemented. [Analysis, SQL plans, exactness proofs, and cost model](../analysis/bounded_profile_convergence_analysis.md).
 
-> **D166 partial supersession (implemented in D166 slice 1).** Neighborhood
+> **D166 partial supersession (implemented).** Neighborhood
 > convergence no longer runs inside profile refresh or any worker stage: the
 > profile refresher records changed entities in a needs-identity-check set and a
 > periodic job decides identity with Jev pair verdicts
@@ -77,7 +77,7 @@ records changed active entities for the job.
 
 | Lock | Mode & order | What it still protects |
 |---|---|---|
-| `{dep}:identity-epoch` | 1st. Exclusive (`unmerge`, `apply_merge`, including D166 merges) / shared (refresh, `application_block`, `resolver`) | Freezes the redirect topology that merges, unmerges and review verdicts change (`entities.status` and `merged_into`) across closure reads and mutations. Forget's PostgreSQL sweep, which retires exclusive entities (`status='retired'`, `merged_into=NULL`), takes it shared after locking its forget record (D166 §12), so it serializes with merges, unmerges and review verdicts; it serializes with a refresh (also shared) only through the `entities` row lock, and a refresh that read the closure earlier revalidates against the locked rows. |
+| `{dep}:identity-epoch` | 1st. Exclusive (`unmerge`, `apply_merge`, including D166 merges) / shared (refresh, `application_block`, `resolver`) | Freezes the redirect topology that merges, unmerges and explicit pair decisions change (`entities.status` and `merged_into`) across closure reads and mutations. Forget's PostgreSQL sweep, which retires exclusive entities (`status='retired'`, `merged_into=NULL`), takes it shared after locking its forget record (D166 §12), so it serializes with merges, unmerges and explicit pair decisions; it serializes with a refresh (also shared) only through the `entities` row lock, and a refresh that read the closure earlier revalidates against the locked rows. |
 | `{dep}:obs:{member_id}` | 2nd. Pre-sorted `text[]` of exact Python-built keys in strict ascending string order (blocking `_LOCK_KEYS_BATCH`, 15 s chunk-wide `statement_timeout` → `57014` → `ProfileRefreshContendedError`) | Serializes fact/profile mutations per closure member; identical global total order prevents advisory-lock cycles. |
 | `entities` row lock | 3rd. Waiting `ORDER BY entity_id FOR NO KEY UPDATE` in refresh (strength explained below the table) | Serializes against [`enqueue_fact_projection_repair`](../../src/rememberstack/spine/apply_fact_decision.py#L498-L517) clearing a relation's `object` profile under `:obs:{subject_root}` and waits cleanly through [`_BUMP_MENTION_COUNT`](../../src/rememberstack/spine/resolver.py#L1574-L1576); ascending PK order prevents row-lock cycles among lockers that also take these rows in ascending order (refreshers, single-row updates); it does not order other multi-row `UPDATE`s, such as forget's bulk entity updates, which still conflict with it and lock in plan order. D166's verdict apply statement holds the roots it writes for `FOR SHARE` in the same ascending order: a refresh of one of them waits for that statement's commit, and foreign-key inserts (`FOR KEY SHARE`) are not blocked by it (D166 §12). |
 
