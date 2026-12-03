@@ -10,7 +10,7 @@ Agents with a shell: use the CLI with `npx @rememberdev/client` after the npm re
 - [Why RememberStack](https://remember.dev/docs): Memory for AI agents that keeps what each source said, what is true now, and when, with the path back to the source.
 - [A five-minute tour](https://remember.dev/docs/start/how-it-works): What happens to a document from the moment you send it to the moment your agent asks about it.
 - [Quickstart](https://remember.dev/docs/start/quickstart): Send a document to RememberStack and ask your first question.
-- [Connect your coding agent](https://remember.dev/docs/start/connect-your-agent): Give Claude Code, Cursor, Codex, Antigravity or Claude Desktop access to your memory over MCP.
+- [Connect your coding agent](https://remember.dev/docs/start/connect-your-agent): Give your coding agent access to memory with the CLI, or configure MCP for agents without a shell.
 - [Remember skill](https://remember.dev/docs/start/skills): Install the Remember skill, then use it to store and find a note with your coding agent.
 
 ## Concepts

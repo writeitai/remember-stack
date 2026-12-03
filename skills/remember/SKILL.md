@@ -1,25 +1,36 @@
 ---
 name: remember
-description: Use self-hosted RememberStack to look up decisions, architecture, and source evidence, or to store documents and reconcile uncertain writes. Use when a user asks what was decided, what changed, when something was true, or where a remembered fact came from.
+description: Use self-hosted RememberStack or remember.dev to look up decisions, architecture, and source evidence, or to store documents and reconcile uncertain writes. Use when a user asks what was decided, what changed, when something was true, or where a remembered fact came from.
 ---
 
 # Remember
 
-Use the deployment the user selected. If you have a shell, run the
-[CLI](https://remember.dev/docs/reference/cli) with `npx @rememberdev/client`
-after the npm release, or `uvx remember`. Use the configured MCP server if
-you cannot run shell commands. For MCP setup, see
+Use the deployment and project the user selected. If you have a shell,
+start with the published [CLI](https://remember.dev/docs/reference/cli),
+`uvx remember`. For Node.js, follow the CLI reference to build and install
+`@rememberdev/client` before using `npx @rememberdev/client`.
+
+- **Self-hosted.** Set `REMEMBER_API_URL` to the engine URL. If the engine
+  requires authentication, use the token the user supplies in `REMEMBER_API_KEY`.
+- **remember.dev.** Use the user's configured project. If there is no key,
+  run `uvx remember login` and ask the user to approve in their browser, or
+  use a key they provide through `REMEMBER_API_KEY`. The CLI finds the
+  project's engine URL. Use `--project PROJECT` to select a different project
+  covered by the key.
+
+Run `uvx remember deployment --json` to confirm the connection. Use
+`--json` for machine-readable results and read any error on stderr. For MCP
+setup when the agent has no shell, see
 [Connect your coding agent](https://remember.dev/docs/start/connect-your-agent).
 
-In CLI examples, prefix the arguments with the launcher you chose. Pass
-`--json` to parse results and read any error on stderr. Use
-`ingest FILE --source-kind file --source-ref REF` to save a document,
-`documents search --doc-id DOC_ID` to find it by receipt, and
-`readiness --wait VERSION_ID` before asking `query "QUESTION"`. Use
-`query text --combined "QUESTION"` to include claims and source passages.
-Use the MCP steps below when the shell is unavailable.
-
 ## Look up a decision
+
+With the CLI, start with `uvx remember query "QUESTION" --json`. Use
+`uvx remember query text --combined "QUESTION" --json` when you need the
+claims and source passages. Cite the supporting document and passage and
+report contradictory or missing evidence.
+
+Over MCP:
 
 1. Call `resolve_entity` for named people, projects, or systems. If several matches could change the answer, ask which one the user meant.
 2. Call `facts_context` with the question and any resolved entity IDs. Use `time.mode="current"` for what holds now, `"at"` for a specific instant, `"overlap"` for an interval, or `"history"` for changes and past events.
@@ -28,7 +39,25 @@ Use the MCP steps below when the shell is unavailable.
 
 ## Store a document
 
-When the user asks you to save a document, call `ingest` with one body. Use `text` and `filename` for a short note, or follow the [MCP ingest reference](https://remember.dev/docs/reference/mcp#ingest) for a file. Keep `source_kind` and `source_ref` stable when updating a named source. Save the `doc_id`, `version_id`, and `content_hash` from the receipt. To confirm that the document is stored, call `search_documents` with its `doc_id` in `doc_ids`. Follow `pipeline.poll_with` to check `pipeline_readiness` until it returns `ready: true` before you query the new content. Report a parked conversion or `dead_letter` stage with the affected version. See the [first workflow](https://remember.dev/docs/start/skills#store-and-find-a-note).
+Keep the source kind and source reference stable when updating a named
+source. Save the `doc_id`, `version_id`, and `content_hash` from the receipt.
+With the CLI:
+
+```bash
+uvx remember ingest FILE --source-kind file --source-ref REF --json
+uvx remember documents search --doc-id DOC_ID --json
+uvx remember readiness --wait VERSION_ID --json
+```
+
+Query the new content once it is ready. Report a parked conversion or
+`dead_letter` stage with the affected version. See the
+[first workflow](https://remember.dev/docs/start/skills#store-and-find-a-note).
+
+Over MCP, call `ingest` with one body. Use `text` and `filename` for a short
+note, or follow the [MCP ingest reference](https://remember.dev/docs/reference/mcp#ingest)
+for a file. Confirm storage with `search_documents`, passing the receipt's
+`doc_id` in `doc_ids`. Follow `pipeline.poll_with` to check
+`pipeline_readiness` until it returns `ready: true` before querying.
 
 ## Recover from a failed request
 

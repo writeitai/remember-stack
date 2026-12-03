@@ -1,21 +1,61 @@
 export const metadata = {
   title: "Connect your coding agent",
-  description: "Give Claude Code, Cursor, Codex, Antigravity or Claude Desktop access to your memory over MCP.",
+  description: "Give your coding agent access to memory with the CLI, or configure MCP for agents without a shell.",
 };
 
 # Connect your coding agent
 
 <AppliesTo products={["remember.dev", "self-hosted"]} />
 
-If your agent can run shell commands, use the [CLI](/docs/reference/cli)
-with `npx @rememberdev/client` after the npm release, or `uvx remember`.
-The instructions below configure MCP access for tools that need it.
+## Connect with the CLI
 
-Your coding agent can read from and write to RememberStack directly, as a
-set of MCP tools (Model Context Protocol, the standard way agents call
-external tools). Once connected, the agent can look up what the project
-decided, who owns what, and what changed, and it can store new notes as it
-works.
+If your agent can run shell commands, use the published
+[CLI](/docs/reference/cli) with `uvx remember`. For the Node.js CLI,
+follow the [build and install instructions](/docs/reference/typescript-sdk#build-and-install).
+
+<Tabs>
+
+<Tab cloud label="remember.dev">
+
+From the project directory where you run your agent, sign in and confirm your
+connection:
+
+```bash
+uvx remember login
+uvx remember deployment --json
+```
+
+Approve the login in your browser and choose the project you want the agent
+to use. If you already have a project API key, set `REMEMBER_API_KEY` in the
+agent's environment instead. Give the key memory read and write permission for
+the first workflow. Use `REMEMBER_PROJECT` or `--project PROJECT` to choose
+another project covered by the key. See [API keys and sign-in](/docs/cloud/tokens-and-sign-in).
+
+</Tab>
+
+<Tab label="Self-hosted">
+
+Start the engine using the [Quickstart](/docs/start/quickstart). Give your
+agent this environment in the project where it runs:
+
+```bash
+export REMEMBER_API_URL=http://localhost:8000
+uvx remember deployment --json
+```
+
+Use your deployment's URL and, if it requires a token, set `REMEMBER_API_KEY`.
+
+</Tab>
+</Tabs>
+
+[Install the Remember skill](/docs/start/skills) and follow its first workflow
+to store a note, wait until it is queryable, and cite the source in an answer.
+
+## Connect with MCP
+
+Use MCP when your agent cannot run shell commands. It lets the agent look up
+what the project decided, see who owns what, and store new notes through
+configured tools.
 
 <Tabs>
 
@@ -151,10 +191,9 @@ key, using the key from `remember login`. See
 
 </Cloud>
 
-## Teach the agent the order
+<span id="teach-the-agent-the-order" />
 
-[Install the Remember skill](/docs/start/skills) to give your agent a first
-workflow and instructions for recovering failed requests.
+## Give an MCP client instructions
 
 Agents use memory best when they follow one order: resolve the entity,
 then ask for facts, then fall back to claims and sources, then to SQL.
