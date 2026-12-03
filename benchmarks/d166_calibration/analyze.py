@@ -33,6 +33,7 @@ from typing import Any
 
 from benchmarks.d166_calibration.fixture import duplicate_pair_ids
 from benchmarks.d166_calibration.fixture import outdated_rows
+from benchmarks.d166_calibration.run import served_by_release
 from benchmarks.d166_calibration.run import state_sha256
 from rememberstack.model import ProviderInvalidResponseError
 from rememberstack.spine.identity_convergence import combine_orders
@@ -56,6 +57,11 @@ LABELLED_MINIMUMS: dict[str, tuple[int, int, int]] = {
     "guarded": (200, 130, 60),
 }
 """Per stratum, the labelled pairs §11 requires: in total, ``same``, ``different``."""
+
+
+SHIPPED_SETTINGS = IdentityConvergenceSettings.model_construct()
+"""The engine's shipped defaults, never the environment: a fallback (an unset
+threshold) must not depend on the deployment running the analysis."""
 
 
 class AnalysisRefusedError(ValueError):
@@ -340,6 +346,14 @@ def analyze(
         found = sorted({str(row[field]) for row in rows})
         if len(found) > 1:
             raise AnalysisRefusedError(f"answers come from several {field}s: {found}")
+    for row in rows:
+        if not served_by_release(
+            served_model=str(row["served_model"]), release=str(row["release"])
+        ):
+            raise AnalysisRefusedError(
+                f"{row['served_model']!r} did not serve the pinned release "
+                f"{row['release']!r}"
+            )
     by_order: dict[tuple[str, str], PairAnswer] = {}
     for row in rows:
         answer = _saved_answer(row=row)
@@ -367,7 +381,7 @@ def analyze(
     }
     if reasons:
         return report
-    defaults = IdentityConvergenceSettings.model_validate({})
+    defaults = SHIPPED_SETTINGS
     single = _measure(records=complete, by_order=by_order, both_orders=False)
     thresholds = defaults.model_copy(
         update={
@@ -422,11 +436,11 @@ def _saved_answer(*, row: Mapping[str, Any]) -> PairAnswer | None:
             answers={
                 "identity": {
                     "choice": row["choice"],
-                    "confidence": row["confidence"],
+                    "confidence": row.get("confidence"),
                     "probabilities": {
-                        "same": row["p_same"],
-                        "different": row["p_different"],
-                        "insufficient": row["p_insufficient"],
+                        "same": row.get("p_same"),
+                        "different": row.get("p_different"),
+                        "insufficient": row.get("p_insufficient"),
                     },
                 }
             }
@@ -523,7 +537,7 @@ def _merge_cutoff(merge: Selection) -> float:
     """The merge threshold a guarded pair must clear first: fitted, else default."""
     if merge.threshold is not None:
         return merge.threshold
-    return IdentityConvergenceSettings.model_validate({}).merge_threshold
+    return SHIPPED_SETTINGS.merge_threshold
 
 
 _SOURCES: tuple[tuple[str, str], ...] = (

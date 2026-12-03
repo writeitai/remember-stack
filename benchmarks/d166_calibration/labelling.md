@@ -68,8 +68,13 @@ rationale that names the deciding evidence.
    read with that in mind. Each writes one JSONL file, one line per pair:
 
    ```json
-   {"pair_id": "conv-26:…:…", "labeller": "<model id>", "label": "same", "rationale": "Both are Caroline, the transgender counsellor; the second record only knows her pottery bowl."}
+   {"pair_id": "conv-26:…:…", "labeller": "<model id>", "label": "same", "rationale": "Both are Caroline, the transgender counsellor; the second record only knows her pottery bowl.", "state_sha256": "<64 hex>"}
    ```
+
+   `state_sha256` is `fixture.labelling_state_sha256` of the canonical `ab`
+   state shown to the voter in its packet: the SHA-256 of that state's JSON
+   with sorted keys (the fixture's state, or its blinded form for a blinded
+   packet). Every field is required.
 
 3. **Agreement sets the label.** When both labellers give the same answer,
    that is the label (two `ambiguous` answers make the pair `ambiguous`).

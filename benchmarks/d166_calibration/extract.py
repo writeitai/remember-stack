@@ -53,8 +53,9 @@ def extract_store(
     The engine must be a private restored copy: the identity check requests
     this queues are written to it.
     """
-    settings = IdentityConvergenceSettings(batch_entities=_ALL_ROOTS)
-    embedding_model = P1Settings.model_validate({}).embedding_model
+    # the shipped settings, never the environment: extraction is reproducible
+    settings = IdentityConvergenceSettings.model_construct(batch_entities=_ALL_ROOTS)
+    embedding_model = P1Settings.model_construct().embedding_model
     job = extraction_job(
         engine=engine, settings=settings, embedding_model=embedding_model
     )

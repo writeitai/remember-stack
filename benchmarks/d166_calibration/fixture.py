@@ -360,9 +360,15 @@ def labelling_states(*, record: Mapping[str, Any]) -> set[str]:
     }
 
 
+VOTE_FIELDS = ("pair_id", "labeller", "label", "rationale", "state_sha256")
+
+
 def _by_pair(rows: Iterable[Mapping[str, Any]]) -> dict[str, Mapping[str, Any]]:
     found: dict[str, Mapping[str, Any]] = {}
     for row in rows:
+        missing = [key for key in VOTE_FIELDS if not isinstance(row.get(key), str)]
+        if missing:
+            raise ValueError(f"{row.get('pair_id')}: a vote needs {missing}")
         if row.get("label") not in LABELS:
             raise ValueError(f"{row.get('pair_id')}: label must be one of {LABELS}")
         if row["pair_id"] in found:

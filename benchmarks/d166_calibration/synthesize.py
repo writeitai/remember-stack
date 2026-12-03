@@ -221,7 +221,7 @@ def real_splits(*, extracted: list[dict[str, Any]]) -> list[dict[str, Any]]:
         state = record["states"]["ab"]
         roots[(store, low)] = state["entity_a"]
         roots[(store, high)] = state["entity_b"]
-    limit = IdentityConvergenceSettings().max_chars_per_text
+    limit = IdentityConvergenceSettings.model_construct().max_chars_per_text
     records = []
     for (store, root_id), root in sorted(roots.items()):
         facts, sources = list(root["facts"]), list(root["sources"])

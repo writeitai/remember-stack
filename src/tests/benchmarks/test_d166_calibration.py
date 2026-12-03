@@ -38,6 +38,7 @@ from benchmarks.d166_calibration.fixture import write_jsonl
 from benchmarks.d166_calibration.run import check_endpoint
 from benchmarks.d166_calibration.run import run
 from benchmarks.d166_calibration.run import RunRefusedError
+from benchmarks.d166_calibration.run import served_by_release
 from benchmarks.d166_calibration.run import state_sha256
 from benchmarks.d166_calibration.run import wire_model
 from benchmarks.d166_calibration.synthesize import synthesize
@@ -448,6 +449,69 @@ def test_saved_answers_are_revalidated_by_the_engine() -> None:
     report = analyze(fixture=fixture, rows=rows)
     assert report["provisional"] is True
     assert report["missing"] == 1
+
+
+def test_a_missing_probability_is_a_missing_order_and_confidence_is_optional() -> None:
+    fixture, rows = _complete()
+
+    def drop(row: dict[str, Any], key: str) -> dict[str, Any]:
+        return {name: value for name, value in row.items() if name != key}
+
+    rows = [
+        drop(row, "p_same")
+        if (row["pair_id"], row["order"]) == ("s0", "ab")
+        else drop(row, "confidence")
+        if (row["pair_id"], row["order"]) == ("s1", "ab")
+        else row
+        for row in rows
+    ]
+    report = analyze(fixture=fixture, rows=rows)
+    assert report["missing"] == 1  # s0; s1's confidence is inferred
+
+
+def test_answers_from_another_release_publish_nothing() -> None:
+    fixture, rows = _complete()
+    wrong = [{**row, "served_model": "typesafe/jev-1.15.0"} for row in rows]
+    with pytest.raises(AnalysisRefusedError, match="did not serve the pinned release"):
+        analyze(fixture=fixture, rows=wrong)
+    for served in (
+        "typesafe/jev-1.14.0",
+        "typesafe/jev-1.14",
+        "typesafe/jev-1.14-20261120",
+        "jev-1.14.3",
+    ):
+        assert served_by_release(served_model=served, release="jev-1.14")
+    for served in ("typesafe/jev-1.15.0", "jev-1.140", "jev-latest", "gpt-6"):
+        assert not served_by_release(served_model=served, release="jev-1.14")
+
+
+def test_deployment_settings_do_not_change_the_analysis(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    fixture, rows = _complete()
+    # a hard negative merged at the top score leaves merge_threshold unset, so
+    # the order-swap measure and the guarded floor fall back to the default
+    fixture.append(_record("bad", "different"))
+    rows += _both("bad", _answer("same", 0.99))
+    # eleven swaps fall between an overridden 0.75 and the shipped 0.95
+    swapped = {f"s{i}" for i in range(11)}
+    rows = [
+        _row(row["pair_id"], "ba", _answer("same", 0.9))
+        if row["pair_id"] in swapped and row["order"] == "ba"
+        else row
+        for row in rows
+    ]
+
+    def text() -> str:
+        report = analyze(fixture=fixture, rows=rows)
+        assert report["result"]["merge"].threshold is None
+        assert report["ask_both_orders"] is True  # judged at the shipped 0.95
+        return markdown(report=report, fixture_sha256="f" * 64, answers_sha256="a" * 64)
+
+    shipped = text()
+    monkeypatch.setenv("REMEMBERSTACK_IDENTITY_MERGE_THRESHOLD", "0.75")
+    monkeypatch.setenv("REMEMBERSTACK_IDENTITY_DIFFERENT_THRESHOLD", "0.5")
+    assert text() == shipped
 
 
 def test_analyze_is_provisional_while_a_label_is_pending() -> None:
@@ -1010,6 +1074,17 @@ def test_merge_labels_refuses_votes_on_another_state() -> None:
             labellers=[vote("m1", renamed), vote("m2", shown)],
             adjudication=[],
             cross_check=vote("x1", shown),
+        )
+
+
+def test_merge_labels_requires_every_vote_field() -> None:
+    vote = {"pair_id": "a", "labeller": "m1", "label": "same", "rationale": ""}
+    with pytest.raises(ValueError, match="state_sha256"):
+        merge_labels(
+            fixture=[{**_record("a", None), "labels": []}],
+            labellers=[[vote], []],
+            adjudication=[],
+            cross_check=[],
         )
 
 

@@ -54,6 +54,17 @@ def wire_model(*, release: str, route: Route) -> str:
     return f"{release}.0" if route == "typesafe" else f"typesafe/{release}"
 
 
+def served_by_release(*, served_model: str, release: str) -> bool:
+    """Whether a served model id belongs to the pinned ``jev-X.Y`` release.
+
+    The wire ids are ``jev-X.Y.<patch>`` (direct, recorded as
+    ``typesafe/jev-X.Y.<patch>``) and ``typesafe/jev-X.Y`` (OpenRouter),
+    optionally followed by a dated build such as ``-20261120``.
+    """
+    pattern = rf"(typesafe/)?{re.escape(release)}(\.\d+)?(-\d{{8}})?"
+    return re.fullmatch(pattern, served_model) is not None
+
+
 def check_run(
     *, records: list[dict[str, Any]], route: Route, release: str, max_calls: int | None
 ) -> str:
