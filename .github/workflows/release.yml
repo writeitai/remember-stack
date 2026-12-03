@@ -513,14 +513,17 @@ jobs:
   github-release:
     name: Publish GitHub release
     needs: [prepare, publish-pypi, publish-ghcr, publish-postgres-ghcr]
+    if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     environment: production
     permissions:
       contents: write
+      id-token: write
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.2.2
         with:
           ref: ${{ needs.prepare.outputs.source_sha }}
+          persist-credentials: false
 
       - name: Download distributions
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
@@ -549,11 +552,22 @@ jobs:
       # Check the published asset names, not this block, when pinning.
       # Release tags are protected by a ruleset; only the release app may
       # create them, so the release is created with the app's token.
+      - name: Authenticate to Google Cloud for the release App key
+        uses: google-github-actions/auth@7c6bc770dae815cd3e89ee6cdf493a5fab2cc093 # v3
+        with:
+          project_id: remember-stack
+          workload_identity_provider: projects/847398215699/locations/global/workloadIdentityPools/github-actions/providers/umc-release-app-key
+          service_account: umc-release-app-key-reader@remember-stack.iam.gserviceaccount.com
+      - name: Fetch the release App key from Secret Manager
+        id: app-key
+        uses: google-github-actions/get-secretmanager-secrets@bc9c54b29fdffb8a47776820a7d26e77b379d262 # v3
+        with:
+          secrets: pem:remember-stack/umc-release-automation-github-app-private-key
       - id: app-token
         uses: actions/create-github-app-token@fee1f7d63c2ff003460e3d139729b119787bc349 # v2.2.2
         with:
           app-id: ${{ vars.REMEMBER_RELEASE_AUTOMATION_APP_ID }}
-          private-key: ${{ secrets.REMEMBER_RELEASE_AUTOMATION_APP_PRIVATE_KEY }}
+          private-key: ${{ steps.app-key.outputs.pem }}
       - name: Create the release with pinned deployment inputs
         uses: softprops/action-gh-release@c062e08bd532815e2082a85e87e3ef29c3e6d191 # v2.2.1
         with:
@@ -589,17 +603,32 @@ jobs:
     name: Notify UMC dependency automation
     needs: [prepare, github-release]
     # Manual resumes of completed releases still have receipts to send.
-    if: always() && needs.prepare.result == 'success' && needs.prepare.outputs.tag != ''
+    if: always() && github.ref == 'refs/heads/main' && needs.prepare.result == 'success' && needs.prepare.outputs.tag != ''
     runs-on: ubuntu-latest
     environment: production
     permissions:
       contents: read
+      id-token: write
     steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.2.2
+        with:
+          persist-credentials: false
+      - name: Authenticate to Google Cloud for the release App key
+        uses: google-github-actions/auth@7c6bc770dae815cd3e89ee6cdf493a5fab2cc093 # v3
+        with:
+          project_id: remember-stack
+          workload_identity_provider: projects/847398215699/locations/global/workloadIdentityPools/github-actions/providers/umc-release-app-key
+          service_account: umc-release-app-key-reader@remember-stack.iam.gserviceaccount.com
+      - name: Fetch the release App key from Secret Manager
+        id: app-key
+        uses: google-github-actions/get-secretmanager-secrets@bc9c54b29fdffb8a47776820a7d26e77b379d262 # v3
+        with:
+          secrets: pem:remember-stack/umc-release-automation-github-app-private-key
       - id: app-token
         uses: actions/create-github-app-token@fee1f7d63c2ff003460e3d139729b119787bc349 # v2.2.2
         with:
           app-id: ${{ vars.REMEMBER_RELEASE_AUTOMATION_APP_ID }}
-          private-key: ${{ secrets.REMEMBER_RELEASE_AUTOMATION_APP_PRIVATE_KEY }}
+          private-key: ${{ steps.app-key.outputs.pem }}
           owner: writeitai
           repositories: |
             remember-stack

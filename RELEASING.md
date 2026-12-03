@@ -59,7 +59,12 @@ The one-time owner setup is complete:
    matching `v*` to repository administrators. The workflow token cannot create these tags.
 
 No PyPI password or long-lived API token belongs in GitHub secrets. The workflow requests a
-short-lived OpenID Connect credential and grants `id-token: write` only to the PyPI job.
+short-lived OpenID Connect credential for the PyPI job. The jobs that prepare
+a release PR, create the GitHub release, and notify UMC use their own
+Google Workload Identity Federation trust. It accepts those workflows only
+from `main` in the `production` environment and lets them read the release
+App key from the `remember-stack` Secret Manager project. See the [GitHub App
+operations runbook](https://github.com/writeitai/ultimate-memory-cloud/blob/main/docs/operations/github-app-bootstrap.md).
 
 ## Cutting a release
 
