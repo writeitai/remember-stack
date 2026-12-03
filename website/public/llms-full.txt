@@ -1884,8 +1884,8 @@ Automatic merging is off (`REMEMBERSTACK_IDENTITY_AUTO_MERGE_ENABLED=false`),
 so the job runs as a dry run: it asks Jev, records "not the same" links, and
 records each merge-worthy pair as `would_merge` or `guard_refused`, but it
 changes no entity and applies no merge. Turning automatic merging on is not
-recommended in this release, because the merged entities' facts are not yet
-consolidated: duplicate facts from both sides would stay visible under the
+recommended: a merge does not compare the two entities' facts with each
+other, so duplicate facts from both sides stay visible under the
 survivor. No command lists merges, undoes a merge or records your own
 decision on a pair yet.
 
@@ -11590,7 +11590,7 @@ The command runs in the container and refuses to start (exit 1,
 worker follows. It takes checks that are still waiting out a retry, and its
 Jev calls are recorded on the operational cost ledger. With `--until-settled`
 it repeats runs until the deployment is settled, and exits 1 when it stops
-unsettled: only parked work remains (`parked_work_remains`), a run makes no
+unsettled: only parked checks remain (`parked_work_remains`), a run makes no
 progress (`no_progress`, for example during an outage), its generation is not
 the target (`generation_mismatch`), or `--max-wait-s` seconds have passed
 (`max_wait_exceeded`).
@@ -11612,8 +11612,8 @@ The command prints one JSON report:
 | `current_guard_refusals` | Pairs a guard is holding apart now, by guard: `{"hub": n, "closure": n}`. A refusal stops counting when either entity's profile changes, or when its verdict no longer qualifies under the current settings. |
 | `error_codes` | Remaining checks per last failure code, for example `{"identity_jev_model_unknown": 412}`. |
 | `generation` | `target` (recorded by `setup`, or `null` before any), `seeded_at` (when its seed finished, or `null` while it runs) and `this_process`. |
-| `remaining` | The work that keeps the deployment from being settled, each kind split into `unparked` and `parked`: `requests` (queued checks), `consolidation_items`, `requested_reversals` and `repairs`. Only `requests` can be non-zero in this release. |
-| `settled` | `true` when every `remaining` count is zero. |
+| `remaining` | The queued identity checks that keep the deployment from being settled: `{"unparked": n, "parked": n}`. |
+| `settled` | `true` when both `remaining` counts are zero. |
 | `stopped_because` | `null` when the command ended settled or after a single run; otherwise why it stopped (above). |
 
 `remember ops inspect` reports `requests`, `oldest_request_age_s`,
@@ -21313,8 +21313,8 @@ One row per visible identity event, keyed by the synthetic pair (deployment_id, 
 | `is_superseded` | boolean | no | True once a later decision replaced this one, or a later un-merge reversed it. |
 
 The stored label `human` (in `method` and `decided_by`) marks an explicit
-decision recorded by a principal (an agent, an operator or a user) rather
-than by the engine's own matching or identity convergence.
+decision, rather than one made by the engine's own matching or identity
+convergence.
 
 ### mentions_live
 
@@ -25667,7 +25667,7 @@ other than OpenRouter must pass `model_provider_settings`. See
 
 | Variable | Default | Type | Purpose |
 |---|---|---|---|
-| `REMEMBERSTACK_IDENTITY_AUTO_MERGE_ENABLED` | `false` | bool | Apply merge-worthy verdicts as merges. Off: a dry run that records each one as `would_merge` or `guard_refused` and changes no entity. Merged entities' facts are not consolidated in this release. |
+| `REMEMBERSTACK_IDENTITY_AUTO_MERGE_ENABLED` | `false` | bool | Apply merge-worthy verdicts as merges. Off: a dry run that records each one as `would_merge` or `guard_refused` and changes no entity. A merge does not compare the two entities' facts, so duplicates from both sides stay visible under the survivor. |
 | `REMEMBERSTACK_IDENTITY_JEV_RELEASE` | `jev-1.14` | `jev-<major>.<minor>` | The pinned Jev release the job asks, sent as `typesafe/jev-1.14` on the `openrouter` route and `jev-1.14.0` on the `typesafe` route. A floating name such as `jev-latest` is refused at start. Changing it asks each nominated pair again once. |
 | `REMEMBERSTACK_IDENTITY_ASK_BOTH_ORDERS` | `false` | bool | Ask each pair in both record orders and keep only an answer both agree on. Each pair then takes two Jev calls instead of one. Changing it asks each pair again. |
 | `REMEMBERSTACK_IDENTITY_MERGE_THRESHOLD` | `0.95` | float 0–1 | Smallest probability of `same` that makes a pair merge-worthy. |
@@ -27462,9 +27462,10 @@ absent from the current release; nothing here has a date.
   merge, or records your own decision that two entities are the same or
   different. Identity convergence decides pairs on its own and records each
   outcome; with automatic merging off it merges nothing.
-- **Fact consolidation after a merge.** When two entities merge, their facts
+- **Combining facts after a merge.** When two entities merge, their facts
   are not compared with each other, so duplicates from both sides stay
-  visible under the survivor. Automatic merging is therefore off by default.
+  visible under the survivor. This is why automatic merging is off by
+  default.
 
 ## Clients
 

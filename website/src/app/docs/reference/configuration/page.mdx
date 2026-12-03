@@ -303,7 +303,7 @@ other than OpenRouter must pass `model_provider_settings`. See
 
 | Variable | Default | Type | Purpose |
 |---|---|---|---|
-| `REMEMBERSTACK_IDENTITY_AUTO_MERGE_ENABLED` | `false` | bool | Apply merge-worthy verdicts as merges. Off: a dry run that records each one as `would_merge` or `guard_refused` and changes no entity. Merged entities' facts are not consolidated in this release. |
+| `REMEMBERSTACK_IDENTITY_AUTO_MERGE_ENABLED` | `false` | bool | Apply merge-worthy verdicts as merges. Off: a dry run that records each one as `would_merge` or `guard_refused` and changes no entity. A merge does not compare the two entities' facts, so duplicates from both sides stay visible under the survivor. |
 | `REMEMBERSTACK_IDENTITY_JEV_RELEASE` | `jev-1.14` | `jev-<major>.<minor>` | The pinned Jev release the job asks, sent as `typesafe/jev-1.14` on the `openrouter` route and `jev-1.14.0` on the `typesafe` route. A floating name such as `jev-latest` is refused at start. Changing it asks each nominated pair again once. |
 | `REMEMBERSTACK_IDENTITY_ASK_BOTH_ORDERS` | `false` | bool | Ask each pair in both record orders and keep only an answer both agree on. Each pair then takes two Jev calls instead of one. Changing it asks each pair again. |
 | `REMEMBERSTACK_IDENTITY_MERGE_THRESHOLD` | `0.95` | float 0–1 | Smallest probability of `same` that makes a pair merge-worthy. |

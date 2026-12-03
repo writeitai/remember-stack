@@ -156,8 +156,8 @@ Automatic merging is off (`REMEMBERSTACK_IDENTITY_AUTO_MERGE_ENABLED=false`),
 so the job runs as a dry run: it asks Jev, records "not the same" links, and
 records each merge-worthy pair as `would_merge` or `guard_refused`, but it
 changes no entity and applies no merge. Turning automatic merging on is not
-recommended in this release, because the merged entities' facts are not yet
-consolidated: duplicate facts from both sides would stay visible under the
+recommended: a merge does not compare the two entities' facts with each
+other, so duplicate facts from both sides stay visible under the
 survivor. No command lists merges, undoes a merge or records your own
 decision on a pair yet.
 
