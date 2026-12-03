@@ -16,8 +16,13 @@ and lands as soon as calibration exists: the calibration fixture and harness (sl
 start alongside slice 3, the modest paid calibration run follows as soon as they work,
 and the pull request that flips the default to `true` (slice 6) carries the
 calibration record, or immediately follows the one that does, and lands only after the
-agent surface (slice 4), the reversibility path of automatic merges. Releases keep their
-normal cadence; nothing here holds a release.
+agent surface (slice 4), the reversibility path of automatic merges. **The flip never
+lands without its benchmark protocol:** the new LoCoMo protocol identity — its §5.1
+settle step, `REMEMBERSTACK_IDENTITY_AUTO_MERGE_ENABLED=true` pinned, and the identity
+bindings in `_model_bindings` — lands in the flip's pull request or one before it, so
+no `full-v47` run ever sees timing-dependent merges it does not pin or settle. The
+paid conv-42 run is a separate step after it. Releases keep their normal cadence;
+nothing here holds a release.
 
 ## 1. Replace inline convergence with the trigger and the job
 
@@ -52,7 +57,7 @@ supersession would have fought the job's pair proposals).
 - `remember ops converge-identities [--until-settled] [--retry-parked]` and the
   `remember ops inspect` fields (§10). The identity readiness bindings are not added
   here: the frozen `full-v47` LoCoMo protocol pins the complete ingest binding set,
-  so they arrive with slice 7. `IdentityConvergenceSettings.bindings()` already
+  so they arrive with the protocol identity of slice 6. `IdentityConvergenceSettings.bindings()` already
   returns them, and a unit test pins its exact keys.
 - Compose every stage, review queue, archive, forget and backfill with the base
   `EntityProfileRefresher`; delete `ConvergingProfileRefresher`, `recluster_entities`,
@@ -117,7 +122,7 @@ waits for review.
   (a reversal is a row another row's `reversed_by` names, through the new partial index
   `ix_merge_events_reversed_by`; newest match; an edge with no event refuses); the
   edge choice over every merge edge on the path between the two ids — automatic before
-  explicit, then newest `merge_seq` — and its refusal when a path
+  explicit, then newest in merge order (`merge_seq`, legacy rows first) — and its refusal when a path
   edge has no event; the
   explicit merge into the older root, retiring every effective automatic cannot-link
   (`supported_different`, `pair_different`); post-commit
@@ -140,10 +145,11 @@ waits for review.
   (design §12, test 17's case). Its consolidation
   reversals — of the reversed merge's own items only (§8.4, §8.5.4) — have nothing to
   act on until slice 3 creates consolidation items. Every `merge_events` insert (`apply_merge`, the reversal row)
-  happens after taking the identity epoch exclusive, so the `merge_seq` identity it
-  draws is the merge order (design §8.5.1); every merge-order comparison (frozen
+  happens after taking the identity epoch exclusive, so the `merge_seq` sequence value
+  it draws is the merge order (existing rows stay NULL: legacy, ordered by
+  `(decided_at, merge_id)` before every numbered row) (design §8.5.1); every merge-order comparison (frozen
   sides, the `keep_apart` edge choice, the newest-forward-event lookup, the merge
-  list) uses `merge_seq`, and `decided_at` is display only. Automatic writers never rewrite an
+  list) uses that order, and `decided_at` is otherwise display only. Automatic writers never rewrite an
   explicit row, and explicit rows are never retired. The HTTP, CLI and MCP surface is slice 4.
 - **Remove `ReviewQueue.decide_merge`** and its `merge_cluster` handling. No public
   surface calls it (checked: no HTTP route, CLI command, MCP tool, Python SDK method or
@@ -191,9 +197,10 @@ waits for review.
   `ON DELETE SET NULL (principal_id)` and principal check, `NOT VALID`, never
   validated, exactly as `p9_21_0042`; it locks `ingest_principals` in `SHARE ROW
   EXCLUSIVE` first, then its table; column and table comments); `p9_66_0087`
-  `merge_events` (the same for its `principal_id`; `merge_seq bigint`, backfilled in
-  `(decided_at, merge_id)` order — the legacy order of existing rows — then `NOT NULL`
-  and `GENERATED ALWAYS AS IDENTITY` starting after the backfill; column comments); `p9_67_0088`
+  `merge_events` (the same for its `principal_id`; the sequence
+  `merge_events_merge_seq` and `merge_seq bigint` added with no default, then its
+  default set to `nextval(…)` in a separate statement, so no row is rewritten and
+  existing rows stay NULL; column comments); `p9_67_0088`
   `identity_pair_verdicts` (outcome columns, their checks and the outcome/guard
   check, `NOT VALID`; column and table comments); `p9_68_0089` one comment-only revision
   for `resolution_decisions`, `resolver_versions` and `review_queue` (`COMMENT ON`
@@ -240,7 +247,7 @@ waits for review.
   fact's subject root (§8.5.3).
 - Unmerge in two parts: the marker transaction (deletes the reversed merge's open
   items, sets `reversal_requested_at` on its own completed folds and caps while
-  resetting `failed_attempts`, `last_error_code`, `retry_after` and `parked_at`,
+  resetting `failed_attempts`, `last_error_code` and `retry_after`,
   enqueues a slot), then per-item reversals of its own items, newest completed first,
   with single-fact repairs, within the in-call budget; the job drains the rest, reported
   as `pending` (§8.5.4); a run drains due requested reversals before open items
@@ -255,7 +262,10 @@ waits for review.
   consolidation items touching the forgotten document; no review row in any order
   (archive and forget design §3.3). A reversal step whose fact a later decision changed
   records `reversal_result = kept` instead of a review row.
-- `--until-settled` waits for open and parked items, requested reversals and
+- Consolidation items and requested reversals never park: past `max_attempts` they
+  keep retrying at the 6 h backoff cap, counted as `unparked` work with their codes
+  (design §4.3); the item table has no `parked_at`.
+- `--until-settled` waits for open items, requested reversals and
   pending, running or failed consolidation repairs, and fails on a dead-lettered one; `inspect` reports them.
 - Tests: design §15 PostgreSQL items 11(b), 15, 16 (own-items-only reversal, the
   retry-state reset, other merges' items left unchanged, the side guard and the
@@ -283,8 +293,9 @@ waits for review.
   its own transaction before the decision takes the identity epoch (design §12).
   Identity responses carry `principal_id` only, as an opaque correlation id; this
   slice adds no principal read path.
-- `ix_merge_events_recent` on `merge_events (deployment_id, merge_seq DESC)`, built
-  `CONCURRENTLY` (plain table); the merge list pages newest first by `merge_seq`.
+- `ix_merge_events_recent` on `merge_events (deployment_id, merge_seq DESC NULLS LAST,
+  decided_at DESC, merge_id DESC)`, built `CONCURRENTLY` (plain table); the merge list
+  pages newest first in merge order.
 - Tests: design §15 items 11(c) and 21 and the client/parity contract checks.
 
 ## 5. Calibration fixture and harness (alongside slice 3)
@@ -308,7 +319,7 @@ waits for review.
   unless the guarded stratum passes, including its real-pair minimum (design §11
   item 4).
 
-## 6. The default flip
+## 6. LoCoMo protocol identity and the default flip
 
 **Delivery state:** not started.
 
@@ -316,31 +327,34 @@ Requires slice 4 merged: auto-merge on changes stored identity without review, s
 agent surface that lists, unmerges and decides merges — the reversibility path — must
 be reachable before it is the default.
 
+- **Protocol identity, with or before the flip (no paid run).** New protocol identity
+  after `full-v47` with the §5.1 settlement step of the
+  [LoCoMo design](../designs/locomo_benchmark_design.md#51-identity-settlement-d166),
+  auto-merge pinned on, and the identity settings, configured release and question
+  version added to the readiness bindings (`_model_bindings`) from
+  `IdentityConvergenceSettings.bindings()`. Slice 1 left them out because adding them
+  before a new protocol identity exists would break the frozen `full-v47` ingest pin.
+  D167's recognition bindings (`document_binding_generation`, `resolver_version`,
+  `t4_match_accept`, `entity_resolution`) are not part of this identity: D167 merges
+  only after this settle step and protocol identity exist (conservative recognition
+  plan, steps 2–3), and its WP-R.5 bumps the protocol once more to pin them.
 - Set the threshold defaults to the record's values (`guarded_merge_accept` only if the
-  guarded stratum passed) and flip `auto_merge_enabled` to
-  `true`, in the pull request that carries the calibration record or the one right
-  after it.
+  guarded stratum passed) and flip `auto_merge_enabled` to `true`, in the pull request
+  that carries the calibration record or the one right after it, and never before the
+  protocol identity above.
 - Replay qualification on private clones of the retained stores with auto-merge on
   (§15), reported in the same record: zero labelled-`different` merges, and no labelled
   `same` group left `guard_refused`. Re-evaluate the hosted project's 15 labelled
   proposals privately; report aggregates only.
 
-## 7. LoCoMo protocol and conv-42
+## 7. conv-42 (paid, separate)
 
 **Delivery state:** not started.
 
-- New protocol identity after `full-v47` with the §5.1 settlement step of the
-  [LoCoMo design](../designs/locomo_benchmark_design.md#51-identity-settlement-d166),
-  identity bindings pinned, auto-merge on. The same protocol identity carries D167's
-  recognition bindings (`document_binding_generation`, `resolver_version`,
-  `t4_match_accept`, `entity_resolution`; conservative recognition plan WP-R.5): one
-  protocol bump for both, and conv-42 runs once with both.
-- Add the identity settings, configured release and question version to the readiness
-  bindings (`_model_bindings`) in this same change, from
-  `IdentityConvergenceSettings.bindings()`. Slice 1 left them out because adding them
-  before a new protocol identity exists would break the frozen `full-v47` ingest pin.
-- Run conv-42 end to end (paid; explicit authorization), report judge accuracy against
-  the `full-v46` conv-42 result and the settlement report.
+- Run conv-42 end to end on the protocol identity that pins both D166 and D167 (D167's
+  WP-R.5 identity; its WP-R.6 is this run), with explicit authorization of revision,
+  call budget and spend; report judge accuracy against the previous protocol's conv-42
+  result and the settlement report.
 
 ## Public documentation
 

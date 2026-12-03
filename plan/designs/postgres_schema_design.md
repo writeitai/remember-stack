@@ -14,8 +14,9 @@
 > user)"; `resolution_exclusions` and `merge_events` gain `principal_id`, a foreign key
 > to `ingest_principals`, with a check that only an explicit row carries one;
 > `identity_pair_verdicts` gains the outcome log, its outcome/guard check and its
-> partial index; `merge_events` gains `merge_seq`, the merge order (an identity drawn
-> under the identity epoch; existing rows backfilled in `(decided_at, merge_id)` order),
+> partial index; `merge_events` gains `merge_seq`, the merge order (a sequence default
+> drawn under the identity epoch; existing rows stay NULL, legacy, ordered by
+> `(decided_at, merge_id)` before every numbered row),
 > and `ix_merge_events_reversed_by`, through which a reversal row is recognised; the review queue holds no identity items, and
 > `consolidation_reversal` is not added. The new constraints are added `NOT VALID` and
 > never validated, as for `p9_21_0042`: the new columns are NULL on every existing row
@@ -1029,6 +1030,7 @@ CREATE INDEX ix_resdec_explicit ON resolution_decisions (deployment_id, decided_
 -- down-weighting that used to drive that re-evaluation). Not huge ⇒ real composite FKs, no
 -- partition.
 -- ─────────────────────────────────────────────────────────────────────────
+CREATE SEQUENCE merge_events_merge_seq;   -- D166 merge order (OWNED BY merge_events.merge_seq)
 CREATE TABLE merge_events (
   merge_id        uuid PRIMARY KEY,
   deployment_id   uuid NOT NULL REFERENCES deployments,
@@ -1040,8 +1042,8 @@ CREATE TABLE merge_events (
   pre_merge_membership_snapshot jsonb NOT NULL,-- which mentions belonged to which entity BEFORE the merge — replay to un-merge (D21)
   decided_by      decision_actor NOT NULL DEFAULT 'auto', -- auto (the D166 job) | human (an explicit decision recorded by a principal)
   principal_id    uuid,                        -- D166: the trusted principal of an explicit merge or unmerge; NULL when untrusted or absent
-  decided_at      timestamptz NOT NULL DEFAULT now(),       -- display only; merge order is merge_seq (D166 §8.5.1)
-  merge_seq       bigint GENERATED ALWAYS AS IDENTITY,     -- D166 merge order: drawn under the identity epoch held exclusive, so it follows the order merges took effect; rows that predate it were backfilled in (decided_at, merge_id) order, their legacy order
+  decided_at      timestamptz NOT NULL DEFAULT now(),       -- display, and the order of legacy rows (merge_seq NULL); merge order is merge_seq (D166 §8.5.1)
+  merge_seq       bigint DEFAULT nextval('merge_events_merge_seq'),  -- D166 merge order: drawn under the identity epoch held exclusive, so it follows the order merges took effect; NULL on rows that predate it (legacy: ordered by (decided_at, merge_id), before every numbered row)
   reversed_by     uuid REFERENCES merge_events,-- the un-merge event that undid this one, if any; a row another row's reversed_by names is a reversal (D166 §8.4); never scrubbed by forget
   FOREIGN KEY (deployment_id, survivor_id) REFERENCES entities (deployment_id, entity_id),
   FOREIGN KEY (deployment_id, absorbed_id) REFERENCES entities (deployment_id, entity_id),
@@ -1176,7 +1178,7 @@ CREATE INDEX ix_identity_pair_verdicts_guard_refused
 CREATE INDEX ix_document_entity_bindings_entity
   ON ONLY document_entity_bindings (deployment_id, entity_id, doc_id);
 -- D166 identity surface: recent merges, newest first (plain table, built CONCURRENTLY).
-CREATE INDEX ix_merge_events_recent ON merge_events (deployment_id, merge_seq DESC);
+CREATE INDEX ix_merge_events_recent ON merge_events (deployment_id, merge_seq DESC NULLS LAST, decided_at DESC, merge_id DESC);
 -- D166 §8.4: is this row a reversal? (another row's reversed_by names it; built CONCURRENTLY)
 CREATE INDEX ix_merge_events_reversed_by ON merge_events (reversed_by) WHERE reversed_by IS NOT NULL;
 
@@ -1203,7 +1205,6 @@ CREATE TABLE merge_consolidation_items (
   failed_attempts   integer NOT NULL DEFAULT 0,
   last_error_code   text,              -- stable D158 code of the latest failure, never content (D166 §4.3)
   retry_after       timestamptz NOT NULL DEFAULT now(),
-  parked_at         timestamptz,
   completed_at      timestamptz,
   reversal_requested_at timestamptz,
   reversed_at       timestamptz,
@@ -1212,10 +1213,10 @@ CREATE TABLE merge_consolidation_items (
 );
 CREATE INDEX ix_merge_consolidation_due
   ON merge_consolidation_items (deployment_id, retry_after, created_at, merge_id)
-  WHERE completed_at IS NULL AND parked_at IS NULL;
+  WHERE completed_at IS NULL;   -- items never park (D166 §4.3)
 CREATE INDEX ix_merge_consolidation_reversal_due
   ON merge_consolidation_items (deployment_id, retry_after, reversal_requested_at, merge_id)
-  WHERE reversal_requested_at IS NOT NULL AND reversed_at IS NULL AND parked_at IS NULL;
+  WHERE reversal_requested_at IS NOT NULL AND reversed_at IS NULL;
 
 -- ─────────────────────────────────────────────────────────────────────────
 -- golden_pairs — the unbiased ER eval set (D22). Human-adjudicated (the cascade/LLM may propose,

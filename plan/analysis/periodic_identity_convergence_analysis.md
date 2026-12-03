@@ -606,6 +606,15 @@ alternatives; each line names the choice and why.
 - **A new principal table vs reusing `ingest_principals`.** Reuse it, with its
   trusted-perimeter headers and `ON DELETE SET NULL`: one typed principal per caller
   across ingest and identity, one erasure story, and no second trust rule.
+- **Order merges by timestamp vs a sequence.** A `merge_seq` drawn under the
+  identity epoch: `decided_at` is the transaction start, not the order merges took
+  effect, a clock can step back, and `merge_id` is random; rows written before the
+  column stay NULL and order first by `(decided_at, merge_id)`, so no table backfill.
+- **`keep_apart` reverses the branch merge vs any merge on the path.** Any merge edge
+  on the path between the two ids, automatic before explicit, then newest: choosing
+  only between the two branch edges under their deepest common entity could undo an
+  explicit merge above an automatic one on a single path and revive a keep-apart the
+  explicit merge had overridden.
 - **Reverse chained folds transitively vs state a residual.** A named residual:
   undoing a later merge's fold whole leaves duplicates under a standing merge with no
   way to re-queue its item, and moving single applications back along the chain would
