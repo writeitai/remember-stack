@@ -7,12 +7,16 @@ are out of date (the docs workflow does this).
 The committed files are the public build's. --cloud renders the cloud build's
 instead (`DOCS_CLOUD=1`): hosted-service pages (`page.cloud.mdx`), `<Cloud>`
 passages and cloud tabs included. Do not commit its output.
+
+DOCS_LLM_LINK_ORIGIN sets the origin for documentation links in these files.
+It defaults to https://remember.dev.
 """
 
 from __future__ import annotations
 
 import argparse
 import json
+import os
 from pathlib import Path
 import re
 import sys
@@ -99,7 +103,7 @@ def metadata(*, text: str) -> tuple[str, str]:
     return json.loads(title.group(1)), json.loads(description.group(1))
 
 
-def to_markdown(*, text: str, cloud: bool) -> str:
+def to_markdown(*, text: str, cloud: bool, docs_origin: str) -> str:
     """Strip MDX specifics so the page reads as plain Markdown."""
     text = select_variant(text=text, cloud=cloud)
     body = re.sub(r"^export const metadata = \{.*?\};\n", "", text, count=1, flags=re.S)
@@ -121,7 +125,12 @@ def to_markdown(*, text: str, cloud: bool) -> str:
         body,
         flags=re.M,
     )
-    client_labels = {"cli": "CLI", "python": "Python SDK", "typescript": "TypeScript SDK", "curl": "curl"}
+    client_labels = {
+        "cli": "CLI",
+        "python": "Python SDK",
+        "typescript": "TypeScript SDK",
+        "curl": "curl",
+    }
     body = re.sub(
         r'^<ClientTab client="(cli|python|typescript|curl)">',
         lambda m: f"**{client_labels[m.group(1)]}**",
@@ -138,11 +147,13 @@ def to_markdown(*, text: str, cloud: bool) -> str:
     )
     body = re.sub(r"</?Lead>", "", body)
     body = body.replace("\\{", "{").replace("\\}", "}").replace("&lt;", "<")
-    body = re.sub(r"\]\((/docs[^)]*)\)", lambda m: f"]({SITE}{m.group(1)})", body)
+    body = re.sub(
+        r"\]\((/docs(?:[/#?][^)]*)?)\)", lambda m: f"]({docs_origin}{m.group(1)})", body
+    )
     return re.sub(r"\n{3,}", "\n\n", body).strip() + "\n"
 
 
-def render(*, cloud: bool) -> tuple[str, str]:
+def render(*, cloud: bool, docs_origin: str = SITE) -> tuple[str, str]:
     """Build the contents of llms.txt and llms-full.txt."""
     name = "RememberStack and remember.dev" if cloud else "RememberStack"
     summary = SUMMARY + CLOUD_SUMMARY if cloud else SUMMARY
@@ -159,13 +170,13 @@ def render(*, cloud: bool) -> tuple[str, str]:
         for href, page in pages:
             text = page.read_text(encoding="utf-8")
             title, description = metadata(text=text)
-            index.append(f"- [{title}]({SITE}{href}): {description}")
+            index.append(f"- [{title}]({docs_origin}{href}): {description}")
             full += [
                 "---",
                 "",
-                f"Source: {SITE}{href}",
+                f"Source: {docs_origin}{href}",
                 "",
-                to_markdown(text=text, cloud=cloud),
+                to_markdown(text=text, cloud=cloud, docs_origin=docs_origin),
             ]
         index.append("")
     return "\n".join(index), "\n".join(full)
@@ -183,8 +194,14 @@ def main(argv: list[str] | None = None) -> int:
         help="render the cloud build's files (DOCS_CLOUD=1); do not commit them",
     )
     args = parser.parse_args(argv)
+    # This build-time setting is independent of the site's canonical metadata.
+    docs_origin = os.getenv("DOCS_LLM_LINK_ORIGIN", SITE).rstrip("/")  # noqa: TID251
     outputs = dict(
-        zip(("llms.txt", "llms-full.txt"), render(cloud=args.cloud), strict=True)
+        zip(
+            ("llms.txt", "llms-full.txt"),
+            render(cloud=args.cloud, docs_origin=docs_origin),
+            strict=True,
+        )
     )
     stale = (
         [

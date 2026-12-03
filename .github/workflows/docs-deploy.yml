@@ -79,6 +79,7 @@ jobs:
         working-directory: website
     env:
       DOCS_CLOUD: "1"
+      DOCS_LLM_LINK_ORIGIN: https://sandbox.remember.dev
     steps:
       - uses: actions/checkout@v4
 
@@ -98,6 +99,9 @@ jobs:
 
       - name: Check documentation truth and metadata (cloud build)
         run: python ../scripts/check_docs_truth.py --cloud
+
+      - name: Check agent-readable docs links
+        run: PYTHONPATH=../scripts python -m unittest discover -s tests
 
       - name: Render cloud llms.txt and llms-full.txt
         run: python ../scripts/generate_docs_llms.py --cloud

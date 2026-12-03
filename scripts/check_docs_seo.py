@@ -55,7 +55,7 @@ def main() -> None:
         for page in (OUT / "docs").rglob("index.html")
     }
     index_routes = re.findall(
-        r"^- \[.+?\]\(https://remember\.dev(/docs(?:/[a-z0-9-]+)*/?)\): ",
+        r"^- \[.+?\]\(https://(?:sandbox\.)?remember\.dev(/docs(?:/[a-z0-9-]+)*/?)\): ",
         (OUT / "llms.txt").read_text(encoding="utf-8"),
         re.MULTILINE,
     )
