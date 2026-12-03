@@ -389,6 +389,16 @@ def _run_job_until_quiet(engine: Engine) -> list[frozenset[str]]:
         embedding_model=_EMBED_MODEL,
         settings=IdentityConvergenceSettings(auto_merge_enabled=True, interval_s=_HOUR),
     )
+    with engine.begin() as connection:  # the target a completed setup records (§9)
+        connection.execute(
+            text(
+                "INSERT INTO identity_convergence_generations"
+                " (deployment_id, generation, seeded_at) VALUES (:d, :g, now())"
+                " ON CONFLICT (deployment_id) DO UPDATE"
+                " SET generation = EXCLUDED.generation"
+            ),
+            {"d": _DEPLOYMENT, "g": job.generation},
+        )
     for _ in range(6):
         report = job.run(
             deployment_id=_DEPLOYMENT, meter=NoopCostMeter(), ignore_retry_after=True
