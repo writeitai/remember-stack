@@ -283,11 +283,11 @@ Your account is your email address. Both methods reach the same account
 when they prove the same address.
 
 The session is an HTTP-only cookie. It ends 60 days after you sign in; then
-you sign in again. In **Settings → Security**, **Sign out** ends the session
-in this browser and **Sign out everywhere** ends every browser session of
-your account. Neither ends MCP connections or revokes API keys. If you
-sign out before `remember login` or an agent has picked up an approval you
-gave, that approval fails.
+you sign in again. In **Settings → Your account → Security**, **Sign out**
+ends the session in this browser and **Sign out everywhere** ends every
+browser session of your account. Neither ends MCP connections or revokes API
+keys. If you sign out before `remember login` or an agent picks up an
+approval you gave, that approval fails.
 
 When the console shows your memory, it asks the account API for a
 short-lived, read-only credential for that one deployment (10 minutes; 3
@@ -300,13 +300,18 @@ their own.
 A new account gets occasional remember.dev product news by email. To stop
 it:
 
-- choose **Don't send me product news** in **Settings → Product news**;
+- turn off **Send me product news** in **Settings → Your account → Product news**;
+- follow the product-news opt-out link in your welcome email;
 - use the unsubscribe link in any product news email; or
 - enter your address at `https://remember.dev/newsletter/unsubscribe`,
   without signing in.
 
 Any of these stops the news for your address. Sign-in links, invitations and
 other account email do not depend on this choice.
+
+You can also subscribe without an account on the
+[product news page](/newsletter). Follow the link in the confirmation
+email to complete the subscription.
 
 ## The credential file
 
