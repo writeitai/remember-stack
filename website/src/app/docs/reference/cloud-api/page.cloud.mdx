@@ -371,8 +371,11 @@ requires a sign-in less than five minutes old. If the API returns `401`
 `fresh_sign_in_required`, sign in again and check the status before
 retrying.
 
+Cancellation returns `409` `cancel_window_closed` once closure starts.
 Early closure returns `409` `not_in_grace` if the request has no open grace
-period. Check the deletion status to find out what happened. When the
+period. If you become the sole owner of another organisation with stored
+memory or a deployment during grace, early closure extends the grace
+period. Check the returned state and `grace_ends_at`. When the
 code is `dispute_open`, `auto_top_up_unsettled` or
 `activation_payment_pending`, wait for the payment issue to resolve or
 contact [Support](/docs/cloud/support) with the code. A deletion status
