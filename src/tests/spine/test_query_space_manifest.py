@@ -15,10 +15,13 @@ import pytest
 
 from rememberstack.spine import CANONICAL_OPERATIONS
 from rememberstack.spine.migrations.versions.p9_48_0069_shared_eligibility import (
-    ENTITIES_CONSTRAINED_PROVENANCE_DDL,
-)
-from rememberstack.spine.migrations.versions.p9_48_0069_shared_eligibility import (
     FACTS_PUBLIC_DDL,
+)
+from rememberstack.spine.migrations.versions.p9_65_0086_memory_browse_counts import (
+    ENTITY_BROWSE_COUNTS_DDL,
+)
+from rememberstack.spine.migrations.versions.p9_65_0086_memory_browse_counts import (
+    MENTION_SURVIVOR_DDL,
 )
 from rememberstack.spine.query_space import AUTHORED_AUTHORIZATION_HELPERS
 from rememberstack.spine.query_space import AUTHORED_VIEWS
@@ -420,12 +423,12 @@ def test_the_matrix_covers_every_surface_and_names_its_deferrals() -> None:
 
 def test_latest_entity_view_definition_is_part_of_the_surface_identity() -> None:
     """A migration's actual view definition must match the published fingerprint."""
-    statement = ENTITIES_CONSTRAINED_PROVENANCE_DDL.split(
-        "COMMENT ON VIEW", maxsplit=1
-    )[0].strip()
     assert AUTHORED_VIEWS["entities_current"].definition_ast == serialize_definition(
-        authored_definition=statement
+        authored_definition=ENTITY_BROWSE_COUNTS_DDL
     )
+    assert AUTHORED_AUTHORIZATION_HELPERS[
+        "v_memory_mention_current_content"
+    ].definition_ast == serialize_definition(authored_definition=MENTION_SURVIVOR_DDL)
 
 
 def test_latest_fact_view_definition_is_part_of_the_surface_identity() -> None:

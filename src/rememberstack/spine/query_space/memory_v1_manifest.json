@@ -20120,105 +20120,162 @@
                     "rtindex": 0
                   },
                   "quals": {
-                    "@": "BoolExpr",
-                    "args": [
-                      {
-                        "@": "A_Expr",
-                        "kind": {
-                          "#": "A_Expr_Kind",
-                          "name": "AEXPR_OP"
-                        },
-                        "lexpr": {
-                          "@": "ColumnRef",
-                          "fields": [
-                            {
-                              "@": "String",
-                              "sval": "s"
-                            },
-                            {
-                              "@": "String",
-                              "sval": "deployment_id"
-                            }
-                          ]
-                        },
-                        "name": [
-                          {
-                            "@": "String",
-                            "sval": "="
-                          }
-                        ],
-                        "rexpr": {
-                          "@": "ColumnRef",
-                          "fields": [
-                            {
-                              "@": "String",
-                              "sval": "m"
-                            },
-                            {
-                              "@": "String",
-                              "sval": "deployment_id"
-                            }
-                          ]
-                        },
-                        "rexpr_list_end": 0,
-                        "rexpr_list_start": 0
-                      },
-                      {
-                        "@": "A_Expr",
-                        "kind": {
-                          "#": "A_Expr_Kind",
-                          "name": "AEXPR_OP"
-                        },
-                        "lexpr": {
-                          "@": "ColumnRef",
-                          "fields": [
-                            {
-                              "@": "String",
-                              "sval": "s"
-                            },
-                            {
-                              "@": "String",
-                              "sval": "entity_id"
-                            }
-                          ]
-                        },
-                        "name": [
-                          {
-                            "@": "String",
-                            "sval": "="
-                          }
-                        ],
-                        "rexpr": {
-                          "@": "ColumnRef",
-                          "fields": [
-                            {
-                              "@": "String",
-                              "sval": "live"
-                            },
-                            {
-                              "@": "String",
-                              "sval": "entity_id"
-                            }
-                          ]
-                        },
-                        "rexpr_list_end": 0,
-                        "rexpr_list_start": 0
-                      }
-                    ],
-                    "boolop": {
-                      "#": "BoolExprType",
-                      "name": "AND_EXPR"
+                    "@": "A_Const",
+                    "isnull": false,
+                    "val": {
+                      "@": "Boolean",
+                      "boolval": true
                     }
                   },
                   "rarg": {
-                    "@": "RangeVar",
+                    "@": "RangeSubselect",
                     "alias": {
                       "@": "Alias",
                       "aliasname": "s"
                     },
-                    "inh": true,
-                    "relname": "v_memory_entity_survivor",
-                    "relpersistence": "p"
+                    "lateral": true,
+                    "subquery": {
+                      "@": "SelectStmt",
+                      "all": false,
+                      "fromClause": [
+                        {
+                          "@": "RangeVar",
+                          "alias": {
+                            "@": "Alias",
+                            "aliasname": "survivor"
+                          },
+                          "inh": true,
+                          "relname": "v_memory_entity_survivor",
+                          "relpersistence": "p"
+                        }
+                      ],
+                      "groupDistinct": false,
+                      "limitOffset": {
+                        "@": "A_Const",
+                        "isnull": false,
+                        "val": {
+                          "@": "Integer",
+                          "ival": 0
+                        }
+                      },
+                      "limitOption": {
+                        "#": "LimitOption",
+                        "name": "LIMIT_OPTION_COUNT"
+                      },
+                      "op": {
+                        "#": "SetOperation",
+                        "name": "SETOP_NONE"
+                      },
+                      "targetList": [
+                        {
+                          "@": "ResTarget",
+                          "val": {
+                            "@": "ColumnRef",
+                            "fields": [
+                              {
+                                "@": "String",
+                                "sval": "survivor"
+                              },
+                              {
+                                "@": "String",
+                                "sval": "survivor_entity_id"
+                              }
+                            ]
+                          }
+                        }
+                      ],
+                      "whereClause": {
+                        "@": "BoolExpr",
+                        "args": [
+                          {
+                            "@": "A_Expr",
+                            "kind": {
+                              "#": "A_Expr_Kind",
+                              "name": "AEXPR_OP"
+                            },
+                            "lexpr": {
+                              "@": "ColumnRef",
+                              "fields": [
+                                {
+                                  "@": "String",
+                                  "sval": "survivor"
+                                },
+                                {
+                                  "@": "String",
+                                  "sval": "deployment_id"
+                                }
+                              ]
+                            },
+                            "name": [
+                              {
+                                "@": "String",
+                                "sval": "="
+                              }
+                            ],
+                            "rexpr": {
+                              "@": "ColumnRef",
+                              "fields": [
+                                {
+                                  "@": "String",
+                                  "sval": "m"
+                                },
+                                {
+                                  "@": "String",
+                                  "sval": "deployment_id"
+                                }
+                              ]
+                            },
+                            "rexpr_list_end": 0,
+                            "rexpr_list_start": 0
+                          },
+                          {
+                            "@": "A_Expr",
+                            "kind": {
+                              "#": "A_Expr_Kind",
+                              "name": "AEXPR_OP"
+                            },
+                            "lexpr": {
+                              "@": "ColumnRef",
+                              "fields": [
+                                {
+                                  "@": "String",
+                                  "sval": "survivor"
+                                },
+                                {
+                                  "@": "String",
+                                  "sval": "entity_id"
+                                }
+                              ]
+                            },
+                            "name": [
+                              {
+                                "@": "String",
+                                "sval": "="
+                              }
+                            ],
+                            "rexpr": {
+                              "@": "ColumnRef",
+                              "fields": [
+                                {
+                                  "@": "String",
+                                  "sval": "live"
+                                },
+                                {
+                                  "@": "String",
+                                  "sval": "entity_id"
+                                }
+                              ]
+                            },
+                            "rexpr_list_end": 0,
+                            "rexpr_list_start": 0
+                          }
+                        ],
+                        "boolop": {
+                          "#": "BoolExprType",
+                          "name": "AND_EXPR"
+                        }
+                      }
+                    }
                   },
                   "rtindex": 0
                 }
@@ -36802,11 +36859,94 @@
                     "relpersistence": "p"
                   },
                   "quals": {
-                    "@": "A_Const",
-                    "isnull": false,
-                    "val": {
-                      "@": "Boolean",
-                      "boolval": true
+                    "@": "BoolExpr",
+                    "args": [
+                      {
+                        "@": "A_Expr",
+                        "kind": {
+                          "#": "A_Expr_Kind",
+                          "name": "AEXPR_OP"
+                        },
+                        "lexpr": {
+                          "@": "ColumnRef",
+                          "fields": [
+                            {
+                              "@": "String",
+                              "sval": "live"
+                            },
+                            {
+                              "@": "String",
+                              "sval": "deployment_id"
+                            }
+                          ]
+                        },
+                        "name": [
+                          {
+                            "@": "String",
+                            "sval": "="
+                          }
+                        ],
+                        "rexpr": {
+                          "@": "ColumnRef",
+                          "fields": [
+                            {
+                              "@": "String",
+                              "sval": "e"
+                            },
+                            {
+                              "@": "String",
+                              "sval": "deployment_id"
+                            }
+                          ]
+                        },
+                        "rexpr_list_end": 0,
+                        "rexpr_list_start": 0
+                      },
+                      {
+                        "@": "A_Expr",
+                        "kind": {
+                          "#": "A_Expr_Kind",
+                          "name": "AEXPR_OP"
+                        },
+                        "lexpr": {
+                          "@": "ColumnRef",
+                          "fields": [
+                            {
+                              "@": "String",
+                              "sval": "live"
+                            },
+                            {
+                              "@": "String",
+                              "sval": "entity_id"
+                            }
+                          ]
+                        },
+                        "name": [
+                          {
+                            "@": "String",
+                            "sval": "="
+                          }
+                        ],
+                        "rexpr": {
+                          "@": "ColumnRef",
+                          "fields": [
+                            {
+                              "@": "String",
+                              "sval": "e"
+                            },
+                            {
+                              "@": "String",
+                              "sval": "entity_id"
+                            }
+                          ]
+                        },
+                        "rexpr_list_end": 0,
+                        "rexpr_list_start": 0
+                      }
+                    ],
+                    "boolop": {
+                      "#": "BoolExprType",
+                      "name": "AND_EXPR"
                     }
                   },
                   "rarg": {
@@ -36815,7 +36955,7 @@
                       "@": "Alias",
                       "aliasname": "live"
                     },
-                    "lateral": true,
+                    "lateral": false,
                     "subquery": {
                       "@": "SelectStmt",
                       "all": false,
@@ -36832,6 +36972,34 @@
                           "schemaname": "memory_v1"
                         }
                       ],
+                      "groupClause": [
+                        {
+                          "@": "ColumnRef",
+                          "fields": [
+                            {
+                              "@": "String",
+                              "sval": "edm"
+                            },
+                            {
+                              "@": "String",
+                              "sval": "deployment_id"
+                            }
+                          ]
+                        },
+                        {
+                          "@": "ColumnRef",
+                          "fields": [
+                            {
+                              "@": "String",
+                              "sval": "edm"
+                            },
+                            {
+                              "@": "String",
+                              "sval": "entity_id"
+                            }
+                          ]
+                        }
+                      ],
                       "groupDistinct": false,
                       "limitOption": {
                         "#": "LimitOption",
@@ -36844,51 +37012,70 @@
                       "targetList": [
                         {
                           "@": "ResTarget",
+                          "val": {
+                            "@": "ColumnRef",
+                            "fields": [
+                              {
+                                "@": "String",
+                                "sval": "edm"
+                              },
+                              {
+                                "@": "String",
+                                "sval": "deployment_id"
+                              }
+                            ]
+                          }
+                        },
+                        {
+                          "@": "ResTarget",
+                          "val": {
+                            "@": "ColumnRef",
+                            "fields": [
+                              {
+                                "@": "String",
+                                "sval": "edm"
+                              },
+                              {
+                                "@": "String",
+                                "sval": "entity_id"
+                              }
+                            ]
+                          }
+                        },
+                        {
+                          "@": "ResTarget",
                           "name": "mention_count",
                           "val": {
                             "@": "TypeCast",
                             "arg": {
-                              "@": "CoalesceExpr",
+                              "@": "FuncCall",
+                              "agg_distinct": false,
+                              "agg_star": false,
+                              "agg_within_group": false,
                               "args": [
                                 {
-                                  "@": "FuncCall",
-                                  "agg_distinct": false,
-                                  "agg_star": false,
-                                  "agg_within_group": false,
-                                  "args": [
-                                    {
-                                      "@": "ColumnRef",
-                                      "fields": [
-                                        {
-                                          "@": "String",
-                                          "sval": "edm"
-                                        },
-                                        {
-                                          "@": "String",
-                                          "sval": "mention_count"
-                                        }
-                                      ]
-                                    }
-                                  ],
-                                  "func_variadic": false,
-                                  "funcformat": {
-                                    "#": "CoercionForm",
-                                    "name": "COERCE_EXPLICIT_CALL"
-                                  },
-                                  "funcname": [
+                                  "@": "ColumnRef",
+                                  "fields": [
                                     {
                                       "@": "String",
-                                      "sval": "sum"
+                                      "sval": "edm"
+                                    },
+                                    {
+                                      "@": "String",
+                                      "sval": "mention_count"
                                     }
                                   ]
-                                },
+                                }
+                              ],
+                              "func_variadic": false,
+                              "funcformat": {
+                                "#": "CoercionForm",
+                                "name": "COERCE_EXPLICIT_CALL"
+                              },
+                              "funcname": [
                                 {
-                                  "@": "A_Const",
-                                  "isnull": false,
-                                  "val": {
-                                    "@": "Integer",
-                                    "ival": 0
-                                  }
+                                  "@": "String",
+                                  "sval": "sum"
                                 }
                               ]
                             },
@@ -36914,134 +37101,24 @@
                           "@": "ResTarget",
                           "name": "document_count",
                           "val": {
-                            "@": "TypeCast",
-                            "arg": {
-                              "@": "FuncCall",
-                              "agg_distinct": false,
-                              "agg_star": true,
-                              "agg_within_group": false,
-                              "func_variadic": false,
-                              "funcformat": {
-                                "#": "CoercionForm",
-                                "name": "COERCE_EXPLICIT_CALL"
-                              },
-                              "funcname": [
-                                {
-                                  "@": "String",
-                                  "sval": "count"
-                                }
-                              ]
+                            "@": "FuncCall",
+                            "agg_distinct": false,
+                            "agg_star": true,
+                            "agg_within_group": false,
+                            "func_variadic": false,
+                            "funcformat": {
+                              "#": "CoercionForm",
+                              "name": "COERCE_EXPLICIT_CALL"
                             },
-                            "typeName": {
-                              "@": "TypeName",
-                              "names": [
-                                {
-                                  "@": "String",
-                                  "sval": "pg_catalog"
-                                },
-                                {
-                                  "@": "String",
-                                  "sval": "int8"
-                                }
-                              ],
-                              "pct_type": false,
-                              "setof": false,
-                              "typemod": -1
-                            }
-                          }
-                        }
-                      ],
-                      "whereClause": {
-                        "@": "BoolExpr",
-                        "args": [
-                          {
-                            "@": "A_Expr",
-                            "kind": {
-                              "#": "A_Expr_Kind",
-                              "name": "AEXPR_OP"
-                            },
-                            "lexpr": {
-                              "@": "ColumnRef",
-                              "fields": [
-                                {
-                                  "@": "String",
-                                  "sval": "edm"
-                                },
-                                {
-                                  "@": "String",
-                                  "sval": "deployment_id"
-                                }
-                              ]
-                            },
-                            "name": [
+                            "funcname": [
                               {
                                 "@": "String",
-                                "sval": "="
+                                "sval": "count"
                               }
-                            ],
-                            "rexpr": {
-                              "@": "ColumnRef",
-                              "fields": [
-                                {
-                                  "@": "String",
-                                  "sval": "e"
-                                },
-                                {
-                                  "@": "String",
-                                  "sval": "deployment_id"
-                                }
-                              ]
-                            },
-                            "rexpr_list_end": 0,
-                            "rexpr_list_start": 0
-                          },
-                          {
-                            "@": "A_Expr",
-                            "kind": {
-                              "#": "A_Expr_Kind",
-                              "name": "AEXPR_OP"
-                            },
-                            "lexpr": {
-                              "@": "ColumnRef",
-                              "fields": [
-                                {
-                                  "@": "String",
-                                  "sval": "edm"
-                                },
-                                {
-                                  "@": "String",
-                                  "sval": "entity_id"
-                                }
-                              ]
-                            },
-                            "name": [
-                              {
-                                "@": "String",
-                                "sval": "="
-                              }
-                            ],
-                            "rexpr": {
-                              "@": "ColumnRef",
-                              "fields": [
-                                {
-                                  "@": "String",
-                                  "sval": "e"
-                                },
-                                {
-                                  "@": "String",
-                                  "sval": "entity_id"
-                                }
-                              ]
-                            },
-                            "rexpr_list_end": 0,
-                            "rexpr_list_start": 0
+                            ]
                           }
-                        ],
-                        "boolop": {
-                          "#": "BoolExprType",
-                          "name": "AND_EXPR"
                         }
-                      }
+                      ]
                     }
                   },
                   "rtindex": 0
@@ -37188,15 +37265,47 @@
                 {
                   "@": "ResTarget",
                   "val": {
-                    "@": "ColumnRef",
-                    "fields": [
+                    "@": "CoalesceExpr",
+                    "args": [
                       {
-                        "@": "String",
-                        "sval": "live"
+                        "@": "ColumnRef",
+                        "fields": [
+                          {
+                            "@": "String",
+                            "sval": "live"
+                          },
+                          {
+                            "@": "String",
+                            "sval": "mention_count"
+                          }
+                        ]
                       },
                       {
-                        "@": "String",
-                        "sval": "mention_count"
+                        "@": "TypeCast",
+                        "arg": {
+                          "@": "A_Const",
+                          "isnull": false,
+                          "val": {
+                            "@": "Integer",
+                            "ival": 0
+                          }
+                        },
+                        "typeName": {
+                          "@": "TypeName",
+                          "names": [
+                            {
+                              "@": "String",
+                              "sval": "pg_catalog"
+                            },
+                            {
+                              "@": "String",
+                              "sval": "int8"
+                            }
+                          ],
+                          "pct_type": false,
+                          "setof": false,
+                          "typemod": -1
+                        }
                       }
                     ]
                   }
@@ -37204,15 +37313,47 @@
                 {
                   "@": "ResTarget",
                   "val": {
-                    "@": "ColumnRef",
-                    "fields": [
+                    "@": "CoalesceExpr",
+                    "args": [
                       {
-                        "@": "String",
-                        "sval": "live"
+                        "@": "ColumnRef",
+                        "fields": [
+                          {
+                            "@": "String",
+                            "sval": "live"
+                          },
+                          {
+                            "@": "String",
+                            "sval": "document_count"
+                          }
+                        ]
                       },
                       {
-                        "@": "String",
-                        "sval": "document_count"
+                        "@": "TypeCast",
+                        "arg": {
+                          "@": "A_Const",
+                          "isnull": false,
+                          "val": {
+                            "@": "Integer",
+                            "ival": 0
+                          }
+                        },
+                        "typeName": {
+                          "@": "TypeName",
+                          "names": [
+                            {
+                              "@": "String",
+                              "sval": "pg_catalog"
+                            },
+                            {
+                              "@": "String",
+                              "sval": "int8"
+                            }
+                          ],
+                          "pct_type": false,
+                          "setof": false,
+                          "typemod": -1
+                        }
                       }
                     ]
                   }
@@ -50841,5 +50982,5 @@
     }
   },
   "manifest_contract": "memory_v1.manifest/2",
-  "surface_manifest_hash": "84e77c12d570364745cbf636d3a95d4289fa8eecdfe38f6eb2d1bfa4c72557b1"
+  "surface_manifest_hash": "cc39fe36dcad0b30293899bf9f1d54d433c5e66f69338ecab19af568bea4f668"
 }

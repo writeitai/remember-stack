@@ -128,6 +128,12 @@ from rememberstack.spine.migrations.versions.p9_57_0078_graph_survivor_projectio
 from rememberstack.spine.migrations.versions.p9_58_0079_claim_history_by_id import (
     CLAIM_HISTORY_BY_ID_DDL,
 )
+from rememberstack.spine.migrations.versions.p9_65_0086_memory_browse_counts import (
+    ENTITY_BROWSE_COUNTS_DDL,
+)
+from rememberstack.spine.migrations.versions.p9_65_0086_memory_browse_counts import (
+    MENTION_SURVIVOR_DDL,
+)
 from rememberstack.spine.query_space.ast_serializer import serialize_definition
 from rememberstack.spine.query_space.canonical import CanonicalValue
 from rememberstack.spine.query_space.catalog import QUERY_SPACE_SCHEMA
@@ -250,6 +256,8 @@ def _authored_parts() -> tuple[
         MEMORY_SURVIVOR_DDL,
         GRAPH_SURVIVOR_DDL,
         CLAIM_HISTORY_BY_ID_DDL,
+        MENTION_SURVIVOR_DDL,
+        ENTITY_BROWSE_COUNTS_DDL,
     ):
         statements.extend(_statements(sql=block))
         for view, column, comment in view_column_comments(sql=block):
