@@ -6,12 +6,12 @@ the linked references for request fields, defaults, limits and recovery.
 Links point to the source files for the served docs.
 
 The December 2026 audit used RememberStack `380397b0` and the remember.dev
-control plane and `web/` console at Ultimate Memory Cloud `806a66fa`.
+control plane and console.
 Compare the engine rows with `openapi.json`,
 `src/rememberstack/surfaces/http_api.py` and
 `src/tests/surfaces/test_public_surface_inventory.py`. Compare the hosted
 rows with the control-plane customer OpenAPI export, the hosted MCP tool
-catalogue and the console routes under `web/src/app`. The client references
+catalogue and the shipped console routes. The client references
 specify which operations each interface exposes.
 
 ## Engine

@@ -364,11 +364,19 @@ console workflow and its effects on your organisations.
 | `GET` | `/v1/account/deletion` | Return the latest status, or `404` `deletion_not_found` when no request exists |
 | `POST` | `/v1/account/deletion` | Request deletion. Send `Idempotency-Key` and a JSON body with `confirmation` (your email), `acknowledgement` (`permanently delete`), `acknowledge_sole_owner_closures` and `refund_unused_balance` |
 | `POST` | `/v1/account/deletion/cancel` | Cancel before the closure starts |
-| `POST` | `/v1/account/deletion/close-now` | Request early closure during grace. Body `acknowledgement` (`permanently delete`). The service may refuse early closure when it cannot complete it safely |
+| `POST` | `/v1/account/deletion/close-now` | Request early closure during grace. Body `acknowledgement` (`permanently delete`) |
 
-Requesting and cancelling require a recent sign-in. If the API returns
+Requesting deletion, cancelling it or ending the grace period early
+requires a sign-in less than five minutes old. If the API returns `401`
 `fresh_sign_in_required`, sign in again and check the status before
-retrying. A status of `failed` includes a support code when available.
+retrying.
+
+Early closure returns `409` `not_in_grace` if the request has no open grace
+period. Check the deletion status to find out what happened. When the
+code is `dispute_open`, `auto_top_up_unsettled` or
+`activation_payment_pending`, wait for the payment issue to resolve or
+contact [Support](/docs/cloud/support) with the code. A deletion status
+of `failed` includes a support code when available.
 
 ## Consumer withdrawal
 
