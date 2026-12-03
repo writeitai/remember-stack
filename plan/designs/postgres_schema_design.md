@@ -14,8 +14,9 @@
 > user)"; `resolution_exclusions` and `merge_events` gain `principal_id`, a foreign key
 > to `ingest_principals`, with a check that only an explicit row carries one;
 > `identity_pair_verdicts` gains the outcome log, its outcome/guard check and its
-> partial index; `merge_events` gains `ix_merge_events_reversed_by`, through which a
-> reversal row is recognised; the review queue holds no identity items, and
+> partial index; `merge_events` gains `merge_seq`, the merge order (an identity drawn
+> under the identity epoch; existing rows backfilled in `(decided_at, merge_id)` order),
+> and `ix_merge_events_reversed_by`, through which a reversal row is recognised; the review queue holds no identity items, and
 > `consolidation_reversal` is not added. The new constraints are added `NOT VALID` and
 > never validated, as for `p9_21_0042`: the new columns are NULL on every existing row
 > (D166 §8.4).
@@ -1039,7 +1040,8 @@ CREATE TABLE merge_events (
   pre_merge_membership_snapshot jsonb NOT NULL,-- which mentions belonged to which entity BEFORE the merge — replay to un-merge (D21)
   decided_by      decision_actor NOT NULL DEFAULT 'auto', -- auto (the D166 job) | human (an explicit decision recorded by a principal)
   principal_id    uuid,                        -- D166: the trusted principal of an explicit merge or unmerge; NULL when untrusted or absent
-  decided_at      timestamptz NOT NULL DEFAULT now(),
+  decided_at      timestamptz NOT NULL DEFAULT now(),       -- display only; merge order is merge_seq (D166 §8.5.1)
+  merge_seq       bigint GENERATED ALWAYS AS IDENTITY,     -- D166 merge order: drawn under the identity epoch held exclusive, so it follows the order merges took effect; rows that predate it were backfilled in (decided_at, merge_id) order, their legacy order
   reversed_by     uuid REFERENCES merge_events,-- the un-merge event that undid this one, if any; a row another row's reversed_by names is a reversal (D166 §8.4); never scrubbed by forget
   FOREIGN KEY (deployment_id, survivor_id) REFERENCES entities (deployment_id, entity_id),
   FOREIGN KEY (deployment_id, absorbed_id) REFERENCES entities (deployment_id, entity_id),
@@ -1174,7 +1176,7 @@ CREATE INDEX ix_identity_pair_verdicts_guard_refused
 CREATE INDEX ix_document_entity_bindings_entity
   ON ONLY document_entity_bindings (deployment_id, entity_id, doc_id);
 -- D166 identity surface: recent merges, newest first (plain table, built CONCURRENTLY).
-CREATE INDEX ix_merge_events_recent ON merge_events (deployment_id, decided_at DESC, merge_id DESC);
+CREATE INDEX ix_merge_events_recent ON merge_events (deployment_id, merge_seq DESC);
 -- D166 §8.4: is this row a reversal? (another row's reversed_by names it; built CONCURRENTLY)
 CREATE INDEX ix_merge_events_reversed_by ON merge_events (reversed_by) WHERE reversed_by IS NOT NULL;
 

@@ -9201,6 +9201,18 @@ copy under the attempted lineage's prefix. [D159 stated limits](plan/designs/arc
 > entities active).
 > This supersedes the original entry's proposal path and its "lists and decides
 > pending pair proposals" surface (now: list merges, unmerge, decide a pair).
+> Superseded clauses of the entry as first accepted, kept here for the record:
+> - *superseded:* a refused merge-worthy `same` "else writes a pair review proposal"
+>   — now `guard_refused`, no review item;
+> - *superseded:* "`different` at `p_different ≥ 0.90` writes a permanent
+>   `pair_different` cannot-link" — the link now stands only while its verdict does;
+> - *superseded:* "a cached verdict's full state is rebuilt and compared before it
+>   changes anything" — a cached verdict is reused on its stored decision state, with
+>   no state rebuilt (design §6);
+> - *superseded:* unmerge "raising a review item for any step a later decision
+>   invalidated" — the step now records `kept`;
+> - *superseded:* the surface "lists and decides pending pair proposals" — now lists
+>   merges, unmerges and records an explicit pair decision.
 
 **Status:** accepted 2026-11-30; binding; implementation in progress (delivery state in
 the [plan](plan/plans/periodic_identity_convergence.md)). **Date:** 2026-11-30.
@@ -9307,8 +9319,8 @@ Jev calls keyed by the verdict key, consolidation calls, and the survivor re-emb
 and label repair any merge or fact decision causes.
 Applied merges are never split automatically; reversal is explicit: an unmerge by
 merge id, or a `keep_apart` pair decision, which reverses the merge that put the two
-named entities together (the automatic one first when two branches qualify) and keeps
-them apart. Moving identity to the pinned release `jev_release` re-keys every cached
+named entities together (the automatic one first among the merge edges on the path
+between them, then the newest) and keeps them apart. Moving identity to the pinned release `jev_release` re-keys every cached
 verdict once: the first start re-asks every nominated pair, one paid Jev call per pair
 (two with `ask_both_orders`), unless the System One model setting already equals the
 release name.

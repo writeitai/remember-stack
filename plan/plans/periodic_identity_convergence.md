@@ -117,9 +117,10 @@ waits for review.
   (a reversal is a row another row's `reversed_by` names, through the new partial index
   `ix_merge_events_reversed_by`; newest match; an edge with no event refuses); the
   edge choice over every merge edge on the path between the two ids — automatic before
-  explicit, then newest `decided_at`, then `merge_id` — and its refusal when a path
+  explicit, then newest `merge_seq` — and its refusal when a path
   edge has no event; the
-  explicit merge into the older root, retiring only effective links; post-commit
+  explicit merge into the older root, retiring every effective automatic cannot-link
+  (`supported_different`, `pair_different`); post-commit
   reversals and refresh as unmerge does; the §12 lock order; fixed content-free
   `reason` strings. Explicit cannot-link upserts clear
   automatic provenance. Unmerge applies one rule to every merge shape (newest,
@@ -139,8 +140,10 @@ waits for review.
   (design §12, test 17's case). Its consolidation
   reversals — of the reversed merge's own items only (§8.4, §8.5.4) — have nothing to
   act on until slice 3 creates consolidation items. Every `merge_events` insert (`apply_merge`, the reversal row)
-  writes `decided_at = clock_timestamp()` after taking the identity epoch, the merge
-  order the frozen sides use (design §8.5.1). Automatic writers never rewrite an
+  happens after taking the identity epoch exclusive, so the `merge_seq` identity it
+  draws is the merge order (design §8.5.1); every merge-order comparison (frozen
+  sides, the `keep_apart` edge choice, the newest-forward-event lookup, the merge
+  list) uses `merge_seq`, and `decided_at` is display only. Automatic writers never rewrite an
   explicit row, and explicit rows are never retired. The HTTP, CLI and MCP surface is slice 4.
 - **Remove `ReviewQueue.decide_merge`** and its `merge_cluster` handling. No public
   surface calls it (checked: no HTTP route, CLI command, MCP tool, Python SDK method or
@@ -188,7 +191,9 @@ waits for review.
   `ON DELETE SET NULL (principal_id)` and principal check, `NOT VALID`, never
   validated, exactly as `p9_21_0042`; it locks `ingest_principals` in `SHARE ROW
   EXCLUSIVE` first, then its table; column and table comments); `p9_66_0087`
-  `merge_events` (the same for its `principal_id`; column comments); `p9_67_0088`
+  `merge_events` (the same for its `principal_id`; `merge_seq bigint`, backfilled in
+  `(decided_at, merge_id)` order — the legacy order of existing rows — then `NOT NULL`
+  and `GENERATED ALWAYS AS IDENTITY` starting after the backfill; column comments); `p9_67_0088`
   `identity_pair_verdicts` (outcome columns, their checks and the outcome/guard
   check, `NOT VALID`; column and table comments); `p9_68_0089` one comment-only revision
   for `resolution_decisions`, `resolver_versions` and `review_queue` (`COMMENT ON`
@@ -278,8 +283,8 @@ waits for review.
   its own transaction before the decision takes the identity epoch (design §12).
   Identity responses carry `principal_id` only, as an opaque correlation id; this
   slice adds no principal read path.
-- `ix_merge_events_recent` on `merge_events (deployment_id, decided_at DESC, merge_id
-  DESC)`, built `CONCURRENTLY` (plain table).
+- `ix_merge_events_recent` on `merge_events (deployment_id, merge_seq DESC)`, built
+  `CONCURRENTLY` (plain table); the merge list pages newest first by `merge_seq`.
 - Tests: design §15 items 11(c) and 21 and the client/parity contract checks.
 
 ## 5. Calibration fixture and harness (alongside slice 3)
