@@ -368,17 +368,29 @@ _MODEL_UNKNOWN_WORDING: Final = re.compile(
     re.IGNORECASE,
 )
 
+_MODEL_INVALID_WORDING: Final = re.compile(
+    r"not a valid model|invalid model", re.IGNORECASE
+)
+
 
 def jev_model_unknown(*, error: ProviderCallError) -> bool:
     """Whether a failed Jev call says the requested model does not exist (§7.3).
 
-    A 404 whose provider error names the model as unknown or not found means
+    A 404 whose provider error names the model as unknown or not found, or a
+    400 or 404 saying the model id is not valid (OpenRouter answers an
+    unknown model id with a 400 "<model> is not a valid model ID"), means
     the route does not serve the pinned release, which every pair would meet:
     an outage with its own code, ``identity_jev_model_unknown``. Any other 404
     (a missing route, no endpoint for the request's data policy) stays a plain
-    outage. The provider error text is carried in the error message.
+    outage, and any other 400 a refusal of the pair. The provider error text
+    is carried in the error message.
     """
-    return error.status_code == 404 and bool(_MODEL_UNKNOWN_WORDING.search(str(error)))
+    message = str(error)
+    if error.status_code == 404 and _MODEL_UNKNOWN_WORDING.search(message):
+        return True
+    return error.status_code in (400, 404) and bool(
+        _MODEL_INVALID_WORDING.search(message)
+    )
 
 
 def canonical_pair(first: UUID, second: UUID) -> tuple[UUID, UUID]:

@@ -1102,13 +1102,26 @@ def test_jev_outages_are_everything_but_a_refusal_of_the_request(
         ),
         (400, '{"error": {"message": "The model `jev-9.9.0` does not exist"}}', False),
         (None, "model not found", False),
+        # OpenRouter's wording for an unknown model id: a 400
+        (
+            400,
+            '{"error": {"message": "typesafe/jev-9.9 is not a valid model ID",'
+            ' "code": 400}}',
+            True,
+        ),
+        (400, '{"error": {"message": "Invalid model: jev-9.9.0"}}', True),
+        (404, '{"error": {"message": "typesafe/jev-9.9 is NOT A VALID MODEL"}}', True),
+        # an unrelated 400 stays a refusal of the pair
+        (400, '{"error": {"message": "Invalid JSON in the request body"}}', False),
+        (400, '{"error": {"message": "context length exceeded for model"}}', False),
     ],
 )
 def test_a_404_naming_the_model_unknown_is_its_own_outage_code(
     status_code: int | None, body: str, unknown: bool
 ) -> None:
-    """§7.3: only a 404 saying the model does not exist is
-    ``identity_jev_model_unknown``; every other 404 stays a plain outage."""
+    """§7.3: a 404 saying the model does not exist, or a 400 or 404 saying
+    the model id is not valid, is ``identity_jev_model_unknown``; every other
+    404 stays a plain outage and every other 400 a refusal of the pair."""
     from rememberstack.adapters.typesafe import TypeSafeProviderError
     from rememberstack.spine.identity_convergence import JEV_MODEL_UNKNOWN
     from rememberstack.spine.identity_convergence import jev_model_unknown
@@ -1124,18 +1137,30 @@ def test_a_404_naming_the_model_unknown_is_its_own_outage_code(
 
 
 @pytest.mark.parametrize(
-    ("status_code", "code", "stops"),
+    ("status_code", "body", "code", "stops"),
     [
-        (400, "identity_jev_rejected", False),
-        (503, "identity_jev_unavailable", True),
-        (404, "identity_jev_model_unknown", True),
+        (400, '{"error": {"code": "model_not_found"}}', "identity_jev_rejected", False),
+        (503, '{"error": {"code": "model_not_found"}}', "identity_jev_unavailable", True),
+        (
+            404,
+            '{"error": {"code": "model_not_found"}}',
+            "identity_jev_model_unknown",
+            True,
+        ),
+        (
+            400,
+            '{"error": {"message": "typesafe/jev-1.14 is not a valid model ID"}}',
+            "identity_jev_model_unknown",
+            True,
+        ),
     ],
 )
 def test_a_refused_jev_call_fails_only_its_pair(
-    status_code: int, code: str, stops: bool
+    status_code: int, body: str, code: str, stops: bool
 ) -> None:
     """§7.3: a refusal of the request (400) fails that pair alone and the run goes on; an
-    outage, including a 404 naming the model unknown, stops submitting."""
+    outage, including an unknown model (a 404 naming it unknown, or a 400 saying the
+    model id is not valid), stops submitting."""
     from collections.abc import Mapping
     from typing import Any
     from typing import cast
@@ -1154,9 +1179,7 @@ def test_a_refused_jev_call_fails_only_its_pair(
     def script(state: Mapping[str, Any]) -> Any:
         names = {state["entity_a"]["names"][0], state["entity_b"]["names"][0]}
         if "Bad" in names:
-            return ProviderCallError(
-                '{"error": {"code": "model_not_found"}}', status_code=status_code
-            )
+            return ProviderCallError(body, status_code=status_code)
         return identity_answer(
             choice="insufficient", p_same=0.1, p_different=0.1, p_insufficient=0.8
         )

@@ -734,14 +734,19 @@ needs System One on every deployment anyway.
 
 A failed Jev call is classified by its HTTP status:
 
-- **Refusal** (400, 413, 422: the request's content is blamed). Only that pair's
+- **Refusal** (400, 413, 422: the request's content is blamed; not an unknown model,
+  below). Only that pair's
   sources fail, with `identity_jev_rejected`, counting an attempt; the run goes on.
 - **Unknown model.** A 404 whose provider error says the requested model does not
-  exist: the route does not serve the release, which every pair would meet. It is an
+  exist, or a 400 or 404 saying its id is not valid: the route does not serve the release, which every pair would meet. It is an
   outage with its own code, `identity_jev_model_unknown`: the run stops submitting and
   backs off every request it took and did not complete, uncounted (§4.2), and
   `inspect` and the settle report surface the code with its request count. Once the
-  route serves the release, the backlog resumes with no release step.
+  route serves the release, the backlog resumes with no release step. The matched
+  wordings, case-insensitively: on a 404 `model_not_found`, "unknown model", "no such
+  model", or "model" followed by "does not exist", "not found" or "is unknown"; on a
+  400 or 404 "not a valid model" (OpenRouter's "<model> is not a valid model ID") or
+  "invalid model".
 - **Outage.** Every other failure: no status (a connection failure or timeout after the
   client's retries), 408, 429, 5xx, and the deployment-wide refusals (401, 402, 403,
   any other 404). The run submits no new call and backs off every request it took and
