@@ -22,6 +22,7 @@ from benchmarks.d166_calibration.fixture import read_jsonl
 from benchmarks.d166_calibration.fixture import sample
 from benchmarks.d166_calibration.fixture import sample_report
 from benchmarks.d166_calibration.fixture import write_jsonl
+from benchmarks.d166_calibration.run import check_endpoint
 from benchmarks.d166_calibration.run import check_run
 from benchmarks.d166_calibration.run import PAID_ROUTE
 from benchmarks.d166_calibration.run import run
@@ -153,6 +154,7 @@ def _run(args: argparse.Namespace) -> dict[str, Any]:
     records = read_jsonl(path=args.fixture)
     try:
         # every refusal is checked before a client is built
+        check_endpoint(base_url=settings.base_url)
         check_run(
             records=records,
             route=settings.route,

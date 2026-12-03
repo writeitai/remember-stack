@@ -34,6 +34,7 @@ from benchmarks.d166_calibration.fixture import request_bytes
 from benchmarks.d166_calibration.fixture import sample
 from benchmarks.d166_calibration.fixture import sample_report
 from benchmarks.d166_calibration.fixture import write_jsonl
+from benchmarks.d166_calibration.run import check_endpoint
 from benchmarks.d166_calibration.run import run
 from benchmarks.d166_calibration.run import RunRefusedError
 from benchmarks.d166_calibration.run import state_sha256
@@ -278,9 +279,23 @@ def test_guarded_acceptance_needs_the_merge_threshold_first() -> None:
     assert (
         select_guarded_merge_accept(items=items, merge_threshold=0.99).threshold is None
     )
-    # a guard value below the merge threshold is published as the merge threshold
+    # the search starts at the merge threshold, the lowest effective cutoff
     passing = select_guarded_merge_accept(items=items, merge_threshold=0.9)
-    assert passing.threshold == 0.95 and passing.accepted == 200
+    assert passing.threshold == 0.9 and passing.accepted == 200
+
+
+def test_guarded_search_starts_at_the_merge_threshold() -> None:
+    items = [
+        *_scored("same", "same", 0.99, real=True, n=50),
+        *_scored("same", "same", 0.99, real=False, n=75),
+    ]
+    selection = select_guarded_merge_accept(items=items, merge_threshold=0.95)
+    assert selection.threshold == 0.95 and selection.accepted == 125
+    # with a hard negative at 0.97 the next cutoff is just above it
+    blocked = [*items, *_scored("different", "same", 0.97, real=True)]
+    assert select_guarded_merge_accept(
+        items=blocked, merge_threshold=0.95
+    ).threshold == math.nextafter(0.97, math.inf)
 
 
 # --- analyze ----------------------------------------------------------------------
@@ -627,6 +642,32 @@ def test_a_provider_failure_stops_the_run_after_writing_earlier_answers(
         _run(tmp_path / "answers.jsonl", _typesafe(lambda request: next(replies)))
     rows = read_jsonl(path=tmp_path / "answers.jsonl")
     assert [(row["pair_id"], row["order"]) for row in rows] == [("p1", "ab")]
+
+
+def test_a_billed_provider_failure_keeps_its_receipt(tmp_path: Path) -> None:
+    replies = iter(
+        [
+            _typesafe_answer(input_tokens=500),
+            httpx.Response(503, json={"usage": {"input_tokens": 700}}),
+        ]
+    )
+    with pytest.raises(ProviderCallError):
+        _run(tmp_path / "answers.jsonl", _typesafe(lambda request: next(replies)))
+    rows = read_jsonl(path=tmp_path / "answers.jsonl")
+    assert [(row["pair_id"], row["order"]) for row in rows] == [
+        ("p1", "ab"),
+        ("p1", "ba"),
+    ]
+    assert "choice" not in rows[1] and rows[1]["status_code"] == 503
+    assert rows[1]["tokens_in"] == 700 and rows[1]["cost_usd"] == "0.000029400"
+
+
+def test_the_paid_run_only_talks_to_typesafe_itself() -> None:
+    check_endpoint(base_url="https://api.typesafe.ai/v1")
+    check_endpoint(base_url="https://api.typesafe.ai/v1/")
+    for other in ("https://proxy.example/v1", "http://api.typesafe.ai/v1"):
+        with pytest.raises(RunRefusedError, match="sends states only to"):
+            check_endpoint(base_url=other)
 
 
 def _typesafe(handler: Any) -> TypeSafeSystemOneClient:
@@ -993,7 +1034,29 @@ _COUNT_FEATURES: dict[str, Callable[[int, int], int]] = {
 }
 
 
-_NEUTRAL_TITLE = re.compile(r"Conversation \d+ — session \d+")
+_REAL_TITLE = re.compile(r"LoCoMo conv-\d+ — session D\d+")
+_SYNTHETIC_TITLE = re.compile(r"Conversation \d+ — session D\d+")
+
+
+def _sources(record: Mapping[str, Any]) -> list[Mapping[str, Any]]:
+    state = record["states"]["ab"]
+    return [s for side in ("entity_a", "entity_b") for s in state[side]["sources"]]
+
+
+_FORMAT_RULES: dict[str, Callable[[Mapping[str, Any]], bool]] = {
+    "title shape": lambda record: any(
+        _SYNTHETIC_TITLE.fullmatch(source["document"]) for source in _sources(record)
+    ),
+    "claim prefix": lambda record: any(
+        re.match(r"^\w+ (mentioned|said):", source["claim"])
+        for source in _sources(record)
+    ),
+    "claim equals a fact": lambda record: any(
+        source["claim"] in record["states"]["ab"][side]["facts"]
+        for side in ("entity_a", "entity_b")
+        for source in record["states"]["ab"][side]["sources"]
+    ),
+}
 
 
 def _counts(record: Mapping[str, Any]) -> tuple[int, int]:
@@ -1027,22 +1090,29 @@ def test_fact_counts_do_not_give_the_synthetic_label_away(stratum: str) -> None:
 
 
 @pytest.mark.parametrize("stratum", ["main", "guarded"])
-def test_no_count_shortcut_separates_the_fixture_labels(stratum: str) -> None:
+def test_no_count_or_source_format_shortcut_separates_the_labels(stratum: str) -> None:
     records = [
         record
         for record in read_jsonl(path=FIXTURE)
         if record["stratum"] == stratum and record["label"] in {"same", "different"}
     ]
     assert _best_accuracy(records, "label") <= 0.70
+    for rule in _FORMAT_RULES.values():
+        hits = sum(rule(record) == (record["label"] == "same") for record in records)
+        assert max(hits, len(records) - hits) / len(records) <= 0.70
 
 
-def test_every_source_title_has_the_same_neutral_form() -> None:
+def test_real_states_keep_their_titles_and_synthetics_look_alike() -> None:
     for record in read_jsonl(path=FIXTURE):
-        for order in ("ab", "ba"):
-            for side in ("entity_a", "entity_b"):
-                for source in record["states"][order][side]["sources"]:
-                    assert _NEUTRAL_TITLE.fullmatch(source["document"])
-        assert record["source"]["titles"]  # provenance kept outside the state
+        real = record["source"]["kind"] == "store"
+        for source in _sources(record):
+            title = (_REAL_TITLE if real else _SYNTHETIC_TITLE).fullmatch(
+                source["document"]
+            )
+            assert title, source["document"]
+            assert not re.match(r"^\w+ (mentioned|said):", source["claim"])
+        if not real:  # one conversation per synthetic pair, as for a real one
+            assert len({s["document"].split(" — ")[0] for s in _sources(record)}) == 1
 
 
 def test_blind_keeps_everything_but_the_title() -> None:
@@ -1165,18 +1235,22 @@ def test_the_fixture_covers_every_failure_class() -> None:
 # --- the checked-in fixture -----------------------------------------------------------
 
 
-def test_checked_in_fixture_meets_the_minimums() -> None:
+def test_checked_in_fixture_is_labelled_and_meets_the_minimums() -> None:
     records = read_jsonl(path=FIXTURE)
     assert len({record["pair_id"] for record in records}) == len(records)
     assert all(
-        record["label"] in {"same", "different", "ambiguous", "excluded", None}
+        record["label"] in {"same", "different", "ambiguous", "excluded"}
         for record in records
     )
     for stratum, minimum_pairs, minimum_same, minimum_different in (
         ("main", 300, 150, 100),
         ("guarded", 200, 130, 60),
     ):
-        in_stratum = [record for record in records if record["stratum"] == stratum]
+        in_stratum = [
+            record
+            for record in records
+            if record["stratum"] == stratum and record["label"] in {"same", "different"}
+        ]
         assert len(in_stratum) >= minimum_pairs
         assert sum(record["label"] == "same" for record in in_stratum) >= minimum_same
         assert (
@@ -1184,7 +1258,8 @@ def test_checked_in_fixture_meets_the_minimums() -> None:
             >= minimum_different
         )
     real = [record for record in records if record["source"]["kind"] == "store"]
-    assert all(len(record["labels"]) >= 2 for record in real)
+    # two Claude labellers (plus an adjudicator on a dispute) and the sol check
+    assert all(len(record["labels"]) >= 3 for record in real)
     assert {
         record["guard"] for record in records if record["stratum"] == "guarded"
     } == {"hub", "closure"}
@@ -1201,7 +1276,7 @@ def test_checked_in_fixture_keeps_the_renderer_order_and_current_synthetics() ->
                 assert list(source) == ["claim", "document", "date"]
         assert json.dumps(record["states"]["ba"]) == json.dumps(_swap_state(state))
         if record["source"]["kind"] == "synthetic":
-            built = blind(synthetic.pop(record["pair_id"]))
+            built = synthetic.pop(record["pair_id"])
             assert json.dumps(record["states"]) == json.dumps(built["states"])
             assert record["label"] == record["expected"] == built["expected"]
     assert synthetic == {}

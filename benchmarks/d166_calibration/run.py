@@ -21,6 +21,7 @@ from typing import Literal
 from benchmarks.d166_calibration.fixture import duplicate_pair_ids
 from benchmarks.d166_calibration.fixture import ORDERS
 from benchmarks.d166_calibration.fixture import outdated_rows
+from rememberstack.model import ProviderCallError
 from rememberstack.model import ProviderCallUsage
 from rememberstack.model import ProviderInvalidResponseError
 from rememberstack.ports.systemone import SystemOnePort
@@ -76,6 +77,23 @@ def check_run(
     return wire_model(release=release, route=route)
 
 
+TYPESAFE_BASE_URL = "https://api.typesafe.ai/v1"
+"""TypeSafe's official API, the only endpoint the paid run sends states to."""
+
+
+def check_endpoint(*, base_url: str) -> None:
+    """Refuse any System One endpoint but TypeSafe's own.
+
+    ``REMEMBERSTACK_TYPESAFE_BASE_URL`` could otherwise send the key and the
+    states to another host while the run still prices calls as TypeSafe does.
+    """
+    if base_url.rstrip("/") != TYPESAFE_BASE_URL:
+        raise RunRefusedError(
+            f"the paid run sends states only to {TYPESAFE_BASE_URL}; unset "
+            f"REMEMBERSTACK_TYPESAFE_BASE_URL (it is {base_url!r})"
+        )
+
+
 def state_sha256(state: Any) -> str:
     """SHA-256 of a state as sent, so an answer is tied to the exact state asked."""
     return hashlib.sha256(
@@ -95,8 +113,9 @@ def run(
     """Ask every pair in both orders, at most ``max_calls`` calls, from scratch.
 
     An invalid answer is recorded and the run goes on; any other failure is
-    raised after the answers already received are written. The report gives
-    the actual spend, summed from every call's receipt.
+    raised after the answers already received are written, together with the
+    failed call's receipt when the provider billed it. The report gives the
+    actual spend, summed from every call's receipt.
     """
     model = check_run(
         records=records, route=route, release=release, max_calls=max_calls
@@ -113,28 +132,43 @@ def run(
                     return _report(calls=calls, spent=spent, stopped="max_calls")
                 state = record["states"][order]
                 calls += 1
-                try:
-                    answers, usage = client.evaluate(
-                        model=model, state=state, questions=questions
-                    )
-                    row = _answer(answers=answers)
-                except ProviderInvalidResponseError as error:
-                    if error.usage is None:
-                        raise
-                    usage, row = error.usage, {"error": str(error)}
-                spent += usage.cost_usd
-                row = {
+                key = {
                     "pair_id": record["pair_id"],
                     "order": order,
                     "state_sha256": state_sha256(state),
                     "release": release,
                     "question_version": IDENTITY_PAIR_QUESTION_VERSION,
-                    **row,
-                    **_usage(usage=usage),
                 }
-                handle.write(json.dumps(row) + "\n")
-                handle.flush()
+                try:
+                    answers, usage = client.evaluate(
+                        model=model, state=state, questions=questions
+                    )
+                    row = _answer(answers=answers)
+                except ProviderCallError as error:
+                    if error.usage is not None:  # a billed failure: keep its receipt
+                        spent += error.usage.cost_usd
+                        _write(
+                            handle,
+                            {
+                                **key,
+                                "error": str(error),
+                                "status_code": error.status_code,
+                                **_usage(usage=error.usage),
+                            },
+                        )
+                    if isinstance(error, ProviderInvalidResponseError) and (
+                        error.usage is not None
+                    ):
+                        continue
+                    raise
+                spent += usage.cost_usd
+                _write(handle, {**key, **row, **_usage(usage=usage)})
     return _report(calls=calls, spent=spent, stopped=None)
+
+
+def _write(handle: Any, row: dict[str, Any]) -> None:
+    handle.write(json.dumps(row) + "\n")
+    handle.flush()
 
 
 def _report(*, calls: int, spent: Decimal, stopped: str | None) -> dict[str, Any]:

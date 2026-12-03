@@ -205,9 +205,9 @@ def _select(
 ) -> Selection:
     """Scan the acceptance sets from largest to smallest; return the first accepted.
 
-    Each set is evaluated at its lowest cutoff: the lowest observed score (or
-    ``floor``, when the pair must also clear it) for the largest set, then the
-    next float above each observed score in turn.
+    Each set is evaluated at its lowest cutoff: the lowest observed score for
+    the largest set (``floor`` itself when the pair must also clear it), then
+    the next float above each observed score at or above that start.
     """
     if positives is None:
         positives = sum(item.label == option for item in items)
@@ -218,7 +218,7 @@ def _select(
         return Selection(
             threshold=None, accepted=0, correct=0, lower_bound=0.0, recall=0.0
         )
-    start = scores[0] if floor is None else max(floor, scores[0])
+    start = scores[0] if floor is None else floor
     cutoffs = [start] + [
         math.nextafter(score, math.inf) for score in scores if score >= start
     ]

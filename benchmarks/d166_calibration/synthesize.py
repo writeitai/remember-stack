@@ -44,6 +44,7 @@ speaker, so some facts can coincide.
 from collections.abc import Callable
 from random import Random
 from typing import Any
+from typing import cast
 
 from rememberstack.spine.identity_convergence import _swap_state
 from rememberstack.spine.identity_convergence import IDENTITY_PAIR_QUESTION_VERSION
@@ -147,6 +148,9 @@ def synthesize() -> list[dict[str, Any]]:
         for index in range(count):
             rng = Random(f"d166-calibration:{name}:{expected}:{index}")
             entity_a, entity_b, linking = build(rng, expected)
+            conversation = rng.randint(1, 99)
+            for entity in (entity_a, entity_b):
+                _title(entity, conversation=conversation)
             if rng.random() < 0.5:  # neither side is always the fuller record
                 entity_a, entity_b = entity_b, entity_a
             state = render_state(entity_a=entity_a, entity_b=entity_b, linking=linking)
@@ -240,18 +244,21 @@ def _entity(
 ) -> dict[str, object]:
     """The §7.1 payload of one record, its sources drawn from 30 sessions.
 
-    Real LoCoMo conversations have 19 to 32 sessions; the sample step gives
-    every title, real or synthetic, the same neutral form.
+    Each source claim is a plain sentence, as stored claims are. Its title is
+    completed by ``synthesize`` with the pair's one conversation number:
+    ``Conversation <n> — session D<k>``, shaped like a real title without
+    claiming a real conversation. Real LoCoMo conversations have 19 to 32
+    sessions.
     """
+    del speaker
     facts = facts[:PROFILE_SALIENT_FACT_LIMIT]
-    conversation = rng.randint(1, 99)
     sources = []
     for fact in facts[:3]:
         session = rng.randint(1, 30)
         sources.append(
             {
-                "claim": f"{speaker} mentioned: {fact}",
-                "document": f"Synthetic conversation {conversation} — session D{session}",
+                "claim": fact,
+                "document": f"session D{session}",
                 "date": f"2023-{rng.randint(1, 12):02d}-{rng.randint(1, 28):02d}",
             }
         )
@@ -261,6 +268,13 @@ def _entity(
         "facts": facts,
         "sources": sources,
     }
+
+
+def _title(entity: dict[str, object], *, conversation: int) -> None:
+    """Complete each source title with the pair's conversation number."""
+    sources = cast(list[dict[str, str]], entity["sources"])
+    for source in sources:
+        source["document"] = f"Conversation {conversation} — {source['document']}"
 
 
 def _pick_person(rng: Random) -> dict[str, str]:

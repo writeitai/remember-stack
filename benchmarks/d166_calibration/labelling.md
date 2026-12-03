@@ -3,10 +3,11 @@
 The candidate fixture `candidates.jsonl.gz` holds the pairs the identity
 question is calibrated on (design
 [§11](../../plan/designs/periodic_identity_convergence_design.md#11-calibration-d22)).
-Its synthetic labels come from construction; its real pairs' Claude labels
-were set by this procedure on 2026-12-03, and their final labels wait for the
-cross-family step (results in [benchmarks/d166.md](../d166.md#labels)).
-This file is the procedure that sets the labels. It must run
+**The checked-in fixture is labelled**: synthetic pairs by construction, real
+pairs by this procedure on 2026-12-03, cross-checked by GPT-6.2 sol (results
+in [benchmarks/d166.md](../d166.md#labels)). Use it as it is for the paid run.
+This file is the procedure that set the labels; run it again only to label a
+rebuilt fixture's new pairs, and use `merge-labels` only after a rebuild. It must run
 before the paid measurement is analysed, and it makes no Jev call.
 
 ## What a label means
@@ -33,9 +34,12 @@ Each pair record carries the exact state Jev is asked on, in both entity
 orders: `states.ab` (the lower entity id is `entity_a`) and `states.ba` (the
 two records exchanged). Give the labeller:
 
-1. both rendered states, unchanged. Every source title in them has the same
-   neutral form, `Conversation <n> — session <k>`, for real and synthetic
-   pairs alike, so neither the labeller nor Jev can tell which is which; and
+1. both rendered states, with every source title blinded to one neutral
+   form, `Conversation <n> — session <k>`, by `fixture.blind`. The blinding is
+   for labellers only, so a title cannot tell them which pairs are real; the
+   fixture, and so Jev, keeps the engine's exact render, real titles included.
+   The Claude labellers saw the original titles; GPT-6.2 sol saw blinded
+   packets; and
 2. for a real pair (`source.kind == "store"`), the public LoCoMo excerpts it
    needs: every session listed in the record's `source.titles` (the original
    titles, `LoCoMo conv-NN — session DN`, kept outside the states), plus any

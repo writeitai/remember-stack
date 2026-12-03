@@ -98,21 +98,22 @@ def sample(
         ),
         *synthetic,
     ]
-    return [{**blind(record), "label": None, "labels": []} for record in chosen]
+    return [{**record, "label": None, "labels": []} for record in chosen]
 
 
 _SESSION = re.compile(r"session\s+D?(\d+)\s*$")
 
 
 def blind(record: Mapping[str, Any]) -> dict[str, Any]:
-    """Give every source title of a pair the same neutral form.
+    """A labelling packet's view of a pair: every source title in one neutral form.
 
-    Real titles name the LoCoMo conversation and synthetic ones say so, which
-    would tell Jev and the labellers which pairs are synthetic. Each title
-    becomes ``Conversation <n> — session <k>``: ``n`` is derived from the pair
-    id (one number per pair, real or synthetic) and ``k`` is the title's own
-    session number. The original titles are kept in ``source.titles``, which
-    neither Jev nor the labellers are shown. Nothing else in the state changes.
+    For labellers only. The fixture keeps the engine's exact render, real
+    titles included, because that is what Jev is asked on. A labeller is
+    shown the blinded states instead, so a title cannot tell it which pairs
+    are real: each title becomes ``Conversation <n> — session <k>``, where
+    ``n`` is derived from the pair id and ``k`` is the title's own session
+    number. The original titles are listed in ``source.titles`` so the packet
+    builder can fetch the excerpts. Nothing else in the state changes.
     """
     number = int(_digest(str(record["pair_id"]))[:8], 16) % 90 + 10
     originals: set[str] = set()
