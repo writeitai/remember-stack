@@ -17,8 +17,7 @@ follow the [build and install instructions](/docs/reference/typescript-sdk#build
 
 <Tab cloud label="remember.dev">
 
-From the project directory where you run your agent, sign in and confirm your
-connection:
+To connect with a saved key, sign in and confirm your connection:
 
 ```bash
 uvx remember login
@@ -26,10 +25,16 @@ uvx remember deployment --json
 ```
 
 Approve the login in your browser and choose the project you want the agent
-to use. If you already have a project API key, set `REMEMBER_API_KEY` in the
-agent's environment instead. Give the key memory read and write permission for
-the first workflow. Use `REMEMBER_PROJECT` or `--project PROJECT` to choose
-another project covered by the key. See [API keys and sign-in](/docs/cloud/tokens-and-sign-in).
+to use. The CLI saves one key for your user account on this machine. Signing
+in again replaces that key.
+
+If you already have a project API key or want to give an agent its own key,
+set `REMEMBER_API_KEY` in that agent's environment and run the deployment
+check. Give the key memory read and write permission for the first workflow.
+With a key that covers several projects, use `REMEMBER_PROJECT` in the agent's
+environment or `--project PROJECT` on a command to choose the project.
+Leave `REMEMBER_API_URL` unset so the CLI can find the project's deployment.
+See [API keys and sign-in](/docs/cloud/tokens-and-sign-in).
 
 </Tab>
 
@@ -43,7 +48,8 @@ export REMEMBER_API_URL=http://localhost:8000
 uvx remember deployment --json
 ```
 
-Use your deployment's URL and, if it requires a token, set `REMEMBER_API_KEY`.
+Use an HTTPS URL for a remote deployment. If the engine requires a token,
+set `REMEMBER_API_KEY` in the agent's environment.
 
 </Tab>
 </Tabs>

@@ -692,7 +692,8 @@ export REMEMBER_API_URL=http://localhost:8000
 uvx remember deployment --json
 ```
 
-Use your deployment's URL and, if it requires a token, set `REMEMBER_API_KEY`.
+Use an HTTPS URL for a remote deployment. If the engine requires a token,
+set `REMEMBER_API_KEY` in the agent's environment.
 
 [Install the Remember skill](https://remember.dev/docs/start/skills) and follow its first workflow
 to store a note, wait until it is queryable, and cite the source in an answer.
@@ -808,8 +809,10 @@ without a shell can use a configured MCP connection.
 
 ## Install and discover
 
-You need Node.js 22.20 or later with `npx` and an agent that supports Agent
-Skills. Set up your connection using
+To install the skill, you need Node.js 22.20 or later with `npx` and an agent
+that supports Agent Skills. For the CLI workflow, you also need `uvx` from
+[uv](https://docs.astral.sh/uv/getting-started/installation/) and Python 3.12 or
+later. Set up your connection using
 [Connect your coding agent](https://remember.dev/docs/start/connect-your-agent). Run this in the project where
 you start your agent:
 

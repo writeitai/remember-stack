@@ -1,26 +1,18 @@
 ---
 name: remember
-description: Use self-hosted RememberStack or remember.dev to look up decisions, architecture, and source evidence, or to store documents and reconcile uncertain writes. Use when a user asks what was decided, what changed, when something was true, or where a remembered fact came from.
+description: Use Remember to look up decisions, architecture, and source evidence, or to store documents and reconcile uncertain writes. Use when a user asks what was decided, what changed, when something was true, or where a remembered fact came from.
 ---
 
 # Remember
 
-Use the deployment and project the user selected. If you have a shell,
-start with the published [CLI](https://remember.dev/docs/reference/cli),
-`uvx remember`. For Node.js, follow the CLI reference to build and install
-`@rememberdev/client` before using `npx @rememberdev/client`.
+Use the connection for the deployment and project the user selected. If you
+have a shell, start with the published `uvx remember` CLI and run
+`uvx remember deployment --json` to confirm the connection. Use `--json` for
+machine-readable results and read any error on stderr.
 
-- **Self-hosted.** Set `REMEMBER_API_URL` to the engine URL. If the engine
-  requires authentication, use the token the user supplies in `REMEMBER_API_KEY`.
-- **remember.dev.** Use the user's configured project. If there is no key,
-  run `uvx remember login` and ask the user to approve in their browser, or
-  use a key they provide through `REMEMBER_API_KEY`. The CLI finds the
-  project's engine URL. Use `--project PROJECT` to select a different project
-  covered by the key.
-
-Run `uvx remember deployment --json` to confirm the connection. Use
-`--json` for machine-readable results and read any error on stderr. For MCP
-setup when the agent has no shell, see
+If you are connecting to a self-hosted engine, set `REMEMBER_API_URL` to its
+URL. Use HTTPS for a remote engine and set `REMEMBER_API_KEY` if it requires a
+token. For setup instructions, including MCP for agents without a shell, see
 [Connect your coding agent](https://remember.dev/docs/start/connect-your-agent).
 
 ## Look up a decision

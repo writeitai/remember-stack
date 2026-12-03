@@ -6,9 +6,8 @@ Cursor and others).
 
 ## Standing approvals
 
-The RememberStack maintainers have standing approval under
-[Autoboard D54](https://github.com/writeitai/autoboard/blob/d3e39033804a814787867f5d76c9b820662c54c3/design/decisions.md#d54--standing-approvals-in-every-agentsmd)
-to do the following for this repository:
+Autoboard decision D54 gives standing approval to maintainers authorized to
+act on behalf of WriteIt.ai s.r.o. for this repository. Within that scope:
 
 - Set up company accounts, dashboards, API keys and OAuth clients.
 - Accept standard vendor terms, policies and data processing agreements for
@@ -22,9 +21,9 @@ to do the following for this repository:
 
 Use the service's CLI or API with the approved credential from Secret Manager
 where available. Use a company browser profile for steps that require a
-browser. Record the work and archive accepted terms in the private company
-records. These approvals are for authorized maintainers acting for WriteIt.ai
-s.r.o.
+browser. Record completed work in the ticket and record any infrastructure
+changes or verifications in the appropriate private inventory. Archive accepted
+terms in the private company records.
 
 Ask the owner before spending money, adding a card, completing identity, bank,
 tax, phone, 2FA, hardware-key or CAPTCHA checks, making commitments beyond
