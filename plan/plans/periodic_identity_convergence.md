@@ -379,9 +379,10 @@ default.
   D167's recognition bindings (`document_binding_generation`, `resolver_version`,
   `t4_match_accept`, `entity_resolution`) are not part of this identity: D167 merges
   only after this settle step and protocol identity exist (conservative recognition
-  plan, steps 2–3), and its WP-R.5 bumps the protocol once more to pin them.
-- Set the threshold defaults to the record's values (`guarded_merge_accept` only if the
-  guarded stratum passed) and flip `auto_merge_enabled` to `true`, in the pull request
+  plan, step 4), and its WP-R.5 bumps the protocol once more to pin them.
+- Set each threshold default to max(the record's calibrated value, the shipped
+  default), so calibration can only raise a threshold, never lower it
+  (`guarded_merge_accept` only if the guarded stratum passed), and flip `auto_merge_enabled` to `true`, in the pull request
   that carries the calibration record or the one right after it, together with the
   protocol identity above.
 - Replay qualification on private clones of the retained stores with auto-merge on
