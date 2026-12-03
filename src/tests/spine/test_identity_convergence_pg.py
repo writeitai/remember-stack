@@ -2444,6 +2444,39 @@ def test_an_outage_backs_off_every_request_the_run_took(
         assert row["retry_after"] > world.db_now()
 
 
+def test_no_merge_starts_after_an_outage(database_engine: Engine) -> None:
+    """§4.2 end: an outage stops the merge phase too. Two calls are in flight;
+    one answers a merge-worthy ``same``, the other meets an outage. No merge
+    transaction and no profile refresh starts: the fresh verdict keeps its
+    NULL outcome, and its sources back off with the outage like the run's
+    other requests."""
+    world = _World(database_engine)
+    caroline = world.entity("Caroline")
+    carolina = world.entity("Carolina")
+    world.entity("Nate")
+    world.entity("Nathan")
+    world.publish()
+    world.script.set("Caroline", "Carolina", _answer("same", 0.99))
+    original = world.script.__call__
+
+    def nate_down(state: Mapping[str, Any]) -> ScriptedAnswer:
+        names = {state["entity_a"]["names"][0], state["entity_b"]["names"][0]}
+        if names == {"Nate", "Nathan"}:
+            return ProviderCallError("overloaded", status_code=503)
+        return original(state)
+
+    world.jev = RecordingSystemOne(script=nate_down)
+    embedded = world.provider.embedded
+    report = world.run()
+    assert report.merges == 0 and world.merges() == []
+    assert world.provider.embedded == embedded  # no post-merge refresh
+    assert world.outcome(caroline, carolina) == (None, None, None)
+    requests = world.requests()
+    for entity_id in (caroline, carolina):
+        assert requests[entity_id]["last_error_code"] == "identity_jev_unavailable"
+        assert requests[entity_id]["failed_attempts"] == 0
+
+
 def test_an_unknown_model_backs_off_without_parking_and_resumes(
     database_engine: Engine,
 ) -> None:
@@ -4647,6 +4680,120 @@ def test_the_merge_phase_stops_at_the_deadline(
             break
     assert len(world.merges()) == 2
     assert world.requests() == {}
+
+
+def _ticking_embedder(world: _World, clock: _Clock) -> list[int]:
+    """Every embedding call spends 100 s of the run budget; returns the sizes."""
+    calls: list[int] = []
+    original = world.provider.embed
+
+    def ticking(*, request: EmbeddingRequest) -> EmbeddingResponse:
+        calls.append(len(request.texts))
+        clock.now += 100.0
+        return original(request=request)
+
+    world.provider.embed = ticking
+    return calls
+
+
+def _queue_unprofiled(world: _World, names: list[str]) -> list[UUID]:
+    """Entities without a published profile, each with a due request."""
+    entity_ids = [world.entity(name) for name in names]
+    world.support_facts()
+    with world.engine.begin() as connection:
+        request_identity_checks_on(
+            connection=connection,
+            deployment_id=_DEPLOYMENT,
+            entity_ids=tuple(entity_ids),
+            interval_s=_HOUR,
+        )
+    return entity_ids
+
+
+def test_no_heal_chunk_starts_after_the_deadline(
+    database_engine: Engine, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """§4.2 step 2: the budget is checked before each heal chunk. The first
+    chunk of 64 spends it; the 65th entity's chunk never starts, and its
+    request stays due without a failure or backoff."""
+    from rememberstack.spine import identity_convergence as module
+
+    clock = _Clock()
+    monkeypatch.setattr(module, "time", clock)
+    world = _World(database_engine, run_budget_s=25.0)
+    entity_ids = _queue_unprofiled(world, [f"Caroline {n}" for n in range(65)])
+    calls = _ticking_embedder(world, clock)
+    report = world.run()
+    assert calls == [64]
+    assert report.stopped_early is True
+    unhealed = [e for e in entity_ids if _profile_hash(database_engine, e) is None]
+    assert len(unhealed) == 1
+    row = world.requests()[unhealed[0]]
+    assert (row["failed_attempts"], row["last_error_code"]) == (0, None)
+    assert row["retry_after"] <= world.db_now()
+
+
+def test_no_per_entity_heal_retry_starts_after_the_deadline(
+    database_engine: Engine, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """§4.2 step 2: a chunk with a refused input is retried entity by entity
+    only while the budget lasts. Past it no retry starts, so nothing counts an
+    attempt, and both requests stay due without backoff."""
+    from rememberstack.spine import identity_convergence as module
+
+    clock = _Clock()
+    monkeypatch.setattr(module, "time", clock)
+    world = _World(database_engine, run_budget_s=25.0)
+    entity_ids = _queue_unprofiled(world, ["Caroline", "Melanie"])
+    world.provider.rejecting = True
+    calls = _ticking_embedder(world, clock)
+    report = world.run()
+    assert calls == [2]  # the chunk; no retry of either entity
+    assert report.stopped_early is True
+    requests = world.requests()
+    for entity_id in entity_ids:
+        row = requests[entity_id]
+        assert (row["failed_attempts"], row["last_error_code"]) == (0, None)
+        assert row["retry_after"] <= world.db_now()
+
+
+def test_the_dry_run_stops_at_the_deadline(
+    database_engine: Engine, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """§4.2, §8.3: the budget is checked before each dry-run pair. The first
+    pair's transaction outlives it; the second pair is not evaluated, keeps its
+    NULL outcome and its requests stay due."""
+    from rememberstack.spine import identity_convergence as module
+
+    clock = _Clock()
+    monkeypatch.setattr(module, "time", clock)
+    world = _World(database_engine, auto_merge_enabled=False, run_budget_s=100.0)
+    pairs = [
+        (world.entity("Nate"), world.entity("Nathan")),
+        (world.entity("Melanie"), world.entity("Melania")),
+    ]
+    world.publish()
+    world.script.set("Nate", "Nathan", _answer("same", 0.99))
+    world.script.set("Melanie", "Melania", _answer("same", 0.99))
+
+    def overrun(conn: Any, cursor: Any, statement: str, *args: Any) -> None:
+        del conn, cursor, args
+        if "SET outcome = %(outcome)s" in statement:  # the dry run's outcome write
+            clock.now = 1000.0  # the first dry-run pair outlives the budget
+
+    event.listen(database_engine, "before_cursor_execute", overrun)
+    try:
+        report = world.run()
+    finally:
+        event.remove(database_engine, "before_cursor_execute", overrun)
+    assert report.stopped_early is True
+    outcomes = sorted(str(world.outcome(*pair)[0]) for pair in pairs)
+    assert outcomes == ["None", "would_merge"]
+    waiting = next(pair for pair in pairs if world.outcome(*pair)[0] is None)
+    requests = world.requests()
+    for entity_id in waiting:
+        assert requests[entity_id]["failed_attempts"] == 0
+        assert requests[entity_id]["retry_after"] <= world.db_now()
 
 
 # --- review round 4: the fenced apply statement ------------------------------

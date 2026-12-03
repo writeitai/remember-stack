@@ -326,8 +326,9 @@ or a provider-availability failure occurs:
      no further heal is opened;
    - **refused input:** counts an attempt (`identity_heal_rejected`); a multi-entity
      chunk with one refused input is retried entity by entity, so only that one counts;
-   - **contention, or the budget spent:** the request stays due, untouched; past the
-     budget the run reports `stopped_early`.
+   - **contention, or the budget spent:** the request stays due, untouched; the budget
+     is checked before each refresh call (a chunk or a per-entity retry), and past it the
+     run reports `stopped_early`.
 
    A taken root **completes only when it was healthy at classification and every pair
    it sourced reached an outcome or was deferred**. A stale candidate the run did not
@@ -363,7 +364,7 @@ or a provider-availability failure occurs:
 After the loop, the **merge phase** applies the candidates under §8.2 — chosen over the
 whole run, so the star rule holds across batches — or, with `auto_merge_enabled` off,
 the §8.3 dry run. Each merge is its own short transaction. The budget is checked before
-each merge and each post-merge refresh; untried pairs stay queued, and a survivor whose
+each merge, each post-merge refresh and each dry-run pair; untried pairs stay queued, and a survivor whose
 refresh did not start is already queued and unprofiled, so the next run heals it. Then
 the run **completes requests** whose checks finished, guarded by the sequence number
 read in step 1:
@@ -406,7 +407,8 @@ again against its richer profile, which is the point of the star rule.
 **Outages and budget.** If a Jev call fails with an availability error after the
 adapter's retries — an outage, including an unknown model (§7.3) — or a heal meets an
 embedder outage, the run submits no further call, finishes the current batch's writes,
-opens no new batch, and backs off **every request it took and did not complete**,
+opens no new batch, starts no merge transaction and no post-merge refresh (its
+merge-worthy pairs stay unreached), and backs off **every request it took and did not complete**,
 uncounted, with the outage's code (§4.3). When the budget runs out instead, untaken and
 unasked requests stay due without backoff for the next slot.
 

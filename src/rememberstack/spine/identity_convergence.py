@@ -1238,11 +1238,9 @@ class IdentityConvergence:
         repair = tuple(
             root for root in stale if root in state.taken and root not in state.repaired
         )
-        if repair and time.monotonic() >= state.deadline:
-            # the budget is spent: the stale roots keep their requests, due,
-            # for the next run (§4.2)
-            state.report.stopped_early = True
-        elif repair:
+        if repair:
+            # past the budget the heal starts nothing: the stale roots keep
+            # their requests, due, for the next run (§4.2)
             state.repaired.update(repair)
             self._heal(deployment_id=deployment_id, entity_ids=repair, state=state)
         # an outage (Jev or the embedder) stops the run after this batch's
@@ -1316,15 +1314,16 @@ class IdentityConvergence:
         healed alone, so only the rejected one counts an attempt
         (``identity_heal_rejected``).
         Each refresh call of a run has its own call-key ordinal, so two heals
-        of one attempt are two ledger receipts.
+        of one attempt are two ledger receipts. The budget is checked before
+        each call: past it the remaining entities stay due, untouched.
         """
         from rememberstack.spine.profile_refresher import (  # noqa: PLC0415
             PROFILE_EMBED_BATCH_SIZE,
         )
 
         for start in range(0, len(entity_ids), PROFILE_EMBED_BATCH_SIZE):
-            if state.outage is not None:
-                return  # an outage opens no further heal (§4.2 step 2)
+            if not self._may_heal(state=state):
+                return
             chunk = entity_ids[start : start + PROFILE_EMBED_BATCH_SIZE]
             if not self._heal_chunk(
                 deployment_id=deployment_id, entity_ids=chunk, state=state
@@ -1333,12 +1332,26 @@ class IdentityConvergence:
             # one input of this chunk was rejected: heal each of its entities
             # alone, so only the rejected one backs off
             for entity_id in chunk:
-                if state.outage is not None:
+                if not self._may_heal(state=state):
                     return
                 if len(chunk) == 1 or self._heal_chunk(
                     deployment_id=deployment_id, entity_ids=(entity_id,), state=state
                 ):
                     state.fail(entity_id=entity_id, code=HEAL_REJECTED)
+
+    @staticmethod
+    def _may_heal(*, state: _RunState) -> bool:
+        """Whether another refresh call may start (§4.2 step 2).
+
+        An outage opens no further heal; past the run budget none starts
+        either, and the unhealed requests stay due, untouched.
+        """
+        if state.outage is not None:
+            return False
+        if time.monotonic() >= state.deadline:
+            state.report.stopped_early = True
+            return False
+        return True
 
     def _heal_chunk(
         self, *, deployment_id: UUID, entity_ids: tuple[UUID, ...], state: _RunState
@@ -2114,6 +2127,11 @@ class IdentityConvergence:
 
         def attempt(key: tuple[UUID, UUID]) -> StarStatus:
             # the survivor is the older root, which the anchor always is
+            if state.outage is not None:
+                # an outage opens no merge and no refresh (§4.2): the pair
+                # stays unreached and its sources back off with the run's
+                # other requests
+                return "skipped"
             if time.monotonic() >= state.deadline:
                 # the budget is spent: untried pairs stay queued (§4.2)
                 state.report.stopped_early = True
@@ -2334,11 +2352,17 @@ class IdentityConvergence:
         dry run that stopped being of the target writes nothing. A guarded
         evaluation records ``guard_refused`` or ``would_merge`` and reaches
         the pair; a stale root or hash, or a standing cannot-link, records
-        ``no_action`` and leaves it unreached.
+        ``no_action`` and leaves it unreached. The budget is checked before
+        each pair's transaction.
         """
         for key in sorted(
             state.candidates, key=lambda pair: (pair[0].int, pair[1].int)
         ):
+            if time.monotonic() >= state.deadline:
+                # the budget is spent: the remaining pairs stay unreached
+                # and their requests due (§4.2)
+                state.report.stopped_early = True
+                return
             verdict = state.candidates[key]
             with self._engine.begin() as connection:
                 roots = _load_roots(
