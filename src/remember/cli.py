@@ -24,6 +24,7 @@ from uuid import UUID
 
 import httpx
 from pydantic import AliasChoices
+from pydantic import BaseModel
 from pydantic import Field
 from pydantic import JsonValue
 from pydantic import TypeAdapter
@@ -176,6 +177,7 @@ def main(argv: list[str] | None = None) -> int:
             "documents": _run_documents,
             "forget": _run_forget,
             "tags": _run_tags,
+            "identity": _run_identity,
             "connectors": _run_connectors,
             "mcp": _run_mcp,
             "login": _run_login,
@@ -1434,6 +1436,25 @@ def _run_tags(args: argparse.Namespace) -> int:
         else:
             tag = client.delete_tag(tag=args.tag)
     print(tag.model_dump_json())
+    return 0
+
+
+def _run_identity(args: argparse.Namespace) -> int:
+    """List entity merges, unmerge one, or decide a pair (D166)."""
+    with _cli_memory_client(args) as client:
+        if args.identity_command == "merges":
+            result: BaseModel = client.list_identity_merges(
+                limit=args.limit, cursor=args.cursor
+            )
+        elif args.identity_command == "unmerge":
+            result = client.unmerge_identity(merge_id=args.merge_id)
+        else:
+            result = client.decide_identity_pair(
+                entity_a=args.entity_a,
+                entity_b=args.entity_b,
+                decision="merge" if args.merge else "keep_apart",
+            )
+    print(result.model_dump_json())
     return 0
 
 
@@ -2742,6 +2763,44 @@ def _build_parser(
         help="delete a tag and remove it from every document",
     )
     delete_tag.add_argument("tag", help="the tag's name or id")
+
+    identity = commands.add_parser(
+        "identity", help="review entity merges, unmerge one or decide a pair"
+    )
+    identity_commands = identity.add_subparsers(dest="identity_command", required=True)
+    identity_merges = identity_commands.add_parser(
+        "merges",
+        parents=[client_flags],
+        help="one page of entity merges, newest first, as JSON",
+    )
+    identity_merges.add_argument(
+        "--limit", type=int, default=50, help="merges per page (1-200, default 50)"
+    )
+    identity_merges.add_argument(
+        "--cursor", help="the cursor a previous page returned, to read the next"
+    )
+    identity_unmerge = identity_commands.add_parser(
+        "unmerge",
+        parents=[client_flags],
+        help="undo one merge; the absorbed entity becomes its own entity again",
+    )
+    identity_unmerge.add_argument("merge_id", type=UUID)
+    identity_decide = identity_commands.add_parser(
+        "decide",
+        parents=[client_flags],
+        help="decide that two entities are the same or different",
+    )
+    identity_decide.add_argument("entity_a", type=UUID)
+    identity_decide.add_argument("entity_b", type=UUID)
+    decision = identity_decide.add_mutually_exclusive_group(required=True)
+    decision.add_argument(
+        "--merge", action="store_true", help="they are the same entity: merge them"
+    )
+    decision.add_argument(
+        "--keep-apart",
+        action="store_true",
+        help="they are different entities: never merge them",
+    )
 
     connectors = commands.add_parser(
         "connectors", help="manage deployment-side connectors"

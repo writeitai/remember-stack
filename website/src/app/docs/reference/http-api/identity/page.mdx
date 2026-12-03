@@ -1,0 +1,272 @@
+export const metadata = {
+  title: "Entity merges and decisions",
+  description: "List entity merges, undo one, or decide yourself that two entities are the same or different.",
+};
+
+# Entity merges and decisions
+
+<AppliesTo products={["remember.dev", "self-hosted"]} />
+
+The identity job merges entities it judges to be the same and records a
+"not the same" link for pairs it judges different
+([Entities and identity](/docs/concepts/entities#merges-and-reversibility)).
+These three routes let an agent or a person who knows better review what
+was merged, undo a merge, and record their own decision on a pair:
+
+| Route | Scope | What it does |
+|---|---|---|
+| `GET /identity/merges` | `read` | Lists merges, newest first, with their reversals. |
+| `POST /identity/merges/{merge_id}/unmerge` | `write` | Undoes one merge. |
+| `POST /identity/pairs/decision` | `write` | Merges two entities, or keeps them apart for good. |
+
+There is no queue of proposals to approve: the job decides every pair it
+asks about itself, and these routes exist to correct it.
+
+Answers carry ids, canonical names, probabilities and timestamps. They never
+carry source text, and nothing records who made a decision: an explicit
+decision is stored as `human`, which means "an explicit decision", not "a
+person reviewed this". A deployment that needs an audit trail of callers
+keeps it at its own perimeter.
+
+Base URL, authentication and error shapes are described in
+[HTTP API conventions](/docs/reference/http-api).
+
+## GET /identity/merges
+
+One page of merges, newest first.
+
+### Parameters
+
+| Name | In | Type | Required | Constraints |
+|---|---|---|---|---|
+| `limit` | query | integer | no | 1–200, default 50. |
+| `cursor` | query | string | no | The `next_cursor` of the previous page. |
+
+Paging follows the shared
+[browse list](/docs/reference/http-api#browse-lists) contract. The order is
+`decided_at`, newest first, with `merge_id` breaking ties; `decided_at` is
+when the merging transaction started, so the order is for display only.
+
+### Response
+
+`200` with `merges` and `next_cursor` (`null` on the last page). Each merge:
+
+| Field | Type | Meaning |
+|---|---|---|
+| `merge_id` | UUID | The merge. Pass it to unmerge. |
+| `survivor_id`, `survivor_name` | UUID, string | The entity that absorbed the other, and its canonical name. |
+| `absorbed_id`, `absorbed_name` | UUID, string | The entity redirected into the survivor, and its canonical name. |
+| `decided_by` | `auto` or `human` | `auto` for the identity job, `human` for an explicit decision. |
+| `decided_at` | timestamp | When the merge was made. |
+| `p_same` | number or `null` | The job's probability that the two are the same. `null` for an explicit merge. |
+| `guard` | object or `null` | The guard that fired on an automatic merge: `kind` (`hub` or `closure`), `survivor_value` and `absorbed_value` (each side's document or member count), `cap` and `bar` (the probability a guarded pair needed). |
+| `reversal` | object or `null` | Set once the merge was undone: `reversal_id`, `reversed_at` and `kept_supersessions`. |
+
+`kept_supersessions` counts the validity windows that fact adjudication had
+closed across the two entities while they were one, for example a job title
+of one person that a later statement about the other person had superseded.
+An unmerge keeps those closures as they were decided; if one is wrong, an
+agent corrects it through the ordinary fact routes.
+
+An unmerge is listed only as the `reversal` of the merge it undid.
+
+```json
+{
+  "merges": [
+    {
+      "merge_id": "5b9e8f0a-1c2d-4e3f-8a9b-0c1d2e3f4a5b",
+      "survivor_id": "0c4f6a1e-7d2b-4c8e-9f3a-2b1c0d9e8f7a",
+      "survivor_name": "Dana Example",
+      "absorbed_id": "9e8d7c6b-5a4f-4e3d-8c2b-1a0f9e8d7c6b",
+      "absorbed_name": "D. Example",
+      "decided_by": "auto",
+      "decided_at": "2026-11-02T10:00:00Z",
+      "p_same": 0.97,
+      "guard": null,
+      "reversal": null
+    }
+  ],
+  "next_cursor": null
+}
+```
+
+### Errors
+
+| Status | `detail` | Cause |
+|---|---|---|
+| `400` | string | `cursor` does not parse or belongs to another listing. |
+| `422` | validation list | `limit` is outside 1–200. |
+
+## POST /identity/merges/\{merge_id\}/unmerge
+
+Undo one merge. The absorbed entity becomes its own entity again: the
+mentions it had before the merge return to it, and a "not the same" link is
+recorded between the two, so the identity job does not merge them again.
+Mentions resolved after the merge stay where they were resolved. Any merge
+can be undone, not only the newest one; every other merge stays.
+
+### Parameters
+
+| Name | In | Type | Required | Constraints |
+|---|---|---|---|---|
+| `merge_id` | path | UUID | yes | A `merge_id` from `GET /identity/merges`. |
+
+There is no body.
+
+### Response
+
+`200`:
+
+| Field | Type | Meaning |
+|---|---|---|
+| `reversal_id` | UUID | The unmerge. |
+| `already_reversed` | boolean | `true` when the merge had been undone before; the answer is then that earlier unmerge, so a retry is safe. |
+| `snapshot_erased` | boolean | `true` when forgetting a document had erased the merge's record of which mentions belonged to which entity. The merge is still undone, but mentions of the absorbed entity resolved elsewhere after the merge stay there. |
+| `kept_supersessions` | integer | The cross-entity validity windows kept as decided (see above). |
+
+The affected entity profiles are refreshed after the change, a best-effort
+model call recorded on the surface cost ledger; a failed refresh is retried
+by the identity job.
+
+### Errors
+
+Every refusal changes nothing and has the form
+`{"detail": {"code": "…", "message": "…"}}`.
+
+| Status | `code` | Cause |
+|---|---|---|
+| `404` | `unknown_merge` | No merge has this id. |
+| `409` | `is_reversal` | The id names an unmerge, not a merge. |
+| `409` | `absorbed_not_merged_into_survivor` | The absorbed entity no longer redirects to the survivor (it was forgotten, retired or redirected elsewhere). |
+| `409` | `survivor_unrooted` | The survivor no longer leads to an active entity. |
+| `409` | `reversed_concurrently` | Another call undid the merge at the same moment. Call again to read its result. |
+| `422` | validation list | `merge_id` is not a UUID. |
+
+## POST /identity/pairs/decision
+
+Record your own decision that two entities are the same or different. The
+newest explicit decision wins, and the identity job never overrides one.
+
+### Request body
+
+| Field | Type | Required | Meaning |
+|---|---|---|---|
+| `entity_a` | UUID | yes | One entity. |
+| `entity_b` | UUID | yes | The other entity. |
+| `decision` | `merge` or `keep_apart` | yes | What you decided. |
+
+No other field is accepted, so a decision carries no free text: a body with
+any other field is refused with `422`.
+
+- **`merge`** merges the two entities into the older one, whatever the
+  identity job concluded and whichever guard would have stopped it, and
+  retires the job's "not the same" links between them. Merging two entities
+  that are already one returns that entity and changes nothing.
+- **`keep_apart`** records a "not the same" link between the two entities you
+  named. The job never merges across it. When the two are already merged,
+  the decision is refused with `already_merged` and the `merge_ids` of the
+  merges between them: undo the one you choose, then record `keep_apart`.
+
+### Response
+
+`200`:
+
+| Field | Type | Meaning |
+|---|---|---|
+| `decision` | `merge` or `keep_apart` | The decision recorded. |
+| `roots` | list of UUIDs | The current entities of the two ids: one after `merge`, two after `keep_apart`. |
+| `merge_id` | UUID or `null` | The merge this call made; `null` when there was nothing to merge. |
+
+Repeating a decision returns the state it already produced, so a retry is
+safe. A `merge` refreshes the merged entity's profile afterwards, as an
+unmerge does.
+
+### Errors
+
+Every refusal changes nothing and has the form
+`{"detail": {"code": "…", "message": "…"}}`; `already_merged` adds
+`merge_ids`.
+
+| Status | `code` | Cause |
+|---|---|---|
+| `404` | `unknown_entity` | An id is unknown in the deployment. |
+| `409` | `retired_entity` | An entity is retired or was forgotten. |
+| `409` | `unrooted_entity` | An entity no longer leads to an active entity. |
+| `409` | `already_merged` | `keep_apart` of two merged entities. `merge_ids` lists the merges between them; it can be empty for a merge older than the merge log. |
+| `409` | `merge_failed` | The merge could not be applied. |
+| `422` | `same_entity` | `entity_a` and `entity_b` are the same id. |
+| `422` | validation list | An id is not a UUID, `decision` is neither value, or the body has another field. |
+
+```json
+{
+  "detail": {
+    "code": "already_merged",
+    "message": "entities … are already merged; unmerge one of the merge events … to separate them",
+    "merge_ids": ["5b9e8f0a-1c2d-4e3f-8a9b-0c1d2e3f4a5b"]
+  }
+}
+```
+
+### Example
+
+<ClientTabs>
+
+<ClientTab client="cli">
+
+```bash
+remember identity merges --limit 20
+remember identity unmerge 5b9e8f0a-1c2d-4e3f-8a9b-0c1d2e3f4a5b
+remember identity decide "$ENTITY_A" "$ENTITY_B" --keep-apart
+```
+
+</ClientTab>
+
+<ClientTab client="python">
+
+```python
+from remember import Client, IdentityRefused
+
+client = Client.from_env()
+page = client.list_identity_merges(limit=20)
+for merge in page.merges:
+    print(merge.survivor_name, "<-", merge.absorbed_name, merge.decided_by)
+
+try:
+    client.decide_identity_pair(
+        entity_a=entity_a, entity_b=entity_b, decision="keep_apart"
+    )
+except IdentityRefused as refused:
+    if refused.code != "already_merged":
+        raise
+    client.unmerge_identity(merge_id=refused.merge_ids[0])
+    client.decide_identity_pair(
+        entity_a=entity_a, entity_b=entity_b, decision="keep_apart"
+    )
+```
+
+</ClientTab>
+
+<ClientTab client="typescript">
+
+```typescript
+const page = await client.listIdentityMerges({ limit: 20 });
+await client.unmergeIdentity({ mergeId: page.merges[0].merge_id });
+await client.decideIdentityPair({ entityA: 'ENTITY_A', entityB: 'ENTITY_B', decision: 'keep_apart' });
+```
+
+</ClientTab>
+
+<ClientTab client="curl">
+
+```bash
+curl -s "$REMEMBER_API_URL/identity/merges?limit=20" \
+  -H "Authorization: Bearer $REMEMBER_API_KEY"
+curl -s -X POST "$REMEMBER_API_URL/identity/pairs/decision" \
+  -H "Authorization: Bearer $REMEMBER_API_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{"entity_a": "'"$ENTITY_A"'", "entity_b": "'"$ENTITY_B"'", "decision": "keep_apart"}'
+```
+
+</ClientTab>
+
+</ClientTabs>

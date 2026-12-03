@@ -1479,10 +1479,12 @@ class SelfHostProfile:
         from rememberstack.spine import DocumentInventory
         from rememberstack.spine import DocumentReferences
         from rememberstack.spine import DocumentSearch
+        from rememberstack.spine import EntityProfileRefresher
         from rememberstack.spine import ForgetCatalog
         from rememberstack.spine import PipelineReadinessCatalog
         from rememberstack.spine import ReferenceCatalog
         from rememberstack.spine import SectionHistory
+        from rememberstack.spine.identity_surface import IdentityAgentSurface
         from rememberstack.spine.query_space.canonical import surface_manifest_hash
         from rememberstack.spine.query_space.manifest import build_hash_members
         from rememberstack.surfaces import GraphQueries
@@ -1613,6 +1615,16 @@ class SelfHostProfile:
             forget=SelfHostForgetRequests(engine=self._engine),
             effective_time=EffectiveTimeCatalog(engine=self._engine),
             tags=TagCatalog(engine=self._engine),
+            identity=IdentityAgentSurface(
+                engine=self._engine,
+                profile_refresher=EntityProfileRefresher(
+                    engine=self._engine,
+                    model_provider=self._model_provider,
+                    embedding_model=embedding_model,
+                    identity_interval_s=self._identity_interval(),
+                ),
+                identity_interval_s=self._identity_interval(),
+            ),
             graph=graph_queries,
             task_queue=self._task_queue,
             build_info=_BuildInfo(

@@ -1,6 +1,6 @@
 import {Agent as HttpAgent,request as httpRequest} from 'node:http';
 import {Agent as HttpsAgent,request as httpsRequest} from 'node:https';
-import { AbortError, AgentPermissionDisabled, InputValidationError, LayerUnavailable, MemoryApiError, NumericPrecisionError, RateLimited, RequestTimeoutError, UnknownTag } from './errors';
+import { AbortError, AgentPermissionDisabled, IdentityRefused, InputValidationError, LayerUnavailable, MemoryApiError, NumericPrecisionError, RateLimited, RequestTimeoutError, UnknownTag } from './errors';
 import { parseJson } from './json';
 import constants from './constants.generated';
 
@@ -382,6 +382,12 @@ export async function checkedResponse({response, path, authorization = ''}: {
       } else if ((detailObject.code === 'conflict' || detailObject.code === 'tag_limit_exceeded') && typeof detailObject.message === 'string') {
         // D156 refusals keep their code: a duplicate tag name and a tag limit.
         code = detailObject.code; detail = detailObject.message;
+      } else if (path.startsWith('/identity/') && identityErrorCodes.has(String(detailObject.code)) && typeof detailObject.message === 'string') {
+        // D166: every identity refusal keeps its code; already_merged keeps its merge ids.
+        const raw = detailObject.merge_ids ?? [];
+        const mergeIds = Array.isArray(raw) ? raw.map(value => String(value)) : [];
+        if (!mergeIds.every(value => uuidPattern.test(value))) detail = 'deployment API returned a malformed identity refusal';
+        else throw new IdentityRefused({ detail: detailObject.message, statusCode: response.status, code: String(detailObject.code), mergeIds: mergeIds.map(value => value.toLowerCase()) });
       } else if (detailObject.code === 'document_forgotten' || detailObject.code === 'forget_not_complete') {
         // D159: an ingest a forget record refuses keeps its code; the detail keeps the forget_id.
         code = detailObject.code; detail = JSON.stringify(detailObject);
@@ -393,6 +399,11 @@ export async function checkedResponse({response, path, authorization = ''}: {
   }
   throw new MemoryApiError({ statusCode: response.status, detail, code, retryable, requestId, response });
 }
+
+/** D166 identity refusal codes; each keeps its code on every surface. */
+const identityErrorCodes = new Set(['unknown_merge', 'is_reversal', 'absorbed_not_merged_into_survivor', 'survivor_unrooted', 'reversed_concurrently',
+  'unknown_decision', 'same_entity', 'unknown_entity', 'retired_entity', 'unrooted_entity', 'already_merged', 'merge_failed']);
+const uuidPattern = /^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$/;
 
 /** Classify reads from the engine-owned route scope including read-only POSTs. */
 export function readRoute({ method, path }: { method: string; path: string }): boolean {

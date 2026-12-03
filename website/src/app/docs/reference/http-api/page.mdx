@@ -32,6 +32,7 @@ authentication disabled.
 | Sections and references | [Section history and references](/docs/reference/http-api/sections-and-references) | `GET /documents/{doc_id}/sections/{section_key}/history`, `POST /documents/references` |
 | Assured operations | [Operations](/docs/reference/http-api/operations) | `GET /operations`, `POST /operations/{name}` |
 | Entities and facts | [Entities and facts](/docs/reference/http-api/entities-and-facts) | `GET /resolve`, `GET /lookup/relations`, `GET /lookup/observations`, `GET /hydrate/relation/{relation_id}`, `GET /transcript/relation/{relation_id}` |
+| Entity merges and decisions | [Entity merges and decisions](/docs/reference/http-api/identity) | `GET /identity/merges`, `POST /identity/merges/{merge_id}/unmerge`, `POST /identity/pairs/decision` |
 | Search | [Search](/docs/reference/http-api/search) | `GET` and `POST /search/claims`, `GET` and `POST /search/chunks`, `GET /chunks/{chunk_id}/adjacent`, `POST /chunks/adjacent` |
 | Graph | [Graph](/docs/reference/http-api/graph) | `POST /graph/neighborhood`, `POST /graph/path`, `POST /graph/citation-path` |
 | SQL queries | [SQL queries](/docs/reference/http-api/query) | `POST /query/sql`, `POST /query/sql/explain`, `GET /query/space`, `GET /query/space/search`, `GET /query/saved`, `GET /query/saved/{namespace}/{name}`, `POST /query/saved/{namespace}/{name}/run` |
@@ -206,6 +207,9 @@ their arguments do not fit in a query string.
 | `PATCH` | `/tags/{tag_id}` | `write` |
 | `DELETE` | `/tags/{tag_id}` | `write` |
 | `POST` | `/documents/{doc_id}/tags` | `write` |
+| `GET` | `/identity/merges` | `read` |
+| `POST` | `/identity/merges/{merge_id}/unmerge` | `write` |
+| `POST` | `/identity/pairs/decision` | `write` |
 | `GET` | `/operations` | `read` |
 | `POST` | `/operations/{name}` | `read` for the four shipped operations (see below) |
 | `POST` | `/ingest` | `ingest` (or `write`) |
@@ -242,7 +246,7 @@ A failed request returns a non-2xx status and a JSON body with a single
 |---|---|---|
 | Short string | `{"detail": "body_too_large"}` | Most refusals: authentication, scope, limits, ingest checks, graph<Cloud>, spend</Cloud>. |
 | Object with `code` | `{"detail": {"code": "document_forgotten", "forget_id": "…", "forgotten_at": "…"}}` | `409` when an ingest names forgotten content (`document_forgotten`, `forget_not_complete`). |
-| Object with `code` and `message` | `{"detail": {"code": "saved_query_not_found", "message": "no saved query named examples.nope"}}` | SQL query routes (`/query/*`), argument errors on `POST /operations/{name}`, and `429` admission refusals. |
+| Object with `code` and `message` | `{"detail": {"code": "saved_query_not_found", "message": "no saved query named examples.nope"}}` | SQL query routes (`/query/*`), argument errors on `POST /operations/{name}`, the [identity routes](/docs/reference/http-api/identity) (`already_merged` adds `merge_ids`), and `429` admission refusals. |
 | List of validation errors | `{"detail": [{"type": "missing", "loc": ["query", "name"], "msg": "Field required", "input": null}]}` | `422` when a parameter or body fails its declared type or bounds. |
 
 Branch on the status and on `code` (or the short string), never on `message`.
@@ -250,8 +254,9 @@ Messages are written for people and can change.
 
 The `remember` client raises `remember.MemoryApiError` for every failure, with
 `status_code`, `detail` and, on the `/query/*` routes, `code`. A `429` raises
-its subclass `remember.RateLimited`, with `code` and `retry_after`. A network
-failure has `status_code` `0`.
+its subclass `remember.RateLimited`, with `code` and `retry_after`. An
+identity refusal raises its subclass `remember.IdentityRefused`, with `code`
+and `merge_ids`. A network failure has `status_code` `0`.
 
 [Errors and status codes](/docs/reference/errors) lists every status, code and what to
 do about it.
@@ -291,7 +296,8 @@ gated routes are:
 | `POST /operations/{name}` | operation, named |
 
 `GET /healthz`, `GET /deployment`, `POST /readiness`, `GET /operations`,
-connector management, archive, unarchive and the tag routes take no hold.
+connector management, archive, unarchive, the tag routes and the identity
+routes take no hold.
 
 When the hold is refused, the route returns before doing any work. A hold has
 five seconds to be granted, and unrelated requests can proceed during that wait.
@@ -377,7 +383,10 @@ forget record. `POST /tags` repeated is refused with `409` `conflict`, and
 `DELETE /tags/{tag_id}` repeated with `404` `unknown_tag`: in both cases the
 first call already did the work. `POST /documents/{doc_id}/archive`
 repeated answers the same `archived_at` with zero counts, and
-`POST /documents/{doc_id}/unarchive` repeated answers zero counts. Every
+`POST /documents/{doc_id}/unarchive` repeated answers zero counts.
+`POST /identity/merges/{merge_id}/unmerge` repeated answers the existing
+unmerge with `already_reversed: true`, and `POST /identity/pairs/decision`
+repeated answers the state the first call produced. Every
 other route only reads, so repeating it is safe.
 
 ## Pagination and truncation
@@ -405,7 +414,7 @@ current newest live version and serving flag, so its cursor carries no
 instant: unchanged rows are never repeated or skipped; a row whose filtered
 status changes between pages may enter or leave the listing.
 
-Applies to: `GET /documents`, `POST /documents/search` without a `query`,
+Applies to: `GET /documents`, `GET /identity/merges`, `POST /documents/search` without a `query`,
 section history, document references, `GET /lookup/relations`, and
 `GET /lookup/observations` without `property_query`. Pass the previous
 page's `next_cursor` back as `cursor`.

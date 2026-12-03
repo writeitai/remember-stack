@@ -12,7 +12,8 @@ optional ``tags`` query parameter on ``POST /ingest``, the tag schemas and a
 selector of the document search filter; D156 step 3 adds the filtered fact
 read's optional ``in_documents_filter`` marks and matching evidence total.
 D159 adds the forget routes, their record schemas and the optional
-``allow_forgotten`` query parameter on ``POST /ingest``.
+``allow_forgotten`` query parameter on ``POST /ingest``. D166 adds the
+identity merge list, unmerge and pair decision routes and their schemas.
 Readiness adds the optional ``include_blockers`` query parameter and
 ``blocked_by`` stage property.
 Those are stripped too, along with the additive operation audience tags.
@@ -59,6 +60,10 @@ _ADDED_ROUTES: Final = frozenset(
         "/documents/{doc_id}/forget",
         "/forgets",
         "/forgets/{forget_id}",
+        # D166
+        "/identity/merges",
+        "/identity/merges/{merge_id}/unmerge",
+        "/identity/pairs/decision",
     }
 )
 _ADDED_SCHEMAS: Final = frozenset(
@@ -78,6 +83,14 @@ _ADDED_SCHEMAS: Final = frozenset(
         # D159
         "Forget",
         "ForgetList",
+        # D166
+        "IdentityMerge",
+        "IdentityMergeGuard",
+        "IdentityMergePage",
+        "IdentityMergeReversal",
+        "IdentityPairDecision",
+        "IdentityPairDecisionRequest",
+        "IdentityUnmerge",
     }
 )
 _D156_TAGGED_SCHEMAS: Final = (

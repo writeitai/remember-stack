@@ -40,6 +40,7 @@ from remember.connection import resolve_connection
 from remember.errors import _PipelineReadinessTimeout
 from remember.errors import AccountApiUnavailable
 from remember.errors import AgentPermissionDisabled
+from remember.errors import IdentityRefused
 from remember.errors import LayerUnavailable
 from remember.errors import MemoryApiError
 from remember.errors import PipelineDeadLettered
@@ -83,6 +84,11 @@ from remember.models import Envelope
 from remember.models import Forget
 from remember.models import ForgetList
 from remember.models import HistoryReadTime
+from remember.models import IdentityMergePage
+from remember.models import IdentityPairDecision
+from remember.models import IdentityPairDecisionKind
+from remember.models import IdentityPairDecisionRequest
+from remember.models import IdentityUnmerge
 from remember.models import IngestedVersion
 from remember.models import PipelineReadinessReport
 from remember.models import ProcessingLayerStates
@@ -110,6 +116,23 @@ _ModelT = TypeVar("_ModelT", bound=BaseModel)
 #: D156 refusals that keep their code: a duplicate name and a tag limit.
 _TAG_ERROR_CODES: Final = frozenset({"conflict", "tag_limit_exceeded"})
 _FORGET_ERROR_CODES: Final = frozenset({"document_forgotten", "forget_not_complete"})
+#: D166 identity refusals; each keeps its code (``already_merged`` its merges).
+_IDENTITY_ERROR_CODES: Final = frozenset(
+    {
+        "unknown_merge",
+        "is_reversal",
+        "absorbed_not_merged_into_survivor",
+        "survivor_unrooted",
+        "reversed_concurrently",
+        "unknown_decision",
+        "same_entity",
+        "unknown_entity",
+        "retired_entity",
+        "unrooted_entity",
+        "already_merged",
+        "merge_failed",
+    }
+)
 _READINESS_RETRYABLE_STATUSES: Final = frozenset({502, 503, 504, 524})
 
 _QUERY_ERROR_HTTP_STATUS: Final[dict[str, int]] = {
@@ -1423,6 +1446,68 @@ class MemoryClient:
             endpoint="GET /forgets/{forget_id}",
         )
 
+    def list_identity_merges(
+        self, *, limit: int = 50, cursor: str | None = None
+    ) -> IdentityMergePage:
+        """One page of entity merges, newest first (D166).
+
+        Each merge names the survivor and the absorbed entity with their
+        canonical names, who decided it (``auto`` or ``human``), when, the
+        job's ``p_same`` and guard facts, and its ``reversal`` once unmerged.
+        Pass ``next_cursor`` back as ``cursor`` for the next page.
+        """
+        params: dict[str, str | int] = {"limit": limit}
+        if cursor is not None:
+            params["cursor"] = cursor
+        return _validated(
+            IdentityMergePage,
+            self._json("GET", "/identity/merges", params=params),
+            endpoint="GET /identity/merges",
+        )
+
+    def unmerge_identity(self, *, merge_id: UUID | str) -> IdentityUnmerge:
+        """Undo one merge; the absorbed entity becomes its own entity again.
+
+        A merge already reversed returns that reversal with
+        ``already_reversed`` true. A refusal raises :class:`IdentityRefused`
+        with its code (``unknown_merge``, ``is_reversal``,
+        ``absorbed_not_merged_into_survivor`` or ``survivor_unrooted``).
+        """
+        merge = UUID(str(merge_id))
+        return _validated(
+            IdentityUnmerge,
+            self._json("POST", f"/identity/merges/{merge}/unmerge"),
+            endpoint="POST /identity/merges/{merge_id}/unmerge",
+        )
+
+    def decide_identity_pair(
+        self,
+        *,
+        entity_a: UUID | str,
+        entity_b: UUID | str,
+        decision: IdentityPairDecisionKind,
+    ) -> IdentityPairDecision:
+        """Decide that two entities are the same (``merge``) or not (``keep_apart``).
+
+        A repeated decision returns the state it already produced. A refusal
+        raises :class:`IdentityRefused`; ``already_merged`` (``keep_apart`` of
+        two merged entities) carries the ``merge_ids`` to unmerge first.
+        """
+        request = IdentityPairDecisionRequest(
+            entity_a=UUID(str(entity_a)),
+            entity_b=UUID(str(entity_b)),
+            decision=decision,
+        )
+        return _validated(
+            IdentityPairDecision,
+            self._json(
+                "POST",
+                "/identity/pairs/decision",
+                json_body=request.model_dump(mode="json"),
+            ),
+            endpoint="POST /identity/pairs/decision",
+        )
+
     def set_effective_periods(
         self,
         *,
@@ -1785,6 +1870,16 @@ class MemoryClient:
                     ):
                         code = str(public_detail["code"])
                         detail = str(public_detail["message"])
+                    elif (
+                        path.startswith("/identity/")
+                        and public_detail.get("code") in _IDENTITY_ERROR_CODES
+                        and isinstance(public_detail.get("message"), str)
+                    ):
+                        raise _identity_refused(
+                            detail=public_detail,
+                            status_code=response.status_code,
+                            secrets=secrets,
+                        )
                     elif public_detail.get("code") in _FORGET_ERROR_CODES:
                         # D159: an ingest a forget record refuses keeps its
                         # code; the detail keeps the record's forget_id.
@@ -1813,6 +1908,28 @@ class MemoryClient:
                 else None,
             )
         return body
+
+
+def _identity_refused(
+    *, detail: dict[object, object], status_code: int, secrets: tuple[str, ...]
+) -> MemoryApiError:
+    """One D166 identity refusal; ``already_merged`` keeps its ``merge_ids``."""
+    raw = detail.get("merge_ids", [])
+    try:
+        merge_ids = (
+            tuple(UUID(str(value)) for value in raw) if isinstance(raw, list) else ()
+        )
+    except ValueError:
+        return MemoryApiError(
+            status_code=status_code,
+            detail="deployment API returned a malformed identity refusal",
+        )
+    return IdentityRefused(
+        status_code=status_code,
+        code=str(detail["code"]),
+        detail=redact_diagnostic(str(detail["message"]), secrets=secrets),
+        merge_ids=merge_ids,
+    )
 
 
 def _documents_argument(

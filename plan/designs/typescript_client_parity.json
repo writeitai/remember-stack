@@ -42,6 +42,13 @@
     "Envelope",
     "Forget",
     "ForgetList",
+    "IdentityMerge",
+    "IdentityMergeGuard",
+    "IdentityMergePage",
+    "IdentityMergeReversal",
+    "IdentityPairDecision",
+    "IdentityRefused",
+    "IdentityUnmerge",
     "IngestedVersion",
     "LayerUnavailable",
     "MatchingEdition",
@@ -321,6 +328,21 @@
       "get_forget": {
         "arguments": "self, *, forget_id: UUID | str",
         "returns": "Forget",
+        "property": false
+      },
+      "list_identity_merges": {
+        "arguments": "self, *, limit: int=50, cursor: str | None=None",
+        "returns": "IdentityMergePage",
+        "property": false
+      },
+      "unmerge_identity": {
+        "arguments": "self, *, merge_id: UUID | str",
+        "returns": "IdentityUnmerge",
+        "property": false
+      },
+      "decide_identity_pair": {
+        "arguments": "self, *, entity_a: UUID | str, entity_b: UUID | str, decision: IdentityPairDecisionKind",
+        "returns": "IdentityPairDecision",
         "property": false
       },
       "set_effective_periods": {

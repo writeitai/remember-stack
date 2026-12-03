@@ -50,6 +50,7 @@ The client is synchronous. There is no async client yet
 | `PipelineDeadLettered` | exception | [Errors](#errors) |
 | `LayerUnavailable` | exception | [Errors](#errors) |
 | `UnknownTag` | exception | [Errors](#errors) |
+| `IdentityRefused` | exception | [Errors](#errors) |
 | `ConnectorNotFoundError` | exception | [Errors](#errors) |
 | `CapabilityReadiness` | model | [Models](#models) |
 | `ClaimOccurrence` | model | [Models](#models) |
@@ -83,6 +84,12 @@ The client is synchronous. There is no async client yet
 | `Envelope` | model | [Models](#models) |
 | `Forget` | model | [Models](#models) |
 | `ForgetList` | model | [Models](#models) |
+| `IdentityMerge` | model | [Models](#models) |
+| `IdentityMergeGuard` | model | [Models](#models) |
+| `IdentityMergePage` | model | [Models](#models) |
+| `IdentityMergeReversal` | model | [Models](#models) |
+| `IdentityPairDecision` | model | [Models](#models) |
+| `IdentityUnmerge` | model | [Models](#models) |
 | `IngestedVersion` | model | [Models](#models) |
 | `MatchingEdition` | model | [Models](#models) |
 | `NamedReferenceTarget` | model | [Models](#models) |
@@ -410,6 +417,9 @@ resolves its connection the same way ([Connecting](#connecting)).
 | [`forget_document`](#forget_document) | `POST /documents/{doc_id}/forget` | `Forget` |
 | [`list_forgets`](#list_forgets) | `GET /forgets` | `ForgetList` |
 | [`get_forget`](#get_forget) | `GET /forgets/{forget_id}` | `Forget` |
+| [`list_identity_merges`](#list_identity_merges) | `GET /identity/merges` | `IdentityMergePage` |
+| [`unmerge_identity`](#unmerge_identity) | `POST /identity/merges/{merge_id}/unmerge` | `IdentityUnmerge` |
+| [`decide_identity_pair`](#decide_identity_pair) | `POST /identity/pairs/decision` | `IdentityPairDecision` |
 | [`list_tags`](#list_tags) | `GET /tags` | `TagList` |
 | [`create_tag`](#create_tag) | `POST /tags` | `Tag` |
 | [`update_tag`](#update_tag) | `PATCH /tags/{tag_id}` | `Tag` |
@@ -840,6 +850,63 @@ One forget record. `status` is `erasing`, `waiting_for_redaction` (authored
 knowledge pages listed in `blocking_k_paths` still cite the document) or
 `complete`. Raises `MemoryApiError` with `status_code` 404 for an unknown
 `forget_id`.
+
+### Entity merges and decisions
+
+Review and correct how entities were merged. The routes are described in
+[Entity merges and decisions](/docs/reference/http-api/identity). A refusal
+raises [`IdentityRefused`](#identityrefused) and changes nothing.
+
+#### `list_identity_merges`
+
+```python
+MemoryClient.list_identity_merges(*, limit: int = 50, cursor: str | None = None) -> IdentityMergePage
+```
+
+One page of merges, newest first. Each `IdentityMerge` has `merge_id`, the
+`survivor_id` and `absorbed_id` with their canonical names, `decided_by`
+(`"auto"` or `"human"`), `decided_at`, the job's `p_same` and `guard`
+(`IdentityMergeGuard`, or `None`), and `reversal` (`IdentityMergeReversal`
+with `reversal_id`, `reversed_at` and `kept_supersessions`, once undone).
+Pass `next_cursor` back as `cursor`; it is `None` on the last page. Needs a
+`read` credential.
+
+#### `unmerge_identity`
+
+```python
+MemoryClient.unmerge_identity(*, merge_id: UUID | str) -> IdentityUnmerge
+```
+
+Undoes one merge: the absorbed entity becomes its own entity again. Returns
+`reversal_id`, `already_reversed` (`True` when it had been undone before; a
+retry returns that earlier unmerge), `snapshot_erased` and
+`kept_supersessions`. Needs a `write` credential.
+
+#### `decide_identity_pair`
+
+```python
+MemoryClient.decide_identity_pair(
+    *, entity_a: UUID | str, entity_b: UUID | str, decision: Literal["merge", "keep_apart"]
+) -> IdentityPairDecision
+```
+
+`"merge"` merges the two entities into the older one; `"keep_apart"` records
+that they are different, and the identity job never merges them. Returns
+`decision`, `roots` (the current entities of the two ids) and `merge_id`
+(`None` when there was nothing to merge). Repeating a decision returns the
+state it already produced. `keep_apart` of two merged entities raises
+`IdentityRefused` with `code` `"already_merged"` and the `merge_ids` to undo
+first. Needs a `write` credential.
+
+```python
+try:
+    memory.decide_identity_pair(entity_a=a, entity_b=b, decision="keep_apart")
+except remember.IdentityRefused as refused:
+    if refused.code != "already_merged":
+        raise
+    memory.unmerge_identity(merge_id=refused.merge_ids[0])
+    memory.decide_identity_pair(entity_a=a, entity_b=b, decision="keep_apart")
+```
 
 ### Tags
 
@@ -1619,6 +1686,7 @@ RuntimeError
 │   ├── RateLimited                429 from the deployment's admission limits
 │   ├── LayerUnavailable           409 layer_unavailable
 │   ├── UnknownTag                 unknown_tag
+│   ├── IdentityRefused            an identity route's refusal code
 │   └── StoredKeyRefused           the stored key may not go to that address
 └── PipelineDeadLettered           wait_for_readiness
 Exception
@@ -1718,6 +1786,18 @@ except remember.UnknownTag as error:
     print("not registered:", error.tags)
 ```
 
+### IdentityRefused
+
+A `MemoryApiError` raised when an
+[identity route](/docs/reference/http-api/identity) refuses a call; nothing
+changed. `code` names the refusal: `unknown_merge`, `is_reversal`,
+`absorbed_not_merged_into_survivor`, `survivor_unrooted` or
+`reversed_concurrently` for `unmerge_identity`; `same_entity`,
+`unknown_entity`, `retired_entity`, `unrooted_entity`, `already_merged` or
+`merge_failed` for `decide_identity_pair`. `merge_ids` is a tuple of UUIDs:
+for `already_merged`, the merges between the two entities, one of which to
+undo before keeping them apart; empty otherwise.
+
 ### PipelineDeadLettered
 
 Raised by `wait_for_readiness` when a stage of a version it waits on is
@@ -1773,6 +1853,8 @@ models below are Pydantic models (frozen) unless noted.
 | `DocumentVersionSummary` | `version_id`, `version_no`, `status`, `ingested_at`, `error`. |
 | `DocumentArchive` | The result of `archive_document`: `doc_id`, `archived_at`, `claims_retired`, `relations_closed`, `observations_closed`. |
 | `DocumentUnarchive` | The result of `unarchive_document`: `doc_id`, `claims_restored`, `facts_reopened`. |
+| `IdentityMerge`, `IdentityMergeGuard`, `IdentityMergeReversal`, `IdentityMergePage` | One merge (`merge_id`, `survivor_id`, `survivor_name`, `absorbed_id`, `absorbed_name`, `decided_by`, `decided_at`, `p_same`, `guard`, `reversal`), the guard that fired on it (`kind`, `survivor_value`, `absorbed_value`, `cap`, `bar`), its unmerge (`reversal_id`, `reversed_at`, `kept_supersessions`), and the result of `list_identity_merges` (`merges`, `next_cursor`). |
+| `IdentityUnmerge`, `IdentityPairDecision` | The result of `unmerge_identity` (`reversal_id`, `already_reversed`, `snapshot_erased`, `kept_supersessions`) and of `decide_identity_pair` (`decision`, `roots`, `merge_id`). |
 | `Forget`, `ForgetList` | One forget record (`forget_id`, `doc_id`, `status`, `requested_at`, `completed_at`, `blocking_k_paths`, `last_error`), and the result of `list_forgets` (`forgets`). |
 | `Tag`, `TagList`, `DocumentTags` | One registered tag (`tag_id`, `name`, `description`, `created_at`, `updated_at`), the result of `list_tags` (`tags`), and the result of `update_document_tags` (`doc_id`, `tags`). |
 | `ReadinessRequirements` | The capabilities a readiness check must confirm: `pipeline`, `p1`, `live_graph`, `p3`, all required booleans. |

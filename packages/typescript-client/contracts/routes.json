@@ -559,6 +559,64 @@
       }
     }
   },
+  "GET /identity/merges": {
+    "method": "GET",
+    "operationId": "list_identity_merges_identity_merges_get",
+    "parameters": [
+      {
+        "in": "query",
+        "name": "limit",
+        "required": false,
+        "schema": {
+          "default": 50,
+          "maximum": 200,
+          "minimum": 1,
+          "title": "Limit",
+          "type": "integer"
+        }
+      },
+      {
+        "in": "query",
+        "name": "cursor",
+        "required": false,
+        "schema": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Cursor"
+        }
+      }
+    ],
+    "path": "/identity/merges",
+    "requestBody": null,
+    "responses": {
+      "200": {
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/IdentityMergePage"
+            }
+          }
+        },
+        "description": "Successful Response"
+      },
+      "422": {
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/HTTPValidationError"
+            }
+          }
+        },
+        "description": "Validation Error"
+      }
+    }
+  },
   "GET /lookup/observations": {
     "method": "GET",
     "operationId": "lookup_observations_lookup_observations_get",
@@ -1863,6 +1921,89 @@
           }
         },
         "description": "Validation Error"
+      }
+    }
+  },
+  "POST /identity/merges/{merge_id}/unmerge": {
+    "method": "POST",
+    "operationId": "unmerge_identity_identity_merges__merge_id__unmerge_post",
+    "parameters": [
+      {
+        "in": "path",
+        "name": "merge_id",
+        "required": true,
+        "schema": {
+          "format": "uuid",
+          "title": "Merge Id",
+          "type": "string"
+        }
+      }
+    ],
+    "path": "/identity/merges/{merge_id}/unmerge",
+    "requestBody": null,
+    "responses": {
+      "200": {
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/IdentityUnmerge"
+            }
+          }
+        },
+        "description": "Successful Response"
+      },
+      "404": {
+        "description": "unknown_merge"
+      },
+      "409": {
+        "description": "is_reversal | absorbed_not_merged_into_survivor | survivor_unrooted | reversed_concurrently"
+      },
+      "422": {
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/HTTPValidationError"
+            }
+          }
+        },
+        "description": "Validation Error"
+      }
+    }
+  },
+  "POST /identity/pairs/decision": {
+    "method": "POST",
+    "operationId": "decide_identity_pair_identity_pairs_decision_post",
+    "parameters": [],
+    "path": "/identity/pairs/decision",
+    "requestBody": {
+      "content": {
+        "application/json": {
+          "schema": {
+            "$ref": "#/components/schemas/IdentityPairDecisionRequest"
+          }
+        }
+      },
+      "required": true
+    },
+    "responses": {
+      "200": {
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/IdentityPairDecision"
+            }
+          }
+        },
+        "description": "Successful Response"
+      },
+      "404": {
+        "description": "unknown_entity"
+      },
+      "409": {
+        "description": "already_merged (with merge_ids) | retired_entity | unrooted_entity | merge_failed"
+      },
+      "422": {
+        "description": "same_entity"
       }
     }
   },

@@ -9586,6 +9586,332 @@
       ]
     },
     {
+      "method": "list_identity_merges",
+      "options": {},
+      "responses": [
+        {
+          "merges": [
+            {
+              "absorbed_id": "10000000-0000-0000-0000-000000000002",
+              "absorbed_name": "D. Example",
+              "decided_at": "2026-10-02T12:00:00Z",
+              "decided_by": "auto",
+              "guard": {
+                "absorbed_value": 3,
+                "bar": 0.99,
+                "cap": 25,
+                "kind": "hub",
+                "survivor_value": 40
+              },
+              "merge_id": "10000000-0000-0000-0000-000000000001",
+              "p_same": 0.97,
+              "reversal": {
+                "kept_supersessions": 1,
+                "reversal_id": "10000000-0000-0000-0000-000000000002",
+                "reversed_at": "2026-10-02T12:00:00Z"
+              },
+              "survivor_id": "10000000-0000-0000-0000-000000000001",
+              "survivor_name": "Dana Example"
+            }
+          ],
+          "next_cursor": "fixture-cursor"
+        }
+      ],
+      "result": {
+        "merges": [
+          {
+            "absorbed_id": "10000000-0000-0000-0000-000000000002",
+            "absorbed_name": "D. Example",
+            "decided_at": "2026-10-02T12:00:00Z",
+            "decided_by": "auto",
+            "guard": {
+              "absorbed_value": 3,
+              "bar": 0.99,
+              "cap": 25,
+              "kind": "hub",
+              "survivor_value": 40
+            },
+            "merge_id": "10000000-0000-0000-0000-000000000001",
+            "p_same": 0.97,
+            "reversal": {
+              "kept_supersessions": 1,
+              "reversal_id": "10000000-0000-0000-0000-000000000002",
+              "reversed_at": "2026-10-02T12:00:00Z"
+            },
+            "survivor_id": "10000000-0000-0000-0000-000000000001",
+            "survivor_name": "Dana Example"
+          }
+        ],
+        "next_cursor": "fixture-cursor"
+      },
+      "typescriptMethod": "listIdentityMerges",
+      "typescriptOptions": {},
+      "variant": "defaults",
+      "wire": [
+        {
+          "body": null,
+          "contentBase64": null,
+          "contentType": null,
+          "method": "GET",
+          "path": "/identity/merges",
+          "query": [
+            [
+              "limit",
+              "50"
+            ]
+          ]
+        }
+      ]
+    },
+    {
+      "method": "list_identity_merges",
+      "options": {
+        "cursor": "fixture-cursor",
+        "limit": 7
+      },
+      "responses": [
+        {
+          "merges": [
+            {
+              "absorbed_id": "10000000-0000-0000-0000-000000000002",
+              "absorbed_name": "D. Example",
+              "decided_at": "2026-10-02T12:00:00Z",
+              "decided_by": "auto",
+              "guard": {
+                "absorbed_value": 3,
+                "bar": 0.99,
+                "cap": 25,
+                "kind": "hub",
+                "survivor_value": 40
+              },
+              "merge_id": "10000000-0000-0000-0000-000000000001",
+              "p_same": 0.97,
+              "reversal": {
+                "kept_supersessions": 1,
+                "reversal_id": "10000000-0000-0000-0000-000000000002",
+                "reversed_at": "2026-10-02T12:00:00Z"
+              },
+              "survivor_id": "10000000-0000-0000-0000-000000000001",
+              "survivor_name": "Dana Example"
+            }
+          ],
+          "next_cursor": "fixture-cursor"
+        }
+      ],
+      "result": {
+        "merges": [
+          {
+            "absorbed_id": "10000000-0000-0000-0000-000000000002",
+            "absorbed_name": "D. Example",
+            "decided_at": "2026-10-02T12:00:00Z",
+            "decided_by": "auto",
+            "guard": {
+              "absorbed_value": 3,
+              "bar": 0.99,
+              "cap": 25,
+              "kind": "hub",
+              "survivor_value": 40
+            },
+            "merge_id": "10000000-0000-0000-0000-000000000001",
+            "p_same": 0.97,
+            "reversal": {
+              "kept_supersessions": 1,
+              "reversal_id": "10000000-0000-0000-0000-000000000002",
+              "reversed_at": "2026-10-02T12:00:00Z"
+            },
+            "survivor_id": "10000000-0000-0000-0000-000000000001",
+            "survivor_name": "Dana Example"
+          }
+        ],
+        "next_cursor": "fixture-cursor"
+      },
+      "typescriptMethod": "listIdentityMerges",
+      "typescriptOptions": {
+        "cursor": "fixture-cursor",
+        "limit": 7
+      },
+      "variant": "supplied",
+      "wire": [
+        {
+          "body": null,
+          "contentBase64": null,
+          "contentType": null,
+          "method": "GET",
+          "path": "/identity/merges",
+          "query": [
+            [
+              "limit",
+              "7"
+            ],
+            [
+              "cursor",
+              "fixture-cursor"
+            ]
+          ]
+        }
+      ]
+    },
+    {
+      "method": "unmerge_identity",
+      "options": {
+        "merge_id": "10000000-0000-0000-0000-000000000001"
+      },
+      "responses": [
+        {
+          "already_reversed": false,
+          "kept_supersessions": 1,
+          "reversal_id": "10000000-0000-0000-0000-000000000002",
+          "snapshot_erased": false
+        }
+      ],
+      "result": {
+        "already_reversed": false,
+        "kept_supersessions": 1,
+        "reversal_id": "10000000-0000-0000-0000-000000000002",
+        "snapshot_erased": false
+      },
+      "typescriptMethod": "unmergeIdentity",
+      "typescriptOptions": {
+        "mergeId": "10000000-0000-0000-0000-000000000001"
+      },
+      "variant": "defaults",
+      "wire": [
+        {
+          "body": null,
+          "contentBase64": null,
+          "contentType": null,
+          "method": "POST",
+          "path": "/identity/merges/10000000-0000-0000-0000-000000000001/unmerge",
+          "query": []
+        }
+      ]
+    },
+    {
+      "method": "unmerge_identity",
+      "options": {
+        "merge_id": "10000000-0000-0000-0000-000000000002"
+      },
+      "responses": [
+        {
+          "already_reversed": false,
+          "kept_supersessions": 1,
+          "reversal_id": "10000000-0000-0000-0000-000000000002",
+          "snapshot_erased": false
+        }
+      ],
+      "result": {
+        "already_reversed": false,
+        "kept_supersessions": 1,
+        "reversal_id": "10000000-0000-0000-0000-000000000002",
+        "snapshot_erased": false
+      },
+      "typescriptMethod": "unmergeIdentity",
+      "typescriptOptions": {
+        "mergeId": "10000000-0000-0000-0000-000000000002"
+      },
+      "variant": "supplied",
+      "wire": [
+        {
+          "body": null,
+          "contentBase64": null,
+          "contentType": null,
+          "method": "POST",
+          "path": "/identity/merges/10000000-0000-0000-0000-000000000002/unmerge",
+          "query": []
+        }
+      ]
+    },
+    {
+      "method": "decide_identity_pair",
+      "options": {
+        "decision": "merge",
+        "entity_a": "10000000-0000-0000-0000-000000000001",
+        "entity_b": "10000000-0000-0000-0000-000000000002"
+      },
+      "responses": [
+        {
+          "decision": "merge",
+          "merge_id": "10000000-0000-0000-0000-000000000002",
+          "roots": [
+            "10000000-0000-0000-0000-000000000001"
+          ]
+        }
+      ],
+      "result": {
+        "decision": "merge",
+        "merge_id": "10000000-0000-0000-0000-000000000002",
+        "roots": [
+          "10000000-0000-0000-0000-000000000001"
+        ]
+      },
+      "typescriptMethod": "decideIdentityPair",
+      "typescriptOptions": {
+        "decision": "merge",
+        "entityA": "10000000-0000-0000-0000-000000000001",
+        "entityB": "10000000-0000-0000-0000-000000000002"
+      },
+      "variant": "defaults",
+      "wire": [
+        {
+          "body": {
+            "decision": "merge",
+            "entity_a": "10000000-0000-0000-0000-000000000001",
+            "entity_b": "10000000-0000-0000-0000-000000000002"
+          },
+          "contentBase64": null,
+          "contentType": "application/json",
+          "method": "POST",
+          "path": "/identity/pairs/decision",
+          "query": []
+        }
+      ]
+    },
+    {
+      "method": "decide_identity_pair",
+      "options": {
+        "decision": "keep_apart",
+        "entity_a": "10000000-0000-0000-0000-000000000002",
+        "entity_b": "10000000-0000-0000-0000-000000000001"
+      },
+      "responses": [
+        {
+          "decision": "merge",
+          "merge_id": "10000000-0000-0000-0000-000000000002",
+          "roots": [
+            "10000000-0000-0000-0000-000000000001"
+          ]
+        }
+      ],
+      "result": {
+        "decision": "merge",
+        "merge_id": "10000000-0000-0000-0000-000000000002",
+        "roots": [
+          "10000000-0000-0000-0000-000000000001"
+        ]
+      },
+      "typescriptMethod": "decideIdentityPair",
+      "typescriptOptions": {
+        "decision": "keep_apart",
+        "entityA": "10000000-0000-0000-0000-000000000002",
+        "entityB": "10000000-0000-0000-0000-000000000001"
+      },
+      "variant": "supplied",
+      "wire": [
+        {
+          "body": {
+            "decision": "keep_apart",
+            "entity_a": "10000000-0000-0000-0000-000000000002",
+            "entity_b": "10000000-0000-0000-0000-000000000001"
+          },
+          "contentBase64": null,
+          "contentType": "application/json",
+          "method": "POST",
+          "path": "/identity/pairs/decision",
+          "query": []
+        }
+      ]
+    },
+    {
       "method": "list_tags",
       "options": {},
       "responses": [
@@ -13976,6 +14302,69 @@
       "variant": "malformed-response"
     },
     {
+      "body": {},
+      "error": {
+        "class": "MemoryApiError",
+        "code": null,
+        "detail": "GET /identity/merges returned an invalid response body",
+        "requestId": null,
+        "retryable": null,
+        "statusCode": 200
+      },
+      "method": "list_identity_merges",
+      "options": {},
+      "status": 200,
+      "typescriptMethod": "listIdentityMerges",
+      "typescriptOptions": {},
+      "variant": "malformed-response"
+    },
+    {
+      "body": {},
+      "error": {
+        "class": "MemoryApiError",
+        "code": null,
+        "detail": "POST /identity/merges/{merge_id}/unmerge returned an invalid response body",
+        "requestId": null,
+        "retryable": null,
+        "statusCode": 200
+      },
+      "method": "unmerge_identity",
+      "options": {
+        "merge_id": "10000000-0000-0000-0000-000000000001"
+      },
+      "status": 200,
+      "typescriptMethod": "unmergeIdentity",
+      "typescriptOptions": {
+        "mergeId": "10000000-0000-0000-0000-000000000001"
+      },
+      "variant": "malformed-response"
+    },
+    {
+      "body": {},
+      "error": {
+        "class": "MemoryApiError",
+        "code": null,
+        "detail": "POST /identity/pairs/decision returned an invalid response body",
+        "requestId": null,
+        "retryable": null,
+        "statusCode": 200
+      },
+      "method": "decide_identity_pair",
+      "options": {
+        "decision": "merge",
+        "entity_a": "10000000-0000-0000-0000-000000000001",
+        "entity_b": "10000000-0000-0000-0000-000000000002"
+      },
+      "status": 200,
+      "typescriptMethod": "decideIdentityPair",
+      "typescriptOptions": {
+        "decision": "merge",
+        "entityA": "10000000-0000-0000-0000-000000000001",
+        "entityB": "10000000-0000-0000-0000-000000000002"
+      },
+      "variant": "malformed-response"
+    },
+    {
       "body": [
         {}
       ],
@@ -14650,6 +15039,162 @@
         "docId": "10000000-0000-0000-0000-000000000001"
       },
       "variant": "tag-refusal"
+    },
+    {
+      "body": {
+        "detail": {
+          "code": "unknown_merge",
+          "message": "merge event 10000000-0000-0000-0000-000000000001 does not exist"
+        }
+      },
+      "error": {
+        "class": "IdentityRefused",
+        "code": "unknown_merge",
+        "detail": "merge event 10000000-0000-0000-0000-000000000001 does not exist",
+        "mergeIds": [],
+        "requestId": null,
+        "retryable": null,
+        "statusCode": 404
+      },
+      "method": "unmerge_identity",
+      "options": {
+        "merge_id": "10000000-0000-0000-0000-000000000001"
+      },
+      "status": 404,
+      "typescriptMethod": "unmergeIdentity",
+      "typescriptOptions": {
+        "mergeId": "10000000-0000-0000-0000-000000000001"
+      },
+      "variant": "identity-refusal"
+    },
+    {
+      "body": {
+        "detail": {
+          "code": "survivor_unrooted",
+          "message": "survivor does not end in a root"
+        }
+      },
+      "error": {
+        "class": "IdentityRefused",
+        "code": "survivor_unrooted",
+        "detail": "survivor does not end in a root",
+        "mergeIds": [],
+        "requestId": null,
+        "retryable": null,
+        "statusCode": 409
+      },
+      "method": "unmerge_identity",
+      "options": {
+        "merge_id": "10000000-0000-0000-0000-000000000001"
+      },
+      "status": 409,
+      "typescriptMethod": "unmergeIdentity",
+      "typescriptOptions": {
+        "mergeId": "10000000-0000-0000-0000-000000000001"
+      },
+      "variant": "identity-refusal"
+    },
+    {
+      "body": {
+        "detail": {
+          "code": "already_merged",
+          "merge_ids": [
+            "10000000-0000-0000-0000-000000000001",
+            "10000000-0000-0000-0000-000000000002"
+          ],
+          "message": "already merged"
+        }
+      },
+      "error": {
+        "class": "IdentityRefused",
+        "code": "already_merged",
+        "detail": "already merged",
+        "mergeIds": [
+          "10000000-0000-0000-0000-000000000001",
+          "10000000-0000-0000-0000-000000000002"
+        ],
+        "requestId": null,
+        "retryable": null,
+        "statusCode": 409
+      },
+      "method": "decide_identity_pair",
+      "options": {
+        "decision": "keep_apart",
+        "entity_a": "10000000-0000-0000-0000-000000000001",
+        "entity_b": "10000000-0000-0000-0000-000000000002"
+      },
+      "status": 409,
+      "typescriptMethod": "decideIdentityPair",
+      "typescriptOptions": {
+        "decision": "keep_apart",
+        "entityA": "10000000-0000-0000-0000-000000000001",
+        "entityB": "10000000-0000-0000-0000-000000000002"
+      },
+      "variant": "identity-refusal"
+    },
+    {
+      "body": {
+        "detail": {
+          "code": "already_merged",
+          "merge_ids": [
+            "x"
+          ],
+          "message": "malformed"
+        }
+      },
+      "error": {
+        "class": "MemoryApiError",
+        "code": null,
+        "detail": "deployment API returned a malformed identity refusal",
+        "requestId": null,
+        "retryable": null,
+        "statusCode": 409
+      },
+      "method": "decide_identity_pair",
+      "options": {
+        "decision": "keep_apart",
+        "entity_a": "10000000-0000-0000-0000-000000000001",
+        "entity_b": "10000000-0000-0000-0000-000000000002"
+      },
+      "status": 409,
+      "typescriptMethod": "decideIdentityPair",
+      "typescriptOptions": {
+        "decision": "keep_apart",
+        "entityA": "10000000-0000-0000-0000-000000000001",
+        "entityB": "10000000-0000-0000-0000-000000000002"
+      },
+      "variant": "identity-refusal"
+    },
+    {
+      "body": {
+        "detail": {
+          "code": "same_entity",
+          "message": "two different entities needed"
+        }
+      },
+      "error": {
+        "class": "IdentityRefused",
+        "code": "same_entity",
+        "detail": "two different entities needed",
+        "mergeIds": [],
+        "requestId": null,
+        "retryable": null,
+        "statusCode": 422
+      },
+      "method": "decide_identity_pair",
+      "options": {
+        "decision": "merge",
+        "entity_a": "10000000-0000-0000-0000-000000000001",
+        "entity_b": "10000000-0000-0000-0000-000000000001"
+      },
+      "status": 422,
+      "typescriptMethod": "decideIdentityPair",
+      "typescriptOptions": {
+        "decision": "merge",
+        "entityA": "10000000-0000-0000-0000-000000000001",
+        "entityB": "10000000-0000-0000-0000-000000000001"
+      },
+      "variant": "identity-refusal"
     },
     {
       "body": {
@@ -17557,6 +18102,46 @@
           "status": "waiting_for_redaction"
         }
       ]
+    },
+    "identity_decision": {
+      "decision": "merge",
+      "merge_id": "10000000-0000-0000-0000-000000000002",
+      "roots": [
+        "10000000-0000-0000-0000-000000000001"
+      ]
+    },
+    "identity_merges": {
+      "merges": [
+        {
+          "absorbed_id": "10000000-0000-0000-0000-000000000002",
+          "absorbed_name": "D. Example",
+          "decided_at": "2026-10-02T12:00:00Z",
+          "decided_by": "auto",
+          "guard": {
+            "absorbed_value": 3,
+            "bar": 0.99,
+            "cap": 25,
+            "kind": "hub",
+            "survivor_value": 40
+          },
+          "merge_id": "10000000-0000-0000-0000-000000000001",
+          "p_same": 0.97,
+          "reversal": {
+            "kept_supersessions": 1,
+            "reversal_id": "10000000-0000-0000-0000-000000000002",
+            "reversed_at": "2026-10-02T12:00:00Z"
+          },
+          "survivor_id": "10000000-0000-0000-0000-000000000001",
+          "survivor_name": "Dana Example"
+        }
+      ],
+      "next_cursor": "fixture-cursor"
+    },
+    "identity_unmerge": {
+      "already_reversed": false,
+      "kept_supersessions": 1,
+      "reversal_id": "10000000-0000-0000-0000-000000000002",
+      "snapshot_erased": false
     },
     "ingest": {
       "content_hash": "fixture",

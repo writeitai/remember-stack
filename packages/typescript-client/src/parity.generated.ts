@@ -223,6 +223,11 @@ export default {
         "property": false,
         "returns": "Tag"
       },
+      "decide_identity_pair": {
+        "arguments": "self, *, entity_a: UUID | str, entity_b: UUID | str, decision: IdentityPairDecisionKind",
+        "property": false,
+        "returns": "IdentityPairDecision"
+      },
       "delete_tag": {
         "arguments": "self, *, tag: UUID | str",
         "property": false,
@@ -312,6 +317,11 @@ export default {
         "arguments": "self",
         "property": false,
         "returns": "ForgetList"
+      },
+      "list_identity_merges": {
+        "arguments": "self, *, limit: int=50, cursor: str | None=None",
+        "property": false,
+        "returns": "IdentityMergePage"
       },
       "list_operations": {
         "arguments": "self",
@@ -443,6 +453,11 @@ export default {
         "property": false,
         "returns": "DocumentUnarchive"
       },
+      "unmerge_identity": {
+        "arguments": "self, *, merge_id: UUID | str",
+        "property": false,
+        "returns": "IdentityUnmerge"
+      },
       "update_document_tags": {
         "arguments": "self, *, doc_id: UUID | str, add: Sequence[str] | None=None, remove: Sequence[str] | None=None, set: Sequence[str] | None=None",
         "property": false,
@@ -498,6 +513,13 @@ export default {
     "Envelope",
     "Forget",
     "ForgetList",
+    "IdentityMerge",
+    "IdentityMergeGuard",
+    "IdentityMergePage",
+    "IdentityMergeReversal",
+    "IdentityPairDecision",
+    "IdentityRefused",
+    "IdentityUnmerge",
     "IngestedVersion",
     "LayerUnavailable",
     "MatchingEdition",

@@ -51,7 +51,8 @@ for(const scenario of fixture.failures)test(`${scenario.typescriptMethod}: share
   try{
     await assert.rejects(client[scenario.typescriptMethod](options),error=>{
       assert.equal(error.name,scenario.error.class);assert.equal(error.statusCode,scenario.error.statusCode);
-      if(scenario.variant.startsWith('admission')||scenario.variant==='layer-unavailable'||scenario.variant==='object-store-unavailable')assert.equal(error.detail,scenario.error.detail);
+      if(scenario.variant.startsWith('admission')||scenario.variant==='layer-unavailable'||scenario.variant==='object-store-unavailable'||scenario.variant==='identity-refusal')assert.equal(error.detail,scenario.error.detail);
+      if('mergeIds' in scenario.error)assert.deepEqual([...error.mergeIds],scenario.error.mergeIds);
       for(const key of ['code','retryable','requestId','retryAfter','layer'])assert.equal(error[key]??null,scenario.error[key]??null);
       return true;
     });assert.equal(calls,1);

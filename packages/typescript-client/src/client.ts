@@ -382,6 +382,15 @@ export class MemoryClient {
   async listForgets({signal}:{signal?:AbortSignal}={}):Promise<Models.OutputForgetList> {return validateModel({name:'ForgetList',value:await this.json({method:'GET',path:'/forgets',signal}),response:true});}
   /** Read one forget record and its progress (D159). */
   async getForget({forgetId,signal}:{forgetId:string;signal?:AbortSignal}):Promise<Models.OutputForget> {return validateModel({name:'Forget',value:await this.json({method:'GET',path:`/forgets/${uuid({value:forgetId,field:'forgetId'})}`,signal}),response:true});}
+  /** List entity merges, newest first, with their reversals (D166). */
+  async listIdentityMerges({limit=50,cursor,signal}:{limit?:number;cursor?:string|null;signal?:AbortSignal}={}):Promise<Models.OutputIdentityMergePage> {return validateModel({name:'IdentityMergePage',value:await this.json({method:'GET',path:'/identity/merges',params:{limit,cursor},signal}),response:true});}
+  /** Undo one merge; a merge already reversed returns that reversal (D166). */
+  async unmergeIdentity({mergeId,signal}:{mergeId:string;signal?:AbortSignal}):Promise<Models.OutputIdentityUnmerge> {return validateModel({name:'IdentityUnmerge',value:await this.json({method:'POST',path:`/identity/merges/${uuid({value:mergeId,field:'mergeId'})}/unmerge`,signal}),response:true});}
+  /** Decide that two entities are the same (merge) or not (keep_apart) (D166). */
+  async decideIdentityPair({entityA,entityB,decision,signal}:{entityA:string;entityB:string;decision:'merge'|'keep_apart';signal?:AbortSignal}):Promise<Models.OutputIdentityPairDecision> {
+    const body=modelDump({name:'IdentityPairDecisionRequest',value:{entity_a:uuid({value:entityA,field:'entityA'}),entity_b:uuid({value:entityB,field:'entityB'}),decision}});
+    return validateModel({name:'IdentityPairDecision',value:await this.json({method:'POST',path:'/identity/pairs/decision',body,signal}),response:true});
+  }
   /** List the deployment's registered tags (D156), optionally narrowed by a name or description substring. */
   async listTags({query=null,signal}:{query?:string|null;signal?:AbortSignal}={}):Promise<Models.OutputTagList> {return validateModel({name:'TagList',value:await this.json({method:'GET',path:'/tags',params:query==null?undefined:{query},signal}),response:true});}
   /** Register a tag before documents carry it; a name taken in any letter case is a 409 conflict. */

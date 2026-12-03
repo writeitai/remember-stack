@@ -3769,6 +3769,263 @@
         "title": "HistoryTemporalScope",
         "type": "object"
       },
+      "IdentityMerge": {
+        "additionalProperties": false,
+        "description": "One merge of two entities: ids, names, who decided it, and its reversal.\n\n``decided_by`` is ``auto`` for the identity job and ``human`` for an\nexplicit decision. ``p_same`` and ``guard`` describe an automatic merge\nand are null for an explicit one. ``reversal`` is set once the merge was\nunmerged.",
+        "properties": {
+          "absorbed_id": {
+            "format": "uuid",
+            "title": "Absorbed Id",
+            "type": "string"
+          },
+          "absorbed_name": {
+            "title": "Absorbed Name",
+            "type": "string"
+          },
+          "decided_at": {
+            "format": "date-time",
+            "title": "Decided At",
+            "type": "string"
+          },
+          "decided_by": {
+            "enum": [
+              "auto",
+              "human"
+            ],
+            "title": "Decided By",
+            "type": "string"
+          },
+          "guard": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/IdentityMergeGuard"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "merge_id": {
+            "format": "uuid",
+            "title": "Merge Id",
+            "type": "string"
+          },
+          "p_same": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "P Same"
+          },
+          "reversal": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/IdentityMergeReversal"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "survivor_id": {
+            "format": "uuid",
+            "title": "Survivor Id",
+            "type": "string"
+          },
+          "survivor_name": {
+            "title": "Survivor Name",
+            "type": "string"
+          }
+        },
+        "required": [
+          "merge_id",
+          "survivor_id",
+          "survivor_name",
+          "absorbed_id",
+          "absorbed_name",
+          "decided_by",
+          "decided_at"
+        ],
+        "title": "IdentityMerge",
+        "type": "object"
+      },
+      "IdentityMergeGuard": {
+        "additionalProperties": false,
+        "description": "The guard that fired on an automatic merge (D166 \u00a78.2).\n\n``kind`` is ``hub`` (independent documents mentioning each side) or\n``closure`` (members of each side). ``survivor_value`` and\n``absorbed_value`` are those counts, ``cap`` the guard's limit and ``bar``\nthe ``p_same`` a guarded pair needed to merge.",
+        "properties": {
+          "absorbed_value": {
+            "title": "Absorbed Value",
+            "type": "integer"
+          },
+          "bar": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Bar"
+          },
+          "cap": {
+            "title": "Cap",
+            "type": "integer"
+          },
+          "kind": {
+            "enum": [
+              "hub",
+              "closure"
+            ],
+            "title": "Kind",
+            "type": "string"
+          },
+          "survivor_value": {
+            "title": "Survivor Value",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "kind",
+          "survivor_value",
+          "absorbed_value",
+          "cap"
+        ],
+        "title": "IdentityMergeGuard",
+        "type": "object"
+      },
+      "IdentityMergePage": {
+        "additionalProperties": false,
+        "description": "One page of merges, newest first; pass ``next_cursor`` for the next.",
+        "properties": {
+          "merges": {
+            "items": {
+              "$ref": "#/components/schemas/IdentityMerge"
+            },
+            "title": "Merges",
+            "type": "array"
+          },
+          "next_cursor": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Next Cursor"
+          }
+        },
+        "required": [
+          "merges"
+        ],
+        "title": "IdentityMergePage",
+        "type": "object"
+      },
+      "IdentityMergeReversal": {
+        "additionalProperties": false,
+        "description": "The unmerge that reversed a merge (D166 \u00a78.4).\n\n``kept_supersessions`` counts the validity windows closed across the two\nidentities that the unmerge kept as decided.",
+        "properties": {
+          "kept_supersessions": {
+            "minimum": 0.0,
+            "title": "Kept Supersessions",
+            "type": "integer"
+          },
+          "reversal_id": {
+            "format": "uuid",
+            "title": "Reversal Id",
+            "type": "string"
+          },
+          "reversed_at": {
+            "format": "date-time",
+            "title": "Reversed At",
+            "type": "string"
+          }
+        },
+        "required": [
+          "reversal_id",
+          "reversed_at",
+          "kept_supersessions"
+        ],
+        "title": "IdentityMergeReversal",
+        "type": "object"
+      },
+      "IdentityPairDecision": {
+        "additionalProperties": false,
+        "description": "The state a pair decision left: the current roots of the two ids.\n\nOne root after ``merge``, two after ``keep_apart``. ``merge_id`` is the\nmerge this call made; null when there was nothing to merge.",
+        "properties": {
+          "decision": {
+            "enum": [
+              "merge",
+              "keep_apart"
+            ],
+            "title": "Decision",
+            "type": "string"
+          },
+          "merge_id": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Merge Id"
+          },
+          "roots": {
+            "items": {
+              "format": "uuid",
+              "type": "string"
+            },
+            "title": "Roots",
+            "type": "array"
+          }
+        },
+        "required": [
+          "decision",
+          "roots"
+        ],
+        "title": "IdentityPairDecision",
+        "type": "object"
+      },
+      "IdentityPairDecisionRequest": {
+        "additionalProperties": false,
+        "description": "An explicit decision that two entities are, or are not, the same.\n\nNo other field is accepted: an explicit decision carries no free text.",
+        "properties": {
+          "decision": {
+            "enum": [
+              "merge",
+              "keep_apart"
+            ],
+            "title": "Decision",
+            "type": "string"
+          },
+          "entity_a": {
+            "format": "uuid",
+            "title": "Entity A",
+            "type": "string"
+          },
+          "entity_b": {
+            "format": "uuid",
+            "title": "Entity B",
+            "type": "string"
+          }
+        },
+        "required": [
+          "entity_a",
+          "entity_b",
+          "decision"
+        ],
+        "title": "IdentityPairDecisionRequest",
+        "type": "object"
+      },
       "IdentityRegime": {
         "description": "Which identity boundary answered a read (S61).\n\n`current` (the default) follows today's aliases and merge redirects even\nunder a past `believed_at`; `as_of` means the identity boundary was\nreconstructed as it stood at the queried instant (the transcript-based\n`examples.identity_as_of` saved query). The envelope always states which, so an audit\nread can never silently mix today's identities with yesterday's beliefs.",
         "enum": [
@@ -3777,6 +4034,38 @@
         ],
         "title": "IdentityRegime",
         "type": "string"
+      },
+      "IdentityUnmerge": {
+        "additionalProperties": false,
+        "description": "What one unmerge left in place (D166 \u00a78.4).\n\n``already_reversed`` is true when the merge had been reversed before; the\nreversal is then the existing one. ``snapshot_erased`` is true when a\nforget had erased the merge's membership snapshot, so mentions decided\nelsewhere after the merge stayed there.",
+        "properties": {
+          "already_reversed": {
+            "title": "Already Reversed",
+            "type": "boolean"
+          },
+          "kept_supersessions": {
+            "minimum": 0.0,
+            "title": "Kept Supersessions",
+            "type": "integer"
+          },
+          "reversal_id": {
+            "format": "uuid",
+            "title": "Reversal Id",
+            "type": "string"
+          },
+          "snapshot_erased": {
+            "title": "Snapshot Erased",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "reversal_id",
+          "already_reversed",
+          "snapshot_erased",
+          "kept_supersessions"
+        ],
+        "title": "IdentityUnmerge",
+        "type": "object"
       },
       "IngestedVersion": {
         "additionalProperties": false,
@@ -7479,6 +7768,174 @@
           }
         ],
         "summary": "Hydrate Relation",
+        "tags": [
+          "client"
+        ]
+      }
+    },
+    "/identity/merges": {
+      "get": {
+        "description": "One page of entity merges, newest first.\n\nEach row is a merge (never a reversal on its own): the survivor and\nthe absorbed entity with their canonical names, ``decided_by``\n(``auto`` for the identity job, ``human`` for an explicit decision),\n``decided_at``, the job's ``p_same`` and guard facts, and its\n``reversal`` once unmerged, with the kept-supersession count. Pass\n``next_cursor`` back as ``cursor`` for the next page.",
+        "operationId": "list_identity_merges_identity_merges_get",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "default": 50,
+              "maximum": 200,
+              "minimum": 1,
+              "title": "Limit",
+              "type": "integer"
+            }
+          },
+          {
+            "in": "query",
+            "name": "cursor",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Cursor"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/IdentityMergePage"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "List Identity Merges",
+        "tags": [
+          "client"
+        ]
+      }
+    },
+    "/identity/merges/{merge_id}/unmerge": {
+      "post": {
+        "description": "Undo one merge: the absorbed entity becomes its own entity again.\n\nIts mentions return to it and an explicit keep-apart decision between\nthe two is recorded, so the identity job does not merge them again.\nUnmerging a merge that was already reversed returns that reversal with\n``already_reversed`` true. ``snapshot_erased`` is true when a forget\nhad erased the merge's membership snapshot.",
+        "operationId": "unmerge_identity_identity_merges__merge_id__unmerge_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "merge_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Merge Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/IdentityUnmerge"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "404": {
+            "description": "unknown_merge"
+          },
+          "409": {
+            "description": "is_reversal | absorbed_not_merged_into_survivor | survivor_unrooted | reversed_concurrently"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Unmerge Identity",
+        "tags": [
+          "client"
+        ]
+      }
+    },
+    "/identity/pairs/decision": {
+      "post": {
+        "description": "Decide that two entities are the same (`merge`) or not (`keep_apart`).\n\n`merge` merges them into the older entity whatever the identity job\nthought. `keep_apart` records that the two named entities are\ndifferent; when they are already merged it is refused with\n``already_merged`` and the ``merge_ids`` to unmerge first. A repeated\ndecision returns the state it already produced.",
+        "operationId": "decide_identity_pair_identity_pairs_decision_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/IdentityPairDecisionRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/IdentityPairDecision"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "404": {
+            "description": "unknown_entity"
+          },
+          "409": {
+            "description": "already_merged (with merge_ids) | retired_entity | unrooted_entity | merge_failed"
+          },
+          "422": {
+            "description": "same_entity"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Decide Identity Pair",
         "tags": [
           "client"
         ]

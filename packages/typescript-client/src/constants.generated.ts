@@ -223,6 +223,10 @@ export default {
     {
       "method": "GET",
       "pattern": "^/tags$"
+    },
+    {
+      "method": "GET",
+      "pattern": "^/identity/merges$"
     }
   ],
   "secretConfigurationKeys": [

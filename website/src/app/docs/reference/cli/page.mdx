@@ -42,6 +42,7 @@ See [MCP tools](/docs/reference/mcp).
 | | [`documents`](#remember-documents) | Browse and manage documents, their history, references and effective periods. |
 | | [`forget`](#remember-forget) | List forget records, or show one. |
 | | [`tags`](#remember-tags) | List, register, change and delete document tags. |
+| | [`identity`](#remember-identity) | List entity merges, undo one, or decide a pair yourself. |
 | | [`search`](#remember-search) | Find claims or source chunks. |
 | | [`resolve`](#remember-resolve) | Resolve a name to entities. |
 | | [`lookup`](#remember-lookup) | Find relations or observations. |
@@ -514,6 +515,38 @@ exits with status 1. The commands print one JSON line.
 remember tags create project:billing-migration \
   --description "Documents about moving invoicing to the new billing provider."
 remember tags list --query billing | jq -r '.tags[] | "\(.name)  \(.description)"'
+```
+
+### `remember identity`
+
+```text
+remember identity merges [--limit N] [--cursor CURSOR] [--api-url URL] [--api-key KEY] [--project PROJECT]
+remember identity unmerge MERGE_ID [--api-url URL] [--api-key KEY] [--project PROJECT]
+remember identity decide ENTITY_A ENTITY_B (--merge | --keep-apart)
+                         [--api-url URL] [--api-key KEY] [--project PROJECT]
+```
+
+Review and correct how entities were merged
+([Entity merges and decisions](/docs/reference/http-api/identity)).
+
+| Command | Prints | Notes |
+|---|---|---|
+| `merges` | one page of merges, newest first | Each merge names the survivor and the absorbed entity with their canonical names, `decided_by` (`auto` or `human`), `decided_at`, the job's `p_same` and guard, and its `reversal` once undone. `--limit` is 1–200 (default 50); pass `next_cursor` back as `--cursor`. Needs a `read` credential. |
+| `unmerge MERGE_ID` | the unmerge: `reversal_id`, `already_reversed`, `snapshot_erased`, `kept_supersessions` | Undoing a merge again prints the earlier unmerge with `already_reversed: true`. |
+| `decide ENTITY_A ENTITY_B --merge` | `decision`, `roots` (the one merged entity) and `merge_id` | Merges the two into the older one, whatever the identity job concluded. Repeating it prints the same entity and `merge_id: null`. |
+| `decide ENTITY_A ENTITY_B --keep-apart` | `decision` and `roots` (the two entities) | The identity job never merges them. |
+
+Exactly one of `--merge` and `--keep-apart` is required. A refusal changes
+nothing, prints `error: API <status>: <message>` and exits with status 1;
+with `--json` the error's `code` names it (for example `unknown_merge`,
+`same_entity` or `already_merged`). `already_merged` means the two entities
+are merged already: its message lists the merges between them; undo one with
+`unmerge`, then decide again. The commands print one JSON line.
+
+```bash
+remember identity merges --limit 20 \
+  | jq -r '.merges[] | "\(.merge_id)  \(.survivor_name) <- \(.absorbed_name)  \(.decided_by)"'
+remember identity unmerge 5b9e8f0a-1c2d-4e3f-8a9b-0c1d2e3f4a5b
 ```
 
 ### `remember query`

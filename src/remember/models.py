@@ -251,6 +251,117 @@ class ForgetList(BaseModel):
 
 
 # ---------------------------------------------------------------------------
+# Entity identity: merges, unmerge and explicit pair decisions (D166 §10.1)
+# ---------------------------------------------------------------------------
+
+IDENTITY_MERGES_DEFAULT_LIMIT: Final = 50
+IDENTITY_MERGES_MAX_LIMIT: Final = 200
+
+IdentityPairDecisionKind: TypeAlias = Literal["merge", "keep_apart"]
+
+
+class IdentityMergeGuard(BaseModel):
+    """The guard that fired on an automatic merge (D166 §8.2).
+
+    ``kind`` is ``hub`` (independent documents mentioning each side) or
+    ``closure`` (members of each side). ``survivor_value`` and
+    ``absorbed_value`` are those counts, ``cap`` the guard's limit and ``bar``
+    the ``p_same`` a guarded pair needed to merge.
+    """
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+    kind: Literal["hub", "closure"]
+    survivor_value: int
+    absorbed_value: int
+    cap: int
+    bar: float | None = None
+
+
+class IdentityMergeReversal(BaseModel):
+    """The unmerge that reversed a merge (D166 §8.4).
+
+    ``kept_supersessions`` counts the validity windows closed across the two
+    identities that the unmerge kept as decided.
+    """
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+    reversal_id: UUID
+    reversed_at: datetime
+    kept_supersessions: int = Field(ge=0)
+
+
+class IdentityMerge(BaseModel):
+    """One merge of two entities: ids, names, who decided it, and its reversal.
+
+    ``decided_by`` is ``auto`` for the identity job and ``human`` for an
+    explicit decision. ``p_same`` and ``guard`` describe an automatic merge
+    and are null for an explicit one. ``reversal`` is set once the merge was
+    unmerged.
+    """
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+    merge_id: UUID
+    survivor_id: UUID
+    survivor_name: str
+    absorbed_id: UUID
+    absorbed_name: str
+    decided_by: Literal["auto", "human"]
+    decided_at: datetime
+    p_same: float | None = None
+    guard: IdentityMergeGuard | None = None
+    reversal: IdentityMergeReversal | None = None
+
+
+class IdentityMergePage(BaseModel):
+    """One page of merges, newest first; pass ``next_cursor`` for the next."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+    merges: tuple[IdentityMerge, ...]
+    next_cursor: str | None = None
+
+
+class IdentityUnmerge(BaseModel):
+    """What one unmerge left in place (D166 §8.4).
+
+    ``already_reversed`` is true when the merge had been reversed before; the
+    reversal is then the existing one. ``snapshot_erased`` is true when a
+    forget had erased the merge's membership snapshot, so mentions decided
+    elsewhere after the merge stayed there.
+    """
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+    reversal_id: UUID
+    already_reversed: bool
+    snapshot_erased: bool
+    kept_supersessions: int = Field(ge=0)
+
+
+class IdentityPairDecisionRequest(BaseModel):
+    """An explicit decision that two entities are, or are not, the same.
+
+    No other field is accepted: an explicit decision carries no free text.
+    """
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+    entity_a: UUID
+    entity_b: UUID
+    decision: IdentityPairDecisionKind
+
+
+class IdentityPairDecision(BaseModel):
+    """The state a pair decision left: the current roots of the two ids.
+
+    One root after ``merge``, two after ``keep_apart``. ``merge_id`` is the
+    merge this call made; null when there was nothing to merge.
+    """
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+    decision: IdentityPairDecisionKind
+    roots: tuple[UUID, ...]
+    merge_id: UUID | None = None
+
+
+# ---------------------------------------------------------------------------
 # Document tags (D156)
 # ---------------------------------------------------------------------------
 
