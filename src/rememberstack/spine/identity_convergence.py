@@ -2119,7 +2119,9 @@ class IdentityConvergence:
         Under the identity-epoch exclusive lock it locks the two roots, then
         the pair's verdict row ``FOR UPDATE`` (the §12 order), and re-reads
         the target generation: a run that is no longer of the target skips
-        the pair and writes nothing. A verdict row that is no longer the one
+        the pair and writes nothing, no outcome included. Setup publishes a
+        new target under the same epoch, so the target this transaction read
+        stays the target until it commits. A verdict row that is no longer the one
         the merge phase read (``decided_at``, ``state_hash``, ``outcome``,
         ``outcome_at``) skips the pair and writes nothing either. Otherwise
         every path records its outcome by compare-and-set on those four
@@ -2888,7 +2890,10 @@ def prepare_identity_convergence(
        dead-lettered slot stranded resumes at this start.
     3. When the recorded generation differs from this process's, or its seed
        never completed: record the target with ``seeded_at`` NULL before the
-       first page (older workers yield from then on), queue every active
+       first page (older workers yield from then on), under the identity
+       epoch held exclusive, so it waits for a merge transaction that holds
+       the epoch and re-read the old target until that merge commits, and no
+       merge of the old generation starts after it; queue every active
        root with a published profile in keyset pages of
        :data:`SEED_PAGE_SIZE` through the request upsert, enqueue a slot,
        then mark the seed complete. An interrupted seed runs again.
@@ -2917,7 +2922,14 @@ def prepare_identity_convergence(
         and target["seeded_at"] is not None
     ):
         return
+    from rememberstack.spine.identity_merges import (  # noqa: PLC0415
+        LOCK_IDENTITY_EXCLUSIVE,
+    )
+
     with engine.begin() as connection:
+        connection.execute(
+            LOCK_IDENTITY_EXCLUSIVE, {"key": f"{deployment_id}:identity-epoch"}
+        )
         connection.execute(
             _RECORD_TARGET_GENERATION, {**parameters, "generation": generation}
         )

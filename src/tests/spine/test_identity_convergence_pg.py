@@ -5798,6 +5798,80 @@ def test_a_run_in_flight_across_a_seed_completes_and_merges_nothing(
     assert {a, b, c, d} <= set(world.requests())
 
 
+def test_a_target_switched_before_the_merge_transaction_merges_nothing(
+    database_engine: Engine, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """§4.1: a target recorded after the run's start-of-run read and before
+    its merge transaction is seen by the transaction's re-read under the
+    epoch: no merge, no outcome written, and the request is not completed."""
+    world = _World(database_engine)
+    a = world.entity("Caroline")
+    b = world.entity("Carolina")
+    world.publish()
+    world.script.set("Caroline", "Carolina", _answer("same", 0.99))
+    original = IdentityConvergence._merge_pair  # pyright: ignore[reportPrivateUsage]
+
+    def switched_first(self: IdentityConvergence, **kwargs: Any) -> Any:
+        world.set_target("a-newer-generation")
+        return original(self, **kwargs)
+
+    monkeypatch.setattr(IdentityConvergence, "_merge_pair", switched_first)
+    world.run()
+    assert world.merges() == []
+    assert world.outcome(a, b) == (None, None, None)
+    assert {a, b} <= set(world.requests())
+
+
+def test_setup_publishes_its_target_only_after_a_merge_holding_the_epoch(
+    database_engine: Engine, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """§4.1, §9: setup records a new target under the identity epoch. A merge
+    transaction paused after its target re-read holds the epoch, so the
+    publish waits and has not committed; once the merge commits (on the
+    target it read), the publish commits."""
+    from rememberstack.spine.identity_convergence import prepare_identity_convergence
+
+    world = _World(database_engine)
+    a = world.entity("Caroline")
+    b = world.entity("Carolina")
+    world.publish()
+    world.script.set("Caroline", "Carolina", _answer("same", 0.99))
+    job = world.job()
+    newer = _settings(merge_threshold=0.97)
+    original = IdentityConvergence._merge_pair  # pyright: ignore[reportPrivateUsage]
+    with (
+        _Pause(
+            database_engine,
+            marker="SELECT generation FROM identity_convergence_generations",
+            after=True,
+        ) as pause,
+        ThreadPoolExecutor(max_workers=2) as pool,
+    ):
+
+        def paused(self: IdentityConvergence, **kwargs: Any) -> Any:
+            pause.thread = threading.get_ident()  # the transaction's re-read
+            return original(self, **kwargs)
+
+        monkeypatch.setattr(IdentityConvergence, "_merge_pair", paused)
+        running = pool.submit(job.run, deployment_id=_DEPLOYMENT, meter=NoopCostMeter())
+        assert pause.reached.wait(60)
+        published = pool.submit(
+            prepare_identity_convergence,
+            engine=database_engine,
+            deployment_id=_DEPLOYMENT,
+            settings=newer,
+        )
+        _wait_for_a_lock_wait(database_engine)
+        assert not published.done()
+        assert _target(database_engine)[0] == job.generation  # not committed
+        pause.release.set()
+        running.result(timeout=60)
+        published.result(timeout=60)
+    assert world.merges() == [(a, b)]
+    assert world.outcome(a, b)[0] == "merged"
+    assert _target(database_engine)[0] == newer.generation()
+
+
 def test_no_target_row_or_a_mismatch_takes_no_batch_and_is_reported(
     database_engine: Engine, caplog: pytest.LogCaptureFixture
 ) -> None:
