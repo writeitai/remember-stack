@@ -541,8 +541,9 @@ def test_merge_is_reversible_by_snapshot_replay(database_engine: Engine) -> None
     again = _unmerge(engine=database_engine, merge_id=merge_id)
     assert again.already_reversed
     assert again.reversal_id == reversal
-    with pytest.raises(UnmergeError, match="is a reversal"):
+    with pytest.raises(UnmergeError, match="is a reversal") as refused:
         _unmerge(engine=database_engine, merge_id=reversal)
+    assert refused.value.code == "is_reversal"
     with database_engine.connect() as connection:
         events = connection.execute(
             text("SELECT count(*) FROM merge_events")

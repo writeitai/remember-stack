@@ -640,8 +640,9 @@ def test_the_refusal_and_unmerge_never_take_a_reversal_row(
         )
     assert _event(database_engine, reversal)["reversed_by"] is None
 
-    with pytest.raises(UnmergeError, match="is a reversal"):
+    with pytest.raises(UnmergeError, match="is a reversal") as not_forward:
         _unmerge(database_engine, reversal)
+    assert not_forward.value.code == "is_reversal"
     with pytest.raises(PairDecisionError) as refused:
         _decide(database_engine, a, b, "keep_apart")
 
@@ -938,8 +939,9 @@ def test_unmerge_check_order_and_refusals(database_engine: Engine) -> None:
     returns its reversal before any redirect check; an unreversed merge
     whose absorbed entity was retired or moved, or whose survivor no longer
     ends in an active root, is refused writing nothing."""
-    with pytest.raises(UnmergeError, match="does not exist"):
+    with pytest.raises(UnmergeError, match="does not exist") as unknown:
         _unmerge(database_engine, uuid4())
+    assert unknown.value.code == "unknown_merge"
 
     survivor = _entity(database_engine, "Caroline")
     absorbed = _entity(database_engine, "Caroline A")
@@ -976,9 +978,15 @@ def test_unmerge_check_order_and_refusals(database_engine: Engine) -> None:
             {"e": cases["survivor_retired"][0]},
         )
     before = (_identity_state(database_engine), _count(database_engine, "merge_events"))
+    codes = {
+        "absorbed_retired": "absorbed_not_merged_into_survivor",
+        "stale_redirect": "absorbed_not_merged_into_survivor",
+        "survivor_retired": "survivor_unrooted",
+    }
     for case, (_, _, case_merge) in cases.items():
-        with pytest.raises(UnmergeError):
+        with pytest.raises(UnmergeError) as refused:
             _unmerge(database_engine, case_merge)
+        assert refused.value.code == codes[case], case
         assert _event(database_engine, case_merge)["reversed_by"] is None, case
     assert (
         _identity_state(database_engine),

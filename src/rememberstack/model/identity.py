@@ -8,7 +8,19 @@ from uuid import UUID
 
 
 class UnmergeError(Exception):
-    """The merge event cannot be reversed (unknown, a reversal, or stale)."""
+    """The merge event cannot be reversed; nothing was written (D166 §8.4).
+
+    ``code`` names the refusal: ``unknown_merge`` (no such merge event),
+    ``is_reversal`` (the id names a reversal, not a forward merge event),
+    ``absorbed_not_merged_into_survivor`` (the absorbed entity was retired,
+    forgotten or redirected elsewhere), ``survivor_unrooted`` (the survivor
+    no longer ends in an active root) or ``reversed_concurrently``.
+    """
+
+    def __init__(self, message: str, *, code: str) -> None:
+        """Keep the refusal code."""
+        super().__init__(message)
+        self.code = code
 
 
 class MergeApplicationError(Exception):

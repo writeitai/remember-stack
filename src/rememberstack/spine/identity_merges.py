@@ -174,10 +174,13 @@ def unmerge(
             connection=connection, deployment_id=deployment_id, merge_id=merge_id
         )
         if event is None:
-            raise UnmergeError(f"merge event {merge_id} does not exist")
+            raise UnmergeError(
+                f"merge event {merge_id} does not exist", code="unknown_merge"
+            )
         if event["is_reversal"]:
             raise UnmergeError(
-                f"merge event {merge_id} is a reversal, not a forward merge event"
+                f"merge event {merge_id} is a reversal, not a forward merge event",
+                code="is_reversal",
             )
         if event["reversed_by"] is not None:
             return _existing_reversal(
@@ -242,7 +245,8 @@ def _reverse_merge(
     if absorbed is None or (str(absorbed[0]), absorbed[1]) != ("merged", survivor_id):
         raise UnmergeError(
             f"merge event {merge_id}: absorbed entity {absorbed_id} no longer"
-            f" redirects to survivor {survivor_id}"
+            f" redirects to survivor {survivor_id}",
+            code="absorbed_not_merged_into_survivor",
         )
     live_root = connection.execute(
         _SELECT_SURVIVOR_ROOT,
@@ -251,7 +255,8 @@ def _reverse_merge(
     if live_root is None:
         raise UnmergeError(
             f"merge event {merge_id}: survivor {survivor_id} does not end in an"
-            " active root"
+            " active root",
+            code="survivor_unrooted",
         )
     live_root = UUID(str(live_root))
     connection.execute(
@@ -270,7 +275,10 @@ def _reverse_merge(
         },
     ).rowcount
     if restored != 1:
-        raise UnmergeError(f"merge event {merge_id}: the absorbed entity moved")
+        raise UnmergeError(
+            f"merge event {merge_id}: the absorbed entity moved",
+            code="absorbed_not_merged_into_survivor",
+        )
     snapshot = event["pre_merge_membership_snapshot"]
     mentions = (
         snapshot.get("mentions_by_entity", {}).get(str(absorbed_id), [])
@@ -324,7 +332,10 @@ def _reverse_merge(
         _MARK_REVERSED, {"merge_id": merge_id, "reversal_id": reversal_id}
     ).rowcount
     if marked != 1:
-        raise UnmergeError(f"merge event {merge_id} was reversed concurrently")
+        raise UnmergeError(
+            f"merge event {merge_id} was reversed concurrently",
+            code="reversed_concurrently",
+        )
     upsert_explicit_cannot_link_on(
         connection=connection,
         deployment_id=deployment_id,
