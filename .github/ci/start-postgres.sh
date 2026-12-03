@@ -30,7 +30,8 @@ docker run --detach --name "$container_name" "${rs_docker_labels[@]}" "${network
   postgres \
   -c shared_preload_libraries=pg_textsearch,pg_partman_bgw \
   -c pg_partman_bgw.dbname=rememberstack_test \
-  -c pg_partman_bgw.role=rememberstack
+  -c pg_partman_bgw.role=rememberstack \
+  -c max_prepared_transactions=2
 
 for _ in {1..60}; do
   if docker exec --env PGPASSWORD=rememberstack_test "${container_name}" \

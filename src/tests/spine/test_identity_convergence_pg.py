@@ -27,7 +27,10 @@ from uuid import uuid5
 
 from alembic import command
 from alembic.config import Config
+from pydantic import Field
 from pydantic import ValidationError
+from pydantic_settings import BaseSettings
+from pydantic_settings import SettingsConfigDict
 import pytest
 from sqlalchemy import create_engine
 from sqlalchemy import event
@@ -6049,6 +6052,14 @@ def test_the_settle_report_counts_outcomes_and_remaining_work(
     assert parked.as_dict()["remaining"] == {"unparked": 0, "parked": 1}
 
 
+class _CiSettings(BaseSettings):
+    """Whether this run is CI (``CI`` set, as GitHub Actions sets it)."""
+
+    model_config = SettingsConfigDict(env_prefix="", extra="ignore")
+
+    ci: bool = Field(default=False, validation_alias="CI")
+
+
 def test_a_prepared_transaction_does_not_rearm_the_slot(
     database_engine: Engine,
 ) -> None:
@@ -6060,6 +6071,10 @@ def test_a_prepared_transaction_does_not_rearm_the_slot(
             connection.execute(text("SHOW max_prepared_transactions")).scalar_one()
         )
     if enabled == 0:
+        # CI starts PostgreSQL with max_prepared_transactions=2: there the
+        # proof must run, so a server without it is a failure, not a skip.
+        if _CiSettings().ci:
+            pytest.fail("CI must start PostgreSQL with max_prepared_transactions > 0")
         pytest.skip("max_prepared_transactions is 0 on this server")
     world = _World(database_engine)
     world.clear_slots()
