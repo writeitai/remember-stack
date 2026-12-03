@@ -345,7 +345,7 @@ through `live_binding_rows`), and by the setup rebuild
 
 | Decision | `recorded_contract` | Anchors the row? |
 |---|---|---|
-| `decided_by = 'human'`: an explicit decision recorded by a principal (the snapshot replay of an unmerge, including one a `keep_apart` pair decision triggers, [D166 §8.4](periodic_identity_convergence_design.md#84-explicit-decisions)) with a `document_t0` coordinate of any contract | `explicit`, at that coordinate | no |
+| `decided_by = 'human'`: an explicit decision (the snapshot replay of an unmerge, [D166 §8.4](periodic_identity_convergence_design.md#84-explicit-decisions); `keep_apart` never reverses a merge) with a `document_t0` coordinate of any contract | `explicit`, at that coordinate | no |
 | `decided_by = 'human'` without a coordinate (pre-D102 rows) | not written by the trigger (it has no document/lemma); setup and the v1 → v2 explicit pass expand it conservatively over the entity's canonical aliases in the mention's document, as D102's rebuild does, as `explicit` | no |
 | automatic, `document_t0.contract = 'document-t0-v2'` | `document-t0-v2` | yes when `recognition_basis` is `t3_match`, `t4_match`, `mint_no_candidates`, `mint_names_only`, `t4_new` or `t4_unsure`; never for `document_replay` |
 | automatic, `document_t0.contract = 'document-t0-v1'` (written by the previous release during a rolling upgrade, D160, or historical) | `document-t0-v1` | the D102 rule: `T4_small` and not new |
@@ -353,7 +353,7 @@ through `live_binding_rows`), and by the setup rebuild
 
 `explicit` is the name of the binding contract; the decision it is derived from keeps
 its stored actor value `decided_by = 'human'`, which D166 defines as an explicit
-decision recorded by a principal, so the two vocabularies name one thing at two
+decision, so the two vocabularies name one thing at two
 levels and no stored decision value changes.
 
 On conflict for the same `(deployment_id, doc_id, canonical_lemma,
@@ -1275,7 +1275,7 @@ Minimum rows:
 | document-local T0 decision | normal mention plus method `T0`, `is_new_entity=false`, the source decision's confidence, `recognition_basis=document_replay`, document contract/coordinate and source decision id; no T1/T2, embedding, or System One call |
 | unmerge restore (including one a `keep_apart` pair decision triggers) | use the same binding writer for the decision's document/canonical lemma/entity; an explicit split creates its conflict row before commit; merge status filtering and unmerge reactivation remain fail-closed |
 | resolution decision method | `T4_small` remains the method value for the T4 tier; features name the engine (`jev`) and serving model, and `resolver_version` distinguishes D99 pairwise, D100 generative and D167 Jev rows; provider-free mints record `T0`; retain `T4_frontier` only for historical readability |
-| `resolution_exclusions` | recognition writes none; D166 writes `pair_different` rows from Jev `different` verdicts; explicit pair decisions (`decide_pair(keep_apart)`) and unmerge write `human` rows (explicit decisions recorded by a principal); historical D99/D100 automatic rows keep their existing basis/effectiveness |
+| `resolution_exclusions` | recognition writes none; D166 writes `pair_different` rows from Jev `different` verdicts; explicit pair decisions (`decide_pair(keep_apart)`) and unmerge write `human` rows (explicit decisions); historical D99/D100 automatic rows keep their existing basis/effectiveness |
 | T3 upsert | embed name+profile (+ salient facts) when they exist |
 | Profile refresher | deterministic current-fact projection under `entity-profile-v2`; rewrite `profile_summary` + vector attestation from remaining observations/relations; shared-entity forget recomputes, not exclusive-id scrub only |
 | identity convergence trigger (D166) | the profile refresher's batch commit records written active entities in `identity_check_requests` and enqueues the next `converge_identities` slot; stages use the base refresher and never nominate or cluster |
