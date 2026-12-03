@@ -1,0 +1,97 @@
+# Labelling the D166 calibration pairs
+
+The candidate fixture `candidates.jsonl.gz` holds the pairs the identity
+question is calibrated on (design
+[§11](../../plan/designs/periodic_identity_convergence_design.md#11-calibration-d22)).
+It is checked in **unlabelled**: every pair has `"label": null` and an empty
+`labels` list. This file is the procedure that sets the labels. It must run
+before the paid measurement is analysed, and it makes no Jev call.
+
+## What a label means
+
+A label is the ground truth for one question: do the two records refer to the
+same real-world referent?
+
+- `same`: one person, organisation, place, product, document, event or
+  concept. A nickname, a possessive (`Caroline's`), an inflected form or a
+  record that simply knows fewer facts is still `same`.
+- `different`: the evidence shows two referents, for example two people who
+  share a first name, a person and an event they attend, a book and its
+  author, or two relatives.
+- `ambiguous`: even with the conversation, a careful reader cannot tell.
+  Ambiguous pairs are recorded and excluded from the measurement.
+
+Every `different` label is a hard negative. Each real pair was nominated
+because its names or profile vectors look alike, and each synthetic
+`different` pair was built to look like the same referent.
+
+## What a labeller sees
+
+Each pair record carries the exact state Jev is asked on, in both entity
+orders: `states.ab` (the lower entity id is `entity_a`) and `states.ba` (the
+two records exchanged). Give the labeller:
+
+1. both rendered states, unchanged; and
+2. for a real pair (`source.kind == "store"`), the public LoCoMo excerpts it
+   needs: every session named in either record's `sources[].document`
+   (titled `LoCoMo conv-NN — session DN`), plus any session in which one of
+   the record's `names` occurs. Read the sessions from the pinned dataset
+   (`benchmarks/locomo/dataset.py`, SHA-256
+   `79fa87e90f04081343b8c8debecb80a9a6842b76a7aa537dc9fdf651ea698ff4`) for the
+   conversation in `source.store`.
+
+The labeller answers `same`, `different` or `ambiguous` with a one-line
+rationale that names the deciding evidence.
+
+## Procedure
+
+1. **Synthetic pairs** (`source.kind == "synthetic"`) are labelled by
+   construction: their label is the record's `expected` field.
+   `merge-labels` sets it and records the labeller id `construction`.
+2. **Two independent labellers** label every real pair. Each is a Claude agent
+   on a *different* model, so their errors are not correlated, and neither sees
+   the other's answers or any Jev answer. Each writes one JSONL file, one line
+   per pair:
+
+   ```json
+   {"pair_id": "conv-26:…:…", "labeller": "<model id>", "label": "same", "rationale": "Both are Caroline, the transgender counsellor; the second record only knows her pottery bowl."}
+   ```
+
+3. **Agreement sets the label.** When both labellers give the same answer,
+   that is the label (two `ambiguous` answers make the pair `ambiguous`).
+4. **A disagreement goes to a third adjudicator**, a Claude agent on a model
+   different from both labellers, given both states, both labellers' answers
+   and rationales and the *full* LoCoMo conversation. It writes the same
+   JSONL format. Its answer is the label.
+5. **Still ambiguous means excluded.** An adjudicator answer of `ambiguous`
+   leaves the pair out of the measurement.
+6. **Fold the files into the fixture** and record the agreement:
+
+   ```bash
+   uv run python -m benchmarks.d166_calibration merge-labels \
+     --labels labeller_a.jsonl labeller_b.jsonl --adjudication adjudicator.jsonl
+   ```
+
+   This rewrites `candidates.jsonl.gz` with `label` set and every labeller line
+   (labeller id, label, rationale) kept in `labels`. It prints the number of
+   real pairs both labellers labelled, how many agreed, the agreement share,
+   how many disagreements were adjudicated, how many still wait for the
+   adjudicator, and the label counts per stratum. A pair waiting for
+   adjudication keeps `"label": null` and is not measured. Run it again after
+   the adjudicator finishes; it always starts from the labeller files.
+
+Record the labeller and adjudicator model ids and the agreement report in
+`benchmarks/d166.md` next to the run.
+
+## Minimums to check after labelling
+
+The design's minimums apply to the labelled pairs, not to the candidates:
+
+- main stratum: at least 300 pairs, at least 150 `same` and at least 100
+  `different`;
+- guarded stratum: at least 200 pairs, at least 130 `same` and at least 60
+  `different`;
+- `guarded_merge_accept` additionally needs at least 50 real (store) pairs
+  among the qualifying ones. The ten retained stores supply only 44 guarded
+  pairs in total, so this setting stays unset (design §11 item 4) whatever
+  the labels say.
