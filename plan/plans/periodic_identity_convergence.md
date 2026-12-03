@@ -193,6 +193,20 @@ waits for review.
   error (§7.3); heal embedding outages back off without counting and never park, only
   refusals count (§4.2, §4.3); one failure code per request and run (§4.3); the final
   check ignores prepared transactions (§4.1).
+- **Generation-aware runs** (§4.1, §9): a run whose generation differs from the
+  recorded target takes no batch and only runs its final check; setup records the
+  target generation (`seeded_at` NULL) before the first seed page and sets `seeded_at`
+  when the seed completes. This must ship here, a release before slice 6, so the
+  auto-merge flip's reseed happens with every worker able to yield. **Rollout of this
+  slice:** slice-1 workers have no check and may drain reseeded requests under their
+  own rules while the rollout runs (auto-merge off by default, so no identity changes);
+  their verdict rows keep stale outcome columns or are keyed by the old model value,
+  and are recomputed or re-asked at their roots' next check (design §6, write; the
+  once-per-pair re-key of §13); proposals they write after the last new process's
+  setup stay pending until the next setup retires them.
+- **Outage backoff** (§4.3): the uncounted `outage_backoffs` exponent grows outage
+  backoff to the 6 h cap, so a lasting outage costs one batch per root per 6 h; still
+  never parks.
 - **Migrations** (§8.4; D160-safe additions, D161 lock timeout and `55P03` retry),
   one hot table per revision so no revision waits for one table's lock while holding
   another's (numbers follow the head at implementation time; today `p9_64_0085`):
@@ -205,11 +219,14 @@ waits for review.
   default set to `nextval(…)` in a separate statement, so no row is rewritten and
   existing rows stay NULL; column comments); `p9_67_0088`
   `identity_pair_verdicts` (outcome columns, their checks and the outcome/guard
-  check, `NOT VALID`; column and table comments; deletes the
-  `identity_convergence_generations` rows so the next setup reseeds — only setup writes
-  that table, so this second table closes no lock cycle); `p9_68_0089` one comment-only revision
-  for `resolution_decisions`, `resolver_versions` and `review_queue` (`COMMENT ON`
-  takes `SHARE UPDATE EXCLUSIVE`, which blocks no writer); `p9_69_0090` autocommit — `ix_identity_pair_verdicts_guard_refused`
+  check, `NOT VALID`; column and table comments; makes
+  `identity_convergence_generations.seeded_at` nullable and deletes that table's rows so
+  the next setup reseeds — only setup writes that table, so this second table closes no
+  lock cycle); `p9_68_0089` `identity_check_requests` (`outage_backoffs smallint NOT
+  NULL DEFAULT 0`, metadata only; column comment); `p9_69_0090` one comment-only
+  revision for `resolution_decisions`, `resolver_versions` and `review_queue`
+  (`COMMENT ON` takes `SHARE UPDATE EXCLUSIVE`, which blocks no writer); `p9_70_0091`
+  autocommit — `ix_identity_pair_verdicts_guard_refused`
   and `ix_merge_events_reversed_by` `CONCURRENTLY`, resumable, refusing offline `--sql`
   mode both ways, its downgrade dropping them `CONCURRENTLY IF EXISTS` in
   `autocommit_block()`. Comment texts exactly as the schema design (design §8.4 lists
@@ -275,7 +292,8 @@ waits for review.
 - Tests: design §15 PostgreSQL items 11(b), 15, 16 (own-items-only reversal, the
   retry-state reset, other merges' items left unchanged, the side guard and the
   object-side `kept` rule), 17
-  (consolidation-item erasure in every order) and 18, and load test (c);
+  (consolidation-item erasure in every order), 18 and 19's consolidation clause (an
+  item failing past `max_attempts` keeps one slot per 6 h), and load test (c);
   `test_reuse_lifecycle.py` stays green.
 
 ## 4. Agent surface
@@ -328,7 +346,9 @@ waits for review.
 
 **Delivery state:** not started.
 
-Requires slices 3 and 4 merged: auto-merge on needs fact consolidation (slice 3) and
+Requires slices 3 and 4 merged, and slice 2's generation-aware runs shipped in an
+earlier release (so the flip's reseed is never drained by a worker that cannot
+yield): auto-merge on needs fact consolidation (slice 3) and
 changes stored identity without review, so the agent surface that lists, unmerges and
 decides merges — the reversibility path (slice 4) — must be reachable before it is the
 default.
@@ -351,8 +371,10 @@ default.
   that carries the calibration record or the one right after it, together with the
   protocol identity above.
 - Replay qualification on private clones of the retained stores with auto-merge on
-  (§15), reported in the same record: zero labelled-`different` merges, and no labelled
-  `same` group left `guard_refused`. Re-evaluate the hosted project's 15 labelled
+  (§15), reported in the record the flip pull request carries: zero
+  labelled-`different` merges, and no labelled `same` group left `guard_refused`.
+  **The flip requires it to pass** — a record without a passing replay qualification
+  does not flip the default. Re-evaluate the hosted project's 15 labelled
   proposals privately; report aggregates only.
 
 ## 7. conv-42 (paid, separate)

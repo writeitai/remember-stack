@@ -1120,6 +1120,7 @@ CREATE TABLE identity_check_requests (
   failed_attempts  integer NOT NULL DEFAULT 0,
   last_error_code  text,                                -- stable D158 code
   retry_after      timestamptz NOT NULL DEFAULT now(),  -- capped backoff after a failure
+  outage_backoffs  smallint NOT NULL DEFAULT 0,         -- D166 §4.3: uncounted outage exponent, reset on success, a counted failure or a re-request
   parked_at        timestamptz,                         -- set after max_attempts; released by a profile change, reseed or --retry-parked
   PRIMARY KEY (deployment_id, entity_id)                -- entity_id: LOGICAL FK -> entities
 );
@@ -1185,7 +1186,7 @@ CREATE INDEX ix_merge_events_reversed_by ON merge_events (reversed_by) WHERE rev
 CREATE TABLE identity_convergence_generations (
   deployment_id  uuid PRIMARY KEY REFERENCES deployments,
   generation     text NOT NULL,
-  seeded_at      timestamptz NOT NULL
+  seeded_at      timestamptz            -- NULL while the seed of the recorded target generation is in progress (D166 §9)
 );
 
 -- One row per incoming fact a merge must re-place against the other side (D166 §8.5).
@@ -1203,6 +1204,7 @@ CREATE TABLE merge_consolidation_items (
   outcome           text CHECK (outcome IN ('distinct','folded','capped','below_floor','dropped','erased')),
   transcript        jsonb,
   failed_attempts   integer NOT NULL DEFAULT 0,
+  outage_backoffs   smallint NOT NULL DEFAULT 0,   -- uncounted outage exponent (D166 §4.3)
   last_error_code   text,              -- stable D158 code of the latest failure, never content (D166 §4.3)
   retry_after       timestamptz NOT NULL DEFAULT now(),
   completed_at      timestamptz,

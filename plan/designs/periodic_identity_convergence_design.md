@@ -153,6 +153,7 @@ CREATE TABLE identity_check_requests (
   failed_attempts  integer NOT NULL DEFAULT 0,
   last_error_code  text,                                -- stable D158 code, never content
   retry_after      timestamptz NOT NULL DEFAULT now(),  -- capped backoff after a failure (§4.3)
+  outage_backoffs  smallint NOT NULL DEFAULT 0,         -- uncounted outage exponent (§4.3)
   parked_at        timestamptz,                         -- set after max_attempts failures (§4.3)
   PRIMARY KEY (deployment_id, entity_id)
   -- entity_id is a LOGICAL reference to entities: entities are retired, never deleted,
@@ -182,7 +183,7 @@ FROM unnest(CAST(:entity_ids AS uuid[])) AS ids(entity_id)
 ORDER BY ids.entity_id                      -- one global row order: no deadlock between writers
 ON CONFLICT (deployment_id, entity_id) DO UPDATE
   SET request_seq = nextval('identity_check_request_seq'),
-      failed_attempts = 0, last_error_code = NULL,
+      failed_attempts = 0, last_error_code = NULL, outage_backoffs = 0,
       retry_after = now(), parked_at = NULL;   -- a new profile releases a parked request
 ```
 
@@ -311,7 +312,23 @@ never both yield, and no lock or column is added. The check reads the ledger's o
 rows; a slot whose attempt died without releasing its lease holds later slots off only
 until the lease expires.
 
-**Never-idle residuals.** Two cases keep re-arming slots without new work:
+**Generation-aware runs.** Requests and slots carry no generation, so a worker on an
+older generation (other thresholds, auto-merge setting or question) could take the
+requests a reseed wrote and complete them as cache hits under its own rules; the new
+generation would then never be applied to entities that do not change again. So a run
+also checks, at its start, that its own generation hash equals the recorded target
+(§9). On a mismatch it takes no batch and goes straight to its final check, exactly as
+the overlapping-slot yield does: the requests stay due, the final check re-arms the
+next slot, and a worker on the recorded generation takes them. Because setup records
+the target before the first seed page, old-generation workers yield from that page on.
+**Residual:** a worker of a release without this check (the release before it) cannot
+yield and may still drain reseeded requests, under its own rules, while it runs
+during the rollout that introduces the check. That release ships with auto-merge off,
+so by default it changes no identity, and the pairs it drained are applied under the
+new generation at their roots' next check; every later generation change — the
+auto-merge flip among them — happens with every worker able to yield.
+
+**Never-idle residuals.** Three cases keep re-arming slots without new work:
 
 - A request held at ask time (its root's published profile does not attest its facts,
   or a salient fact waits for an archive's withdrawal, §7.1) is neither completed nor
@@ -321,6 +338,9 @@ until the lease expires.
 - Deployments that share one database share statement (a)'s writers and compute
   their slots from the same clock, so their empty runs fall on the same slot
   boundaries.
+- A lasting provider outage keeps its rows backing off at the 6 h cap (§4.3), so it
+  re-arms one run per 6 h, each trying one batch per root, until the provider returns;
+  a consolidation item or reversal that keeps failing does the same.
 
 The stage belongs to the `llm` worker class (D146) and runs only when the facts layer
 is enabled (D143). A deployment whose System One route is not configured, is unsafe,
@@ -484,10 +504,14 @@ every minute forever, and it never blocks healthy work behind it:
   head of the queue.
 - **Outages do not count.** A provider outage — Jev (§7.3, code
   `identity_jev_unavailable`) or the embedder during a heal (§4.2 step 2, code
-  `identity_heal_unavailable`) — records its code and sets `retry_after = now() +
-  min(interval_s × 2^failed_attempts, 6 h)` (one interval when nothing has counted
-  yet), but does not increment `failed_attempts`, so an outage never parks a request:
-  the rows stay queued until the provider returns. Every other failure counts: a
+  `identity_heal_unavailable`) — records its code, sets `retry_after = now() +
+  min(interval_s × 2^outage_backoffs, 6 h)` and increments `outage_backoffs`, a
+  separate exponent that is never counted: it does not increment `failed_attempts`,
+  so an outage never parks a request, and the rows stay queued until the provider
+  returns. The exponent grows to the 6 h cap, so a lasting outage — a deployment-wide
+  401/402/403 or an unknown model — costs one batch per root per 6 h, not one per
+  interval. It is reset to 0 when the row next succeeds or records a counted failure,
+  and by the §3.2 upsert. Every other failure counts: a
   refusal of that request's content (`identity_jev_rejected`,
   `identity_heal_rejected`) and an invalid answer (`identity_jev_invalid_response`). An
   unknown model (`identity_jev_model_unknown`, §7.3) is an outage: it does not count.
@@ -1232,11 +1256,9 @@ WHERE NOT EXISTS (                    -- a standing cannot-link (§2) settles th
 A refusal counts only while its verdict is still merge-worthy under the current
 thresholds and verdict key and the guarded bar still refuses it, so a row left
 `guard_refused` by a raised threshold, a newly set `guarded_merge_accept`, a re-key or an
-older release's upsert that kept a stale outcome is not reported. **Exception:** when
-`REMEMBERSTACK_TYPESAFE_MODEL` already equals `jev-1.14`, an older release's verdict
-key equals the current one, so its upsert of a new merge-worthy `same` that kept a
-stale `guard_refused` is reported until the next check of either root re-applies the
-verdict (§6, write) and the merge phase records its outcome. It reads the partial
+older release's upsert that kept a stale outcome is not reported. A row another release
+wrote under the current verdict key with a stale `guard_refused` is reported until the
+next check of either root recomputes it (§6, write). It reads the partial
 index `ix_identity_pair_verdicts_guard_refused`, two primary-key probes per refused
 pair, the refused roots' closures and the exclusion primary key over
 their cross product with the explicit and `supported_different` arms of the standing
@@ -1255,8 +1277,9 @@ merge phase without merging: for every merge-worthy pair it evaluates both guard
 still being the one read; that completes the pair's requests. The dry run takes **no**
 identity-epoch or entity lock: it reads the roots, their hashes, the guard facts and
 standing cannot-links (the explicit and `supported_different` arms, §2) from a plain
-snapshot, and its only write is the outcome, one
-`UPDATE` of the verdict row that sets all four outcome columns together, with the same
+snapshot, and its only write is the outcome: one `UPDATE` of one verdict row per pair,
+each in its own short transaction, taken in pair order, that sets all four outcome
+columns together, with the same
 compare-and-set as the merge transaction (`decided_at`, `state_hash`, and the
 `outcome` and `outcome_at` it read, §8.2 step 2), so it never overwrites an outcome
 an overlapping run recorded. A pair
@@ -1555,10 +1578,18 @@ D161's lock timeout and retried on `55P03` — never close a cycle.
    - `identity_pair_verdicts`: adds `outcome`, `guard_kind`, `guard_bar` and
      `outcome_at` (nullable, no default), their checks and
      `ck_identity_pair_verdicts_outcome_guard`, all `NOT VALID`, sets its column and
-     table comments, and deletes the rows of `identity_convergence_generations`, so
+     table comments, makes `identity_convergence_generations.seeded_at` nullable (the
+     seed's completion is recorded separately from its target, §9; with its column
+     comment) and deletes that table's rows, so
      the next setup reseeds (§9) and every pair's outcome is computed from its cached
      verdict with zero provider calls — on a first upgrade and after a downgrade
-     dropped the columns alike. That second table closes no lock cycle: only setup
+     dropped the columns alike;
+   - `identity_check_requests`: adds `outage_backoffs smallint NOT NULL DEFAULT 0` (a
+     constant default, so no row is rewritten) and its column comment. A
+     previous-release upsert does not reset it; a request it re-queues keeps its
+     exponent until it next succeeds or fails, so its next outage backs off longer.
+
+   The generations table in the `identity_pair_verdicts` revision closes no lock cycle: only setup
      writes `identity_convergence_generations`, and setup neither runs during a
      migration nor touches `identity_pair_verdicts`, so no transaction holds one of the
      two while waiting for the other.
@@ -1719,6 +1750,7 @@ CREATE TABLE merge_consolidation_items (
   outcome           text CHECK (outcome IN ('distinct','folded','capped','below_floor','dropped','erased')),
   transcript        jsonb,                         -- ids moved, target fact, windows before/after
   failed_attempts   integer NOT NULL DEFAULT 0,
+  outage_backoffs   smallint NOT NULL DEFAULT 0,   -- uncounted outage exponent (§4.3)
   last_error_code   text,                          -- stable D158 code of the latest failure, never content (§4.3)
   retry_after       timestamptz NOT NULL DEFAULT now(),
   completed_at      timestamptz,
@@ -1982,7 +2014,8 @@ in, so forget and unmerge can run in either order:
 ## 9. Generation seeding at setup
 
 `identity_convergence_generations(deployment_id PRIMARY KEY, generation text NOT NULL,
-seeded_at timestamptz NOT NULL)` records the generation whose seed completed. The
+seeded_at timestamptz)` records the deployment's **target generation** and, in
+`seeded_at`, when its seed completed (NULL while the seed is in progress). The
 generation is the SHA-256 of: `IDENTITY_CONVERGENCE_VERSION`,
 `IDENTITY_PAIR_QUESTION_VERSION`, `MERGE_CONSOLIDATION_VERSION`, the configured
 `jev_release`, the state fingerprint
@@ -2006,17 +2039,24 @@ backing-off request, an open consolidation item or a requested reversal), genera
 change or not, so work stranded by a run that ended without its final check (a
 dead-lettered slot, §4.1) resumes at the next start.
 
-Setup then compares the recorded generation with the current one. If they differ, it:
+Setup then compares the recorded generation with the current one. If they differ, or
+the recorded seed has not completed (`seeded_at IS NULL`), it:
 
-1. inserts every active root with a published profile into `identity_check_requests`
+1. records the current generation as the target, with `seeded_at` NULL, **before** the
+   first seed page, so every worker still on the old generation yields from then on
+   (generation-aware runs, §4.1);
+2. inserts every active root with a published profile into `identity_check_requests`
    in keyset pages of 10,000 ordered by entity id (the §3.2 statement, which also
    releases parked requests); it also makes every open consolidation item whose stored
    `question_version` differs from the current `MERGE_CONSOLIDATION_VERSION` due again
    (`retry_after = now()`, its failure count reset), so a version bump — which changes
-   the generation — re-asks them under the new question;
-2. enqueues a slot, then records the new generation.
+   the generation — re-asks them under the new question: it sets their
+   `question_version` to the current value and clears their stored `answer` and
+   `snapshot_hash`, so the next apply asks again instead of reusing an answer to the
+   old question;
+3. enqueues a slot, then marks the seed complete (`seeded_at = now()`).
 
-An interrupted seed simply runs again at the next setup. Because thresholds and
+An interrupted seed leaves `seeded_at` NULL and simply runs again at the next setup. Because thresholds and
 `auto_merge_enabled` are part of the generation but not of the verdict key, enabling
 auto-merge or changing a threshold re-applies cached verdicts across the registry with
 **zero provider calls**. A change of outcome semantics bumps
@@ -2027,20 +2067,12 @@ A raised `different_threshold` needs no write either: an automatic `pair_differe
 link stops standing as soon as its verdict's `p_different` is below the threshold
 (§2), so the re-check re-opens its pair and re-applies the cached verdict.
 
-**Rolling upgrade.** Cadence slots carry no generation, so a previous-release worker
-still running during a rolling upgrade can claim a slot enqueued by the new release and
-run its own job. Its writes stay valid under the new schema (D160): verdict rows keyed
-by its own model value, inserted with `outcome` NULL (the check allows an all-NULL
-outcome) or, when it replaces a row, keeping that row's outcome columns (§6, write),
-`pair_different` links, and, from a release that still writes them, pair proposals in
-the review queue. **Residual, self-healing:** the new release's next check of either
-root misses the cache, because the verdict key's model differs, re-asks the pair under
-its own key (paid, within the once-per-pair re-key of §13; an old worker re-asking a
-new row repeats this only until the rollout ends) and replaces the row with its
-outcome; proposals an old worker writes after the last new process's setup stay
-pending, unread by any surface, until the next setup retires them. Explicit rows are
-never retired, so a previous-release worker, which reads only effective cannot-links,
-respects every explicit decision.
+**Rows a different release wrote.** Verdict rows, links and review items written by
+another release stay valid under this schema (D160); a verdict row with a stale
+outcome is recomputed by the rules of §6 (write), a verdict under another key is asked
+again, and review items are retired at the next setup. Explicit rows are never
+retired, so a worker that reads only effective cannot-links respects every explicit
+decision.
 
 ## 10. Settings and operations
 
@@ -2096,7 +2128,9 @@ Operations (`remember ops`, D159 pattern):
   `dead_letter`, or after `--max-wait-s` (default 1,800) of waiting on repairs.
   It prints a JSON report: runs, checks, completed and healed requests, pairs
   nominated, cached and asked, verdicts by outcome (§8.3: `merged`, `guard_merged`,
-  `guard_refused`, `would_merge`, `pair_different`, `no_action`), merges,
+  `guard_refused`, `would_merge`, `pair_different`, `no_action`; counts of outcomes as
+  last applied, not re-filtered — a stored `would_merge` can be stale once a standing
+  link or a changed profile settles the pair, until its next check), merges,
   cannot-links, consolidation outcomes, failed and parked rows, Jev calls and cost,
   `stopped_early` (a run stopped at its budget or on a Jev outage),
   `released_parked` (rows `--retry-parked` released), `current_guard_refusals` (the
@@ -2537,6 +2571,10 @@ decision already causes.
   `pair_different` links and drains explicit merges' consolidation work.
 - No transitive merging and no full-registry sweep except the generation seed.
 - No generative or prompt fallback for identity verdicts.
+- Merges older than consolidation items — HAC-era merges and any merge applied before
+  consolidation items existed — are never consolidated: their duplicate or stale facts
+  stay as recorded, and no backfill pass creates items for them. Only merges applied
+  with consolidation in place (§8.5) queue items.
 - Entities that never had a published profile are not compared. Under D167 recognition
   mints a new entity when candidates lack profile evidence; such an entity enters the
   needs-check set as soon as its facts land and its first profile is published, so
@@ -2702,7 +2740,9 @@ arithmetic; the release → wire-model mapping for both System One routes.
 10. Jev failure keeps the request with `failed_attempts` incremented and `retry_after`
     pushed out; healthy requests behind it are processed; after `max_attempts` it parks,
     no further slot is enqueued for it, and a profile change or `--retry-parked`
-    releases it; an availability failure stops the run early; nothing is merged or
+    releases it; an availability failure stops the run early, and repeated outages grow
+    the request's backoff through `outage_backoffs` to the 6 h cap without counting an
+    attempt or parking, resetting on success; nothing is merged or
     excluded on failure; the job never calls the D126 availability backup. No call is
     submitted after the run budget, and unasked pairs keep their requests without
     backoff; with both orders, the reverse order is never started after the budget; no
@@ -2765,7 +2805,11 @@ arithmetic; the release → wire-model mapping for both System One routes.
 12. Every setup retires every pending or deferred `merge_cluster` item (HAC-era and
     `identity_pair`) and ripple `split_cluster` item, idempotently, and reseeds on a
     generation change, re-applying changed thresholds with zero Jev calls and writing
-    no `resolution_exclusions` row.
+    no `resolution_exclusions` row; **rolling generation change:** setup records the
+    target generation with `seeded_at` NULL before the first seed page, a run on the old
+    generation takes no batch and only re-arms the slot (the reseeded requests stay
+    due), a run on the target generation applies them, an interrupted seed reruns at
+    the next setup, and `seeded_at` is set only after the last page and the slot.
 13. Stages: `adjudicate_supersession`, `reconcile`, `label_relation` and the
     observation flush issue no gather, attestation or clustering statement; their outputs
     and component versions equal `main`'s on a fixture document.
