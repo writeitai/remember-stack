@@ -455,9 +455,7 @@ class _LayerRig:
             stage=PipelineStage.RECONCILE,
             handler=ReconcileHandler(
                 catalog=LifecycleCatalog(engine=engine),
-                review_queue=ReviewQueue(
-                    identity_interval_s=60.0, engine=engine, profile_refresher=profiles
-                ),
+                review_queue=ReviewQueue(engine=engine, profile_refresher=profiles),
                 profile_refresher=profiles,
                 chunker_version=generation,
             ),

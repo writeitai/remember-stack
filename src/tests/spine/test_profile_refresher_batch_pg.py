@@ -366,7 +366,8 @@ def _seed_refresher_equivalence_fixture(engine: Engine) -> tuple[UUID, ...]:
                     "s": status,
                 },
             )
-        # Merge entity 10 into entity 9 so merged-member local prose is exercised.
+        # Merge entity 10 into entity 9: the survivor renders the member's facts,
+        # the member keeps no profile (D166 §13).
         connection.execute(
             text(
                 "UPDATE entities SET status = 'merged', merged_into = :survivor"
@@ -403,7 +404,7 @@ def _seed_refresher_equivalence_fixture(engine: Engine) -> tuple[UUID, ...]:
                     "wc": window_claim_ids,
                 },
             )
-        # Relation from merged member 10 to entity 11 (local prose vs survivor prose).
+        # Relation from merged member 10 to entity 11 (rendered under the survivor).
         connection.execute(
             text(
                 "INSERT INTO relations (relation_id, deployment_id,"
@@ -517,6 +518,16 @@ def test_profile_refresher_batched_equivalence_and_call_keys(
     assert by_id[entity_ids[0]].updated is False  # pre-populated, already current
     assert by_id[entity_ids[131]].has_evidence is False  # empty: cleared
     assert by_id[entity_ids[134]].has_evidence is False  # retired: cleared
+    # D166 §13: the merged member keeps no profile and is never embedded
+    assert by_id[entity_ids[10]].has_evidence is False
+    member = next(
+        row
+        for row in batched["state"]["entities"]
+        if row["entity_id"] == entity_ids[10]
+    )
+    assert member["status"] == "merged"
+    assert member["profile_summary"] is None
+    assert member["embedding_text_hash"] is None
 
 
 def test_profile_refresher_commit_skips_already_current_and_guards_returning_mismatch(

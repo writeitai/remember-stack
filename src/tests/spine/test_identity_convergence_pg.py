@@ -37,6 +37,7 @@ from sqlalchemy.engine import Engine
 from rememberstack.adapters.testing import FakeModelProvider
 from rememberstack.adapters.testing import identity_answer
 from rememberstack.adapters.testing import NoopCostMeter
+from rememberstack.adapters.testing import RecordingProfileRefresher
 from rememberstack.adapters.testing import RecordingSystemOne
 from rememberstack.adapters.testing.systemone import ScriptedAnswer
 from rememberstack.model import DeploymentBootstrapInput
@@ -65,6 +66,7 @@ from rememberstack.spine.identity_convergence import IdentityRunReport
 from rememberstack.spine.identity_convergence import next_slot
 from rememberstack.spine.identity_convergence import PairAnswer
 from rememberstack.spine.identity_convergence import request_identity_checks_on
+from rememberstack.spine.identity_decisions import decide_pair
 from rememberstack.spine.identity_merges import GATHER_NEIGHBORHOOD_MANY
 from rememberstack.spine.settings import load_database_settings
 from tests.database_reset import reset_database
@@ -824,11 +826,7 @@ def test_sources_show_only_current_eligible_claims(database_engine: Engine) -> N
 def test_an_explicit_merge_on_an_idle_deployment_enqueues_and_is_processed(
     database_engine: Engine,
 ) -> None:
-    """§15 item 1: an explicit merge (``apply_merge`` plus the survivor's
-    request, as every explicit decision writes them, §8.4) queues the survivor
-    and a slot on an idle deployment; the next runs heal and complete it."""
-    from rememberstack.spine.identity_merges import apply_merge
-
+    """An explicit merge queues the survivor and a slot; the next run completes it."""
     world = _World(database_engine)
     nate = world.entity("Nate")
     nathan = world.entity("Nathan Parks")
@@ -836,23 +834,7 @@ def test_an_explicit_merge_on_an_idle_deployment_enqueues_and_is_processed(
     world.run()
     assert world.requests() == {}
     world.clear_slots()
-    with database_engine.begin() as connection:
-        apply_merge(
-            connection=connection,
-            deployment_id=_DEPLOYMENT,
-            survivor_id=nate,
-            absorbed_id=nathan,
-            trigger_lemmas=[],
-            evidence={"basis": "explicit_decision"},
-            blast_radius=0,
-            decided_by="human",
-        )
-        request_identity_checks_on(
-            connection=connection,
-            deployment_id=_DEPLOYMENT,
-            entity_ids=(nate,),
-            interval_s=_HOUR,
-        )
+    _explicit_merge(database_engine, first=nathan, second=nate)
     assert nate in world.requests()
     assert len(world.slots()) == 1
     # The merge cleared the survivor's stale profile: the first run heals
@@ -860,6 +842,26 @@ def test_an_explicit_merge_on_an_idle_deployment_enqueues_and_is_processed(
     assert world.run().healed == 1
     world.run()
     assert world.requests() == {}
+
+
+def test_an_explicit_merge_queues_the_live_root_not_a_named_member(
+    database_engine: Engine,
+) -> None:
+    """A named id merged into a root since: the explicit merge joins the live
+    roots, and the older root is what gets queued."""
+    world = _World(database_engine)
+    nate = world.entity("Nate")
+    nathan = world.entity("Nathan Parks")
+    root = world.entity("Nate Parks")
+    world.publish()
+    world.run()
+    world.merge_member(root, nate)
+    with database_engine.begin() as connection:
+        connection.execute(text("DELETE FROM identity_check_requests"))
+    world.clear_slots()
+    _explicit_merge(database_engine, first=nate, second=nathan)
+    assert world.root_of(nathan) == world.root_of(root) == nathan  # the older root
+    assert set(world.requests()) == {nathan}
 
 
 def test_final_check_rearms_for_an_in_flight_writer_and_nothing_when_idle(
@@ -3810,31 +3812,20 @@ def test_a_delayed_answer_never_replaces_a_verdict_written_since(
     assert caroline not in world.requests()  # run 2 completed the check
 
 
-def _review_merge(
-    engine: Engine, *, survivor: UUID, absorbed: UUID, refresher: Any = None
+def _explicit_merge(
+    engine: Engine, *, first: UUID, second: UUID, refresher: Any = None
 ) -> None:
-    """An explicit merge as every explicit decision writes it (§8.4):
-    ``apply_merge`` under the identity epoch and the survivor's request."""
-    from rememberstack.spine.identity_merges import apply_merge
-
-    del refresher
-    with engine.begin() as connection:
-        apply_merge(
-            connection=connection,
-            deployment_id=_DEPLOYMENT,
-            survivor_id=survivor,
-            absorbed_id=absorbed,
-            trigger_lemmas=[],
-            evidence={"basis": "explicit_decision"},
-            blast_radius=0,
-            decided_by="human",
-        )
-        request_identity_checks_on(
-            connection=connection,
-            deployment_id=_DEPLOYMENT,
-            entity_ids=(survivor,),
-            interval_s=_HOUR,
-        )
+    """An explicit merge (D166 §8.4): the older root survives."""
+    decide_pair(
+        engine=engine,
+        profile_refresher=refresher or RecordingProfileRefresher(),
+        deployment_id=_DEPLOYMENT,
+        entity_a=first,
+        entity_b=second,
+        decision="merge",
+        principal_id=None,
+        identity_interval_s=_HOUR,
+    )
 
 
 class _Pause:
@@ -3898,14 +3889,14 @@ def test_a_human_merge_serializes_with_the_batch_write(database_engine: Engine) 
     ):
         written = pool.submit(write, [first], pause)
         assert pause.reached.wait(60)
-        merged = pool.submit(_review_merge, database_engine, survivor=c, absorbed=b)
+        merged = pool.submit(_explicit_merge, database_engine, first=c, second=b)
         _wait_for_a_lock_wait(database_engine)
         assert not merged.done()
-        assert world.root_of(b) == b  # the merge cannot commit under the write
+        assert world.root_of(c) == c  # the merge cannot commit under the write
         pause.release.set()
         assert written.result(timeout=60) == frozenset({first})
         merged.result(timeout=60)
-    assert world.root_of(b) == c
+    assert world.root_of(c) == b
 
     # 2. A merge that commits before the apply statement: no outcome.
     second = canonical_pair(a, d)
@@ -3915,7 +3906,7 @@ def test_a_human_merge_serializes_with_the_batch_write(database_engine: Engine) 
     ):
         written = pool.submit(write, [second], pause)
         assert pause.reached.wait(60)
-        _review_merge(database_engine, survivor=c, absorbed=d)
+        _explicit_merge(database_engine, first=c, second=d)
         pause.release.set()
         assert written.result(timeout=60) == frozenset()
     with database_engine.connect() as connection:
@@ -4431,7 +4422,7 @@ def test_a_merge_that_renames_a_relation_heals_the_third_root(
             {"e": c},
         ).one()
     assert "Mel Parks" in before[0]
-    _review_merge(database_engine, survivor=a, absorbed=b, refresher=world.refresher())
+    _explicit_merge(database_engine, first=a, second=b, refresher=world.refresher())
     healed = 0
     for _ in range(4):
         healed += world.run().healed

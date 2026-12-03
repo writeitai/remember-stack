@@ -1,4 +1,4 @@
-"""Reversible merges: snapshot replay and the un-merge ripple (D21, registries §11.3).
+"""Reversible merges: snapshot replay and kept supersessions (D21, D166 §8.4).
 
 The merge and unmerge machinery moved to ``spine/identity_merges.py`` with D166;
 these proofs keep it covered.
@@ -7,12 +7,14 @@ The spike scenario: two entities are merged; a supersession is adjudicated
 under the merged identity across what were originally two different
 endpoints; the merge is reversed. The findings these tests lock:
 identity-set blocking makes the merged identity's history one person's
-history; a cross-identity closure survives un-merge UNCLOSED-BY-MAGIC but
-flagged for review — never silently reopened, never silently kept.
+history; a cross-identity closure survives un-merge as decided — never
+silently reopened — and is recorded on the reversal event
+(``evidence.kept_supersessions``), with no review item (D166 §8.4, §13).
 """
 
 from collections.abc import Iterator
 from pathlib import Path
+from typing import Any
 from uuid import UUID
 from uuid import uuid4
 
@@ -31,6 +33,7 @@ from rememberstack.spine import DeploymentBootstrapper
 from rememberstack.spine.entity_registry import normalized_lemma
 from rememberstack.spine.identity_merges import apply_merge
 from rememberstack.spine.identity_merges import unmerge
+from rememberstack.spine.identity_merges import UnmergeResult
 from rememberstack.spine.settings import load_database_settings
 from tests.database_reset import reset_database
 
@@ -164,7 +167,34 @@ def _relation(
     return UUID(case.apply(app=app)["fact_id"])
 
 
-def test_merged_identity_blocks_across_endpoints_and_unmerge_flags_the_ripple(
+def _reversal_evidence(*, engine: Engine, reversal_id: UUID) -> dict[str, Any]:
+    """The evidence recorded on one reversal event."""
+    with engine.connect() as connection:
+        return connection.execute(
+            text("SELECT evidence FROM merge_events WHERE merge_id = :m"),
+            {"m": reversal_id},
+        ).scalar_one()
+
+
+def _review_rows(*, engine: Engine) -> int:
+    with engine.connect() as connection:
+        return connection.execute(
+            text("SELECT count(*) FROM review_queue")
+        ).scalar_one()
+
+
+def _unmerge(*, engine: Engine, merge_id: UUID) -> UnmergeResult:
+    return unmerge(
+        engine=engine,
+        profile_refresher=RecordingProfileRefresher(),
+        deployment_id=_DEPLOYMENT_ID,
+        merge_id=merge_id,
+        principal_id=None,
+        identity_interval_s=60.0,
+    )
+
+
+def test_merged_identity_blocks_across_endpoints_and_unmerge_keeps_the_closure(
     database_engine: Engine,
 ) -> None:
     """The full spike scenario, end to end."""
@@ -203,38 +233,32 @@ def test_merged_identity_blocks_across_endpoints_and_unmerge_flags_the_ripple(
     assert closed is not None  # the merged identity closed the old spell
 
     # the un-merge: the closure crossed what are now two different people —
-    # flagged for review, NEVER silently reopened or silently kept:
-    unmerge(
-        engine=database_engine,
-        profile_refresher=RecordingProfileRefresher(),
-        deployment_id=_DEPLOYMENT_ID,
-        merge_id=merge_id,
-    )
+    # kept as decided and recorded on the reversal, never silently reopened:
+    result = _unmerge(engine=database_engine, merge_id=merge_id)
     with database_engine.connect() as connection:
         still_closed = connection.execute(
             text("SELECT valid_until FROM relations WHERE relation_id = :r"),
             {"r": old_spell},
         ).scalar_one()
-        flagged = (
-            connection.execute(
-                text("SELECT item_kind::text AS item_kind, candidate FROM review_queue")
-            )
-            .mappings()
-            .all()
-        )
     assert still_closed is not None  # no silent reopen
-    (item,) = flagged
-    assert item["item_kind"] == "split_cluster"
-    assert item["candidate"]["reason"] == "unmerge_supersession_ripple"
-    assert item["candidate"]["closed_relation_id"] == str(old_spell)
-    assert item["candidate"]["superseding_relation_id"] == str(new_spell)
-    assert "unmerge_event_id" in item["candidate"]  # full provenance card
+    assert result.kept_supersessions == 1
+    evidence = _reversal_evidence(
+        engine=database_engine, reversal_id=result.reversal_id
+    )
+    assert evidence["kept_supersessions"] == [
+        {
+            "closed_relation_id": str(old_spell),
+            "superseding_relation_id": str(new_spell),
+        }
+    ]
+    assert evidence["unmerge_of"] == str(merge_id)
+    assert _review_rows(engine=database_engine) == 0  # no review item
 
 
-def test_same_identity_closures_do_not_ripple(database_engine: Engine) -> None:
+def test_same_identity_closures_are_not_recorded(database_engine: Engine) -> None:
     """Codex review: a closure whose BOTH endpoints are the survivor survives
-    the un-merge of that survivor's pair without a flag — only closures that
-    STRADDLE the split identities ripple."""
+    the un-merge of that survivor's pair unrecorded — only closures that
+    STRADDLE the split identities are kept supersessions."""
     survivor = _entity(engine=database_engine, name="Alice")
     variant = _entity(engine=database_engine, name="A. Nova")
     a_co = _entity(engine=database_engine, name="ACo")
@@ -256,17 +280,9 @@ def test_same_identity_closures_do_not_ripple(database_engine: Engine) -> None:
     first = _relation(engine=database_engine, subject=survivor, object_=a_co)
     _relation(engine=database_engine, subject=survivor, object_=b_co, prior=first)
 
-    unmerge(
-        engine=database_engine,
-        profile_refresher=RecordingProfileRefresher(),
-        deployment_id=_DEPLOYMENT_ID,
-        merge_id=merge_id,
-    )
+    result = _unmerge(engine=database_engine, merge_id=merge_id)
 
     with database_engine.connect() as connection:
-        flags = connection.execute(
-            text("SELECT count(*) FROM review_queue")
-        ).scalar_one()
         closure = connection.execute(
             text(
                 "SELECT count(*) FROM relations"
@@ -275,12 +291,17 @@ def test_same_identity_closures_do_not_ripple(database_engine: Engine) -> None:
             {"s": survivor},
         ).scalar_one()
     assert closure == 1  # the same-endpoint closure survives, untouched
-    assert flags == 0  # and never ripples
+    assert result.kept_supersessions == 0  # and is not recorded
+    evidence = _reversal_evidence(
+        engine=database_engine, reversal_id=result.reversal_id
+    )
+    assert evidence["kept_supersessions"] == []
+    assert _review_rows(engine=database_engine) == 0
 
 
-def test_nested_split_members_are_flagged(database_engine: Engine) -> None:
-    """Codex review: unmerging B -> A flags a closure whose far side sits on
-    C (merged into B) — the ripple scan walks the FULL post-split closures."""
+def test_nested_split_members_are_recorded(database_engine: Engine) -> None:
+    """Codex review: unmerging B -> A records a closure whose far side sits on
+    C (merged into B) — the scan walks the FULL post-split closures."""
     a = _entity(engine=database_engine, name="A Root")
     b = _entity(engine=database_engine, name="B Mid")
     c = _entity(engine=database_engine, name="C Leaf")
@@ -323,26 +344,79 @@ def test_nested_split_members_are_flagged(database_engine: Engine) -> None:
     assert closed is not None  # the nested member WAS visible to the block
 
     # unmerging B -> A: the A-side closure straddles into the B-subtree
-    # (C included) — flagged even though neither endpoint equals B:
-    unmerge(
-        engine=database_engine,
-        profile_refresher=RecordingProfileRefresher(),
-        deployment_id=_DEPLOYMENT_ID,
-        merge_id=ba_merge,
+    # (C included) — recorded even though neither endpoint equals B:
+    result = _unmerge(engine=database_engine, merge_id=ba_merge)
+    evidence = _reversal_evidence(
+        engine=database_engine, reversal_id=result.reversal_id
     )
+    assert [
+        entry["closed_relation_id"] for entry in evidence["kept_supersessions"]
+    ] == [str(c_spell)]
+    assert _review_rows(engine=database_engine) == 0
+
+
+def test_interior_unmerge_records_against_the_live_roots_whole_closure(
+    database_engine: Engine,
+) -> None:
+    """§8.4: unmerging an interior merge (C into B, then B into A; C is split
+    off) records a closure whose other side is A — the live root's whole
+    closure after detachment, not only the survivor B's own subtree."""
+    a = _entity(engine=database_engine, name="A Top")
+    b = _entity(engine=database_engine, name="B Middle")
+    c = _entity(engine=database_engine, name="C Bottom")
+    oldco = _entity(engine=database_engine, name="OldCo3")
+    newco = _entity(engine=database_engine, name="NewCo3")
+    c_spell = _relation(engine=database_engine, subject=c, object_=oldco)
+    with database_engine.begin() as connection:
+        cb_merge = apply_merge(
+            connection=connection,
+            deployment_id=_DEPLOYMENT_ID,
+            survivor_id=b,
+            absorbed_id=c,
+            trigger_lemmas=[],
+            evidence={},
+            blast_radius=1,
+            decided_by="auto",
+        )
+        apply_merge(
+            connection=connection,
+            deployment_id=_DEPLOYMENT_ID,
+            survivor_id=a,
+            absorbed_id=b,
+            trigger_lemmas=[],
+            evidence={},
+            blast_radius=1,
+            decided_by="auto",
+        )
+    assert cb_merge is not None
+    a_spell = _relation(engine=database_engine, subject=a, object_=newco, prior=c_spell)
+
+    result = _unmerge(engine=database_engine, merge_id=cb_merge)
+
+    evidence = _reversal_evidence(
+        engine=database_engine, reversal_id=result.reversal_id
+    )
+    assert evidence["kept_supersessions"] == [
+        {"closed_relation_id": str(c_spell), "superseding_relation_id": str(a_spell)}
+    ]
     with database_engine.connect() as connection:
-        flagged = connection.execute(
-            text(
-                "SELECT candidate->>'closed_relation_id' FROM review_queue"
-                " WHERE item_kind = 'split_cluster'"
+        states = {
+            UUID(str(entity_id)): str(status)
+            for entity_id, status in connection.execute(
+                text(
+                    "SELECT entity_id, status::text FROM entities"
+                    " WHERE entity_id = ANY(:ids)"
+                ),
+                {"ids": [a, b, c]},
             )
-        ).scalar_one()
-    assert flagged == str(c_spell)
+        }
+    assert states == {a: "active", b: "merged", c: "active"}  # B stays in A
 
 
 def test_merge_is_reversible_by_snapshot_replay(database_engine: Engine) -> None:
     """Un-merge (D21): the redirect is removed, the snapshot replayed, the
-    reversal event appended and linked, and a second reversal refused."""
+    reversal event appended and linked; a second call returns the existing
+    reversal (``already_reversed``) and a reversal's own id is refused."""
     robert = _entity(engine=database_engine, name="Robert Klein")
     variant = _entity(engine=database_engine, name="R. Klein")
     doc_id = uuid4()
@@ -419,12 +493,17 @@ def test_merge_is_reversible_by_snapshot_replay(database_engine: Engine) -> None
             {"s": supersessor, "i": decision_by_entity[variant]},
         )
     refresher = RecordingProfileRefresher()
-    reversal = unmerge(
+    result = unmerge(
         engine=database_engine,
         profile_refresher=refresher,
         deployment_id=_DEPLOYMENT_ID,
         merge_id=merge_id,
+        principal_id=None,
+        identity_interval_s=60.0,
     )
+    reversal = result.reversal_id
+    assert not result.already_reversed
+    assert not result.snapshot_erased
     with database_engine.connect() as connection:
         active = connection.execute(
             text(
@@ -461,13 +540,16 @@ def test_merge_is_reversible_by_snapshot_replay(database_engine: Engine) -> None
     assert live_entity == variant  # snapshot replay restored the mention
     assert binding_entity == live_entity
     assert set(refresher.entity_ids) >= {robert, variant}
-    with pytest.raises(UnmergeError):
-        unmerge(
-            engine=database_engine,
-            profile_refresher=refresher,
-            deployment_id=_DEPLOYMENT_ID,
-            merge_id=merge_id,
-        )
+    again = _unmerge(engine=database_engine, merge_id=merge_id)
+    assert again.already_reversed
+    assert again.reversal_id == reversal
+    with pytest.raises(UnmergeError, match="is a reversal"):
+        _unmerge(engine=database_engine, merge_id=reversal)
+    with database_engine.connect() as connection:
+        events = connection.execute(
+            text("SELECT count(*) FROM merge_events")
+        ).scalar_one()
+    assert events == 2  # the retry and the refusal wrote nothing
 
 
 def test_merge_redirect_walks_are_anchored() -> None:

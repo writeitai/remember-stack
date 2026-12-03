@@ -4,15 +4,17 @@ A merge is a redirect: the absorbed entity keeps its id, becomes ``merged``
 and points at the survivor through ``merged_into``. Before redirecting, the
 merge records a snapshot of which mentions belonged to which entity, and an
 append-only ``merge_events`` row. ``unmerge`` replays that snapshot, so every
-merge can be undone exactly. D166's identity convergence job, human review
-verdicts and tests all merge through :func:`apply_merge`.
+merge can be undone exactly. D166's identity convergence job, explicit pair
+decisions and tests all merge through :func:`apply_merge`; unmerge and a
+one-root ``keep_apart`` reverse through :func:`reverse_merge_on`.
 
 The gather statement nominates spelling neighbours for identity convergence
 (D166 §5): trigram similarity or a shared Daitch–Mokotoff phonetic code over
 the alias indexes, resolved to current roots.
 """
 
-from collections.abc import Iterable
+from dataclasses import dataclass
+import logging
 from uuid import UUID
 from uuid import uuid4
 
@@ -21,41 +23,20 @@ from sqlalchemy import JSON
 from sqlalchemy import text
 from sqlalchemy.engine import Connection
 from sqlalchemy.engine import Engine
+from sqlalchemy.engine import RowMapping
 
 from rememberstack.model import MergeApplicationError
+from rememberstack.model import ProviderAccountingError
 from rememberstack.model import UnmergeError
 from rememberstack.ports.cost_meter import CostMeterPort
 from rememberstack.ports.profile_refresher import ProfileRefresherPort
 from rememberstack.spine.document_bindings import DOCUMENT_BINDING_GENERATION
 from rememberstack.spine.entity_registry import normalized_lemma
+from rememberstack.spine.identity_convergence import canonical_pair
+from rememberstack.spine.identity_convergence import request_identity_checks_on
 from rememberstack.spine.profile_refresher import profile_refresh_targets
 
-
-def lock_merge_entities(
-    *,
-    connection: Connection,
-    deployment_id: UUID,
-    survivor_id: UUID,
-    absorbed_ids: Iterable[UUID],
-) -> None:
-    """Lock every entity row a merge of ``absorbed_ids`` into ``survivor_id`` updates.
-
-    The survivor's live root and each absorbed entity, in one statement, in
-    ascending id order, ``FOR NO KEY UPDATE`` (D166 §12). A caller that also
-    locks review rows takes these first, as the identity job's verdict apply
-    does; :func:`apply_merge` re-locks rows already held, which is harmless.
-    """
-    survivor_root = connection.execute(
-        _SELECT_SURVIVOR_ROOT,
-        {"deployment_id": deployment_id, "entity_id": survivor_id},
-    ).scalar_one_or_none()
-    connection.execute(
-        LOCK_MERGE_ENTITIES,
-        {
-            "deployment_id": deployment_id,
-            "entity_ids": [UUID(str(survivor_root or survivor_id)), *absorbed_ids],
-        },
-    )
+_logger = logging.getLogger(__name__)
 
 
 def apply_merge(
@@ -68,13 +49,17 @@ def apply_merge(
     evidence: dict[str, object],
     blast_radius: int,
     decided_by: str,
+    principal_id: UUID | None = None,
 ) -> UUID | None:
     """Perform one reversible merge on an open transaction (D21).
 
     Snapshot first, redirect (rowcount-guarded: an already-merged entity
-    mints no duplicate event), then the append-only event. Shared by the
-    identity convergence job and human review verdicts — one mechanism, one
-    audit shape. Returns the merge id, or None if nothing was redirected.
+    mints no duplicate event), then the append-only event, whose
+    ``merge_seq`` the column default draws under the identity epoch (D166
+    §8.5.1). Shared by the identity convergence job and explicit pair
+    decisions (``decided_by = human`` with the caller's ``principal_id``) —
+    one mechanism, one audit shape. Returns the merge id, or None if nothing
+    was redirected.
     """
     connection.execute(
         LOCK_IDENTITY_EXCLUSIVE, {"key": f"{deployment_id}:identity-epoch"}
@@ -136,18 +121,40 @@ def apply_merge(
             "blast_radius": blast_radius,
             "snapshot": snapshot,
             "decided_by": decided_by,
+            "principal_id": principal_id,
         },
     )
     # The survivor's published profile no longer describes its closure. Clear
     # it in the merge transaction (fail-closed, as the refresher does before a
     # provider call): whatever happens to the refresh after commit, the job's
     # heal step (D166 §4.2 step 2) sees an unprofiled root and rebuilds it,
-    # instead of reusing pre-merge verdicts against a stale profile hash.
+    # instead of reusing pre-merge verdicts against a stale profile hash. A
+    # merged row keeps no profile (D166 §13), so the absorbed row's goes too.
     connection.execute(
-        _CLEAR_SURVIVOR_PROFILE,
-        {"deployment_id": deployment_id, "entity_id": survivor_id},
+        _CLEAR_PROFILES,
+        {"deployment_id": deployment_id, "entity_ids": [survivor_id, absorbed_id]},
     )
     return merge_id
+
+
+@dataclass(frozen=True)
+class UnmergeResult:
+    """What one reversal did (D166 §8.4).
+
+    ``kept_supersessions`` counts the cross-identity closures recorded on the
+    reversal event. The consolidation counts (``restored``, ``kept``,
+    ``erased``, ``pending``) describe the reversed merge's own consolidation
+    items; no merge has any before fact consolidation exists, so they are 0.
+    """
+
+    reversal_id: UUID
+    already_reversed: bool
+    snapshot_erased: bool
+    kept_supersessions: int
+    restored: int
+    kept: int
+    erased: int
+    pending: int
 
 
 def unmerge(
@@ -156,66 +163,132 @@ def unmerge(
     profile_refresher: ProfileRefresherPort,
     deployment_id: UUID,
     merge_id: UUID,
+    principal_id: UUID | None,
+    identity_interval_s: float,
     meter: CostMeterPort | None = None,
-) -> UUID:
-    """Reverse one merge by replaying its snapshot (D21).
+) -> UnmergeResult:
+    """Reverse one merge event by replaying its snapshot (D21, D166 §8.4).
 
-    The absorbed entity becomes active again (redirect removed); a
-    reversal event is appended and linked from the original — nothing is
-    overwritten, the full history survives. Returns the reversal id.
+    Checks in order, writing nothing until the last passes: an unknown id or
+    a reversal row's id is refused; an already reversed merge returns its
+    existing reversal (``already_reversed``); an unreversed merge whose
+    absorbed entity no longer redirects to its survivor, or whose survivor
+    no longer ends in an active root, is refused. The reversal also writes
+    the explicit ``(survivor, absorbed)`` cannot-link, so the job does not
+    re-merge what the caller undid. After commit the affected roots are
+    refreshed with the base refresher.
     """
     with engine.begin() as connection:
-        connection.execute(  # exclusive: wait out in-flight adjudications
+        connection.execute(  # exclusive: no merge or decision interleaves
             LOCK_IDENTITY_EXCLUSIVE, {"key": f"{deployment_id}:identity-epoch"}
         )
-        event = (
-            connection.execute(
-                _SELECT_MERGE_LOCKED,
-                {"deployment_id": deployment_id, "merge_id": merge_id},
-            )
-            .mappings()
-            .one_or_none()
+        event = lock_merge_event_on(
+            connection=connection, deployment_id=deployment_id, merge_id=merge_id
         )
         if event is None:
             raise UnmergeError(f"merge event {merge_id} does not exist")
+        if event["is_reversal"]:
+            raise UnmergeError(
+                f"merge event {merge_id} is a reversal, not a forward merge event"
+            )
         if event["reversed_by"] is not None:
-            raise UnmergeError(f"merge event {merge_id} is already reversed")
-        reversal_id = _reverse_event(
+            return _existing_reversal(
+                connection=connection, deployment_id=deployment_id, event=event
+            )
+        result, targets = reverse_merge_on(
             connection=connection,
             deployment_id=deployment_id,
-            event={**event, "merge_id": merge_id},
+            event=event,
+            principal_id=principal_id,
+            identity_interval_s=identity_interval_s,
+            decision="unmerge",
         )
-        affected_entity_ids = profile_refresh_targets(
-            connection=connection,
-            deployment_id=deployment_id,
-            entity_ids=(
-                UUID(str(event["survivor_id"])),
-                UUID(str(event["absorbed_id"])),
-            ),
-        )
-    profile_refresher.refresh_many(
+    refresh_after_identity_change(
+        profile_refresher=profile_refresher,
         deployment_id=deployment_id,
-        entity_ids=affected_entity_ids,
+        entity_ids=targets,
         meter=meter,
         call_key=f"profile:unmerge:{merge_id}",
     )
-    return reversal_id
+    return result
 
 
-def _reverse_event(
-    *, connection: Connection, deployment_id: UUID, event: dict[str, object]
-) -> UUID:
-    """Reverse one live merge: restore, replay the snapshot, link.
+def lock_merge_event_on(
+    *, connection: Connection, deployment_id: UUID, merge_id: UUID
+) -> RowMapping | None:
+    """Lock one merge event ``FOR UPDATE`` and report whether it is a reversal.
 
-    Snapshot replay: any mention that belonged to the absorbed entity
-    pre-merge but whose live decision now points elsewhere gets a
-    superseding decision restoring it — the membership picture returns to
-    the snapshot, not just the redirect.
+    A row is a reversal when another row's ``reversed_by`` names it (D166
+    §8.4); ``evidence`` is never consulted, because forget may clear it.
+    Callers hold the identity epoch exclusive (§12 lock order).
     """
-    absorbed_id = event["absorbed_id"]
-    connection.execute(
-        _RESTORE_ABSORBED, {"deployment_id": deployment_id, "entity_id": absorbed_id}
+    return (
+        connection.execute(
+            _SELECT_MERGE_LOCKED, {"deployment_id": deployment_id, "merge_id": merge_id}
+        )
+        .mappings()
+        .one_or_none()
     )
+
+
+def reverse_merge_on(
+    *,
+    connection: Connection,
+    deployment_id: UUID,
+    event: RowMapping,
+    principal_id: UUID | None,
+    identity_interval_s: float,
+    decision: str,
+) -> tuple[UnmergeResult, tuple[UUID, ...]]:
+    """Reverse one unreversed forward merge event on an open transaction.
+
+    The caller holds the identity epoch exclusive and the event row ``FOR
+    UPDATE``. Any merge shape is reversed by the same steps (newest, sibling,
+    interior): the absorbed entity's subtree is detached, every other merge
+    stays. ``decision`` is ``unmerge``, which also writes the explicit
+    ``(survivor, absorbed)`` cannot-link, or ``keep_apart``, whose caller
+    writes the named-ids link instead. Returns the result and the profile
+    refresh targets for after commit.
+    """
+    merge_id = UUID(str(event["merge_id"]))
+    survivor_id = UUID(str(event["survivor_id"]))
+    absorbed_id = UUID(str(event["absorbed_id"]))
+    absorbed = connection.execute(
+        _SELECT_ENTITY_REDIRECT,
+        {"deployment_id": deployment_id, "entity_id": absorbed_id},
+    ).one_or_none()
+    if absorbed is None or (str(absorbed[0]), absorbed[1]) != ("merged", survivor_id):
+        raise UnmergeError(
+            f"merge event {merge_id}: absorbed entity {absorbed_id} no longer"
+            f" redirects to survivor {survivor_id}"
+        )
+    live_root = connection.execute(
+        _SELECT_SURVIVOR_ROOT,
+        {"deployment_id": deployment_id, "entity_id": survivor_id},
+    ).scalar_one_or_none()
+    if live_root is None:
+        raise UnmergeError(
+            f"merge event {merge_id}: survivor {survivor_id} does not end in an"
+            " active root"
+        )
+    live_root = UUID(str(live_root))
+    connection.execute(
+        LOCK_MERGE_ENTITIES,
+        {
+            "deployment_id": deployment_id,
+            "entity_ids": [survivor_id, absorbed_id, live_root],
+        },
+    )
+    restored = connection.execute(
+        _RESTORE_ABSORBED,
+        {
+            "deployment_id": deployment_id,
+            "entity_id": absorbed_id,
+            "survivor_id": survivor_id,
+        },
+    ).rowcount
+    if restored != 1:
+        raise UnmergeError(f"merge event {merge_id}: the absorbed entity moved")
     snapshot = event["pre_merge_membership_snapshot"]
     mentions = (
         snapshot.get("mentions_by_entity", {}).get(str(absorbed_id), [])
@@ -227,8 +300,25 @@ def _reverse_event(
             connection=connection,
             deployment_id=deployment_id,
             mention_id=UUID(str(mention_id)),
-            entity_id=UUID(str(absorbed_id)),
+            entity_id=absorbed_id,
         )
+    # The two identities are now the detached subtree and the live root's
+    # whole closure: closures streaming adjudication made across them are
+    # kept as decided and recorded on the reversal (D166 §8.4).
+    kept_supersessions = [
+        {
+            "closed_relation_id": str(closed_id),
+            "superseding_relation_id": str(superseding_id),
+        }
+        for closed_id, superseding_id in connection.execute(
+            _CROSS_IDENTITY_CLOSURES,
+            {
+                "deployment_id": deployment_id,
+                "left_id": live_root,
+                "right_id": absorbed_id,
+            },
+        )
+    ]
     reversal_id = uuid4()
     connection.execute(
         _INSERT_MERGE_EVENT,
@@ -236,68 +326,144 @@ def _reverse_event(
             "merge_id": reversal_id,
             "deployment_id": deployment_id,
             "survivor_id": absorbed_id,
-            "absorbed_id": event["survivor_id"],
+            "absorbed_id": survivor_id,
             "trigger_lemmas": [],
-            "evidence": {"unmerge_of": str(event["merge_id"])},
+            "evidence": {
+                "decision": decision,
+                "unmerge_of": str(merge_id),
+                "kept_supersessions": kept_supersessions,
+            },
             "blast_radius": event["blast_radius"],
             "snapshot": snapshot,
             "decided_by": "human",
+            "principal_id": principal_id,
         },
     )
     marked = connection.execute(
-        _MARK_REVERSED, {"merge_id": event["merge_id"], "reversal_id": reversal_id}
+        _MARK_REVERSED, {"merge_id": merge_id, "reversal_id": reversal_id}
     ).rowcount
     if marked != 1:
-        raise UnmergeError(f"merge event {event['merge_id']} was reversed concurrently")
-    _flag_ripple(
+        raise UnmergeError(f"merge event {merge_id} was reversed concurrently")
+    if decision == "unmerge":
+        upsert_explicit_cannot_link_on(
+            connection=connection,
+            deployment_id=deployment_id,
+            entity_a=survivor_id,
+            entity_b=absorbed_id,
+            principal_id=principal_id,
+            reason=f"explicit:unmerge:{merge_id}",
+        )
+    # Both roots' profiles no longer describe their closures; the restored
+    # entity may still hold a stale member-local profile (D166 §13).
+    connection.execute(
+        _CLEAR_PROFILES,
+        {"deployment_id": deployment_id, "entity_ids": [live_root, absorbed_id]},
+    )
+    request_identity_checks_on(
         connection=connection,
         deployment_id=deployment_id,
-        survivor_id=UUID(str(event["survivor_id"])),
-        absorbed_id=UUID(str(absorbed_id)),
-        reversal_id=reversal_id,
+        entity_ids=(live_root, absorbed_id),
+        interval_s=identity_interval_s,
     )
-    return reversal_id
+    targets = profile_refresh_targets(
+        connection=connection,
+        deployment_id=deployment_id,
+        entity_ids=(live_root, survivor_id, absorbed_id),
+    )
+    return (
+        UnmergeResult(
+            reversal_id=reversal_id,
+            already_reversed=False,
+            snapshot_erased=snapshot == {},
+            kept_supersessions=len(kept_supersessions),
+            restored=0,
+            kept=0,
+            erased=0,
+            pending=0,
+        ),
+        targets,
+    )
 
 
-def _flag_ripple(
+def upsert_explicit_cannot_link_on(
     *,
     connection: Connection,
     deployment_id: UUID,
-    survivor_id: UUID,
-    absorbed_id: UUID,
-    reversal_id: UUID,
+    entity_a: UUID,
+    entity_b: UUID,
+    principal_id: UUID | None,
+    reason: str,
 ) -> None:
-    """The un-merge → supersession ripple (registries §11.3).
+    """Write an effective explicit cannot-link, unconditionally (D166 §8.4).
 
-    A validity window closed ACROSS the split identities was adjudicated as
-    one person's history and may now be wrong — never silently reopened,
-    always flagged for review with the pair attached.
+    An existing row of any basis becomes ``human``, effective, with the new
+    principal and content-free reason; its retirement and automatic
+    provenance are cleared. The newest explicit decision wins.
     """
-    rows = connection.execute(
-        _CROSS_IDENTITY_CLOSURES,
+    low, high = canonical_pair(entity_a, entity_b)
+    connection.execute(
+        _UPSERT_EXPLICIT_CANNOT_LINK,
         {
             "deployment_id": deployment_id,
-            "left_id": survivor_id,
-            "right_id": absorbed_id,
+            "low": low,
+            "high": high,
+            "principal_id": principal_id,
+            "reason": reason,
         },
-    ).all()  # both sides are FULL post-unmerge identity closures
-    for relation_id, related_id in rows:
-        connection.execute(
-            _INSERT_RIPPLE_REVIEW,
-            {
-                "review_id": uuid4(),
-                "deployment_id": deployment_id,
-                "candidate": {
-                    "reason": "unmerge_supersession_ripple",
-                    "closed_relation_id": str(relation_id),
-                    "superseding_relation_id": str(related_id),
-                    "unmerge_event_id": str(reversal_id),
-                },
-                "blast_radius": 2,
-                "confidence": 0.5,
-                "expected_impact": 1.0,
-            },
+    )
+
+
+def refresh_after_identity_change(
+    *,
+    profile_refresher: ProfileRefresherPort,
+    deployment_id: UUID,
+    entity_ids: tuple[UUID, ...],
+    meter: CostMeterPort | None,
+    call_key: str,
+) -> None:
+    """Refresh the affected profiles after an explicit change commits.
+
+    A failure is logged: the affected roots are queued and unprofiled, so
+    the identity job heals them (D166 §4.2 step 2). A
+    ``ProviderAccountingError`` is raised, so a paid call whose usage is
+    missing is never repeated by that heal (§7.3).
+    """
+    try:
+        profile_refresher.refresh_many(
+            deployment_id=deployment_id,
+            entity_ids=entity_ids,
+            meter=meter,
+            call_key=call_key,
         )
+    except ProviderAccountingError:  # error-contract: raised to the caller
+        raise
+    except Exception:  # noqa: BLE001 — the queued roots are healed by the job
+        _logger.exception(
+            "profile refresh after an explicit identity change failed",
+            extra={"error_code": "identity_explicit_refresh_failed"},
+        )
+
+
+def _existing_reversal(
+    *, connection: Connection, deployment_id: UUID, event: RowMapping
+) -> UnmergeResult:
+    """The result of a merge already reversed: its existing reversal row."""
+    reversal_id = UUID(str(event["reversed_by"]))
+    evidence = connection.execute(
+        _SELECT_EVENT_EVIDENCE,
+        {"deployment_id": deployment_id, "merge_id": reversal_id},
+    ).scalar_one()
+    kept = evidence.get("kept_supersessions") if isinstance(evidence, dict) else None
+    return UnmergeResult(
+        reversal_id=reversal_id,
+        already_reversed=True,
+        snapshot_erased=event["pre_merge_membership_snapshot"] == {},
+        kept_supersessions=len(kept) if isinstance(kept, list) else 0,
+        restored=0,
+        kept=0,
+        erased=0,
+        pending=0,
+    )
 
 
 def _restore_mention_decision(
@@ -551,23 +717,28 @@ _INSERT_MERGE_EVENT = text(
     """
     INSERT INTO merge_events (
         merge_id, deployment_id, survivor_id, absorbed_id, trigger_lemmas,
-        evidence, blast_radius, pre_merge_membership_snapshot, decided_by
+        evidence, blast_radius, pre_merge_membership_snapshot, decided_by,
+        principal_id
     ) VALUES (
         :merge_id, :deployment_id, :survivor_id, :absorbed_id, :trigger_lemmas,
-        :evidence, :blast_radius, :snapshot, :decided_by
+        :evidence, :blast_radius, :snapshot, :decided_by, :principal_id
     )
     """
 ).bindparams(bindparam("evidence", type_=JSON), bindparam("snapshot", type_=JSON))
 
 
-_CLEAR_SURVIVOR_PROFILE = text(
+_CLEAR_PROFILES = text(
     """
     UPDATE entities
     SET profile_summary = NULL, embedding = NULL, embedding_model = NULL,
         embedding_input_policy_version = NULL, embedding_text_hash = NULL,
         updated_at = now()
-    WHERE deployment_id = :deployment_id AND entity_id = :entity_id
-      AND status = 'active'
+    WHERE deployment_id = :deployment_id
+      AND entity_id = ANY(CAST(:entity_ids AS uuid[]))
+      AND num_nonnulls(
+        profile_summary, embedding, embedding_model,
+        embedding_input_policy_version, embedding_text_hash
+      ) > 0
     """
 )
 
@@ -586,25 +757,79 @@ _RESTORE_ABSORBED = text(
     UPDATE entities
     SET status = 'active', merged_into = NULL, updated_at = now()
     WHERE deployment_id = :deployment_id AND entity_id = :entity_id
-      AND status = 'merged'
+      AND status = 'merged' AND merged_into = :survivor_id
+    """
+)
+
+
+_SELECT_ENTITY_REDIRECT = text(
+    """
+    SELECT status::text, merged_into FROM entities
+    WHERE deployment_id = :deployment_id AND entity_id = :entity_id
     """
 )
 
 
 _MARK_REVERSED = text(
-    "UPDATE merge_events SET reversed_by = :reversal_id WHERE merge_id = :merge_id"
+    """
+    UPDATE merge_events SET reversed_by = :reversal_id
+    WHERE merge_id = :merge_id AND reversed_by IS NULL
+    """
 )
 
 
 _SELECT_MERGE_LOCKED = text(
     """
-    SELECT survivor_id, absorbed_id, blast_radius,
-           pre_merge_membership_snapshot, reversed_by
-    FROM merge_events
-    WHERE deployment_id = :deployment_id AND merge_id = :merge_id
-    FOR UPDATE
+    SELECT event.merge_id, event.survivor_id, event.absorbed_id,
+           event.blast_radius, event.pre_merge_membership_snapshot,
+           event.reversed_by,
+           EXISTS (
+             SELECT 1 FROM merge_events forward
+             WHERE forward.reversed_by = event.merge_id
+               AND forward.deployment_id = event.deployment_id
+           ) AS is_reversal
+    FROM merge_events event
+    WHERE event.deployment_id = :deployment_id AND event.merge_id = :merge_id
+    FOR UPDATE OF event
     """
 )
+"""One merge event, locked, with whether it is a reversal (D166 §8.4).
+
+A reversal is a row another row's ``reversed_by`` names, probed through
+``ix_merge_events_reversed_by``; forget never clears ``reversed_by``.
+"""
+
+
+_SELECT_EVENT_EVIDENCE = text(
+    """
+    SELECT evidence FROM merge_events
+    WHERE deployment_id = :deployment_id AND merge_id = :merge_id
+    """
+)
+
+
+_UPSERT_EXPLICIT_CANNOT_LINK = text(
+    """
+    INSERT INTO resolution_exclusions (
+        deployment_id, entity_id_low, entity_id_high, reason, created_by,
+        basis, principal_id, is_effective
+    ) VALUES (
+        :deployment_id, :low, :high, :reason, 'human', 'human',
+        :principal_id, true
+    )
+    ON CONFLICT (deployment_id, entity_id_low, entity_id_high) DO UPDATE SET
+        reason = EXCLUDED.reason,
+        created_by = 'human',
+        basis = 'human',
+        principal_id = EXCLUDED.principal_id,
+        is_effective = true,
+        retired_at = NULL,
+        retired_by_decision_id = NULL,
+        source_decision_id = NULL,
+        source_resolver_version = NULL
+    """
+)
+"""The unconditional explicit cannot-link upsert (D166 §8.4)."""
 
 
 _LIVE_DECISION_FOR_MENTION = text(
@@ -661,7 +886,7 @@ _CROSS_IDENTITY_CLOSURES = text(
         JOIN right_side ON m.merged_into = right_side.entity_id
         WHERE m.status = 'merged' AND m.deployment_id = :deployment_id
     )
-    SELECT a.relation_id, a.related_relation_id
+    SELECT DISTINCT a.relation_id, a.related_relation_id
     FROM relation_adjudications a
     JOIN relations closed ON closed.relation_id = a.relation_id
     JOIN relations superseding ON superseding.relation_id = a.related_relation_id
@@ -674,18 +899,6 @@ _CROSS_IDENTITY_CLOSURES = text(
         OR (closed.subject_entity_id IN (SELECT entity_id FROM right_side)
             AND superseding.subject_entity_id
                 IN (SELECT entity_id FROM left_side)))
+    ORDER BY a.relation_id, a.related_relation_id
     """
 )
-
-
-_INSERT_RIPPLE_REVIEW = text(
-    """
-    INSERT INTO review_queue (
-        review_id, deployment_id, item_kind, candidate, blast_radius,
-        confidence, expected_impact
-    ) VALUES (
-        :review_id, :deployment_id, 'split_cluster', :candidate,
-        :blast_radius, :confidence, :expected_impact
-    )
-    """
-).bindparams(bindparam("candidate", type_=JSON))

@@ -191,6 +191,7 @@ from rememberstack.model.forget import ForgetStatus
 from rememberstack.model.forget import KnowledgeErasure
 from rememberstack.model.git import KRevision
 from rememberstack.model.identity import MergeApplicationError
+from rememberstack.model.identity import PairDecisionError
 from rememberstack.model.identity import UnmergeError
 from rememberstack.model.knowledge import DocSetRuleParams
 from rememberstack.model.knowledge import EntityRuleParams
@@ -545,6 +546,7 @@ __all__ = (
     "KnowledgeErasure",
     "LaneRouteError",
     "MergeApplicationError",
+    "PairDecisionError",
     "ModelRequest",
     "Negative",
     "NegativeKind",

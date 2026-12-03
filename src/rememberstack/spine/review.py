@@ -1,11 +1,12 @@
 """The review queue (D24, registries §8, lifecycle §4): reversible verdicts.
 
-Clusters, not pairs; only the expected-impact middle band reaches humans;
-every action appends a reversible, provenance-stamped record — a merge
-verdict lands in `merge_events` (decided_by=human), a support_withdrawn
-verdict lands as a currency event (restore) or an invalidation with its
-adjudication (invalidate). `uncertain` is the only non-terminal outcome and
-deliberately leaves the marker standing.
+Only the expected-impact middle band reaches humans; every action appends a
+reversible, provenance-stamped record — a support_withdrawn verdict lands as
+a currency event (restore) or an invalidation with its adjudication
+(invalidate). `uncertain` is the only non-terminal outcome and deliberately
+leaves the marker standing. The queue has no identity path: identity is
+decided by the identity convergence job and explicit pair decisions (D166
+§8.4).
 """
 
 from typing import Final
@@ -18,18 +19,13 @@ from sqlalchemy import text
 from sqlalchemy.engine import Connection
 from sqlalchemy.engine import Engine
 
-from rememberstack.model import MergeApplicationError
 from rememberstack.model import ReviewDecisionError
 from rememberstack.model import ReviewItem
 from rememberstack.ports.cost_meter import CostMeterPort
 from rememberstack.ports.profile_refresher import ProfileRefresherPort
 from rememberstack.spine.fact_applications import application_block
-from rememberstack.spine.identity_convergence import request_identity_checks_on
-from rememberstack.spine.identity_merges import apply_merge
-from rememberstack.spine.identity_merges import lock_merge_entities
 from rememberstack.spine.lifecycle import LIVE_CARRIAGE_SQL
 from rememberstack.spine.lifecycle import REVIEW_MOOT_SQL
-from rememberstack.spine.profile_refresher import profile_refresh_targets
 
 REVIEW_RECONCILIATION_NAMESPACE: Final = UUID("5e51e77e-0000-4000-8000-000000000000")
 
@@ -41,17 +37,11 @@ class ReviewQueue:
         self,
         *,
         engine: Engine,
-        identity_interval_s: float,
         profile_refresher: ProfileRefresherPort | None = None,
         meter: CostMeterPort | None = None,
     ) -> None:
-        """Bind review mutations and their evidence-derived projection.
-
-        ``identity_interval_s`` is the identity cadence a merge verdict queues
-        the survivor's check on (D166 §8.4), read by the composing profile.
-        """
+        """Bind review mutations and their evidence-derived projection."""
         self._engine = engine
-        self._identity_interval_s = identity_interval_s
         self._profile_refresher = profile_refresher
         self._meter = meter
 
@@ -131,167 +121,6 @@ class ReviewQueue:
                 },
             )
         return review_id
-
-    def decide_merge(
-        self,
-        *,
-        deployment_id: UUID,
-        review_id: UUID,
-        verdict: str,
-        reviewer: str,
-        note: str | None = None,
-    ) -> tuple[UUID, ...]:
-        """Apply a merge-cluster verdict: merge performs it, not_merge closes.
-
-        Returns the merge-event ids a `merge` verdict produced (empty for
-        `not_merge`). Every merge is decided_by=human and fully reversible.
-        """
-        if verdict not in ("merge", "not_merge"):
-            raise ReviewDecisionError(
-                f"verdict {verdict!r} is not valid for a merge_cluster item"
-            )
-        refresher = self._require_profile_refresher() if verdict == "merge" else None
-        events: tuple[UUID, ...] = ()
-        affected_entity_ids: tuple[UUID, ...] = ()
-        with self._engine.begin() as connection:
-            connection.execute(
-                text("SELECT pg_advisory_xact_lock(hashtextextended(:key,0))"),
-                {"key": f"{deployment_id}:identity-epoch"},
-            )
-            # D166 §12 lock order: the entity rows a merge updates, in id
-            # order, before the review row. The item is read unlocked to find
-            # them, then claimed and re-validated: the identity job's verdict
-            # apply holds roots FOR SHARE and then locks review rows, so
-            # claiming the review row first could close a cycle with it.
-            seen = (
-                self._open_merge_candidate(
-                    connection=connection,
-                    deployment_id=deployment_id,
-                    review_id=review_id,
-                )
-                if verdict == "merge"
-                else None
-            )
-            if seen is not None:
-                lock_merge_entities(
-                    connection=connection,
-                    deployment_id=deployment_id,
-                    survivor_id=UUID(str(seen["survivor_id"])),
-                    absorbed_ids=[
-                        UUID(str(value))
-                        for value in list(seen["absorbed_ids"])  # type: ignore[arg-type]
-                    ],
-                )
-            item = self._claim_item(
-                connection=connection,
-                deployment_id=deployment_id,
-                review_id=review_id,
-                expected_kind="merge_cluster",
-                verdict=verdict,
-            )
-            if (
-                item is not None
-                and verdict == "merge"
-                and (seen is None or _candidate(item=item) != seen)
-            ):
-                raise ReviewDecisionError(
-                    f"review item {review_id} changed while it was being decided;"
-                    " retry the verdict"
-                )
-            if item is None:
-                # As with support triage, an identical retry repairs a profile
-                # refresh that may have failed after the verdict committed.
-                item = dict(
-                    connection.execute(
-                        _SELECT_ITEM_LOCKED,
-                        {"deployment_id": deployment_id, "review_id": review_id},
-                    )
-                    .mappings()
-                    .one()
-                )
-            else:
-                if verdict == "merge":
-                    candidate = _candidate(item=item)
-                    survivor = UUID(str(candidate["survivor_id"]))
-                    try:
-                        events = tuple(
-                            apply_merge(
-                                connection=connection,
-                                deployment_id=deployment_id,
-                                survivor_id=survivor,
-                                absorbed_id=UUID(str(absorbed)),
-                                trigger_lemmas=(
-                                    [str(candidate["trigger_lemma"])]
-                                    if candidate.get("trigger_lemma")
-                                    else []
-                                ),
-                                evidence={"review_id": str(review_id), "note": note},
-                                blast_radius=int(str(item["blast_radius"])),
-                                decided_by="human",
-                            )
-                            for absorbed in list(candidate["absorbed_ids"])  # type: ignore[arg-type]
-                        )
-                    except MergeApplicationError as error:
-                        raise ReviewDecisionError(str(error)) from error
-                    events = tuple(event for event in events if event is not None)
-                    if events:
-                        # D166 §8.4: the survivor is re-checked and a cadence
-                        # slot exists even on an otherwise idle deployment.
-                        # apply_merge resolved the queued survivor to its live
-                        # root; queue that root, not the proposal's id.
-                        request_identity_checks_on(
-                            connection=connection,
-                            deployment_id=deployment_id,
-                            # the request writer sorts and de-duplicates
-                            entity_ids=[
-                                UUID(str(root))
-                                for root in connection.execute(
-                                    _SELECT_MERGE_SURVIVORS,
-                                    {
-                                        "deployment_id": deployment_id,
-                                        "merge_ids": list(events),
-                                    },
-                                ).scalars()
-                            ],
-                            interval_s=self._identity_interval_s,
-                        )
-                self._close(
-                    connection=connection,
-                    review_id=review_id,
-                    status="accepted" if verdict == "merge" else "rejected",
-                    verdict=verdict,
-                    note=note,
-                    reviewer=reviewer,
-                    result_decision_id=events[0] if events else None,
-                )
-            if verdict == "merge":
-                candidate = _candidate(item=item)
-                survivor = UUID(str(candidate["survivor_id"]))
-                affected_entity_ids = profile_refresh_targets(
-                    connection=connection,
-                    deployment_id=deployment_id,
-                    entity_ids=(
-                        survivor,
-                        *(
-                            UUID(str(value))
-                            for value in list(candidate["absorbed_ids"])  # type: ignore[arg-type]
-                        ),
-                    ),
-                )
-        if refresher is not None:
-            try:
-                refresher.refresh_many(
-                    deployment_id=deployment_id,
-                    entity_ids=affected_entity_ids,
-                    meter=self._meter,
-                    call_key=f"profile:review_merge:{review_id}",
-                )
-            except Exception as error:
-                raise ReviewDecisionError(
-                    "review verdict is durable but entity profile refresh failed; "
-                    "rerun the identical verdict to repair the projection"
-                ) from error
-        return events
 
     def decide_support_withdrawn(
         self,
@@ -588,25 +417,6 @@ class ReviewQueue:
         )
         connection.execute(statement, {"fact_id": fact_id})
 
-    def _open_merge_candidate(
-        self, *, connection: Connection, deployment_id: UUID, review_id: UUID
-    ) -> dict[str, object] | None:
-        """The candidate of an open merge-cluster item, read without a lock."""
-        row = (
-            connection.execute(
-                _SELECT_ITEM, {"deployment_id": deployment_id, "review_id": review_id}
-            )
-            .mappings()
-            .one_or_none()
-        )
-        if (
-            row is None
-            or row["item_kind"] != "merge_cluster"
-            or row["status"] not in ("pending", "deferred")
-        ):
-            return None  # the claim below reports it or treats it as a retry
-        return _candidate(item=dict(row))
-
     def _claim_item(
         self,
         *,
@@ -777,15 +587,6 @@ _SELECT_PENDING = text(
     WHERE deployment_id = :deployment_id AND status IN ('pending', 'deferred')
     ORDER BY expected_impact DESC, created_at
     LIMIT :limit
-    """
-)
-
-_SELECT_ITEM = text(
-    """
-    SELECT review_id, item_kind::text AS item_kind, candidate, blast_radius,
-           status::text AS status, verdict::text AS verdict
-    FROM review_queue
-    WHERE deployment_id = :deployment_id AND review_id = :review_id
     """
 )
 
@@ -1034,12 +835,3 @@ def _candidate(*, item: dict[str, object]) -> dict[str, object]:
     if not isinstance(candidate, dict):
         raise ReviewDecisionError("review item carries a malformed candidate")
     return candidate
-
-
-_SELECT_MERGE_SURVIVORS = text(
-    """
-    SELECT survivor_id FROM merge_events
-    WHERE deployment_id = :deployment_id
-      AND merge_id = ANY(CAST(:merge_ids AS uuid[]))
-    """
-)
