@@ -43,6 +43,12 @@ export const accountCommands: Readonly<Record<string, AccountCommand>> = {
   'projects activate': async (c, a, machine) => projectActivation(await c.startActivationCheckout({
     projectId: a.get('project_id'), idempotencyKey: a.get('idempotency_key'),
   }), machine),
+  'projects quotes': async (c, a, machine) => json(await c.listProcessingQuotes({
+    projectId: a.get('project_id'),
+  }), machine ? undefined : 2),
+  'projects continue-quote': async (c, a, machine) => json(await c.continueProcessingQuote({
+    projectId: a.get('project_id'), quoteId: a.get('quote_id'), quoteDigest: a.get('quote_digest'),
+  }), machine ? undefined : 2),
   'keys list': async (c, _a, machine) => json(await c.listKeys(), machine ? undefined : 2),
   'keys create': async (c, a, machine) => {
     const created = await c.createKey({
@@ -56,6 +62,39 @@ export const accountCommands: Readonly<Record<string, AccountCommand>> = {
     else process.stdout.write(created.key + '\n');
   },
   'keys revoke': async (c, a, machine) => json(await c.revokeKey({ keyId: a.get('key_id') }), machine ? undefined : 2),
+  'keys revoke-self': async (c, _a, machine) => {
+    await c.revokeSelf();
+    json({ revoked: true }, machine ? undefined : 2);
+  },
+  organisation: async (c, _a, machine) => json(await c.getOrganisation(), machine ? undefined : 2),
+  'billing status': async (c, _a, machine) => json(await c.getBillingStatus(), machine ? undefined : 2),
+  'billing auto-top-up': async (c, _a, machine) => json(await c.getAutoTopUp(), machine ? undefined : 2),
+  'billing grants': async (c, _a, machine) => json(await c.listCreditGrants(), machine ? undefined : 2),
+  'billing ledger': async (c, a, machine) => json(await c.listLedgerEntries({
+    limit: a.get('limit'),
+  }), machine ? undefined : 2),
+  'billing purchase-options': async (c, a, machine) => json(await c.getPurchaseOptions({
+    currency: a.get('currency'),
+  }), machine ? undefined : 2),
+  'billing statements': async (c, _a, machine) => json(await c.listStatements(), machine ? undefined : 2),
+  'billing statement': async (c, a, machine) => json(await c.getStatement({
+    statementId: a.get('statement_id'),
+  }), machine ? undefined : 2),
+  'spend gate': async (c, a, machine) => json(await c.getSpendGate({
+    deploymentId: a.get('deployment_id'),
+  }), machine ? undefined : 2),
+  'spend usage': async (c, a, machine) => json(await c.getSpendUsage({
+    deploymentId: a.get('deployment_id'),
+  }), machine ? undefined : 2),
+  'mount-sessions create': async (c, a, machine) => json(await c.createMountSession({
+    projectId: a.get('project_id'), idempotencyKey: a.get('idempotency_key'),
+  }), machine ? undefined : 2),
+  'mount-sessions show': async (c, a, machine) => json(await c.getMountSession({
+    sessionId: a.get('session_id'),
+  }), machine ? undefined : 2),
+  'mount-sessions close': async (c, a, machine) => json(await c.closeMountSession({
+    sessionId: a.get('session_id'),
+  }), machine ? undefined : 2),
 };
 
 export async function runAccountCommand(a: Arguments, http: HttpTransport, machine: boolean): Promise<void> {

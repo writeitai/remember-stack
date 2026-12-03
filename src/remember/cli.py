@@ -157,6 +157,10 @@ def main(argv: list[str] | None = None) -> int:
             "switch": _run_switch,
             "projects": _run_projects,
             "keys": _run_keys,
+            "organisation": _run_cloud_account,
+            "billing": _run_cloud_account,
+            "spend": _run_cloud_account,
+            "mount-sessions": _run_cloud_account,
             "ops": _run_ops,
             "operations": _run_operations,
             "query": _run_query,
@@ -557,6 +561,7 @@ def _cli_account(*, api_key: str | None, http: httpx.Client) -> AccountApi:
 
 def _run_projects(args: argparse.Namespace) -> int:
     """Manage projects through the key issuer's account API."""
+    result: object
     with _issuer_http() as http:
         account = _cli_account(api_key=args.api_key, http=http)
         if args.projects_command == "list":
@@ -564,23 +569,32 @@ def _run_projects(args: argparse.Namespace) -> int:
         elif args.projects_command == "show":
             result = account.get_project(project_id=args.project_id)
         elif args.projects_command == "create":
-            result = account.create_project(
+            activation = account.create_project(
                 name=args.name,
                 monthly_subcap_credits=args.monthly_cap,
                 idempotency_key=args.idempotency_key,
             )
+            _print_project_activation(activation, machine=args.json)
+            return 0
         elif args.projects_command == "set-cap":
             result = account.set_project_spend_cap(
                 project_id=args.project_id, monthly_subcap_credits=args.monthly_cap
             )
+        elif args.projects_command == "quotes":
+            result = account.list_processing_quotes(project_id=args.project_id)
+        elif args.projects_command == "continue-quote":
+            result = account.continue_processing_quote(
+                project_id=args.project_id,
+                quote_id=args.quote_id,
+                quote_digest=args.quote_digest,
+            )
         else:
-            result = account.start_activation_checkout(
+            activation = account.start_activation_checkout(
                 project_id=args.project_id, idempotency_key=args.idempotency_key
             )
-    if args.projects_command in {"create", "activate"}:
-        _print_project_activation(result, machine=args.json)
-    else:
-        print(json.dumps(result, indent=None if args.json else 2))
+            _print_project_activation(activation, machine=args.json)
+            return 0
+    print(json.dumps(result, indent=None if args.json else 2))
     return 0
 
 
@@ -652,10 +666,59 @@ def _run_keys(args: argparse.Namespace) -> int:
             return 0
         if args.keys_command == "list":
             result = account.list_keys()
+        elif args.keys_command == "revoke-self":
+            account.revoke_self()
+            result = {"revoked": True}
         else:
             result = account.revoke_key(key_id=args.key_id)
     print(json.dumps(result, indent=None if args.json else 2))
     return 0
+
+
+def _run_cloud_account(args: argparse.Namespace) -> int:
+    """Run a named account, billing, spend or mount session operation."""
+    with _issuer_http() as http:
+        account = _cli_account(api_key=args.api_key, http=http)
+        result: object
+        if args.command == "organisation":
+            result = account.get_organisation()
+        elif args.command == "billing":
+            result = _read_billing(account, args)
+        elif args.command == "spend":
+            if args.spend_command == "gate":
+                result = account.get_spend_gate(deployment_id=args.deployment_id)
+            else:
+                result = account.get_spend_usage(deployment_id=args.deployment_id)
+        elif args.mount_session_command == "create":
+            result = account.create_mount_session(
+                project_id=args.project_id, idempotency_key=args.idempotency_key
+            )
+        elif args.mount_session_command == "show":
+            result = account.get_mount_session(session_id=args.session_id)
+        else:
+            result = account.close_mount_session(session_id=args.session_id)
+    print(json.dumps(result, indent=None if args.json else 2))
+    return 0
+
+
+def _read_billing(account: AccountApi, args: argparse.Namespace) -> object:
+    """Dispatch a billing read with its own inputs."""
+    match args.billing_command:
+        case "status":
+            return account.get_billing_status()
+        case "auto-top-up":
+            return account.get_auto_top_up()
+        case "grants":
+            return account.list_credit_grants()
+        case "ledger":
+            return account.list_ledger_entries(limit=args.limit)
+        case "purchase-options":
+            return account.get_purchase_options(currency=args.currency)
+        case "statements":
+            return account.list_statements()
+        case "statement":
+            return account.get_statement(statement_id=args.statement_id)
+    raise AssertionError(f"Unknown billing command: {args.billing_command}")
 
 
 def _run_ops(args: argparse.Namespace) -> int:
@@ -1830,6 +1893,16 @@ def _add_account_commands(commands: argparse._SubParsersAction) -> None:
         command.add_argument(
             "--idempotency-key", help="reuse this value to retry the same request"
         )
+    quotes = project_commands.add_parser(
+        "quotes", parents=parents, help="list a project's processing quotes"
+    )
+    quotes.add_argument("project_id", metavar="PROJECT_ID")
+    continue_quote = project_commands.add_parser(
+        "continue-quote", parents=parents, help="accept a processing quote"
+    )
+    continue_quote.add_argument("project_id", metavar="PROJECT_ID")
+    continue_quote.add_argument("quote_id", metavar="QUOTE_ID")
+    continue_quote.add_argument("--quote-digest", required=True, metavar="DIGEST")
 
     keys = commands.add_parser("keys", help="manage remember.dev API keys")
     key_commands = keys.add_subparsers(dest="keys_command", required=True)
@@ -1865,6 +1938,63 @@ def _add_account_commands(commands: argparse._SubParsersAction) -> None:
         "revoke", parents=parents, help="revoke a key and its descendants"
     )
     revoke.add_argument("key_id", metavar="KEY_ID")
+    key_commands.add_parser(
+        "revoke-self",
+        parents=parents,
+        help="revoke the selected key and its descendants",
+    )
+
+    commands.add_parser(
+        "organisation", parents=parents, help="show the key's remember.dev organisation"
+    )
+    billing = commands.add_parser("billing", help="read remember.dev billing records")
+    billing_commands = billing.add_subparsers(dest="billing_command", required=True)
+    for name, help_text in (
+        ("status", "show balance and billing state"),
+        ("auto-top-up", "show auto top-up settings"),
+        ("grants", "list credit grants"),
+        ("statements", "list published statements"),
+    ):
+        billing_commands.add_parser(name, parents=parents, help=help_text)
+    ledger = billing_commands.add_parser(
+        "ledger", parents=parents, help="list ledger entries"
+    )
+    ledger.add_argument(
+        "--limit", type=int, default=50, help="number of entries (1–200)"
+    )
+    options = billing_commands.add_parser(
+        "purchase-options", parents=parents, help="show current credit purchase options"
+    )
+    options.add_argument("--currency", choices=("eur", "usd"))
+    statement = billing_commands.add_parser(
+        "statement", parents=parents, help="show one published statement"
+    )
+    statement.add_argument("statement_id", metavar="STATEMENT_ID")
+
+    spend = commands.add_parser("spend", help="inspect deployment spend safety")
+    spend_commands = spend.add_subparsers(dest="spend_command", required=True)
+    for name, help_text in (
+        ("gate", "show dispatch admission and headroom"),
+        ("usage", "show spend estimates and settlement adjustments"),
+    ):
+        subcommand = spend_commands.add_parser(name, parents=parents, help=help_text)
+        subcommand.add_argument("deployment_id", metavar="DEPLOYMENT_ID")
+
+    mounts = commands.add_parser(
+        "mount-sessions", help="manage remember.dev mount sessions"
+    )
+    mount_commands = mounts.add_subparsers(dest="mount_session_command", required=True)
+    create_mount = mount_commands.add_parser(
+        "create", parents=parents, help="create a session and print its one-time ticket"
+    )
+    create_mount.add_argument("project_id", metavar="PROJECT_ID")
+    create_mount.add_argument("--idempotency-key", required=True, metavar="KEY")
+    for name, help_text in (
+        ("show", "show session metadata"),
+        ("close", "close a session"),
+    ):
+        subcommand = mount_commands.add_parser(name, parents=parents, help=help_text)
+        subcommand.add_argument("session_id", metavar="SESSION_ID")
 
 
 def _build_parser(

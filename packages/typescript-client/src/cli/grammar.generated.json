@@ -941,6 +941,26 @@
             {"name": "project_id", "flags": [], "mode": "value", "required": true, "metavar": "PROJECT_ID"},
             {"name": "idempotency_key", "flags": ["--idempotency-key"], "mode": "value", "help": "reuse this value to retry the same request"}
           ]
+        },
+        "quotes": {
+          "summary": "list a project's processing quotes",
+          "actions": [
+            {"name": "help", "flags": ["-h", "--help"], "mode": "help", "help": "show this help message and exit"},
+            {"name": "api_key", "flags": ["--api-key"], "mode": "value", "help": "signed account key (overrides REMEMBER_API_KEY and stored key)"},
+            {"name": "json", "flags": ["--json"], "mode": "constant", "constant": true, "help": "emit machine-readable results and errors"},
+            {"name": "project_id", "flags": [], "mode": "value", "required": true, "metavar": "PROJECT_ID"}
+          ]
+        },
+        "continue-quote": {
+          "summary": "accept a processing quote",
+          "actions": [
+            {"name": "help", "flags": ["-h", "--help"], "mode": "help", "help": "show this help message and exit"},
+            {"name": "api_key", "flags": ["--api-key"], "mode": "value", "help": "signed account key (overrides REMEMBER_API_KEY and stored key)"},
+            {"name": "json", "flags": ["--json"], "mode": "constant", "constant": true, "help": "emit machine-readable results and errors"},
+            {"name": "project_id", "flags": [], "mode": "value", "required": true, "metavar": "PROJECT_ID"},
+            {"name": "quote_id", "flags": [], "mode": "value", "required": true, "metavar": "QUOTE_ID"},
+            {"name": "quote_digest", "flags": ["--quote-digest"], "mode": "value", "required": true, "metavar": "DIGEST"}
+          ]
         }
       },
       "subcommandDestination": "projects_command"
@@ -985,9 +1005,160 @@
             {"name": "json", "flags": ["--json"], "mode": "constant", "constant": true, "help": "emit machine-readable results and errors"},
             {"name": "key_id", "flags": [], "mode": "value", "required": true, "metavar": "KEY_ID"}
           ]
+        },
+        "revoke-self": {
+          "summary": "revoke the selected key and its descendants",
+          "actions": [
+            {"name": "help", "flags": ["-h", "--help"], "mode": "help", "help": "show this help message and exit"},
+            {"name": "api_key", "flags": ["--api-key"], "mode": "value", "help": "signed account key (overrides REMEMBER_API_KEY and stored key)"},
+            {"name": "json", "flags": ["--json"], "mode": "constant", "constant": true, "help": "emit machine-readable results and errors"}
+          ]
         }
       },
       "subcommandDestination": "keys_command"
+    },
+    "organisation": {
+      "summary": "show the key's remember.dev organisation",
+      "actions": [
+        {"name": "help", "flags": ["-h", "--help"], "mode": "help", "help": "show this help message and exit"},
+        {"name": "api_key", "flags": ["--api-key"], "mode": "value", "help": "signed account key (overrides REMEMBER_API_KEY and stored key)"},
+        {"name": "json", "flags": ["--json"], "mode": "constant", "constant": true, "help": "emit machine-readable results and errors"}
+      ]
+    },
+    "billing": {
+      "summary": "read remember.dev billing records",
+      "actions": [
+        {"name": "help", "flags": ["-h", "--help"], "mode": "help", "help": "show this help message and exit"},
+        {"name": "json", "flags": ["--json"], "mode": "constant", "constant": true, "help": "emit machine-readable results and errors"}
+      ],
+      "children": {
+        "status": {
+          "summary": "show balance and billing state",
+          "actions": [
+            {"name": "help", "flags": ["-h", "--help"], "mode": "help", "help": "show this help message and exit"},
+            {"name": "api_key", "flags": ["--api-key"], "mode": "value", "help": "signed account key (overrides REMEMBER_API_KEY and stored key)"},
+            {"name": "json", "flags": ["--json"], "mode": "constant", "constant": true, "help": "emit machine-readable results and errors"}
+          ]
+        },
+        "auto-top-up": {
+          "summary": "show auto top-up settings",
+          "actions": [
+            {"name": "help", "flags": ["-h", "--help"], "mode": "help", "help": "show this help message and exit"},
+            {"name": "api_key", "flags": ["--api-key"], "mode": "value", "help": "signed account key (overrides REMEMBER_API_KEY and stored key)"},
+            {"name": "json", "flags": ["--json"], "mode": "constant", "constant": true, "help": "emit machine-readable results and errors"}
+          ]
+        },
+        "grants": {
+          "summary": "list credit grants",
+          "actions": [
+            {"name": "help", "flags": ["-h", "--help"], "mode": "help", "help": "show this help message and exit"},
+            {"name": "api_key", "flags": ["--api-key"], "mode": "value", "help": "signed account key (overrides REMEMBER_API_KEY and stored key)"},
+            {"name": "json", "flags": ["--json"], "mode": "constant", "constant": true, "help": "emit machine-readable results and errors"}
+          ]
+        },
+        "statements": {
+          "summary": "list published statements",
+          "actions": [
+            {"name": "help", "flags": ["-h", "--help"], "mode": "help", "help": "show this help message and exit"},
+            {"name": "api_key", "flags": ["--api-key"], "mode": "value", "help": "signed account key (overrides REMEMBER_API_KEY and stored key)"},
+            {"name": "json", "flags": ["--json"], "mode": "constant", "constant": true, "help": "emit machine-readable results and errors"}
+          ]
+        },
+        "ledger": {
+          "summary": "list ledger entries",
+          "actions": [
+            {"name": "help", "flags": ["-h", "--help"], "mode": "help", "help": "show this help message and exit"},
+            {"name": "api_key", "flags": ["--api-key"], "mode": "value", "help": "signed account key (overrides REMEMBER_API_KEY and stored key)"},
+            {"name": "json", "flags": ["--json"], "mode": "constant", "constant": true, "help": "emit machine-readable results and errors"},
+            {"name": "limit", "flags": ["--limit"], "mode": "value", "type": "integer", "default": 50, "help": "number of entries (1\u2013200)"}
+          ]
+        },
+        "purchase-options": {
+          "summary": "show current credit purchase options",
+          "actions": [
+            {"name": "help", "flags": ["-h", "--help"], "mode": "help", "help": "show this help message and exit"},
+            {"name": "api_key", "flags": ["--api-key"], "mode": "value", "help": "signed account key (overrides REMEMBER_API_KEY and stored key)"},
+            {"name": "json", "flags": ["--json"], "mode": "constant", "constant": true, "help": "emit machine-readable results and errors"},
+            {"name": "currency", "flags": ["--currency"], "mode": "value", "choices": ["eur", "usd"]}
+          ]
+        },
+        "statement": {
+          "summary": "show one published statement",
+          "actions": [
+            {"name": "help", "flags": ["-h", "--help"], "mode": "help", "help": "show this help message and exit"},
+            {"name": "api_key", "flags": ["--api-key"], "mode": "value", "help": "signed account key (overrides REMEMBER_API_KEY and stored key)"},
+            {"name": "json", "flags": ["--json"], "mode": "constant", "constant": true, "help": "emit machine-readable results and errors"},
+            {"name": "statement_id", "flags": [], "mode": "value", "required": true, "metavar": "STATEMENT_ID"}
+          ]
+        }
+      },
+      "subcommandDestination": "billing_command"
+    },
+    "spend": {
+      "summary": "inspect deployment spend safety",
+      "actions": [
+        {"name": "help", "flags": ["-h", "--help"], "mode": "help", "help": "show this help message and exit"},
+        {"name": "json", "flags": ["--json"], "mode": "constant", "constant": true, "help": "emit machine-readable results and errors"}
+      ],
+      "children": {
+        "gate": {
+          "summary": "show dispatch admission and headroom",
+          "actions": [
+            {"name": "help", "flags": ["-h", "--help"], "mode": "help", "help": "show this help message and exit"},
+            {"name": "api_key", "flags": ["--api-key"], "mode": "value", "help": "signed account key (overrides REMEMBER_API_KEY and stored key)"},
+            {"name": "json", "flags": ["--json"], "mode": "constant", "constant": true, "help": "emit machine-readable results and errors"},
+            {"name": "deployment_id", "flags": [], "mode": "value", "required": true, "metavar": "DEPLOYMENT_ID"}
+          ]
+        },
+        "usage": {
+          "summary": "show spend estimates and settlement adjustments",
+          "actions": [
+            {"name": "help", "flags": ["-h", "--help"], "mode": "help", "help": "show this help message and exit"},
+            {"name": "api_key", "flags": ["--api-key"], "mode": "value", "help": "signed account key (overrides REMEMBER_API_KEY and stored key)"},
+            {"name": "json", "flags": ["--json"], "mode": "constant", "constant": true, "help": "emit machine-readable results and errors"},
+            {"name": "deployment_id", "flags": [], "mode": "value", "required": true, "metavar": "DEPLOYMENT_ID"}
+          ]
+        }
+      },
+      "subcommandDestination": "spend_command"
+    },
+    "mount-sessions": {
+      "summary": "manage remember.dev mount sessions",
+      "actions": [
+        {"name": "help", "flags": ["-h", "--help"], "mode": "help", "help": "show this help message and exit"},
+        {"name": "json", "flags": ["--json"], "mode": "constant", "constant": true, "help": "emit machine-readable results and errors"}
+      ],
+      "children": {
+        "create": {
+          "summary": "create a session and print its one-time ticket",
+          "actions": [
+            {"name": "help", "flags": ["-h", "--help"], "mode": "help", "help": "show this help message and exit"},
+            {"name": "api_key", "flags": ["--api-key"], "mode": "value", "help": "signed account key (overrides REMEMBER_API_KEY and stored key)"},
+            {"name": "json", "flags": ["--json"], "mode": "constant", "constant": true, "help": "emit machine-readable results and errors"},
+            {"name": "project_id", "flags": [], "mode": "value", "required": true, "metavar": "PROJECT_ID"},
+            {"name": "idempotency_key", "flags": ["--idempotency-key"], "mode": "value", "required": true, "metavar": "KEY"}
+          ]
+        },
+        "show": {
+          "summary": "show session metadata",
+          "actions": [
+            {"name": "help", "flags": ["-h", "--help"], "mode": "help", "help": "show this help message and exit"},
+            {"name": "api_key", "flags": ["--api-key"], "mode": "value", "help": "signed account key (overrides REMEMBER_API_KEY and stored key)"},
+            {"name": "json", "flags": ["--json"], "mode": "constant", "constant": true, "help": "emit machine-readable results and errors"},
+            {"name": "session_id", "flags": [], "mode": "value", "required": true, "metavar": "SESSION_ID"}
+          ]
+        },
+        "close": {
+          "summary": "close a session",
+          "actions": [
+            {"name": "help", "flags": ["-h", "--help"], "mode": "help", "help": "show this help message and exit"},
+            {"name": "api_key", "flags": ["--api-key"], "mode": "value", "help": "signed account key (overrides REMEMBER_API_KEY and stored key)"},
+            {"name": "json", "flags": ["--json"], "mode": "constant", "constant": true, "help": "emit machine-readable results and errors"},
+            {"name": "session_id", "flags": [], "mode": "value", "required": true, "metavar": "SESSION_ID"}
+          ]
+        }
+      },
+      "subcommandDestination": "mount_session_command"
     }
   },
   "subcommandDestination": "command"
