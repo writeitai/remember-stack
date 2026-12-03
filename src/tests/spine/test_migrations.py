@@ -3264,6 +3264,65 @@ def test_d166_slice2_revisions_retry_behind_a_merge_without_deadlock(
         )
 
 
+@pytest.mark.parametrize(
+    ("start", "target"), [("p9_65_0086", "p9_66_0087"), ("p9_66_0087", "p9_65_0086")]
+)
+def test_p9_66_0087_takes_the_generations_table_before_the_verdicts(
+    start: str, target: str
+) -> None:
+    """§8.4, §12: both directions of ``p9_66_0087`` lock the generations table
+    before the verdicts table, the order inspect reads them in. A reader that
+    read the generations table delays the revision, which then holds no
+    verdicts lock, so the reader reads the verdicts and commits with no
+    ``40P01``, and the revision completes."""
+    database_url = _database_url()
+    config = Config()
+    config.set_main_option("script_location", str(_VERSIONS.parent))
+    config.set_main_option("sqlalchemy.url", database_url)
+    reset_database(config=config)
+    command.upgrade(config=config, revision=start)
+    config.set_main_option("migration_lock_timeout_seconds", "30")
+    engine = create_engine(database_url)
+    waiting = text("""
+        SELECT EXISTS (
+            SELECT 1 FROM pg_locks
+            WHERE relation = CAST('public.identity_convergence_generations' AS regclass)
+              AND mode = 'AccessExclusiveLock' AND NOT granted
+              AND :reader = ANY(pg_blocking_pids(pid))
+        )
+    """)
+    migrate = command.upgrade if target > start else command.downgrade
+    try:
+        with (
+            ThreadPoolExecutor(max_workers=1) as executor,
+            engine.connect() as reader,
+            engine.connect() as observer,
+        ):
+            reader_pid = reader.exec_driver_sql("SELECT pg_backend_pid()").scalar_one()
+            reader.exec_driver_sql("SET lock_timeout = '10s'")
+            # inspect's order: the requests, the generations, then the verdicts
+            reader.execute(text("SELECT count(*) FROM identity_check_requests"))
+            reader.execute(
+                text("SELECT count(*) FROM identity_convergence_generations")
+            )
+            pending = executor.submit(migrate, config=config, revision=target)
+            deadline = monotonic() + 10
+            while not observer.execute(waiting, {"reader": reader_pid}).scalar_one():
+                assert not pending.done(), pending.exception()
+                assert monotonic() < deadline, "the revision never waited"
+                sleep(0.01)
+            reader.execute(text("SELECT count(*) FROM identity_pair_verdicts"))
+            reader.commit()
+            pending.result(timeout=60)
+        assert _head_revision(database_url=database_url) == target
+    finally:
+        engine.dispose()
+        reset_database(config=_alembic_config(database_url=database_url))
+        command.upgrade(
+            config=_alembic_config(database_url=database_url), revision="head"
+        )
+
+
 def test_d166_a_previous_release_worker_keeps_working_on_the_head_schema() -> None:
     """§8.4, §15 item 16 (D160 expand-only): after upgrading to head, the
     statements slice 1 issued still succeed: its verdict upsert without the

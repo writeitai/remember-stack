@@ -9,11 +9,12 @@ columns, which every check accepts.
 ``identity_convergence_generations.seeded_at`` becomes nullable: setup records
 the target generation before its seed and sets ``seeded_at`` when the seed
 completes. No generation row is deleted: the release that adds these columns
-bumps the convergence version, so its setup reseeds anyway. Only setup writes
-that table and no writer holds it while waiting for the verdicts table, so the
-second table closes no lock cycle.
+bumps the convergence version, so its setup reseeds anyway. Both directions
+take the generations table before the verdicts table, the order every identity
+transaction reads the two in (inspect, the merge transaction, the dry run and
+the apply statement), so the second table closes no lock cycle.
 
-The downgrade locks the verdicts table, then the generations table, deletes
+The downgrade locks the generations table, then the verdicts table, deletes
 the generation rows (a target with ``seeded_at`` NULL means nothing to the
 previous release), restores ``seeded_at NOT NULL`` and drops the outcome log.
 """
@@ -98,22 +99,23 @@ ALTER TABLE identity_pair_verdicts
 
 
 def upgrade() -> None:
-    """Add the outcome log, then make the seed completion time nullable."""
-    op.execute(_ADD_OUTCOME_LOG)
+    """Make the seed completion time nullable, then add the outcome log."""
     op.execute(
         "ALTER TABLE identity_convergence_generations"
         " ALTER COLUMN seeded_at DROP NOT NULL"
     )
+    op.execute(_ADD_OUTCOME_LOG)
     for target, (comment, _) in _COMMENTS.items():
         set_comment(target=target, comment=comment)
 
 
 def downgrade() -> None:
     """Forget the seed targets, restore ``NOT NULL`` and drop the outcome log."""
-    op.execute("LOCK TABLE public.identity_pair_verdicts IN ACCESS EXCLUSIVE MODE")
+    # the generations table first, as the upgrade (see the module docstring)
     op.execute(
         "LOCK TABLE public.identity_convergence_generations IN ACCESS EXCLUSIVE MODE"
     )
+    op.execute("LOCK TABLE public.identity_pair_verdicts IN ACCESS EXCLUSIVE MODE")
     op.execute("DELETE FROM identity_convergence_generations")
     op.execute(
         "ALTER TABLE identity_convergence_generations"

@@ -2152,9 +2152,9 @@ class IdentityConvergence:
     ) -> StarStatus:
         """One merge transaction (§8.2): re-check, guard, merge, record, queue, refresh.
 
-        Under the identity-epoch exclusive lock it locks the two roots, then
-        the pair's verdict row ``FOR UPDATE`` (the §12 order), and re-reads
-        the target generation: a run that is no longer of the target skips
+        Under the identity-epoch exclusive lock it re-reads the target
+        generation, then locks the two roots and the pair's verdict row ``FOR
+        UPDATE`` (the §12 order): a run that is no longer of the target skips
         the pair and writes nothing, no outcome included. Setup publishes a
         new target under the same epoch, so the target this transaction read
         stays the target until it commits. A verdict row that is no longer the one
@@ -2191,6 +2191,13 @@ class IdentityConvergence:
                 connection.execute(
                     LOCK_IDENTITY_EXCLUSIVE, {"key": f"{deployment_id}:identity-epoch"}
                 )
+                # the target, stable under the epoch; read before the verdict
+                # row, the table order of §12
+                target = connection.execute(
+                    _SELECT_TARGET_GENERATION, {"deployment_id": deployment_id}
+                ).scalar_one_or_none()
+                if target != self._generation:
+                    return "skipped"
                 # the two rows in id order FOR NO KEY UPDATE, the lock
                 # apply_merge takes too, then the verdict row (§8.2 step 2, §12)
                 rows = {
@@ -2208,12 +2215,7 @@ class IdentityConvergence:
                     .mappings()
                     .first()
                 )
-                target = connection.execute(
-                    _SELECT_TARGET_GENERATION, {"deployment_id": deployment_id}
-                ).scalar_one_or_none()
-                if target != self._generation or not _fence_holds(
-                    row=seen, verdict=verdict
-                ):
+                if not _fence_holds(row=seen, verdict=verdict):
                     return "skipped"
                 low_row, high_row = rows.get(key[0]), rows.get(key[1])
                 if (
@@ -2349,7 +2351,9 @@ class IdentityConvergence:
         one fenced ``UPDATE`` of its verdict row in its own short transaction,
         a compare-and-set on the four fields the merge transaction uses whose
         predicate also requires this run's generation to be the target, so a
-        dry run that stopped being of the target writes nothing. A guarded
+        dry run that stopped being of the target writes nothing; the
+        transaction reads the target first (the §12 table order) and skips
+        the pair on a mismatch. A guarded
         evaluation records ``guard_refused`` or ``would_merge`` and reaches
         the pair; a stale root or hash, or a standing cannot-link, records
         ``no_action`` and leaves it unreached. The budget is checked before
@@ -2365,6 +2369,13 @@ class IdentityConvergence:
                 return
             verdict = state.candidates[key]
             with self._engine.begin() as connection:
+                # the target before the verdict row, the table order of §12
+                target = connection.execute(
+                    _SELECT_TARGET_GENERATION, {"deployment_id": deployment_id}
+                ).scalar_one_or_none()
+                if target != self._generation:
+                    state.reached.discard(key)
+                    continue
                 roots = _load_roots(
                     connection=connection,
                     deployment_id=deployment_id,

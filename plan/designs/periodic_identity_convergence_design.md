@@ -270,7 +270,7 @@ enforced where a run's work takes effect:
   (`EXISTS … WHERE generation = :own_generation` in each); a run whose generation
   stopped being the target completes, backs off and writes no verdict.
 - **Merges.** Each merge transaction (§8.2) re-reads the target while it holds the
-  identity epoch exclusive, after its entity and verdict-row locks, and on a mismatch
+  identity epoch exclusive, before its entity and verdict-row locks, and on a mismatch
   skips the pair, unreached and writing no outcome. Setup publishes a new target only
   under the same exclusive epoch (§9), so the target a merge transaction read stays the
   target until it commits: an old-generation merge cannot commit after a new target is
@@ -897,14 +897,14 @@ Each merge is one transaction:
    `READ COMMITTED` whatever the engine's default: under `REPEATABLE READ` the lock's
    own statement would take the snapshot before waiting, and step 2 would read the
    target a publish replaced meanwhile.
-2. Lock both entities `ORDER BY entity_id FOR NO KEY UPDATE` (a merge rewrites `status`
-   and `merged_into`, not a key column, so foreign-key inserts holding `FOR KEY SHARE`
-   are not blocked; see the `entities` row lock in
+2. Re-read the recorded target generation (§4.1; before the verdict row, the §12 table
+   order), then lock both entities `ORDER BY entity_id FOR NO KEY UPDATE` (a merge
+   rewrites `status` and `merged_into`, not a key column, so foreign-key inserts holding
+   `FOR KEY SHARE` are not blocked; see the `entities` row lock in
    [bounded profile convergence](bounded_profile_convergence_design.md)), then the
-   pair's `identity_pair_verdicts` row `FOR UPDATE`, then re-read the recorded target
-   generation (§4.1). The pair is skipped **writing nothing**, not even `no_action`,
-   when the target is no longer this run's generation (the outcome belongs to a run of
-   the target), or when the verdict row is no longer the one the merge phase read —
+   pair's `identity_pair_verdicts` row `FOR UPDATE`. The pair is skipped **writing
+   nothing**, not even `no_action`, when the target is no longer this run's generation
+   (the outcome belongs to a run of the target), or when the verdict row is no longer the one the merge phase read —
    its `decided_at`, `state_hash`, `outcome` and `outcome_at` (an overlapping run may
    have replaced the verdict or recorded an outcome, even the same one). Otherwise it
    requires both entities to be active roots with the verdict's `embedding_text_hash`
@@ -1162,9 +1162,10 @@ with the live writers, which take `resolution_exclusions`, `merge_events` and
    validated (existing rows hold NULL, which every check accepts); and
    `identity_convergence_generations.seeded_at` becomes nullable (§9). No generation row
    is deleted: the release bumps `IDENTITY_CONVERGENCE_VERSION`, so setup reseeds anyway.
-   Only setup writes the generations table, so this second table closes no cycle. The
-   downgrade locks the verdicts table, then the generations table, deletes the
-   generation rows (a NULL `seeded_at` means nothing to the previous release), restores
+   Both directions take the generations table before the verdicts table, the order
+   every identity transaction reads the two in (§12), so this second table closes no
+   cycle. The downgrade locks the generations table, then the verdicts table, deletes
+   the generation rows (a NULL `seeded_at` means nothing to the previous release), restores
    `seeded_at NOT NULL` and drops the outcome log.
 2. `p9_67_0088` — `identity_check_requests.outage_backoffs smallint NOT NULL DEFAULT 0`
    (metadata only). A previous-release upsert does not reset it.
@@ -1405,7 +1406,10 @@ kind, including `guard_merged` and current `guard_refused` pairs by guard.
   rows in pair order (the apply statement's lock of the existing rows, then its
   upsert; the merge transaction's lock and outcome write); review and exclusion rows in key order. Setup's publish then writes
   only the generation row, which a merge transaction reads without a row lock, so the
-  two serialize on the epoch alone. This is a **row**-grain order; at table grain the
+  two serialize on the epoch alone. At table grain every identity transaction that
+  reads both reads `identity_convergence_generations` before `identity_pair_verdicts`
+  (inspect, the merge transaction, the dry run, the apply statement), the order
+  `p9_66_0087` locks them in both directions. This is a **row**-grain order; at table grain the
   writers differ (a merge reads exclusions before inserting its merge event, unmerge
   and forget take merge events first), which is safe because their table modes do not
   conflict, but is why each identity revision alters one hot table (§8.4). Forget's
