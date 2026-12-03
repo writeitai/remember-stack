@@ -112,31 +112,54 @@ them one pair at a time:
    sees each record's names, profile, eight salient facts, a few source
    sentences, and those salient facts that link the two records.
 4. **Remember the verdict.** Verdicts are stored per pair together with both
-   profiles' content hashes, both records' sets of spellings, the model and
-   the question version. A pair is asked again, the next time either record
+   profiles' content hashes, both records' sets of spellings, the Jev release
+   and the question version. A pair is asked again, the next time either record
    is checked, when one of those changes. An answer is recorded only if both
    profiles are still the ones it was given on. A new source sentence is shown
    to Jev at the pair's next question. An unchanged pair costs nothing however
    often the job runs.
-5. **Act conservatively.** A confident `different` (probability at least
-   0.90) records a permanent "not the same" link, and the pair is never
-   proposed again. A confident `same` (at least 0.95) becomes a merge
-   proposal in the review queue. Anything else waits until either entity's
-   profile or spellings change.
+5. **Act on the verdict.** Every verdict the job applies records its
+   **outcome** on the pair. Nothing waits for anyone to review it:
+   - A confident `different` (probability at least 0.90) records a "not the
+     same" link (`pair_different`). The link stands while its verdict does:
+     the pair is not nominated again until either entity's profile changes,
+     or the threshold, the Jev release, the question or what Jev is shown
+     changes.
+   - A confident `same` (probability at least 0.95) is merge-worthy. With
+     automatic merging on, the two entities merge (`merged`) unless a guard
+     stops it (below). With automatic merging off, the default, the pair is
+     recorded as `would_merge` and nothing merges.
+   - Anything else records `no_action` and waits until either entity's
+     profile or spellings change.
+
+**Guards.** Two guards protect large, established entities. The hub guard
+stops a merge when both entities, merged members included, are each mentioned
+in more than 3 documents (`REMEMBERSTACK_IDENTITY_HUB_DOCUMENT_CAP`). The closure guard stops it when
+both entities' merged groups already hold more than 50 entities
+(`REMEMBERSTACK_IDENTITY_MAX_CLOSURE_MEMBERS`). A pair a guard stops still
+merges when `REMEMBERSTACK_IDENTITY_GUARDED_MERGE_ACCEPT` is set and the
+pair's probability of `same` reaches it (`guard_merged`; `would_merge` with
+automatic merging off). That setting is unset by default, so every pair a
+guard stops stays separate and is recorded as `guard_refused`.
 
 A merge, when applied, is a redirect from the absorbed entity to the
-survivor, stored with a snapshot of the state before the merge. Undoing it
-replays that snapshot. Nothing is overwritten. Merges are never chained: two
-entities merge only on a direct `same` verdict between them.
+survivor, stored with a snapshot of the state before the merge. Nothing is
+overwritten, so a merge can be undone by replaying that snapshot; no command
+undoes a merge yet. Merges are never chained: two entities merge only on a direct
+`same` verdict between them. In one run, each group of connected
+merge-worthy pairs gets at most one merge: its oldest entity absorbs the
+candidate with the highest probability, and the rest wait for a later run.
 
 <Callout type="note">
 
-Automatic merging is off (`REMEMBERSTACK_IDENTITY_AUTO_MERGE_ENABLED=false`):
-every confident `same` becomes a proposal and no stored identity changes. There
-is no user-facing command to review proposals yet. Turning automatic merging on
-is not recommended in this release, because the merged entities' facts are not
-yet consolidated: duplicate facts from both sides would stay visible under the
-survivor.
+Automatic merging is off (`REMEMBERSTACK_IDENTITY_AUTO_MERGE_ENABLED=false`),
+so the job runs as a dry run: it asks Jev, records "not the same" links, and
+records each merge-worthy pair as `would_merge` or `guard_refused`, but it
+changes no entity and applies no merge. Turning automatic merging on is not
+recommended in this release, because the merged entities' facts are not yet
+consolidated: duplicate facts from both sides would stay visible under the
+survivor. No command lists merges, undoes a merge or records your own
+decision on a pair yet.
 
 </Callout>
 
@@ -146,8 +169,11 @@ with `REMEMBERSTACK_IDENTITY_ASK_BOTH_ORDERS` (one per record order); an
 unchanged pair costs none. In practice the calls follow the profiles that
 change: one ingested document that adds facts about 50 entities asks at most
 15 questions for each of them the first time, and only the questions whose
-profiles changed afterwards. The job's calls are metered with the rest of the
-pipeline under the `identity_pair_jev` tier.
+profiles changed afterwards. Changing a setting that decides how pairs are
+nominated, asked or judged makes `setup` check every entity once; Jev is asked
+again only for pairs whose question changed, for example after a change of Jev
+release. The job's calls are metered with
+the rest of the pipeline under the `identity_pair_jev` tier.
 See [operating the pipeline](/docs/self-hosting/operating#identity-convergence)
 for running it on demand and reading its state, and
 [configuration](/docs/reference/configuration#identity-convergence) for its

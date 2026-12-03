@@ -50,18 +50,31 @@ settings:
 | `REMEMBERSTACK_FACT_CONFIDENCE_FLOOR` | `0.75` | Below this confidence the adjudicator does not replace or contradict anything: the new statement and the existing fact are both kept. |
 
 The `jev` engine has its own settings. [Identity
-convergence](/docs/concepts/entities#merges-and-reversibility) asks Jev with
-the same settings whichever fact engine is selected, so they apply to it even
-with the `prompt` engine:
+convergence](/docs/concepts/entities#merges-and-reversibility) asks Jev
+through the same route, key, address and timeout whichever fact engine is
+selected, so those apply to it even with the `prompt` engine. Because of
+that, the engine checks the route when it starts and refuses to start if
+identity convergence could not use it (see the key row below, the ZDR rules
+under [Jev through OpenRouter](#jev-through-openrouter), and
+[operating the pipeline](/docs/self-hosting/operating#the-engine-checks-the-route-at-start)):
 
 | Variable | Default |
 |---|---|
 | `REMEMBERSTACK_TYPESAFE_ROUTE` | `openrouter`: Jev is called through OpenRouter with your OpenRouter key (see below). Set `typesafe` to call TypeSafe's own API instead. |
-| `REMEMBERSTACK_TYPESAFE_API_KEY` | none (required only on the `typesafe` route, by the `jev` engine and by identity convergence; the fact workers refuse to start without it there, and identity convergence runs fail without it) |
-| `REMEMBERSTACK_TYPESAFE_MODEL` | `jev-latest` |
+| `REMEMBERSTACK_TYPESAFE_API_KEY` | none (required on the `typesafe` route whichever fact engine is selected; without it the engine refuses to start there) |
+| `REMEMBERSTACK_TYPESAFE_MODEL` | `jev-latest`, for fact adjudication only |
 | `REMEMBERSTACK_TYPESAFE_BASE_URL` | `https://api.typesafe.ai/v1` |
 | `REMEMBERSTACK_TYPESAFE_TIMEOUT_S` | `30.0` |
 | `REMEMBERSTACK_FACT_FALLBACK_TO_PROMPT` | `false`. When `true`, a failed TypeSafe call falls back to the `prompt` engine instead of failing the work item. |
+
+Identity convergence does not use `REMEMBERSTACK_TYPESAFE_MODEL`. It asks a
+pinned release, `REMEMBERSTACK_IDENTITY_JEV_RELEASE` (default `jev-1.14`),
+which it sends as `typesafe/jev-1.14` on the `openrouter` route and as
+`jev-1.14.0` on the `typesafe` route. The engine refuses to start when that
+setting is not of the form `jev-<major>.<minor>`. If the route answers that it
+does not know the model, identity checks wait with the code
+`identity_jev_model_unknown` and resume by themselves once the route serves
+the release.
 
 ### Jev through OpenRouter
 
@@ -85,10 +98,11 @@ cannot be held to zero data retention, refuses a
 (the default, `https://openrouter.ai/api/v1`, is fine; `provider.zdr` binds
 only OpenRouter), and refuses the OpenAI Decisions backup
 below, because it would send the same content outside OpenRouter; keep
-`REMEMBERSTACK_TYPESAFE_BACKUP=none`. Identity convergence follows the same ZDR
-rules whichever fact engine is selected: with ZDR on, it refuses the direct
-`typesafe` route and its runs fail until the route is `openrouter`. It never
-uses the backup.
+`REMEMBERSTACK_TYPESAFE_BACKUP=none`. Because identity convergence asks Jev
+whichever fact engine is selected, the route and base-URL refusals apply with
+the `prompt` engine too: with ZDR on, the engine does not start on the direct
+`typesafe` route or with a base URL outside OpenRouter. Identity convergence
+never uses the backup.
 
 The request flag alone does not guarantee strict zero retention. OpenRouter
 combines `zdr: true` with your account's policy (or the policy of the

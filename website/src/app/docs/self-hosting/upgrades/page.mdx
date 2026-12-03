@@ -34,7 +34,17 @@ The `setup` service runs before the API and workers every time you run
 3. installs any assured operations and example saved queries the release adds;
 4. checks that the embedding model still matches the stored vectors, then
    re-publishes the search channels, rebuilding entity profile vectors
-   when needed.
+   when needed;
+5. prepares [identity convergence](/docs/self-hosting/operating#identity-convergence):
+   retires any identity review item an earlier release left pending,
+   schedules a run when identity checks are queued, and, when the identity
+   settings generation changed, queues every entity for one check
+   ([settings generations](/docs/self-hosting/operating#settings-generations)).
+
+Like the API and the workers, `setup` refuses to start when identity
+convergence could not reach Jev through the deployment's System One route,
+whatever the fact engine
+([the checks](/docs/self-hosting/operating#the-engine-checks-the-route-at-start)).
 
 The API and the workers start only after `setup` exits successfully. The
 migration session waits up to three seconds per lock by default, and retries
