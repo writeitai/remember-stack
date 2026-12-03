@@ -527,13 +527,13 @@
           "purpose": "truth_provenance"
         }
       ],
-      "schema_profile_digest": "1b29850c92cd3e04c30af7791178d9bc0c8b4d2322cf44c355169daecf63e26e",
-      "source_digest": "ee690d242cb1c5ed516705a1fe8d1ac90281241858642b69d281408bb5b8f1c4"
+      "schema_profile_digest": "c1d191d4ee9804eb9d5649aa42cadb85d5f35688712c3729a6c261abc4ab83e3",
+      "source_digest": "96e16e2b11377217067537bfcef93df09a1e62da2843d6b3b9796f7d05ce92b0"
     },
     "contract": "rememberstack.managed_storage_profile.v1",
     "managed_runtime_source_digest": "6666666666666666666666666666666666666666666666666666666666666666",
     "mapping": {
-      "classification_digest": "4dce105a9a7d8b56e69724a908cbecadec844f913c0285997f3a3a5d7c9123a4",
+      "classification_digest": "df868827eb292ea685ccbf539c70da14d59914a910d8224c59fe985a533ab036",
       "contract": "rememberstack.storage_mapping.v1",
       "rules": [
         {
@@ -1177,31 +1177,31 @@
     "native": {
       "clock_error_us": "1000",
       "clock_profile_digest": "5555555555555555555555555555555555555555555555555555555555555555",
-      "profile_digest": "26eb67f8e7fe37cc1f5eec5b8ee5cd58f77181cfc741a6e85d36ef90f5528b42",
+      "profile_digest": "6c719a79547156d10b6f5883cf0542a09972aeb28374daa08d5798d72175a5d6",
       "release_margin_us": 500000,
-      "schema_digest": "b576b7cc97d2f47b1d178ba931b1d36c6837b53352cb0855f54385cce01b9163",
-      "schema_profile_digest": "1b29850c92cd3e04c30af7791178d9bc0c8b4d2322cf44c355169daecf63e26e",
-      "source_digest": "ee690d242cb1c5ed516705a1fe8d1ac90281241858642b69d281408bb5b8f1c4",
+      "schema_digest": "7cbc76cd3fde30ec2d08564c4afaa26aa2b3cb7e6a15b81fc610642ffa7b5060",
+      "schema_profile_digest": "c1d191d4ee9804eb9d5649aa42cadb85d5f35688712c3729a6c261abc4ab83e3",
+      "source_digest": "96e16e2b11377217067537bfcef93df09a1e62da2843d6b3b9796f7d05ce92b0",
       "view_lifetime_ms": 30000
     },
     "provider_clock_profile_digest": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
     "provider_profile_digest": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
   },
   "request": {
-    "classification_digest": "4dce105a9a7d8b56e69724a908cbecadec844f913c0285997f3a3a5d7c9123a4",
+    "classification_digest": "df868827eb292ea685ccbf539c70da14d59914a910d8224c59fe985a533ab036",
     "contract": "rememberstack.storage_capture_request.v1",
     "cut_at_unix_us": "1800000000000000",
     "deployment_id": "00000000000000000000000000000001",
-    "native_capture_profile_digest": "26eb67f8e7fe37cc1f5eec5b8ee5cd58f77181cfc741a6e85d36ef90f5528b42",
-    "operator_mapping_digest": "835af60569bc21d31e0bfcef5eacef21c42a680cc5c86118a28bc75e54df49b7",
-    "schema_profile_digest": "1b29850c92cd3e04c30af7791178d9bc0c8b4d2322cf44c355169daecf63e26e",
+    "native_capture_profile_digest": "6c719a79547156d10b6f5883cf0542a09972aeb28374daa08d5798d72175a5d6",
+    "operator_mapping_digest": "d1a5e951e0366d0179c7bc54b565bbcafe0142af3a1f0b8a43c89d17358262a7",
+    "schema_profile_digest": "c1d191d4ee9804eb9d5649aa42cadb85d5f35688712c3729a6c261abc4ab83e3",
     "store_binding_digest": "50fe01daa1cae64852cf6628bcccaac1e966d1c7d7a190f425e05577bcde3fc7"
   },
   "schema": {
     "catalog": {
       "EXPECTED_CONSTRAINT_COUNTS": {
-        "c": 125,
-        "f": 155,
+        "c": 130,
+        "f": 157,
         "n": 684,
         "p": 90,
         "t": 7,
@@ -1350,6 +1350,7 @@
         "ix_forgets_source",
         "ix_grounding_claim",
         "ix_identity_check_requests_due",
+        "ix_identity_pair_verdicts_guard_refused",
         "ix_kae_claim_coordinate",
         "ix_kae_doc",
         "ix_kae_relation",
@@ -1369,6 +1370,7 @@
         "ix_mentions_deployment_chunk",
         "ix_mentions_doc",
         "ix_merge_absorbed",
+        "ix_merge_events_reversed_by",
         "ix_merge_survivor",
         "ix_merge_trigger",
         "ix_obsadjud_live",
@@ -1650,7 +1652,7 @@
       "template_public_testimony_currency_events",
       "testimony_currency_events"
     ],
-    "head": "p9_64_0085",
+    "head": "p9_70_0091",
     "migrations": {
       "__init__.py": "6c0a82ef11830b8d5cb49eac5ac1f0d2e967699377fab1cb34d751585c97366c",
       "p0_02_0001_extensions_enums.py": "d52a438d07c205fe7645249f286f1d7a8edde1215b0298cadc69d34eb999747d",
@@ -1737,7 +1739,13 @@
       "p9_61_0082_profile_salience_indexes_v2.py": "da3e8c376d11275edb5b5d5563abd148c18b49e35265cc8cd5091a0926052914",
       "p9_62_0083_meter_v4.py": "f17175c8ed36f7a8e6f97e269290274bea288edf1db5742041d33480626a9cbc",
       "p9_63_0084_identity_convergence.py": "34379a69ea78345b05e79db2b747accafcc58b635a5e114aac9b2be0ffd2139b",
-      "p9_64_0085_document_bindings_entity_index.py": "3aa5fb1914854d015e7ed94528cb58dfe30b916c2182ec409a69765a15202bdb"
+      "p9_64_0085_document_bindings_entity_index.py": "3aa5fb1914854d015e7ed94528cb58dfe30b916c2182ec409a69765a15202bdb",
+      "p9_65_0086_exclusion_principal.py": "3d7a19f5724d368d564cdb83a586a150c668bf30be1e75ae93e3624c8fedfd84",
+      "p9_66_0087_merge_event_principal_and_order.py": "f083106fcca40bbc5e9163b6543962b83ab79eac4f1af2f519b9dacc78fc3fe2",
+      "p9_67_0088_identity_verdict_outcomes.py": "f7d613ee206ebcc1e14e945b8ce15bf1a9de19a30704b32f687f7a16b9f73352",
+      "p9_68_0089_identity_outage_backoffs.py": "c9562aa2306aacbc3def4bf0dda8b22e36178b34b8b0d1aa4072fb1c470d30d9",
+      "p9_69_0090_identity_review_comments.py": "4529860bb2e7cc694212b2fc9be2c92610e4d634738ae237f24c45916d9be444",
+      "p9_70_0091_identity_outcome_indexes.py": "f988d35dd0d01e1d1d4ad9e34a9e8c8eaf76c85db4c05f9bda147571d03b43ad"
     },
     "records": {
       "NativeCatalogAcquisition": {
@@ -2473,7 +2481,7 @@
             "type": "string"
           },
           "schema_head": {
-            "const": "p9_64_0085",
+            "const": "p9_70_0091",
             "title": "Schema Head",
             "type": "string"
           },
