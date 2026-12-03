@@ -9207,7 +9207,8 @@ copy under the attempted lineage's prefix. [D159 stated limits](plan/designs/arc
 >   waits for consolidation, "fact consolidation after merges" in **Resolved**, and
 >   the D118/D126 consolidation amendments — no consolidation;
 > - *superseded:* the 2026-12-02 amendment's "Explicit cannot-links and merges record
->   the caller's `principal_id`" and "with the caller's principal" — no attribution;
+>   the caller's `principal_id`" and the entry's "with the caller's principal" — no
+>   attribution;
 > - *superseded:* the 2026-12-02 amendment's "Unmerge's fact consolidation reversal
 >   records steps a later decision changed" — nothing to reverse;
 > - *superseded:* a `keep_apart` "which reverses the merge that put the two named
