@@ -227,8 +227,11 @@ unmerges and decides merges must be reachable before it is the default.
   before a new protocol identity exists would break the frozen `full-v47` ingest pin.
   D167's recognition bindings (`document_binding_generation`, `resolver_version`,
   `t4_match_accept`, `entity_resolution`) are not part of this identity: D167 merges
-  only after this settle step and protocol identity exist (conservative recognition
-  plan, steps 2–3), and its WP-R.5 bumps the protocol once more to pin them.
+  only after this settle step and protocol identity exist (its
+  [dependency on D166](conservative_recognition.md#dependency-on-d166): recognition
+  mints when unsure and leaves late merges to this job, so its resolver cut needs the
+  job running and the settle step with its protocol identity in place), and its
+  WP-R.5 bumps the protocol once more to pin them.
 - Set the threshold defaults to the record's values (`guarded_merge_accept` only if the
   guarded stratum passed) and flip `auto_merge_enabled` to `true`, in the pull request
   that carries the calibration record or the one right after it, together with the
