@@ -3,8 +3,9 @@
 The candidate fixture `candidates.jsonl.gz` holds the pairs the identity
 question is calibrated on (design
 [§11](../../plan/designs/periodic_identity_convergence_design.md#11-calibration-d22)).
-It is checked in **unlabelled**: every pair has `"label": null` and an empty
-`labels` list. This file is the procedure that sets the labels. It must run
+It was first checked in unlabelled; the labels it now carries were set by this
+procedure on 2026-12-03 (results in [benchmarks/d166.md](../d166.md#labels)).
+This file is the procedure that sets the labels. It must run
 before the paid measurement is analysed, and it makes no Jev call.
 
 ## What a label means

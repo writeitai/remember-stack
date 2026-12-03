@@ -517,9 +517,24 @@ def test_similarity_band_by_nomination_source() -> None:
     )
 
 
-def test_checked_in_fixture_is_unlabelled_and_meets_the_minimums() -> None:
+def test_checked_in_fixture_is_labelled_and_meets_the_minimums() -> None:
     records = read_jsonl(path=FIXTURE)
-    assert all(record["label"] is None for record in records)
+    assert all(
+        record["label"] in {"same", "different", "ambiguous"} for record in records
+    )
+    labelled = [record for record in records if record["label"] != "ambiguous"]
+    for stratum, minimum_same, minimum_different in (
+        ("main", 150, 100),
+        ("guarded", 130, 60),
+    ):
+        in_stratum = [record for record in labelled if record["stratum"] == stratum]
+        assert sum(record["label"] == "same" for record in in_stratum) >= minimum_same
+        assert (
+            sum(record["label"] == "different" for record in in_stratum)
+            >= minimum_different
+        )
+    real = [record for record in records if record["source"]["kind"] == "store"]
+    assert all(len(record["labels"]) >= 2 for record in real)
     assert len({record["pair_id"] for record in records}) == len(records)
     main = [record for record in records if record["stratum"] == "main"]
     guarded = [record for record in records if record["stratum"] == "guarded"]
