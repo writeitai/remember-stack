@@ -6208,6 +6208,68 @@ def test_setup_publishes_its_target_only_after_a_merge_holding_the_epoch(
     assert _target(database_engine)[0] == newer.generation()
 
 
+def test_a_merge_waiting_on_a_publish_skips_under_a_repeatable_read_engine(
+    database_engine: Engine,
+) -> None:
+    """§4.1, §8.2 step 1: the merge transaction runs at READ COMMITTED whatever
+    the engine says. A publish holding the epoch with a new target makes the
+    merge transaction wait on the epoch; once the publish commits, the merge
+    re-reads the new target and skips: no merge event, no outcome, and the
+    requests stay queued. Under REPEATABLE READ the epoch statement would take
+    the snapshot before waiting and the merge would apply on the old target."""
+    world = _World(database_engine)
+    a = world.entity("Caroline")
+    b = world.entity("Carolina")
+    world.publish()
+    world.script.set("Caroline", "Carolina", _answer("same", 0.99))
+    world.job()  # records the target
+    repeatable = create_engine(database_engine.url, isolation_level="REPEATABLE READ")
+    job = IdentityConvergence(
+        engine=repeatable,
+        systemone=world.jev,
+        wire_model="typesafe/jev-1.14",
+        profile_refresher=world.refresher(),
+        embedding_model=_EMBED_MODEL,
+        settings=world.settings,
+    )
+    epoch_waiter = text(
+        "SELECT EXISTS (SELECT 1 FROM pg_locks"
+        " WHERE locktype = 'advisory' AND NOT granted)"
+    )
+    try:
+        with (
+            database_engine.connect() as publish,
+            ThreadPoolExecutor(max_workers=1) as pool,
+        ):
+            publish.execute(
+                text("SELECT pg_advisory_xact_lock(hashtextextended(:key, 0))"),
+                {"key": f"{_DEPLOYMENT}:identity-epoch"},
+            )
+            publish.execute(
+                text(
+                    "UPDATE identity_convergence_generations"
+                    " SET generation = 'a-newer-generation', seeded_at = NULL"
+                    " WHERE deployment_id = :d"
+                ),
+                {"d": _DEPLOYMENT},
+            )
+            running = pool.submit(
+                job.run, deployment_id=_DEPLOYMENT, meter=NoopCostMeter()
+            )
+            limit = time.monotonic() + 60.0
+            while not _count(database_engine, str(epoch_waiter)):
+                assert not running.done(), running.result()
+                assert time.monotonic() < limit, "the merge never waited on the epoch"
+                time.sleep(0.02)
+            publish.commit()
+            running.result(timeout=60)
+    finally:
+        repeatable.dispose()
+    assert world.merges() == []
+    assert world.outcome(a, b) == (None, None, None)
+    assert {a, b} <= set(world.requests())
+
+
 def test_no_target_row_or_a_mismatch_takes_no_batch_and_is_reported(
     database_engine: Engine, caplog: pytest.LogCaptureFixture
 ) -> None:

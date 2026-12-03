@@ -2156,7 +2156,13 @@ class IdentityConvergence:
 
         key = (verdict.low, verdict.high)
         try:
-            with self._engine.begin() as connection:
+            # READ COMMITTED whatever the engine's default: under REPEATABLE
+            # READ the epoch lock's own statement would take the snapshot
+            # before it waits, so the target re-read below would miss a
+            # target setup published while this transaction waited.
+            with self._engine.execution_options(
+                isolation_level="READ COMMITTED"
+            ).begin() as connection:
                 connection.execute(
                     LOCK_IDENTITY_EXCLUSIVE, {"key": f"{deployment_id}:identity-epoch"}
                 )
@@ -2938,7 +2944,10 @@ def prepare_identity_convergence(
         LOCK_IDENTITY_EXCLUSIVE,
     )
 
-    with engine.begin() as connection:
+    # READ COMMITTED, like the merge transaction it serializes with (§4.1)
+    with engine.execution_options(
+        isolation_level="READ COMMITTED"
+    ).begin() as connection:
         connection.execute(
             LOCK_IDENTITY_EXCLUSIVE, {"key": f"{deployment_id}:identity-epoch"}
         )

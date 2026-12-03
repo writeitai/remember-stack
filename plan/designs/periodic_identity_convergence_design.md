@@ -886,7 +886,10 @@ Each merge is one transaction:
 
 1. Take `{deployment}:identity-epoch` exclusive (as `apply_merge` does). Setup
    publishes a new target generation only under this lock (§9), so the target read in
-   step 2 stays the target until this transaction commits.
+   step 2 stays the target until this transaction commits. The transaction runs at
+   `READ COMMITTED` whatever the engine's default: under `REPEATABLE READ` the lock's
+   own statement would take the snapshot before waiting, and step 2 would read the
+   target a publish replaced meanwhile.
 2. Lock both entities `ORDER BY entity_id FOR NO KEY UPDATE` (a merge rewrites `status`
    and `merged_into`, not a key column, so foreign-key inserts holding `FOR KEY SHARE`
    are not blocked; see the `entities` row lock in
@@ -1202,7 +1205,7 @@ When the recorded generation differs from the current one, or its seed has not
 completed (`seeded_at IS NULL`), setup:
 
 1. records the current generation as the target, with `seeded_at` NULL, **before** the
-   first seed page, in its own transaction that first takes
+   first seed page, in its own `READ COMMITTED` transaction that first takes
    `{deployment}:identity-epoch` **exclusive**. The publish therefore waits for any
    merge transaction holding the epoch to commit, and no merge transaction reads the
    old target after it: every merge either commits wholly under the old target before
