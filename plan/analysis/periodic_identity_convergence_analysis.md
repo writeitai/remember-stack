@@ -3,7 +3,10 @@
 **Status:** analysis supporting [D166](../../decisions.md#d166-periodic-identity-convergence-decided-by-jev-with-a-pair-decision-log).
 Non-binding. The binding contract is
 [`periodic_identity_convergence_design.md`](../designs/periodic_identity_convergence_design.md).
-**Date:** 2026-11-30.
+**Date:** 2026-11-30. **Note, 2026-12-03:** the owner's simplification (§13) removed
+fact consolidation (§6's consolidation costs, §9's consolidation bullet, §11), principal
+attribution, the merge-order sequence and `keep_apart`'s automatic reversal (parts of
+§12). Those passages are kept as the record of what was weighed; the design is binding.
 **Scope:** post-hoc identity convergence only ("are these two existing entities one
 referent?"). Recognition — how a new mention is attached to an entity by the
 T0–T4 cascade in [`spine/resolver.py`](../../src/rememberstack/spine/resolver.py) — is
@@ -213,7 +216,7 @@ What Jev offers, verified against TypeSafe's public documentation on 2026-11-30
 9. Entity order is a calibration measurement with an explicit rule: above a stated
    order-flip tolerance, ask both orders and require agreement.
 10. After a merge, the survivor's facts are consolidated through the existing fact
-    adjudication, bounded and idempotent (§11).
+    adjudication, bounded and idempotent (§11). (Withdrawn 2026-12-03, §13.)
 
 ## 5. Alternatives considered
 
@@ -341,7 +344,7 @@ For comparison, one D164 document-wide pass on the measured shape costs no provi
 money but ~930–1,590 SQL statements and 17–20 s of WAN time, three times per version,
 and produces proposals that are 80 % wrong.
 
-**Fact consolidation (§11).** Each merge re-places the smaller side's current facts
+**Fact consolidation (§11; removed 2026-12-03, §13).** Each merge re-places the smaller side's current facts
 against the other side, one Jev call per incoming fact that has at least one nominated
 candidate (none otherwise). A D121 presentation with up to 20 candidate facts and
 their source claims is larger than an identity state: estimate **2,000–5,000 input
@@ -470,7 +473,8 @@ reported.
   step that runs convergence to completion after pipeline readiness and before
   answering, and its report checkpointed in the run. conv-42 is measured this way.
 - **Consolidation** changes which facts are current for a merged survivor (duplicates
-  fold, superseded states close), so the settle step waits for it too.
+  fold, superseded states close), so the settle step waits for it too. (Removed
+  2026-12-03, §13: the settle step waits for identity check requests only.)
 - **Reuse boundaries (CLAUDE.md Rule 4):** no extraction, Selection, Claimify,
   chunking, embedding-input-policy, normalizer or resolver identity changes. Active
   entities' profile inputs and vectors are unchanged. New paid work is Jev calls
@@ -500,9 +504,12 @@ reported.
    a speaker over 100 mentions, and two such fragments would otherwise both count as
    hubs and never auto-merge. A fragment confined to one document always passes; two
    entities each evidenced by several independent documents still go to review.
-7. **Fact consolidation after merges:** added (§11).
+7. **Fact consolidation after merges:** added (§11); removed again 2026-12-03 (§13).
 
 ## 11. What a merge leaves behind, and consolidation
+
+> **Removed 2026-12-03 (§13).** The design no longer consolidates; a merge is a
+> redirect (design §14). This section records what was found and weighed.
 
 ### 11.1 What happens today
 
@@ -560,6 +567,11 @@ The succession question is consolidation-only: adding it to streaming placement 
 change D126's generation and every fact application's key, a separate decision.
 
 ## 12. Autonomy amendment: alternatives (2026-12-02)
+
+> The 2026-12-03 simplification (§13) made several choices below moot: the principal
+> table, the merge-order sequence, `keep_apart`'s merge choice, and every consolidation
+> reversal alternative; and `human` now means "an explicit decision", with no
+> attribution. The rest still describe the binding design.
 
 The owner directed that identity be autonomous: no identity outcome waits for review
 ("Just ship it — no gates"). The amendment to the design and D166 weighed these
@@ -633,3 +645,53 @@ alternatives; each line names the choice and why.
   way to re-queue its item, and moving single applications back along the chain would
   also have to unwind windows; the case stays visible as `kept`.
 
+## 13. Simplification (2026-12-03)
+
+After the slice-2 design amendment (#722) merged, its post-merge review returned one
+ordering defect and four major consolidation defects. The owner then cut the scope.
+
+**What the review found.** (1) Setup published a new target generation without the
+identity epoch, so a merge transaction that had read the old target under the epoch
+could still commit a merge under superseded settings, for example after auto-merge was
+switched off; a reseed cannot undo a redirect. (2) Forgetting one document erased a
+fold's whole reversal transcript, so a later unmerge could not move a surviving
+document's evidence back and left it on the wrong entity. (3) When two reversals
+shortened the same fact's window, backoff could run the older one first; it recorded
+`kept` against the newer window, the newer one then restored an intermediate window,
+and the original was lost. (4) Dropping the consolidation table on downgrade destroyed
+the only record of how to undo folds already applied to the fact tables. (5) Moving all
+of a folded fact's applications removed the evidence links that belief-time queries
+need, so a query before the fold could see neither fact.
+
+**Why cut rather than fix.** Each of (2)–(5) needed new machinery — per-application
+erasure-aware provenance, an apply-order rule across backoff, a fenced and refusing
+downgrade, historical evidence associations — on top of a reversal contract already
+carrying frozen sides, side guards, chained-fold residuals and never-parking backoff.
+The harm consolidation repairs (duplicate or stale facts on a merged survivor) is real
+but unmeasured, and new evidence after a merge is already placed against the whole
+closure. Principal attribution and `merge_seq` were read by nothing outside
+consolidation and `keep_apart`'s automatic reversal, and that reversal made the engine
+guess which merge a caller wanted undone.
+
+**What changed.**
+
+- Fact consolidation is out of scope. The conv-42 evaluation decides whether it
+  returns; if it does, it returns as a non-reversible design and a new decision.
+- Explicit decisions are stored as `human` with no attribution; no `principal_id`
+  column, foreign key, check or header handling. Document-ingestion principals are
+  unaffected.
+- No `merge_seq`; merges are listed by `decided_at` for display.
+- `keep_apart` on two ids already in one closure is refused with `already_merged`,
+  listing the unreversed forward merges on the path between them; the caller unmerges
+  the one it chooses. Unmerge itself is unchanged.
+- Downgrades are plain; the concurrent-index revision keeps its online-only refusal,
+  and slice 1's downgrade refusal stays.
+- Setup publishes the target generation under the identity epoch held exclusive, and
+  the merge transaction re-reads the target under the epoch it holds through commit,
+  which closes (1).
+- The settle report's `remaining` is `{unparked, parked}` over identity check requests.
+
+The alternative of fixing (2)–(5) was rejected as the larger change with the smaller
+expected value; the alternative of keeping attribution "because it is cheap" was
+rejected because two refusing downgrades, a foreign key and a lock-order exception are
+not cheap and nothing reads the column.
