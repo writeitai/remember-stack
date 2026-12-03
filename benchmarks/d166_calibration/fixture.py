@@ -20,7 +20,7 @@ TYPESAFE_USD_PER_INPUT_TOKEN = Decimal("0.000000042")
 """TypeSafe's local price, as ``adapters/typesafe.py`` meters it; output is free."""
 
 BYTES_PER_TOKEN = 3
-"""Conservative bytes-per-token ratio for estimating JSON English input offline."""
+"""Typical bytes per token of JSON English text, for the expected spend only."""
 
 ORDERS = ("ab", "ba")
 
@@ -33,11 +33,14 @@ def read_jsonl(*, path: Path) -> list[dict[str, Any]]:
 
 
 def write_jsonl(*, path: Path, records: Iterable[Mapping[str, Any]]) -> None:
-    """Write records one per line, keys sorted, so the output is byte-stable."""
+    """Write records one per line, keys in insertion order.
+
+    Keys are never sorted: a rendered state must keep the engine renderer's
+    field order, because that order is part of the request Jev receives.
+    """
     path.parent.mkdir(parents=True, exist_ok=True)
     data = "".join(
-        json.dumps(record, sort_keys=True, ensure_ascii=False) + "\n"
-        for record in records
+        json.dumps(record, ensure_ascii=False) + "\n" for record in records
     ).encode("utf-8")
     if path.suffix == ".gz":
         data = gzip.compress(data, mtime=0)
@@ -217,47 +220,66 @@ def _by_pair(rows: Iterable[Mapping[str, Any]]) -> dict[str, Mapping[str, Any]]:
     return found
 
 
-# --- estimate -------------------------------------------------------------------
+# --- requests and estimate ------------------------------------------------------
 
 
-def estimated_tokens(*, state: Mapping[str, Any]) -> int:
-    """Input tokens of one identity call, estimated offline from its JSON size.
+def request_bytes(*, model: str, state: Mapping[str, Any]) -> bytes:
+    """The JSON body ``TypeSafeSystemOneClient`` posts for one identity call.
 
-    The request body is the state and the question; Jev's tokenizer is not
-    available offline, so this is ``ceil(bytes / BYTES_PER_TOKEN)``.
+    The same payload and encoding httpx uses for ``json=``: compact separators,
+    UTF-8, and the state's own key order.
     """
-    body = json.dumps(
-        {"state": state, "questions": identity_question()}, ensure_ascii=False
+    return json.dumps(
+        {"model": model, "state": dict(state), "questions": identity_question()},
+        ensure_ascii=False,
+        separators=(",", ":"),
+        allow_nan=False,
     ).encode("utf-8")
-    return math.ceil(len(body) / BYTES_PER_TOKEN)
 
 
-def estimate(*, records: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
-    """Jev calls and spend for asking every pair in both orders; no calls."""
-    tokens = sum(
-        estimated_tokens(state=record["states"][order])
+def states_digest(*, records: Sequence[Mapping[str, Any]]) -> str:
+    """SHA-256 of every pair id and its states, in order: what Jev is asked.
+
+    Labels are not part of it, so re-folding labels keeps an answers ledger
+    valid, while any change to a state invalidates it.
+    """
+    digest = hashlib.sha256()
+    for record in sorted(records, key=lambda r: r["pair_id"]):
+        line = json.dumps([record["pair_id"], record["states"]], ensure_ascii=False)
+        digest.update(line.encode("utf-8") + b"\n")
+    return digest.hexdigest()
+
+
+def estimate(*, records: Sequence[Mapping[str, Any]], model: str) -> dict[str, Any]:
+    """Jev calls and spend for asking every pair in both orders; no calls.
+
+    ``expected`` uses bytes / 3 tokens; ``reserved`` is the run's own
+    per-call upper bound (bytes / 2), which is what the budget must cover.
+    """
+    sizes = [
+        len(request_bytes(model=model, state=record["states"][order]))
         for record in records
         for order in ORDERS
-    )
-    calls = len(records) * len(ORDERS)
-    typesafe = tokens * TYPESAFE_USD_PER_INPUT_TOKEN
+    ]
+    expected = sum(math.ceil(size / BYTES_PER_TOKEN) for size in sizes)
+    reserved = sum(math.ceil(size / 2) for size in sizes)
     return {
         "pairs": len(records),
-        "calls": calls,
+        "calls": len(sizes),
         "remeasure_calls": 0,
-        "estimated_input_tokens": tokens,
-        "mean_input_tokens_per_call": round(tokens / calls) if calls else 0,
-        "typesafe_usd": f"{typesafe:.4f}",
-        "openrouter_usd": f"{typesafe:.4f}",
+        "model": model,
+        "expected_input_tokens": expected,
+        "reserved_input_tokens": reserved,
+        "expected_usd": f"{expected * TYPESAFE_USD_PER_INPUT_TOKEN:.4f}",
+        "reserved_usd": f"{reserved * TYPESAFE_USD_PER_INPUT_TOKEN:.4f}",
         "notes": [
             "Both orders are asked for every pair, so the ask_both_orders"
             " re-measure combines answers already collected: no extra calls.",
-            "Tokens are estimated as UTF-8 bytes / 3 of the state and question.",
-            "TypeSafe route: $0.042 per million input tokens, output free"
-            " (priced locally in adapters/typesafe.py).",
-            "OpenRouter route: no price list is checked in; OpenRouter's documented"
-            " /systemone example billed exactly TypeSafe's list price"
-            " (plan/analysis/systemone-via-openrouter-zdr-20261124.md), so the"
-            " same figure is shown. The run records OpenRouter's billed usage.cost.",
+            "TypeSafe direct route: $0.042 per million input tokens, output free"
+            " (priced locally in adapters/typesafe.py). Expected tokens are request"
+            " bytes / 3; the run reserves bytes / 2 per call before making it.",
+            "The OpenRouter route is not supported for the paid run: its charge is"
+            " known only from the response, so a budget cannot be enforced"
+            " before a call.",
         ],
     }

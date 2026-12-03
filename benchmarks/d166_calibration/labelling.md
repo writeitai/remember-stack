@@ -79,7 +79,10 @@ rationale that names the deciding evidence.
    how many disagreements were adjudicated, how many still wait for the
    adjudicator, and the label counts per stratum. A pair waiting for
    adjudication keeps `"label": null` and is not measured. Run it again after
-   the adjudicator finishes; it always starts from the labeller files.
+   the adjudicator finishes; it always starts from the labeller files. Run it
+   again, with the same files, after the fixture is rebuilt with `sample`:
+   real pairs keep their labels by `pair_id`, and synthetic pairs take their
+   labels from construction again.
 
 Record the labeller and adjudicator model ids and the agreement report in
 `benchmarks/d166.md` next to the run.

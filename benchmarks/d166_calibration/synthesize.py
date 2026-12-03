@@ -14,11 +14,22 @@ Main stratum:
 - hard positives (``same``): ``nickname``, ``possessive``, ``inflection``,
   ``abbreviation`` and ``thin_profile_fragment``.
 
-Guarded stratum (both records span more documents than ``hub_document_cap``):
-``established_same_name`` (two established records sharing a name, built as
-two different people or as one person's two halves) and
-``many_document_fragments`` (one person whose facts were split by document
-into two records under compatible names).
+Guarded stratum, built with both labels so that neither the number of facts,
+the facts the two records share nor their names give the label away:
+
+- ``established_same_name`` (hub guard: both records span more documents than
+  ``hub_document_cap``): two established records sharing a name, with five
+  to eight facts each, built as one person's two halves or as two people;
+- ``many_document_fragments`` (hub guard): a record with two to four facts
+  beside a fuller one, a fragment of the same person or of a namesake;
+- ``large_closure`` (closure guard: both closures hold more than
+  ``max_closure_members`` entities, each in at most three documents): two
+  records with many alias spellings and two to eight facts each.
+
+A ``same`` pair's two records draw their facts from one person, sharing
+anywhere from none to all of the smaller record's facts. A ``different``
+pair's records describe two namesakes who may share a hobby, a city or the
+speaker, so some facts can coincide.
 """
 
 from collections.abc import Callable
@@ -90,28 +101,32 @@ _ORG_WORDS = (
 )  # fmt: skip
 _WEEKDAYS = ("Monday", "Tuesday", "Wednesday", "Thursday", "Saturday")
 
-# (class, stratum, expected label, count): the plan's minimums are ≥ 150 `same`
-# and ≥ 100 hard `different` in the main stratum, ≥ 130 `same` and ≥ 60 hard
-# `different` in the guarded one, oversampled because real pairs may be few.
-_PLAN: tuple[tuple[str, str, str, int], ...] = (
-    ("same_first_name", "main", "different", 25),
-    ("same_name_other_role", "main", "different", 25),
-    ("family_member", "main", "different", 25),
-    ("nickname", "main", "same", 32),
-    ("possessive", "main", "same", 32),
-    ("inflection", "main", "same", 32),
-    ("abbreviation", "main", "same", 32),
-    ("thin_profile_fragment", "main", "same", 32),
-    ("established_same_name", "guarded", "different", 70),
-    ("established_same_name", "guarded", "same", 50),
-    ("many_document_fragments", "guarded", "same", 90),
+# (class, stratum, expected label, count, guard): the plan's minimums are
+# ≥ 150 `same` and ≥ 100 hard `different` in the main stratum, ≥ 130 `same` and
+# ≥ 60 hard `different` in the guarded one, oversampled because real pairs may
+# be few.
+_PLAN: tuple[tuple[str, str, str, int, str | None], ...] = (
+    ("same_first_name", "main", "different", 25, None),
+    ("same_name_other_role", "main", "different", 25, None),
+    ("family_member", "main", "different", 25, None),
+    ("nickname", "main", "same", 32, None),
+    ("possessive", "main", "same", 32, None),
+    ("inflection", "main", "same", 32, None),
+    ("abbreviation", "main", "same", 32, None),
+    ("thin_profile_fragment", "main", "same", 32, None),
+    ("established_same_name", "guarded", "different", 45, "hub"),
+    ("established_same_name", "guarded", "same", 45, "hub"),
+    ("many_document_fragments", "guarded", "different", 20, "hub"),
+    ("many_document_fragments", "guarded", "same", 50, "hub"),
+    ("large_closure", "guarded", "different", 30, "closure"),
+    ("large_closure", "guarded", "same", 40, "closure"),
 )
 
 
 def synthesize() -> list[dict[str, Any]]:
     """Every synthetic pair of the plan, in a fixed order."""
     records: list[dict[str, Any]] = []
-    for name, stratum, expected, count in _PLAN:
+    for name, stratum, expected, count, guard in _PLAN:
         build = _BUILDERS[name]
         for index in range(count):
             rng = Random(f"d166-calibration:{name}:{expected}:{index}")
@@ -119,21 +134,17 @@ def synthesize() -> list[dict[str, Any]]:
             if rng.random() < 0.5:  # neither side is always the fuller record
                 entity_a, entity_b = entity_b, entity_a
             state = render_state(entity_a=entity_a, entity_b=entity_b, linking=linking)
-            guarded = stratum == "guarded"
+            members, documents = _closure_sizes(rng, guard=guard)
             records.append(
                 {
                     "pair_id": f"synthetic:{name}:{expected}:{index:03d}",
                     "source": {"kind": "synthetic", "class": name},
                     "stratum": stratum,
-                    "guard": "hub" if guarded else None,
+                    "guard": guard,
                     "nominated_by": [],
                     "similarity_band": f"synthetic:{name}",
-                    "closure_members": [rng.randint(1, 4), rng.randint(1, 4)]
-                    if guarded
-                    else [1, 1],
-                    "closure_documents": [rng.randint(5, 24), rng.randint(5, 24)]
-                    if guarded
-                    else [rng.randint(1, 3), rng.randint(1, 2)],
+                    "closure_members": members,
+                    "closure_documents": documents,
                     "expected": expected,
                     "question_version": IDENTITY_PAIR_QUESTION_VERSION,
                     "renderer": IDENTITY_STATE_RENDERER_VERSION,
@@ -141,6 +152,24 @@ def synthesize() -> list[dict[str, Any]]:
                 }
             )
     return records
+
+
+def _closure_sizes(rng: Random, *, guard: str | None) -> tuple[list[int], list[int]]:
+    """Closure member and distinct-document counts that trip exactly ``guard``.
+
+    The defaults are ``hub_document_cap`` 3 and ``max_closure_members`` 50.
+    """
+    if guard == "hub":
+        return (
+            [rng.randint(1, 4), rng.randint(1, 4)],
+            [rng.randint(5, 24), rng.randint(5, 24)],
+        )
+    if guard == "closure":
+        return (
+            [rng.randint(51, 120), rng.randint(51, 120)],
+            [rng.randint(1, 3), rng.randint(1, 3)],
+        )
+    return [1, 1], [rng.randint(1, 3), rng.randint(1, 2)]
 
 
 # --- people and their facts ---------------------------------------------------
@@ -415,59 +444,92 @@ def _thin_profile_fragment(rng: Random, _: str) -> Built:
 
 
 def _established_same_name(rng: Random, expected: str) -> Built:
+    return _guarded(rng, expected, counts=((5, 8), (5, 8)), aliases=(1, 3), sessions=24)
+
+
+def _many_document_fragments(rng: Random, expected: str) -> Built:
+    return _guarded(rng, expected, counts=((2, 4), (4, 8)), aliases=(1, 3), sessions=24)
+
+
+def _large_closure(rng: Random, expected: str) -> Built:
+    return _guarded(rng, expected, counts=((2, 8), (2, 8)), aliases=(5, 10), sessions=3)
+
+
+def _guarded(
+    rng: Random,
+    expected: str,
+    *,
+    counts: tuple[tuple[int, int], tuple[int, int]],
+    aliases: tuple[int, int],
+    sessions: int,
+) -> Built:
+    """Two namesake records; one person (``same``) or two (``different``)."""
     one = _pick_person(rng)
     first = one["first"]
-    if expected == "different":
-        two = _differ(rng, one)
-        facts_a = _facts(one, subject=first)
-        facts_b = _facts(two, subject=first)
-    else:
+    if expected == "same":
         two = one
-        facts = _facts(one, subject=first)
-        facts_a = facts[:6]
-        facts_b = [*facts[:2], *facts[5:]]
+    else:
+        two = _differ(rng, one)
+        for key in ("hobby", "city", "speaker"):
+            if rng.random() < 0.4:  # namesakes can share evidence
+                two[key] = one[key]
+    pool_a = _guarded_facts(one, subject=first)
+    pool_b = _guarded_facts(two, subject=first)
+    size_a, size_b = (rng.randint(*bounds) for bounds in counts)
+    if expected == "same":
+        overlap = rng.randint(
+            max(0, size_a + size_b - len(pool_a)), min(size_a, size_b)
+        )
+        order = rng.sample(range(len(pool_a)), len(pool_a))
+        picked_a = order[:size_a]
+        picked_b = order[:overlap] + order[size_a : size_a + size_b - overlap]
+    else:
+        picked_a = rng.sample(range(len(pool_a)), size_a)
+        picked_b = rng.sample(range(len(pool_b)), size_b)
     return (
         _entity(
             rng,
-            names=[first, f"{first} {one['last']}"],
-            facts=facts_a,
+            names=_aliases(rng, one, count=rng.randint(*aliases)),
+            facts=[pool_a[index] for index in sorted(picked_a)],
             speaker=one["speaker"],
-            sessions=24,
+            sessions=sessions,
         ),
         _entity(
             rng,
-            names=[first, f"{first} {two['last']}"],
-            facts=facts_b,
+            names=_aliases(rng, two, count=rng.randint(*aliases)),
+            facts=[pool_b[index] for index in sorted(picked_b)],
             speaker=two["speaker"],
-            sessions=24,
+            sessions=sessions,
         ),
         [],
     )
 
 
-def _many_document_fragments(rng: Random, _: str) -> Built:
-    person = _pick_person(rng)
-    first = person["first"]
-    full = f"{first} {person['last']}"
-    facts = _facts(person, subject=first)
-    cut = rng.randint(3, 5)
-    return (
-        _entity(
-            rng,
-            names=[full, first],
-            facts=facts[:cut],
-            speaker=person["speaker"],
-            sessions=12,
-        ),
-        _entity(
-            rng,
-            names=[first, f"{first}'s"],
-            facts=facts[cut:] + facts[:1],
-            speaker=person["speaker"],
-            sessions=24,
-        ),
-        [],
-    )
+def _guarded_facts(person: dict[str, str], *, subject: str) -> list[str]:
+    """Ten facts, most salient first: the eight of ``_facts`` and two more."""
+    return [
+        *_facts(person, subject=subject),
+        f"{subject} volunteers at the {person['city']} food bank on weekends.",
+        f"{subject} took up {person['hobby']} in {person['year']}.",
+    ]
+
+
+def _aliases(rng: Random, person: dict[str, str], *, count: int) -> list[str]:
+    """``count`` distinct spellings of a person's name, canonical first."""
+    first, last = person["first"], person["last"]
+    spellings = [
+        first,
+        f"{first} {last}",
+        f"{first}'s",
+        f"{first} {last[0]}.",
+        f"{first[0]}. {last}",
+        last,
+        f"{first} {last}'s",
+        first.lower(),
+        first.upper(),
+        f"{last}, {first}",
+    ]
+    return rng.sample(spellings, count)
 
 
 _BUILDERS: dict[str, Callable[[Random, str], Built]] = {
@@ -481,4 +543,5 @@ _BUILDERS: dict[str, Callable[[Random, str], Built]] = {
     "thin_profile_fragment": _thin_profile_fragment,
     "established_same_name": _established_same_name,
     "many_document_fragments": _many_document_fragments,
+    "large_closure": _large_closure,
 }

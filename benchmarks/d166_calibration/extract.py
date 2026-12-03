@@ -55,13 +55,8 @@ def extract_store(
     """
     settings = IdentityConvergenceSettings(batch_entities=_ALL_ROOTS)
     embedding_model = P1Settings.model_validate({}).embedding_model
-    job = IdentityConvergence(
-        engine=engine,
-        systemone=_NoProviderCalls(),
-        model="calibration-extract",
-        profile_refresher=None,
-        embedding_model=embedding_model,
-        settings=settings,
+    job = extraction_job(
+        engine=engine, settings=settings, embedding_model=embedding_model
     )
     with engine.begin() as connection:
         deployment_id = deployment_id or UUID(
@@ -190,6 +185,20 @@ def extract_store(
         "max_closure_members": settings.max_closure_members,
     }
     return records, summary
+
+
+def extraction_job(
+    *, engine: Engine, settings: IdentityConvergenceSettings, embedding_model: str
+) -> IdentityConvergence:
+    """The engine's identity job, built so that it can make no provider call."""
+    return IdentityConvergence(
+        engine=engine,
+        systemone=_NoProviderCalls(),
+        model="calibration-extract",
+        profile_refresher=None,
+        embedding_model=embedding_model,
+        settings=settings,
+    )
 
 
 def similarity_band(*, nominated_by: list[str], spelling: float, vector: float) -> str:

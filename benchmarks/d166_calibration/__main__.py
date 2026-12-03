@@ -1,7 +1,8 @@
 """D166 calibration harness (design §11); procedure in ``benchmarks/d166.md``.
 
 Subcommands: ``extract`` (one restored store), ``synthesize``, ``sample``,
-``estimate``, ``run`` (paid; needs ``--authorized-budget-usd``),
+``estimate``, ``run`` (paid; TypeSafe direct route only; needs
+``--authorized-budget-usd`` and ``--max-calls``),
 ``merge-labels`` and ``analyze``. Only ``run`` calls a provider.
 """
 
@@ -13,6 +14,7 @@ from pathlib import Path
 from typing import Any
 from uuid import UUID
 
+from benchmarks.d166_calibration.analyze import AnalysisRefusedError
 from benchmarks.d166_calibration.analyze import analyze
 from benchmarks.d166_calibration.analyze import markdown
 from benchmarks.d166_calibration.fixture import estimate
@@ -21,8 +23,11 @@ from benchmarks.d166_calibration.fixture import read_jsonl
 from benchmarks.d166_calibration.fixture import sample
 from benchmarks.d166_calibration.fixture import sample_report
 from benchmarks.d166_calibration.fixture import write_jsonl
-from benchmarks.d166_calibration.run import BudgetNotAuthorizedError
+from benchmarks.d166_calibration.run import check_run
+from benchmarks.d166_calibration.run import PAID_ROUTE
+from benchmarks.d166_calibration.run import read_ledger
 from benchmarks.d166_calibration.run import run
+from benchmarks.d166_calibration.run import RunRefusedError
 from benchmarks.d166_calibration.run import wire_model
 from benchmarks.d166_calibration.synthesize import synthesize
 
@@ -52,12 +57,14 @@ def main() -> None:
 
     command = commands.add_parser("estimate", help="Jev calls and spend; no calls")
     command.add_argument("--fixture", type=Path, default=FIXTURE)
+    command.add_argument("--release", default="jev-1.14")
 
     command = commands.add_parser("run", help="paid: ask Jev in both orders")
     command.add_argument("--fixture", type=Path, default=FIXTURE)
     command.add_argument("--answers", required=True, type=Path)
     command.add_argument("--release", default="jev-1.14")
     command.add_argument("--authorized-budget-usd", type=Decimal)
+    command.add_argument("--max-calls", type=int)
 
     command = commands.add_parser("merge-labels", help="fold labeller JSONL in")
     command.add_argument("--fixture", type=Path, default=FIXTURE)
@@ -87,7 +94,10 @@ def main() -> None:
         write_jsonl(path=args.out, records=records)
         report = sample_report(records=records)
     elif args.command == "estimate":
-        report = estimate(records=read_jsonl(path=args.fixture))
+        report = estimate(
+            records=read_jsonl(path=args.fixture),
+            model=wire_model(release=args.release, route=PAID_ROUTE),
+        )
     elif args.command == "run":
         report = _run(args)
     elif args.command == "merge-labels":
@@ -100,9 +110,15 @@ def main() -> None:
         )
         write_jsonl(path=args.out, records=merged)
     else:
-        result = analyze(
-            fixture=read_jsonl(path=args.fixture), answers=read_jsonl(path=args.answers)
-        )
+        header, rows = read_ledger(path=args.answers)
+        if header is None:
+            raise SystemExit(f"{args.answers} does not exist")
+        try:
+            result = analyze(
+                fixture=read_jsonl(path=args.fixture), header=header, rows=rows
+            )
+        except AnalysisRefusedError as error:
+            raise SystemExit(f"refusing the analysis: {error}") from error
         print(
             markdown(
                 report=result,
@@ -130,36 +146,35 @@ def _extract(args: argparse.Namespace) -> dict[str, Any]:
 
 
 def _run(args: argparse.Namespace) -> dict[str, Any]:
-    """Build the deployment's primary Jev client; refuse without a budget."""
-    if args.authorized_budget_usd is None:
-        raise SystemExit(
-            "refusing the paid run: pass --authorized-budget-usd with the budget "
-            "the owner authorized"
-        )
-    from rememberstack.adapters import OpenRouterSettings  # noqa: PLC0415
+    """Ask through the deployment's primary Jev client, within the budget."""
     from rememberstack.adapters.typesafe import TypeSafeSettings  # noqa: PLC0415
     from rememberstack.adapters.typesafe import TypeSafeSystemOneClient  # noqa: PLC0415
 
     settings = TypeSafeSettings()
-    client = TypeSafeSystemOneClient(
-        settings=settings,
-        openrouter=OpenRouterSettings.model_validate({})
-        if settings.route == "openrouter"
-        else None,
-    )
     try:
-        return run(
-            records=read_jsonl(path=args.fixture),
-            client=client,
-            release=args.release,
-            model=wire_model(release=args.release, route=settings.route),
-            authorized_budget_usd=args.authorized_budget_usd,
-            answers_path=args.answers,
-        )
-    except BudgetNotAuthorizedError as error:
-        raise SystemExit(str(error)) from error
-    finally:
-        client.close()
+        if settings.route != PAID_ROUTE:
+            raise RunRefusedError(
+                "the paid run supports only REMEMBERSTACK_TYPESAFE_ROUTE=typesafe,"
+                " where each call is priced before it is made"
+            )
+        records = read_jsonl(path=args.fixture)
+        # every refusal that needs no client is checked before one is built
+        run_kwargs: dict[str, Any] = {
+            "records": records,
+            "route": settings.route,
+            "release": args.release,
+            "authorized_budget_usd": args.authorized_budget_usd,
+            "max_calls": args.max_calls,
+            "answers_path": args.answers,
+        }
+        check_run(**run_kwargs)
+        client = TypeSafeSystemOneClient(settings=settings)
+        try:
+            return run(client=client, **run_kwargs)
+        finally:
+            client.close()
+    except RunRefusedError as error:
+        raise SystemExit(f"refusing the paid run: {error}") from error
 
 
 def _sha256(path: Path) -> str:
