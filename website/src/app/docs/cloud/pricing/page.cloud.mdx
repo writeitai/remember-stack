@@ -107,9 +107,10 @@ curl --silent --show-error --fail-with-body "$REMEMBER_ORIGIN/app/api/v1/pricing
 The response gives the effective version and the published rows for that
 currency. `minimum_billable_quantity` uses the row's price unit. For the
 `doc-text` rate class, multiply that field by one million to get the minimum
-token count. The `doc-scan` row's `source_unit_minimum_credits` is the minimum
-in Credits per accepted page. The `read` row supplies `provider_cost_multiplier`
-and `usd_to_credit`. `404 pricing_not_published` means the current price list
+token count. The `doc-scan` rate class's `source_unit_minimum_credits` is the
+minimum in Credits per accepted page. The row with `meter_kind: "read"`
+supplies `provider_cost_multiplier` and `usd_to_credit`.
+`404 pricing_not_published` means the current price list
 is unavailable for that currency.
 
 ## Related

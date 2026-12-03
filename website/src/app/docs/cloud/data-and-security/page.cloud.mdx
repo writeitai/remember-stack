@@ -59,9 +59,15 @@ name, your product news choice, organisations, members, projects, API key
 and MCP connection metadata, the credit ledger, statements and support
 records. There are no passwords.
 
-For billing it receives extracted token counts, accepted PDF page counts,
-byte counts, timestamps, outcomes and opaque identifiers from each deployment.
-These measurements carry no document text, file names or content hashes.
+Billing measurements from each deployment include extracted token counts,
+accepted PDF page counts, format and processing-profile identifiers, retained
+bytes, and embedding token counts and provider-reported costs for reads. The
+records include timestamps, outcomes and opaque identifiers. These measurements
+carry no document text, file names or content hashes.
+
+For model cost accounting, deployments also report call metadata such as the
+model name, processing stage or call site, input and output token counts,
+provider cost, elapsed time and outcome.
 
 API keys and MCP refresh tokens are stored only as hashes. A key's secret
 is shown once and cannot be recovered.
