@@ -207,18 +207,29 @@ def test_recall_counts_every_labelled_positive() -> None:
 # --- different_threshold ---------------------------------------------------------
 
 
-def test_different_threshold_tolerates_errors_within_the_bound() -> None:
+def test_different_threshold_cannot_link_no_same_pair() -> None:
     items = [
         *_scored("different", "different", 0.98, n=200),
-        *_scored("same", "different", 0.98, n=2),
         *_scored("same", "different", 0.70, n=30),
         *_scored("different", "different", 0.70, n=10),
     ]
     selection = select_different_threshold(items=items)
     assert selection.threshold == math.nextafter(0.70, math.inf)
-    assert selection.accepted == 202
-    assert selection.lower_bound >= 0.95
+    assert (selection.accepted, selection.correct) == (200, 200)
     assert selection.recall == pytest.approx(200 / 210)
+    # a `same` pair among the best scores leaves the setting unset
+    spoiled = [*items, *_scored("same", "different", 0.98)]
+    assert select_different_threshold(items=spoiled).threshold is None
+
+
+def test_different_threshold_needs_the_real_pairs_alone_to_pass() -> None:
+    synthetic = _scored("different", "different", 0.9, real=False, n=200)
+    too_few_real = [*synthetic, *_scored("different", "different", 0.9, n=72)]
+    assert select_different_threshold(items=too_few_real).threshold is None
+    enough_real = [*synthetic, *_scored("different", "different", 0.9, n=73)]
+    selection = select_different_threshold(items=enough_real)
+    assert selection.threshold == 0.9
+    assert (selection.real, selection.real_correct) == (73, 73)
 
 
 def test_different_threshold_boundary_at_73() -> None:
@@ -483,6 +494,9 @@ def test_different_threshold_is_fitted_on_both_strata() -> None:
     ]
     report = analyze(fixture=fixture, rows=rows)
     assert report["result"]["different"].threshold is None
+    text = markdown(report=report, fixture_sha256="f" * 64, answers_sha256="a" * 64)
+    assert "| `different_threshold` | `unset` | all |" in text
+    assert "`different_threshold` stays unset (the default applies)" in text
     main_only = [
         Scored(
             pair_id=f"d{i}",

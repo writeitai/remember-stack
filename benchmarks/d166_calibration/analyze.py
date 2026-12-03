@@ -81,6 +81,7 @@ class Selection:
     lower_bound: float
     recall: float
     real: int = 0
+    real_correct: int = 0
 
 
 def wilson_lower_bound(*, successes: int, n: int, z: float = Z_95) -> float:
@@ -123,15 +124,26 @@ def select_merge_threshold(
 def select_different_threshold(
     *, items: list[Scored], positives: int | None = None
 ) -> Selection:
-    """The smallest ``different_threshold`` whose Wilson bound is at least 0.95.
+    """The smallest ``different_threshold`` that passes the cannot-link gate.
 
     Fitted on both strata: a cannot-link applies whatever the merge guards say.
+    At the value, no pair labelled ``same`` is cannot-linked, and the Wilson
+    lower bound on ``different`` precision is at least 0.95 both over every
+    pair and over the real pairs alone. The second bound keeps a source-format
+    shortcut ("a real title means `different`") from carrying the setting on
+    synthetic pairs: nearly every real pair is ``different``. With no passing
+    value the setting stays unset and the default applies.
     """
     return _select(
         items=items,
         option="different",
         positives=positives,
-        accepts=lambda selection: selection.lower_bound >= DIFFERENT_PRECISION_FLOOR,
+        accepts=lambda selection: (
+            selection.correct == selection.accepted
+            and selection.lower_bound >= DIFFERENT_PRECISION_FLOOR
+            and wilson_lower_bound(successes=selection.real_correct, n=selection.real)
+            >= DIFFERENT_PRECISION_FLOOR
+        ),
     )
 
 
@@ -192,6 +204,7 @@ def evaluate_at(
         lower_bound=wilson_lower_bound(successes=correct, n=len(chosen)),
         recall=correct / positives if positives else 0.0,
         real=sum(item.real for item in chosen),
+        real_correct=sum(item.real and item.label == option for item in chosen),
     )
 
 
@@ -231,6 +244,7 @@ def _select(
             lower_bound=found.lower_bound,
             recall=found.correct / positives if positives else 0.0,
             real=found.real,
+            real_correct=found.real_correct,
         )
         if accepts(selection):
             return selection
@@ -590,6 +604,13 @@ def markdown(
                 f"| {selection.lower_bound:.4f} | {selection.recall:.2%} |"
             )
     lines.append("")
+    if result["different"].threshold is None:
+        lines.append(
+            "`different_threshold` stays unset (the default applies): no value "
+            "passed the cannot-link gate, which needs no `same` pair cannot-linked "
+            "and a Wilson lower bound of at least 0.95 over all pairs and over "
+            "the real pairs alone."
+        )
     guarded = result["guarded"]
     if guarded.threshold is None:
         lines.append(
