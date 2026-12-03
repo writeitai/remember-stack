@@ -32,6 +32,7 @@ import math
 from typing import Any
 
 from benchmarks.d166_calibration.fixture import duplicate_pair_ids
+from benchmarks.d166_calibration.fixture import misordered_pairs
 from benchmarks.d166_calibration.fixture import outdated_rows
 from benchmarks.d166_calibration.run import served_by_release
 from benchmarks.d166_calibration.run import state_sha256
@@ -323,6 +324,12 @@ def analyze(
     repeated = sorted(key for key, count in answered.items() if count > 1)
     if repeated:
         raise AnalysisRefusedError(f"{repeated[0]} was answered more than once")
+    misordered = misordered_pairs(records=fixture)
+    if misordered:
+        raise AnalysisRefusedError(
+            f"{len(misordered)} pair(s), first {misordered[0]}, have a `ba` state "
+            "that is not the engine's swap of `ab`"
+        )
     outdated = outdated_rows(records=fixture)
     if outdated:
         raise AnalysisRefusedError(
@@ -371,7 +378,13 @@ def analyze(
     reasons = _incomplete(fixture=fixture, labelled=labelled, complete=complete)
     report: dict[str, Any] = {
         "release": rows[0]["release"] if rows else None,
+        "rows": len(rows),
         "served_model": rows[0]["served_model"] if rows else None,
+        # the direct adapter records the requested id when a response names no
+        # model, so these rows cannot prove which model served them
+        "served_as_requested": sum(
+            str(row["served_model"]) == f"typesafe/{row['release']}.0" for row in rows
+        ),
         "labelled": len(labelled),
         "measured": len(complete),
         "missing": len(labelled) - len(complete),
@@ -415,6 +428,9 @@ def analyze(
             "single_order": single,
             "result": result,
             "by_source": _by_source(
+                records=complete, by_order=by_order, both_orders=both, result=result
+            ),
+            "fallback": _fallbacks(
                 records=complete, by_order=by_order, both_orders=both, result=result
             ),
         }
@@ -582,6 +598,38 @@ def _by_source(
     }
 
 
+_SHIPPED_DEFAULTS: tuple[tuple[str, str], ...] = (
+    ("merge", "merge_threshold"),
+    ("different", "different_threshold"),
+)
+"""The calibrated settings with a shipped default an unset value falls back to
+(``guarded_merge_accept`` has none: unset, every guard refusal holds)."""
+
+
+def _fallbacks(
+    *,
+    records: list[dict[str, Any]],
+    by_order: Mapping[tuple[str, str], PairAnswer],
+    both_orders: bool,
+    result: Mapping[str, Selection],
+) -> dict[str, Selection]:
+    """For each unset setting, what its shipped default measurably does."""
+    scored = _scored(records=records, by_order=by_order, both_orders=both_orders)
+    pools = {
+        "merge": [item for item in scored if not item.guarded],
+        "different": scored,
+    }
+    return {
+        name: evaluate_at(
+            items=pools[name],
+            option="same" if name == "merge" else "different",
+            threshold=float(getattr(SHIPPED_SETTINGS, setting)),
+        )
+        for name, setting in _SHIPPED_DEFAULTS
+        if result[name].threshold is None
+    }
+
+
 def published(selection: Selection) -> str:
     """A threshold as published: full round-trip precision, or ``unset``."""
     return "unset" if selection.threshold is None else repr(selection.threshold)
@@ -599,6 +647,9 @@ def markdown(
         f"- TypeSafe direct route, release `{report['release']}`; served model: "
         f"`{report['served_model']}`.",
         f"- Fixture SHA-256 `{fixture_sha256}`; answers SHA-256 `{answers_sha256}`.",
+        f"- Rows whose served model equals the requested wire id (possibly the "
+        f"adapter's fallback when a response names no model): "
+        f"{report['served_as_requested']} of {report['rows']}.",
         f"- Coverage: {report['measured']} of {report['labelled']} labelled pairs "
         f"have a valid answer in both orders; {report['missing']} do not. "
         f"{report['excluded']} real pair(s) are excluded because the cross-family "
@@ -632,12 +683,33 @@ def markdown(
             ("all", result[name]),
             *((source, by_source[name][source]) for source, _ in _SOURCES),
         ):
-            lines.append(
-                f"| `{setting}` | `{published(result[name])}` | {pairs} "
-                f"| {selection.accepted} | {selection.correct} "
+            metrics = (
+                "| n/a | n/a | n/a | n/a |"
+                if result[name].threshold is None
+                else f"| {selection.accepted} | {selection.correct} "
                 f"| {selection.lower_bound:.4f} | {selection.recall:.2%} |"
             )
+            lines.append(
+                f"| `{setting}` | `{published(result[name])}` | {pairs} {metrics}"
+            )
     lines.append("")
+    if report["fallback"]:
+        lines += [
+            "Unset settings fall back to the shipped default, measured here:",
+            "",
+            "| Setting | Shipped default | Accepted | Correct "
+            "| Wilson 95 % lower bound | Recall |",
+            "| --- | ---: | ---: | ---: | ---: | ---: |",
+        ]
+        for name, setting in _SHIPPED_DEFAULTS:
+            found = report["fallback"].get(name)
+            if found is not None:
+                lines.append(
+                    f"| `{setting}` | `{found.threshold!r}` | {found.accepted} "
+                    f"| {found.correct} | {found.lower_bound:.4f} "
+                    f"| {found.recall:.2%} |"
+                )
+        lines.append("")
     if result["different"].threshold is None:
         lines.append(
             "`different_threshold` stays unset (the default applies): no value "

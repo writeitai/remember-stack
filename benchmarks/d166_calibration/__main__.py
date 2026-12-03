@@ -1,6 +1,7 @@
 """D166 calibration harness (design §11); procedure in ``benchmarks/d166.md``.
 
 Subcommands: ``extract`` (one restored store), ``synthesize``, ``sample``,
+``export-votes``,
 ``estimate``, ``run`` (paid; TypeSafe direct route only; needs
 ``--max-calls``),
 ``merge-labels`` and ``analyze``. Only ``run`` calls a provider.
@@ -17,6 +18,7 @@ from benchmarks.d166_calibration.analyze import AnalysisRefusedError
 from benchmarks.d166_calibration.analyze import analyze
 from benchmarks.d166_calibration.analyze import markdown
 from benchmarks.d166_calibration.fixture import estimate
+from benchmarks.d166_calibration.fixture import export_votes
 from benchmarks.d166_calibration.fixture import merge_labels
 from benchmarks.d166_calibration.fixture import read_jsonl
 from benchmarks.d166_calibration.fixture import sample
@@ -52,7 +54,12 @@ def main() -> None:
     command.add_argument("--synthetic", required=True, type=Path)
     command.add_argument("--main-real", type=int, default=300)
     command.add_argument("--guarded-real", type=int, default=200)
-    command.add_argument("--out", type=Path, default=FIXTURE)
+    # never the checked-in fixture: it holds the votes until they are folded in
+    command.add_argument("--out", type=Path, required=True)
+
+    command = commands.add_parser("export-votes", help="the fixture's vote files")
+    command.add_argument("--fixture", type=Path, default=FIXTURE)
+    command.add_argument("--out", type=Path, required=True, help="a directory")
 
     command = commands.add_parser("estimate", help="Jev calls and spend; no calls")
     command.add_argument("--fixture", type=Path, default=FIXTURE)
@@ -94,6 +101,11 @@ def main() -> None:
         )
         write_jsonl(path=args.out, records=records)
         report = sample_report(records=records)
+    elif args.command == "export-votes":
+        files = export_votes(records=read_jsonl(path=args.fixture))
+        for labeller, rows in files.items():
+            write_jsonl(path=args.out / f"{labeller}.jsonl", records=rows)
+        report = {labeller: len(rows) for labeller, rows in files.items()}
     elif args.command == "estimate":
         report = estimate(
             records=read_jsonl(path=args.fixture),

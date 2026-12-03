@@ -19,6 +19,7 @@ from typing import Any
 from typing import Literal
 
 from benchmarks.d166_calibration.fixture import duplicate_pair_ids
+from benchmarks.d166_calibration.fixture import misordered_pairs
 from benchmarks.d166_calibration.fixture import ORDERS
 from benchmarks.d166_calibration.fixture import outdated_rows
 from rememberstack.model import ProviderCallError
@@ -79,6 +80,12 @@ def check_run(
     duplicates = duplicate_pair_ids(records=records)
     if duplicates:
         raise RunRefusedError(f"duplicate pair ids, first {duplicates[0]}")
+    misordered = misordered_pairs(records=records)
+    if misordered:
+        raise RunRefusedError(
+            f"{len(misordered)} pair(s), first {misordered[0]}, have a `ba` state "
+            "that is not the engine's swap of `ab`"
+        )
     outdated = outdated_rows(records=records)
     if outdated:
         raise RunRefusedError(

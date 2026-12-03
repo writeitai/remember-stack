@@ -363,6 +363,29 @@ def labelling_states(*, record: Mapping[str, Any]) -> set[str]:
 VOTE_FIELDS = ("pair_id", "labeller", "label", "rationale", "state_sha256")
 
 
+def export_votes(
+    *, records: Iterable[Mapping[str, Any]]
+) -> dict[str, list[dict[str, Any]]]:
+    """Every vote the fixture embeds, grouped by labeller id, as vote files.
+
+    The checked-in fixture holds each real pair's votes (``labels``); these
+    are the files ``merge-labels`` folds back in after a rebuild. Votes by
+    construction are not exported: ``merge-labels`` derives them.
+    """
+    files: dict[str, list[dict[str, Any]]] = {}
+    for record in records:
+        for vote in record.get("labels", ()):
+            if vote["labeller"] == "construction":
+                continue
+            files.setdefault(str(vote["labeller"]), []).append(
+                {
+                    "pair_id": record["pair_id"],
+                    **{key: vote[key] for key in VOTE_FIELDS[1:]},
+                }
+            )
+    return files
+
+
 def _by_pair(rows: Iterable[Mapping[str, Any]]) -> dict[str, Mapping[str, Any]]:
     found: dict[str, Mapping[str, Any]] = {}
     for row in rows:
@@ -401,6 +424,20 @@ def outdated_rows(*, records: Sequence[Mapping[str, Any]]) -> list[str]:
         for record in records
         if record.get("question_version") != IDENTITY_PAIR_QUESTION_VERSION
         or record.get("renderer") != IDENTITY_STATE_RENDERER_VERSION
+    ]
+
+
+def misordered_pairs(*, records: Sequence[Mapping[str, Any]]) -> list[str]:
+    """Pair ids whose ``ba`` state is not the engine's swap of ``ab``.
+
+    Otherwise a copied ``ab`` would be asked twice and the order-swap measure
+    would see no reversal.
+    """
+    return [
+        str(record["pair_id"])
+        for record in records
+        if json.dumps(record["states"]["ba"])
+        != json.dumps(_swap_state(record["states"]["ab"]))
     ]
 
 

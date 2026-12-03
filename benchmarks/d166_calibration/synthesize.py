@@ -261,7 +261,7 @@ def real_splits(*, extracted: list[dict[str, Any]]) -> list[dict[str, Any]]:
                 "nominated_by": [],
                 "similarity_band": "real_split",
                 "expected": "same",
-                "evidence": [],
+                "evidence": None,
                 "question_version": IDENTITY_PAIR_QUESTION_VERSION,
                 "renderer": IDENTITY_STATE_RENDERER_VERSION,
                 "states": {"ab": state, "ba": _swap_state(state)},
@@ -304,6 +304,7 @@ def _person(rng: Random, *, first: str, last: str) -> dict[str, str]:
         "relation": rng.choice(_RELATIONS),
         "speaker": rng.choice(_SPEAKERS),
         "year": str(rng.randint(2014, 2022)),
+        "born": str(rng.randint(1950, 2002)),
     }
 
 
@@ -318,6 +319,12 @@ def _differ(rng: Random, person: dict[str, str]) -> dict[str, str]:
         ("relation", _RELATIONS),
     ):
         other[key] = rng.choice([value for value in pool if value != person[key]])
+    # born five or more years apart: one person cannot have both birth years
+    other["born"] = str(
+        rng.choice(
+            [year for year in range(1950, 2003) if abs(year - int(person["born"])) >= 5]
+        )
+    )
     return other
 
 
@@ -377,7 +384,7 @@ def _pick_person(rng: Random) -> dict[str, str]:
     return _person(rng, first=rng.choice(_FIRST), last=rng.choice(_SURNAME))
 
 
-Built = tuple[dict[str, object], dict[str, object], list[str], list[str]]
+Built = tuple[dict[str, object], dict[str, object], list[str], dict[str, Any] | None]
 """Both records' payloads, the linking facts, and for a hard negative the two
 facts (one per record) that show two referents."""
 
@@ -419,10 +426,34 @@ def _split(
     )
 
 
-def _evidence(*, pools: tuple[list[str], list[str]], same: bool) -> list[str]:
-    """A hard negative's two distinguishing facts (each pool's first), kept by
-    ``_split``; nothing for a ``same`` pair."""
-    return [] if same else [pools[0][0], pools[1][0]]
+EVIDENCE_KINDS = ("birth_year", "start_year", "founded_year", "link")
+"""How a hard negative proves two referents:
+
+- ``birth_year``, ``start_year``, ``founded_year``: each record states a year
+  that cannot both be true of one referent (two people born five or more
+  years apart; one group first running, or one organisation founded, in two
+  different years);
+- ``link``: one record states a relation between the two (a father and his
+  child, a service implementing an endpoint, a decision superseding another,
+  a company operating a product, a person hosting an event), which one
+  referent cannot have with itself.
+"""
+
+
+def _evidence(
+    *, pools: tuple[list[str], list[str]], same: bool, kind: str, holder: int = 1
+) -> dict[str, Any] | None:
+    """A hard negative's decisive evidence, which ``_split`` always keeps.
+
+    For a year kind it is each pool's first fact; for ``link`` it is the
+    first fact of the pool ``holder`` that states the relation. Nothing for a
+    ``same`` pair.
+    """
+    if same:
+        return None
+    if kind == "link":
+        return {"kind": kind, "facts": [pools[holder][0]]}
+    return {"kind": kind, "facts": [pools[0][0], pools[1][0]]}
 
 
 def _namesake(rng: Random, person: dict[str, str]) -> dict[str, str]:
@@ -454,7 +485,9 @@ def _people(
         _entity(rng, names=names[0], facts=facts_a, speaker=one["speaker"]),
         _entity(rng, names=names[1], facts=facts_b, speaker=two["speaker"]),
         [linking] if linking in facts_a else [],
-        _evidence(pools=pools, same=same),
+        _evidence(
+            pools=pools, same=same, kind="link" if linking else "birth_year", holder=0
+        ),
     )
 
 
@@ -560,13 +593,18 @@ def _group(rng: Random) -> dict[str, str]:
         "friend": rng.choice(_FIRST),
         "year": str(rng.randint(2019, 2023)),
         "price": str(rng.randint(20, 90)),
+        "started": str(rng.randint(2005, 2018)),
     }
 
 
 def _group_facts(group: dict[str, str], *, name: str) -> list[str]:
-    """Eight facts about a recurring group, worded for a singular or plural name."""
+    """Eight facts about a recurring group, worded for a singular or plural name.
+
+    The first, the year it first ran, is what proves two groups apart.
+    """
     speaker = group["speaker"]
     return [
+        f"The {name} first ran in {group['started']}.",
         f"{speaker} goes to the {name} every {group['day']} in {group['city']}.",
         f"{speaker} joined the {name} in {group['year']}.",
         f"{group['teacher']} teaches the {name}.",
@@ -574,7 +612,6 @@ def _group_facts(group: dict[str, str], *, name: str) -> list[str]:
         f"{speaker} pays {group['price']} dollars a month for the {name}.",
         f"{speaker} invited {group['friend']} to the {name}.",
         f"{speaker} first heard about the {name} from {group['teacher']}.",
-        f"{speaker} missed the {name} while travelling.",
     ]
 
 
@@ -593,7 +630,7 @@ def _inflection(rng: Random, expected: str) -> Built:
             rng, names=[plural, f"the {plural}"], facts=facts_b, speaker=two["speaker"]
         ),
         [],
-        _evidence(pools=pools, same=same),
+        _evidence(pools=pools, same=same, kind="start_year"),
     )
 
 
@@ -610,14 +647,17 @@ def _organisation(rng: Random) -> dict[str, str]:
 
 
 def _organisation_facts(org: dict[str, str], *, name: str) -> list[str]:
-    """Eight facts about an organisation, under its full name or its initials."""
+    """Eight facts about an organisation, under its full name or its initials.
+
+    The first, its founding year, is what proves two organisations apart.
+    """
     speaker = org["speaker"]
     return [
+        f"{name} was founded in {org['founded']}.",
         f"{name} is located in {org['city']}.",
         f"{speaker} volunteers at {name} on weekends.",
         f"{name} held a fundraiser in {org['year']}.",
         f"{speaker} met {org['friend']} through {name}.",
-        f"{name} was founded in {org['founded']}.",
         f"{speaker} donated books to {name}.",
         f"{name} has about {org['staff']} staff members.",
         f"{speaker} plans to keep helping {name} next year.",
@@ -639,7 +679,7 @@ def _abbreviation(rng: Random, expected: str) -> Built:
             rng, names=[short, f"the {short}"], facts=facts_b, speaker=two["speaker"]
         ),
         [],
-        _evidence(pools=pools, same=same),
+        _evidence(pools=pools, same=same, kind="founded_year"),
     )
 
 
@@ -694,7 +734,7 @@ def _unrelated(
         _entity(rng, names=names[0], facts=facts_a, speaker=speaker),
         _entity(rng, names=names[1], facts=facts_b, speaker=speaker),
         [link] if link is not None and link in facts_b else [],
-        _evidence(pools=pools, same=False),
+        _evidence(pools=pools, same=False, kind="link"),
     )
 
 
@@ -765,9 +805,13 @@ def _numbered_decisions(rng: Random, _: str) -> Built:
         names=([first, f"decision {first}"], [second, f"decision {second}"]),
         pools=(
             _decision_facts(rng, name=first, topic=topics[0], speaker=speaker),
-            _decision_facts(rng, name=second, topic=topics[1], speaker=speaker),
+            [
+                f"{second} supersedes {first}.",
+                *_decision_facts(rng, name=second, topic=topics[1], speaker=speaker),
+            ],
         ),
         speaker=speaker,
+        link=f"{second} supersedes {first}.",
     )
 
 
@@ -818,6 +862,7 @@ def _person_vs_group_or_event(rng: Random, _: str) -> Built:
         pools=(
             _guarded_facts(person, subject=first),
             [
+                f"{first} hosted {event}.",
                 f"{event} was held in {person['city']} in {rng.choice(_MONTHS)}.",
                 f"{speaker} went to {event}.",
                 f"{event} had about {rng.randint(8, 60)} people.",
@@ -825,10 +870,10 @@ def _person_vs_group_or_event(rng: Random, _: str) -> Built:
                 f"{speaker} brought snacks to {event}.",
                 f"{event} ran late.",
                 f"{event} was first held in {rng.randint(2015, 2022)}.",
-                f"{speaker} took photos at {event}.",
             ],
         ),
         speaker=speaker,
+        link=f"{first} hosted {event}.",
     )
 
 
@@ -875,13 +920,16 @@ def _guarded(
             speaker=two["speaker"],
         ),
         [],
-        _evidence(pools=pools, same=same),
+        _evidence(pools=pools, same=same, kind="birth_year"),
     )
 
 
 def _guarded_facts(person: dict[str, str], *, subject: str) -> list[str]:
-    """Ten facts, most salient first: the eight of ``_facts`` and two more."""
+    """Eleven facts, most salient first: the birth year, then the eight of
+    ``_facts`` and two more. A namesake's birth year differs by five or more
+    years, so the first fact is what proves two people."""
     return [
+        f"{subject} was born in {person['born']}.",
         *_facts(person, subject=subject),
         f"{subject} volunteers at the {person['city']} food bank on weekends.",
         f"{subject} took up {person['hobby']} in {person['year']}.",

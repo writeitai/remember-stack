@@ -28,12 +28,14 @@ from benchmarks.d166_calibration.extract import extraction_job
 from benchmarks.d166_calibration.extract import similarity_band
 from benchmarks.d166_calibration.fixture import blind
 from benchmarks.d166_calibration.fixture import estimate
+from benchmarks.d166_calibration.fixture import export_votes
 from benchmarks.d166_calibration.fixture import labelling_state_sha256
 from benchmarks.d166_calibration.fixture import merge_labels
 from benchmarks.d166_calibration.fixture import read_jsonl
 from benchmarks.d166_calibration.fixture import request_bytes
 from benchmarks.d166_calibration.fixture import sample
 from benchmarks.d166_calibration.fixture import sample_report
+from benchmarks.d166_calibration.fixture import VOTE_FIELDS
 from benchmarks.d166_calibration.fixture import write_jsonl
 from benchmarks.d166_calibration.run import check_endpoint
 from benchmarks.d166_calibration.run import run
@@ -420,6 +422,9 @@ def test_analyze_sets_ask_both_orders_above_tolerance_and_remeasures() -> None:
     assert "| `guarded_merge_accept` | `unset` | all |" in text
     assert f"Question version `{IDENTITY_PAIR_QUESTION_VERSION}`" in text
     assert "typesafe/jev-1.14.0" in text
+    # every row names exactly the requested wire id: none proves its model
+    assert report["served_as_requested"] == report["rows"] == 1000
+    assert "possibly the adapter's fallback" in text
 
 
 def test_analyze_is_provisional_while_a_labelled_pair_lacks_an_order() -> None:
@@ -562,8 +567,13 @@ def test_different_threshold_is_fitted_on_both_strata() -> None:
     report = analyze(fixture=fixture, rows=rows)
     assert report["result"]["different"].threshold is None
     text = markdown(report=report, fixture_sha256="f" * 64, answers_sha256="a" * 64)
-    assert "| `different_threshold` | `unset` | all |" in text
+    assert "| `different_threshold` | `unset` | all | n/a | n/a | n/a | n/a |" in text
     assert "`different_threshold` stays unset (the default applies)" in text
+    # the shipped 0.9 is measured instead: every answer here clears it, and
+    # the 130 guarded `same` pairs are wrongly cannot-linked
+    fallback = report["fallback"]["different"]
+    assert (fallback.threshold, fallback.accepted, fallback.correct) == (0.9, 350, 220)
+    assert "| `different_threshold` | `0.9` | 350 | 220 |" in text
     main_only = [
         Scored(
             pair_id=f"d{i}",
@@ -1376,17 +1386,74 @@ def test_the_fixture_covers_every_failure_class() -> None:
     assert found == SYNTHETIC_CLASSES
 
 
-def test_every_synthetic_negative_keeps_its_distinguishing_evidence() -> None:
+_YEAR = re.compile(r"\b(\d{4})\.$")
+
+
+def test_every_synthetic_negative_shows_decisive_evidence_of_two_referents() -> None:
     for record in synthesize():
         if record["expected"] != "different":
-            assert record["evidence"] == []
+            assert record["evidence"] is None
             continue
+        evidence = record["evidence"]
         state = record["states"]["ab"]
-        facts = [state["entity_a"]["facts"], state["entity_b"]["facts"]]
-        first, second = record["evidence"]
-        assert (first in facts[0] and second in facts[1]) or (
-            first in facts[1] and second in facts[0]
-        ), record["pair_id"]
+        sides = [state["entity_a"], state["entity_b"]]
+        where = [
+            [index for index, side in enumerate(sides) if fact in side["facts"]]
+            for fact in evidence["facts"]
+        ]
+        assert all(where), record["pair_id"]  # the generator never drops it
+        if evidence["kind"] == "link":
+            # one record states a relation naming both records
+            (fact,) = evidence["facts"]
+            assert all(any(name in fact for name in side["names"]) for side in sides), (
+                record["pair_id"]
+            )
+        else:
+            assert evidence["kind"] in {"birth_year", "start_year", "founded_year"}
+            # one year on each side, and they cannot both hold for one referent
+            assert sorted(index for found in where for index in found) == [0, 1]
+            found = [_YEAR.search(fact) for fact in evidence["facts"]]
+            years = [int(match.group(1)) for match in found if match is not None]
+            assert len(years) == 2, record["pair_id"]
+            gap = 5 if evidence["kind"] == "birth_year" else 1
+            assert abs(years[0] - years[1]) >= gap, record["pair_id"]
+
+
+def test_a_ba_state_that_is_not_the_swap_is_refused(tmp_path: Path) -> None:
+    copied = {**_pair("p1"), "states": {"ab": _pair("p1")["states"]["ab"]}}
+    copied["states"]["ba"] = copied["states"]["ab"]
+    with pytest.raises(RunRefusedError, match="not the engine's swap"):
+        _run(tmp_path / "answers.jsonl", _double(), records=[copied])
+    labelled = {
+        **copied,
+        "label": "same",
+        "stratum": "main",
+        "source": {"kind": "store"},
+    }
+    with pytest.raises(AnalysisRefusedError, match="not the engine's swap"):
+        analyze(fixture=[labelled], rows=[])
+
+
+def test_exported_votes_fold_back_into_the_same_labels(tmp_path: Path) -> None:
+    fixture = read_jsonl(path=FIXTURE)
+    files = export_votes(records=fixture)
+    assert sorted(files) == [
+        "claude-fable",
+        "claude-opus",
+        "claude-sonnet-adjudicator",
+        "gpt-6.2-sol",
+    ]
+    assert all(set(row) == set(VOTE_FIELDS) for rows in files.values() for row in rows)
+    unlabelled = [{**record, "label": None, "labels": []} for record in fixture]
+    merged, _ = merge_labels(
+        fixture=unlabelled,
+        labellers=[files["claude-fable"], files["claude-opus"]],
+        adjudication=files["claude-sonnet-adjudicator"],
+        cross_check=files["gpt-6.2-sol"],
+    )
+    assert [(r["label"], r["labels"]) for r in merged] == [
+        (r["label"], r["labels"]) for r in fixture
+    ]
 
 
 # --- the checked-in fixture -----------------------------------------------------------
