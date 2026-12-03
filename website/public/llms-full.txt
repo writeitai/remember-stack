@@ -678,15 +678,31 @@ Source: https://remember.dev/docs/start/connect-your-agent
 
 # Connect your coding agent
 
-If your agent can run shell commands, use the [CLI](https://remember.dev/docs/reference/cli)
-with `npx @rememberdev/client` after the npm release, or `uvx remember`.
-The instructions below configure MCP access for tools that need it.
+## Connect with the CLI
 
-Your coding agent can read from and write to RememberStack directly, as a
-set of MCP tools (Model Context Protocol, the standard way agents call
-external tools). Once connected, the agent can look up what the project
-decided, who owns what, and what changed, and it can store new notes as it
-works.
+If your agent can run shell commands, use the published
+[CLI](https://remember.dev/docs/reference/cli) with `uvx remember`. For the Node.js CLI,
+follow the [build and install instructions](https://remember.dev/docs/reference/typescript-sdk#build-and-install).
+
+Start the engine using the [Quickstart](https://remember.dev/docs/start/quickstart). Give your
+agent this environment in the project where it runs:
+
+```bash
+export REMEMBER_API_URL=http://localhost:8000
+uvx remember deployment --json
+```
+
+Use an HTTPS URL for a remote deployment. If the engine requires a token,
+set `REMEMBER_API_KEY` in the agent's environment.
+
+[Install the Remember skill](https://remember.dev/docs/start/skills) and follow its first workflow
+to store a note, wait until it is queryable, and cite the source in an answer.
+
+## Connect with MCP
+
+Use MCP when your agent cannot run shell commands. It lets the agent look up
+what the project decided, see who owns what, and store new notes through
+configured tools.
 
 The `remember` package includes an MCP server that runs next to your
 agent and talks to your engine. `remember setup` writes the
@@ -754,10 +770,7 @@ Run `remember mcp --read-only` instead of `remember mcp` to leave out the
 tools that change memory (`ingest`, `archive_document`, `unarchive_document`,
 `forget_document` and the tag tools that change tags).
 
-## Teach the agent the order
-
-[Install the Remember skill](https://remember.dev/docs/start/skills) to give your agent a first
-workflow and instructions for recovering failed requests.
+## Give an MCP client instructions
 
 Agents use memory best when they follow one order: resolve the entity,
 then ask for facts, then fall back to claims and sources, then to SQL.
@@ -790,19 +803,18 @@ Source: https://remember.dev/docs/start/skills
 # Remember skill
 
 The Remember skill teaches a coding agent how to look up decisions, cite the
-source, save documents, and recover if it loses a write response. The skill
-provides instructions for the CLI and the Remember MCP server. An agent with
-a shell uses `npx @rememberdev/client` once the npm package is published, or
-`uvx remember`. An agent with MCP access uses the server when it cannot run
-shell commands.
+source, save documents, and recover if it loses a write response. It starts
+with the published CLI, `uvx remember`, for agents with a shell. Agents
+without a shell can use a configured MCP connection.
 
 ## Install and discover
 
-You need Node.js 22.20 or later with `npx`, an agent that supports Agent
-Skills, and a self-hosted RememberStack engine. Follow the
-[Quickstart](https://remember.dev/docs/start/quickstart) to start the engine and configure the CLI.
-For an agent without a shell, follow [Connect your coding agent](https://remember.dev/docs/start/connect-your-agent)
-to give it MCP access. Run this in the project where you start your agent:
+To install the skill, you need Node.js 22.20 or later with `npx` and an agent
+that supports Agent Skills. For the CLI workflow, you also need `uvx` from
+[uv](https://docs.astral.sh/uv/getting-started/installation/) and Python 3.12 or
+later. Set up your connection using
+[Connect your coding agent](https://remember.dev/docs/start/connect-your-agent). Run this in the project where
+you start your agent:
 
 ```bash
 npx skills add writeitai/remember-stack --skill remember
@@ -815,7 +827,8 @@ covers other supported agents and their install paths.
 
 ## Store and find a note
 
-Use a test deployment and ask your agent:
+Use a test deployment and ask
+your agent:
 
 > Use the Remember skill. Save a Markdown note called `billing-handoff.md`
 > with the text “John owns the invoice exporter for the billing migration.”
@@ -823,18 +836,31 @@ Use a test deployment and ask your agent:
 > Find the note by its returned document ID and tell me its file name and
 > version ID.
 
-On a fresh deployment, the ingest receipt has `created: true` and a
-`version_id`. Use `remember documents search --doc-id DOC_ID --json`, with
-the `doc_id` from ingest, to find the stored document. The MCP equivalent is
-`search_documents` with the returned `doc_id` in `doc_ids`. Its file name and version
-ID should match the ingest.
+For the CLI workflow, save the note as `billing-handoff.md` and run:
 
-To ask who owns the invoice exporter, run `remember readiness --wait VERSION_ID`
-and then `remember query "Who owns the invoice exporter?"`. Over MCP, use the
-receipt's `pipeline.poll_with` to [check readiness](https://remember.dev/docs/guides/wait-for-readiness#over-mcp)
-before calling `resolve_entity` and `facts_context`. You should see John named with evidence from the note. If memory
-does not have a fact, the agent can check `claims_and_sources_context` and
-say what the source records.
+```bash
+uvx remember ingest billing-handoff.md --source-kind file --source-ref examples/billing-handoff.md --json
+```
+
+On a fresh deployment, the receipt has
+`created: true`. Substitute its `doc_id` and `version_id` in the next commands:
+
+```bash
+uvx remember documents search --doc-id DOC_ID --json
+uvx remember readiness --wait VERSION_ID --json
+uvx remember query "Who owns the invoice exporter?" --json
+```
+
+Check that the search returns `billing-handoff.md` at the version you just
+sent. The query should name John with evidence from the note. For more source
+detail, run `uvx remember query text --combined "Who owns the invoice exporter?" --json`.
+
+Over MCP, use `ingest` with the note's `text`, `filename`, `source_kind` and
+`source_ref`. Call `search_documents` with the returned `doc_id` in `doc_ids`.
+Follow the receipt's `pipeline.poll_with` to
+[check readiness](https://remember.dev/docs/guides/wait-for-readiness#over-mcp) before calling
+`resolve_entity` and `facts_context`. Use `claims_and_sources_context` for the
+original passage.
 
 ## Retry a request
 
