@@ -30,13 +30,14 @@ release. What it serves is on
 each mention's resolution by deployment and entity. Document and entity
 counts keep the same visibility and merge rules.
 
-**Action needed for saved queries.** Migration `p9_65_0086` changes the
-query-space manifest. Revalidate active user saved-query versions against the
-new manifest before running them again. See the [query-space reference](/docs/reference/query-space).
+**Action needed (operators with saved queries).** Migration `p9_65_0086`
+changes the query-space manifest. Revalidate active user saved-query versions
+against the new manifest before they can run again. See
+[saved-query statuses](/docs/guides/saved-queries#status-when-a-saved-query-runs).
 
-**Action needed for native storage capture.** Drain in-flight captures before
-the migration and install the new guard and catalog helpers for
-`p9_65_0086` before starting new captures.
+**Action needed (native storage capture operators).** Drain in-flight captures
+before the migration. Install the guard and catalog helpers for `p9_65_0086`
+and register the regenerated capture profile before starting new captures.
 
 ## 0.22.13 (December 2026)
 
