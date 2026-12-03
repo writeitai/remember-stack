@@ -11,7 +11,9 @@ Every slice states in its PR that it changes no CLAUDE.md Rule 4 reuse key.
 
 Sequencing, as definition of done: automatic merges without fact consolidation would
 leave duplicate and stale facts on every survivor, so slices 1–3 ship
-`auto_merge_enabled = false` (the dry run). Auto-merge on is the intended final shape
+`auto_merge_enabled = false` (slice 1: review proposals; slices 2–3: the dry run).
+Slice 4 lands after slice 3: an explicit merge made before consolidation exists is
+never consolidated (design §14). Auto-merge on is the intended final shape
 and lands as soon as calibration exists: the calibration fixture and harness (slice 5)
 start alongside slice 3, the modest paid calibration run follows as soon as they work,
 and the pull request that flips the default to `true` (slice 6) carries the
@@ -193,10 +195,15 @@ waits for review.
   error (§7.3); heal embedding outages back off without counting and never park, only
   refusals count (§4.2, §4.3); one failure code per request and run (§4.3); the final
   check ignores prepared transactions (§4.1).
-- **Generation-aware runs** (§4.1, §9): a run whose generation differs from the
-  recorded target takes no batch and only runs its final check; setup records the
-  target generation (`seeded_at` NULL) before the first seed page and sets `seeded_at`
-  when the seed completes. This must ship here, a release before slice 6, so the
+- **Generation-aware runs** (§4.1, §9): the request-completion statement completes
+  rows only while the run's generation is the recorded target, each merge transaction
+  re-reads the target under the epoch and skips on a mismatch, and a run whose
+  generation differs (or that finds no target row) takes no batch and only runs its
+  final check; a mismatch logs `identity_generation_mismatch` once per process,
+  `inspect` and the settle report show `generation`, and the operations command refuses
+  with `generation_mismatch`; setup records the target generation (`seeded_at` NULL)
+  before the first seed page and sets `seeded_at` when the seed completes; the verdicts
+  revision's downgrade deletes the generation rows and restores `seeded_at NOT NULL`. This must ship here, a release before slice 6, so the
   auto-merge flip's reseed happens with every worker able to yield. **Rollout of this
   slice:** slice-1 workers have no check and may drain reseeded requests under their
   own rules while the rollout runs (auto-merge off by default, so no identity changes);
@@ -204,8 +211,10 @@ waits for review.
   and are recomputed or re-asked at their roots' next check (design §6, write; the
   once-per-pair re-key of §13); proposals they write after the last new process's
   setup stay pending until the next setup retires them.
-- **Outage backoff** (§4.3): the uncounted `outage_backoffs` exponent grows outage
-  backoff to the 6 h cap, so a lasting outage costs one batch per root per 6 h; still
+- **Outage backoff** (§4.2, §4.3): on an outage (Jev unavailable, unknown model, heal
+  embedder) a run backs off every request it took and did not complete, uncounted,
+  and the `outage_backoffs` exponent grows to the 6 h cap, so during a lasting outage
+  each queued root is attempted at most once per 6 h; still
   never parks.
 - **Migrations** (§8.4; D160-safe additions, D161 lock timeout and `55P03` retry),
   one hot table per revision so no revision waits for one table's lock while holding
@@ -242,8 +251,10 @@ waits for review.
   metering and release-mapping unit items, PostgreSQL items 5 (explicit rows never retired
   or rewritten, standing links), 6 (star rule with the outcome log), 7 (guarded merge,
   dry run, refusal query), 8 (skips, the verdict-row lock and compare-and-set, the
-  reached set), 11(a) (explicit decisions and unmerge at the spine), 12 (retirement and
-  reseed), 14, the `kept_supersessions` case of item 17 (the rest of 17 needs
+  reached set), 10's `outage_backoffs` clause (outages back off every taken request to
+  the 6 h cap, uncounted), 11(a) (explicit decisions and unmerge at the spine), 12
+  (retirement, reseed and generation-aware runs: rolling change, a run in flight
+  across a seed, no target row, the mismatch report), 14, the `kept_supersessions` case of item 17 (the rest of 17 needs
   consolidation items: slice 3), 18's `remaining` shape and progress rule, 23
   (migrations) and 24 (routing, unknown model), the prepared-transaction case of item 1
   and the heal-outage case of item 4. Remove the
@@ -299,6 +310,9 @@ waits for review.
 ## 4. Agent surface
 
 **Delivery state:** not started.
+
+Requires slice 3 merged: the surface makes explicit merges reachable, and a merge made
+before consolidation items exist is never consolidated.
 
 - `GET /identity/merges`, `POST /identity/merges/{merge_id}/unmerge` and
   `POST /identity/pairs/decision` (`{entity_a, entity_b, decision: merge |

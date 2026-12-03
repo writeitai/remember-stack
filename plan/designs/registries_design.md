@@ -881,9 +881,13 @@ one document — the common case of a main "Caroline" and a session's "Caroline"
 hub merge and may proceed automatically.
 
 **Reversal is explicit.** An applied merge is never split automatically. An explicit
-unmerge or "keep apart" pair decision (HTTP, CLI or MCP, by an agent or a person) replays
-the snapshot and records an explicit cannot-link for the pair, so the job does not re-merge
-it; the newest explicit decision wins over every automatic one.
+unmerge (HTTP, CLI or MCP, by an agent or a person) replays the merge's snapshot and records
+an explicit cannot-link between its survivor and absorbed entity; a "keep apart" pair
+decision records an explicit cannot-link between the two named entities and, when they share
+one entity, reverses the merge on the path between them — an automatic one first, then the
+newest — without a link between that merge's two sides (D166 design §8.4). Either way the
+job does not re-merge what was undone, and the newest explicit decision wins over every
+automatic one.
 
 **Consolidate the merged facts.** A merge only redirects the absorbed entity; its facts
 were adjudicated without ever seeing the survivor's. Each merge therefore re-places the

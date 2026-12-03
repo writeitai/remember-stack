@@ -671,8 +671,10 @@ this section states how it meets recognition and profiles.
   closures are already large, the pair merges only above a higher, separately
   calibrated bar (`guarded_merge_accept`, unset until that calibration passes) and
   otherwise stays separate, recorded as a guard refusal.
-  Auto-merge is on by default; switched off, the job is a dry run that only logs what
-  it would merge. No outcome waits for review. `different` above its threshold writes
+  Auto-merge is on by default; switched off, the job is a dry run (D166 design §8.3):
+  it changes no entity or merge and records what it would merge or what a guard would
+  refuse, and it still records `pair_different` links and drains explicit merges'
+  consolidation work. No outcome waits for review. `different` above its threshold writes
   a standing `pair_different` cannot-link, which holds while its verdict does (the
   threshold met under the same verdict key, both profiles unchanged, both entities
   active; D166 design §2). Anything else waits for either profile to
