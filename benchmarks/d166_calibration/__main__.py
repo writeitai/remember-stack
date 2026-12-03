@@ -168,7 +168,8 @@ def _run(args: argparse.Namespace) -> dict[str, Any]:
             "answers_path": args.answers,
         }
         check_run(**run_kwargs)
-        client = TypeSafeSystemOneClient(settings=settings)
+        # one ledger attempt must be exactly one HTTP request
+        client = TypeSafeSystemOneClient(settings=settings, retry=False)
         try:
             return run(client=client, **run_kwargs)
         finally:

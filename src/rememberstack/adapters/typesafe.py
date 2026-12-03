@@ -112,6 +112,7 @@ class TypeSafeSystemOneClient(SystemOnePort):
         *,
         client: httpx.Client | None = None,
         openrouter: OpenRouterSettings | None = None,
+        retry: bool = True,
     ) -> None:
         """Initialize the client, failing fast on missing or unsafe configuration.
 
@@ -122,6 +123,10 @@ class TypeSafeSystemOneClient(SystemOnePort):
         request carries OpenRouter's zero-data-retention routing preferences.
         On the ``typesafe`` route a deployment that asks for ZDR is refused:
         TypeSafe's own API has no such control.
+
+        ``retry=False`` makes every ``evaluate`` exactly one HTTP request: a
+        caller that records each attempt's charge itself (the D166
+        calibration ledger) must never have a request resent behind it.
         """
         resolved = settings or TypeSafeSettings()
         zdr = False
@@ -155,6 +160,7 @@ class TypeSafeSystemOneClient(SystemOnePort):
         self._zdr = zdr
         self._url = systemone_url(base_url=self._settings.base_url)
         self._client = client or httpx.Client(timeout=self._settings.timeout_s)
+        self._retry_delays: tuple[float, ...] = (0.5, 1.0, 2.0) if retry else ()
 
     def evaluate(
         self,
@@ -181,7 +187,7 @@ class TypeSafeSystemOneClient(SystemOnePort):
             payload["provider"] = {"zdr": True, "data_collection": "deny"}
         reported_cost = self._settings.route == "openrouter"
         timeout = timeout_s if timeout_s is not None else self._settings.timeout_s
-        retry_delays = (0.5, 1.0, 2.0)
+        retry_delays = self._retry_delays
         last_error: Exception | None = None
         backup_eligible = True
 

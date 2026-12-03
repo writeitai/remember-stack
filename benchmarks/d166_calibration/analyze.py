@@ -6,15 +6,16 @@ each real pair was nominated by spelling or profile vector, and each synthetic
 therefore means no ``different``-labelled pair among the merges.
 
 A threshold ``t`` accepts a pair when Jev chose the option with probability
-``≥ t``, as the engine's ``verdict_outcome`` does. Each distinct set of
-accepted pairs is evaluated at the lowest cutoff that yields it (the lowest
-observed score for the largest set, otherwise the next float above the
-highest score it leaves out), and the chosen cutoff is published at full
-round-trip precision, so applying the published value reproduces exactly the
-decisions analysed.
+``≥ t``, as the engine's ``verdict_outcome`` does. The search domain is the
+observed scores of that option: each distinct set of accepted pairs is
+evaluated at the smallest observed score in it, which is the value published,
+at full round-trip precision, so applying it reproduces exactly the decisions
+analysed.
 
-Only a complete measurement publishes anything: when any labelled pair lacks
-a valid answer in both orders, the result is provisional.
+Nothing is published unless the measurement is complete: every fixture pair
+labelled (none pending), each stratum's labelled minimums met, and every
+labelled pair answered validly in both orders. Otherwise the result is
+provisional and lists why.
 """
 
 from collections.abc import Callable
@@ -25,6 +26,7 @@ from datetime import date
 import math
 from typing import Any
 
+from benchmarks.d166_calibration.fixture import outdated_rows
 from benchmarks.d166_calibration.fixture import states_digest
 from rememberstack.spine.identity_convergence import combine_orders
 from rememberstack.spine.identity_convergence import IDENTITY_PAIR_QUESTION_VERSION
@@ -41,6 +43,11 @@ DIFFERENT_PRECISION_FLOOR = 0.95
 ORDER_SWAP_TOLERANCE = 0.02
 GUARDED_MIN_QUALIFYING = 125
 GUARDED_MIN_REAL = 50
+LABELLED_MINIMUMS: dict[str, tuple[int, int]] = {
+    "main": (150, 100),
+    "guarded": (130, 60),
+}
+"""Per stratum, the labelled ``same`` and ``different`` pairs §11 requires."""
 
 
 class AnalysisRefusedError(ValueError):
@@ -55,11 +62,12 @@ class Scored:
     label: str
     real: bool
     answer: PairAnswer
+    guarded: bool = False
 
 
 @dataclass(frozen=True)
 class Selection:
-    """A chosen threshold, or ``None``, with the evidence at that threshold."""
+    """A threshold, or ``None``, with the evidence at that threshold."""
 
     threshold: float | None
     accepted: int
@@ -144,6 +152,31 @@ def select_guarded_merge_accept(
     )
 
 
+def evaluate_at(
+    *, items: list[Scored], option: str, threshold: float | None
+) -> Selection:
+    """The decisions one threshold makes on ``items`` (``None`` accepts nothing)."""
+    positives = sum(item.label == option for item in items)
+    chosen = (
+        []
+        if threshold is None
+        else [
+            item
+            for item in items
+            if item.answer.choice == option and _p(item.answer, option) >= threshold
+        ]
+    )
+    correct = sum(item.label == option for item in chosen)
+    return Selection(
+        threshold=threshold,
+        accepted=len(chosen),
+        correct=correct,
+        lower_bound=wilson_lower_bound(successes=correct, n=len(chosen)),
+        recall=correct / positives if positives else 0.0,
+        real=sum(item.real for item in chosen),
+    )
+
+
 def _select(
     *,
     items: list[Scored],
@@ -151,34 +184,21 @@ def _select(
     positives: int | None,
     accepts: Callable[[Selection], bool],
 ) -> Selection:
-    """Scan the acceptance sets from largest to smallest; return the first accepted.
-
-    Each set is evaluated at the lowest cutoff that yields it, which is the
-    value published.
-    """
+    """Scan the observed scores upwards; return the first that ``accepts``."""
     if positives is None:
         positives = sum(item.label == option for item in items)
     scores = sorted(
         {_p(item.answer, option) for item in items if item.answer.choice == option}
     )
-    cutoffs = [
-        score if index == 0 else math.nextafter(scores[index - 1], math.inf)
-        for index, score in enumerate(scores)
-    ]
-    for cutoff in cutoffs:
-        chosen = [
-            item
-            for item in items
-            if item.answer.choice == option and _p(item.answer, option) >= cutoff
-        ]
-        correct = sum(item.label == option for item in chosen)
+    for score in scores:
+        found = evaluate_at(items=items, option=option, threshold=score)
         selection = Selection(
-            threshold=cutoff,
-            accepted=len(chosen),
-            correct=correct,
-            lower_bound=wilson_lower_bound(successes=correct, n=len(chosen)),
-            recall=correct / positives if positives else 0.0,
-            real=sum(item.real for item in chosen),
+            threshold=score,
+            accepted=found.accepted,
+            correct=found.correct,
+            lower_bound=found.lower_bound,
+            recall=found.correct / positives if positives else 0.0,
+            real=found.real,
         )
         if accepts(selection):
             return selection
@@ -189,27 +209,58 @@ def _p(answer: PairAnswer, option: str) -> float:
     return answer.p_same if option == "same" else answer.p_different
 
 
-def order_swap_disagreement(
-    *, pairs: list[tuple[PairAnswer, PairAnswer]], settings: IdentityConvergenceSettings
-) -> float:
-    """Share of pairs whose outcome changes when A and B are swapped (§11 item 6)."""
-    if not pairs:
-        return 0.0
-    changed = sum(
-        _outcome(answer=forward, settings=settings)
-        != _outcome(answer=reverse, settings=settings)
-        for forward, reverse in pairs
-    )
-    return changed / len(pairs)
+def swap_outcome(
+    *,
+    answer: PairAnswer,
+    guarded: bool,
+    settings: IdentityConvergenceSettings,
+    guarded_accept: float | None,
+) -> str:
+    """The outcome one order leads to, with the guard for a guarded pair.
 
-
-def _outcome(*, answer: PairAnswer, settings: IdentityConvergenceSettings) -> str:
-    return verdict_outcome(
+    A guarded pair that is merge-worthy merges (``guard_merged``) only at or
+    above a fitted ``guarded_merge_accept``, and is otherwise refused
+    (``guard_refused``); with none fitted, ``merge_threshold`` alone decides.
+    """
+    outcome = verdict_outcome(
         choice=answer.choice,
         p_same=answer.p_same,
         p_different=answer.p_different,
         settings=settings,
     )
+    if guarded and outcome == "merge_worthy" and guarded_accept is not None:
+        return "guard_merged" if answer.p_same >= guarded_accept else "guard_refused"
+    return outcome
+
+
+def order_swap_disagreement(
+    *,
+    pairs: Sequence[tuple[PairAnswer, PairAnswer, bool]],
+    settings: IdentityConvergenceSettings,
+    guarded_accept: float | None = None,
+) -> float:
+    """Share of pairs whose outcome changes when A and B are swapped (§11 item 6).
+
+    Each pair is ``(forward, reverse, guarded)``.
+    """
+    if not pairs:
+        return 0.0
+    changed = sum(
+        swap_outcome(
+            answer=forward,
+            guarded=guarded,
+            settings=settings,
+            guarded_accept=guarded_accept,
+        )
+        != swap_outcome(
+            answer=reverse,
+            guarded=guarded,
+            settings=settings,
+            guarded_accept=guarded_accept,
+        )
+        for forward, reverse, guarded in pairs
+    )
+    return changed / len(pairs)
 
 
 def analyze(
@@ -221,7 +272,8 @@ def analyze(
     """Apply design §11 to a labelled fixture and its answers ledger.
 
     Refuses a ledger written for other states, another question or renderer,
-    or answered by more than one served model.
+    a fixture row rendered by another version, or answers from more than one
+    served model.
     """
     expected = {
         "fixture_states_sha256": states_digest(records=fixture),
@@ -233,6 +285,12 @@ def analyze(
             raise AnalysisRefusedError(
                 f"the answers ledger's {key} is {header.get(key)!r}, not {value!r}"
             )
+    outdated = outdated_rows(records=fixture)
+    if outdated:
+        raise AnalysisRefusedError(
+            f"{len(outdated)} fixture row(s), first {outdated[0]}, were rendered by "
+            "another question or renderer version"
+        )
     served = sorted({str(row["served_model"]) for row in rows if "served_model" in row})
     if len(served) > 1:
         raise AnalysisRefusedError(f"answers come from several served models: {served}")
@@ -247,8 +305,6 @@ def analyze(
                 p_insufficient=float(row["p_insufficient"]),
                 confidence=float(row["confidence"]),
             )
-        else:
-            by_order.pop(key, None)  # a later attempt supersedes an earlier answer
     labelled = [
         record for record in fixture if record.get("label") in ("same", "different")
     ]
@@ -258,15 +314,17 @@ def analyze(
         if (record["pair_id"], "ab") in by_order
         and (record["pair_id"], "ba") in by_order
     ]
+    reasons = _incomplete(fixture=fixture, labelled=labelled, complete=complete)
     report: dict[str, Any] = {
         "header": dict(header),
         "served_model": served[0] if served else None,
         "labelled": len(labelled),
         "measured": len(complete),
         "missing": len(labelled) - len(complete),
-        "provisional": len(complete) < len(labelled),
+        "provisional": bool(reasons),
+        "reasons": reasons,
     }
-    if report["provisional"]:
+    if reasons:
         return report
     defaults = IdentityConvergenceSettings.model_validate({})
     single = _measure(records=complete, by_order=by_order, both_orders=False)
@@ -279,25 +337,90 @@ def analyze(
     )
     disagreement = order_swap_disagreement(
         pairs=[
-            (by_order[(record["pair_id"], "ab")], by_order[(record["pair_id"], "ba")])
+            (
+                by_order[(record["pair_id"], "ab")],
+                by_order[(record["pair_id"], "ba")],
+                record["stratum"] == "guarded",
+            )
             for record in complete
         ],
         settings=thresholds,
+        guarded_accept=single["guarded"].threshold,
     )
     both = disagreement > ORDER_SWAP_TOLERANCE
+    result = (
+        _measure(records=complete, by_order=by_order, both_orders=True)
+        if both
+        else single
+    )
     report.update(
         {
             "order_swap_disagreement": disagreement,
             "ask_both_orders": both,
             "single_order": single,
-            "result": (
-                _measure(records=complete, by_order=by_order, both_orders=True)
-                if both
-                else single
+            "result": result,
+            "by_source": _by_source(
+                records=complete, by_order=by_order, both_orders=both, result=result
             ),
         }
     )
     return report
+
+
+def _incomplete(
+    *,
+    fixture: list[dict[str, Any]],
+    labelled: list[dict[str, Any]],
+    complete: list[dict[str, Any]],
+) -> list[str]:
+    """Why nothing may be published yet; empty when the measurement is complete."""
+    reasons = []
+    pending = sum(record.get("label") is None for record in fixture)
+    if pending:
+        reasons.append(f"{pending} pair(s) are unlabelled or await adjudication")
+    for stratum, (minimum_same, minimum_different) in LABELLED_MINIMUMS.items():
+        same = sum(r["stratum"] == stratum and r["label"] == "same" for r in labelled)
+        different = sum(
+            r["stratum"] == stratum and r["label"] == "different" for r in labelled
+        )
+        if same < minimum_same or different < minimum_different:
+            reasons.append(
+                f"the {stratum} stratum has {same} `same` and {different} "
+                f"`different` labels; it needs {minimum_same} and {minimum_different}"
+            )
+    if len(complete) < len(labelled):
+        reasons.append(
+            f"{len(labelled) - len(complete)} labelled pair(s) lack a valid answer "
+            "in both orders"
+        )
+    return reasons
+
+
+def _scored(
+    *,
+    records: list[dict[str, Any]],
+    by_order: Mapping[tuple[str, str], PairAnswer],
+    both_orders: bool,
+) -> list[Scored]:
+    """One answer per pair: the canonical order, or both orders combined."""
+    found = []
+    for record in records:
+        forward = by_order[(record["pair_id"], "ab")]
+        answer = (
+            combine_orders(first=forward, second=by_order[(record["pair_id"], "ba")])
+            if both_orders
+            else forward
+        )
+        found.append(
+            Scored(
+                pair_id=str(record["pair_id"]),
+                label=str(record["label"]),
+                real=record["source"]["kind"] == "store",
+                answer=answer,
+                guarded=record["stratum"] == "guarded",
+            )
+        )
+    return found
 
 
 def _measure(
@@ -306,34 +429,50 @@ def _measure(
     by_order: Mapping[tuple[str, str], PairAnswer],
     both_orders: bool,
 ) -> dict[str, Selection]:
-    """The three selections on one answer per pair (canonical or combined).
-
-    ``merge_threshold`` is fitted on the main stratum, ``guarded_merge_accept``
-    on the guarded one, and ``different_threshold`` on both. Recall counts
-    every labelled positive of the pairs fitted.
+    """The three selections (``merge_threshold`` on the main stratum,
+    ``guarded_merge_accept`` on the guarded one, ``different_threshold`` on both).
     """
-    scored: dict[str, list[Scored]] = {"main": [], "guarded": []}
-    for record in records:
-        forward = by_order[(record["pair_id"], "ab")]
-        answer = (
-            combine_orders(first=forward, second=by_order[(record["pair_id"], "ba")])
-            if both_orders
-            else forward
-        )
-        scored[record["stratum"]].append(
-            Scored(
-                pair_id=str(record["pair_id"]),
-                label=str(record["label"]),
-                real=record["source"]["kind"] == "store",
-                answer=answer,
-            )
-        )
+    scored = _scored(records=records, by_order=by_order, both_orders=both_orders)
+    main = [item for item in scored if not item.guarded]
+    guarded = [item for item in scored if item.guarded]
     return {
-        "merge": select_merge_threshold(items=scored["main"]),
-        "different": select_different_threshold(
-            items=scored["main"] + scored["guarded"]
-        ),
-        "guarded": select_guarded_merge_accept(items=scored["guarded"]),
+        "merge": select_merge_threshold(items=main),
+        "different": select_different_threshold(items=scored),
+        "guarded": select_guarded_merge_accept(items=guarded),
+    }
+
+
+_SETTINGS: tuple[tuple[str, str, str], ...] = (
+    ("merge", "merge_threshold", "same"),
+    ("different", "different_threshold", "different"),
+    ("guarded", "guarded_merge_accept", "same"),
+)
+
+
+def _by_source(
+    *,
+    records: list[dict[str, Any]],
+    by_order: Mapping[tuple[str, str], PairAnswer],
+    both_orders: bool,
+    result: Mapping[str, Selection],
+) -> dict[str, dict[str, Selection]]:
+    """Each published threshold's decisions on real and on synthetic pairs."""
+    scored = _scored(records=records, by_order=by_order, both_orders=both_orders)
+    pools = {
+        "merge": [item for item in scored if not item.guarded],
+        "different": scored,
+        "guarded": [item for item in scored if item.guarded],
+    }
+    return {
+        name: {
+            source: evaluate_at(
+                items=[item for item in pools[name] if item.real == (source == "real")],
+                option=option,
+                threshold=result[name].threshold,
+            )
+            for source in ("real", "synthetic")
+        }
+        for name, _, option in _SETTINGS
     }
 
 
@@ -362,13 +501,13 @@ def markdown(
     if report["provisional"]:
         lines += [
             "",
-            "**Provisional.** Some labelled pairs lack a valid answer in both "
-            "orders, so no threshold and no `ask_both_orders` recommendation is "
-            "published. Complete the run and analyse again.",
+            "**Provisional.** No threshold and no `ask_both_orders` recommendation "
+            "is published:",
+            "",
+            *(f"- {reason}" for reason in report["reasons"]),
         ]
         return "\n".join(lines) + "\n"
-    result = report["result"]
-    merge, different, guarded = result["merge"], result["different"], result["guarded"]
+    result, by_source = report["result"], report["by_source"]
     order = (
         "set, measured on both orders combined"
         if report["ask_both_orders"]
@@ -378,20 +517,23 @@ def markdown(
         f"- Order-swap disagreement: {report['order_swap_disagreement']:.2%} "
         f"(tolerance {ORDER_SWAP_TOLERANCE:.0%}); `ask_both_orders`: {order}.",
         "",
-        "| Setting | Value | Accepted | Correct | Wilson 95 % lower bound | Recall |",
-        "| --- | ---: | ---: | ---: | ---: | ---: |",
+        "| Setting | Value | Pairs | Accepted | Correct "
+        "| Wilson 95 % lower bound | Recall |",
+        "| --- | ---: | --- | ---: | ---: | ---: | ---: |",
     ]
-    for name, selection in (
-        ("merge_threshold", merge),
-        ("different_threshold", different),
-        ("guarded_merge_accept", guarded),
-    ):
-        lines.append(
-            f"| `{name}` | `{published(selection)}` | {selection.accepted} "
-            f"| {selection.correct} | {selection.lower_bound:.4f} "
-            f"| {selection.recall:.2%} |"
-        )
+    for name, setting, _ in _SETTINGS:
+        for pairs, selection in (
+            ("all", result[name]),
+            ("real", by_source[name]["real"]),
+            ("synthetic", by_source[name]["synthetic"]),
+        ):
+            lines.append(
+                f"| `{setting}` | `{published(result[name])}` | {pairs} "
+                f"| {selection.accepted} | {selection.correct} "
+                f"| {selection.lower_bound:.4f} | {selection.recall:.2%} |"
+            )
     lines.append("")
+    guarded = result["guarded"]
     if guarded.threshold is None:
         lines.append(
             "`guarded_merge_accept` stays unset: no value had at least "

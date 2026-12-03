@@ -49,10 +49,12 @@ rationale that names the deciding evidence.
 1. **Synthetic pairs** (`source.kind == "synthetic"`) are labelled by
    construction: their label is the record's `expected` field.
    `merge-labels` sets it and records the labeller id `construction`.
-2. **Two independent labellers** label every real pair. Each is a Claude agent
-   on a *different* model, so their errors are not correlated, and neither sees
-   the other's answers or any Jev answer. Each writes one JSONL file, one line
-   per pair:
+2. **Two blinded labellers** label every real pair. Each is a Claude agent
+   on a different model, and neither sees the other's answers or any Jev
+   answer. Blinding and model diversity are what the procedure guarantees; it
+   does not establish that the two labellers' errors are uncorrelated (models
+   from one family may share blind spots), and the agreement rate should be
+   read with that in mind. Each writes one JSONL file, one line per pair:
 
    ```json
    {"pair_id": "conv-26:…:…", "labeller": "<model id>", "label": "same", "rationale": "Both are Caroline, the transgender counsellor; the second record only knows her pottery bowl."}
@@ -63,7 +65,9 @@ rationale that names the deciding evidence.
 4. **A disagreement goes to a third adjudicator**, a Claude agent on a model
    different from both labellers, given both states, both labellers' answers
    and rationales and the *full* LoCoMo conversation. It writes the same
-   JSONL format. Its answer is the label.
+   JSONL format. Its answer is the label. `merge-labels` refuses two vote
+   files that share a labeller id, and an adjudicator whose id matches either
+   labeller of the disputed pair.
 5. **Still ambiguous means excluded.** An adjudicator answer of `ambiguous`
    leaves the pair out of the measurement.
 6. **Fold the files into the fixture** and record the agreement:

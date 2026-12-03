@@ -5,14 +5,19 @@ Every pair is rendered through the engine's own ``render_state`` and
 Names are invented. The label is known by construction (``expected``);
 the fixture's ``label`` stays empty until ``merge-labels`` sets it.
 
-Main stratum:
+Main stratum, where every pair's fact counts are drawn alike for both labels
+(one record with one to four facts, the other with one to eight):
 
 - hard negatives (``different``): ``same_first_name`` (two people who share
   a first name), ``same_name_other_role`` (one full name, a different role and
   relation to the speaker), ``family_member`` (two relatives who share a
-  surname, with the relation between them shown as a linking fact);
-- hard positives (``same``): ``nickname``, ``possessive``, ``inflection``,
-  ``abbreviation`` and ``thin_profile_fragment``.
+  surname; the relation between them, when one record shows it, is a linking
+  fact);
+- hard positives (``same``): ``possessive`` and ``thin_profile_fragment``;
+- both labels: ``nickname`` (a short name for the same person, or for a
+  namesake), ``inflection`` (singular and plural names of one recurring group,
+  or of two groups) and ``abbreviation`` (an organisation and its initials, or
+  another organisation with the same initials).
 
 Guarded stratum, built with both labels so that neither the number of facts,
 the facts the two records share nor their names give the label away:
@@ -107,13 +112,16 @@ _WEEKDAYS = ("Monday", "Tuesday", "Wednesday", "Thursday", "Saturday")
 # be few.
 _PLAN: tuple[tuple[str, str, str, int, str | None], ...] = (
     ("same_first_name", "main", "different", 25, None),
-    ("same_name_other_role", "main", "different", 25, None),
-    ("family_member", "main", "different", 25, None),
-    ("nickname", "main", "same", 32, None),
-    ("possessive", "main", "same", 32, None),
-    ("inflection", "main", "same", 32, None),
-    ("abbreviation", "main", "same", 32, None),
-    ("thin_profile_fragment", "main", "same", 32, None),
+    ("same_name_other_role", "main", "different", 20, None),
+    ("family_member", "main", "different", 20, None),
+    ("nickname", "main", "different", 10, None),
+    ("nickname", "main", "same", 30, None),
+    ("possessive", "main", "same", 30, None),
+    ("inflection", "main", "different", 10, None),
+    ("inflection", "main", "same", 30, None),
+    ("abbreviation", "main", "different", 15, None),
+    ("abbreviation", "main", "same", 30, None),
+    ("thin_profile_fragment", "main", "same", 40, None),
     ("established_same_name", "guarded", "different", 45, "hub"),
     ("established_same_name", "guarded", "same", 45, "hub"),
     ("many_document_fragments", "guarded", "different", 20, "hub"),
@@ -250,52 +258,98 @@ def _pick_person(rng: Random) -> dict[str, str]:
 Built = tuple[dict[str, object], dict[str, object], list[str]]
 
 
+MAIN_COUNTS = ((1, 4), (1, 8))
+"""Fact-count ranges of a main-stratum pair's two records, for either label."""
+
+
+def _split(
+    rng: Random,
+    *,
+    pools: tuple[list[str], list[str]],
+    same: bool,
+    counts: tuple[tuple[int, int], tuple[int, int]],
+) -> tuple[list[str], list[str]]:
+    """Each record's facts, drawn the same way whatever the label.
+
+    The two pools are rank-ordered fact lists. For ``same`` they describe one
+    referent (aligned by index, possibly under different names), and the two
+    records share anywhere from none to all of the smaller record's facts; for
+    ``different`` each record draws from its own referent's pool.
+    """
+    size_a, size_b = (rng.randint(*bounds) for bounds in counts)
+    if same:
+        total = len(pools[0])
+        overlap = rng.randint(max(0, size_a + size_b - total), min(size_a, size_b))
+        order = rng.sample(range(total), total)
+        picked_a = order[:size_a]
+        picked_b = order[:overlap] + order[size_a : size_a + size_b - overlap]
+    else:
+        picked_a = rng.sample(range(len(pools[0])), size_a)
+        picked_b = rng.sample(range(len(pools[1])), size_b)
+    return (
+        [pools[0][index] for index in sorted(picked_a)],
+        [pools[1][index] for index in sorted(picked_b)],
+    )
+
+
+def _namesake(rng: Random, person: dict[str, str]) -> dict[str, str]:
+    """Another person with the same name, who may share some evidence."""
+    other = _differ(rng, person)
+    for key in ("hobby", "city", "speaker"):
+        if rng.random() < 0.4:
+            other[key] = person[key]
+    return other
+
+
+def _people(
+    rng: Random,
+    *,
+    one: dict[str, str],
+    two: dict[str, str],
+    subjects: tuple[str, str],
+    names: tuple[list[str], list[str]],
+    same: bool,
+    linking: str | None = None,
+) -> Built:
+    """A main-stratum pair of person records."""
+    pools = (
+        ([linking] if linking else []) + _guarded_facts(one, subject=subjects[0]),
+        _guarded_facts(two, subject=subjects[1]),
+    )
+    facts_a, facts_b = _split(rng, pools=pools, same=same, counts=MAIN_COUNTS)
+    return (
+        _entity(rng, names=names[0], facts=facts_a, speaker=one["speaker"], sessions=3),
+        _entity(rng, names=names[1], facts=facts_b, speaker=two["speaker"], sessions=3),
+        [linking] if linking in facts_a else [],
+    )
+
+
 # --- main stratum: hard negatives ----------------------------------------------
 
 
 def _same_first_name(rng: Random, _: str) -> Built:
     one = _pick_person(rng)
-    two = _differ(rng, one)
     first = one["first"]
-    return (
-        _entity(
-            rng,
-            names=[first],
-            facts=_facts(one, subject=first)[: rng.randint(3, 6)],
-            speaker=one["speaker"],
-            sessions=3,
-        ),
-        _entity(
-            rng,
-            names=[first],
-            facts=_facts(two, subject=first)[: rng.randint(3, 6)],
-            speaker=two["speaker"],
-            sessions=3,
-        ),
-        [],
+    return _people(
+        rng,
+        one=one,
+        two=_namesake(rng, one),
+        subjects=(first, first),
+        names=([first], [first]),
+        same=False,
     )
 
 
 def _same_name_other_role(rng: Random, _: str) -> Built:
     one = _pick_person(rng)
-    two = _differ(rng, one)
     full = f"{one['first']} {one['last']}"
-    return (
-        _entity(
-            rng,
-            names=[full, one["first"]],
-            facts=_facts(one, subject=full)[:4],
-            speaker=one["speaker"],
-            sessions=3,
-        ),
-        _entity(
-            rng,
-            names=[full],
-            facts=_facts(two, subject=full)[:4],
-            speaker=two["speaker"],
-            sessions=3,
-        ),
-        [],
+    return _people(
+        rng,
+        one=one,
+        two=_namesake(rng, one),
+        subjects=(full, full),
+        names=([full, one["first"]], [full]),
+        same=False,
     )
 
 
@@ -307,137 +361,170 @@ def _family_member(rng: Random, _: str) -> Built:
     elder = f"{title} {parent['last']}"
     younger = f"{child['first']} {parent['last']}"
     kin = "father" if title == "Mr." else "mother"
-    link = f"{elder} is the {kin} of {younger}."
-    return (
-        _entity(
-            rng,
-            names=[elder, f"{child['first']}'s {kin}"],
-            facts=[*_facts(parent, subject=elder)[:3], link],
-            speaker=parent["speaker"],
-            sessions=3,
-        ),
-        _entity(
-            rng,
-            names=[younger, child["first"]],
-            facts=_facts(child, subject=younger)[:4],
-            speaker=child["speaker"],
-            sessions=3,
-        ),
-        [link] if rng.random() < 0.7 else [],
+    return _people(
+        rng,
+        one=parent,
+        two=child,
+        subjects=(elder, younger),
+        names=([elder, f"{child['first']}'s {kin}"], [younger, child["first"]]),
+        same=False,
+        linking=f"{elder} is the {kin} of {younger}.",
     )
 
 
-# --- main stratum: hard positives ----------------------------------------------
+# --- main stratum: hard positives, and look-alikes of them ----------------------
 
 
-def _nickname(rng: Random, _: str) -> Built:
+def _nickname(rng: Random, expected: str) -> Built:
     full, short = rng.choice(_NICKNAMES)
-    person = _person(rng, first=full, last=rng.choice(_SURNAME))
-    facts = _facts(person, subject=full)
-    return (
-        _entity(
-            rng,
-            names=[f"{full} {person['last']}", full],
-            facts=facts[:6],
-            speaker=person["speaker"],
-            sessions=3,
-        ),
-        _entity(
-            rng,
-            names=[short],
-            facts=[fact.replace(full, short) for fact in rng.sample(facts[:6], 2)],
-            speaker=person["speaker"],
-            sessions=3,
-        ),
-        [],
+    one = _person(rng, first=full, last=rng.choice(_SURNAME))
+    same = expected == "same"
+    return _people(
+        rng,
+        one=one,
+        two=one if same else _namesake(rng, one),
+        subjects=(full, short),
+        names=([f"{full} {one['last']}", full], [short]),
+        same=same,
     )
 
 
 def _possessive(rng: Random, _: str) -> Built:
-    person = _pick_person(rng)
-    first = person["first"]
-    facts = _facts(person, subject=first)
-    return (
-        _entity(
-            rng, names=[first], facts=facts[:6], speaker=person["speaker"], sessions=3
-        ),
-        _entity(
-            rng,
-            names=[f"{first}'s"],
-            facts=[facts[4]],
-            speaker=person["speaker"],
-            sessions=3,
-        ),
-        [],
-    )
-
-
-def _inflection(rng: Random, _: str) -> Built:
-    group = rng.choice(_GROUPS)
-    head, noun = group.rsplit(" ", 1)
-    plural = f"{head} {_PLURAL[noun]}"
-    speaker = rng.choice(_SPEAKERS)
-    city = rng.choice(_CITIES)
-    day = rng.choice(_WEEKDAYS)
-    facts = [
-        f"The {group} meets every {day} at the {city} community centre.",
-        f"{speaker} joined the {group} in {rng.randint(2019, 2023)}.",
-        f"The {group} is taught by {rng.choice(_FIRST)}.",
-        f"{speaker} made new friends at the {group}.",
-    ]
-    return (
-        _entity(rng, names=[group], facts=facts, speaker=speaker, sessions=3),
-        _entity(
-            rng,
-            names=[plural, f"the {plural}"],
-            facts=[f"{speaker} goes to {plural} every {day} in {city}."],
-            speaker=speaker,
-            sessions=3,
-        ),
-        [],
-    )
-
-
-def _abbreviation(rng: Random, _: str) -> Built:
-    words = rng.choice(_ORG_WORDS)
-    full = " ".join(words)
-    short = "".join(word[0] for part in words for word in part.split())
-    speaker = rng.choice(_SPEAKERS)
-    city = rng.choice(_CITIES)
-    facts = [
-        f"{full} is located in {city}.",
-        f"{speaker} volunteers at {full} on weekends.",
-        f"{full} held a fundraiser in {rng.randint(2019, 2023)}.",
-    ]
-    return (
-        _entity(rng, names=[full], facts=facts, speaker=speaker, sessions=3),
-        _entity(
-            rng,
-            names=[short, f"the {short}"],
-            facts=[f"{speaker} volunteers at {short} in {city}."],
-            speaker=speaker,
-            sessions=3,
-        ),
-        [],
+    one = _pick_person(rng)
+    first = one["first"]
+    return _people(
+        rng,
+        one=one,
+        two=one,
+        subjects=(first, first),
+        names=([first], [f"{first}'s"]),
+        same=True,
     )
 
 
 def _thin_profile_fragment(rng: Random, _: str) -> Built:
-    person = _pick_person(rng)
-    full = f"{person['first']} {person['last']}"
-    facts = _facts(person, subject=full)
-    fragment_name = rng.choice((full, person["first"]))
+    one = _pick_person(rng)
+    full = f"{one['first']} {one['last']}"
+    fragment = rng.choice((full, one["first"]))
+    return _people(
+        rng,
+        one=one,
+        two=one,
+        subjects=(full, fragment),
+        names=([full], [fragment]),
+        same=True,
+    )
+
+
+def _group(rng: Random) -> dict[str, str]:
+    """One invented recurring group's attributes."""
+    return {
+        "speaker": rng.choice(_SPEAKERS),
+        "city": rng.choice(_CITIES),
+        "day": rng.choice(_WEEKDAYS),
+        "teacher": rng.choice(_FIRST),
+        "friend": rng.choice(_FIRST),
+        "year": str(rng.randint(2019, 2023)),
+        "price": str(rng.randint(20, 90)),
+    }
+
+
+def _group_facts(group: dict[str, str], *, name: str) -> list[str]:
+    """Eight facts about a recurring group, worded for a singular or plural name."""
+    speaker = group["speaker"]
+    return [
+        f"{speaker} goes to the {name} every {group['day']} in {group['city']}.",
+        f"{speaker} joined the {name} in {group['year']}.",
+        f"{group['teacher']} teaches the {name}.",
+        f"{speaker} made new friends at the {name}.",
+        f"{speaker} pays {group['price']} dollars a month for the {name}.",
+        f"{speaker} invited {group['friend']} to the {name}.",
+        f"{speaker} first heard about the {name} from {group['teacher']}.",
+        f"{speaker} missed the {name} while travelling.",
+    ]
+
+
+def _inflection(rng: Random, expected: str) -> Built:
+    singular = rng.choice(_GROUPS)
+    head, noun = singular.rsplit(" ", 1)
+    plural = f"{head} {_PLURAL[noun]}"
+    one = _group(rng)
+    same = expected == "same"
+    two = one if same else _other(rng, one, pool=_group)
+    pools = (_group_facts(one, name=singular), _group_facts(two, name=plural))
+    facts_a, facts_b = _split(rng, pools=pools, same=same, counts=MAIN_COUNTS)
     return (
-        _entity(rng, names=[full], facts=facts, speaker=person["speaker"], sessions=3),
+        _entity(
+            rng, names=[singular], facts=facts_a, speaker=one["speaker"], sessions=3
+        ),
         _entity(
             rng,
-            names=[fragment_name],
-            facts=[rng.choice(facts[:5]).replace(full, fragment_name)],
-            speaker=person["speaker"],
+            names=[plural, f"the {plural}"],
+            facts=facts_b,
+            speaker=two["speaker"],
             sessions=3,
         ),
         [],
     )
+
+
+def _organisation(rng: Random) -> dict[str, str]:
+    """One invented organisation's attributes."""
+    return {
+        "speaker": rng.choice(_SPEAKERS),
+        "city": rng.choice(_CITIES),
+        "friend": rng.choice(_FIRST),
+        "year": str(rng.randint(2019, 2023)),
+        "founded": str(rng.randint(1950, 2015)),
+        "staff": str(rng.randint(5, 400)),
+    }
+
+
+def _organisation_facts(org: dict[str, str], *, name: str) -> list[str]:
+    """Eight facts about an organisation, under its full name or its initials."""
+    speaker = org["speaker"]
+    return [
+        f"{name} is located in {org['city']}.",
+        f"{speaker} volunteers at {name} on weekends.",
+        f"{name} held a fundraiser in {org['year']}.",
+        f"{speaker} met {org['friend']} through {name}.",
+        f"{name} was founded in {org['founded']}.",
+        f"{speaker} donated books to {name}.",
+        f"{name} has about {org['staff']} staff members.",
+        f"{speaker} plans to keep helping {name} next year.",
+    ]
+
+
+def _abbreviation(rng: Random, expected: str) -> Built:
+    words = rng.choice(_ORG_WORDS)
+    full = " ".join(words)
+    short = "".join(word[0] for part in words for word in part.split())
+    one = _organisation(rng)
+    same = expected == "same"
+    two = one if same else _other(rng, one, pool=_organisation)
+    pools = (_organisation_facts(one, name=full), _organisation_facts(two, name=short))
+    facts_a, facts_b = _split(rng, pools=pools, same=same, counts=MAIN_COUNTS)
+    return (
+        _entity(rng, names=[full], facts=facts_a, speaker=one["speaker"], sessions=3),
+        _entity(
+            rng,
+            names=[short, f"the {short}"],
+            facts=facts_b,
+            speaker=two["speaker"],
+            sessions=3,
+        ),
+        [],
+    )
+
+
+def _other(
+    rng: Random, one: dict[str, str], *, pool: Callable[[Random], dict[str, str]]
+) -> dict[str, str]:
+    """Another group or organisation: every attribute but the speaker differs."""
+    while True:
+        other = {**pool(rng), "speaker": one["speaker"]}
+        if all(other[key] != one[key] for key in one if key != "speaker"):
+            return other
 
 
 # --- guarded stratum -------------------------------------------------------------
@@ -466,38 +553,22 @@ def _guarded(
     """Two namesake records; one person (``same``) or two (``different``)."""
     one = _pick_person(rng)
     first = one["first"]
-    if expected == "same":
-        two = one
-    else:
-        two = _differ(rng, one)
-        for key in ("hobby", "city", "speaker"):
-            if rng.random() < 0.4:  # namesakes can share evidence
-                two[key] = one[key]
-    pool_a = _guarded_facts(one, subject=first)
-    pool_b = _guarded_facts(two, subject=first)
-    size_a, size_b = (rng.randint(*bounds) for bounds in counts)
-    if expected == "same":
-        overlap = rng.randint(
-            max(0, size_a + size_b - len(pool_a)), min(size_a, size_b)
-        )
-        order = rng.sample(range(len(pool_a)), len(pool_a))
-        picked_a = order[:size_a]
-        picked_b = order[:overlap] + order[size_a : size_a + size_b - overlap]
-    else:
-        picked_a = rng.sample(range(len(pool_a)), size_a)
-        picked_b = rng.sample(range(len(pool_b)), size_b)
+    same = expected == "same"
+    two = one if same else _namesake(rng, one)
+    pools = (_guarded_facts(one, subject=first), _guarded_facts(two, subject=first))
+    facts_a, facts_b = _split(rng, pools=pools, same=same, counts=counts)
     return (
         _entity(
             rng,
             names=_aliases(rng, one, count=rng.randint(*aliases)),
-            facts=[pool_a[index] for index in sorted(picked_a)],
+            facts=facts_a,
             speaker=one["speaker"],
             sessions=sessions,
         ),
         _entity(
             rng,
             names=_aliases(rng, two, count=rng.randint(*aliases)),
-            facts=[pool_b[index] for index in sorted(picked_b)],
+            facts=facts_b,
             speaker=two["speaker"],
             sessions=sessions,
         ),

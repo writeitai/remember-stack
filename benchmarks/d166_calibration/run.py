@@ -7,11 +7,21 @@ response, so a budget could only be checked after the money is spent.
 
 The answers file is a ledger. Its first line is a header that binds it to the
 fixture's states, the question and renderer versions, the route and the
-pinned release; a resume or an analysis with anything else is refused.
-Before each call the run reserves an upper bound of its charge (request
-bytes / 2 input tokens at TypeSafe's price) and writes a ``pending`` row; it
-never starts a call whose reservation would exceed the remaining budget, nor
-more than ``max_calls`` calls in the ledger's life. After the call it writes
+pinned release; a resume or an analysis with anything else is refused, and
+so is a fixture row rendered by another question or renderer version.
+
+One runner at a time: the run holds an exclusive lock on ``<ledger>.lock``
+from before it reads the ledger until it ends, and a second runner is refused
+at once. The client is built without internal retries, so one ledger attempt
+is exactly one HTTP request.
+
+Before each call the run reserves an upper bound of its charge and writes a
+``pending`` row; it never starts a call whose reservation would exceed the
+remaining budget, nor more than ``max_calls`` calls in the ledger's life. The
+bound: a token is at least one byte, so the billable input tokens are at most
+the UTF-8 bytes of the request body plus ``RESERVED_OVERHEAD_TOKENS`` for any
+tokens the provider adds; TypeSafe's direct route charges input only. A
+charge above its reservation still stops the run. After the call it writes
 exactly one resolving row:
 
 - ``answer``: a valid answer, with the served model and charge;
@@ -23,20 +33,27 @@ exactly one resolving row:
 
 A ``pending`` row with no resolving row (a crash mid-call) or an
 ``unresolved`` row blocks every resume until someone reconciles it with the
-provider's billing and removes or replaces it by hand.
+provider's billing and removes or replaces it by hand. A resume skips only
+orders that already have a valid answer: an ``invalid`` or ``provider_error``
+order is asked again, and its earlier charges and attempts stay in the ledger,
+counted against the budget and ``max_calls``.
 """
 
+from collections.abc import Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass
 from decimal import Decimal
+import fcntl
 import json
-import math
 from pathlib import Path
 import re
 from typing import Any
 from typing import Literal
 
 from benchmarks.d166_calibration.fixture import ORDERS
+from benchmarks.d166_calibration.fixture import outdated_rows
 from benchmarks.d166_calibration.fixture import request_bytes
+from benchmarks.d166_calibration.fixture import RESERVED_OVERHEAD_TOKENS
 from benchmarks.d166_calibration.fixture import states_digest
 from benchmarks.d166_calibration.fixture import TYPESAFE_USD_PER_INPUT_TOKEN
 from rememberstack.model import ProviderCallError
@@ -53,11 +70,8 @@ Route = Literal["typesafe", "openrouter"]
 PAID_ROUTE: Route = "typesafe"
 """The only route whose charge is known before the call."""
 
-UPPER_BOUND_BYTES_PER_TOKEN = 2
-"""Reserve one input token per two request bytes: above any realistic tokenizer."""
-
 TYPESAFE_USD_PER_OUTPUT_TOKEN = Decimal(0)
-"""TypeSafe's direct route charges input tokens only."""
+"""TypeSafe's direct route charges input tokens only, so output reserves nothing."""
 
 RESOLVED = ("answer", "invalid", "provider_error")
 
@@ -139,6 +153,12 @@ def check_run(
         raise RunRefusedError("--authorized-budget-usd must be positive")
     if max_calls is None or max_calls <= 0:
         raise RunRefusedError("the paid run needs a positive --max-calls")
+    outdated = outdated_rows(records=records)
+    if outdated:
+        raise RunRefusedError(
+            f"{len(outdated)} fixture row(s), first {outdated[0]}, were rendered by "
+            "another question or renderer version: rebuild the fixture"
+        )
     header = ledger_header(records=records, route=route, release=release)
     previous, rows = read_ledger(path=answers_path)
     if previous is not None and previous != header:
@@ -184,6 +204,45 @@ def run(
     answers_path: Path,
 ) -> dict[str, Any]:
     """Ask every pair in both orders until done, out of budget or failing."""
+    with _exclusive_lock(path=answers_path.with_name(answers_path.name + ".lock")):
+        return _run_locked(
+            records=records,
+            client=client,
+            route=route,
+            release=release,
+            authorized_budget_usd=authorized_budget_usd,
+            max_calls=max_calls,
+            answers_path=answers_path,
+        )
+
+
+@contextmanager
+def _exclusive_lock(*, path: Path) -> Iterator[None]:
+    """Hold an exclusive ``flock`` on ``path``; refuse at once if another holds it."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with path.open("a") as handle:
+        try:
+            fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError as error:
+            raise RunRefusedError(
+                f"another calibration run holds {path}; only one may run at a time"
+            ) from error
+        try:
+            yield
+        finally:
+            fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
+
+
+def _run_locked(
+    *,
+    records: list[dict[str, Any]],
+    client: SystemOnePort,
+    route: Route,
+    release: str,
+    authorized_budget_usd: Decimal | None,
+    max_calls: int | None,
+    answers_path: Path,
+) -> dict[str, Any]:
     approved = check_run(
         records=records,
         route=route,
@@ -193,7 +252,7 @@ def run(
         answers_path=answers_path,
     )
     header, rows, budget = approved.header, approved.rows, approved.budget
-    done = {(row["pair_id"], row["order"]) for row in rows}
+    done = {(row["pair_id"], row["order"]) for row in rows if row["kind"] == "answer"}
     spent = sum(
         (Decimal(row["cost_usd"]) for row in rows if row["kind"] in RESOLVED),
         Decimal(0),
@@ -267,9 +326,7 @@ def run(
 
 def reservation(*, model: str, state: Any) -> Decimal:
     """Upper bound of one call's charge on TypeSafe's direct route."""
-    tokens = math.ceil(
-        len(request_bytes(model=model, state=state)) / UPPER_BOUND_BYTES_PER_TOKEN
-    )
+    tokens = len(request_bytes(model=model, state=state)) + RESERVED_OVERHEAD_TOKENS
     return tokens * TYPESAFE_USD_PER_INPUT_TOKEN + TYPESAFE_USD_PER_OUTPUT_TOKEN
 
 

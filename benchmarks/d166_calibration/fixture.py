@@ -12,7 +12,9 @@ import math
 from pathlib import Path
 from typing import Any
 
+from rememberstack.spine.identity_convergence import IDENTITY_PAIR_QUESTION_VERSION
 from rememberstack.spine.identity_convergence import identity_question
+from rememberstack.spine.identity_convergence import IDENTITY_STATE_RENDERER_VERSION
 
 LABELS = ("same", "different", "ambiguous")
 
@@ -21,6 +23,9 @@ TYPESAFE_USD_PER_INPUT_TOKEN = Decimal("0.000000042")
 
 BYTES_PER_TOKEN = 3
 """Typical bytes per token of JSON English text, for the expected spend only."""
+
+RESERVED_OVERHEAD_TOKENS = 512
+"""Billable tokens a provider may add to the request's own, reserved per call."""
 
 ORDERS = ("ab", "ba")
 
@@ -146,7 +151,9 @@ def merge_labels(
     """Fold two labellers' JSONL and the adjudicator's into the fixture.
 
     Each labeller line is ``{pair_id, labeller, label, rationale}`` with
-    ``label`` one of same, different or ambiguous. A synthetic pair takes its
+    ``label`` one of same, different or ambiguous. The two files must not
+    share a labeller id, and the adjudicator of a disputed pair must not be
+    one of its labellers. A synthetic pair takes its
     label by construction. A real pair takes the label both labellers gave;
     after a disagreement it takes the adjudicator's, and stays unlabelled
     (``None``) until there is one. ``ambiguous`` is recorded and excluded from
@@ -157,6 +164,11 @@ def merge_labels(
         raise ValueError("merge-labels needs exactly two independent labellers")
     first, second = (_by_pair(rows) for rows in labellers)
     adjudicated = _by_pair(adjudication)
+    shared = {str(row["labeller"]) for row in first.values()} & {
+        str(row["labeller"]) for row in second.values()
+    }
+    if shared:
+        raise ValueError(f"both vote files carry labeller id(s) {sorted(shared)}")
     merged: list[dict[str, Any]] = []
     stats: Counter[str] = Counter()
     for record in fixture:
@@ -181,6 +193,12 @@ def merge_labels(
             else:
                 stats["disagreed"] += 1
                 if pair_id in adjudicated:
+                    adjudicator = adjudicated[pair_id]["labeller"]
+                    if adjudicator in {vote["labeller"] for vote in votes}:
+                        raise ValueError(
+                            f"{pair_id}: the adjudicator {adjudicator!r} also "
+                            "labelled this pair"
+                        )
                     stats["adjudicated"] += 1
                     votes.append(adjudicated[pair_id])
                     label = str(adjudicated[pair_id]["label"])
@@ -237,6 +255,16 @@ def request_bytes(*, model: str, state: Mapping[str, Any]) -> bytes:
     ).encode("utf-8")
 
 
+def outdated_rows(*, records: Sequence[Mapping[str, Any]]) -> list[str]:
+    """Pair ids whose state was rendered for another question or renderer."""
+    return [
+        str(record["pair_id"])
+        for record in records
+        if record.get("question_version") != IDENTITY_PAIR_QUESTION_VERSION
+        or record.get("renderer") != IDENTITY_STATE_RENDERER_VERSION
+    ]
+
+
 def states_digest(*, records: Sequence[Mapping[str, Any]]) -> str:
     """SHA-256 of every pair id and its states, in order: what Jev is asked.
 
@@ -254,7 +282,8 @@ def estimate(*, records: Sequence[Mapping[str, Any]], model: str) -> dict[str, A
     """Jev calls and spend for asking every pair in both orders; no calls.
 
     ``expected`` uses bytes / 3 tokens; ``reserved`` is the run's own
-    per-call upper bound (bytes / 2), which is what the budget must cover.
+    per-call upper bound (bytes + ``RESERVED_OVERHEAD_TOKENS``, a token being
+    at least one byte), which is what the budget must cover.
     """
     sizes = [
         len(request_bytes(model=model, state=record["states"][order]))
@@ -262,7 +291,7 @@ def estimate(*, records: Sequence[Mapping[str, Any]], model: str) -> dict[str, A
         for order in ORDERS
     ]
     expected = sum(math.ceil(size / BYTES_PER_TOKEN) for size in sizes)
-    reserved = sum(math.ceil(size / 2) for size in sizes)
+    reserved = sum(size + RESERVED_OVERHEAD_TOKENS for size in sizes)
     return {
         "pairs": len(records),
         "calls": len(sizes),
@@ -277,7 +306,8 @@ def estimate(*, records: Sequence[Mapping[str, Any]], model: str) -> dict[str, A
             " re-measure combines answers already collected: no extra calls.",
             "TypeSafe direct route: $0.042 per million input tokens, output free"
             " (priced locally in adapters/typesafe.py). Expected tokens are request"
-            " bytes / 3; the run reserves bytes / 2 per call before making it.",
+            " bytes / 3. Before each call the run reserves request bytes + 512"
+            " tokens, a verified upper bound because a token is at least one byte.",
             "The OpenRouter route is not supported for the paid run: its charge is"
             " known only from the response, so a budget cannot be enforced"
             " before a call.",

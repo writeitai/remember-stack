@@ -13,6 +13,7 @@ from rememberstack.adapters.typesafe import TypeSafeSettings
 from rememberstack.adapters.typesafe import TypeSafeSystemOneClient
 from rememberstack.adapters.typesafe import TypeSafeUnavailableError
 from rememberstack.model import ProviderAccountingError
+from rememberstack.model import ProviderCallError
 
 _OPENROUTER_BODY: dict[str, object] = {
     "id": "gen-dec-1789738314-X5e5eKGQdvR9rblyX250",
@@ -439,3 +440,43 @@ def test_deployment_openrouter_settings_cannot_change_after_checks() -> None:
             setattr(settings, field, value)
     assert settings.zdr is True
     assert settings.api_key == "project-key"
+
+
+@pytest.mark.parametrize(
+    "failure",
+    [
+        httpx.ReadTimeout("slow"),
+        httpx.Response(503, json={"error": "overloaded"}),
+        httpx.Response(429, json={"error": "rate limited"}),
+    ],
+)
+def test_retry_false_sends_exactly_one_request(
+    failure: httpx.Response | Exception, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr("rememberstack.adapters.typesafe.time.sleep", lambda _s: None)
+    requests: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        requests.append(request)
+        if isinstance(failure, Exception):
+            raise failure
+        return failure
+
+    def client(*, retry: bool) -> TypeSafeSystemOneClient:
+        return TypeSafeSystemOneClient(
+            settings=TypeSafeSettings(
+                route="typesafe",
+                api_key="test-key",
+                base_url="https://typesafe.test/v1",
+            ),
+            client=httpx.Client(transport=httpx.MockTransport(handler)),
+            retry=retry,
+        )
+
+    with pytest.raises(ProviderCallError):
+        client(retry=False).evaluate(state={}, questions={})
+    assert len(requests) == 1
+    requests.clear()
+    with pytest.raises(ProviderCallError):
+        client(retry=True).evaluate(state={}, questions={})
+    assert len(requests) == 4  # the default is unchanged: three retries

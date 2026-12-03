@@ -1,11 +1,14 @@
 """D166 calibration harness: Wilson bounds, thresholds, the ledger, labels, states."""
 
+from collections.abc import Callable
+from collections.abc import Iterator
 from collections.abc import Mapping
+from collections.abc import Sequence
 from datetime import datetime
 from datetime import UTC
 from decimal import Decimal
+import fcntl
 import json
-import math
 from pathlib import Path
 from typing import Any
 from uuid import UUID
@@ -19,6 +22,7 @@ from benchmarks.d166_calibration.analyze import Scored
 from benchmarks.d166_calibration.analyze import select_different_threshold
 from benchmarks.d166_calibration.analyze import select_guarded_merge_accept
 from benchmarks.d166_calibration.analyze import select_merge_threshold
+from benchmarks.d166_calibration.analyze import swap_outcome
 from benchmarks.d166_calibration.analyze import wilson_lower_bound
 from benchmarks.d166_calibration.extract import extraction_job
 from benchmarks.d166_calibration.extract import similarity_band
@@ -48,6 +52,7 @@ from rememberstack.adapters.typesafe import TypeSafeSystemOneClient
 from rememberstack.spine.identity_convergence import _swap_state
 from rememberstack.spine.identity_convergence import IDENTITY_PAIR_QUESTION_VERSION
 from rememberstack.spine.identity_convergence import identity_question
+from rememberstack.spine.identity_convergence import IDENTITY_STATE_RENDERER_VERSION
 from rememberstack.spine.identity_convergence import IdentityConvergence
 from rememberstack.spine.identity_convergence import IdentityConvergenceSettings
 from rememberstack.spine.identity_convergence import PairAnswer
@@ -81,10 +86,6 @@ def _scored(
         )
         for index in range(n)
     ]
-
-
-def _above(score: float) -> float:
-    return math.nextafter(score, math.inf)
 
 
 # --- Wilson ---------------------------------------------------------------------
@@ -124,14 +125,14 @@ def test_merge_threshold_needs_125_correct_merges() -> None:
     )
 
 
-def test_merge_threshold_is_the_lowest_cutoff_above_a_hard_negative() -> None:
+def test_merge_threshold_is_the_smallest_observed_score_past_a_hard_negative() -> None:
     items = [
         *_scored("same", "same", 0.99, n=125),
         *_scored("same", "same", 0.90, n=20),
         *_scored("different", "same", 0.92, n=1),
     ]
     selection = select_merge_threshold(items=items)
-    assert selection.threshold == _above(0.92)
+    assert selection.threshold == 0.99  # the smallest observed score of the set
     assert selection.accepted == 125
     assert selection.recall == pytest.approx(125 / 145)
 
@@ -143,7 +144,7 @@ def test_published_cutoff_reproduces_the_analysed_decisions() -> None:
     ]
     selection = select_merge_threshold(items=items)
     value = float(published(selection))  # the string written to benchmarks/d166.md
-    assert value == selection.threshold and 0.97001 < value <= 0.97004
+    assert published(selection) == "0.97004" and value == selection.threshold
     settings = IdentityConvergenceSettings(merge_threshold=value)
     merged = [
         item
@@ -192,7 +193,7 @@ def test_different_threshold_tolerates_errors_within_the_bound() -> None:
         *_scored("different", "different", 0.70, n=10),
     ]
     selection = select_different_threshold(items=items)
-    assert selection.threshold == _above(0.70)
+    assert selection.threshold == 0.98
     assert selection.accepted == 202
     assert selection.lower_bound >= 0.95
     assert selection.recall == pytest.approx(200 / 210)
@@ -220,7 +221,7 @@ def test_guarded_accept_at_125_with_50_real_and_no_error() -> None:
         *_scored("different", "same", 0.90, real=False, n=3),
     ]
     selection = select_guarded_merge_accept(items=items)
-    assert selection.threshold == _above(0.90)
+    assert selection.threshold == 0.99
     assert selection.accepted == 125
     assert selection.real == 50
 
@@ -249,22 +250,43 @@ def test_guarded_accept_unset_with_a_hard_negative_among_them() -> None:
 def test_order_swap_disagreement_counts_outcome_changes() -> None:
     settings = IdentityConvergenceSettings(merge_threshold=0.9)
     pairs = [
-        (_answer("same", 0.95), _answer("same", 0.97)),
-        (_answer("same", 0.95), _answer("same", 0.85)),
-        (_answer("different", 0.95), _answer("insufficient", 0.6)),
-        (_answer("insufficient", 0.5), _answer("insufficient", 0.7)),
+        (_answer("same", 0.95), _answer("same", 0.97), False),
+        (_answer("same", 0.95), _answer("same", 0.85), False),
+        (_answer("different", 0.95), _answer("insufficient", 0.6), False),
+        (_answer("insufficient", 0.5), _answer("insufficient", 0.7), False),
     ]
     assert order_swap_disagreement(pairs=pairs, settings=settings) == 0.5
     assert order_swap_disagreement(pairs=[], settings=settings) == 0.0
 
 
-def _record(pair_id: str, label: str | None, stratum: str = "main") -> dict[str, Any]:
+def test_order_swap_uses_the_guard_for_guarded_pairs() -> None:
+    settings = IdentityConvergenceSettings(merge_threshold=0.9)
+    # both orders are merge-worthy, but the swap falls below the guarded bar
+    forward, reverse = _answer("same", 0.99), _answer("same", 0.95)
+    assert swap_outcome(
+        answer=forward, guarded=True, settings=settings, guarded_accept=0.98
+    ) == ("guard_merged")
+    assert swap_outcome(
+        answer=reverse, guarded=True, settings=settings, guarded_accept=0.98
+    ) == ("guard_refused")
+    pairs = [(forward, reverse, True), (forward, reverse, False)]
+    assert (
+        order_swap_disagreement(pairs=pairs, settings=settings, guarded_accept=0.98)
+        == 0.5
+    )
+    assert order_swap_disagreement(pairs=pairs, settings=settings) == 0.0
+
+
+def _record(
+    pair_id: str, label: str | None, stratum: str = "main", *, real: bool = True
+) -> dict[str, Any]:
     return {
-        "pair_id": pair_id,
+        **_pair(pair_id),
         "label": label,
         "stratum": stratum,
-        "source": {"kind": "store", "store": "conv-26"},
-        "states": _pair(pair_id)["states"],
+        "source": {"kind": "store", "store": "conv-26"}
+        if real
+        else {"kind": "synthetic", "class": "nickname"},
     }
 
 
@@ -295,68 +317,117 @@ def _header(fixture: list[dict[str, Any]]) -> dict[str, Any]:
     return ledger_header(records=fixture, route="typesafe", release=RELEASE)
 
 
-def test_analyze_sets_ask_both_orders_above_tolerance_and_remeasures() -> None:
-    fixture = [_record(f"s{index}", "same") for index in range(130)]
-    fixture += [_record(f"d{index}", "different") for index in range(80)]
-    fixture += [_record("x", "ambiguous"), _record("u", None)]
+def _complete() -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    """A fixture meeting both strata's minimums, answered correctly in both orders.
+
+    Main: 150 `same` (50 real) and 100 `different` (all real); guarded: 130
+    synthetic `same` and 60 real `different`.
+    """
+    fixture = [_record(f"s{i}", "same", real=i < 50) for i in range(150)]
+    fixture += [_record(f"d{i}", "different") for i in range(100)]
+    fixture += [_record(f"gs{i}", "same", "guarded", real=False) for i in range(130)]
+    fixture += [_record(f"gd{i}", "different", "guarded") for i in range(60)]
     rows = []
-    for index in range(130):
-        # five swaps fall to insufficient: 5 / 210 > 2 %
-        reverse = _answer("insufficient", 0.6) if index < 5 else _answer("same", 0.99)
-        rows += _both(f"s{index}", _answer("same", 0.99), reverse)
-    for index in range(80):
-        rows += _both(f"d{index}", _answer("different", 0.97))
+    for record in fixture:
+        choice = str(record["label"])
+        rows += _both(record["pair_id"], _answer(choice, 0.99))
+    return fixture, rows
+
+
+def test_analyze_sets_ask_both_orders_above_tolerance_and_remeasures() -> None:
+    fixture, rows = _complete()
+    # ten swaps of `same` pairs fall to insufficient: 10 / 440 > 2 %
+    swapped = {f"s{i}" for i in range(50, 60)}
+    rows = [
+        _row(row["pair_id"], "ba", _answer("insufficient", 0.6))
+        if row["pair_id"] in swapped and row["order"] == "ba"
+        else row
+        for row in rows
+    ]
+    fixture += [_record("x", "ambiguous")]
     report = analyze(fixture=fixture, header=_header(fixture), rows=rows)
-    assert report["provisional"] is False
-    assert report["labelled"] == report["measured"] == 210
-    assert report["order_swap_disagreement"] == pytest.approx(5 / 210)
+    assert report["provisional"] is False, report["reasons"]
+    assert report["labelled"] == report["measured"] == 440
+    assert report["order_swap_disagreement"] == pytest.approx(10 / 440)
     assert report["ask_both_orders"] is True
-    assert report["single_order"]["merge"].accepted == 130
-    # combined: the swapped five are insufficient, 125 merges remain
+    assert report["single_order"]["merge"].accepted == 150
+    # combined: the swapped ten are insufficient, 140 merges remain
     assert report["result"]["merge"].threshold == pytest.approx(0.99)
-    assert report["result"]["merge"].accepted == 125
-    assert report["result"]["guarded"].threshold is None
+    assert report["result"]["merge"].accepted == 140
+    assert report["result"]["guarded"].threshold is None  # no real guarded `same`
+    by_source = report["by_source"]["merge"]
+    assert (by_source["real"].accepted, by_source["real"].recall) == (50, 1.0)
+    assert (by_source["synthetic"].accepted, by_source["synthetic"].correct) == (90, 90)
+    assert by_source["synthetic"].recall == pytest.approx(90 / 100)
     text = markdown(report=report, fixture_sha256="f" * 64, answers_sha256="a" * 64)
-    assert "`merge_threshold` | `0.99` | 125" in text
-    assert "`guarded_merge_accept` | `unset`" in text
+    assert "| `merge_threshold` | `0.99` | all | 140 |" in text
+    assert "| `merge_threshold` | `0.99` | real | 50 |" in text
+    assert "| `merge_threshold` | `0.99` | synthetic | 90 |" in text
+    assert "| `guarded_merge_accept` | `unset` | all |" in text
     assert f"Question version `{IDENTITY_PAIR_QUESTION_VERSION}`" in text
     assert "typesafe/jev-1.14.0" in text
 
 
 def test_analyze_is_provisional_while_a_labelled_pair_lacks_an_order() -> None:
-    fixture = [_record(f"s{index}", "same") for index in range(126)]
-    rows = [
-        row for index in range(125) for row in _both(f"s{index}", _answer("same", 0.99))
-    ]
-    rows.append(_row("s125", "ab", _answer("same", 0.99)))
-    rows.append({"kind": "invalid", "pair_id": "s125", "order": "ba", "error": "bad"})
+    fixture, rows = _complete()
+    rows = [row for row in rows if (row["pair_id"], row["order"]) != ("s0", "ba")]
+    rows.append({"kind": "invalid", "pair_id": "s0", "order": "ba", "error": "bad"})
     report = analyze(fixture=fixture, header=_header(fixture), rows=rows)
     assert report["provisional"] is True
-    assert (report["labelled"], report["measured"], report["missing"]) == (126, 125, 1)
+    assert (report["labelled"], report["measured"], report["missing"]) == (440, 439, 1)
+    assert report["reasons"] == [
+        "1 labelled pair(s) lack a valid answer in both orders"
+    ]
     assert "result" not in report and "ask_both_orders" not in report
     text = markdown(report=report, fixture_sha256="f" * 64, answers_sha256="a" * 64)
     assert "**Provisional.**" in text and "merge_threshold" not in text
 
 
-def test_different_threshold_is_fitted_on_both_strata() -> None:
-    fixture = [_record(f"d{index}", "different") for index in range(73)]
-    fixture += [_record(f"g{index}", "same", "guarded") for index in range(140)]
-    rows = [
-        r for index in range(73) for r in _both(f"d{index}", _answer("different", 0.9))
+def test_analyze_is_provisional_while_a_label_is_pending() -> None:
+    fixture, rows = _complete()
+    fixture.append(_record("pending", None))
+    report = analyze(fixture=fixture, header=_header(fixture), rows=rows)
+    assert report["provisional"] is True
+    assert report["reasons"] == ["1 pair(s) are unlabelled or await adjudication"]
+
+
+def test_analyze_enforces_each_stratum_s_labelled_minimums() -> None:
+    fixture, rows = _complete()
+    fixture = [record for record in fixture if record["pair_id"] not in {"s0", "gd0"}]
+    report = analyze(fixture=fixture, header=_header(fixture), rows=rows)
+    assert report["provisional"] is True
+    assert report["reasons"] == [
+        "the main stratum has 149 `same` and 100 `different` labels; it needs 150 "
+        "and 100",
+        "the guarded stratum has 130 `same` and 59 `different` labels; it needs 130 "
+        "and 60",
     ]
-    # guarded false cannot-links at the same score block the threshold
-    rows += [
-        r for index in range(140) for r in _both(f"g{index}", _answer("different", 0.9))
+
+
+def test_different_threshold_is_fitted_on_both_strata() -> None:
+    fixture, rows = _complete()
+    # every guarded `same` pair is answered `different` at the main pairs' score
+    rows = [
+        _row(row["pair_id"], row["order"], _answer("different", 0.99))
+        if row["pair_id"].startswith("gs")
+        else row
+        for row in rows
     ]
     report = analyze(fixture=fixture, header=_header(fixture), rows=rows)
     assert report["result"]["different"].threshold is None
-    main_only = analyze(
-        fixture=fixture[:73], header=_header(fixture[:73]), rows=rows[:146]
-    )
-    assert main_only["result"]["different"].threshold == pytest.approx(0.9)
+    main_only = [
+        Scored(
+            pair_id=f"d{i}",
+            label="different",
+            real=True,
+            answer=_answer("different", 0.99),
+        )
+        for i in range(100)
+    ]
+    assert select_different_threshold(items=main_only).threshold == 0.99
 
 
-def test_analyze_refuses_a_ledger_for_other_states_or_mixed_models() -> None:
+def test_analyze_refuses_a_ledger_for_other_states_versions_or_mixed_models() -> None:
     fixture = [_record("s0", "same")]
     rows = _both("s0", _answer("same", 0.99))
     other = _header([_record("other", "same")])
@@ -365,6 +436,9 @@ def test_analyze_refuses_a_ledger_for_other_states_or_mixed_models() -> None:
     stale = {**_header(fixture), "question_version": "identity-pair-2000.01a"}
     with pytest.raises(AnalysisRefusedError, match="question_version"):
         analyze(fixture=fixture, header=stale, rows=rows)
+    retired = [{**fixture[0], "renderer": "retired-renderer"}]
+    with pytest.raises(AnalysisRefusedError, match="another question or renderer"):
+        analyze(fixture=retired, header=_header(retired), rows=rows)
     mixed = [rows[0], _row("s0", "ba", _answer("same", 0.99), served="jev-1.15.0")]
     with pytest.raises(AnalysisRefusedError, match="several served models"):
         analyze(fixture=fixture, header=_header(fixture), rows=mixed)
@@ -379,7 +453,12 @@ def _pair(pair_id: str) -> dict[str, Any]:
         "entity_b": {"names": ["Katherine"], "profile": "", "facts": [], "sources": []},
         "facts_linking_a_and_b": [],
     }
-    return {"pair_id": pair_id, "states": {"ab": state, "ba": _swap_state(state)}}
+    return {
+        "pair_id": pair_id,
+        "question_version": IDENTITY_PAIR_QUESTION_VERSION,
+        "renderer": IDENTITY_STATE_RENDERER_VERSION,
+        "states": {"ab": state, "ba": _swap_state(state)},
+    }
 
 
 def _double() -> RecordingSystemOne:
@@ -416,6 +495,10 @@ def _run(path: Path, client: Any, **overrides: Any) -> dict[str, Any]:
         ({"max_calls": 0}, "max-calls"),
         ({"route": "openrouter"}, "typesafe"),
         ({"release": "jev-latest"}, "pinned"),
+        (
+            {"records": [{**_pair("p1"), "renderer": "retired-renderer"}]},
+            "another question or renderer",
+        ),
     ],
 )
 def test_run_refusals(tmp_path: Path, override: dict[str, Any], message: str) -> None:
@@ -497,6 +580,7 @@ def _typesafe(handler: Any) -> TypeSafeSystemOneClient:
             route="typesafe", api_key="test-key", base_url="https://typesafe.test/v1"
         ),
         client=httpx.Client(transport=httpx.MockTransport(handler)),
+        retry=False,  # as the CLI builds it: one ledger attempt, one request
     )
 
 
@@ -513,12 +597,106 @@ def _typesafe_answer(input_tokens: int) -> httpx.Response:
     )
 
 
-def test_run_stops_when_a_charge_exceeds_its_reservation(tmp_path: Path) -> None:
-    client = _typesafe(lambda request: _typesafe_answer(input_tokens=10_000_000))
-    report = _run(tmp_path / "answers.jsonl", client)
-    assert report["stopped"] == "reservation_exceeded" and report["calls"] == 1
-    _, rows = read_ledger(path=tmp_path / "answers.jsonl")
-    assert rows[-1]["kind"] == "answer" and rows[-1]["cost_usd"] == "0.420000000"
+def test_the_reservation_is_request_bytes_plus_overhead(tmp_path: Path) -> None:
+    state = _pair("p1")["states"]["ab"]
+    tokens = len(request_bytes(model="jev-1.14.0", state=state)) + 512
+    reserved = reservation(model="jev-1.14.0", state=state)
+    assert reserved == tokens * Decimal("0.000000042")
+
+    # a charge at the bound fits a budget of exactly one reservation
+    at_bound = _run(
+        tmp_path / "at.jsonl",
+        _typesafe(lambda request: _typesafe_answer(input_tokens=tokens)),
+        authorized_budget_usd=reserved,
+    )
+    assert at_bound["stopped"] == "budget" and at_bound["calls"] == 1
+    _, rows = read_ledger(path=tmp_path / "at.jsonl")
+    assert Decimal(rows[-1]["cost_usd"]) == reserved
+
+    # one token above the bound is a hard stop
+    above = _run(
+        tmp_path / "above.jsonl",
+        _typesafe(lambda request: _typesafe_answer(input_tokens=tokens + 1)),
+    )
+    assert above["stopped"] == "reservation_exceeded" and above["calls"] == 1
+
+
+def test_one_ledger_attempt_is_one_request(tmp_path: Path) -> None:
+    posts: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        posts.append(request)
+        if len(posts) == 1:
+            raise httpx.ReadTimeout("slow")
+        return _typesafe_answer(input_tokens=500)
+
+    path = tmp_path / "answers.jsonl"
+    report = _run(path, _typesafe(handler), max_calls=1)
+    assert report["stopped"] == "unresolved" and len(posts) == 1
+    _, rows = read_ledger(path=path)
+    assert [row["kind"] for row in rows] == ["pending", "unresolved"]
+    with pytest.raises(RunRefusedError, match="unknown charge"):
+        _run(path, _typesafe(handler))
+    assert len(posts) == 1
+
+
+def test_a_resume_asks_failed_orders_again_and_keeps_their_charges(
+    tmp_path: Path,
+) -> None:
+    replies = iter(
+        [
+            httpx.Response(500, json={"usage": {"input_tokens": 500}}),
+            *(_typesafe_answer(input_tokens=500) for _ in range(4)),
+        ]
+    )
+    client = _typesafe(lambda request: next(replies))
+    path = tmp_path / "answers.jsonl"
+    assert _run(path, client)["stopped"] == "provider_error"
+    # the failed attempt counts against the lifetime call limit
+    limited = _run(path, client, max_calls=4)
+    assert limited["stopped"] == "max_calls" and limited["calls"] == 3
+    resumed = _run(path, client, max_calls=5)
+    assert resumed["stopped"] is None and resumed["calls"] == 1
+    _, rows = read_ledger(path=path)
+    p1_ab = [
+        row["kind"] for row in rows if (row["pair_id"], row["order"]) == ("p1", "ab")
+    ]
+    assert p1_ab == ["pending", "provider_error", "pending", "answer"]
+    charged = [Decimal(row["cost_usd"]) for row in rows if "cost_usd" in row]
+    assert charged == [500 * Decimal("0.000000042")] * 5
+
+
+def test_an_invalid_order_is_asked_again_on_resume(tmp_path: Path) -> None:
+    answers = iter(
+        [
+            {"identity": {"choice": "maybe"}},
+            *(
+                identity_answer(
+                    choice="same", p_same=0.9, p_different=0.05, p_insufficient=0.05
+                )
+                for _ in range(4)
+            ),
+        ]
+    )
+    double = RecordingSystemOne(script=lambda state: next(answers))
+    path = tmp_path / "answers.jsonl"
+    assert _run(path, double)["calls"] == 4
+    assert _run(path, double)["calls"] == 1
+    assert double.calls[0].state == double.calls[4].state
+
+
+def test_a_second_runner_is_refused_while_the_first_holds_the_lock(
+    tmp_path: Path,
+) -> None:
+    path = tmp_path / "answers.jsonl"
+    double = _double()
+    with (tmp_path / "answers.jsonl.lock").open("a") as held:
+        fcntl.flock(held.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+        with pytest.raises(RunRefusedError, match="only one may run"):
+            _run(path, double)
+        fcntl.flock(held.fileno(), fcntl.LOCK_UN)
+    assert double.calls == [] and not path.exists()
+    assert _run(path, double)["calls"] == 4
 
 
 def test_run_records_a_billable_provider_error_and_stops(tmp_path: Path) -> None:
@@ -691,7 +869,14 @@ def test_the_fixture_round_trip_sends_the_engine_request_byte_for_byte(
     fixture = tmp_path / "fixture.jsonl.gz"
     write_jsonl(
         path=fixture,
-        records=[{"pair_id": "x", "states": {"ab": state, "ba": _swap_state(state)}}],
+        records=[
+            {
+                "pair_id": "x",
+                "question_version": IDENTITY_PAIR_QUESTION_VERSION,
+                "renderer": IDENTITY_STATE_RENDERER_VERSION,
+                "states": {"ab": state, "ba": _swap_state(state)},
+            }
+        ],
     )
     sent: list[bytes] = []
 
@@ -768,6 +953,26 @@ def test_merge_labels_agreement_adjudication_and_construction() -> None:
         )
 
 
+def test_merge_labels_refuses_reused_labeller_ids() -> None:
+    fixture = [{**_record("a", None), "labels": []}]
+
+    def vote(labeller: str, label: str) -> list[dict[str, str]]:
+        return [{"pair_id": "a", "labeller": labeller, "label": label, "rationale": ""}]
+
+    with pytest.raises(ValueError, match="both vote files carry"):
+        merge_labels(
+            fixture=fixture,
+            labellers=[vote("m1", "same"), vote("m1", "same")],
+            adjudication=[],
+        )
+    with pytest.raises(ValueError, match="also labelled this pair"):
+        merge_labels(
+            fixture=fixture,
+            labellers=[vote("m1", "same"), vote("m2", "different")],
+            adjudication=vote("m2", "different"),
+        )
+
+
 def test_sample_round_robins_strata_and_keeps_every_synthetic() -> None:
     def real(pair_id: str, band: str, stratum: str = "main") -> dict[str, Any]:
         return {
@@ -815,7 +1020,7 @@ def test_synthesize_is_deterministic_and_meets_the_plan() -> None:
     assert first == second
     report = sample_report(records=first)
     assert report["synthetic_expected"] == {
-        "main|different": 75,
+        "main|different": 100,
         "main|same": 160,
         "guarded|different": 95,
         "guarded|same": 135,
@@ -844,31 +1049,83 @@ def test_guarded_synthetics_cover_both_guards_with_matching_sizes() -> None:
     }
 
 
-def test_fact_counts_do_not_give_the_guarded_label_away() -> None:
-    pairs = [
-        (
-            len(record["states"]["ab"]["entity_a"]["facts"]),
-            len(record["states"]["ab"]["entity_b"]["facts"]),
-            record["expected"] == "same",
-        )
-        for record in _guarded_synthetics()
+_COUNT_FEATURES: dict[str, Callable[[int, int], int]] = {
+    "a": lambda a, b: a,
+    "b": lambda a, b: b,
+    "min": min,
+    "max": max,
+    "sum": lambda a, b: a + b,
+    "difference": lambda a, b: abs(a - b),
+    "equal": lambda a, b: int(a == b),
+}
+
+
+def _visible(record: Mapping[str, Any]) -> tuple[int, int, bool]:
+    """What a shortcut could read from the rendered state: the two records'
+    fact counts and whether a source title is a synthetic conversation's."""
+    state = record["states"]["ab"]
+    titles = [
+        source["document"]
+        for side in ("entity_a", "entity_b")
+        for source in state[side]["sources"]
     ]
-    features = {
-        "a": lambda a, b: a,
-        "b": lambda a, b: b,
-        "min": min,
-        "max": max,
-        "sum": lambda a, b: a + b,
-        "difference": lambda a, b: abs(a - b),
-        "equal": lambda a, b: int(a == b),
-    }
-    best = 0.0
-    for feature in features.values():
-        values = [(feature(a, b), same) for a, b, same in pairs]
+    return (
+        len(state["entity_a"]["facts"]),
+        len(state["entity_b"]["facts"]),
+        any(title.startswith("Synthetic conversation") for title in titles),
+    )
+
+
+def _count_rules(records: Sequence[Mapping[str, Any]]) -> Iterator[list[bool]]:
+    """Every ``feature >= cut`` rule's predictions, and their negations."""
+    counts = [_visible(record)[:2] for record in records]
+    for feature in _COUNT_FEATURES.values():
         for cut in range(0, 18):
-            hits = sum((value >= cut) == same for value, same in values)
-            best = max(best, hits / len(values), 1 - hits / len(values))
-    assert best <= 0.70
+            predicted = [feature(a, b) >= cut for a, b in counts]
+            yield predicted
+            yield [not value for value in predicted]
+
+
+def _best_accuracy(records: Sequence[Mapping[str, Any]], label: str) -> float:
+    truth = [record[label] == "same" for record in records]
+    return max(
+        sum(p == t for p, t in zip(predicted, truth, strict=True)) / len(truth)
+        for predicted in _count_rules(records)
+    )
+
+
+@pytest.mark.parametrize("stratum", ["main", "guarded"])
+def test_fact_counts_do_not_give_the_synthetic_label_away(stratum: str) -> None:
+    records = [r for r in synthesize() if r["stratum"] == stratum]
+    assert _best_accuracy(records, "expected") <= 0.70
+
+
+@pytest.mark.parametrize("stratum", ["main", "guarded"])
+def test_no_count_or_title_shortcut_separates_the_fixture_labels(stratum: str) -> None:
+    records = [
+        record
+        for record in read_jsonl(path=FIXTURE)
+        if record["stratum"] == stratum and record["label"] in {"same", "different"}
+    ]
+    # fact counts alone, over every labelled pair of the stratum
+    assert _best_accuracy(records, "label") <= 0.70
+    # within one title kind (synthetic titles are shared by both labels)
+    synthetic = [record for record in records if _visible(record)[2]]
+    assert _best_accuracy(synthetic, "label") <= 0.70
+    # and no title or title-and-count rule, used as the merge decision, passes
+    # the merge criterion: 125 merges and none labelled `different`
+    titled = [_visible(record)[2] for record in records]
+    for predicted in [titled, *_count_rules(records)]:
+        merged = [
+            record
+            for record, count_rule, title in zip(
+                records, predicted, titled, strict=True
+            )
+            if count_rule and title
+        ]
+        assert not (
+            len(merged) >= 125 and all(record["label"] == "same" for record in merged)
+        )
 
 
 def test_estimate_reserves_more_than_it_expects(tmp_path: Path) -> None:
