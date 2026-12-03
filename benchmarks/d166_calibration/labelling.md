@@ -3,7 +3,8 @@
 The candidate fixture `candidates.jsonl.gz` holds the pairs the identity
 question is calibrated on (design
 [§11](../../plan/designs/periodic_identity_convergence_design.md#11-calibration-d22)).
-**The checked-in fixture is labelled**: synthetic pairs by construction, real
+**The checked-in fixture is labelled**: synthetic pairs and real splits by
+construction, real
 pairs by this procedure on 2026-12-03, cross-checked by GPT-6.2 sol (results
 in [benchmarks/d166.md](../d166.md#labels)). Use it as it is for the paid run.
 This file is the procedure that set the labels; run it again only to label a
@@ -54,8 +55,10 @@ rationale that names the deciding evidence.
 
 ## Procedure
 
-1. **Synthetic pairs** (`source.kind == "synthetic"`) are labelled by
-   construction: their label is the record's `expected` field.
+1. **Synthetic pairs and real splits** (`source.kind` `synthetic` or
+   `real_split`) are labelled by construction: their label is the record's
+   `expected` field (a real split is two disjoint fragments of one real
+   root, so always `same`).
    `merge-labels` sets it and records the labeller id `construction`.
 2. **Two blinded labellers** label every real pair. Each is a Claude agent
    on a different model, and neither sees the other's answers or any Jev
@@ -73,7 +76,11 @@ rationale that names the deciding evidence.
 4. **A disagreement goes to a third adjudicator**, a Claude agent on a model
    different from both labellers, given both states, both labellers' answers
    and rationales and the *full* LoCoMo conversation. It writes the same
-   JSONL format. Its answer is the label. `merge-labels` refuses two vote
+   JSONL format. Its answer is the label. Every vote records `state_sha256`,
+   the SHA-256 (`fixture.labelling_state_sha256`) of the state shown in its
+   packet; `merge-labels` refuses a vote whose state is neither the fixture's
+   state nor its blinded form, so a changed state needs fresh votes. It
+   also refuses two vote
    files that share a labeller id, and an adjudicator whose id matches either
    labeller of the disputed pair.
 5. **Still ambiguous means excluded.** An adjudicator answer of `ambiguous`

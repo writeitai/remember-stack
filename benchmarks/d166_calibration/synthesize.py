@@ -49,6 +49,7 @@ from typing import cast
 from rememberstack.spine.identity_convergence import _swap_state
 from rememberstack.spine.identity_convergence import IDENTITY_PAIR_QUESTION_VERSION
 from rememberstack.spine.identity_convergence import IDENTITY_STATE_RENDERER_VERSION
+from rememberstack.spine.identity_convergence import IdentityConvergenceSettings
 from rememberstack.spine.identity_convergence import render_state
 from rememberstack.spine.profile_refresher import PROFILE_SALIENT_FACT_LIMIT
 from rememberstack.spine.profile_refresher import profile_summary
@@ -147,7 +148,7 @@ def synthesize() -> list[dict[str, Any]]:
         build = _BUILDERS[name]
         for index in range(count):
             rng = Random(f"d166-calibration:{name}:{expected}:{index}")
-            entity_a, entity_b, linking = build(rng, expected)
+            entity_a, entity_b, linking, evidence = build(rng, expected)
             conversation = rng.randint(1, 99)
             for entity in (entity_a, entity_b):
                 _title(entity, conversation=conversation)
@@ -166,6 +167,7 @@ def synthesize() -> list[dict[str, Any]]:
                     "closure_members": members,
                     "closure_documents": documents,
                     "expected": expected,
+                    "evidence": evidence,
                     "question_version": IDENTITY_PAIR_QUESTION_VERSION,
                     "renderer": IDENTITY_STATE_RENDERER_VERSION,
                     "states": {"ab": state, "ba": _swap_state(state)},
@@ -190,6 +192,100 @@ def _closure_sizes(rng: Random, *, guard: str | None) -> tuple[list[int], list[i
             [rng.randint(1, 3), rng.randint(1, 3)],
         )
     return [1, 1], [rng.randint(1, 3), rng.randint(1, 2)]
+
+
+# --- real splits: genuine same-referent pairs in the real format -----------------
+
+REAL_SPLIT_MIN_FACTS = 2
+"""A root needs two facts and two sources so each fragment gets one of each."""
+
+
+def real_splits(*, extracted: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Genuine ``same`` pairs rendered exactly like real pairs (``real_split``).
+
+    Each profiled root seen in the stores' extracted pairs with at least two
+    salient facts and two sources is split into two disjoint fragments: its
+    facts are divided between them (fragment sizes drawn from the main
+    stratum's sampler), each fragment keeps the real sources of its own facts
+    (so the real LoCoMo titles), and the second fragment shows a random
+    subset of the root's real names when it has aliases. Both fragments are
+    rendered through the engine's ``render_state`` and ``profile_summary``.
+    The label is ``same`` by construction: both fragments are one root.
+    Without these, every pair with a real title would be a nominated
+    look-alike, and "a LoCoMo title means `different`" would pass the
+    cannot-link bound without reading any evidence.
+    """
+    roots: dict[tuple[str, str], dict[str, Any]] = {}
+    for record in extracted:
+        store, low, high = str(record["pair_id"]).split(":")
+        state = record["states"]["ab"]
+        roots[(store, low)] = state["entity_a"]
+        roots[(store, high)] = state["entity_b"]
+    limit = IdentityConvergenceSettings().max_chars_per_text
+    records = []
+    for (store, root_id), root in sorted(roots.items()):
+        facts, sources = list(root["facts"]), list(root["sources"])
+        if len(facts) < REAL_SPLIT_MIN_FACTS or len(sources) < REAL_SPLIT_MIN_FACTS:
+            continue
+        rng = Random(f"d166-calibration:real_split:{store}:{root_id}")
+        size_a = rng.randint(1, min(MAIN_COUNTS[0][1], len(facts) - 1))
+        size_b = rng.randint(1, min(MAIN_COUNTS[1][1], len(facts) - size_a))
+        # sources belong to the first facts (one each); give each side one
+        sourced = rng.sample(range(len(sources)), 2)
+        rest = rng.sample(
+            [index for index in range(len(facts)) if index not in sourced],
+            size_a + size_b - 2,
+        )
+        picked_a = [sourced[0], *rest[: size_a - 1]]
+        picked_b = [sourced[1], *rest[size_a - 1 :]]
+        names = list(root["names"])
+        names_b = (
+            rng.sample(names, rng.randint(1, len(names))) if len(names) > 1 else names
+        )
+
+        entity_a, entity_b = (
+            _fragment(
+                facts=facts, sources=sources, picked=picked, names=chosen, limit=limit
+            )
+            for picked, chosen in ((picked_a, names), (picked_b, names_b))
+        )
+        if rng.random() < 0.5:
+            entity_a, entity_b = entity_b, entity_a
+        state = render_state(entity_a=entity_a, entity_b=entity_b, linking=[])
+        records.append(
+            {
+                "pair_id": f"real_split:{store}:{root_id}",
+                "source": {"kind": "real_split", "store": store, "class": "real_split"},
+                "stratum": "main",
+                "guard": None,
+                "nominated_by": [],
+                "similarity_band": "real_split",
+                "expected": "same",
+                "evidence": [],
+                "question_version": IDENTITY_PAIR_QUESTION_VERSION,
+                "renderer": IDENTITY_STATE_RENDERER_VERSION,
+                "states": {"ab": state, "ba": _swap_state(state)},
+            }
+        )
+    return records
+
+
+def _fragment(
+    *,
+    facts: list[str],
+    sources: list[Any],
+    picked: list[int],
+    names: list[str],
+    limit: int,
+) -> dict[str, object]:
+    """One fragment of a real root: its picked facts, their sources, a profile."""
+    kept = [facts[index] for index in sorted(picked)]
+    return {
+        "names": names,
+        "profile": profile_summary(salient_facts=tuple(kept))[:limit],
+        "facts": kept,
+        "sources": [sources[index] for index in sorted(picked) if index < len(sources)],
+    }
 
 
 # --- people and their facts ---------------------------------------------------
@@ -281,7 +377,9 @@ def _pick_person(rng: Random) -> dict[str, str]:
     return _person(rng, first=rng.choice(_FIRST), last=rng.choice(_SURNAME))
 
 
-Built = tuple[dict[str, object], dict[str, object], list[str]]
+Built = tuple[dict[str, object], dict[str, object], list[str], list[str]]
+"""Both records' payloads, the linking facts, and for a hard negative the two
+facts (one per record) that show two referents."""
 
 
 MAIN_COUNTS = ((1, 4), (1, 8))
@@ -300,7 +398,10 @@ def _split(
     The two pools are rank-ordered fact lists. For ``same`` they describe one
     referent (aligned by index, possibly under different names), and the two
     records share anywhere from none to all of the smaller record's facts; for
-    ``different`` each record draws from its own referent's pool.
+    ``different`` each record draws from its own referent's pool and always
+    keeps that pool's first fact, which every builder makes a fact that shows
+    two referents (a different place, role, relation or timeline), so the
+    rendered pair never loses the evidence behind its label.
     """
     size_a, size_b = (rng.randint(*bounds) for bounds in counts)
     if same:
@@ -310,12 +411,18 @@ def _split(
         picked_a = order[:size_a]
         picked_b = order[:overlap] + order[size_a : size_a + size_b - overlap]
     else:
-        picked_a = rng.sample(range(len(pools[0])), size_a)
-        picked_b = rng.sample(range(len(pools[1])), size_b)
+        picked_a = [0, *rng.sample(range(1, len(pools[0])), size_a - 1)]
+        picked_b = [0, *rng.sample(range(1, len(pools[1])), size_b - 1)]
     return (
         [pools[0][index] for index in sorted(picked_a)],
         [pools[1][index] for index in sorted(picked_b)],
     )
+
+
+def _evidence(*, pools: tuple[list[str], list[str]], same: bool) -> list[str]:
+    """A hard negative's two distinguishing facts (each pool's first), kept by
+    ``_split``; nothing for a ``same`` pair."""
+    return [] if same else [pools[0][0], pools[1][0]]
 
 
 def _namesake(rng: Random, person: dict[str, str]) -> dict[str, str]:
@@ -347,6 +454,7 @@ def _people(
         _entity(rng, names=names[0], facts=facts_a, speaker=one["speaker"]),
         _entity(rng, names=names[1], facts=facts_b, speaker=two["speaker"]),
         [linking] if linking in facts_a else [],
+        _evidence(pools=pools, same=same),
     )
 
 
@@ -485,6 +593,7 @@ def _inflection(rng: Random, expected: str) -> Built:
             rng, names=[plural, f"the {plural}"], facts=facts_b, speaker=two["speaker"]
         ),
         [],
+        _evidence(pools=pools, same=same),
     )
 
 
@@ -530,6 +639,7 @@ def _abbreviation(rng: Random, expected: str) -> Built:
             rng, names=[short, f"the {short}"], facts=facts_b, speaker=two["speaker"]
         ),
         [],
+        _evidence(pools=pools, same=same),
     )
 
 
@@ -584,6 +694,7 @@ def _unrelated(
         _entity(rng, names=names[0], facts=facts_a, speaker=speaker),
         _entity(rng, names=names[1], facts=facts_b, speaker=speaker),
         [link] if link is not None and link in facts_b else [],
+        _evidence(pools=pools, same=False),
     )
 
 
@@ -628,10 +739,10 @@ def _endpoint_vs_service(rng: Random, _: str) -> Built:
     )
 
 
-def _decision_facts(rng: Random, *, name: str, speaker: str) -> list[str]:
-    """Eight facts about one numbered decision."""
+def _decision_facts(rng: Random, *, name: str, topic: str, speaker: str) -> list[str]:
+    """Eight facts about one numbered decision; its topic comes first."""
     return [
-        f"{name} chooses {rng.choice(_TOPICS)}.",
+        f"{name} chooses {topic}.",
         f"{name} was accepted in {rng.choice(_MONTHS)} {rng.randint(2019, 2023)}.",
         f"{name} applies to the {rng.choice(_AREAS)} component.",
         f"{name} was proposed by {rng.choice(_FIRST)}.",
@@ -648,12 +759,13 @@ def _numbered_decisions(rng: Random, _: str) -> Built:
     if rng.random() < 0.5:
         second = f"D{tens}{ones + 1 if ones < 9 else ones - 1}"  # D12 beside D13
     speaker = rng.choice(_SPEAKERS)
+    topics = rng.sample(_TOPICS, 2)  # two decisions choose two different things
     return _unrelated(
         rng,
         names=([first, f"decision {first}"], [second, f"decision {second}"]),
         pools=(
-            _decision_facts(rng, name=first, speaker=speaker),
-            _decision_facts(rng, name=second, speaker=speaker),
+            _decision_facts(rng, name=first, topic=topics[0], speaker=speaker),
+            _decision_facts(rng, name=second, topic=topics[1], speaker=speaker),
         ),
         speaker=speaker,
     )
@@ -763,6 +875,7 @@ def _guarded(
             speaker=two["speaker"],
         ),
         [],
+        _evidence(pools=pools, same=same),
     )
 
 

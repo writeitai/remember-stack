@@ -28,6 +28,7 @@ from benchmarks.d166_calibration.extract import extraction_job
 from benchmarks.d166_calibration.extract import similarity_band
 from benchmarks.d166_calibration.fixture import blind
 from benchmarks.d166_calibration.fixture import estimate
+from benchmarks.d166_calibration.fixture import labelling_state_sha256
 from benchmarks.d166_calibration.fixture import merge_labels
 from benchmarks.d166_calibration.fixture import read_jsonl
 from benchmarks.d166_calibration.fixture import request_bytes
@@ -219,19 +220,6 @@ def test_different_threshold_tolerates_errors_within_the_bound() -> None:
     assert (selection.accepted, selection.correct) == (202, 200)
     assert selection.lower_bound >= 0.95
     assert selection.recall == pytest.approx(200 / 210)
-
-
-def test_different_threshold_needs_the_real_pairs_alone_to_pass() -> None:
-    synthetic = _scored("different", "different", 0.9, real=False, n=200)
-    too_few_real = [*synthetic, *_scored("different", "different", 0.9, n=72)]
-    assert select_different_threshold(items=too_few_real).threshold is None
-    enough_real = [*synthetic, *_scored("different", "different", 0.9, n=73)]
-    selection = select_different_threshold(items=enough_real)
-    assert selection.threshold == 0.9
-    assert (selection.real, selection.real_correct) == (73, 73)
-    # one real `same` pair among them drops the real-only bound below 0.95
-    spoiled = [*enough_real, *_scored("same", "different", 0.9)]
-    assert select_different_threshold(items=spoiled).threshold is None
 
 
 def test_different_threshold_boundary_at_73() -> None:
@@ -447,6 +435,19 @@ def test_analyze_is_provisional_while_a_labelled_pair_lacks_an_order() -> None:
     assert "result" not in report and "ask_both_orders" not in report
     text = markdown(report=report, fixture_sha256="f" * 64, answers_sha256="a" * 64)
     assert "**Provisional.**" in text and "merge_threshold" not in text
+
+
+def test_saved_answers_are_revalidated_by_the_engine() -> None:
+    fixture, rows = _complete()
+    rows = [
+        {**row, "p_same": 1.5}
+        if (row["pair_id"], row["order"]) == ("s0", "ab")
+        else row
+        for row in rows
+    ]
+    report = analyze(fixture=fixture, rows=rows)
+    assert report["provisional"] is True
+    assert report["missing"] == 1
 
 
 def test_analyze_is_provisional_while_a_label_is_pending() -> None:
@@ -882,7 +883,13 @@ def test_merge_labels_agreement_adjudication_and_construction() -> None:
 
     def lines(labeller: str, labels: dict[str, str]) -> list[dict[str, str]]:
         return [
-            {"pair_id": key, "labeller": labeller, "label": value, "rationale": "r"}
+            {
+                "pair_id": key,
+                "labeller": labeller,
+                "label": value,
+                "rationale": "r",
+                "state_sha256": labelling_state_sha256(_pair(key)["states"]["ab"]),
+            }
             for key, value in labels.items()
         ]
 
@@ -938,7 +945,16 @@ def test_merge_labels_refuses_reused_labeller_ids() -> None:
     fixture = [{**_record("a", None), "labels": []}]
 
     def vote(labeller: str, label: str) -> list[dict[str, str]]:
-        return [{"pair_id": "a", "labeller": labeller, "label": label, "rationale": ""}]
+        state = labelling_state_sha256(_pair("a")["states"]["ab"])
+        return [
+            {
+                "pair_id": "a",
+                "labeller": labeller,
+                "label": label,
+                "rationale": "",
+                "state_sha256": state,
+            }
+        ]
 
     with pytest.raises(ValueError, match="both vote files carry"):
         merge_labels(
@@ -963,6 +979,40 @@ def test_merge_labels_refuses_reused_labeller_ids() -> None:
         )
 
 
+def test_merge_labels_refuses_votes_on_another_state() -> None:
+    record = {**_record("a", None), "labels": []}
+
+    def vote(labeller: str, state: Mapping[str, Any]) -> list[dict[str, str]]:
+        return [
+            {
+                "pair_id": "a",
+                "labeller": labeller,
+                "label": "same",
+                "rationale": "",
+                "state_sha256": labelling_state_sha256(state),
+            }
+        ]
+
+    shown = record["states"]["ab"]
+    blinded = blind(record)["states"]["ab"]
+    merged, _ = merge_labels(  # the plain and the blinded state both count
+        fixture=[record],
+        labellers=[vote("m1", shown), vote("m2", shown)],
+        adjudication=[],
+        cross_check=vote("x1", blinded),
+    )
+    assert merged[0]["label"] == "same"
+    assert merged[0]["labels"][0]["state_sha256"] == labelling_state_sha256(shown)
+    renamed = {**shown, "entity_a": {**shown["entity_a"], "names": ["Kat"]}}
+    with pytest.raises(ValueError, match="another state than the fixture's"):
+        merge_labels(
+            fixture=[record],
+            labellers=[vote("m1", renamed), vote("m2", shown)],
+            adjudication=[],
+            cross_check=vote("x1", shown),
+        )
+
+
 def test_sample_round_robins_strata_and_keeps_every_synthetic() -> None:
     def real(pair_id: str, band: str, stratum: str = "main") -> dict[str, Any]:
         return {
@@ -973,10 +1023,13 @@ def test_sample_round_robins_strata_and_keeps_every_synthetic() -> None:
             "similarity_band": band,
         }
 
-    extracted = [real(f"big{index}", "vector:0.80-0.85") for index in range(10)]
-    extracted += [real("small", "vector:0.95-1.00")]
+    extracted = [
+        real(f"conv-26:big{index}:x", "vector:0.80-0.85") for index in range(10)
+    ]
+    extracted += [real("conv-26:small:x", "vector:0.95-1.00")]
     extracted += [
-        real(f"g{index}", "spelling:0.30-0.50", "guarded") for index in range(3)
+        real(f"conv-26:g{index}:x", "spelling:0.30-0.50", "guarded")
+        for index in range(3)
     ]
     synthetic = [
         {
@@ -992,9 +1045,9 @@ def test_sample_round_robins_strata_and_keeps_every_synthetic() -> None:
         extracted=extracted, synthetic=synthetic, main_real=4, guarded_real=2
     )
     ids = [record["pair_id"] for record in chosen]
-    assert "small" in ids and "syn" in ids
-    assert sum(pair_id.startswith("big") for pair_id in ids) == 3
-    assert sum(pair_id.startswith("g") for pair_id in ids) == 2
+    assert "conv-26:small:x" in ids and "syn" in ids
+    assert sum(pair_id.startswith("conv-26:big") for pair_id in ids) == 3
+    assert sum(pair_id.startswith("conv-26:g") for pair_id in ids) == 2
     assert all(record["label"] is None for record in chosen)
     report = sample_report(records=chosen)
     assert report["real_guarded_pairs"] == 2
@@ -1120,7 +1173,7 @@ def test_no_count_or_source_format_shortcut_separates_the_labels(stratum: str) -
 
 def test_real_states_keep_their_titles_and_synthetics_look_alike() -> None:
     for record in read_jsonl(path=FIXTURE):
-        real = record["source"]["kind"] == "store"
+        real = record["source"]["kind"] in {"store", "real_split"}
         for source in _sources(record):
             title = (_REAL_TITLE if real else _SYNTHETIC_TITLE).fullmatch(
                 source["document"]
@@ -1248,6 +1301,19 @@ def test_the_fixture_covers_every_failure_class() -> None:
     assert found == SYNTHETIC_CLASSES
 
 
+def test_every_synthetic_negative_keeps_its_distinguishing_evidence() -> None:
+    for record in synthesize():
+        if record["expected"] != "different":
+            assert record["evidence"] == []
+            continue
+        state = record["states"]["ab"]
+        facts = [state["entity_a"]["facts"], state["entity_b"]["facts"]]
+        first, second = record["evidence"]
+        assert (first in facts[0] and second in facts[1]) or (
+            first in facts[1] and second in facts[0]
+        ), record["pair_id"]
+
+
 # --- the checked-in fixture -----------------------------------------------------------
 
 
@@ -1296,3 +1362,46 @@ def test_checked_in_fixture_keeps_the_renderer_order_and_current_synthetics() ->
             assert json.dumps(record["states"]) == json.dumps(built["states"])
             assert record["label"] == record["expected"] == built["expected"]
     assert synthetic == {}
+
+
+def test_real_splits_are_genuine_same_pairs_in_the_real_format() -> None:
+    splits = [
+        record
+        for record in read_jsonl(path=FIXTURE)
+        if record["source"]["kind"] == "real_split"
+    ]
+    assert len(splits) >= 60
+    for record in splits:
+        assert record["label"] == record["expected"] == "same"
+        state = record["states"]["ab"]
+        a, b = state["entity_a"], state["entity_b"]
+        assert not set(a["facts"]) & set(b["facts"])  # disjoint fragments
+        assert a["sources"] and b["sources"]
+        assert all(_REAL_TITLE.fullmatch(s["document"]) for s in _sources(record))
+        assert state["facts_linking_a_and_b"] == []
+
+
+def test_the_title_only_rule_does_not_publish_a_cannot_link_threshold() -> None:
+    """Replay "a LoCoMo title means `different`" through the publication rule."""
+    items = []
+    for record in read_jsonl(path=FIXTURE):
+        if record["label"] not in {"same", "different"}:
+            continue
+        titled = any(
+            source["document"].startswith("LoCoMo") for source in _sources(record)
+        )
+        items.append(
+            Scored(
+                pair_id=record["pair_id"],
+                label=record["label"],
+                real=record["source"]["kind"] == "store",
+                answer=_answer("different", 0.99)
+                if titled
+                else _answer("insufficient", 0.5),
+            )
+        )
+    selection = select_different_threshold(items=items)
+    assert selection.threshold is None
+    linked = [item for item in items if item.answer.choice == "different"]
+    correct = sum(item.label == "different" for item in linked)
+    assert wilson_lower_bound(successes=correct, n=len(linked)) < 0.95

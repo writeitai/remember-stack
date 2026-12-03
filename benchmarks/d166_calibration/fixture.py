@@ -13,6 +13,7 @@ from pathlib import Path
 import re
 from typing import Any
 
+from benchmarks.d166_calibration.synthesize import real_splits
 from rememberstack.spine.identity_convergence import _swap_state
 from rememberstack.spine.identity_convergence import IDENTITY_PAIR_QUESTION_VERSION
 from rememberstack.spine.identity_convergence import identity_question
@@ -79,15 +80,18 @@ def sample(
     main_real: int,
     guarded_real: int,
 ) -> list[dict[str, Any]]:
-    """The unlabelled candidate set: stratified real pairs plus every synthetic.
+    """The unlabelled candidate set: real pairs, real splits and every synthetic.
 
     Real pairs are stratified by nomination source and similarity band and
     drawn round-robin across strata (each stratum in SHA-256 order of its pair
     ids) up to ``main_real`` main and ``guarded_real`` guarded pairs, so small
-    strata are kept whole and large ones are capped evenly. A pair id given
-    twice (a store extracted twice, say) is refused.
+    strata are kept whole and large ones are capped evenly. The real splits
+    (``synthesize.real_splits``) are built from the same extracted pairs. A
+    pair id given twice (a store extracted twice, say) is refused.
     """
     _require_unique([*extracted, *synthetic])
+    splits = real_splits(extracted=extracted)
+    _require_unique([*extracted, *splits, *synthetic])
     chosen = [
         *_round_robin(
             records=[r for r in extracted if r["stratum"] == "main"], limit=main_real
@@ -96,6 +100,7 @@ def sample(
             records=[r for r in extracted if r["stratum"] == "guarded"],
             limit=guarded_real,
         ),
+        *splits,
         *synthetic,
     ]
     return [{**record, "label": None, "labels": []} for record in chosen]
@@ -189,6 +194,7 @@ def sample_report(*, records: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
                 if r["source"]["kind"] == "synthetic"
             )
         ),
+        "real_splits": sum(r["source"]["kind"] == "real_split" for r in records),
         "real_strata": dict(
             sorted(
                 Counter(
@@ -216,7 +222,11 @@ def merge_labels(
     """Fold the labellers', adjudicator's and cross-family labeller's JSONL in.
 
     Each labeller line is ``{pair_id, labeller, label, rationale}`` with
-    ``label`` one of same, different or ambiguous. The two files must not
+    ``label`` one of same, different or ambiguous, and ``state_sha256``, the
+    labelling state the voter was shown (``labelling_state_sha256``): either
+    the fixture's state or its blinded form. A vote whose state no longer
+    matches the fixture is refused, so a rebuild that changes a real pair's
+    rendered state needs fresh votes. The two files must not
     share a labeller id, and the adjudicator of a disputed pair must not be
     one of its labellers. A synthetic pair takes its
     label by construction. A real pair takes the label both labellers gave;
@@ -251,18 +261,24 @@ def merge_labels(
         raise ValueError(f"the cross-family labeller reuses id(s) {sorted(reused)}")
     merged: list[dict[str, Any]] = []
     stats: Counter[str] = Counter()
+    stale: list[str] = []
     for record in fixture:
         pair_id = record["pair_id"]
-        if record["source"]["kind"] == "synthetic":
+        if record["source"]["kind"] != "store":
             labels = [
                 {
                     "labeller": "construction",
                     "label": record["expected"],
-                    "rationale": f"synthetic {record['source']['class']}",
+                    "rationale": f"{record['source']['kind']} {record['source']['class']}",
                 }
             ]
             merged.append({**record, "label": record["expected"], "labels": labels})
             continue
+        allowed = labelling_states(record=record)
+        for rows in (first, second, adjudicated, crossed):
+            vote = rows.get(pair_id)
+            if vote is not None and vote.get("state_sha256") not in allowed:
+                stale.append(f"{pair_id} ({vote['labeller']})")
         votes = [rows[pair_id] for rows in (first, second) if pair_id in rows]
         label: str | None = None
         if len(votes) == 2:
@@ -298,10 +314,18 @@ def merge_labels(
                 **record,
                 "label": label,
                 "labels": [
-                    {key: vote[key] for key in ("labeller", "label", "rationale")}
+                    {
+                        key: vote[key]
+                        for key in ("labeller", "label", "rationale", "state_sha256")
+                    }
                     for vote in votes
                 ],
             }
+        )
+    if stale:
+        raise ValueError(
+            f"{len(stale)} vote(s) were given another state than the fixture's, "
+            f"first {stale[0]}: label those pairs again"
         )
     both = stats["both_labelled"]
     report = {
@@ -319,6 +343,21 @@ def merge_labels(
         ),
     }
     return merged, report
+
+
+def labelling_state_sha256(state: Mapping[str, Any]) -> str:
+    """SHA-256 of the content of a state a labeller was shown (key order aside)."""
+    return hashlib.sha256(
+        json.dumps(state, sort_keys=True, ensure_ascii=False).encode("utf-8")
+    ).hexdigest()
+
+
+def labelling_states(*, record: Mapping[str, Any]) -> set[str]:
+    """The labelling states a vote on this pair may carry: plain or blinded."""
+    return {
+        labelling_state_sha256(record["states"]["ab"]),
+        labelling_state_sha256(blind(record)["states"]["ab"]),
+    }
 
 
 def _by_pair(rows: Iterable[Mapping[str, Any]]) -> dict[str, Mapping[str, Any]]:

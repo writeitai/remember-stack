@@ -34,11 +34,13 @@ from typing import Any
 from benchmarks.d166_calibration.fixture import duplicate_pair_ids
 from benchmarks.d166_calibration.fixture import outdated_rows
 from benchmarks.d166_calibration.run import state_sha256
+from rememberstack.model import ProviderInvalidResponseError
 from rememberstack.spine.identity_convergence import combine_orders
 from rememberstack.spine.identity_convergence import IDENTITY_PAIR_QUESTION_VERSION
 from rememberstack.spine.identity_convergence import IDENTITY_STATE_RENDERER_VERSION
 from rememberstack.spine.identity_convergence import IdentityConvergenceSettings
 from rememberstack.spine.identity_convergence import PairAnswer
+from rememberstack.spine.identity_convergence import validate_answer
 from rememberstack.spine.identity_convergence import verdict_outcome
 
 Z_95 = 1.959963984540054
@@ -69,6 +71,7 @@ class Scored:
     real: bool
     answer: PairAnswer
     guarded: bool = False
+    kind: str = "store"
 
 
 @dataclass(frozen=True)
@@ -81,7 +84,6 @@ class Selection:
     lower_bound: float
     recall: float
     real: int = 0
-    real_correct: int = 0
 
 
 def wilson_lower_bound(*, successes: int, n: int, z: float = Z_95) -> float:
@@ -124,25 +126,18 @@ def select_merge_threshold(
 def select_different_threshold(
     *, items: list[Scored], positives: int | None = None
 ) -> Selection:
-    """The smallest ``different_threshold`` that passes the cannot-link gate.
+    """The smallest ``different_threshold`` whose Wilson bound is at least 0.95.
 
     Fitted on both strata: a cannot-link applies whatever the merge guards say.
-    At the value the Wilson lower bound on ``different`` precision is at least
-    0.95 both over every pair and over the real pairs alone; a few ``same``
-    pairs among the cannot-links are tolerated while both bounds hold. The second bound keeps a source-format
-    shortcut ("a real title means `different`") from carrying the setting on
-    synthetic pairs: nearly every real pair is ``different``. With no passing
-    value the setting stays unset and the default applies.
+    This is §11's criterion as written; the real splits (genuine ``same``
+    pairs with real titles) make a source-format shortcut such as "a real
+    title means `different`" fail it without a separate gate.
     """
     return _select(
         items=items,
         option="different",
         positives=positives,
-        accepts=lambda selection: (
-            selection.lower_bound >= DIFFERENT_PRECISION_FLOOR
-            and wilson_lower_bound(successes=selection.real_correct, n=selection.real)
-            >= DIFFERENT_PRECISION_FLOOR
-        ),
+        accepts=lambda selection: selection.lower_bound >= DIFFERENT_PRECISION_FLOOR,
     )
 
 
@@ -203,7 +198,6 @@ def evaluate_at(
         lower_bound=wilson_lower_bound(successes=correct, n=len(chosen)),
         recall=correct / positives if positives else 0.0,
         real=sum(item.real for item in chosen),
-        real_correct=sum(item.real and item.label == option for item in chosen),
     )
 
 
@@ -243,7 +237,6 @@ def _select(
             lower_bound=found.lower_bound,
             recall=found.correct / positives if positives else 0.0,
             real=found.real,
-            real_correct=found.real_correct,
         )
         if accepts(selection):
             return selection
@@ -347,17 +340,11 @@ def analyze(
         found = sorted({str(row[field]) for row in rows})
         if len(found) > 1:
             raise AnalysisRefusedError(f"answers come from several {field}s: {found}")
-    by_order = {
-        (str(row["pair_id"]), str(row["order"])): PairAnswer(
-            choice=str(row["choice"]),
-            p_same=float(row["p_same"]),
-            p_different=float(row["p_different"]),
-            p_insufficient=float(row["p_insufficient"]),
-            confidence=float(row["confidence"]),
-        )
-        for row in rows
-        if "choice" in row
-    }
+    by_order: dict[tuple[str, str], PairAnswer] = {}
+    for row in rows:
+        answer = _saved_answer(row=row)
+        if answer is not None:
+            by_order[(str(row["pair_id"]), str(row["order"]))] = answer
     labelled = [
         record for record in fixture if record.get("label") in ("same", "different")
     ]
@@ -421,6 +408,33 @@ def analyze(
     return report
 
 
+def _saved_answer(*, row: Mapping[str, Any]) -> PairAnswer | None:
+    """A saved answer re-validated by the engine's own ``validate_answer``.
+
+    A row without an answer, or with one the engine would reject (an unknown
+    choice, a probability outside [0, 1], probabilities not summing to 1),
+    counts as a missing order.
+    """
+    if "choice" not in row:
+        return None
+    try:
+        return validate_answer(
+            answers={
+                "identity": {
+                    "choice": row["choice"],
+                    "confidence": row["confidence"],
+                    "probabilities": {
+                        "same": row["p_same"],
+                        "different": row["p_different"],
+                        "insufficient": row["p_insufficient"],
+                    },
+                }
+            }
+        )
+    except ProviderInvalidResponseError:
+        return None
+
+
 def _incomplete(
     *,
     fixture: list[dict[str, Any]],
@@ -475,6 +489,7 @@ def _scored(
                 pair_id=str(record["pair_id"]),
                 label=str(record["label"]),
                 real=record["source"]["kind"] == "store",
+                kind=str(record["source"]["kind"]),
                 answer=answer,
                 guarded=record["stratum"] == "guarded",
             )
@@ -511,6 +526,13 @@ def _merge_cutoff(merge: Selection) -> float:
     return IdentityConvergenceSettings.model_validate({}).merge_threshold
 
 
+_SOURCES: tuple[tuple[str, str], ...] = (
+    ("real", "store"),
+    ("real split", "real_split"),
+    ("synthetic", "synthetic"),
+)
+"""How the result breaks down: nominated store pairs, real splits, synthetics."""
+
 _SETTINGS: tuple[tuple[str, str, str], ...] = (
     ("merge", "merge_threshold", "same"),
     ("different", "different_threshold", "different"),
@@ -535,12 +557,12 @@ def _by_source(
     return {
         name: {
             source: evaluate_at(
-                items=[item for item in pools[name] if item.real == (source == "real")],
+                items=[item for item in pools[name] if item.kind == kind],
                 option=option,
                 threshold=result[name].threshold,
                 floor=_merge_cutoff(result["merge"]) if name == "guarded" else None,
             )
-            for source in ("real", "synthetic")
+            for source, kind in _SOURCES
         }
         for name, _, option in _SETTINGS
     }
@@ -594,8 +616,7 @@ def markdown(
     for name, setting, _ in _SETTINGS:
         for pairs, selection in (
             ("all", result[name]),
-            ("real", by_source[name]["real"]),
-            ("synthetic", by_source[name]["synthetic"]),
+            *((source, by_source[name][source]) for source, _ in _SOURCES),
         ):
             lines.append(
                 f"| `{setting}` | `{published(result[name])}` | {pairs} "
@@ -606,8 +627,8 @@ def markdown(
     if result["different"].threshold is None:
         lines.append(
             "`different_threshold` stays unset (the default applies): no value "
-            "passed the cannot-link gate, a Wilson lower bound of at least 0.95 "
-            "over all pairs and over the real pairs alone."
+            "reached a Wilson lower bound of at least 0.95 on `different` "
+            "precision."
         )
     guarded = result["guarded"]
     if guarded.threshold is None:
