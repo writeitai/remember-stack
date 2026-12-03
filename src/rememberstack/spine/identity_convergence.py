@@ -983,7 +983,6 @@ class IdentityConvergence:
         *,
         engine: Engine,
         systemone: SystemOnePort,
-        model: str,
         wire_model: str,
         profile_refresher: Any,
         embedding_model: str,
@@ -993,15 +992,15 @@ class IdentityConvergence:
 
         ``systemone`` must be the primary Jev client only: an availability
         backup's probabilities are not calibrated against these thresholds
-        and would be cached under the Jev model key (§7.3). ``model`` is the
-        pinned release stored in the verdict key; ``wire_model`` is the id the
-        client's route serves it under, which every call sends (§6). ``profile_refresher``
+        and would be cached under the Jev model key (§7.3). The pinned
+        release ``settings.jev_release`` is stored in the verdict key;
+        ``wire_model`` is the id the client's route serves it under, which
+        every call sends (§6). ``profile_refresher``
         is the base :class:`EntityProfileRefresher` (its ``refresh_many``
         results are read by the heal step).
         """
         self._engine = engine
         self._systemone = systemone
-        self._model = model
         self._wire_model = wire_model
         self._profile_refresher = profile_refresher
         self._embedding_model = embedding_model
@@ -1565,7 +1564,7 @@ class IdentityConvergence:
                     row is not None
                     and row["low_profile_hash"] == roots[key[0]].profile_hash
                     and row["high_profile_hash"] == roots[key[1]].profile_hash
-                    and row["model"] == self._model
+                    and row["model"] == self._settings.jev_release
                     and row["question_version"] == IDENTITY_PAIR_QUESTION_VERSION
                     and row["state_fingerprint"] == self._fingerprint
                     and row["state_hash"] == decision_state
@@ -1778,7 +1777,7 @@ class IdentityConvergence:
                     else None
                     for v, outcome in zip(ordered, outcomes, strict=True)
                 ],
-                "model": self._model,
+                "model": self._settings.jev_release,
                 "question_version": IDENTITY_PAIR_QUESTION_VERSION,
                 "state_fingerprint": self._fingerprint,
                 "orders_asked": 2 if self._settings.ask_both_orders else 1,
@@ -1804,7 +1803,7 @@ class IdentityConvergence:
             high=key[1],
             low_profile_hash=str(roots[key[0]].profile_hash),
             high_profile_hash=str(roots[key[1]].profile_hash),
-            model=self._model,
+            model=self._settings.jev_release,
             question_version=IDENTITY_PAIR_QUESTION_VERSION,
             state_fingerprint=self._fingerprint,
         )
@@ -2251,7 +2250,7 @@ class IdentityConvergence:
                     evidence={
                         "basis": "identity_pair_verdict",
                         "question_version": IDENTITY_PAIR_QUESTION_VERSION,
-                        "model": self._model,
+                        "model": self._settings.jev_release,
                         "served_model": verdict.served_model,
                         "p_same": verdict.answer.p_same,
                         "low_profile_hash": verdict.low_profile_hash,
@@ -2467,7 +2466,7 @@ class IdentityConvergence:
         """Parameters of the nomination-only ``pair_different`` arm (§2, §5 step 3)."""
         return {
             "different_threshold": self._settings.different_threshold,
-            "model": self._model,
+            "model": self._settings.jev_release,
             "question_version": IDENTITY_PAIR_QUESTION_VERSION,
             "state_fingerprint": self._fingerprint,
         }

@@ -536,7 +536,7 @@ def test_identity_convergence_uses_the_primary_jev_client_only(
     systemone.close()
     assert isinstance(handler, ConvergeIdentitiesHandler)
     assert convergence.settings.auto_merge_enabled is False
-    assert convergence._model == "jev-1.14"  # noqa: SLF001
+    assert convergence.settings.jev_release == "jev-1.14"
     assert convergence._wire_model == "typesafe/jev-1.14"  # noqa: SLF001
 
 

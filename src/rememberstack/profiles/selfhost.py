@@ -1127,7 +1127,6 @@ class SelfHostProfile:
         return IdentityConvergence(
             engine=self._engine,
             systemone=systemone,
-            model=settings.jev_release,
             wire_model=systemone.wire_model_id(settings.jev_release),
             profile_refresher=EntityProfileRefresher(
                 engine=self._engine,

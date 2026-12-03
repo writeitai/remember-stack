@@ -363,7 +363,6 @@ def _run_job_until_quiet(engine: Engine) -> list[frozenset[str]]:
     job = IdentityConvergence(
         engine=engine,
         systemone=jev,
-        model="jev-1.14",
         wire_model="typesafe/jev-1.14",
         profile_refresher=_refresher(engine),
         embedding_model=_EMBED_MODEL,

@@ -258,7 +258,6 @@ class _World:
         job = IdentityConvergence(
             engine=self.engine,
             systemone=self.jev,
-            model="jev-1.14",
             wire_model="typesafe/jev-1.14",
             profile_refresher=self.refresher(),
             embedding_model=_EMBED_MODEL,
@@ -3385,7 +3384,6 @@ def test_final_check_reads_a_newer_snapshot_under_a_repeatable_read_engine(
     job = IdentityConvergence(
         engine=repeatable,
         systemone=world.jev,
-        model="jev-1.14",
         wire_model="typesafe/jev-1.14",
         profile_refresher=world.refresher(),
         embedding_model=_EMBED_MODEL,

@@ -747,7 +747,6 @@ def test_the_reverse_order_is_not_asked_after_the_forward_order_failed(
     job = IdentityConvergence(
         engine=cast(Engine, None),
         systemone=jev,
-        model="jev-1.14",
         wire_model="typesafe/jev-1.14",
         profile_refresher=None,
         embedding_model="embed",
@@ -841,7 +840,6 @@ def test_the_post_merge_refresh_raises_an_accounting_error_and_logs_others() -> 
         return IdentityConvergence(
             engine=cast(Engine, None),
             systemone=RecordingSystemOne(script=lambda state: None),  # type: ignore[arg-type,return-value]
-            model="jev-1.14",
             wire_model="typesafe/jev-1.14",
             profile_refresher=refresher,  # type: ignore[arg-type]
             embedding_model="embed",
@@ -911,7 +909,6 @@ def test_a_rejected_embedding_input_backs_off_only_its_entity() -> None:
     job = IdentityConvergence(
         engine=cast(Engine, None),
         systemone=RecordingSystemOne(script=lambda state: None),  # type: ignore[arg-type,return-value]
-        model="jev-1.14",
         wire_model="typesafe/jev-1.14",
         profile_refresher=refresher,  # type: ignore[arg-type]
         embedding_model="embed",
@@ -981,7 +978,6 @@ def test_the_heal_refreshes_one_embedding_batch_at_a_time() -> None:
     job = IdentityConvergence(
         engine=cast(Engine, None),
         systemone=RecordingSystemOne(script=lambda state: None),  # type: ignore[arg-type,return-value]
-        model="jev-1.14",
         wire_model="typesafe/jev-1.14",
         profile_refresher=refresher,  # type: ignore[arg-type]
         embedding_model="embed",
@@ -1037,7 +1033,6 @@ def test_a_rejected_lone_heal_is_not_asked_twice() -> None:
     job = IdentityConvergence(
         engine=cast(Engine, None),
         systemone=RecordingSystemOne(script=lambda state: None),  # type: ignore[arg-type,return-value]
-        model="jev-1.14",
         wire_model="typesafe/jev-1.14",
         profile_refresher=_Rejecting(),  # type: ignore[arg-type]
         embedding_model="embed",
@@ -1188,7 +1183,6 @@ def test_a_refused_jev_call_fails_only_its_pair(
     job = IdentityConvergence(
         engine=cast(Engine, None),
         systemone=jev,
-        model="jev-1.14",
         wire_model="typesafe/jev-1.14",
         profile_refresher=None,
         embedding_model="embed",
@@ -1296,7 +1290,6 @@ def test_an_unexpected_call_error_is_raised_after_every_call_in_flight_is_metere
     job = IdentityConvergence(
         engine=cast(Engine, None),
         systemone=jev,
-        model="jev-1.14",
         wire_model="typesafe/jev-1.14",
         profile_refresher=None,
         embedding_model="embed",
@@ -1381,7 +1374,6 @@ def test_an_embedder_outage_backs_off_uncounted_and_opens_no_further_heal() -> N
     job = IdentityConvergence(
         engine=cast(Engine, None),
         systemone=RecordingSystemOne(script=lambda state: None),  # type: ignore[arg-type,return-value]
-        model="jev-1.14",
         wire_model="typesafe/jev-1.14",
         profile_refresher=_Down(),  # type: ignore[arg-type]
         embedding_model="embed",
