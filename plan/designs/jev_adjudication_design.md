@@ -16,7 +16,7 @@
 > `model` argument, never `REMEMBERSTACK_TYPESAFE_MODEL`; the adapter maps it to
 > its route's wire ID (`jev-1.14.0` direct, `typesafe/jev-1.14` on OpenRouter)
 > with `TypeSafeSystemOneClient.wire_model_id(release)`, the mapping D166
-> identity convergence and merge fact consolidation use with
+> identity convergence uses with
 > `REMEMBERSTACK_IDENTITY_JEV_RELEASE` (default `jev-1.14`). Accounting failures are
 > non-retryable and invalid answers retry; any other failed call is classified
 > by D166's `jev_unavailable`: an outage retries with dependency backoff, and a
