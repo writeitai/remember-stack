@@ -1268,27 +1268,30 @@ class OpenRouterModelProvider:
             if ambiguous_identity
             else native_provider_id(body=body, response=response)
         )
-        # A read has a local slot and can use inline usage without a native
-        # ID. A supplied identity must agree before attesting the aggregate.
-        attestable = not (
-            isinstance(body, ProviderJsonFields) and body.ambiguous("model")
-        ) and (
-            native_id is not None
-            or (
-                call is None
-                and "id" not in body
-                and "x-generation-id" not in response.headers
+        raw_usage = body.get("usage")
+        if (isinstance(body, ProviderJsonFields) and body.ambiguous("usage")) or (
+            isinstance(raw_usage, ProviderJsonFields)
+            and raw_usage.ambiguous("cost", "prompt_tokens")
+        ):
+            return response
+        # A read slot can use inline usage without a native ID. Supplied
+        # identities and output counts must agree for aggregate attestation.
+        identity_agrees = native_id is not None or (
+            call is None
+            and "id" not in body
+            and "x-generation-id" not in response.headers
+        )
+        attestable = (
+            identity_agrees
+            and not (isinstance(body, ProviderJsonFields) and body.ambiguous("model"))
+            and not (
+                isinstance(raw_usage, ProviderJsonFields)
+                and raw_usage.ambiguous("completion_tokens")
             )
         )
         read_embedding = read_call is not None and path == "/embeddings"
+        # The incumbent embedding operands use the input-token count and cost.
         if not attestable and not read_embedding:
-            return response
-        raw_usage = body.get("usage")
-        # Ignore duplicate keys outside the provider fields consumed for billing.
-        if (isinstance(body, ProviderJsonFields) and body.ambiguous("usage")) or (
-            isinstance(raw_usage, ProviderJsonFields)
-            and raw_usage.ambiguous("cost", "prompt_tokens", "completion_tokens")
-        ):
             return response
         if path == "/chat/completions" and response.is_success:
             if "error" in body and _retryable_upstream_error(response=response):
@@ -1444,9 +1447,10 @@ def _wrapped_provider_charge(
     body: dict[str, Any], *, allow_partial_tokens: bool = False
 ) -> bool:
     """Treat ambiguous or billed error wrappers as evidence of possible work."""
-    if isinstance(body, ProviderJsonFields) and body.ambiguous("error"):
+    wrapper_names = ("error", "metadata", "raw")
+    if isinstance(body, ProviderJsonFields) and body.ambiguous(*wrapper_names):
         return True
-    wrappers = [("error", body.get("error"))]
+    wrappers = [(name, body.get(name)) for name in wrapper_names]
     while wrappers:
         wrapper, fields = wrappers.pop()
         if fields is None:
@@ -1486,9 +1490,7 @@ def _wrapped_provider_charge(
             allow_partial_tokens and _is_partial_embedding_usage(usage)
         ):
             return True
-        wrappers.extend(
-            (name, fields.get(name)) for name in ("error", "metadata", "raw")
-        )
+        wrappers.extend((name, fields.get(name)) for name in wrapper_names)
     return False
 
 

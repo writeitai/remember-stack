@@ -1123,7 +1123,7 @@ def test_embedding_only_wire_preserves_raw_decimal_and_replays_lost_commit() -> 
 
 @pytest.mark.parametrize("meter_token", [None, _METER_TOKEN])
 @pytest.mark.parametrize(
-    "duplicate_field", ["ignored", "nested_id", "id", "model", "cost"]
+    "duplicate_field", ["ignored", "nested_id", "id", "model", "output_tokens", "cost"]
 )
 def test_read_commit_applies_duplicate_checks_to_billing_fields(
     meter_token: str | None, duplicate_field: str
@@ -1139,6 +1139,11 @@ def test_read_commit_applies_duplicate_checks_to_billing_fields(
             body = body.replace('"cost": 0.001', '"cost": 0.001, "cost": 0.002')
         elif duplicate_field == "model":
             body = body.replace('"model": "embed"', '"model": "a", "model": "embed"')
+        elif duplicate_field == "output_tokens":
+            body = body.replace(
+                '"prompt_tokens": 7',
+                '"prompt_tokens": 7, "completion_tokens": 1, "completion_tokens": 2',
+            )
         else:
             fragment = {
                 "ignored": '"ignored": 1, "ignored": 2',
@@ -1180,7 +1185,8 @@ def test_read_commit_applies_duplicate_checks_to_billing_fields(
             tokens=7,
             aggregate=(
                 "0.001"
-                if meter_token and duplicate_field not in ("id", "model")
+                if meter_token
+                and duplicate_field not in ("id", "model", "output_tokens")
                 else None
             ),
         )
@@ -1418,6 +1424,8 @@ def test_read_totals_include_a_billed_attempt_with_unusable_output() -> None:
         "encoded_metadata_inline",
         "array_metadata",
         "array_metadata_inline",
+        "root_metadata",
+        "root_metadata_inline",
     ],
 )
 def test_billed_embedding_error_with_large_unused_integer_is_never_retried(
@@ -1449,6 +1457,9 @@ def test_billed_embedding_error_with_large_unused_integer_is_never_retried(
                 metadata["raw"] = {"error": {"metadata": json.dumps({"usage": usage})}}
             if usage_location.startswith("array_metadata"):
                 metadata["raw"] = {"error": {"metadata": [{"usage": usage}]}}
+            if usage_location.startswith("root_metadata"):
+                metadata.pop("raw")
+                envelope["metadata"] = {"raw": {"usage": usage}}
             if usage_location == "inline":
                 envelope["usage"] = usage
             if usage_location == "conflicting" or usage_location.endswith("_inline"):
