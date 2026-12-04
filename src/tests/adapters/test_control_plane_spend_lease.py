@@ -1398,8 +1398,9 @@ def test_read_totals_include_a_billed_attempt_with_unusable_output() -> None:
 
 @pytest.mark.parametrize("status", [402, 503])
 @pytest.mark.parametrize("fallback", [False, True])
+@pytest.mark.parametrize("wrapped", [False, True])
 def test_billed_embedding_error_with_large_unused_integer_is_never_retried(
-    status: int, fallback: bool, monkeypatch: pytest.MonkeyPatch
+    status: int, fallback: bool, wrapped: bool, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setattr("rememberstack.adapters.openrouter.time.sleep", lambda _: None)
     models: list[str] = []
@@ -1408,19 +1409,20 @@ def test_billed_embedding_error_with_large_unused_integer_is_never_retried(
         model = json.loads(request.content)["model"]
         models.append(model)
         if len(models) == 1:
-            body = json.dumps(
-                {
-                    "model": model,
-                    "usage": {"prompt_tokens": 5, "cost": "0.001"},
-                    "error": {
-                        "code": status,
-                        "metadata": {
-                            "reason": "in_flight_budget_exhausted",
-                            "error_type": "provider_unavailable",
-                        },
-                    },
-                }
-            ).encode()
+            usage = {"prompt_tokens": 5, "cost": "0.001"}
+            metadata: dict[str, object] = {
+                "reason": "in_flight_budget_exhausted",
+                "error_type": "provider_unavailable",
+            }
+            envelope: dict[str, object] = {
+                "model": model,
+                "error": {"code": status, "metadata": metadata},
+            }
+            if wrapped:
+                metadata["raw"] = {"usage": usage}
+            else:
+                envelope["usage"] = usage
+            body = json.dumps(envelope).encode()
             return httpx.Response(
                 status, content=body[:-1] + b', "ignored": ' + b"9" * 5000 + b"}"
             )
@@ -1448,7 +1450,12 @@ def test_billed_embedding_error_with_large_unused_integer_is_never_retried(
     if fallback:
         assert response.status_code == 200
         assert models == ["first", "backup"]
-        _assert_read_wire(requests[-1], embedding="0.003", tokens=12, aggregate="0.003")
+        _assert_read_wire(
+            requests[-1],
+            embedding="0.002" if wrapped else "0.003",
+            tokens=7 if wrapped else 12,
+            aggregate=None if wrapped else "0.003",
+        )
     else:
         assert response.status_code == 503
         assert models == ["first"]

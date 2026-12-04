@@ -3200,6 +3200,8 @@ def test_d162_upstream_size_rejection_takes_precedence(
         "duplicate_tokens",
         "upstream_usage",
         "upstream_output",
+        "upstream_usage_503",
+        "upstream_output_503",
     ],
 )
 def test_d162_large_unused_integer_preserves_typed_input_rejection(
@@ -3210,13 +3212,13 @@ def test_d162_large_unused_integer_preserves_typed_input_rejection(
 
     oversize = "9" * 5000
     upstream = '{"error":{"code":"context_length_exceeded"}}'
-    if evidence == "upstream_usage":
+    if evidence.startswith("upstream_usage"):
         upstream = upstream[:-1] + ', "usage":{"prompt_tokens":4,"cost":"0.01"}}'
-    if evidence == "upstream_output":
+    if evidence.startswith("upstream_output"):
         upstream = upstream[:-1] + ', "data":[{"index":0,"embedding":[0.5]}]}'
     if large_field_location == "upstream":
         upstream = upstream[:-1] + f',"ignored":{oversize}' + "}"
-    status = 503 if evidence in ("none", "billed") else 413
+    status = 503 if evidence in ("none", "billed") or evidence.endswith("_503") else 413
     envelope: dict[str, object] = {
         "error": {"code": status, "metadata": {"raw": upstream}}
     }

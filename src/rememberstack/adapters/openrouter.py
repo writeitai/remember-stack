@@ -1259,7 +1259,7 @@ class OpenRouterModelProvider:
         ):
             if call is not None:
                 call.unbilled()
-            if read_call is not None:
+            if read_call is not None and not _wrapped_provider_charge(body):
                 read_call.unbilled()
             return response
         native_id = (
@@ -1386,16 +1386,7 @@ def _embedding_input_rejection(
     if isinstance(metadata, ProviderJsonFields):
         if metadata.ambiguous("raw"):
             return None
-        raw = metadata.get("raw")
-        if isinstance(raw, str):
-            try:
-                raw = json.loads(
-                    raw,
-                    parse_int=provider_json_integer,
-                    object_pairs_hook=ProviderJsonFields,
-                )
-            except ValueError:
-                raw = None
+        raw = _wrapped_provider_error(metadata)
         if isinstance(raw, ProviderJsonFields):
             if not _unbilled_embedding_input_error(raw):
                 return None
@@ -1425,6 +1416,45 @@ def _embedding_input_rejection(
         ):
             rejection = "embedding.input_rejected"
     return rejection
+
+
+def _wrapped_provider_error(metadata: dict[str, Any]) -> dict[str, Any] | None:
+    raw = metadata.get("raw")
+    if isinstance(raw, str):
+        try:
+            raw = json.loads(
+                raw,
+                parse_int=provider_json_integer,
+                object_pairs_hook=ProviderJsonFields,
+            )
+        except ValueError:
+            return None
+    return raw if isinstance(raw, dict) else None
+
+
+def _wrapped_provider_charge(body: dict[str, Any]) -> bool:
+    """Keep contradictory upstream evidence out of no-charge and retry decisions."""
+    error = body.get("error")
+    if not isinstance(error, dict):
+        return False
+    metadata = error.get("metadata")
+    if isinstance(metadata, ProviderJsonFields) and metadata.ambiguous("raw"):
+        return True
+    raw = _wrapped_provider_error(metadata) if isinstance(metadata, dict) else None
+    for fields in (error, raw, raw.get("error") if raw is not None else None):
+        if isinstance(fields, dict) and (
+            (
+                isinstance(fields, ProviderJsonFields)
+                and fields.ambiguous("usage", "data", "choices", "answers", "error")
+            )
+            or fields.get("usage") is not None
+            or any(
+                fields.get(name) not in (None, [])
+                for name in ("data", "choices", "answers")
+            )
+        ):
+            return True
+    return False
 
 
 def _unbilled_embedding_input_error(body: ProviderJsonFields) -> bool:
@@ -1536,6 +1566,7 @@ def _in_flight_budget_retry_after(
         or "choices" in body
         or ("data" in body and body["data"] != [])
         or _ambiguous_unbilled_evidence(body)
+        or _wrapped_provider_charge(body)
     ):
         return None
     error = body.get("error")
@@ -1595,9 +1626,18 @@ def _provider_error_fields(response: httpx.Response) -> ProviderJsonFields | Non
 def unbilled_capacity_rejection(*, response: httpx.Response) -> bool:
     """Identify an explicit unbilled rejection, never infer it from a timeout."""
     body = _provider_error_fields(response)
+    return (
+        body is not None
+        and not _wrapped_provider_charge(body)
+        and _is_unbilled_capacity_response(response=response, body=body)
+    )
+
+
+def _is_unbilled_capacity_response(
+    *, response: httpx.Response, body: ProviderJsonFields
+) -> bool:
     if (
-        body is None
-        or _ambiguous_unbilled_evidence(body)
+        _ambiguous_unbilled_evidence(body)
         or "usage" in body
         or "choices" in body
         or ("data" in body and body["data"] != [])
@@ -1698,9 +1738,12 @@ def _retryable_upstream_error(
     retries. This applies equally to Flex and standard providers.
     """
     transient_codes = _TRANSIENT_UPSTREAM_CODES
-    if unbilled_capacity_rejection(response=response):
-        return True
     body = _provider_error_fields(response)
+    if body is not None:
+        if _wrapped_provider_charge(body):
+            return False
+        if _is_unbilled_capacity_response(response=response, body=body):
+            return True
     # A request ID, empty vectors, or null usage can accompany an error-only
     # hosted embedding response.
     hosted_error_only = hosted_embedding_error and response.status_code == 200
