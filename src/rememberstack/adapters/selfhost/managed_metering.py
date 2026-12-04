@@ -9,6 +9,7 @@ from rememberstack.core.metering import canonical_cost_attestation
 from rememberstack.core.metering import canonical_v4_receipt_bytes
 from rememberstack.model.metering import ManagedDocumentVersionOutcome
 from rememberstack.model.metering import ManagedIngestMeasurement
+from rememberstack.model.metering import ManagedIngestMeasurementV4
 from rememberstack.model.metering import MeasurementReceipt
 from rememberstack.model.metering import MeterAdmissionResult
 from rememberstack.model.metering import MeterReceiptConflict
@@ -72,6 +73,11 @@ class ControlPlaneMeterReceipts:
             path=path,
             json_body=receipt.model_dump(mode="json") if legacy else None,
             content=None if legacy else canonical_v4_receipt_bytes(receipt=receipt),
+            headers=(
+                {"X-Remember-Meter-Pending-Quote": "1"}
+                if isinstance(receipt, ManagedIngestMeasurementV4)
+                else None
+            ),
         )
 
     def _post_body(
@@ -80,6 +86,7 @@ class ControlPlaneMeterReceipts:
         path: str,
         content: bytes | None,
         json_body: dict[str, object] | None = None,
+        headers: dict[str, str] | None = None,
     ) -> dict[str, object]:
         try:
             response = self._client.post(
@@ -87,6 +94,7 @@ class ControlPlaneMeterReceipts:
                 headers={
                     "Authorization": self._authorization,
                     "Content-Type": "application/json",
+                    **(headers or {}),
                 },
                 json=json_body,
                 content=content,

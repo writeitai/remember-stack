@@ -71,17 +71,34 @@ def test_v4_uses_authenticated_canonical_bytes_for_both_receipts() -> None:
         )
         assert json.loads(request.content) == vectors[resource]["body"]
         if resource == "outcomes":
+            assert "X-Remember-Meter-Pending-Quote" not in request.headers
             return httpx.Response(200, json={"acknowledged": True})
-        return httpx.Response(200, json={"decision": "parked"})
+        assert request.headers["X-Remember-Meter-Pending-Quote"] == "1"
+        return httpx.Response(
+            200,
+            json={
+                "decision": "parked",
+                "reason_code": "quote_acceptance_required",
+                "pending_processing_quote": {
+                    "quote_id": str(_MEASUREMENT),
+                    "quote_digest": "a" * 64,
+                    "measurement_digest": measurement["sha256"],
+                    "expires_at": "2026-12-05T00:00:00Z",
+                },
+            },
+        )
 
     adapter = ControlPlaneMeterReceipts(
         base_url="https://meter.example.test/v1/meter",
         token=SecretStr("umc_mi_fixture"),
         transport=httpx.MockTransport(handle),
     )
-    adapter.admit_measurement(
+    decision = adapter.admit_measurement(
         measurement=ManagedIngestMeasurementV4.model_validate(measurement["body"])
     )
+    assert decision.pending_processing_quote is not None
+    assert decision.pending_processing_quote.measurement_digest == measurement["sha256"]
+    assert decision.dispatch_authorization is None
     adapter.acknowledge_outcome(
         outcome=ManagedDocumentVersionOutcomeV4.model_validate(terminal["body"])
     )
@@ -93,6 +110,7 @@ def test_adapter_sends_only_content_free_receipt_and_reads_both_holds() -> None:
     seen: dict[str, object] = {}
 
     def handler(request: httpx.Request) -> httpx.Response:
+        assert "X-Remember-Meter-Pending-Quote" not in request.headers
         seen["authorization"] = request.headers["Authorization"]
         seen["body"] = request.read().decode()
         return httpx.Response(

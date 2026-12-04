@@ -903,7 +903,7 @@ class MemoryClient:
             self._json(
                 "POST",
                 "/readiness",
-                params={"include_blockers": True},
+                params={"include_blockers": True, "include_pending_quote": True},
                 json_body={
                     "version_ids": [str(version_id) for version_id in version_ids],
                     "require": require.model_dump(mode="json"),
@@ -1157,6 +1157,7 @@ class MemoryClient:
             params["status"] = status
         if include_archived:
             params["include_archived"] = "true"
+        params["include_pending_quote"] = "true"
         return _validated(
             DocumentPage,
             self._json("GET", "/documents", params=params),

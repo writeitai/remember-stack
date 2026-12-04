@@ -175,3 +175,21 @@ proof. Deployment-wide work and work shared across sources remain in
 `cost_ledger`. The cost-attestation outbox records the custody acknowledgement
 or permanent rejection. The included storage capture rules classify the
 provider evidence tables as operational records.
+
+## Pending processing quote references
+
+After applying migration `p9_67_0088`, the meter drain advertises
+`X-Remember-Meter-Pending-Quote: 1` on v4 measurement requests. The
+control plane may return `pending_processing_quote` only on a
+`quote_acceptance_required` parked response to an opted-in producer.
+The reference contains the quote ID, quote digest, measurement digest and
+expiry. The drain checks the digest of the installed canonical receipt
+before recording the reference on that receipt's exact document and version.
+Canonical receipt bytes and the two-hold dispatch approval contract stay the
+same.
+
+Deploy compatible readers before enabling the response. Apply the new
+schema with storage capture paused and its matching native guard and catalog
+helpers installed. Register the regenerated native capture profile before
+resuming storage capture. The HTTP polling endpoints project only the quote
+ID, quote digest and expiry within the authorised deployment.

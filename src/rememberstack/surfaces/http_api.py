@@ -286,6 +286,7 @@ class PipelineReadinessPort(Protocol):
         version_ids: tuple[UUID, ...],
         require: ReadinessRequirements,
         include_blockers: bool = False,
+        include_pending_quote: bool = False,
     ) -> PipelineReadinessReport: ...
 
 
@@ -344,6 +345,7 @@ class DocumentInventoryPort(Protocol):
         cursor: str | None = None,
         status: DocumentStatusFilter | None = None,
         include_archived: bool = False,
+        include_pending_quote: bool = False,
     ) -> DocumentPage: ...
 
 
@@ -1730,6 +1732,7 @@ def _mount_pipeline_readiness(*, app: FastAPI) -> None:
         deployment: _Deployment,
         request: Annotated[PipelineReadinessRequest, Body()],
         include_blockers: Annotated[bool, Query()] = False,
+        include_pending_quote: Annotated[bool, Query()] = False,
     ) -> PipelineReadinessReport:
         """Inspect exact pipeline and explicitly requested capabilities."""
         return _served(deployment.pipeline_readiness).inspect(
@@ -1737,6 +1740,7 @@ def _mount_pipeline_readiness(*, app: FastAPI) -> None:
             version_ids=tuple(request.version_ids),
             require=request.require,
             include_blockers=include_blockers,
+            include_pending_quote=include_pending_quote,
         )
 
 
@@ -1750,6 +1754,7 @@ def _mount_document_inventory(*, app: FastAPI) -> None:
         cursor: Annotated[str | None, Query()] = None,
         status: Annotated[DocumentStatusFilter | None, Query()] = None,
         include_archived: Annotated[bool, Query()] = False,
+        include_pending_quote: Annotated[bool, Query()] = False,
     ) -> DocumentPage:
         """One page of documents, newest lineage first.
 
@@ -1771,6 +1776,7 @@ def _mount_document_inventory(*, app: FastAPI) -> None:
                 cursor=cursor,
                 status=status,
                 include_archived=include_archived,
+                include_pending_quote=include_pending_quote,
             )
         except ValueError as error:
             # A cursor that does not parse. 400 rather than a silent restart:

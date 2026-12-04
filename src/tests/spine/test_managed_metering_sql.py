@@ -25,6 +25,7 @@ from uuid import uuid5
 
 from alembic import command
 from alembic.config import Config
+from fastapi.testclient import TestClient
 import httpx
 from pydantic import SecretStr
 from pydantic import ValidationError
@@ -73,6 +74,7 @@ from rememberstack.model.metering import ManagedIngestMeasurement
 from rememberstack.model.metering import ManagedIngestMeasurementV4
 from rememberstack.model.metering import ManagedMeterScope
 from rememberstack.model.metering import ManagedPdfMeterProfile
+from rememberstack.model.metering import ManagedPendingProcessingQuote
 from rememberstack.model.metering import MeasurementReceipt
 from rememberstack.model.metering import MeterAdmissionResult
 from rememberstack.model.metering import MeterReceiptConflict
@@ -89,6 +91,7 @@ from rememberstack.spine import ChunkCatalog
 from rememberstack.spine import ClaimCatalog
 from rememberstack.spine import DeploymentBootstrapper
 from rememberstack.spine import DocumentCatalog
+from rememberstack.spine import DocumentInventory
 from rememberstack.spine import work_ledger
 from rememberstack.spine import WorkLedger
 from rememberstack.spine import WorkLedgerSettings
@@ -117,6 +120,8 @@ from rememberstack.spine.provider_cost import require_application_authority_on
 from rememberstack.spine.provider_cost import SourceAuthorityBusy
 from rememberstack.spine.readiness import PipelineReadinessCatalog
 from rememberstack.spine.settings import load_database_settings
+from rememberstack.surfaces import QueryEngine
+from rememberstack.surfaces.http_api import build_api
 from rememberstack.workers import AdjudicateObservationsHandler
 from rememberstack.workers import ConvertHandler
 from rememberstack.workers import e0
@@ -815,6 +820,139 @@ def test_v4_exact_text_waits_for_quote_and_replays_immutable_terminal(
     )
     assert rig.convert() is RunResultOutcome.NO_WORK
     assert rig.meter.drain_once() == MeterDrainResult()
+
+
+def test_v4_pending_quotes_match_each_exact_upload_on_both_polls(
+    database_engine: Engine, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Equal-size uploads expose distinct quotes and remain parked until approval."""
+    rig = _rig(
+        engine=database_engine,
+        tmp_path=tmp_path,
+        scope=_V4_SCOPE,
+        routes={"text/plain": MarkdownPassthroughConverter()},
+    )
+    first, second = (
+        rig.ingestor.ingest(
+            deployment_id=_DEPLOYMENT_ID,
+            upload=DocumentUpload(filename=name, mime="text/plain", content=body),
+        )
+        for name, body in (("fox.txt", b"red fox"), ("dog.txt", b"cat dog"))
+    )
+    assert first.doc_id != second.doc_id and first.version_id != second.version_id
+    assert rig.convert() is RunResultOutcome.ADMISSION_PARKED
+    assert rig.convert() is RunResultOutcome.ADMISSION_PARKED
+    quote_ids: dict[str, UUID] = {}
+    seen: list[ManagedIngestMeasurementV4] = []
+    expires_at = datetime.now(timezone.utc) + timedelta(minutes=5)
+
+    def park(*, measurement: MeasurementReceipt) -> MeterAdmissionResult:
+        """Return the quote issued for exactly this receipt's opaque version."""
+        assert isinstance(measurement, ManagedIngestMeasurementV4)
+        seen.append(measurement)
+        return MeterAdmissionResult(
+            decision="parked",
+            reason_code="quote_acceptance_required",
+            pending_processing_quote=ManagedPendingProcessingQuote(
+                quote_id=quote_ids.setdefault(
+                    measurement.opaque_source_version_id, uuid4()
+                ),
+                quote_digest="a" * 64,
+                measurement_digest=v4_receipt_digest(receipt=measurement),
+                expires_at=expires_at,
+            ),
+        )
+
+    monkeypatch.setattr(rig.receipts, "admit_measurement", park)
+    assert rig.meter.drain_once().measurements_parked == 2
+    assert len({(m.canonical_source_bytes, m.measured_tokens) for m in seen}) == 1
+    assert rig.convert() is RunResultOutcome.NO_WORK
+    assert not tuple((tmp_path / "artifacts").iterdir())
+
+    readiness = PipelineReadinessCatalog(
+        engine=database_engine,
+        expected_components={PipelineStage.CONVERT: e0.E0_CONVERT_VERSION},
+    )
+    inventory = DocumentInventory(engine=database_engine)
+    require = ReadinessRequirements(pipeline=True, p1=False, live_graph=False, p3=False)
+    request = {
+        "version_ids": [str(first.version_id), str(second.version_id)],
+        "require": require.model_dump(),
+    }
+
+    with TestClient(
+        build_api(
+            engine=cast(QueryEngine, object()),
+            deployment_id=_DEPLOYMENT_ID,
+            documents=inventory,
+            pipeline_readiness=readiness,
+        )
+    ) as client:
+        documents = client.get("/documents").json()["documents"]
+        assert all("pending_processing_quote" not in doc["latest"] for doc in documents)
+        versions = client.post("/readiness", json=request).json()["versions"]
+        assert all("pending_processing_quote" not in version for version in versions)
+        documents = client.get("/documents?include_pending_quote=true").json()[
+            "documents"
+        ]
+        versions = client.post(
+            "/readiness?include_pending_quote=true", json=request
+        ).json()["versions"]
+
+    doc_ids = {doc["latest"]["version_id"]: doc["doc_id"] for doc in documents}
+    assert doc_ids == {
+        str(first.version_id): str(first.doc_id),
+        str(second.version_id): str(second.doc_id),
+    }
+    refs = {
+        doc["latest"]["version_id"]: doc["latest"]["pending_processing_quote"]
+        for doc in documents
+    }
+    assert refs == {
+        version["version_id"]: version["pending_processing_quote"]
+        for version in versions
+    }
+    with database_engine.connect() as connection:
+        installed = connection.execute(
+            text(
+                "SELECT version_id, opaque_source_version_id FROM managed_ingest_measurements"
+            )
+        ).all()
+    assert {version: UUID(ref["quote_id"]) for version, ref in refs.items()} == {
+        str(version): quote_ids[opaque_version] for version, opaque_version in installed
+    }
+    assert all(
+        set(ref) == {"quote_id", "quote_digest", "expires_at"} for ref in refs.values()
+    )
+    assert not inventory.list_documents(
+        deployment_id=uuid4(), include_pending_quote=True
+    ).documents
+
+    with database_engine.begin() as connection:
+        connection.execute(
+            text(
+                "UPDATE managed_ingest_measurements SET pending_quote_expires_at = statement_timestamp()"
+            )
+        )
+    assert all(
+        document.latest.pending_processing_quote is None
+        for document in inventory.list_documents(
+            deployment_id=_DEPLOYMENT_ID, include_pending_quote=True
+        ).documents
+    )
+    quote_ids.clear()
+    _due(engine=database_engine)
+    assert rig.meter.drain_once().measurements_parked == 2
+    assert {UUID(ref["quote_id"]) for ref in refs.values()}.isdisjoint(
+        quote_ids.values()
+    )
+    assert {
+        document.latest.pending_processing_quote.quote_id
+        for document in inventory.list_documents(
+            deployment_id=_DEPLOYMENT_ID, include_pending_quote=True
+        ).documents
+        if document.latest.pending_processing_quote is not None
+    } == set(quote_ids.values())
 
 
 def test_v4_terminal_reads_conversion_proof_committed_during_readiness(

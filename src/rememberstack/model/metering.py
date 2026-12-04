@@ -328,6 +328,17 @@ class ManagedDispatchAuthorization(BaseModel):
     dispatch_expires_at: AwareDatetime
 
 
+class ManagedPendingProcessingQuote(BaseModel):
+    """An uncontinued quote issued against one exact canonical v4 receipt."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    quote_id: UUID
+    quote_digest: Digest
+    measurement_digest: Digest
+    expires_at: AwareDatetime
+
+
 class ManagedConversionEvidence(BaseModel):
     """Numbers from complete canonical conversion, committed with its representation."""
 
@@ -348,6 +359,7 @@ class MeterAdmissionResult(BaseModel):
     processing_hold_id: UUID | None = None
     storage_growth_hold_id: UUID | None = None
     dispatch_authorization: ManagedDispatchAuthorization | None = None
+    pending_processing_quote: ManagedPendingProcessingQuote | None = None
 
     @model_validator(mode="after")
     def decision_has_exact_hold_shape(self) -> MeterAdmissionResult:
@@ -362,6 +374,10 @@ class MeterAdmissionResult(BaseModel):
             or self.dispatch_authorization is not None
         ):
             raise ValueError("non-approved admission must not carry holds")
+        if self.pending_processing_quote is not None and (
+            self.decision != "parked" or self.reason_code != "quote_acceptance_required"
+        ):
+            raise ValueError("a pending quote requires a parked continuation decision")
         return self
 
 

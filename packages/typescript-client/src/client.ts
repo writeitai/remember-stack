@@ -250,7 +250,7 @@ export class MemoryClient {
   /** Inspect exact capabilities for a nonempty set of version identifiers. */
   async pipelineReadiness({versionIds,require,signal}:{versionIds:string[];require:Models.ReadinessRequirements;signal?:AbortSignal}):Promise<Models.OutputPipelineReadinessReport> {
     if(!versionIds.length)throw new InputValidationError({detail:'pipeline readiness requires at least one version_id'});
-    return validateModel({name:'PipelineReadinessReport',value:await this.json({method:'POST',path:'/readiness',params:{include_blockers:true},body:{version_ids:versionIds.map(value=>uuid({value,field:'versionId'})),require:modelDump({name:'ReadinessRequirements',value:require})},signal}),response:true});
+    return validateModel({name:'PipelineReadinessReport',value:await this.json({method:'POST',path:'/readiness',params:{include_blockers:true,include_pending_quote:true},body:{version_ids:versionIds.map(value=>uuid({value,field:'versionId'})),require:modelDump({name:'ReadinessRequirements',value:require})},signal}),response:true});
   }
   /** Poll immediately and back off on retryable failures until the readiness deadline. */
   async waitForReadiness({ versionIds, timeoutMs = 1800000, pollIntervalMs = 15000, requireP3 = false, signal }: {
@@ -324,7 +324,7 @@ export class MemoryClient {
     return validateModel({name:'IngestedVersion',value:await this.json({method:'POST',path:'/ingest',params:ordered,content:bytes,headers:{'Content-Type':'application/octet-stream'},signal}),response:true});
   }
   /** Read a page of the deployment's documents; archived ones only with includeArchived. */
-  async listDocuments({limit=50,cursor,status,includeArchived=false,signal}:{limit?:number;cursor?:string|null;status?:Models.DocumentStatusFilter|null;includeArchived?:boolean;signal?:AbortSignal}={}):Promise<Models.OutputDocumentPage> {return validateModel({name:'DocumentPage',value:await this.json({method:'GET',path:'/documents',params:{limit,cursor,status,include_archived:includeArchived?'true':null},signal}),response:true});}
+  async listDocuments({limit=50,cursor,status,includeArchived=false,signal}:{limit?:number;cursor?:string|null;status?:Models.DocumentStatusFilter|null;includeArchived?:boolean;signal?:AbortSignal}={}):Promise<Models.OutputDocumentPage> {return validateModel({name:'DocumentPage',value:await this.json({method:'GET',path:'/documents',params:{limit,cursor,status,include_archived:includeArchived?'true':null,include_pending_quote:true},signal}),response:true});}
   /** Search documents by name, metadata and content with source-owned defaults. */
   async searchDocuments({query=null,filters={},versions='current',k=20,limit=50,cursor=null,time=null,signal}:{query?:string|null;filters?:Models.DocumentSearchFilters;versions?:'current'|'all';k?:number;limit?:number;cursor?:string|null;time?:Models.ReadTime|null;signal?:AbortSignal}={}):Promise<Models.OutputDocumentSearchPage> {return this.searchDocumentsRequest({request:{query,filters,versions,k,limit,cursor,time},signal});}
   /** Send a prepared document search, excluding recursively default-valued fields. */

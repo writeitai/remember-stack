@@ -2521,6 +2521,18 @@
             "title": "Ingested At",
             "type": "string"
           },
+          "pending_processing_quote": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/PendingProcessingQuote"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "x-exclude-if-none": true
+          },
           "status": {
             "enum": [
               "ingesting",
@@ -7382,6 +7394,18 @@
             "title": "Ingested At",
             "type": "string"
           },
+          "pending_processing_quote": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/OutputPendingProcessingQuote"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "x-exclude-if-none": true
+          },
           "status": {
             "enum": [
               "ingesting",
@@ -7407,6 +7431,7 @@
         "required": [
           "error",
           "ingested_at",
+          "pending_processing_quote",
           "status",
           "version_id",
           "version_no"
@@ -9647,6 +9672,35 @@
           "status"
         ],
         "title": "PageRef",
+        "type": "object",
+        "x-extra": "forbid"
+      },
+      "OutputPendingProcessingQuote": {
+        "additionalProperties": false,
+        "description": "Reference to the frozen processing quote for the enclosing version.",
+        "properties": {
+          "expires_at": {
+            "format": "date-time",
+            "title": "Expires At",
+            "type": "string"
+          },
+          "quote_digest": {
+            "pattern": "^[0-9a-f]{64}$",
+            "title": "Quote Digest",
+            "type": "string"
+          },
+          "quote_id": {
+            "format": "uuid",
+            "title": "Quote Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "expires_at",
+          "quote_digest",
+          "quote_id"
+        ],
+        "title": "PendingProcessingQuote",
         "type": "object",
         "x-extra": "forbid"
       },
@@ -12299,6 +12353,18 @@
       "OutputVersionPipelineReadiness": {
         "additionalProperties": false,
         "properties": {
+          "pending_processing_quote": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/OutputPendingProcessingQuote"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "x-exclude-if-none": true
+          },
           "ready": {
             "title": "Ready",
             "type": "boolean"
@@ -12317,6 +12383,7 @@
           }
         },
         "required": [
+          "pending_processing_quote",
           "ready",
           "stages",
           "version_id"
@@ -12480,6 +12547,35 @@
           "status"
         ],
         "title": "PageRef",
+        "type": "object",
+        "x-extra": "forbid"
+      },
+      "PendingProcessingQuote": {
+        "additionalProperties": false,
+        "description": "Reference to the frozen processing quote for the enclosing version.",
+        "properties": {
+          "expires_at": {
+            "format": "date-time",
+            "title": "Expires At",
+            "type": "string"
+          },
+          "quote_digest": {
+            "pattern": "^[0-9a-f]{64}$",
+            "title": "Quote Digest",
+            "type": "string"
+          },
+          "quote_id": {
+            "format": "uuid",
+            "title": "Quote Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "quote_id",
+          "quote_digest",
+          "expires_at"
+        ],
+        "title": "PendingProcessingQuote",
         "type": "object",
         "x-extra": "forbid"
       },
@@ -15190,6 +15286,18 @@
       "VersionPipelineReadiness": {
         "additionalProperties": false,
         "properties": {
+          "pending_processing_quote": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/PendingProcessingQuote"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "x-exclude-if-none": true
+          },
           "ready": {
             "title": "Ready",
             "type": "boolean"
@@ -15491,6 +15599,16 @@
             "schema": {
               "default": false,
               "title": "Include Archived",
+              "type": "boolean"
+            }
+          },
+          {
+            "in": "query",
+            "name": "include_pending_quote",
+            "required": false,
+            "schema": {
+              "default": false,
+              "title": "Include Pending Quote",
               "type": "boolean"
             }
           }
@@ -17765,6 +17883,16 @@
             "schema": {
               "default": false,
               "title": "Include Blockers",
+              "type": "boolean"
+            }
+          },
+          {
+            "in": "query",
+            "name": "include_pending_quote",
+            "required": false,
+            "schema": {
+              "default": false,
+              "title": "Include Pending Quote",
               "type": "boolean"
             }
           }

@@ -34,6 +34,7 @@ from rememberstack.model.client import ProcessingLayer
 from rememberstack.model.processing_layers import processing_stage_layer
 from rememberstack.spine.corpus_export import served_corpus_documents_on
 from rememberstack.spine.graph_catalog import graph_catalog_problems
+from rememberstack.spine.pending_processing_quotes import pending_processing_quotes_on
 from rememberstack.spine.postgres_graph_sql import CURRENT_NEIGHBORHOOD_GUARD
 from rememberstack.spine.postgres_graph_sql import CURRENT_NEIGHBORHOOD_ONE_HOP
 from rememberstack.spine.postgres_graph_sql import HISTORY_NEIGHBORHOOD_GUARD
@@ -144,6 +145,7 @@ class PipelineReadinessCatalog:
         layers: frozenset[ProcessingLayer] | None = None,
         discharged_as_skipped: bool = True,
         include_blockers: bool = False,
+        include_pending_quote: bool = False,
     ) -> PipelineReadinessReport:
         """Return readiness without mutating or waiting for the pipeline.
 
@@ -188,6 +190,15 @@ class PipelineReadinessCatalog:
                 ).scalars()
             )
             lookup_ids = tuple(v for v in version_ids if v not in forgotten)
+            pending_quotes = (
+                pending_processing_quotes_on(
+                    connection=connection,
+                    deployment_id=deployment_id,
+                    version_ids=lookup_ids,
+                )
+                if include_pending_quote
+                else {}
+            )
             rows = (
                 connection.execute(
                     _VERSION_WORK,
@@ -457,6 +468,7 @@ class PipelineReadinessCatalog:
                         for item in stages
                     ),
                     stages=stages,
+                    pending_processing_quote=pending_quotes.get(version_id),
                 )
             )
         versions_ready = all(version.ready for version in versions)

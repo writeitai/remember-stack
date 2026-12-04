@@ -39,6 +39,7 @@ from rememberstack.model.metering import ManagedDocumentVersionOutcomeV4
 from rememberstack.model.metering import ManagedIngestMeasurement
 from rememberstack.model.metering import ManagedIngestMeasurementV4
 from rememberstack.model.metering import ManagedMeasurementDraft
+from rememberstack.model.metering import ManagedPendingProcessingQuote
 from rememberstack.model.metering import MeasurementReceipt
 from rememberstack.model.metering import MeterAdmissionResult
 from rememberstack.model.metering import MeterReceiptConflict
@@ -239,11 +240,20 @@ class ManagedMeterCatalog:
         parked = 0
         for row in rows:
             receipt = _measurement_from_row(row=dict(row))
+            attempts = row["delivery_attempts"]
             try:
                 decision = self._receipts.admit_measurement(measurement=receipt)
                 authorization = _dispatch_authorization(
                     measurement=receipt, decision=decision
                 )
+                quote = decision.pending_processing_quote
+                if quote is not None and (
+                    not isinstance(receipt, ManagedIngestMeasurementV4)
+                    or quote.measurement_digest != v4_receipt_digest(receipt=receipt)
+                ):
+                    raise MeterReceiptConflict(
+                        "pending quote does not bind the exact measurement"
+                    )
             except MeterReceiptConflict:
                 self._quarantine_measurement(
                     measurement_id=receipt.measurement_id,
@@ -262,6 +272,7 @@ class ManagedMeterCatalog:
             except MeterReceiptUnauthorized:
                 self._record_measurement_retry(
                     measurement_id=receipt.measurement_id,
+                    attempts=attempts,
                     reason_code="producer_credential_rejected",
                 )
                 _logger.error(
@@ -284,6 +295,7 @@ class ManagedMeterCatalog:
                 )
                 self._record_measurement_retry(
                     measurement_id=receipt.measurement_id,
+                    attempts=attempts,
                     reason_code="control_plane_unavailable",
                 )
                 parked += 1
@@ -291,7 +303,9 @@ class ManagedMeterCatalog:
             if decision.decision == "parked":
                 self._record_measurement_retry(
                     measurement_id=receipt.measurement_id,
+                    attempts=attempts,
                     reason_code=decision.reason_code or "admission_parked",
+                    quote=quote,
                 )
                 parked += 1
                 continue
@@ -352,21 +366,25 @@ class ManagedMeterCatalog:
             )
 
     def _record_measurement_retry(
-        self, *, measurement_id: UUID, reason_code: str
+        self,
+        *,
+        measurement_id: UUID,
+        attempts: int,
+        reason_code: str,
+        quote: ManagedPendingProcessingQuote | None = None,
     ) -> None:
-        """Keep a refused/unavailable measurement visible and replayable."""
+        """Record a parked response if its delivery snapshot is still current."""
         with self._engine.begin() as connection:
-            attempts = int(
-                connection.execute(
-                    _MEASUREMENT_ATTEMPTS, {"measurement_id": measurement_id}
-                ).scalar_one()
-            )
             connection.execute(
                 _PARK_MEASUREMENT,
                 {
                     "measurement_id": measurement_id,
+                    "attempts": attempts,
                     "reason_code": reason_code[:64],
                     "next_attempt_at": _next_attempt(attempts=attempts),
+                    "quote_id": quote.quote_id if quote is not None else None,
+                    "quote_digest": quote.quote_digest if quote is not None else None,
+                    "quote_expires_at": quote.expires_at if quote is not None else None,
                 },
             )
 
@@ -931,7 +949,7 @@ _DUE_MEASUREMENTS = text(
            opaque_lineage_id, opaque_source_version_id, format_family,
            cost_class, native_quantity, unit, canonical_source_bytes,
            classifier_version, measurement_algorithm_version,
-           processing_profile_id, measured_at, v4_measurement
+           processing_profile_id, measured_at, v4_measurement, delivery_attempts
     FROM managed_ingest_measurements
     WHERE delivery_state IN ('pending', 'parked')
       AND (next_attempt_at IS NULL OR next_attempt_at <= statement_timestamp())
@@ -963,6 +981,8 @@ _ACCEPT_MEASUREMENT = text(
         processing_hold_id = :processing_hold_id,
         storage_growth_hold_id = :storage_growth_hold_id,
         v4_dispatch_authorization = CAST(:v4_dispatch_authorization AS jsonb),
+        pending_quote_id = NULL, pending_quote_digest = NULL,
+        pending_quote_expires_at = NULL,
         delivery_attempts = delivery_attempts + 1,
         last_attempt_at = statement_timestamp(), next_attempt_at = NULL,
         accepted_at = statement_timestamp()
@@ -970,18 +990,17 @@ _ACCEPT_MEASUREMENT = text(
     """
 )
 
-_MEASUREMENT_ATTEMPTS = text(
-    "SELECT delivery_attempts FROM managed_ingest_measurements WHERE measurement_id = :measurement_id FOR UPDATE"
-)
-
 _PARK_MEASUREMENT = text(
     """
     UPDATE managed_ingest_measurements
     SET delivery_state = 'parked', decision_reason = :reason_code,
+        pending_quote_id = :quote_id, pending_quote_digest = :quote_digest,
+        pending_quote_expires_at = :quote_expires_at,
         delivery_attempts = delivery_attempts + 1,
         last_attempt_at = statement_timestamp(), next_attempt_at = :next_attempt_at
     WHERE measurement_id = :measurement_id
       AND delivery_state IN ('pending', 'parked')
+      AND delivery_attempts = :attempts
     """
 )
 
@@ -989,6 +1008,8 @@ _QUARANTINE_MEASUREMENT = text(
     """
     UPDATE managed_ingest_measurements
     SET delivery_state = 'quarantined', decision_reason = :reason_code,
+        pending_quote_id = NULL, pending_quote_digest = NULL,
+        pending_quote_expires_at = NULL,
         delivery_attempts = delivery_attempts + 1,
         last_attempt_at = statement_timestamp(), next_attempt_at = NULL
     WHERE measurement_id = :measurement_id
