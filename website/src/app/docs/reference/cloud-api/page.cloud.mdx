@@ -154,9 +154,10 @@ provider cost in USD by the multiplier and the conversion. The quoted
 processing maximum bounds the charge. An accepted quote keeps the terms
 of its rate version. On earlier cost-plus quotes, `provider_cost_terms`
 can include `minimum_credits_per_source_unit` and `minimum_unit`.
-Count one unit per text source (`source`) or one per accepted PDF page
-(`page`). In that case the unrounded charge is the greater of the
-converted cost with markup and the quoted minimum multiplied by that count.
+Count one unit per text source (`source`). For a PDF, the quote's top-level
+`source_quantity` gives the number of accepted pages (`page` units).
+In that case the unrounded charge is the greater of the converted cost with
+markup and the quoted minimum multiplied by that count.
 
 After acceptance, check the quote's state. `continued` records
 acceptance, and `funded` means the service admitted the work. Funding still
