@@ -1270,19 +1270,22 @@ class OpenRouterModelProvider:
         )
         # A read has a local slot and can use inline usage without a native
         # ID. A supplied identity must agree before attesting the aggregate.
-        attestable = native_id is not None or (
-            call is None
-            and "id" not in body
-            and "x-generation-id" not in response.headers
+        attestable = not (
+            isinstance(body, ProviderJsonFields) and body.ambiguous("model")
+        ) and (
+            native_id is not None
+            or (
+                call is None
+                and "id" not in body
+                and "x-generation-id" not in response.headers
+            )
         )
         read_embedding = read_call is not None and path == "/embeddings"
         if not attestable and not read_embedding:
             return response
         raw_usage = body.get("usage")
         # Ignore duplicate keys outside the provider fields consumed for billing.
-        if (
-            isinstance(body, ProviderJsonFields) and body.ambiguous("usage", "model")
-        ) or (
+        if (isinstance(body, ProviderJsonFields) and body.ambiguous("usage")) or (
             isinstance(raw_usage, ProviderJsonFields)
             and raw_usage.ambiguous("cost", "prompt_tokens", "completion_tokens")
         ):
@@ -1443,11 +1446,26 @@ def _wrapped_provider_charge(
     """Treat ambiguous or billed error wrappers as evidence of possible work."""
     if isinstance(body, ProviderJsonFields) and body.ambiguous("error"):
         return True
-    wrappers = [body.get("error")]
+    wrappers = [("error", body.get("error"))]
     while wrappers:
-        fields = wrappers.pop()
-        if not isinstance(fields, dict):
+        wrapper, fields = wrappers.pop()
+        if fields is None:
             continue
+        if isinstance(fields, str):
+            if fields.lstrip().startswith(("{", "[")):
+                try:
+                    fields = json.loads(
+                        fields,
+                        parse_int=provider_json_integer,
+                        object_pairs_hook=ProviderJsonFields,
+                    )
+                except ValueError:
+                    return True
+            elif wrapper in ("error", "raw"):
+                continue
+        # An unsupported wrapper shape cannot attest that an attempt was free.
+        if not isinstance(fields, dict):
+            return True
         if (
             (
                 isinstance(fields, ProviderJsonFields)
@@ -1468,17 +1486,9 @@ def _wrapped_provider_charge(
             allow_partial_tokens and _is_partial_embedding_usage(usage)
         ):
             return True
-        wrappers.extend((fields.get("error"), fields.get("metadata")))
-        raw = fields.get("raw")
-        if isinstance(raw, dict):
-            wrappers.append(raw)
-        elif isinstance(raw, str) and raw.lstrip().startswith(("{", "[")):
-            decoded = _wrapped_provider_error(fields)
-            if decoded is None:
-                return True
-            wrappers.append(decoded)
-        elif raw is not None and not isinstance(raw, str):
-            return True
+        wrappers.extend(
+            (name, fields.get(name)) for name in ("error", "metadata", "raw")
+        )
     return False
 
 

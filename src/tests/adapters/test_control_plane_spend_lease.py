@@ -1122,7 +1122,9 @@ def test_embedding_only_wire_preserves_raw_decimal_and_replays_lost_commit() -> 
 
 
 @pytest.mark.parametrize("meter_token", [None, _METER_TOKEN])
-@pytest.mark.parametrize("duplicate_field", ["ignored", "nested_id", "id", "cost"])
+@pytest.mark.parametrize(
+    "duplicate_field", ["ignored", "nested_id", "id", "model", "cost"]
+)
 def test_read_commit_applies_duplicate_checks_to_billing_fields(
     meter_token: str | None, duplicate_field: str
 ) -> None:
@@ -1135,6 +1137,8 @@ def test_read_commit_applies_duplicate_checks_to_billing_fields(
         ).text
         if duplicate_field == "cost":
             body = body.replace('"cost": 0.001', '"cost": 0.001, "cost": 0.002')
+        elif duplicate_field == "model":
+            body = body.replace('"model": "embed"', '"model": "a", "model": "embed"')
         else:
             fragment = {
                 "ignored": '"ignored": 1, "ignored": 2',
@@ -1174,7 +1178,11 @@ def test_read_commit_applies_duplicate_checks_to_billing_fields(
             commit,
             embedding="0.001",
             tokens=7,
-            aggregate="0.001" if meter_token and duplicate_field != "id" else None,
+            aggregate=(
+                "0.001"
+                if meter_token and duplicate_field not in ("id", "model")
+                else None
+            ),
         )
 
 
@@ -1400,7 +1408,17 @@ def test_read_totals_include_a_billed_attempt_with_unusable_output() -> None:
 @pytest.mark.parametrize("fallback", [False, True])
 @pytest.mark.parametrize(
     "usage_location",
-    ["inline", "wrapped", "conflicting", "nested_duplicate", "nested_duplicate_inline"],
+    [
+        "inline",
+        "wrapped",
+        "conflicting",
+        "nested_duplicate",
+        "nested_duplicate_inline",
+        "encoded_metadata",
+        "encoded_metadata_inline",
+        "array_metadata",
+        "array_metadata_inline",
+    ],
 )
 def test_billed_embedding_error_with_large_unused_integer_is_never_retried(
     status: int, fallback: bool, usage_location: str, monkeypatch: pytest.MonkeyPatch
@@ -1427,9 +1445,13 @@ def test_billed_embedding_error_with_large_unused_integer_is_never_retried(
                 metadata["raw"] = (
                     '{"error":{"metadata":{"usage":{"cost":"0.001"}},"metadata":{}}}'
                 )
+            if usage_location.startswith("encoded_metadata"):
+                metadata["raw"] = {"error": {"metadata": json.dumps({"usage": usage})}}
+            if usage_location.startswith("array_metadata"):
+                metadata["raw"] = {"error": {"metadata": [{"usage": usage}]}}
             if usage_location == "inline":
                 envelope["usage"] = usage
-            if usage_location in ("conflicting", "nested_duplicate_inline"):
+            if usage_location == "conflicting" or usage_location.endswith("_inline"):
                 envelope["usage"] = {"prompt_tokens": 5, "cost": "0"}
             body = json.dumps(envelope).encode()
             return httpx.Response(
@@ -1462,7 +1484,12 @@ def test_billed_embedding_error_with_large_unused_integer_is_never_retried(
         _assert_read_wire(
             requests[-1],
             embedding="0.003" if usage_location == "inline" else "0.002",
-            tokens=7 if usage_location in ("wrapped", "nested_duplicate") else 12,
+            tokens=(
+                12
+                if usage_location in ("inline", "conflicting")
+                or usage_location.endswith("_inline")
+                else 7
+            ),
             aggregate="0.003" if usage_location == "inline" else None,
         )
     else:
