@@ -9576,9 +9576,10 @@ published for both architectures.
 ## PostgreSQL 18
 
 RememberStack requires **PostgreSQL 18**, the sole supported server major.
-`Dockerfile.postgres` pins the official `18.6-trixie` image by digest. It is
-the newest minor and image satisfying the two-week minimum age at selection
-on 2026-11-14; 18.7 was released on 2026-11-12.
+`Dockerfile.postgres` pins the official Debian trixie base by immutable
+digest for both architectures. Each release selects the newest PostgreSQL
+18 minor and image that have been available for at least two weeks. See the
+[changelog](https://remember.dev/docs/project/changelog) for the version bundled in a release.
 
 Entity neighbourhoods and paths run live as ordinary SQL over the database
 that holds the facts. They need no separate graph store and no prerelease
