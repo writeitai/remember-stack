@@ -1260,13 +1260,13 @@ def test_read_totals_include_a_billed_attempt_with_unusable_output() -> None:
     _assert_read_wire(requests[-1], embedding="0.03", tokens=9, aggregate="0.03")
 
 
-def test_undecodable_exact_accounting_does_not_break_a_usable_response() -> None:
+def test_extreme_unused_json_number_does_not_hide_exact_accounting() -> None:
     def handle(request: httpx.Request) -> httpx.Response:
         response = _provider_response(
             path=request.url.path, cost="0.001", model="embed"
         )
-        # An unused field overflows Decimal's exponent, but the normal
-        # embedding JSON path can still read the vector and legacy usage.
+        # An unused field exceeds Decimal's exponent range. Only the exact
+        # usage fields need decoding for the attestation.
         extension = b', "ignored": 1e' + b"9" * 24 + b"}"
         return httpx.Response(200, content=response.content[:-1] + extension)
 
@@ -1285,12 +1285,19 @@ def test_undecodable_exact_accounting_does_not_break_a_usable_response() -> None
         headers={"Authorization": f"Bearer {_SECRET}"},
     )
     assert response.status_code == 200
-    _assert_read_wire(requests[-1], embedding="0.001", tokens=7, aggregate=None)
+    _assert_read_wire(requests[-1], embedding="0.001", tokens=7, aggregate="0.001")
 
 
 @pytest.mark.parametrize(
     ("raw", "embedding"),
-    [("0e-1000000", "0"), ("1e-1000000", "1e-1000000"), ("1e1000000", None)],
+    [
+        ("0e-1000000", "0"),
+        ("1e-16383", "1e-16383"),
+        ("1e-16384", None),
+        ("1e-1000127", None),
+        ("1e-999999999999999999999999", None),
+        ("1e1000000", None),
+    ],
 )
 def test_extreme_embedding_exponents_do_not_expand_legacy_commits(
     raw: str, embedding: str | None, caplog: pytest.LogCaptureFixture

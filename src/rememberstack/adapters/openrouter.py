@@ -1096,7 +1096,11 @@ class OpenRouterModelProvider:
             )
         )
         # Billed from here on, even if the body below proves unusable.
-        record_embedding_usage(usage=usage, transport_observed=True)
+        record_embedding_usage(
+            usage=usage,
+            transport_observed=True,
+            exact_embedding_usage=isinstance(body, _AccountedResponse),
+        )
         if hosted_passage and _has_embedding_error(body=body):
             raise _embedding_error_without_data(
                 status_code=_embedding_error_status(body=body) or 200, usage=usage
@@ -1238,7 +1242,16 @@ class OpenRouterModelProvider:
         if call is None and read_call is None:
             return response
         try:
-            body = provider_accounting_json(response)
+            # An out-of-range value in model output or metadata must not
+            # prevent the read scope from checking the accounting fields.
+            body = provider_accounting_json(
+                response,
+                parse_float=(
+                    _read_accounting_number
+                    if read_call is not None and call is None
+                    else Decimal
+                ),
+            )
         except ValueError:
             return response
         if not isinstance(body, dict):
@@ -1250,11 +1263,17 @@ class OpenRouterModelProvider:
                 read_call.unbilled()
             return response
         native_id = native_provider_id(body=body, response=response)
-        if native_id is None and (
-            call is not None or "id" in body or "x-generation-id" in response.headers
-        ):
-            # A read has one local slot per attempt and can use inline usage
-            # without a native ID. If an ID was provided, it must be consistent.
+        # A read has a local slot and can use inline usage without a native
+        # ID. A supplied identity must agree before attesting the aggregate.
+        attestable = native_id is not None or (
+            call is None
+            and "id" not in body
+            and "x-generation-id" not in response.headers
+        )
+        read_embedding = (
+            read_call is not None and path == "/embeddings" and response.is_success
+        )
+        if not attestable and not read_embedding:
             return response
         if path == "/chat/completions" and response.is_success:
             if "error" in body and _retryable_upstream_error(response=response):
@@ -1275,11 +1294,9 @@ class OpenRouterModelProvider:
             return response
         if call is not None and native_id is not None:
             call.record(native_id=native_id, cost_usd=usage.cost_usd)
-        if read_call is not None:
+        if read_call is not None and attestable:
             read_call.record(cost_usd=usage.cost_usd)
-        if response.is_success and (
-            path == "/chat/completions" or read_call is not None
-        ):
+        if read_embedding or (path == "/chat/completions" and response.is_success):
             response.extensions["rememberstack.accounted_usage"] = usage
         return response
 
@@ -1977,6 +1994,14 @@ def read_generation_metadata(
             "OpenRouter /generation returned malformed metadata"
         )
     return body
+
+
+def _read_accounting_number(raw: str) -> Decimal | None:
+    """Preserve exact numbers and let usage validation reject undecodable fields."""
+    try:
+        return Decimal(raw)
+    except InvalidOperation:
+        return None
 
 
 def _usage(

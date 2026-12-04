@@ -22,6 +22,9 @@ from rememberstack.model.model_provider import ProviderCallUsage
 _MAX_READ_COST_USD = Decimal(1000)
 _MAX_READ_COST_LENGTH = 64
 _EMBEDDING_FIXED_POINT_SCALE = 128
+# The incumbent receiver persists the operand in PostgreSQL NUMERIC.
+_EMBEDDING_NUMERIC_MAX_SCALE = 16_383
+_EMBEDDING_COST_ARITHMETIC = Context(prec=_EMBEDDING_NUMERIC_MAX_SCALE + 5)
 # Keep extra precision for intermediate sums. If exact arithmetic exceeds this
 # bound, leave the evidence unavailable instead of rounding it into a charge.
 _READ_COST_ARITHMETIC = Context(prec=2 * _MAX_READ_COST_LENGTH)
@@ -55,13 +58,21 @@ class ReadEmbeddingCost:
         self._provider_cost_valid = True
 
     def add(
-        self, *, usage: ProviderCallUsage, transport_observed: bool = False
+        self,
+        *,
+        usage: ProviderCallUsage,
+        transport_observed: bool = False,
+        exact_embedding_usage: bool = True,
     ) -> None:
         """Record legacy embedding usage, independently of transport evidence."""
-        with self._lock, localcontext(_READ_COST_ARITHMETIC):
-            try:
-                self._cost_usd += usage.cost_usd
-            except DecimalException:
+        with self._lock, localcontext(_EMBEDDING_COST_ARITHMETIC) as arithmetic:
+            if exact_embedding_usage:
+                arithmetic.traps[Inexact] = True
+                try:
+                    self._cost_usd += usage.cost_usd
+                except DecimalException:
+                    self._embedding_cost_valid = False
+            else:
                 self._embedding_cost_valid = False
             self._tokens += usage.tokens_in
             if not transport_observed:
@@ -110,7 +121,11 @@ class ReadEmbeddingCost:
             return None
         if cost.is_zero():
             return "0"
+        with localcontext(_EMBEDDING_COST_ARITHMETIC):
+            cost = cost.normalize()
         exponent = cost.as_tuple().exponent
+        if isinstance(exponent, int) and exponent < -_EMBEDDING_NUMERIC_MAX_SCALE:
+            return None
         if isinstance(exponent, int) and exponent < -_EMBEDDING_FIXED_POINT_SCALE:
             # The incumbent receiver accepts exponent notation. Preserve the
             # amount without letting its scale determine the request size.
@@ -182,9 +197,16 @@ def issue_read_provider_call() -> ReadProviderCall | None:
 
 
 def record_embedding_usage(
-    *, usage: ProviderCallUsage, transport_observed: bool = False
+    *,
+    usage: ProviderCallUsage,
+    transport_observed: bool = False,
+    exact_embedding_usage: bool = True,
 ) -> None:
     """Add the incumbent embedding operands to the current read."""
     cost = _READ_EMBEDDING_COST.get()
     if cost is not None:
-        cost.add(usage=usage, transport_observed=transport_observed)
+        cost.add(
+            usage=usage,
+            transport_observed=transport_observed,
+            exact_embedding_usage=exact_embedding_usage,
+        )
