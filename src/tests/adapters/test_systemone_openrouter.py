@@ -170,17 +170,23 @@ def test_openrouter_jev_accounts_explicit_budget_rejection_without_retry(
     call.record.assert_not_called()
 
 
-def test_openrouter_jev_keeps_exact_cost_on_a_nonretryable_error(
-    monkeypatch: pytest.MonkeyPatch,
+@pytest.mark.parametrize(
+    ("status", "oversized_extra"), [(422, False), (503, False), (503, True)]
+)
+def test_openrouter_jev_keeps_exact_cost_on_a_billed_error(
+    monkeypatch: pytest.MonkeyPatch, status: int, oversized_extra: bool
 ) -> None:
     call = Mock()
     issue = Mock(return_value=call)
     monkeypatch.setattr("rememberstack.adapters.typesafe.issue_provider_call", issue)
 
     def rejected(_: httpx.Request) -> httpx.Response:
+        body = json.dumps({**_OPENROUTER_BODY, "error": {"code": status}}).encode()
+        if oversized_extra:
+            body = body[:-1] + b', "ignored": ' + b"9" * 5000 + b"}"
         return httpx.Response(
-            422,
-            json={**_OPENROUTER_BODY, "error": {"code": 422}},
+            status,
+            content=body,
             headers={"x-generation-id": str(_OPENROUTER_BODY["id"])},
         )
 
@@ -189,11 +195,12 @@ def test_openrouter_jev_keeps_exact_cost_on_a_nonretryable_error(
         transport=httpx.MockTransport(rejected),
     )
     try:
-        with pytest.raises(TypeSafeProviderError, match="422"):
+        with pytest.raises(TypeSafeProviderError) as failure:
             client.evaluate(state={}, questions={})
     finally:
         client.close()
     assert issue.call_count == 1
+    assert failure.value.status_code == status
     call.unbilled.assert_not_called()
     call.record.assert_called_once_with(
         native_id=_OPENROUTER_BODY["id"],
@@ -267,6 +274,50 @@ def test_managed_jev_ambiguous_completion_does_not_retry(
     issue.assert_called_once()
     assert failure.value.status_code == 503
     assert isinstance(failure.value.__cause__, ProviderAccountingError)
+    call.unbilled.assert_not_called()
+    call.record.assert_not_called()
+
+
+@pytest.mark.parametrize("status", [402, 503])
+def test_managed_jev_wrapped_charge_cannot_close_a_capacity_rejection(
+    status: int, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from rememberstack.model.provider_cost import bind_provider_dispatch
+    from rememberstack.model.provider_cost import ProviderDispatchScope
+
+    scope = Mock(spec=ProviderDispatchScope)
+    call = scope.issue.return_value
+    body = (
+        json.dumps(
+            {
+                "id": "native",
+                "error": {
+                    "code": status,
+                    "metadata": {
+                        "reason": "in_flight_budget_exhausted",
+                        "error_type": "provider_unavailable",
+                        "raw": {"usage": {"cost": "0.01"}},
+                    },
+                },
+            }
+        )[:-1]
+        + ', "ignored": '
+        + "9" * 5000
+        + "}"
+    )
+    respond = Mock(return_value=httpx.Response(status, content=body))
+    monkeypatch.setattr("rememberstack.adapters.typesafe.time.sleep", lambda _: None)
+    provider = _routed_client(
+        openrouter=OpenRouterSettings(api_key="test-key"),
+        transport=httpx.MockTransport(respond),
+    )
+    try:
+        with bind_provider_dispatch(scope=scope), pytest.raises(TypeSafeProviderError):
+            provider.evaluate(state={}, questions={})
+    finally:
+        provider.close()
+    respond.assert_called_once()
+    scope.issue.assert_called_once()
     call.unbilled.assert_not_called()
     call.record.assert_not_called()
 
