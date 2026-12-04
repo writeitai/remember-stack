@@ -129,7 +129,7 @@ takes a user ID or email.
 | Method | Path | Auth | Purpose |
 |---|---|---|---|
 | `GET` | `/v1/orgs/{org_id}/projects` | session member, key `account:read` | Projects visible to you and covered by your key, plus `project_limit`, `slots_used`, `is_owner` |
-| `POST` | `/v1/orgs/{org_id}/projects` | session owner, owner key `account:manage` | Create a project and start activation. Body `name` (≤100) and optional `monthly_subcap_credits` (decimal string ≥0 or `null`) |
+| `POST` | `/v1/orgs/{org_id}/projects` | session owner, owner key `account:manage` | Create Project metadata. Returns `project`. Body `name` (≤100) and optional `monthly_subcap_credits` (decimal string ≥0 or `null`) |
 | `GET` | `/v1/orgs/{org_id}/projects/{project_id}` | session member, key `account:read` | One project, with `activation_state`, `deployment`, `member_count`, `monthly_subcap_credits` |
 | `PATCH` | `/v1/orgs/{org_id}/projects/{project_id}` | session owner | Rename. Body `name` (1–100). The slug does not change |
 | `POST` | `/v1/orgs/{org_id}/projects/{project_id}/archive` | session owner | Archive a project with no deployment and no activation in progress |

@@ -26,12 +26,16 @@ or substitute `uvx remember` for `remember`. Both accept the same flags.
 
 Use the [Quickstart](/docs/start/quickstart) to initialise the SDK client.
 For curl, set `REMEMBER_API_KEY` to an organisation-wide key with the
-permissions below and set `ORG_ID` to its organisation ID. Generate a new
-UUID in `IDEMPOTENCY_KEY` for each create or setup request and reuse
-it when retrying that same request.
+permissions below and set `ORG_ID` to its organisation ID. Generate and retain a distinct UUID for each operation before sending it.
+Use `CREATE_KEY` for creation and `PROVISION_KEY` for setup.
+Reuse the same value to retry an operation. In the SDK examples, pass those
+saved values as `create_key` and `provision_key` in Python or `createKey`
+and `provisionKey` in TypeScript.
 
 ```bash
 remember login
+export CREATE_KEY="$(uuidgen)"
+export PROVISION_KEY="$(uuidgen)"
 ```
 
 On the approval page, choose organisation-wide project coverage so the key
@@ -45,7 +49,8 @@ Both switches are required when creating a project with a cap.
 <ClientTab client="cli">
 
 ```bash
-remember projects create --name "Billing migration" --monthly-cap 25.00
+remember projects create --name "Billing migration" --monthly-cap 25.00 \
+  --idempotency-key "$CREATE_KEY"
 ```
 
 </ClientTab>
@@ -54,7 +59,7 @@ remember projects create --name "Billing migration" --monthly-cap 25.00
 
 ```python
 result = client.account.create_project(
-    name="Billing migration", monthly_subcap_credits="25.00"
+    name="Billing migration", monthly_subcap_credits="25.00", idempotency_key=create_key
 )
 print(result["project"])
 ```
@@ -67,6 +72,7 @@ print(result["project"])
 const result = await client.account.createProject({
   name: 'Billing migration',
   monthlySubcapCredits: '25.00',
+  idempotencyKey: createKey,
 });
 console.log(result.project);
 ```
@@ -78,7 +84,7 @@ console.log(result.project);
 ```bash
 curl -fsS "https://remember.dev/app/api/v1/orgs/$ORG_ID/projects" \
   -H "Authorization: Bearer $REMEMBER_API_KEY" \
-  -H "Idempotency-Key: $IDEMPOTENCY_KEY" \
+  -H "Idempotency-Key: $CREATE_KEY" \
   -H 'Content-Type: application/json' \
   -d '{"name": "Billing migration", "monthly_subcap_credits": "25.00"}'
 ```
@@ -100,7 +106,7 @@ same idempotency key.
 <ClientTab client="cli">
 
 ```bash
-remember projects provision "$PROJECT_ID"
+remember projects provision "$PROJECT_ID" --idempotency-key "$PROVISION_KEY"
 ```
 
 </ClientTab>
@@ -108,7 +114,9 @@ remember projects provision "$PROJECT_ID"
 <ClientTab client="python">
 
 ```python
-result = client.account.request_project_provisioning(project_id="PROJECT_ID")
+result = client.account.request_project_provisioning(
+    project_id=project_id, idempotency_key=provision_key
+)
 print(result)
 ```
 
@@ -117,7 +125,10 @@ print(result)
 <ClientTab client="typescript">
 
 ```typescript
-const result = await client.account.requestProjectProvisioning({ projectId: 'PROJECT_ID' });
+const result = await client.account.requestProjectProvisioning({
+  projectId,
+  idempotencyKey: provisionKey,
+});
 console.log(result);
 ```
 
@@ -128,7 +139,7 @@ console.log(result);
 ```bash
 curl -fsS -X POST "https://remember.dev/app/api/v1/orgs/$ORG_ID/projects/$PROJECT_ID/provision" \
   -H "Authorization: Bearer $REMEMBER_API_KEY" \
-  -H "Idempotency-Key: $IDEMPOTENCY_KEY"
+  -H "Idempotency-Key: $PROVISION_KEY"
 ```
 
 </ClientTab>

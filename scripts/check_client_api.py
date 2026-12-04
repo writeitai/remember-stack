@@ -637,10 +637,8 @@ def verify_cloud_clients(
     # cover those commands. Require an executable CLI case for every addition.
     legacy_cli_routes = {
         "GET /v1/orgs/{org_id}/projects",
-        "POST /v1/orgs/{org_id}/projects",
         "GET /v1/orgs/{org_id}/projects/{project_id}",
         "PUT /v1/orgs/{org_id}/projects/{project_id}/spend-cap",
-        "POST /v1/orgs/{org_id}/projects/{project_id}/provision",
         "GET /v1/orgs/{org_id}/keys",
         "POST /v1/orgs/{org_id}/keys",
         "DELETE /v1/orgs/{org_id}/keys/{key_id}",

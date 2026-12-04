@@ -1,6 +1,6 @@
 export const metadata = {
   title: "Pricing and credits",
-  description: "How remember.dev charges for an active project, for text it processes, for data it stores and for reads, how prepaid credits and holds work, and what is never charged.",
+  description: "How remember.dev charges for the text it processes, for data it stores and for reads, how prepaid credits and holds work, and what is never charged.",
 };
 
 # Pricing and credits
@@ -26,31 +26,14 @@ The personal-use purchase form explains the request for service to
 start once your payment clears. If you need to withdraw from a purchase,
 see [consumer withdrawal](/docs/cloud/leaving#withdraw-from-a-consumer-agreement).
 
-Your organisation's first purchase also activates its Default project; see
-[Organisations, projects and members](/docs/cloud/organisations-and-projects). Each
-additional project is activated with its own purchase, and those credits go
-into the same balance.
+Every purchase adds Credits to the organisation wallet. The owner requests
+setup for each Project from that wallet. See
+[Organisations, projects and members](/docs/cloud/organisations-and-projects).
 
-## The four charges
+## Usage charges
 
 See [current rates](#see-the-current-rates) for the applicable units and
 amounts.
-
-### Active project
-
-A project is charged only while its deployment is ready to serve you. The
-charge is prorated to the second across the UTC calendar month: a project
-that is active for ten days of a thirty-day month pays a third of the
-monthly rate.
-
-It is not charged while the project is waiting for payment, waiting for
-room on a host, being provisioned, blocked or closed.
-
-At the start of each UTC day remember.dev holds that day's maximum charge
-for each active project. At the end of the day it takes the exact amount
-for the seconds the project was active and releases the rest. If the
-balance or a cap cannot cover the next day's hold, the project is stopped
-until it can; see [Spend caps and auto top-up](/docs/cloud/spend-controls).
 
 ### Processed text
 
