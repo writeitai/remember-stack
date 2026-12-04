@@ -175,3 +175,43 @@ proof. Deployment-wide work and work shared across sources remain in
 `cost_ledger`. The cost-attestation outbox records the custody acknowledgement
 or permanent rejection. The included storage capture rules classify the
 provider evidence tables as operational records.
+
+## Pending processing quote references
+
+After applying migration `p9_67_0088`, the meter drain advertises
+`X-Remember-Meter-Pending-Quote: 1` on v4 measurement requests. The
+control plane may return `pending_processing_quote` only on a
+`quote_acceptance_required` parked response to an opted-in producer.
+The reference contains the quote ID, quote digest, measurement digest,
+issuance sequence and expiry. The sequence orders quotes for one receipt even
+when the receiver clock changes. The drain checks the digest of the installed
+canonical receipt before recording the reference on that receipt's exact
+document and version.
+An unavailable receiver, a legacy reply, or an expired or mismatched replay
+leaves the last verified projection visible until its expiry. A verified
+newer issuance supersedes an older reference even if it expires in flight.
+A refusal after continuation includes `retired_processing_quote` with that
+quote's ID, issuance sequence and measurement digest. This clears that issuance
+even when the refused decision arrives before its open-quote replay, and a
+refusal of an older issuance leaves a newer quote visible. Approval clears the
+reference as part of releasing work.
+The drain holds the live source's shared lock through each bounded v4
+admission request so a concurrent forget cannot commit before the send.
+For a failed or forgotten version it sends a failed outcome through the
+terminal outbox, even when the first admission response was lost. The receipt
+digest identifies the source without sending its local version ID. If the receiver sees the
+failure before its matching measurement, it records the exact deployment and
+receipt digests so the delayed measurement ends without a quote or holds. An
+already in-flight admission is checked again for deletion before releasing
+work. The receiver refuses continuation once it records the terminal outcome.
+During the reader-first rollout an older receiver can defer an unseen terminal
+receipt with `measurement_unavailable`. The reader retains the original
+outcome, checks again after five minutes, and never starts the forgotten work.
+Canonical receipt bytes and the two-hold dispatch approval contract stay the
+same.
+
+Deploy compatible readers before enabling the response. Apply the new
+schema with storage capture paused and its matching native guard and catalog
+helpers installed. Register the regenerated native capture profile before
+resuming storage capture. The HTTP polling endpoints project only the quote
+ID, quote digest and expiry within the authorised deployment.

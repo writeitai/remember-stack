@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import asyncio
 import base64
+from collections.abc import AsyncIterator
 from collections.abc import Iterator
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
@@ -25,6 +27,7 @@ from uuid import uuid5
 
 from alembic import command
 from alembic.config import Config
+from fastapi.testclient import TestClient
 import httpx
 from pydantic import SecretStr
 from pydantic import ValidationError
@@ -39,6 +42,7 @@ from rememberstack.adapters.converters.pdf import PdfConverter
 from rememberstack.adapters.openrouter import OpenRouterModelProvider
 from rememberstack.adapters.openrouter import OpenRouterSettings
 from rememberstack.adapters.selfhost import LocalFSObjectStore
+from rememberstack.adapters.selfhost.managed_metering import ControlPlaneMeterReceipts
 from rememberstack.adapters.testing import NoopCostMeter
 from rememberstack.adapters.testing import RecordingProfileRefresher
 from rememberstack.adapters.testing import RecordingTaskQueue
@@ -73,8 +77,11 @@ from rememberstack.model.metering import ManagedIngestMeasurement
 from rememberstack.model.metering import ManagedIngestMeasurementV4
 from rememberstack.model.metering import ManagedMeterScope
 from rememberstack.model.metering import ManagedPdfMeterProfile
+from rememberstack.model.metering import ManagedPendingProcessingQuote
+from rememberstack.model.metering import ManagedRetiredProcessingQuote
 from rememberstack.model.metering import MeasurementReceipt
 from rememberstack.model.metering import MeterAdmissionResult
+from rememberstack.model.metering import MeterReceiptAwaitingCustody
 from rememberstack.model.metering import MeterReceiptConflict
 from rememberstack.model.metering import MeterReceiptUnauthorized
 from rememberstack.model.metering import MeterReceiptUnavailable
@@ -89,6 +96,8 @@ from rememberstack.spine import ChunkCatalog
 from rememberstack.spine import ClaimCatalog
 from rememberstack.spine import DeploymentBootstrapper
 from rememberstack.spine import DocumentCatalog
+from rememberstack.spine import DocumentInventory
+from rememberstack.spine import managed_metering
 from rememberstack.spine import work_ledger
 from rememberstack.spine import WorkLedger
 from rememberstack.spine import WorkLedgerSettings
@@ -98,6 +107,7 @@ from rememberstack.spine.fact_adjudication import FactAdjudicationSettings
 from rememberstack.spine.fact_adjudication import OBSERVATION_APPLICATION_VERSION
 from rememberstack.spine.fact_adjudication import RELATION_APPLICATION_VERSION
 from rememberstack.spine.fact_catalog import FactCatalog
+from rememberstack.spine.forget import ForgetCatalog
 from rememberstack.spine.lifecycle import LifecycleCatalog
 from rememberstack.spine.managed_metering import ManagedMeterCatalog
 from rememberstack.spine.managed_metering import MeterDrainResult
@@ -117,6 +127,8 @@ from rememberstack.spine.provider_cost import require_application_authority_on
 from rememberstack.spine.provider_cost import SourceAuthorityBusy
 from rememberstack.spine.readiness import PipelineReadinessCatalog
 from rememberstack.spine.settings import load_database_settings
+from rememberstack.surfaces import QueryEngine
+from rememberstack.surfaces.http_api import build_api
 from rememberstack.workers import AdjudicateObservationsHandler
 from rememberstack.workers import ConvertHandler
 from rememberstack.workers import e0
@@ -126,6 +138,7 @@ from rememberstack.workers import Worker
 from rememberstack.workers.base import ClaimNormalizeBarrier
 from rememberstack.workers.base import EntityObsFlushBarrier
 from rememberstack.workers.e1 import E1_EMBED_VERSION
+from rememberstack.workers.forget import ForgetService
 from rememberstack.workers.p1 import P1_EMBED_CLAIMS_VERSION
 from rememberstack.workers.reconcile import RECONCILE_CLAIMS_VERSION
 from rememberstack.workers.reconcile import RECONCILE_VERSION
@@ -815,6 +828,645 @@ def test_v4_exact_text_waits_for_quote_and_replays_immutable_terminal(
     )
     assert rig.convert() is RunResultOutcome.NO_WORK
     assert rig.meter.drain_once() == MeterDrainResult()
+
+
+def test_v4_pending_quotes_match_each_exact_upload_on_both_polls(
+    database_engine: Engine, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Equal-size uploads expose distinct quotes and remain parked until approval."""
+    rig = _rig(
+        engine=database_engine,
+        tmp_path=tmp_path,
+        scope=_V4_SCOPE,
+        routes={"text/plain": MarkdownPassthroughConverter()},
+    )
+    first, second = (
+        rig.ingestor.ingest(
+            deployment_id=_DEPLOYMENT_ID,
+            upload=DocumentUpload(filename=name, mime="text/plain", content=body),
+        )
+        for name, body in (("fox.txt", b"red fox"), ("dog.txt", b"cat dog"))
+    )
+    assert first.doc_id != second.doc_id and first.version_id != second.version_id
+    assert rig.convert() is RunResultOutcome.ADMISSION_PARKED
+    assert rig.convert() is RunResultOutcome.ADMISSION_PARKED
+    quote_ids: dict[str, UUID] = {}
+    seen: list[ManagedIngestMeasurementV4] = []
+    expires_at = datetime.now(timezone.utc) + timedelta(minutes=5)
+    quote_sequence = 1
+
+    def park(*, measurement: MeasurementReceipt) -> MeterAdmissionResult:
+        """Return the quote issued for exactly this receipt's opaque version."""
+        assert isinstance(measurement, ManagedIngestMeasurementV4)
+        seen.append(measurement)
+        return MeterAdmissionResult(
+            decision="parked",
+            reason_code="quote_acceptance_required",
+            pending_processing_quote=ManagedPendingProcessingQuote(
+                quote_id=quote_ids.setdefault(
+                    measurement.opaque_source_version_id, uuid4()
+                ),
+                quote_digest="a" * 64,
+                measurement_digest=v4_receipt_digest(receipt=measurement),
+                quote_sequence=quote_sequence,
+                expires_at=expires_at,
+            ),
+        )
+
+    monkeypatch.setattr(rig.receipts, "admit_measurement", park)
+    assert rig.meter.drain_once().measurements_parked == 2
+    assert len({(m.canonical_source_bytes, m.measured_tokens) for m in seen}) == 1
+    assert rig.convert() is RunResultOutcome.NO_WORK
+    assert not tuple((tmp_path / "artifacts").iterdir())
+
+    readiness = PipelineReadinessCatalog(
+        engine=database_engine,
+        expected_components={PipelineStage.CONVERT: e0.E0_CONVERT_VERSION},
+    )
+    inventory = DocumentInventory(engine=database_engine)
+    require = ReadinessRequirements(pipeline=True, p1=False, live_graph=False, p3=False)
+    request = {
+        "version_ids": [str(first.version_id), str(second.version_id)],
+        "require": require.model_dump(),
+    }
+
+    with TestClient(
+        build_api(
+            engine=cast(QueryEngine, object()),
+            deployment_id=_DEPLOYMENT_ID,
+            documents=inventory,
+            pipeline_readiness=readiness,
+        )
+    ) as client:
+        documents = client.get("/documents").json()["documents"]
+        assert all("pending_processing_quote" not in doc["latest"] for doc in documents)
+        versions = client.post("/readiness", json=request).json()["versions"]
+        assert all("pending_processing_quote" not in version for version in versions)
+        documents = client.get("/documents?include_pending_quote=true").json()[
+            "documents"
+        ]
+        versions = client.post(
+            "/readiness?include_pending_quote=true", json=request
+        ).json()["versions"]
+
+    doc_ids = {doc["latest"]["version_id"]: doc["doc_id"] for doc in documents}
+    assert doc_ids == {
+        str(first.version_id): str(first.doc_id),
+        str(second.version_id): str(second.doc_id),
+    }
+    refs = {
+        doc["latest"]["version_id"]: doc["latest"]["pending_processing_quote"]
+        for doc in documents
+    }
+    assert refs == {
+        version["version_id"]: version["pending_processing_quote"]
+        for version in versions
+    }
+    with database_engine.connect() as connection:
+        installed = connection.execute(
+            text(
+                "SELECT version_id, opaque_source_version_id FROM managed_ingest_measurements"
+            )
+        ).all()
+    assert {version: UUID(ref["quote_id"]) for version, ref in refs.items()} == {
+        str(version): quote_ids[opaque_version] for version, opaque_version in installed
+    }
+    assert all(
+        set(ref) == {"quote_id", "quote_digest", "expires_at"} for ref in refs.values()
+    )
+    assert not inventory.list_documents(
+        deployment_id=uuid4(), include_pending_quote=True
+    ).documents
+
+    with database_engine.begin() as connection:
+        connection.execute(
+            text(
+                "UPDATE managed_ingest_measurements SET pending_quote_expires_at = statement_timestamp()"
+            )
+        )
+    assert all(
+        document.latest.pending_processing_quote is None
+        for document in inventory.list_documents(
+            deployment_id=_DEPLOYMENT_ID, include_pending_quote=True
+        ).documents
+    )
+    quote_ids.clear()
+    quote_sequence += 1
+    _due(engine=database_engine)
+    assert rig.meter.drain_once().measurements_parked == 2
+    assert {UUID(ref["quote_id"]) for ref in refs.values()}.isdisjoint(
+        quote_ids.values()
+    )
+    assert {
+        document.latest.pending_processing_quote.quote_id
+        for document in inventory.list_documents(
+            deployment_id=_DEPLOYMENT_ID, include_pending_quote=True
+        ).documents
+        if document.latest.pending_processing_quote is not None
+    } == set(quote_ids.values())
+
+
+@pytest.mark.parametrize(
+    "reply",
+    [
+        "unavailable",
+        "expired",
+        "wrong_digest",
+        "rewritten_quote_digest",
+        "rewritten_quote_expiry",
+        "rewritten_quote_sequence",
+        "rewritten_superseded_quote",
+        "rewritten_stale_quote",
+        "legacy",
+        "older_quote",
+        "expired_newer_first",
+        "expired_newer_last",
+        "refusal_first",
+        "refusal_last",
+        "first_quote_refusal_first",
+        "first_quote_refusal_last",
+        "older_refusal_last",
+    ],
+)
+def test_v4_parallel_replay_keeps_the_latest_verified_quote(
+    database_engine: Engine, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, reply: str
+) -> None:
+    """A replay cannot block a newer quote or the refusal of that same quote."""
+    rig = _rig(
+        engine=database_engine,
+        tmp_path=tmp_path,
+        scope=_V4_SCOPE,
+        routes={"text/plain": MarkdownPassthroughConverter()},
+    )
+    rig.upload(name="pending.txt", mime="text/plain", content=b"pending quote")
+    assert rig.convert() is RunResultOutcome.ADMISSION_PARKED
+    before_id, after_id = uuid4(), uuid4()
+    expires_at = datetime.now(timezone.utc) + timedelta(minutes=5)
+
+    def parked(
+        *, measurement: MeasurementReceipt, quote_id: UUID, expired: bool = False
+    ) -> MeterAdmissionResult:
+        """Create a valid reply against the supplied receipt."""
+        assert isinstance(measurement, ManagedIngestMeasurementV4)
+        expiry = (
+            expires_at if quote_id == before_id else expires_at - timedelta(minutes=1)
+        )
+        if expired:
+            expiry -= timedelta(minutes=10)
+        return MeterAdmissionResult(
+            decision="parked",
+            reason_code="quote_acceptance_required",
+            pending_processing_quote=ManagedPendingProcessingQuote(
+                quote_id=quote_id,
+                quote_digest="b" * 64,
+                measurement_digest=v4_receipt_digest(receipt=measurement),
+                quote_sequence=1 if quote_id == before_id else 2,
+                expires_at=expiry,
+            ),
+        )
+
+    monkeypatch.setattr(
+        rig.receipts,
+        "admit_measurement",
+        lambda *, measurement: parked(
+            measurement=measurement,
+            quote_id=after_id if reply == "rewritten_stale_quote" else before_id,
+        ),
+    )
+    if not reply.startswith("first_quote"):
+        assert rig.meter.drain_once().measurements_parked == 1
+    inventory = DocumentInventory(engine=database_engine)
+
+    def visible_quote() -> UUID | None:
+        """Read the exact association through the Document polling contract."""
+        (document,) = inventory.list_documents(
+            deployment_id=_DEPLOYMENT_ID, include_pending_quote=True
+        ).documents
+        quote = document.latest.pending_processing_quote
+        if quote is not None and quote.quote_id == before_id:
+            assert quote.quote_digest == "b" * 64
+            assert quote.expires_at == expires_at
+        return quote.quote_id if quote is not None else None
+
+    first_started, replacement_started, release_replacement = Event(), Event(), Event()
+
+    def refuse(*, measurement: MeasurementReceipt) -> MeterAdmissionResult:
+        """Refuse the same frozen issuance offered by the first quote."""
+        assert isinstance(measurement, ManagedIngestMeasurementV4)
+        return MeterAdmissionResult(
+            decision="parked",
+            reason_code="INSUFFICIENT_BALANCE",
+            retired_processing_quote=ManagedRetiredProcessingQuote(
+                quote_id=before_id,
+                measurement_digest=v4_receipt_digest(receipt=measurement),
+                quote_sequence=1,
+            ),
+        )
+
+    def replay(*, measurement: MeasurementReceipt) -> MeterAdmissionResult:
+        """Complete the unverified reply before the parallel valid reply."""
+        if first_started.is_set():
+            replacement_started.set()
+            assert release_replacement.wait(timeout=5)
+            if reply.endswith("refusal_last"):
+                return refuse(measurement=measurement)
+            if reply.startswith("expired_newer"):
+                return parked(
+                    measurement=measurement,
+                    quote_id=before_id if reply.endswith("first") else after_id,
+                    expired=reply.endswith("last"),
+                )
+            if reply in {"rewritten_superseded_quote", "rewritten_stale_quote"}:
+                previous = parked(measurement=measurement, quote_id=before_id)
+                quote = previous.pending_processing_quote
+                assert quote is not None
+                return previous.model_copy(
+                    update={
+                        "pending_processing_quote": quote.model_copy(
+                            update={"quote_sequence": 3, "quote_digest": "c" * 64}
+                        )
+                    }
+                )
+            return parked(
+                measurement=measurement,
+                quote_id=before_id if reply.endswith("refusal_first") else after_id,
+            )
+        first_started.set()
+        assert replacement_started.wait(timeout=5)
+        if reply == "unavailable":
+            raise MeterReceiptUnavailable("synthetic transport failure")
+        if reply.endswith("refusal_first"):
+            return refuse(measurement=measurement)
+        if reply in {"older_refusal_last", "rewritten_superseded_quote"}:
+            return parked(measurement=measurement, quote_id=after_id)
+        if reply == "expired_newer_first":
+            return parked(measurement=measurement, quote_id=after_id, expired=True)
+        previous = parked(measurement=measurement, quote_id=before_id)
+        if reply in {
+            "older_quote",
+            "expired_newer_last",
+            "rewritten_stale_quote",
+        } or reply.endswith("refusal_last"):
+            return previous
+        quote = previous.pending_processing_quote
+        assert quote is not None
+        if reply == "legacy":
+            return previous.model_copy(update={"pending_processing_quote": None})
+        update = {
+            "expired": {"expires_at": expires_at - timedelta(minutes=10)},
+            "rewritten_quote_digest": {"quote_digest": "c" * 64},
+            "rewritten_quote_expiry": {"expires_at": expires_at + timedelta(minutes=5)},
+            "rewritten_quote_sequence": {
+                "quote_sequence": 3,
+                "quote_digest": "c" * 64,
+                "expires_at": expires_at + timedelta(minutes=5),
+            },
+            "wrong_digest": {"measurement_digest": "0" * 64},
+        }[reply]
+        return previous.model_copy(
+            update={"pending_processing_quote": quote.model_copy(update=update)}
+        )
+
+    monkeypatch.setattr(rig.receipts, "admit_measurement", replay)
+    _due(engine=database_engine)
+    with ThreadPoolExecutor(max_workers=2) as executor:
+        unverified = executor.submit(rig.meter.drain_once)
+        assert first_started.wait(timeout=5)
+        replacement = executor.submit(rig.meter.drain_once)
+        try:
+            assert unverified.result(timeout=10).measurements_parked == 1
+            expected = before_id
+            if reply.endswith("refusal_first") or reply == "expired_newer_first":
+                expected = None
+            if reply in {
+                "older_refusal_last",
+                "rewritten_superseded_quote",
+                "rewritten_stale_quote",
+            }:
+                expected = after_id
+            assert visible_quote() == expected
+        finally:
+            release_replacement.set()
+        assert replacement.result(timeout=10).measurements_parked == 1
+    assert visible_quote() == (
+        None
+        if ("refusal" in reply and reply != "older_refusal_last")
+        or reply.startswith("expired_newer")
+        else after_id
+    )
+    assert rig.convert() is RunResultOutcome.NO_WORK
+
+
+@pytest.mark.parametrize("lost_reply", [False, True])
+def test_v4_forgotten_source_sends_terminal_outcome_without_replaying_admission(
+    database_engine: Engine,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    lost_reply: bool,
+) -> None:
+    """A quoted upload is retired even during backoff and before any holds exist."""
+    rig = _rig(
+        engine=database_engine,
+        tmp_path=tmp_path,
+        scope=_V4_SCOPE.model_copy(update={"provider_cost_tariffs": ()}),
+        routes={"text/plain": MarkdownPassthroughConverter()},
+    )
+    uploaded = rig.ingestor.ingest(
+        deployment_id=_DEPLOYMENT_ID,
+        upload=DocumentUpload(
+            filename="forget.txt", mime="text/plain", content=b"quoted then forgotten"
+        ),
+    )
+    assert rig.convert() is RunResultOutcome.ADMISSION_PARKED
+    measurements: list[ManagedIngestMeasurementV4] = []
+
+    def park(*, measurement: MeasurementReceipt) -> MeterAdmissionResult:
+        """A second call would ask the control plane to admit forgotten work."""
+        assert isinstance(measurement, ManagedIngestMeasurementV4)
+        assert not measurements
+        measurements.append(measurement)
+        if lost_reply:
+            raise MeterReceiptUnavailable(
+                "synthetic response lost after quote creation"
+            )
+        now = datetime.now(timezone.utc)
+        return MeterAdmissionResult(
+            decision="parked",
+            reason_code="quote_acceptance_required",
+            pending_processing_quote=ManagedPendingProcessingQuote(
+                quote_id=uuid4(),
+                quote_digest="1" * 64,
+                measurement_digest=v4_receipt_digest(receipt=measurement),
+                quote_sequence=1,
+                expires_at=now + timedelta(minutes=5),
+            ),
+        )
+
+    monkeypatch.setattr(rig.receipts, "admit_measurement", park)
+    assert rig.meter.drain_once().measurements_parked == 1
+    _, created = ForgetService(
+        engine=database_engine, catalog=ForgetCatalog(engine=database_engine)
+    ).request(deployment_id=_DEPLOYMENT_ID, doc_id=uploaded.doc_id)
+    assert created
+    assert (
+        not DocumentInventory(engine=database_engine)
+        .list_documents(deployment_id=_DEPLOYMENT_ID, include_pending_quote=True)
+        .documents
+    )
+
+    rig.receipts.fail_outcome_next = (
+        MeterReceiptAwaitingCustody("older receiver has no matching measurement")
+        if lost_reply
+        else MeterReceiptUnavailable("synthetic transport failure")
+    )
+    assert rig.meter.drain_once() == MeterDrainResult(outcomes_created=1)
+    if lost_reply:
+        assert rig.meter.drain_once() == MeterDrainResult()
+        assert len(rig.receipts.v4_outcome_attempts) == 1
+    _due(engine=database_engine)
+    assert rig.meter.drain_once() == MeterDrainResult(outcomes_accepted=1)
+    first, replay = rig.receipts.v4_outcome_attempts
+    assert first == replay
+    assert first.measurement_digest == v4_receipt_digest(receipt=measurements[0])
+    assert first.outcome == "failed" and first.reason_code == "source_forgotten"
+    assert first.document_version_id is None
+    assert not rig.receipts.holds and not rig.receipts.provider_cost_attempts
+    assert rig.convert() is RunResultOutcome.NO_WORK
+
+
+def test_v4_approval_after_forget_sends_only_the_receipt_identity(
+    database_engine: Engine, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The meter can release its holds without learning the local version UUID."""
+    rig = _rig(
+        engine=database_engine,
+        tmp_path=tmp_path,
+        scope=_V4_SCOPE,
+        routes={"text/plain": MarkdownPassthroughConverter()},
+    )
+    uploaded = rig.ingestor.ingest(
+        deployment_id=_DEPLOYMENT_ID,
+        upload=DocumentUpload(
+            filename="late-approval.txt", mime="text/plain", content=b"forgotten"
+        ),
+    )
+    assert rig.convert() is RunResultOutcome.ADMISSION_PARKED
+    approve = rig.receipts.admit_measurement
+    authorize = managed_metering._dispatch_authorization
+
+    def send_while_locked(*, measurement: MeasurementReceipt) -> MeterAdmissionResult:
+        # A concurrent forget cannot take its lineage write lock between the
+        # liveness check and this request.
+        with (
+            pytest.raises(DBAPIError, match="could not obtain lock"),
+            database_engine.begin() as connection,
+        ):
+            connection.execute(
+                text(
+                    "SELECT doc_id FROM documents WHERE doc_id = :doc_id FOR UPDATE NOWAIT"
+                ),
+                {"doc_id": uploaded.doc_id},
+            )
+        return approve(measurement=measurement)
+
+    def forget_before_applying_approval(
+        *, measurement: MeasurementReceipt, decision: MeterAdmissionResult
+    ) -> ManagedDispatchAuthorization | None:
+        _, created = ForgetService(
+            engine=database_engine, catalog=ForgetCatalog(engine=database_engine)
+        ).request(deployment_id=_DEPLOYMENT_ID, doc_id=uploaded.doc_id)
+        assert created
+        return authorize(measurement=measurement, decision=decision)
+
+    monkeypatch.setattr(rig.receipts, "admit_measurement", send_while_locked)
+    monkeypatch.setattr(
+        managed_metering, "_dispatch_authorization", forget_before_applying_approval
+    )
+    assert rig.meter.drain_once().outcomes_accepted == 1
+    [receipt] = rig.receipts.v4_measurements
+    [terminal] = rig.receipts.v4_outcome_attempts
+    assert receipt.measurement_id in rig.receipts.holds
+    assert terminal.measurement_digest == v4_receipt_digest(receipt=receipt)
+    assert terminal.reason_code == "source_forgotten"
+    assert terminal.document_version_id is None
+    assert rig.convert() is RunResultOutcome.NO_WORK
+    assert rig.receipts.provider_cost_attempts == []
+
+
+def test_v4_forget_during_batch_selection_prevents_later_admission_send(
+    database_engine: Engine, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A later receipt selected in the same drain must recheck its live source."""
+    rig = _rig(
+        engine=database_engine,
+        tmp_path=tmp_path,
+        scope=_V4_SCOPE,
+        routes={"text/plain": MarkdownPassthroughConverter()},
+    )
+    for name in ("first.txt", "second.txt"):
+        rig.upload(name=name, mime="text/plain", content=name.encode())
+        assert rig.convert() is RunResultOutcome.ADMISSION_PARKED
+    with database_engine.connect() as connection:
+        first, later = connection.execute(
+            text(
+                "SELECT measurement_id, doc_id FROM managed_ingest_measurements "
+                "ORDER BY created_at, measurement_id"
+            )
+        ).all()
+    forget = ForgetService(
+        engine=database_engine, catalog=ForgetCatalog(engine=database_engine)
+    )
+
+    def send(*, measurement: MeasurementReceipt) -> MeterAdmissionResult:
+        """Tombstone the next source while processing the first batch entry."""
+        assert measurement.measurement_id == first.measurement_id
+        _, created = forget.request(deployment_id=_DEPLOYMENT_ID, doc_id=later.doc_id)
+        assert created
+        return MeterAdmissionResult(
+            decision="parked", reason_code="quote_acceptance_required"
+        )
+
+    monkeypatch.setattr(rig.receipts, "admit_measurement", send)
+    assert rig.meter.drain_once() == MeterDrainResult(
+        measurements_parked=1, outcomes_created=1, outcomes_accepted=1
+    )
+    [terminal] = rig.receipts.v4_outcome_attempts
+    assert terminal.measurement_id == later.measurement_id
+    assert terminal.reason_code == "source_forgotten"
+
+
+def test_v4_admission_deadline_cancels_stream_and_releases_source_lock(
+    database_engine: Engine, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Regular response chunks cannot keep a forgotten source locked indefinitely."""
+    rig = _rig(
+        engine=database_engine,
+        tmp_path=tmp_path,
+        scope=_V4_SCOPE,
+        routes={"text/plain": MarkdownPassthroughConverter()},
+    )
+    uploaded = rig.ingestor.ingest(
+        deployment_id=_DEPLOYMENT_ID,
+        upload=DocumentUpload(
+            filename="slow-meter.txt", mime="text/plain", content=b"pending"
+        ),
+    )
+    assert rig.convert() is RunResultOutcome.ADMISSION_PARKED
+    closed = Event()
+    exhausted = Event()
+
+    class Trickle(httpx.AsyncByteStream):
+        async def __aiter__(self) -> AsyncIterator[bytes]:
+            yield b"{"
+            for _ in range(100):
+                await asyncio.sleep(0.01)
+                yield b" "
+            exhausted.set()
+            yield b'"decision": "parked"}'
+
+        async def aclose(self) -> None:
+            closed.set()
+
+    adapter = ControlPlaneMeterReceipts(
+        base_url="https://meter.invalid/v1/meter",
+        token=SecretStr("umc_mi_test"),
+        timeout_s=0.1,
+        transport=httpx.MockTransport(
+            lambda _request: httpx.Response(200, stream=Trickle())
+        ),
+    )
+    monkeypatch.setattr(rig.receipts, "admit_measurement", adapter.admit_measurement)
+    assert rig.meter.drain_once().measurements_parked == 1
+    assert closed.is_set()
+    assert not exhausted.is_set()
+    with database_engine.begin() as connection:
+        connection.execute(
+            text(
+                "SELECT doc_id FROM documents WHERE doc_id = :doc_id FOR UPDATE NOWAIT"
+            ),
+            {"doc_id": uploaded.doc_id},
+        ).scalar_one()
+    _, created = ForgetService(
+        engine=database_engine, catalog=ForgetCatalog(engine=database_engine)
+    ).request(deployment_id=_DEPLOYMENT_ID, doc_id=uploaded.doc_id)
+    assert created
+
+
+@pytest.mark.parametrize("fail_after_reply", [False, True])
+def test_v4_dead_lettered_convert_cannot_use_an_unapplied_admission(
+    database_engine: Engine,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    fail_after_reply: bool,
+) -> None:
+    """The reaper fences acquisition before the finalizer marks a version failed."""
+    rig = _rig(
+        engine=database_engine,
+        tmp_path=tmp_path,
+        scope=_V4_SCOPE,
+        routes={"text/plain": MarkdownPassthroughConverter()},
+    )
+    version_id = rig.upload(name="failed.txt", mime="text/plain", content=b"retry")
+    with database_engine.begin() as connection:
+        connection.execute(
+            text(
+                "UPDATE processing_state SET max_attempts = 1 WHERE target_id = :version_id AND stage = 'convert'"
+            ),
+            {"version_id": version_id},
+        )
+
+    def die_after_measurement(*, processing_id: UUID, attempt: int) -> None:
+        raise SystemExit
+
+    with monkeypatch.context() as worker:
+        worker.setattr(rig.ledger, "park_for_admission", die_after_measurement)
+        with pytest.raises(SystemExit):
+            rig.convert()
+
+    def reap_before_finalization() -> None:
+        with database_engine.begin() as connection:
+            connection.execute(
+                text(
+                    "UPDATE processing_state SET lease_until = now() - interval '1 minute' "
+                    "WHERE target_id = :version_id AND stage = 'convert'"
+                ),
+                {"version_id": version_id},
+            )
+        (reaped,) = rig.ledger.reap_expired_leases(
+            deployment_id=_DEPLOYMENT_ID, stages={PipelineStage.CONVERT}
+        )
+        assert not reaped.requeued
+        with database_engine.connect() as connection:
+            status = connection.execute(
+                text(
+                    "SELECT status FROM document_versions WHERE version_id = :version_id"
+                ),
+                {"version_id": version_id},
+            ).scalar_one()
+        assert status != "failed"
+
+    if fail_after_reply:
+        authorize = managed_metering._dispatch_authorization
+
+        def fail_before_approval(
+            *, measurement: MeasurementReceipt, decision: MeterAdmissionResult
+        ) -> ManagedDispatchAuthorization | None:
+            reap_before_finalization()
+            return authorize(measurement=measurement, decision=decision)
+
+        monkeypatch.setattr(
+            managed_metering, "_dispatch_authorization", fail_before_approval
+        )
+    else:
+        reap_before_finalization()
+
+    assert rig.meter.drain_once().outcomes_accepted == 1
+    assert bool(rig.receipts.v4_measurements) == fail_after_reply
+    [terminal] = rig.receipts.v4_outcome_attempts
+    assert terminal.reason_code == "pipeline_terminal_failure"
+    assert terminal.document_version_id is None
+    assert rig.convert() is RunResultOutcome.NO_WORK
+    assert not rig.receipts.provider_cost_attempts
 
 
 def test_v4_terminal_reads_conversion_proof_committed_during_readiness(

@@ -21,6 +21,7 @@ from rememberstack.model import MeterReceiptUnauthorized
 from rememberstack.model import MeterReceiptUnavailable
 from rememberstack.model.metering import ManagedDocumentVersionOutcomeV4
 from rememberstack.model.metering import ManagedIngestMeasurementV4
+from rememberstack.model.metering import MeterReceiptAwaitingCustody
 from rememberstack.model.metering import ProviderCostAttestation
 
 _ORG = UUID("10000000-0000-0000-0000-000000000001")
@@ -71,17 +72,35 @@ def test_v4_uses_authenticated_canonical_bytes_for_both_receipts() -> None:
         )
         assert json.loads(request.content) == vectors[resource]["body"]
         if resource == "outcomes":
+            assert "X-Remember-Meter-Pending-Quote" not in request.headers
             return httpx.Response(200, json={"acknowledged": True})
-        return httpx.Response(200, json={"decision": "parked"})
+        assert request.headers["X-Remember-Meter-Pending-Quote"] == "1"
+        return httpx.Response(
+            200,
+            json={
+                "decision": "parked",
+                "reason_code": "quote_acceptance_required",
+                "pending_processing_quote": {
+                    "quote_id": str(_MEASUREMENT),
+                    "quote_digest": "a" * 64,
+                    "measurement_digest": measurement["sha256"],
+                    "quote_sequence": 1,
+                    "expires_at": "2026-12-05T00:00:00Z",
+                },
+            },
+        )
 
     adapter = ControlPlaneMeterReceipts(
         base_url="https://meter.example.test/v1/meter",
         token=SecretStr("umc_mi_fixture"),
         transport=httpx.MockTransport(handle),
     )
-    adapter.admit_measurement(
+    decision = adapter.admit_measurement(
         measurement=ManagedIngestMeasurementV4.model_validate(measurement["body"])
     )
+    assert decision.pending_processing_quote is not None
+    assert decision.pending_processing_quote.measurement_digest == measurement["sha256"]
+    assert decision.dispatch_authorization is None
     adapter.acknowledge_outcome(
         outcome=ManagedDocumentVersionOutcomeV4.model_validate(terminal["body"])
     )
@@ -93,6 +112,7 @@ def test_adapter_sends_only_content_free_receipt_and_reads_both_holds() -> None:
     seen: dict[str, object] = {}
 
     def handler(request: httpx.Request) -> httpx.Response:
+        assert "X-Remember-Meter-Pending-Quote" not in request.headers
         seen["authorization"] = request.headers["Authorization"]
         seen["body"] = request.read().decode()
         return httpx.Response(
@@ -150,6 +170,39 @@ def test_changed_identity_conflict_is_not_treated_as_transient_approval() -> Non
     )
     with pytest.raises(MeterReceiptConflict):
         adapter.admit_measurement(measurement=_measurement())
+
+
+def test_legacy_receiver_defers_custody_of_an_unseen_forgotten_source() -> None:
+    """Keep the original outcome bytes until a compatible receiver accepts custody."""
+    replies = iter(
+        (
+            httpx.Response(409, json={"detail": {"code": "measurement_unavailable"}}),
+            httpx.Response(200, json={"acknowledged": True}),
+        )
+    )
+    bodies: list[bytes] = []
+
+    def handle(request: httpx.Request) -> httpx.Response:
+        bodies.append(request.read())
+        return next(replies)
+
+    adapter = ControlPlaneMeterReceipts(
+        base_url="https://meter.invalid/v1/meter",
+        token=SecretStr("umc_mi_secret"),
+        transport=httpx.MockTransport(handle),
+    )
+    forgotten = ManagedDocumentVersionOutcomeV4(
+        measurement_id=_MEASUREMENT,
+        measurement_digest="a" * 64,
+        outcome="failed",
+        completed_at=datetime(2026, 9, 1, tzinfo=UTC),
+        reason_code="source_forgotten",
+        profile_complete=False,
+    )
+    with pytest.raises(MeterReceiptAwaitingCustody):
+        adapter.acknowledge_outcome(outcome=forgotten)
+    adapter.acknowledge_outcome(outcome=forgotten)
+    assert bodies[0] == bodies[1]
 
 
 def test_rejected_credential_is_distinct_from_payload_conflict() -> None:

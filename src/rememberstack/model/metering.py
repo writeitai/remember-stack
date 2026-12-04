@@ -328,6 +328,28 @@ class ManagedDispatchAuthorization(BaseModel):
     dispatch_expires_at: AwareDatetime
 
 
+class ManagedPendingProcessingQuote(BaseModel):
+    """An uncontinued quote issued against one exact canonical v4 receipt."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    quote_id: UUID
+    quote_digest: Digest
+    measurement_digest: Digest
+    quote_sequence: int = Field(strict=True, gt=0, le=2**63 - 1)
+    expires_at: AwareDatetime
+
+
+class ManagedRetiredProcessingQuote(BaseModel):
+    """A continued quote that can no longer be offered for this receipt."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    quote_id: UUID
+    measurement_digest: Digest
+    quote_sequence: int = Field(strict=True, gt=0, le=2**63 - 1)
+
+
 class ManagedConversionEvidence(BaseModel):
     """Numbers from complete canonical conversion, committed with its representation."""
 
@@ -348,6 +370,8 @@ class MeterAdmissionResult(BaseModel):
     processing_hold_id: UUID | None = None
     storage_growth_hold_id: UUID | None = None
     dispatch_authorization: ManagedDispatchAuthorization | None = None
+    pending_processing_quote: ManagedPendingProcessingQuote | None = None
+    retired_processing_quote: ManagedRetiredProcessingQuote | None = None
 
     @model_validator(mode="after")
     def decision_has_exact_hold_shape(self) -> MeterAdmissionResult:
@@ -362,6 +386,16 @@ class MeterAdmissionResult(BaseModel):
             or self.dispatch_authorization is not None
         ):
             raise ValueError("non-approved admission must not carry holds")
+        if self.pending_processing_quote is not None and (
+            self.decision != "parked" or self.reason_code != "quote_acceptance_required"
+        ):
+            raise ValueError("a pending quote requires a parked continuation decision")
+        if self.retired_processing_quote is not None and (
+            self.decision != "parked"
+            or self.reason_code == "quote_acceptance_required"
+            or self.pending_processing_quote is not None
+        ):
+            raise ValueError("a retired quote requires a parked refusal")
         return self
 
 
@@ -375,6 +409,10 @@ class MeterReceiptUnavailable(MeterReceiptError):
 
 class MeterReceiptUnauthorized(MeterReceiptUnavailable):
     """The producer credential was rejected and requires fleet reconciliation."""
+
+
+class MeterReceiptAwaitingCustody(MeterReceiptUnavailable):
+    """The receiver needs the measurement before it can accept this outcome."""
 
 
 class MeterReceiptConflict(MeterReceiptError):

@@ -36,6 +36,7 @@ from remember.models import DocumentVersionSummary
 from remember.models import EffectiveInterval
 from remember.models import MatchingEdition
 from remember.models import NamedReferenceTarget
+from remember.models import PendingProcessingQuote
 from remember.models import PipelineReadinessReport
 from remember.models import PipelineStageReadiness
 from remember.models import ProcessingLayer
@@ -92,6 +93,7 @@ __all__ = (
     "DocumentReferencesRequest",
     "DocumentReferencesTooBroad",
     "NamedReferenceTarget",
+    "PendingProcessingQuote",
     "ReferenceGeneration",
     "ReferenceGenerations",
     "ReferenceInput",

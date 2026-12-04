@@ -39,8 +39,11 @@ from rememberstack.model.metering import ManagedDocumentVersionOutcomeV4
 from rememberstack.model.metering import ManagedIngestMeasurement
 from rememberstack.model.metering import ManagedIngestMeasurementV4
 from rememberstack.model.metering import ManagedMeasurementDraft
+from rememberstack.model.metering import ManagedPendingProcessingQuote
+from rememberstack.model.metering import ManagedRetiredProcessingQuote
 from rememberstack.model.metering import MeasurementReceipt
 from rememberstack.model.metering import MeterAdmissionResult
+from rememberstack.model.metering import MeterReceiptAwaitingCustody
 from rememberstack.model.metering import MeterReceiptConflict
 from rememberstack.model.metering import MeterReceiptUnauthorized
 from rememberstack.model.metering import MeterReceiptUnavailable
@@ -48,6 +51,7 @@ from rememberstack.model.metering import OutcomeReceipt
 from rememberstack.model.metering import ProviderCostAttestation
 from rememberstack.model.processing_layers import profile_layers
 from rememberstack.ports.metering import MeterReceiptPort
+from rememberstack.spine.pending_processing_quotes import MEASURED_CONVERT_MATCH
 from rememberstack.spine.processing_layers import layer_configuration_on
 from rememberstack.spine.provider_cost import close_ready_provider_costs
 from rememberstack.spine.provider_cost import lock_projection_dependencies_on
@@ -239,11 +243,35 @@ class ManagedMeterCatalog:
         parked = 0
         for row in rows:
             receipt = _measurement_from_row(row=dict(row))
+            attempts = row["delivery_attempts"]
             try:
-                decision = self._receipts.admit_measurement(measurement=receipt)
+                if isinstance(receipt, ManagedIngestMeasurementV4):
+                    # Keep the source live across the bounded meter request.
+                    # Forget takes the conflicting lineage lock before hiding it.
+                    with self._engine.begin() as connection:
+                        live = connection.execute(
+                            _V4_ADMISSION_STILL_LIVE,
+                            {"measurement_id": receipt.measurement_id},
+                        ).scalar_one()
+                        if not live:
+                            continue
+                        decision = self._receipts.admit_measurement(measurement=receipt)
+                else:
+                    decision = self._receipts.admit_measurement(measurement=receipt)
                 authorization = _dispatch_authorization(
                     measurement=receipt, decision=decision
                 )
+                quote = decision.pending_processing_quote
+                retired = decision.retired_processing_quote
+                reference = quote or retired
+                if reference is not None and (
+                    not isinstance(receipt, ManagedIngestMeasurementV4)
+                    or reference.measurement_digest
+                    != v4_receipt_digest(receipt=receipt)
+                ):
+                    raise MeterReceiptUnavailable(
+                        "quote decision does not bind the exact measurement"
+                    )
             except MeterReceiptConflict:
                 self._quarantine_measurement(
                     measurement_id=receipt.measurement_id,
@@ -262,6 +290,7 @@ class ManagedMeterCatalog:
             except MeterReceiptUnauthorized:
                 self._record_measurement_retry(
                     measurement_id=receipt.measurement_id,
+                    attempts=attempts,
                     reason_code="producer_credential_rejected",
                 )
                 _logger.error(
@@ -284,6 +313,7 @@ class ManagedMeterCatalog:
                 )
                 self._record_measurement_retry(
                     measurement_id=receipt.measurement_id,
+                    attempts=attempts,
                     reason_code="control_plane_unavailable",
                 )
                 parked += 1
@@ -291,7 +321,10 @@ class ManagedMeterCatalog:
             if decision.decision == "parked":
                 self._record_measurement_retry(
                     measurement_id=receipt.measurement_id,
+                    attempts=attempts,
                     reason_code=decision.reason_code or "admission_parked",
+                    quote=quote,
+                    retired=retired,
                 )
                 parked += 1
                 continue
@@ -317,18 +350,49 @@ class ManagedMeterCatalog:
                     continue
                 if current["delivery_state"] == "accepted":
                     continue
+                version_status = current["version_status"]
+                if (
+                    isinstance(receipt, ManagedIngestMeasurementV4)
+                    and version_status not in {"failed", "deleted"}
+                    and connection.execute(
+                        _LOCK_MEASURED_CONVERT,
+                        {"measurement_id": receipt.measurement_id},
+                    ).scalar_one_or_none()
+                    == "dead_letter"
+                ):
+                    version_status = "failed"
                 if (
                     current["delivery_state"] == "cancelled"
-                    or current["version_status"] == "deleted"
+                    or version_status == "deleted"
+                    or (
+                        isinstance(receipt, ManagedIngestMeasurementV4)
+                        and version_status == "failed"
+                    )
                 ):
-                    connection.execute(_ACCEPT_MEASUREMENT, acceptance)
+                    reason_code = (
+                        "source_forgotten"
+                        if version_status == "deleted"
+                        else "pipeline_terminal_failure"
+                    )
+                    if isinstance(receipt, ManagedIngestMeasurementV4):
+                        # The remote holds settle by receipt digest. Keeping out
+                        # the late grant also keeps the local version off the wire.
+                        connection.execute(
+                            _CANCEL_UNADMITTED,
+                            {
+                                "measurement_id": receipt.measurement_id,
+                                "reason_code": reason_code,
+                            },
+                        )
+                    else:
+                        connection.execute(_ACCEPT_MEASUREMENT, acceptance)
                     persist_managed_terminal_on(
                         connection=connection,
                         measurement_id=receipt.measurement_id,
                         version_id=str(current["version_id"]),
                         outcome="failed",
                         completed_at=datetime.now(timezone.utc),
-                        reason_code="source_forgotten",
+                        reason_code=reason_code,
                     )
                     accepted += 1
                     continue
@@ -352,23 +416,102 @@ class ManagedMeterCatalog:
             )
 
     def _record_measurement_retry(
-        self, *, measurement_id: UUID, reason_code: str
+        self,
+        *,
+        measurement_id: UUID,
+        attempts: int,
+        reason_code: str,
+        quote: ManagedPendingProcessingQuote | None = None,
+        retired: ManagedRetiredProcessingQuote | None = None,
     ) -> None:
-        """Keep a refused/unavailable measurement visible and replayable."""
+        """Retry delivery and replace the reference only with an authoritative reply."""
+        retry = {
+            "measurement_id": measurement_id,
+            "attempts": attempts,
+            "reason_code": reason_code[:64],
+            "next_attempt_at": _next_attempt(attempts=attempts),
+        }
+        reference = quote or retired
         with self._engine.begin() as connection:
-            attempts = int(
-                connection.execute(
-                    _MEASUREMENT_ATTEMPTS, {"measurement_id": measurement_id}
-                ).scalar_one()
-            )
-            connection.execute(
-                _PARK_MEASUREMENT,
-                {
-                    "measurement_id": measurement_id,
-                    "reason_code": reason_code[:64],
-                    "next_attempt_at": _next_attempt(attempts=attempts),
-                },
-            )
+            if reference is not None or reason_code == "source_terminal":
+                # Sample the expiry in the next statement, after waiting for
+                # the receipt row. A response can expire during that wait.
+                previous = (
+                    connection.execute(
+                        _LOCK_PARKED_DECISION, {"measurement_id": measurement_id}
+                    )
+                    .mappings()
+                    .one_or_none()
+                )
+                if previous is None:
+                    return
+                quote_sequences = previous["quote_sequences"] or {}
+                prior_issuance = None
+                if reference is not None:
+                    quote_id = str(reference.quote_id)
+                    prior_issuance = quote_sequences.get(quote_id)
+                    if prior_issuance is None:
+                        connection.execute(
+                            _REMEMBER_QUOTE_ISSUANCE,
+                            {
+                                "measurement_id": measurement_id,
+                                "quote_sequence_patch": json.dumps(
+                                    {quote_id: reference.quote_sequence}
+                                ),
+                            },
+                        )
+                if (
+                    reference is not None
+                    and previous["last_quote_sequence"] is not None
+                ):
+                    prior_sequence = previous["last_quote_sequence"]
+                    prior_quote_id = previous["pending_quote_id"]
+                    # A refusal and its quote share an issuance sequence. Retiring
+                    # that issuance wins, regardless of response order.
+                    same_id = reference.quote_id == previous["last_quote_id"]
+                    matches = same_id
+                    if quote is not None:
+                        matches = (
+                            matches
+                            and quote.quote_id == prior_quote_id
+                            and quote.quote_digest == previous["pending_quote_digest"]
+                            and quote.expires_at == previous["pending_quote_expires_at"]
+                        )
+                    reused_id = (
+                        prior_issuance is not None
+                        and reference.quote_sequence != prior_issuance
+                    )
+                    if (
+                        reused_id
+                        or reference.quote_sequence < prior_sequence
+                        or (reference.quote_sequence == prior_sequence and not matches)
+                    ):
+                        retry["reason_code"] = "quote_reference_unavailable"
+                        connection.execute(_RETRY_MEASUREMENT, retry)
+                        return
+                written = connection.execute(
+                    _PARK_MEASUREMENT,
+                    {
+                        **retry,
+                        "quote_id": quote.quote_id if quote is not None else None,
+                        "quote_digest": quote.quote_digest
+                        if quote is not None
+                        else None,
+                        "quote_expires_at": quote.expires_at
+                        if quote is not None
+                        else None,
+                        "quote_sequence": reference.quote_sequence
+                        if reference is not None
+                        else None,
+                        "last_quote_id": reference.quote_id
+                        if reference is not None
+                        else None,
+                    },
+                )
+                if written.rowcount or quote is None:
+                    return
+                retry["reason_code"] = "quote_reference_unavailable"
+            connection.execute(_RETRY_MEASUREMENT, retry)
 
     def _materialize_outcomes(self, *, limit: int) -> int:
         """Turn exact pipeline readiness or terminal failure into durable receipts."""
@@ -470,6 +613,14 @@ class ManagedMeterCatalog:
                     )
                 ):
                     continue
+                if row["delivery_state"] != "accepted":
+                    connection.execute(
+                        _CANCEL_UNADMITTED,
+                        {
+                            "measurement_id": row["measurement_id"],
+                            "reason_code": reason_code,
+                        },
+                    )
                 created += persist_managed_terminal_on(
                     connection=connection,
                     measurement_id=UUID(str(row["measurement_id"])),
@@ -552,20 +703,20 @@ class ManagedMeterCatalog:
                             "measurement_id": str(receipt.measurement_id),
                         },
                     )
-                elif isinstance(error, MeterReceiptUnavailable):
-                    _logger.warning(
-                        "managed meter outcome deferred: control plane unavailable",
-                        extra={
-                            "error_code": "meter_receipt_retry",
-                            "measurement_id": str(receipt.measurement_id),
-                        },
-                    )
-                else:
+                elif isinstance(error, MeterReceiptConflict):
                     _logger.error(
                         "managed meter outcome conflicts with the recorded receipt",
                         exc_info=error,
                         extra={
                             "error_code": "meter_receipt_conflict",
+                            "measurement_id": str(receipt.measurement_id),
+                        },
+                    )
+                elif not isinstance(error, MeterReceiptAwaitingCustody):
+                    _logger.warning(
+                        "managed meter outcome deferred: control plane unavailable",
+                        extra={
+                            "error_code": "meter_receipt_retry",
                             "measurement_id": str(receipt.measurement_id),
                         },
                     )
@@ -580,7 +731,10 @@ class ManagedMeterCatalog:
                         _RETRY_OUTCOME,
                         {
                             "measurement_id": receipt.measurement_id,
-                            "next_attempt_at": _next_attempt(attempts=attempts),
+                            "next_attempt_at": datetime.now(timezone.utc)
+                            + timedelta(minutes=5)
+                            if isinstance(error, MeterReceiptAwaitingCustody)
+                            else _next_attempt(attempts=attempts),
                         },
                     )
                 continue
@@ -776,7 +930,11 @@ def persist_managed_terminal_on(
         v4_outcome = ManagedDocumentVersionOutcomeV4(
             measurement_id=measurement_id,
             measurement_digest=v4_receipt_digest(receipt=measurement),
-            document_version_id=version_id,
+            document_version_id=(
+                None
+                if outcome == "failed" and proof["v4_dispatch_authorization"] is None
+                else version_id
+            ),
             outcome=outcome,
             completed_at=completed_at,
             reason_code=reason_code,
@@ -808,6 +966,10 @@ def persist_managed_terminal_on(
         and measurement is not None
         and v4_outcome is not None
         and proof["provider_cost_tariffs"] is not None
+        and (
+            v4_outcome.outcome == "succeeded"
+            or proof["v4_dispatch_authorization"] is not None
+        )
     ):
         seal_provider_cost_on(
             connection=connection,
@@ -931,12 +1093,41 @@ _DUE_MEASUREMENTS = text(
            opaque_lineage_id, opaque_source_version_id, format_family,
            cost_class, native_quantity, unit, canonical_source_bytes,
            classifier_version, measurement_algorithm_version,
-           processing_profile_id, measured_at, v4_measurement
+           processing_profile_id, measured_at, v4_measurement, delivery_attempts
     FROM managed_ingest_measurements
     WHERE delivery_state IN ('pending', 'parked')
+      AND decision_reason IS DISTINCT FROM 'source_terminal'
       AND (next_attempt_at IS NULL OR next_attempt_at <= statement_timestamp())
     ORDER BY created_at, measurement_id
     LIMIT :limit
+    """
+)
+
+_V4_ADMISSION_STILL_LIVE = text(
+    f"""
+    SELECT EXISTS (
+      SELECT 1
+      FROM managed_ingest_measurements m
+      JOIN document_versions v USING (deployment_id, doc_id, version_id)
+      JOIN documents d USING (deployment_id, doc_id)
+      JOIN processing_state c ON {MEASURED_CONVERT_MATCH}
+      WHERE m.measurement_id = :measurement_id
+        AND m.delivery_state IN ('pending', 'parked')
+        AND m.decision_reason IS DISTINCT FROM 'source_terminal'
+        AND v.deleted_at IS NULL AND v.status NOT IN ('failed', 'deleted') AND d.deleted_at IS NULL
+        AND c.status <> 'dead_letter'
+      FOR SHARE OF v, d, c SKIP LOCKED
+    )
+    """
+)
+
+_LOCK_MEASURED_CONVERT = text(
+    f"""
+    SELECT c.status
+    FROM managed_ingest_measurements m
+    JOIN processing_state c ON {MEASURED_CONVERT_MATCH}
+    WHERE m.measurement_id = :measurement_id
+    FOR SHARE OF c
     """
 )
 
@@ -963,6 +1154,8 @@ _ACCEPT_MEASUREMENT = text(
         processing_hold_id = :processing_hold_id,
         storage_growth_hold_id = :storage_growth_hold_id,
         v4_dispatch_authorization = CAST(:v4_dispatch_authorization AS jsonb),
+        pending_quote_id = NULL, pending_quote_digest = NULL,
+        pending_quote_expires_at = NULL,
         delivery_attempts = delivery_attempts + 1,
         last_attempt_at = statement_timestamp(), next_attempt_at = NULL,
         accepted_at = statement_timestamp()
@@ -970,11 +1163,51 @@ _ACCEPT_MEASUREMENT = text(
     """
 )
 
-_MEASUREMENT_ATTEMPTS = text(
-    "SELECT delivery_attempts FROM managed_ingest_measurements WHERE measurement_id = :measurement_id FOR UPDATE"
+_LOCK_PARKED_DECISION = text(
+    """
+    SELECT pending_quote_id, pending_quote_digest, pending_quote_expires_at,
+           last_quote_sequence, last_quote_id, quote_sequences
+    FROM managed_ingest_measurements
+    WHERE measurement_id = :measurement_id
+      AND delivery_state IN ('pending', 'parked')
+      AND decision_reason IS DISTINCT FROM 'source_terminal'
+    FOR UPDATE
+    """
+)
+
+_REMEMBER_QUOTE_ISSUANCE = text(
+    """
+    UPDATE managed_ingest_measurements
+    SET quote_sequences = COALESCE(quote_sequences, '{}'::jsonb)
+                          || CAST(:quote_sequence_patch AS jsonb)
+    WHERE measurement_id = :measurement_id
+    """
 )
 
 _PARK_MEASUREMENT = text(
+    """
+    UPDATE managed_ingest_measurements
+    SET delivery_state = 'parked', decision_reason = :reason_code,
+        pending_quote_id = CASE WHEN offer.live THEN CAST(:quote_id AS uuid) END,
+        pending_quote_digest = CASE WHEN offer.live THEN CAST(:quote_digest AS text) END,
+        pending_quote_expires_at = CASE WHEN offer.live THEN offer.expires_at END,
+        last_quote_sequence = COALESCE(CAST(:quote_sequence AS bigint), last_quote_sequence),
+        last_quote_id = COALESCE(CAST(:last_quote_id AS uuid), last_quote_id),
+        delivery_attempts = delivery_attempts + 1,
+        last_attempt_at = statement_timestamp(), next_attempt_at = :next_attempt_at
+    FROM (
+      SELECT CAST(:quote_expires_at AS timestamptz) AS expires_at,
+             CAST(:quote_expires_at AS timestamptz) > statement_timestamp() AS live
+    ) AS offer
+    WHERE measurement_id = :measurement_id
+      AND (offer.expires_at IS NULL OR offer.live OR last_quote_sequence IS NULL
+           OR last_quote_sequence < CAST(:quote_sequence AS bigint))
+    """
+)
+
+# Transport failures and expired replays carry no new quote decision. They may
+# schedule a retry without fencing a valid response from a concurrent drain.
+_RETRY_MEASUREMENT = text(
     """
     UPDATE managed_ingest_measurements
     SET delivery_state = 'parked', decision_reason = :reason_code,
@@ -982,6 +1215,8 @@ _PARK_MEASUREMENT = text(
         last_attempt_at = statement_timestamp(), next_attempt_at = :next_attempt_at
     WHERE measurement_id = :measurement_id
       AND delivery_state IN ('pending', 'parked')
+      AND decision_reason IS DISTINCT FROM 'source_terminal'
+      AND delivery_attempts = :attempts
     """
 )
 
@@ -989,6 +1224,8 @@ _QUARANTINE_MEASUREMENT = text(
     """
     UPDATE managed_ingest_measurements
     SET delivery_state = 'quarantined', decision_reason = :reason_code,
+        pending_quote_id = NULL, pending_quote_digest = NULL,
+        pending_quote_expires_at = NULL,
         delivery_attempts = delivery_attempts + 1,
         last_attempt_at = statement_timestamp(), next_attempt_at = NULL
     WHERE measurement_id = :measurement_id
@@ -997,25 +1234,48 @@ _QUARANTINE_MEASUREMENT = text(
 )
 
 _AWAITING_OUTCOMES = text(
-    """
+    f"""
     SELECT m.measurement_id, m.deployment_id, m.version_id,
            m.processing_profile_id, m.provider_cost_tariffs IS NOT NULL AS cost_scoped,
-           state.version_status
+           state.version_status, m.delivery_state
     FROM managed_ingest_measurements m
     LEFT JOIN document_versions v USING (deployment_id, version_id)
     LEFT JOIN documents lineage ON lineage.deployment_id=v.deployment_id AND lineage.doc_id=v.doc_id
+    LEFT JOIN processing_state c ON {MEASURED_CONVERT_MATCH}
     LEFT JOIN managed_ingest_outcomes o ON o.measurement_id = m.measurement_id
     CROSS JOIN LATERAL (
-        SELECT CASE WHEN v.deleted_at IS NOT NULL OR lineage.deleted_at IS NOT NULL
-                    THEN 'deleted' ELSE COALESCE(v.status::text, 'deleted') END AS version_status
+        SELECT CASE WHEN v.deleted_at IS NOT NULL OR lineage.deleted_at IS NOT NULL OR v.version_id IS NULL
+                    THEN 'deleted'
+                    WHEN m.v4_measurement IS NOT NULL AND c.status = 'dead_letter'
+                    THEN 'failed' ELSE v.status::text END AS version_status
     ) state
-    WHERE m.delivery_state = 'accepted'
+    WHERE (m.delivery_state = 'accepted' OR (
+        m.delivery_state IN ('pending', 'parked')
+        AND m.v4_measurement IS NOT NULL
+        AND m.decision_reason IS DISTINCT FROM 'source_terminal'
+        AND state.version_status IN ('failed', 'deleted')
+    ))
       AND o.measurement_id IS NULL
       AND (m.outcome_next_attempt_at IS NULL
            OR m.outcome_next_attempt_at <= statement_timestamp()
            OR state.version_status IN ('failed', 'deleted'))
-    ORDER BY m.accepted_at, m.measurement_id
+    ORDER BY m.accepted_at NULLS FIRST, m.measurement_id
     LIMIT :limit
+    """
+)
+
+_CANCEL_UNADMITTED = text(
+    """
+    UPDATE managed_ingest_measurements
+    SET delivery_state = 'cancelled', decision_reason = :reason_code,
+        next_attempt_at = NULL, pending_quote_id = NULL, pending_quote_digest = NULL,
+        pending_quote_expires_at = NULL,
+        -- A parked source has no local provider-call authority to close.
+        provider_cost_closed_at = CASE WHEN provider_cost_tariffs IS NOT NULL
+                                      THEN statement_timestamp() END,
+        provider_cost_close_reason = CASE WHEN provider_cost_tariffs IS NOT NULL
+                                         THEN 'source_failed' END
+    WHERE measurement_id = :measurement_id AND delivery_state IN ('pending', 'parked')
     """
 )
 
@@ -1084,7 +1344,7 @@ _DUE_OUTCOMES = text(
     """
     SELECT o.* FROM managed_ingest_outcomes o
     JOIN managed_ingest_measurements m USING (measurement_id)
-    WHERE m.delivery_state = 'accepted'
+    WHERE m.delivery_state IN ('accepted', 'cancelled')
       AND o.delivery_state <> 'accepted'
       AND (o.next_attempt_at IS NULL OR o.next_attempt_at <= statement_timestamp())
     ORDER BY o.created_at, o.measurement_id
