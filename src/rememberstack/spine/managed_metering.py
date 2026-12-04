@@ -40,6 +40,7 @@ from rememberstack.model.metering import ManagedIngestMeasurement
 from rememberstack.model.metering import ManagedIngestMeasurementV4
 from rememberstack.model.metering import ManagedMeasurementDraft
 from rememberstack.model.metering import ManagedPendingProcessingQuote
+from rememberstack.model.metering import ManagedRetiredProcessingQuote
 from rememberstack.model.metering import MeasurementReceipt
 from rememberstack.model.metering import MeterAdmissionResult
 from rememberstack.model.metering import MeterReceiptConflict
@@ -257,12 +258,15 @@ class ManagedMeterCatalog:
                     measurement=receipt, decision=decision
                 )
                 quote = decision.pending_processing_quote
-                if quote is not None and (
+                retired = decision.retired_processing_quote
+                reference = quote or retired
+                if reference is not None and (
                     not isinstance(receipt, ManagedIngestMeasurementV4)
-                    or quote.measurement_digest != v4_receipt_digest(receipt=receipt)
+                    or reference.measurement_digest
+                    != v4_receipt_digest(receipt=receipt)
                 ):
                     raise MeterReceiptUnavailable(
-                        "pending quote does not bind the exact measurement"
+                        "quote decision does not bind the exact measurement"
                     )
             except MeterReceiptConflict:
                 self._quarantine_measurement(
@@ -316,12 +320,7 @@ class ManagedMeterCatalog:
                     attempts=attempts,
                     reason_code=decision.reason_code or "admission_parked",
                     quote=quote,
-                    decision_revision=(
-                        row["parked_decision_revision"]
-                        if quote is not None
-                        or decision.reason_code != "quote_acceptance_required"
-                        else None
-                    ),
+                    retired=retired,
                 )
                 parked += 1
                 continue
@@ -388,7 +387,7 @@ class ManagedMeterCatalog:
         attempts: int,
         reason_code: str,
         quote: ManagedPendingProcessingQuote | None = None,
-        decision_revision: int | None = None,
+        retired: ManagedRetiredProcessingQuote | None = None,
     ) -> None:
         """Retry delivery and replace the reference only with an authoritative reply."""
         retry = {
@@ -397,21 +396,35 @@ class ManagedMeterCatalog:
             "reason_code": reason_code[:64],
             "next_attempt_at": _next_attempt(attempts=attempts),
         }
+        reference = quote or retired
         with self._engine.begin() as connection:
-            if decision_revision is not None:
+            if reference is not None or reason_code == "source_terminal":
                 # Sample the expiry in the next statement, after waiting for
                 # the receipt row. A response can expire during that wait.
-                locked = connection.execute(
-                    _LOCK_PARKED_DECISION,
-                    {
-                        "measurement_id": measurement_id,
-                        "revision": decision_revision,
-                        "reason_code": reason_code,
-                        "issued_at": quote.issued_at if quote is not None else None,
-                    },
-                ).scalar_one_or_none()
-                if locked is None:
+                previous = (
+                    connection.execute(
+                        _LOCK_PARKED_DECISION, {"measurement_id": measurement_id}
+                    )
+                    .mappings()
+                    .one_or_none()
+                )
+                if previous is None:
                     return
+                if (
+                    reference is not None
+                    and previous["last_quote_issued_at"] is not None
+                ):
+                    prior_issued_at = previous["last_quote_issued_at"]
+                    prior_quote_id = previous["pending_quote_id"]
+                    # A refusal and its quote share issuance time. Retiring
+                    # that issuance wins, regardless of response order.
+                    matches = prior_quote_id == reference.quote_id or (
+                        retired is not None and prior_quote_id is None
+                    )
+                    if reference.issued_at < prior_issued_at or (
+                        reference.issued_at == prior_issued_at and not matches
+                    ):
+                        return
                 written = connection.execute(
                     _PARK_MEASUREMENT,
                     {
@@ -423,7 +436,9 @@ class ManagedMeterCatalog:
                         "quote_expires_at": quote.expires_at
                         if quote is not None
                         else None,
-                        "issued_at": quote.issued_at if quote is not None else None,
+                        "issued_at": reference.issued_at
+                        if reference is not None
+                        else None,
                     },
                 )
                 if written.rowcount or quote is None:
@@ -1004,8 +1019,7 @@ _DUE_MEASUREMENTS = text(
            opaque_lineage_id, opaque_source_version_id, format_family,
            cost_class, native_quantity, unit, canonical_source_bytes,
            classifier_version, measurement_algorithm_version,
-           processing_profile_id, measured_at, v4_measurement, delivery_attempts,
-           parked_decision_revision
+           processing_profile_id, measured_at, v4_measurement, delivery_attempts
     FROM managed_ingest_measurements
     WHERE delivery_state IN ('pending', 'parked')
       AND decision_reason IS DISTINCT FROM 'source_terminal'
@@ -1064,26 +1078,11 @@ _ACCEPT_MEASUREMENT = text(
 
 _LOCK_PARKED_DECISION = text(
     """
-    SELECT measurement_id
+    SELECT pending_quote_id, last_quote_issued_at
     FROM managed_ingest_measurements
     WHERE measurement_id = :measurement_id
       AND delivery_state IN ('pending', 'parked')
-      -- A later issuance wins over a concurrently replayed older quote.
-      -- A source confirmed terminal by the receiver cannot take another quote.
-      AND (
-        :reason_code = 'source_terminal'
-        OR (
-          decision_reason IS DISTINCT FROM 'source_terminal'
-          AND (
-            parked_decision_revision = :revision OR
-            CAST(:issued_at AS timestamptz) > last_quote_issued_at
-          )
-          AND (
-            CAST(:issued_at AS timestamptz) IS NULL OR last_quote_issued_at IS NULL
-            OR CAST(:issued_at AS timestamptz) >= last_quote_issued_at
-          )
-        )
-      )
+      AND decision_reason IS DISTINCT FROM 'source_terminal'
     FOR UPDATE
     """
 )
@@ -1095,15 +1094,6 @@ _PARK_MEASUREMENT = text(
         pending_quote_id = :quote_id, pending_quote_digest = :quote_digest,
         pending_quote_expires_at = :quote_expires_at,
         last_quote_issued_at = COALESCE(CAST(:issued_at AS timestamptz), last_quote_issued_at),
-        -- Replaying the same reference must not fence a concurrent refusal.
-        parked_decision_revision = parked_decision_revision + CASE
-          WHEN (pending_quote_id, pending_quote_digest, pending_quote_expires_at)
-                 IS NOT DISTINCT FROM (
-                   CAST(:quote_id AS uuid), CAST(:quote_digest AS text),
-                   CAST(:quote_expires_at AS timestamptz)
-                 )
-               AND (pending_quote_id IS NOT NULL OR decision_reason = :reason_code)
-          THEN 0 ELSE 1 END,
         delivery_attempts = delivery_attempts + 1,
         last_attempt_at = statement_timestamp(), next_attempt_at = :next_attempt_at
     WHERE measurement_id = :measurement_id

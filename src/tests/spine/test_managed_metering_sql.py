@@ -75,6 +75,7 @@ from rememberstack.model.metering import ManagedIngestMeasurementV4
 from rememberstack.model.metering import ManagedMeterScope
 from rememberstack.model.metering import ManagedPdfMeterProfile
 from rememberstack.model.metering import ManagedPendingProcessingQuote
+from rememberstack.model.metering import ManagedRetiredProcessingQuote
 from rememberstack.model.metering import MeasurementReceipt
 from rememberstack.model.metering import MeterAdmissionResult
 from rememberstack.model.metering import MeterReceiptConflict
@@ -944,6 +945,7 @@ def test_v4_pending_quotes_match_each_exact_upload_on_both_polls(
         ).documents
     )
     quote_ids.clear()
+    expires_at = datetime.now(timezone.utc) + timedelta(minutes=5)
     _due(engine=database_engine)
     assert rig.meter.drain_once().measurements_parked == 2
     assert {UUID(ref["quote_id"]) for ref in refs.values()}.isdisjoint(
@@ -968,6 +970,9 @@ def test_v4_pending_quotes_match_each_exact_upload_on_both_polls(
         "older_quote",
         "refusal_first",
         "refusal_last",
+        "first_quote_refusal_first",
+        "first_quote_refusal_last",
+        "older_refusal_last",
     ],
 )
 def test_v4_parallel_replay_keeps_the_latest_verified_quote(
@@ -1012,7 +1017,8 @@ def test_v4_parallel_replay_keeps_the_latest_verified_quote(
         "admit_measurement",
         lambda *, measurement: parked(measurement=measurement, quote_id=before_id),
     )
-    assert rig.meter.drain_once().measurements_parked == 1
+    if not reply.startswith("first_quote"):
+        assert rig.meter.drain_once().measurements_parked == 1
     inventory = DocumentInventory(engine=database_engine)
 
     def visible_quote() -> UUID | None:
@@ -1024,29 +1030,41 @@ def test_v4_parallel_replay_keeps_the_latest_verified_quote(
         return quote.quote_id if quote is not None else None
 
     first_started, replacement_started, release_replacement = Event(), Event(), Event()
-    refused = MeterAdmissionResult(
-        decision="parked", reason_code="INSUFFICIENT_BALANCE"
-    )
+
+    def refuse(*, measurement: MeasurementReceipt) -> MeterAdmissionResult:
+        """Refuse the same frozen issuance offered by the first quote."""
+        assert isinstance(measurement, ManagedIngestMeasurementV4)
+        return MeterAdmissionResult(
+            decision="parked",
+            reason_code="INSUFFICIENT_BALANCE",
+            retired_processing_quote=ManagedRetiredProcessingQuote(
+                quote_id=before_id,
+                measurement_digest=v4_receipt_digest(receipt=measurement),
+                issued_at=before_issued,
+            ),
+        )
 
     def replay(*, measurement: MeasurementReceipt) -> MeterAdmissionResult:
         """Complete the unverified reply before the parallel valid reply."""
         if first_started.is_set():
             replacement_started.set()
             assert release_replacement.wait(timeout=5)
-            if reply == "refusal_last":
-                return refused
+            if reply.endswith("refusal_last"):
+                return refuse(measurement=measurement)
             return parked(
                 measurement=measurement,
-                quote_id=before_id if reply == "refusal_first" else after_id,
+                quote_id=before_id if reply.endswith("refusal_first") else after_id,
             )
         first_started.set()
         assert replacement_started.wait(timeout=5)
         if reply == "unavailable":
             raise MeterReceiptUnavailable("synthetic transport failure")
-        if reply == "refusal_first":
-            return refused
+        if reply.endswith("refusal_first"):
+            return refuse(measurement=measurement)
+        if reply == "older_refusal_last":
+            return parked(measurement=measurement, quote_id=after_id)
         previous = parked(measurement=measurement, quote_id=before_id)
-        if reply in {"older_quote", "refusal_last"}:
+        if reply == "older_quote" or reply.endswith("refusal_last"):
             return previous
         quote = previous.pending_processing_quote
         assert quote is not None
@@ -1069,12 +1087,17 @@ def test_v4_parallel_replay_keeps_the_latest_verified_quote(
         replacement = executor.submit(rig.meter.drain_once)
         try:
             assert unverified.result(timeout=10).measurements_parked == 1
-            assert visible_quote() == (None if reply == "refusal_first" else before_id)
+            expected = before_id
+            if reply.endswith("refusal_first"):
+                expected = None
+            if reply == "older_refusal_last":
+                expected = after_id
+            assert visible_quote() == expected
         finally:
             release_replacement.set()
         assert replacement.result(timeout=10).measurements_parked == 1
     assert visible_quote() == (
-        None if reply in {"refusal_first", "refusal_last"} else after_id
+        None if "refusal" in reply and reply != "older_refusal_last" else after_id
     )
     assert rig.convert() is RunResultOutcome.NO_WORK
 

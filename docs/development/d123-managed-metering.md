@@ -188,8 +188,11 @@ canonical receipt before recording the reference on that receipt's exact
 document and version.
 An unavailable receiver, a legacy reply, or an expired or mismatched
 reference leaves the last verified projection visible until its expiry.
-An authoritative parked decision replaces or clears it. Approval clears
-it as part of releasing work.
+A refusal after continuation includes `retired_processing_quote` with that
+quote's ID, issuance time and measurement digest. This clears that issuance
+even when the refused decision arrives before its open-quote replay, and a
+refusal of an older issuance leaves a newer quote visible. Approval clears the
+reference as part of releasing work.
 Before each v4 admission request the drain checks that the source is live.
 For a forgotten version it sends a failed outcome through the terminal outbox,
 even when the first admission response was lost. The receipt digest identifies

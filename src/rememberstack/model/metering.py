@@ -347,6 +347,16 @@ class ManagedPendingProcessingQuote(BaseModel):
         return self
 
 
+class ManagedRetiredProcessingQuote(BaseModel):
+    """A continued quote that can no longer be offered for this receipt."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    quote_id: UUID
+    measurement_digest: Digest
+    issued_at: AwareDatetime
+
+
 class ManagedConversionEvidence(BaseModel):
     """Numbers from complete canonical conversion, committed with its representation."""
 
@@ -368,6 +378,7 @@ class MeterAdmissionResult(BaseModel):
     storage_growth_hold_id: UUID | None = None
     dispatch_authorization: ManagedDispatchAuthorization | None = None
     pending_processing_quote: ManagedPendingProcessingQuote | None = None
+    retired_processing_quote: ManagedRetiredProcessingQuote | None = None
 
     @model_validator(mode="after")
     def decision_has_exact_hold_shape(self) -> MeterAdmissionResult:
@@ -386,6 +397,12 @@ class MeterAdmissionResult(BaseModel):
             self.decision != "parked" or self.reason_code != "quote_acceptance_required"
         ):
             raise ValueError("a pending quote requires a parked continuation decision")
+        if self.retired_processing_quote is not None and (
+            self.decision != "parked"
+            or self.reason_code == "quote_acceptance_required"
+            or self.pending_processing_quote is not None
+        ):
+            raise ValueError("a retired quote requires a parked refusal")
         return self
 
 
