@@ -258,11 +258,17 @@ recognition is unsure it mints, and D166's periodic convergence merges later
   confident match (T3 or T4 at threshold) or mint stores a source decision id
   plus partition time; replays and explicit decisions (stored with
   `decided_by = human`) store membership only.
-  Exactly one active row with a still-current v2 source authorizes replay; an
-  explicit decision or other membership for a second exact entity remains a
-  conservative conflict. Each row records the contract that last wrote it;
-  `document-t0-v1` rows and sources neither authorize nor block replay but are
-  retained (D166 counts an entity's documents from them). `deployments.document_binding_generation`
+  Replay needs two conditions: exactly one active `document-t0-v2` or
+  `explicit` row with a still-current v2 source whose claim a live version
+  still carries, and no other entity bound to
+  the document and name (under any contract) in a closure that an effective
+  explicit cannot-link separates from the anchored one. An explicit decision
+  or v2 membership for a second exact entity is a conservative conflict. Each
+  row records the contract that last wrote it; `document-t0-v1` rows never
+  authorize replay and count as a conflict only through that explicit
+  cannot-link (an unmerge that writes no snapshot decision in a document leaves
+  the restored entity's row there v1 and relies on it); they are retained because D166 counts an
+  entity's documents from them. `deployments.document_binding_generation`
   gates projection completeness and survives unrelated resolver-generation
   bumps. An anchor hit, like every provider-free decision (candidate-free and
   names-only mints), commits in its first lemma-locked transaction; provider
@@ -271,11 +277,15 @@ recognition is unsure it mints, and D166's periodic convergence merges later
   enrichment and peer-anchor changes alone do not repeat completed matches. Exact
   T0 writes a normal mention and decision with its source decision id. T1/T2
   never accept, and a different document never inherits the binding.
-- Explicit re-decision and unmerge restoration use the same transactional binding
-  writer before exposing changed membership. Merge status filters inactive
-  rows. Removing a version, archiving a lineage or forgetting it clears the
-  entire document binding prefix. Setup and
-  repair clear deployment generation readiness before rebuilding.
+- Explicit resolution decisions use the same transactional binding writer
+  before exposing changed membership. Merge status filters inactive rows.
+  Archiving a lineage or forgetting it clears the entire document binding
+  prefix; removing a version replaces it from the surviving versions'
+  decisions in the same transaction (the live-lineage rebuild, under the
+  lineage lock the removal holds). Setup and repair clear deployment generation
+  readiness before rebuilding; repair replaces each document's rows under its
+  lineage lock
+  ([entity identity §3.1.2](entity_identity_and_retrieval_design.md#312-document-local-t0-anchor-d102-amended-by-d167)).
 - Coreference (D19) is resolved *inside the E2 extraction call* (all languages) so mentions
   arrive with referents already grounded — no dedicated coref model. Likewise, each mention's
   canonical/nominative name form is LLM-emitted at extraction (§5), feeding T0.

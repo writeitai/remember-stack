@@ -8872,6 +8872,14 @@ barrier, restore replay and stop-and-remount clauses.
 
 ## D160. Keep the previous release working through migrations
 
+> **D167 exception (2026-12-03).** D167 reaches an existing deployment by a quiescent
+> cutover instead of a rolling upgrade: producers stop, the previous release drains
+> the work ledger and its dead-lettered normalize items, its processes stop, and only
+> then do the migration and setup run; there is no rollback afterwards
+> ([identity design §3.1.2](plan/designs/entity_identity_and_retrieval_design.md#312-document-local-t0-anchor-d102-amended-by-d167),
+> "Cutover rule"). The exception is scoped to D167 and justified by a pre-launch
+> engine with one hosted deployment.
+>
 > [D162's worker cutover](plan/designs/split_oversized_chunks_design.md#4-rollout)
 > is a deliberate exception for CONVERT, STRUCTURE, CHUNK, Selection
 > (`EXTRACT_CLAIMS`), Claimify (`GROUND_CLAIMS`) and `setup` or standalone
@@ -9349,17 +9357,50 @@ retirement; fact consolidation after merges. Jev latency remains to be measured.
 
 ## D167. Conservative recognition: split early, merge late
 
+> **Post-merge review fixes and D166 simplification (2026-12-03).** A GPT-6.2
+> sol review of the alignment found six majors, fixed in the designs with the
+> owner's simplicity direction:
+> - document replay also refuses when an effective explicit cannot-link
+>   separates the anchored entity's closure from the closure of another entity
+>   bound to the same document and lemma, whatever that row's contract, so
+>   replay cannot undo an unmerge that wrote no snapshot decision in that
+>   document, even after one
+>   side was absorbed elsewhere;
+> - every attempt with a recognition coordinate looks up the committed
+>   decision under the lemma lock before any provider-free commit (no shortcut
+>   for the attempt that published the normalization);
+> - D167 reaches an existing deployment by a **quiescent cutover**: producers
+>   stop, the previous release drains the whole work ledger and replays its
+>   dead-lettered normalize items until none remain, its processes stop, and
+>   only then do migration and setup run; a deliberate exception to D160 for
+>   a pre-launch engine with one hosted deployment, with no rollback after the
+>   cutover
+>   ([identity design §3.1.2](plan/designs/entity_identity_and_retrieval_design.md#312-document-local-t0-anchor-d102-amended-by-d167));
+> - the explicit pass, its verifier and the full repair use the live-lineage
+>   rebuild's carriage predicate and write each document under its lineage
+>   lock; the full repair and the live-lineage rebuild replace each document's
+>   rows with the same derivation, including the alias expansion of
+>   coordinate-less explicit decisions;
+> - `t4_match_accept` and its Wilson bound are chosen on cases that reach T4
+>   and committed T4 matches only; the `same`, hard `different` and
+>   multi-candidate quotas count only T4-reaching cases, while the whole
+>   cascade keeps its pooled precision floor and canaries.
+>
+> The simplified D166 has no merge fact consolidation (facts accumulated before
+> a merge stay as parallel facts on the survivor), no `principal_id`, and a
+> `keep_apart` that refuses on already-merged entities; references to those
+> below are superseded.
+>
 > **Amended 2026-12-02 (with D166's autonomous-identity amendment).**
 > The binding contract value for rows derived from explicit decisions is named
 > `explicit`, not `human`, and their partial index is `ix_resdec_explicit`, not
 > `ix_resdec_human`. Only names change, before anything was built: `explicit` names the
 > binding contract, while the decision it is derived from keeps its stored actor value
-> `decided_by = 'human'`, which D166 defines as an explicit decision recorded by a
-> principal (an agent, an operator or a user).
+> `decided_by = 'human'`, which D166 defines as an explicit decision.
 >
-> **Alignment with D166 slices 1–2 (2026-12-02/03).** The recognition cut lands after
-> D166's calibration harness and its auto-merge flip with fact consolidation
-> (D166 slices 5 and 6).
+> **Alignment with D166 (2026-12-02/03).** The recognition cut lands after
+> D166's calibration harness and its auto-merge flip (order: the
+> [delivery plan](plan/plans/conservative_recognition.md#dependency-on-d166)).
 > D166's LoCoMo protocol identity (settle step, identity bindings, auto-merge on)
 > lands with or before its auto-merge flip and is never scored; replay
 > qualification is its gate. D167 adds one more protocol bump for its own
@@ -9367,26 +9408,25 @@ retirement; fact consolidation after merges. Jev latency remains to be measured.
 > D167 identity, compared with 182/191.
 > Settled means `settled = true`, zero parked requests and
 > `stopped_because = null` under a pinned `--max-wait-s`. Following the owner's
-> autonomy direction there is no review queue: D166 slice 2 decides
+> autonomy direction there is no review queue: D166 decides
 > guard-refused pairs at the stricter threshold `guarded_merge_accept` (unset until its
 > calibration passes, so such pairs stay separate) and records each outcome in the
 > pair decision log, redefines the stored actor and basis value `human` as an
-> explicit decision recorded by a principal, and lands the shared `jev-1.14`
+> explicit decision, and lands the shared `jev-1.14`
 > release mapping. A missing or
 > unsafe System One route refuses the profile at build. Recognition classifies
-> Jev failures with D166's `jev_unavailable` after separating accounting and
-> invalid-answer failures: an outage takes dependency backoff, and a
-> 400/413/422 refusal fails the normalize item non-retryably and visibly; no
-> failure mints. The owner lifted hosted gates, so
+> Jev failures with D166's `jev_model_unknown`, then `jev_unavailable`, after
+> separating accounting and invalid-answer failures: an unknown model or any
+> other outage takes dependency backoff, and any other 400/413/422 refusal
+> fails the normalize item non-retryably and visibly; no failure mints. The owner lifted hosted gates, so
 > D167 ships without holds or kill switches. The clauses below are updated to
 > match.
 
 **Status:** accepted 2026-11-30 (owner direction), binding when merged.
 **Date:** 2026-11-30.
 **Depends on:** D166 (periodic identity convergence). D167's implementation does
-not ship before D166's merge fact consolidation, its auto-merge flip and the
-labelled fixture and Wilson harness its calibration reuses (D166 slices 3, 5
-and 6) are on `main`.
+not ship before D166's auto-merge flip and the labelled fixture and Wilson
+harness its calibration reuses are on `main`.
 
 **Decision.** When recognition (the per-mention identity decision made during
 ingestion) is unsure, it creates a new, ordinary, merge-eligible entity instead
@@ -9413,13 +9453,18 @@ convergence merges such entities later, with more evidence.
    (T3, or T4 at the threshold) or a mint. D100-era T4 matches never authorize
    replay. Binding rows record the contract that wrote them
    (`recorded_contract`, rising v1 < v2 < explicit); only v2 and explicit rows
-   replay or conflict, while v1 rows stay as membership history that D166's
-   hub guard counts. The insert trigger, the live-lineage rebuild and the setup
+   authorize replay or count as a conflict, while v1 rows stay as membership
+   history that D166's hub guard counts. Replay also refuses while an
+   explicit cannot-link separates the anchored entity's closure from another
+   entity bound to the same document and name, whatever that row's contract,
+   and an anchor authorizes only while a live version still carries its
+   claim. Version removal replaces the document's rows from surviving
+   testimony in its own transaction instead of only clearing them. The insert trigger, the live-lineage rebuild and the setup
    rebuild share one derivation. A v1 deployment keeps `document-t0-v1` until
    explicit-decision rows are relabelled through a new partial index
    `ix_resdec_explicit` (over decisions stored with `decided_by = 'human'`,
-   which D166's 2026-12-02 amendment defines as explicit decisions recorded by a
-   principal); only a NULL generation runs the full rebuild.
+   which D166 defines as explicit decisions); only a NULL generation runs the
+   full repair, which replaces each document's rows under its lineage lock.
 5. **Recognition writes no automatic cannot-link** (`resolution_exclusions`).
    Pair verdicts belong to D166. Existing rows keep their status. A mint
    enters D166's needs-identity-check set when its first profile is published.
@@ -9430,8 +9475,9 @@ convergence merges such entities later, with more evidence.
    (replay, candidate-free and names-only mints). A retried normalize attempt
    does not recognize already-committed references again: when the normalize
    worker supplies a recognition coordinate, `mention_id` is a UUIDv5 of the
-   claim, normalizer generation and reference coordinate, and a retry's
-   lookup is bounded by the normalization's publication time so it prunes
+   claim, normalizer generation and reference coordinate, and every
+   attempt's lookup, read at `READ COMMITTED` after the lemma lock is granted,
+   is bounded by the normalization's publication time so it prunes
    partitions; without a coordinate the id is random. T4 uses the primary Jev
    client only; D126's `openai_decisions` backup never answers recognition.
 
@@ -9458,16 +9504,18 @@ OpenRouter key suffices, and a missing or unsafe route refuses the profile at
 build. A Jev outage never mints or matches: the error propagates and the
 normalize work item takes the work ledger's existing dependency-unavailable
 retry path. Failures are classified as in D166: accounting failures are
-non-retryable, invalid answers retry, and `jev_unavailable` separates outages
-(dependency backoff) from 400/413/422 refusals, which fail the normalize item
+non-retryable, invalid answers retry, and `jev_model_unknown`, then
+`jev_unavailable`, separate outages, an unknown model included (dependency
+backoff), from other 400/413/422 refusals, which fail the normalize item
 non-retryably with code `recognition_jev_refused`. T4
 requests the versioned Jev release that D166 also pins (starting Jev 1.14; the
 providers document no requestable dated ID) and records the served model ID in
 every decision; a release change is a new resolver generation with a new
 calibration. Existing decisions and over-merged entities are not changed;
 their repair is fresh re-ingestion into a new deployment, and no
-re-recognition machinery is designed. D166 owns merge-triggered consolidation of the survivor's facts
-through the existing fact adjudication. Its hub guard counts distinct
+re-recognition machinery is designed. A D166 merge is a redirect: facts the
+fragments accumulated before it stay as parallel facts on the survivor. D166's
+hub guard counts distinct
 documents per root, its closure guard fires only when both closures are large,
 and absorption is star-shaped (at most one merge per connected component of
 qualifying pairs per run, always into the component's oldest root), so
