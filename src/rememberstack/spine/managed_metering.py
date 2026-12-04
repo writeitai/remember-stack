@@ -51,6 +51,7 @@ from rememberstack.model.metering import OutcomeReceipt
 from rememberstack.model.metering import ProviderCostAttestation
 from rememberstack.model.processing_layers import profile_layers
 from rememberstack.ports.metering import MeterReceiptPort
+from rememberstack.spine.pending_processing_quotes import MEASURED_CONVERT_MATCH
 from rememberstack.spine.processing_layers import layer_configuration_on
 from rememberstack.spine.provider_cost import close_ready_provider_costs
 from rememberstack.spine.provider_cost import lock_projection_dependencies_on
@@ -349,17 +350,28 @@ class ManagedMeterCatalog:
                     continue
                 if current["delivery_state"] == "accepted":
                     continue
+                version_status = current["version_status"]
+                if (
+                    isinstance(receipt, ManagedIngestMeasurementV4)
+                    and version_status not in {"failed", "deleted"}
+                    and connection.execute(
+                        _LOCK_MEASURED_CONVERT,
+                        {"measurement_id": receipt.measurement_id},
+                    ).scalar_one_or_none()
+                    == "dead_letter"
+                ):
+                    version_status = "failed"
                 if (
                     current["delivery_state"] == "cancelled"
-                    or current["version_status"] == "deleted"
+                    or version_status == "deleted"
                     or (
                         isinstance(receipt, ManagedIngestMeasurementV4)
-                        and current["version_status"] == "failed"
+                        and version_status == "failed"
                     )
                 ):
                     reason_code = (
                         "source_forgotten"
-                        if current["version_status"] == "deleted"
+                        if version_status == "deleted"
                         else "pipeline_terminal_failure"
                     )
                     if isinstance(receipt, ManagedIngestMeasurementV4):
@@ -1092,18 +1104,30 @@ _DUE_MEASUREMENTS = text(
 )
 
 _V4_ADMISSION_STILL_LIVE = text(
-    """
+    f"""
     SELECT EXISTS (
       SELECT 1
       FROM managed_ingest_measurements m
       JOIN document_versions v USING (deployment_id, doc_id, version_id)
       JOIN documents d USING (deployment_id, doc_id)
+      JOIN processing_state c ON {MEASURED_CONVERT_MATCH}
       WHERE m.measurement_id = :measurement_id
         AND m.delivery_state IN ('pending', 'parked')
         AND m.decision_reason IS DISTINCT FROM 'source_terminal'
         AND v.deleted_at IS NULL AND v.status NOT IN ('failed', 'deleted') AND d.deleted_at IS NULL
-      FOR SHARE OF v, d SKIP LOCKED
+        AND c.status <> 'dead_letter'
+      FOR SHARE OF v, d, c SKIP LOCKED
     )
+    """
+)
+
+_LOCK_MEASURED_CONVERT = text(
+    f"""
+    SELECT c.status
+    FROM managed_ingest_measurements m
+    JOIN processing_state c ON {MEASURED_CONVERT_MATCH}
+    WHERE m.measurement_id = :measurement_id
+    FOR SHARE OF c
     """
 )
 
@@ -1210,17 +1234,20 @@ _QUARANTINE_MEASUREMENT = text(
 )
 
 _AWAITING_OUTCOMES = text(
-    """
+    f"""
     SELECT m.measurement_id, m.deployment_id, m.version_id,
            m.processing_profile_id, m.provider_cost_tariffs IS NOT NULL AS cost_scoped,
            state.version_status, m.delivery_state
     FROM managed_ingest_measurements m
     LEFT JOIN document_versions v USING (deployment_id, version_id)
     LEFT JOIN documents lineage ON lineage.deployment_id=v.deployment_id AND lineage.doc_id=v.doc_id
+    LEFT JOIN processing_state c ON {MEASURED_CONVERT_MATCH}
     LEFT JOIN managed_ingest_outcomes o ON o.measurement_id = m.measurement_id
     CROSS JOIN LATERAL (
-        SELECT CASE WHEN v.deleted_at IS NOT NULL OR lineage.deleted_at IS NOT NULL
-                    THEN 'deleted' ELSE COALESCE(v.status::text, 'deleted') END AS version_status
+        SELECT CASE WHEN v.deleted_at IS NOT NULL OR lineage.deleted_at IS NOT NULL OR v.version_id IS NULL
+                    THEN 'deleted'
+                    WHEN m.v4_measurement IS NOT NULL AND c.status = 'dead_letter'
+                    THEN 'failed' ELSE v.status::text END AS version_status
     ) state
     WHERE (m.delivery_state = 'accepted' OR (
         m.delivery_state IN ('pending', 'parked')

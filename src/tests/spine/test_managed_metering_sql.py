@@ -1393,13 +1393,13 @@ def test_v4_admission_deadline_cancels_stream_and_releases_source_lock(
 
 
 @pytest.mark.parametrize("fail_after_reply", [False, True])
-def test_v4_failed_version_cannot_use_an_unapplied_admission(
+def test_v4_dead_lettered_convert_cannot_use_an_unapplied_admission(
     database_engine: Engine,
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     fail_after_reply: bool,
 ) -> None:
-    """A terminal failure after measurement fences acquisition and late approval."""
+    """The reaper fences acquisition before the finalizer marks a version failed."""
     rig = _rig(
         engine=database_engine,
         tmp_path=tmp_path,
@@ -1407,16 +1407,43 @@ def test_v4_failed_version_cannot_use_an_unapplied_admission(
         routes={"text/plain": MarkdownPassthroughConverter()},
     )
     version_id = rig.upload(name="failed.txt", mime="text/plain", content=b"retry")
-    assert rig.convert() is RunResultOutcome.ADMISSION_PARKED
+    with database_engine.begin() as connection:
+        connection.execute(
+            text(
+                "UPDATE processing_state SET max_attempts = 1 WHERE target_id = :version_id AND stage = 'convert'"
+            ),
+            {"version_id": version_id},
+        )
 
-    def mark_failed() -> None:
+    def die_after_measurement(*, processing_id: UUID, attempt: int) -> None:
+        raise SystemExit
+
+    with monkeypatch.context() as worker:
+        worker.setattr(rig.ledger, "park_for_admission", die_after_measurement)
+        with pytest.raises(SystemExit):
+            rig.convert()
+
+    def reap_before_finalization() -> None:
         with database_engine.begin() as connection:
             connection.execute(
                 text(
-                    "UPDATE document_versions SET status = 'failed' WHERE version_id = :version_id"
+                    "UPDATE processing_state SET lease_until = now() - interval '1 minute' "
+                    "WHERE target_id = :version_id AND stage = 'convert'"
                 ),
                 {"version_id": version_id},
             )
+        (reaped,) = rig.ledger.reap_expired_leases(
+            deployment_id=_DEPLOYMENT_ID, stages={PipelineStage.CONVERT}
+        )
+        assert not reaped.requeued
+        with database_engine.connect() as connection:
+            status = connection.execute(
+                text(
+                    "SELECT status FROM document_versions WHERE version_id = :version_id"
+                ),
+                {"version_id": version_id},
+            ).scalar_one()
+        assert status != "failed"
 
     if fail_after_reply:
         authorize = managed_metering._dispatch_authorization
@@ -1424,14 +1451,14 @@ def test_v4_failed_version_cannot_use_an_unapplied_admission(
         def fail_before_approval(
             *, measurement: MeasurementReceipt, decision: MeterAdmissionResult
         ) -> ManagedDispatchAuthorization | None:
-            mark_failed()
+            reap_before_finalization()
             return authorize(measurement=measurement, decision=decision)
 
         monkeypatch.setattr(
             managed_metering, "_dispatch_authorization", fail_before_approval
         )
     else:
-        mark_failed()
+        reap_before_finalization()
 
     assert rig.meter.drain_once().outcomes_accepted == 1
     assert bool(rig.receipts.v4_measurements) == fail_after_reply
