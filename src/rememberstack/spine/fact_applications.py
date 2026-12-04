@@ -25,6 +25,7 @@ from rememberstack.model.fact_application import AssertionKind
 from rememberstack.model.fact_application import FactApplicationDecision
 from rememberstack.model.provider_cost import has_provider_dispatch_scope
 from rememberstack.model.relations import NormalizationResponse
+from rememberstack.spine.provider_cost import lock_managed_application_stream_on
 from rememberstack.spine.provider_cost import register_reused_projection_dependencies_on
 
 _MANAGED_APPLICATION_ELIGIBLE = """
@@ -410,6 +411,9 @@ class FactApplicationCatalog:
         }
         managed_eligibility = _UNSCOPED_APPLICATION_ELIGIBLE
         if has_provider_dispatch_scope():
+            lock_managed_application_stream_on(
+                connection=connection, deployment_id=deployment_id
+            )
             managed_eligibility = _MANAGED_APPLICATION_ELIGIBLE
             # The application FK serializes new membership against removal of
             # an expired source. Keep its immutable claim and application.

@@ -14,6 +14,7 @@ from decimal import Decimal
 import json
 from pathlib import Path
 from threading import Barrier
+from threading import Event
 import time
 from typing import cast
 from uuid import NAMESPACE_URL
@@ -28,6 +29,7 @@ from pydantic import SecretStr
 from pydantic import ValidationError
 import pytest
 from sqlalchemy import create_engine
+from sqlalchemy import event
 from sqlalchemy import text
 from sqlalchemy.engine import Engine
 from sqlalchemy.exc import DBAPIError
@@ -57,6 +59,7 @@ from rememberstack.model import ProcessingLane
 from rememberstack.model import ProcessingTarget
 from rememberstack.model import ReadinessRequirements
 from rememberstack.model import RunResultOutcome
+from rememberstack.model import WorkNotRunningError
 from rememberstack.model.metering import ManagedDispatchAuthorization
 from rememberstack.model.metering import ManagedDocumentVersionOutcome
 from rememberstack.model.metering import ManagedDocumentVersionOutcomeV4
@@ -1507,10 +1510,13 @@ def test_refuse_wrong_source_quote_and_attempt(
     for invalid in (
         replace(scope, version_id=uuid4()),
         replace(scope, authorization=wrong_quote),
-        replace(scope, work=work.model_copy(update={"attempt": work.attempt + 1})),
     ):
         with pytest.raises(ProviderDispatchDenied):
             invalid.issue(provider="openrouter", model="model", unit=None)
+    with pytest.raises(WorkNotRunningError, match="lost its lease"):
+        replace(
+            scope, work=work.model_copy(update={"attempt": work.attempt + 1})
+        ).issue(provider="openrouter", model="model", unit=None)
     with database_engine.connect() as connection:
         assert (
             connection.execute(
@@ -2344,14 +2350,20 @@ def test_expired_worker_drain_cannot_succeed_with_pending_fact_application(
 
 
 @pytest.mark.parametrize(
-    ("reuse_before_replacement", "failed_old_projection"),
-    [(False, False), (True, False), (True, True)],
+    ("reuse_before_replacement", "failed_old_projection", "obsolete_failed_later"),
+    [
+        (False, False, False),
+        (True, False, False),
+        (True, True, False),
+        (True, False, True),
+    ],
 )
 def test_projection_revision_and_readiness_follow_the_latest_application(
     database_engine: Engine,
     tmp_path: Path,
     reuse_before_replacement: bool,
     failed_old_projection: bool,
+    obsolete_failed_later: bool,
 ) -> None:
     rig, first_version, first_work = _funded_cost_source(
         engine=database_engine, tmp_path=tmp_path
@@ -2432,7 +2444,7 @@ def test_projection_revision_and_readiness_follow_the_latest_application(
 
     original_status = "dead_letter" if failed_old_projection else "succeeded"
     reused_version: UUID | None = None
-    if reuse_before_replacement:
+    if reuse_before_replacement and not obsolete_failed_later:
         with database_engine.begin() as connection:
             connection.execute(
                 text("""
@@ -2442,6 +2454,7 @@ def test_projection_revision_and_readiness_follow_the_latest_application(
                 """),
                 {"id": older, "status": original_status},
             )
+    if reuse_before_replacement:
         reused_version = attach_reused_source()
     with bind_provider_dispatch(scope=second):
         assert (
@@ -2461,6 +2474,16 @@ def test_projection_revision_and_readiness_follow_the_latest_application(
             == newer
         )
         assert writer.apply(app=newer)["fact_id"] == str(fact_id)
+    if obsolete_failed_later:
+        with database_engine.begin() as connection:
+            connection.execute(
+                text("""
+                UPDATE processing_state SET status='dead_letter', finished_at=clock_timestamp()
+                WHERE stage='label_relation' AND target_id=:id
+                """),
+                {"id": older},
+            )
+    original_failed = failed_old_projection or obsolete_failed_later
     facts = FactCatalog(engine=database_engine)
     with facts.label_lock(
         deployment_id=_DEPLOYMENT_ID, relation_ids=(), observation_ids=(fact_id,)
@@ -2502,7 +2525,7 @@ def test_projection_revision_and_readiness_follow_the_latest_application(
             """),
             {
                 "finished": [first_version, reused_version]
-                + ([] if failed_old_projection else [older])
+                + ([] if original_failed else [older])
             },
         )
     readiness = PipelineReadinessCatalog(
@@ -2522,9 +2545,7 @@ def test_projection_revision_and_readiness_follow_the_latest_application(
     stages = {
         version.version_id: version.stages[0].status for version in report.versions
     }
-    assert stages[first_version] == (
-        "dead_letter" if failed_old_projection else "pending"
-    )
+    assert stages[first_version] == ("dead_letter" if original_failed else "pending")
     assert stages[reused_version] == "pending"
     with database_engine.begin() as connection:
         connection.execute(
@@ -2540,7 +2561,196 @@ def test_projection_revision_and_readiness_follow_the_latest_application(
         require=requirements,
     )
     ready = {version.version_id: version.ready for version in report.versions}
-    assert ready == {first_version: not failed_old_projection, reused_version: True}
+    assert ready == {first_version: not original_failed, reused_version: True}
+
+
+def test_application_dispatch_locks_the_attempt_before_the_application(
+    database_engine: Engine, tmp_path: Path
+) -> None:
+    _, version_id, work = _funded_cost_source(engine=database_engine, tmp_path=tmp_path)
+    scope = dispatch_for_work(engine=database_engine, work=work)
+    assert scope is not None
+    writer = WriterCase(engine=database_engine, deployment_id=_DEPLOYMENT_ID)
+    writer.version = version_id
+    _, application = writer.stage(day=1)
+    attempting_lease = Event()
+
+    def observe(connection, cursor, statement, parameters, context, executemany):
+        if (
+            "SELECT lease_until FROM processing_state" in statement
+            and "FOR SHARE" in statement
+        ):
+            attempting_lease.set()
+
+    def issue():
+        with (
+            bind_provider_dispatch(scope=scope),
+            attribute_application(application_id=application),
+        ):
+            return issue_provider_call(provider="openrouter", model="model")
+
+    event.listen(database_engine, "before_cursor_execute", observe)
+    try:
+        with ThreadPoolExecutor(max_workers=1) as executor:
+            with database_engine.begin() as reaper:
+                reaper.execute(
+                    text(
+                        "SELECT processing_id FROM processing_state WHERE processing_id=:id FOR UPDATE"
+                    ),
+                    {"id": work.processing_id},
+                )
+                pending = executor.submit(issue)
+                assert attempting_lease.wait(timeout=5)
+                reaper.execute(
+                    text(
+                        "SELECT application_id FROM fact_applications WHERE application_id=:id FOR UPDATE NOWAIT"
+                    ),
+                    {"id": application},
+                )
+            assert pending.result(timeout=5) is not None
+    finally:
+        event.remove(database_engine, "before_cursor_execute", observe)
+
+
+@pytest.mark.parametrize("later_fanout", [False, True])
+def test_expired_normalization_rebinds_to_an_admitted_reused_occurrence(
+    database_engine: Engine, tmp_path: Path, later_fanout: bool
+) -> None:
+    rig, old_version, _ = _funded_cost_source(engine=database_engine, tmp_path=tmp_path)
+    writer = WriterCase(engine=database_engine, deployment_id=_DEPLOYMENT_ID)
+    writer.version = old_version
+    claim_id, _ = writer.stage(day=1)
+    new_version = rig.upload(
+        name="reuse.txt", mime="text/plain", content=b"a new live source"
+    )
+    assert rig.convert() is RunResultOutcome.ADMISSION_PARKED
+    assert rig.meter.drain_once().measurements_accepted == 1
+    assert rig.convert() is RunResultOutcome.SUCCEEDED
+    with database_engine.begin() as connection:
+        new_representation = connection.execute(
+            text(
+                "SELECT representation_id FROM document_representations WHERE version_id=:version"
+            ),
+            {"version": new_version},
+        ).scalar_one()
+        connection.execute(
+            text(
+                "UPDATE document_versions SET current_representation_id=:rep WHERE version_id=:version"
+            ),
+            {"rep": new_representation, "version": new_version},
+        )
+        connection.execute(
+            text("""
+            UPDATE chunks SET version_id=:version, representation_id=:rep, chunker_version='test'
+            WHERE chunk_id IN (SELECT chunk_id FROM chunk_claims WHERE claim_id=:claim)
+            """),
+            {"version": new_version, "rep": new_representation, "claim": claim_id},
+        )
+        original = connection.execute(
+            text("""
+            SELECT output FROM normalization_outputs WHERE deployment_id=:dep AND claim_id=:claim
+            """),
+            {"dep": _DEPLOYMENT_ID, "claim": claim_id},
+        ).scalar_one()
+    old_work = EnqueueWork(
+        deployment_id=_DEPLOYMENT_ID,
+        stage=PipelineStage.NORMALIZE_RELATIONS,
+        target_kind=ProcessingTarget.CLAIM,
+        target_id=claim_id,
+        component_version=FACT_NORMALIZER_VERSION,
+        content_hash="old-source",
+        lane=ProcessingLane.STEADY,
+        payload={
+            "version_id": str(old_version),
+            "representation_id": str(uuid4()),
+            "claim_id": str(claim_id),
+            "extractor_version": "test",
+            "chunker_version": "test",
+        },
+    )
+    row = rig.ledger.enqueue(work=old_work)
+    claimed = rig.ledger.claim_one(
+        deployment_id=_DEPLOYMENT_ID,
+        stage=PipelineStage.NORMALIZE_RELATIONS,
+        lane=ProcessingLane.STEADY,
+        processing_id=row.processing_id,
+    )
+    assert isinstance(claimed, ClaimedWork)
+    with database_engine.begin() as connection:
+        connection.execute(
+            text("""
+            UPDATE managed_ingest_measurements SET v4_dispatch_authorization=jsonb_set(
+                v4_dispatch_authorization, '{dispatch_expires_at}', to_jsonb(CAST(:expired AS text)))
+            WHERE version_id=:version
+            """),
+            {
+                "expired": (
+                    datetime.now(timezone.utc) - timedelta(minutes=1)
+                ).isoformat(),
+                "version": old_version,
+            },
+        )
+        if later_fanout:
+            connection.execute(
+                text(
+                    "UPDATE processing_state SET status='dead_letter' WHERE processing_id=:id"
+                ),
+                {"id": row.processing_id},
+            )
+    if later_fanout:
+        new_work = old_work.model_copy(
+            update={
+                "payload": {
+                    **(old_work.payload or {}),
+                    "version_id": str(new_version),
+                    "representation_id": str(new_representation),
+                }
+            }
+        )
+        assert rig.ledger.enqueue(work=new_work).processing_id == row.processing_id
+    else:
+        assert (
+            rig.ledger.fail(
+                processing_id=claimed.processing_id,
+                attempt=claimed.attempt,
+                error="test expired normalization",
+                retryable=False,
+            )
+            is not None
+        )
+    resumed = rig.ledger.claim_one(
+        deployment_id=_DEPLOYMENT_ID,
+        stage=PipelineStage.NORMALIZE_RELATIONS,
+        lane=ProcessingLane.STEADY,
+        processing_id=row.processing_id,
+    )
+    assert isinstance(resumed, ClaimedWork) and resumed.attempt == claimed.attempt + 1
+    assert resumed.payload is not None and resumed.payload["version_id"] == str(
+        new_version
+    )
+    scope = dispatch_for_work(engine=database_engine, work=resumed)
+    assert scope is not None and scope.version_id == new_version
+    with database_engine.connect() as connection:
+        assert (
+            connection.execute(
+                text("""
+            SELECT outcome.outcome FROM managed_ingest_outcomes outcome
+            JOIN managed_ingest_measurements original USING (measurement_id)
+            WHERE original.version_id=:version
+            """),
+                {"version": old_version},
+            ).scalar_one()
+            == "failed"
+        )
+        assert (
+            connection.execute(
+                text(
+                    "SELECT output FROM normalization_outputs WHERE deployment_id=:dep AND claim_id=:claim"
+                ),
+                {"dep": _DEPLOYMENT_ID, "claim": claim_id},
+            ).scalar_one()
+            == original
+        )
 
 
 def test_quote_is_rechecked_after_waiting_for_a_lease_lock(

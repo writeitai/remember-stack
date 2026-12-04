@@ -519,6 +519,8 @@ class Worker:
                 bind_provider_dispatch(scope=scope),
             ):
                 outcome = handler.handle(work=claimed, meter=meter)
+        except WorkNotRunningError:
+            return self._lease_lost(claimed=claimed, started_ns=started_ns)
         except (AdmissionPendingError, NoRouteHandlerError) as error:
             failure = error
         except Exception as error:  # error-contract: exempt _fail_claimed

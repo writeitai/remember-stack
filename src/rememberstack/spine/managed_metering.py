@@ -305,7 +305,7 @@ class ManagedMeterCatalog:
                     or current["version_status"] == "deleted"
                 ):
                     connection.execute(_ACCEPT_MEASUREMENT, acceptance)
-                    _insert_terminal_on(
+                    persist_managed_terminal_on(
                         connection=connection,
                         measurement_id=receipt.measurement_id,
                         version_id=str(current["version_id"]),
@@ -433,7 +433,7 @@ class ManagedMeterCatalog:
                     )
                     continue
             with self._engine.begin() as connection:
-                created += _insert_terminal_on(
+                created += persist_managed_terminal_on(
                     connection=connection,
                     measurement_id=UUID(str(row["measurement_id"])),
                     version_id=str(version_id),
@@ -651,7 +651,7 @@ def _dispatch_authorization(
     return authorization
 
 
-def _insert_terminal_on(
+def persist_managed_terminal_on(
     *,
     connection: Connection,
     measurement_id: UUID,

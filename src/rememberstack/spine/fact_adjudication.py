@@ -49,6 +49,7 @@ from rememberstack.spine.period_adjudication import verified_period_bases_on
 from rememberstack.spine.period_adjudication import watch_periods_on
 from rememberstack.spine.provider_cost import ApplicationQuoteEnded
 from rememberstack.spine.provider_cost import attribute_application
+from rememberstack.spine.provider_cost import lock_application_attempt_on
 from rememberstack.spine.provider_cost import lock_fact_projection_inputs_on
 from rememberstack.spine.provider_cost import require_application_authority_on
 from rememberstack.spine.provider_cost import require_current_provider_quote
@@ -826,6 +827,7 @@ class FactAdjudicator:
                         "applied receipt has no aggregate evidence for its current support"
                     )
                 return dict(receipt["result"])
+            lock_application_attempt_on(connection=connection)
             app = self._catalog.admit_head(
                 connection=connection,
                 deployment_id=deployment_id,

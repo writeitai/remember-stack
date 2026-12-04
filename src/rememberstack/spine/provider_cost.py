@@ -21,6 +21,7 @@ from sqlalchemy.engine import RowMapping
 
 from rememberstack.core.metering import canonical_cost_attestation
 from rememberstack.core.metering import v4_receipt_digest
+from rememberstack.model import WorkNotRunningError
 from rememberstack.model.metering import ManagedDispatchAuthorization
 from rememberstack.model.metering import ManagedDocumentVersionOutcomeV4
 from rememberstack.model.metering import ManagedIngestMeasurementV4
@@ -195,6 +196,13 @@ class ManagedProviderDispatch:
             )
         slot_id = uuid4()
         with self.engine.begin() as connection:
+            source = _work_source_on(connection=connection, work=self.work)
+            _require_same_projection_authority(scope=self, source=source)
+            if source is None or source["measurement_id"] != measurement_id:
+                raise ProviderDispatchDenied(
+                    "managed provider admission is unavailable"
+                )
+            _require_running_on(connection=connection, work=self.work)
             application_versions = (
                 _require_application_on(
                     connection=connection, scope=self, application_id=application_id
@@ -416,12 +424,32 @@ def attribute_application(*, application_id: UUID) -> Iterator[None]:
         yield
 
 
+def lock_managed_application_stream_on(
+    *, connection: Connection, deployment_id: UUID
+) -> None:
+    """Order membership retirement before any affected work or application locks."""
+    connection.execute(
+        _LOCK_MANAGED_APPLICATION_STREAM, {"deployment_id": deployment_id}
+    )
+
+
+def lock_application_attempt_on(*, connection: Connection) -> None:
+    """Hold the active observation attempt before touching application rows."""
+    scope = current_provider_dispatch()
+    if isinstance(scope, ManagedProviderDispatch):
+        lock_managed_application_stream_on(
+            connection=connection, deployment_id=scope.work.deployment_id
+        )
+        _require_running_on(connection=connection, work=scope.work)
+
+
 def require_application_authority_on(
     *, connection: Connection, application_id: UUID
 ) -> None:
     """Hold the incoming source authorities through the fact publication transaction."""
     scope = current_provider_dispatch()
     if isinstance(scope, ManagedProviderDispatch):
+        _require_running_on(connection=connection, work=scope.work)
         versions = _require_application_on(
             connection=connection, scope=scope, application_id=application_id
         )
@@ -516,7 +544,7 @@ def _require_running_on(*, connection: Connection, work: ClaimedWork) -> datetim
     ).scalar_one_or_none()
     now = connection.execute(_NOW).scalar_one()
     if running is None or running <= now:
-        raise ProviderDispatchDenied("managed provider attempt lost its lease")
+        raise WorkNotRunningError("managed provider attempt lost its lease")
     return now
 
 
@@ -717,6 +745,9 @@ def bind_projection_facts_on(
     ):
         return
     lock_projection_dependencies_on(connection=connection, deployment_id=deployment_id)
+    previous_owners = (
+        connection.execute(_SUPERSEDED_PROJECTION_OWNERS, params).scalars().all()
+    )
     connection.execute(_INHERIT_PROJECTION_PREREQUISITES, params)
     table = "relations" if kind == "relation" else "observations"
     connection.execute(
@@ -740,6 +771,11 @@ def bind_projection_facts_on(
             "managed": isinstance(current_provider_dispatch(), ManagedProviderDispatch),
         },
     )
+
+    if previous_owners:
+        connection.execute(
+            _DROP_SUPERSEDED_REUSE, {**params, "previous_owners": list(previous_owners)}
+        )
 
 
 def register_reused_projection_dependencies_on(
@@ -1067,6 +1103,11 @@ _BIND_PROJECTION = text("""
       )
     ON CONFLICT (application_id, measurement_id) DO NOTHING
 """)
+_LOCK_MANAGED_APPLICATION_STREAM = text("""
+    SELECT pg_advisory_xact_lock(
+        hashtextextended('managed-application-stream:' || CAST(:deployment_id AS text), 0)
+    )
+""")
 _LOCK_PROJECTION_DEPENDENCIES = text("""
     SELECT pg_advisory_xact_lock(hashtextextended(
         'managed-projection-dependencies:' || CAST(:deployment_id AS text), 0
@@ -1080,6 +1121,27 @@ _HAS_PROJECTION_CUSTODY = text("""
         )
 """)
 _LOCK_FACT_PROJECTION = text("SELECT pg_advisory_xact_lock(hashtextextended(:key, 0))")
+_SUPERSEDED_PROJECTION_OWNERS = text("""
+    SELECT DISTINCT application_id FROM managed_provider_projection_facts
+    WHERE deployment_id=:deployment_id AND kind=:kind AND fact_id=ANY(:fact_ids)
+      AND application_id<>:application_id
+""")
+_DROP_SUPERSEDED_REUSE = text("""
+    DELETE FROM managed_provider_projection_sources source
+    USING managed_ingest_measurements measurement
+    WHERE source.measurement_id=measurement.measurement_id
+      AND measurement.deployment_id=:deployment_id AND NOT source.original_member
+      AND measurement.provider_cost_closed_at IS NULL
+      AND NOT EXISTS (
+          SELECT 1 FROM managed_ingest_outcomes outcome
+          WHERE outcome.measurement_id=measurement.measurement_id
+      )
+      AND source.application_id=ANY(:previous_owners)
+      AND NOT EXISTS (
+          SELECT 1 FROM managed_provider_projection_facts live
+          WHERE live.deployment_id=:deployment_id AND live.application_id=source.application_id
+      )
+""")
 _INHERIT_PROJECTION_PREREQUISITES = text("""
     INSERT INTO managed_provider_projection_sources
         (application_id, measurement_id, chargeable, original_member)
@@ -1112,12 +1174,6 @@ _REUSED_PROJECTION_FACTS = text(_REUSED_PROJECTION_FACTS_SQL)
 _BIND_REUSED_PROJECTIONS = text(f"""
     WITH reused AS ({_REUSED_PROJECTION_FACTS_SQL}),
     dependencies AS (
-        SELECT reused.application_id, reused.measurement_id
-        FROM reused WHERE EXISTS (
-            SELECT 1 FROM managed_provider_projection_sources source
-            WHERE source.application_id=reused.application_id
-        )
-        UNION
         SELECT current.application_id, reused.measurement_id
         FROM reused
         JOIN managed_provider_projection_facts current ON current.deployment_id=:deployment_id

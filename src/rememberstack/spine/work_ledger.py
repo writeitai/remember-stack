@@ -59,6 +59,7 @@ from rememberstack.spine.fact_applications import register_version_applications_
 from rememberstack.spine.fact_applications import version_applications_ready_on
 from rememberstack.spine.new_work import NewWork
 from rememberstack.spine.new_work import record_new_work
+from rememberstack.spine.provider_cost import lock_managed_application_stream_on
 
 if TYPE_CHECKING:
     from rememberstack.workers.base import EmptyObsFlushComplete
@@ -835,6 +836,13 @@ class WorkLedger:
         whose lease the reaper took back has nothing left to record.
         """
         with self._engine.begin() as connection:
+            managed_entity_deployment = connection.execute(
+                _OBS_FLUSH_DEPLOYMENT, {"processing_id": processing_id}
+            ).scalar_one_or_none()
+            if managed_entity_deployment is not None:
+                lock_managed_application_stream_on(
+                    connection=connection, deployment_id=managed_entity_deployment
+                )
             row = (
                 connection.execute(_SELECT_FOR_FAIL, {"processing_id": processing_id})
                 .mappings()
@@ -874,6 +882,14 @@ class WorkLedger:
                     },
                 ).scalar_one()
                 return scheduled
+            if row["stage"] == "normalize_relations" and row["target_kind"] == "claim":
+                recovered = _recover_claim_normalization_on(
+                    connection=connection,
+                    processing_id=processing_id,
+                    allow_running=True,
+                )
+                if recovered is not None:
+                    return recovered["not_before"]
             if (
                 row["stage"] == "adjudicate_observations"
                 and row["target_kind"] == "entity"
@@ -962,6 +978,10 @@ class WorkLedger:
         ``convert``, marking the version failed), as ``Worker`` does.
         """
         with self._engine.begin() as connection:
+            if stages is None or PipelineStage.ADJUDICATE_OBSERVATIONS in stages:
+                lock_managed_application_stream_on(
+                    connection=connection, deployment_id=deployment_id
+                )
             rows = (
                 connection.execute(
                     _REAP_EXPIRED_LEASES,
@@ -984,8 +1004,24 @@ class WorkLedger:
                     _retire_terminal_managed_flush_on(
                         connection=connection, failed_work=row
                     )
+            recovered = {
+                row["processing_id"]
+                for row in rows
+                if not row["requeued"]
+                and row["stage"] == "normalize_relations"
+                and row["target_kind"] == "claim"
+                and _recover_claim_normalization_on(
+                    connection=connection,
+                    processing_id=row["processing_id"],
+                    allow_running=False,
+                )
+                is not None
+            }
             return tuple(
-                ExpiredLease(work=_claimed_work(row=row), requeued=row["requeued"])
+                ExpiredLease(
+                    work=_claimed_work(row=row),
+                    requeued=row["requeued"] or row["processing_id"] in recovered,
+                )
                 for row in rows
             )
 
@@ -1779,6 +1815,100 @@ def _enqueue_entity_obs_flush_fanout(
     return outcomes
 
 
+def _recover_claim_normalization_on(
+    *, connection: Connection, processing_id: UUID, allow_running: bool
+) -> RowMapping | None:
+    """Let another admitted occurrence resume a claim after its old quote ends."""
+    candidate = (
+        connection.execute(
+            _NORMALIZATION_RECOVERY_SOURCE,
+            {"processing_id": processing_id, "allow_running": allow_running},
+        )
+        .mappings()
+        .one_or_none()
+    )
+    if candidate is None:
+        return None
+
+    from rememberstack.spine.managed_metering import persist_managed_terminal_on
+
+    persist_managed_terminal_on(
+        connection=connection,
+        measurement_id=candidate["old_measurement_id"],
+        version_id=str(candidate["old_version_id"]),
+        outcome="failed",
+        completed_at=candidate["checked_at"],
+        reason_code="pipeline_terminal_failure",
+    )
+    return (
+        connection.execute(
+            _RECOVER_CLAIM_NORMALIZATION, {"processing_id": processing_id, **candidate}
+        )
+        .mappings()
+        .one()
+    )
+
+
+_NORMALIZATION_RECOVERY_SOURCE = text("""
+    SELECT old.measurement_id AS old_measurement_id, old.version_id AS old_version_id,
+           next.version_id, next.representation_id, next.chunker_version,
+           next.content_hash, clock_timestamp() AS checked_at
+    FROM processing_state work
+    JOIN managed_ingest_measurements old ON old.deployment_id=work.deployment_id
+      AND old.version_id=CAST(work.payload->>'version_id' AS uuid)
+    JOIN LATERAL (
+        SELECT version.version_id, chunk.representation_id, chunk.chunker_version,
+               version.content_hash
+        FROM chunk_claims occurrence
+        JOIN chunks chunk ON chunk.deployment_id=occurrence.deployment_id
+          AND chunk.chunk_id=occurrence.chunk_id
+        JOIN document_versions version ON version.deployment_id=chunk.deployment_id
+          AND version.version_id=chunk.version_id
+        JOIN managed_ingest_measurements measurement ON measurement.deployment_id=version.deployment_id
+          AND measurement.version_id=version.version_id
+        WHERE occurrence.deployment_id=work.deployment_id AND occurrence.claim_id=work.target_id
+          AND version.version_id<>old.version_id
+          AND chunk.representation_id=version.current_representation_id
+          AND version.status NOT IN ('failed','deleted')
+          AND measurement.delivery_state='accepted' AND measurement.provider_cost_tariffs IS NOT NULL
+          AND measurement.provider_cost_closed_at IS NULL
+          AND measurement.processing_profile_id NOT LIKE ALL(ARRAY['%-claims-v1','%-sources-v1'])
+          AND NOT EXISTS (
+              SELECT 1 FROM processing_layer_gaps gap
+              WHERE gap.deployment_id=version.deployment_id AND gap.version_id=version.version_id
+                AND gap.layer='facts' AND gap.entered_at IS NULL
+          )
+          AND CAST(measurement.v4_dispatch_authorization->>'dispatch_expires_at' AS timestamptz)
+              > clock_timestamp()
+          AND NOT EXISTS (
+              SELECT 1 FROM managed_ingest_outcomes outcome
+              WHERE outcome.measurement_id=measurement.measurement_id
+          )
+        ORDER BY version.ingested_at DESC, version.version_id, chunk.chunk_id
+        LIMIT 1
+    ) next ON true
+    WHERE work.processing_id=:processing_id AND work.target_kind='claim'
+      AND work.stage='normalize_relations'
+      AND (work.status='dead_letter' OR (:allow_running AND work.status='running'))
+      AND old.provider_cost_tariffs IS NOT NULL
+      AND CAST(old.v4_dispatch_authorization->>'dispatch_expires_at' AS timestamptz)
+          <= clock_timestamp()
+    FOR UPDATE OF work
+""")
+_RECOVER_CLAIM_NORMALIZATION = text("""
+    UPDATE processing_state SET status='pending', finished_at=NULL, lease_until=NULL,
+        defer_reason=NULL, not_before=clock_timestamp(), content_hash=:content_hash,
+        max_attempts=GREATEST(max_attempts, attempts+1),
+        payload=payload || jsonb_build_object(
+            'version_id', CAST(:version_id AS uuid),
+            'representation_id', CAST(:representation_id AS uuid),
+            'chunker_version', CAST(:chunker_version AS text)
+        )
+    WHERE processing_id=:processing_id
+    RETURNING processing_id, deployment_id, lane::text AS lane, not_before
+""")
+
+
 def _retire_terminal_managed_flush_on(
     *, connection: Connection, failed_work: RowMapping
 ) -> None:
@@ -2119,6 +2249,21 @@ def enqueue_on(*, connection: Connection, work: EnqueueWork) -> EnqueueOutcome:
         .mappings()
         .one()
     )
+    if (
+        work.stage is PipelineStage.NORMALIZE_RELATIONS
+        and existing["status"] == "dead_letter"
+    ):
+        recovered = _recover_claim_normalization_on(
+            connection=connection,
+            processing_id=existing["processing_id"],
+            allow_running=False,
+        )
+        if recovered is not None:
+            _announce_released_on(
+                connection=connection,
+                row=recovered,
+                stage=PipelineStage.NORMALIZE_RELATIONS,
+            )
     promoted = False
     if (
         work.lane is ProcessingLane.STEADY
@@ -2539,6 +2684,11 @@ _REAP_EXPIRED_LEASES = text(
               p.payload, p.status = 'pending' AS requeued
     """
 )
+
+_OBS_FLUSH_DEPLOYMENT = text("""
+    SELECT deployment_id FROM processing_state
+    WHERE processing_id=:processing_id AND stage='adjudicate_observations' AND target_kind='entity'
+""")
 
 _SELECT_FOR_FAIL = text(
     """
