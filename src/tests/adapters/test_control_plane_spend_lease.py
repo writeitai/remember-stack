@@ -1122,9 +1122,9 @@ def test_embedding_only_wire_preserves_raw_decimal_and_replays_lost_commit() -> 
 
 
 @pytest.mark.parametrize("meter_token", [None, _METER_TOKEN])
-@pytest.mark.parametrize("duplicate_cost", [False, True])
+@pytest.mark.parametrize("duplicate_field", ["ignored", "nested_id", "id", "cost"])
 def test_read_commit_applies_duplicate_checks_to_billing_fields(
-    meter_token: str | None, duplicate_cost: bool
+    meter_token: str | None, duplicate_field: str
 ) -> None:
     def respond(request: httpx.Request) -> httpx.Response:
         body = _provider_response(
@@ -1133,10 +1133,15 @@ def test_read_commit_applies_duplicate_checks_to_billing_fields(
             model="embed",
             dimensions=json.loads(request.content)["dimensions"],
         ).text
-        if duplicate_cost:
+        if duplicate_field == "cost":
             body = body.replace('"cost": 0.001', '"cost": 0.001, "cost": 0.002')
         else:
-            body = body[:-1] + ', "ignored": 1, "ignored": 2}'
+            fragment = {
+                "ignored": '"ignored": 1, "ignored": 2',
+                "nested_id": '"ignored": {"id": "a", "id": "b"}',
+                "id": '"id": "a", "id": "b"',
+            }[duplicate_field]
+            body = body[:-1] + f", {fragment}" + "}"
         return httpx.Response(200, content=body)
 
     lease, requests, _ = _read_wire(meter_token=meter_token)
@@ -1161,7 +1166,7 @@ def test_read_commit_applies_duplicate_checks_to_billing_fields(
     )
     assert response.status_code == 200
     assert requests[0].url.path.endswith("/reserve")
-    if duplicate_cost:
+    if duplicate_field == "cost":
         assert len(requests) == 1
     else:
         _, commit = requests
@@ -1169,7 +1174,7 @@ def test_read_commit_applies_duplicate_checks_to_billing_fields(
             commit,
             embedding="0.001",
             tokens=7,
-            aggregate="0.001" if meter_token else None,
+            aggregate="0.001" if meter_token and duplicate_field != "id" else None,
         )
 
 
@@ -1265,9 +1270,20 @@ def test_multi_model_reads_keep_exact_and_separate_request_totals() -> None:
     ]
 
 
-@pytest.mark.parametrize("unbilled", [True, False])
+@pytest.mark.parametrize(
+    ("metadata", "unbilled"),
+    [
+        ('{"error_type":"provider_unavailable"}', True),
+        ("{}", False),
+        ('{"error_type":"ambiguous","error_type":"provider_unavailable"}', False),
+        ('{"ignored":{"code":1,"code":2},"error_type":"provider_unavailable"}', True),
+    ],
+)
 def test_retry_requires_resolved_evidence_for_every_attempt(
-    unbilled: bool, caplog: pytest.LogCaptureFixture, monkeypatch: pytest.MonkeyPatch
+    metadata: str,
+    unbilled: bool,
+    caplog: pytest.LogCaptureFixture,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setattr("rememberstack.adapters.openrouter.time.sleep", lambda _: None)
     attempts = 0
@@ -1276,9 +1292,8 @@ def test_retry_requires_resolved_evidence_for_every_attempt(
         nonlocal attempts
         attempts += 1
         if attempts == 1:
-            metadata = {"error_type": "provider_unavailable"} if unbilled else {}
             return httpx.Response(
-                503, json={"error": {"code": 503, "metadata": metadata}}
+                503, content='{"error":{"code":503,"metadata":' + metadata + "}}"
             )
         return _provider_response(path=request.url.path, cost="0.001", model="embed")
 

@@ -3,25 +3,32 @@
 from collections.abc import Mapping
 from decimal import Decimal
 from decimal import InvalidOperation
-from functools import partial
 import re
 
 import httpx
 
 
-def _unique_json_fields(
-    fields: list[tuple[str, object]], *, guarded_fields: frozenset[str] | None
-) -> dict[str, object]:
+def _unique_json_fields(fields: list[tuple[str, object]]) -> dict[str, object]:
     result = dict(fields)
     if len(result) != len(fields):
-        names = [
-            name
-            for name, _ in fields
-            if guarded_fields is None or name in guarded_fields
-        ]
-        if len(set(names)) != len(names):
-            raise ValueError("provider accounting response has a duplicate JSON field")
+        raise ValueError("provider accounting response has a duplicate JSON field")
     return result
+
+
+class ProviderJsonFields(dict[str, object]):
+    """Keep local duplicates visible to a policy that consumes selected fields."""
+
+    def __init__(self, fields: list[tuple[str, object]]) -> None:
+        super().__init__(fields)
+        seen: set[str] = set()
+        self.duplicates: set[str] = set()
+        for name, _ in fields:
+            if name in seen:
+                self.duplicates.add(name)
+            seen.add(name)
+
+    def ambiguous(self, *names: str) -> bool:
+        return not self.duplicates.isdisjoint(names)
 
 
 _ZERO_WITH_EXPONENT = re.compile(r"[+-]?(?:0+(?:\.0*)?|\.0+)[eE][+-]?[0-9]+")
@@ -54,13 +61,15 @@ def provider_json_integer(raw: str) -> int | None:
 
 
 def provider_accounting_json(
-    response: httpx.Response, *, guarded_fields: frozenset[str] | None = None
+    response: httpx.Response, *, track_duplicates: bool = False
 ) -> object:
-    """Preserve decimal charges and reject JSON with ambiguous fields."""
+    """Preserve decimal charges and surface duplicates for accounting policy."""
     return response.json(
         parse_float=_accounting_number,
         parse_int=provider_json_integer,
-        object_pairs_hook=partial(_unique_json_fields, guarded_fields=guarded_fields),
+        object_pairs_hook=ProviderJsonFields
+        if track_duplicates
+        else _unique_json_fields,
     )
 
 

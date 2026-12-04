@@ -33,6 +33,7 @@ from rememberstack.adapters.provider_identity import native_provider_id
 from rememberstack.adapters.provider_identity import provider_accounting_json
 from rememberstack.adapters.provider_identity import provider_decimal
 from rememberstack.adapters.provider_identity import provider_json_integer
+from rememberstack.adapters.provider_identity import ProviderJsonFields
 from rememberstack.core.hosted_embedding_ceiling import HOSTED_EMBEDDING_MODEL
 from rememberstack.core.hosted_embedding_ceiling import HOSTED_EMBEDDING_PROVIDER
 from rememberstack.model import EmbeddingRequest
@@ -63,25 +64,6 @@ _TRANSIENT_UPSTREAM_CODES: Final = frozenset({429, 500, 502, 503, 504, 529})
 _GENERATION_USAGE_POLL_DELAYS_S: Final[tuple[float, ...]] = (0.0, 1.0, 2.0, 3.0, 5.0)
 _GENERATION_USAGE_TIMEOUT_S: Final[float] = 10.0
 _IN_FLIGHT_BUDGET_MAX_RETRY_AFTER_S: Final[float] = 120.0
-_READ_ACCOUNTING_FIELDS: Final = frozenset(
-    {
-        "id",
-        "model",
-        "usage",
-        "cost",
-        "prompt_tokens",
-        "completion_tokens",
-        "error",
-        "metadata",
-        "code",
-        "reason",
-        "limit_source",
-        "error_type",
-        "choices",
-        "data",
-        "answers",
-    }
-)
 _UPSTREAM_OVERLOAD_MAX_RETRY_AFTER_S: Final[float] = 30.0
 _IN_FLIGHT_BUDGET_RETRIES: Final[int] = 3
 _SAFE_FINISH_REASONS: Final[frozenset[str]] = frozenset(
@@ -1260,28 +1242,31 @@ class OpenRouterModelProvider:
         if call is None and read_call is None:
             return response
         try:
-            # A duplicate in an unrelated provider field does not invalidate
-            # the incumbent read operands. Durable ingest keeps its strict
-            # envelope check.
             body = provider_accounting_json(
-                response,
-                guarded_fields=(
-                    _READ_ACCOUNTING_FIELDS
-                    if read_call is not None and call is None
-                    else None
-                ),
+                response, track_duplicates=read_call is not None and call is None
             )
         except ValueError:
             return response
         if not isinstance(body, dict):
             return response
-        if explicit_unbilled_rejection(response=response, body=body):
+        ambiguous_identity = isinstance(body, ProviderJsonFields) and body.ambiguous(
+            "id"
+        )
+        if (
+            not ambiguous_identity
+            and not _ambiguous_unbilled_evidence(body)
+            and explicit_unbilled_rejection(response=response, body=body)
+        ):
             if call is not None:
                 call.unbilled()
             if read_call is not None:
                 read_call.unbilled()
             return response
-        native_id = native_provider_id(body=body, response=response)
+        native_id = (
+            None
+            if ambiguous_identity
+            else native_provider_id(body=body, response=response)
+        )
         # A read has a local slot and can use inline usage without a native
         # ID. A supplied identity must agree before attesting the aggregate.
         attestable = native_id is not None or (
@@ -1292,6 +1277,15 @@ class OpenRouterModelProvider:
         read_embedding = read_call is not None and path == "/embeddings"
         if not attestable and not read_embedding:
             return response
+        raw_usage = body.get("usage")
+        # Ignore duplicate keys outside the provider fields consumed for billing.
+        if (
+            isinstance(body, ProviderJsonFields) and body.ambiguous("usage", "model")
+        ) or (
+            isinstance(raw_usage, ProviderJsonFields)
+            and raw_usage.ambiguous("cost", "prompt_tokens", "completion_tokens")
+        ):
+            return response
         if path == "/chat/completions" and response.is_success:
             if "error" in body and _retryable_upstream_error(response=response):
                 # Retry policy can recognize a capacity error with incomplete
@@ -1299,7 +1293,7 @@ class OpenRouterModelProvider:
                 return response
             accounting_body = body if native_id is None else dict(body, id=native_id)
             usage = self._completion_usage(body=accounting_body, started_ns=started_ns)
-        elif isinstance(body.get("usage"), dict):
+        elif isinstance(raw_usage, dict):
             try:
                 usage = _usage(
                     body=body,
@@ -1387,9 +1381,7 @@ def _embedding_input_rejection(
     if not isinstance(body, dict) or body.get("data"):
         return None
     usage = body.get("usage")
-    if usage is not None and (
-        not isinstance(usage, dict) or usage.get("cost") is not None
-    ):
+    if usage is not None and (not isinstance(usage, dict) or "cost" in usage):
         # A billed or potentially billed result belongs to the provider error
         # path. Splitting it as an input rejection can buy the work again.
         return None
@@ -1508,8 +1500,11 @@ def _in_flight_budget_retry_after(
         return None
     try:
         body = response.json(parse_int=provider_json_integer)
-        if not isinstance(body, dict) or any(
-            name in body for name in ("usage", "choices", "data")
+        if (
+            not isinstance(body, dict)
+            or body.get("usage") is not None
+            or "choices" in body
+            or ("data" in body and body["data"] != [])
         ):
             return None
         metadata = body["error"]["metadata"]
@@ -1563,8 +1558,8 @@ def unbilled_capacity_rejection(*, response: httpx.Response) -> bool:
         body = response.json(parse_int=provider_json_integer)
     except ValueError:
         return False
-    if not isinstance(body, dict) or any(
-        key in body for key in ("usage", "choices", "data")
+    if not isinstance(body, dict) or (
+        "usage" in body or "choices" in body or ("data" in body and body["data"] != [])
     ):
         return False
     error = body.get("error")
@@ -1596,6 +1591,22 @@ def unbilled_capacity_rejection(*, response: httpx.Response) -> bool:
         # preserve choices/usage as a strict boundary against replaying output.
         return True
     return "id" not in body and response.status_code in (429, 503)
+
+
+def _ambiguous_unbilled_evidence(body: dict[str, Any]) -> bool:
+    if not isinstance(body, ProviderJsonFields):
+        return False
+    if body.ambiguous("error"):
+        return True
+    error = body.get("error")
+    if not isinstance(error, ProviderJsonFields):
+        return False
+    if error.ambiguous("code", "metadata"):
+        return True
+    metadata = error.get("metadata")
+    return isinstance(metadata, ProviderJsonFields) and metadata.ambiguous(
+        "reason", "limit_source", "error_type"
+    )
 
 
 def explicit_unbilled_rejection(
@@ -1657,7 +1668,7 @@ def _retryable_upstream_error(
     hosted_error_only = hosted_embedding_error and response.status_code == 200
     if isinstance(body, dict) and (
         "choices" in body
-        or ("data" in body and (not hosted_error_only or body["data"]))
+        or ("data" in body and body["data"] != [])
         or ("usage" in body and (not hosted_error_only or body["usage"] is not None))
         or ("id" in body and not hosted_error_only)
     ):

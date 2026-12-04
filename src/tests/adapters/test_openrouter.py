@@ -3190,9 +3190,9 @@ def test_d162_upstream_size_rejection_takes_precedence(
 
 
 @pytest.mark.parametrize("large_field_location", ["outer", "upstream"])
-@pytest.mark.parametrize("billed", [False, True])
+@pytest.mark.parametrize("evidence", ["none", "billed", "invalid_cost"])
 def test_d162_large_unused_integer_preserves_typed_input_rejection(
-    large_field_location: str, billed: bool, monkeypatch: pytest.MonkeyPatch
+    large_field_location: str, evidence: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     from rememberstack.adapters import openrouter
     from rememberstack.model.model_provider import ProviderEmbeddingInputRejected
@@ -3201,16 +3201,21 @@ def test_d162_large_unused_integer_preserves_typed_input_rejection(
     upstream = '{"error":{"code":"context_length_exceeded"}}'
     if large_field_location == "upstream":
         upstream = upstream[:-1] + f',"ignored":{oversize}' + "}"
+    status = 413 if evidence == "invalid_cost" else 503
     envelope: dict[str, object] = {
-        "error": {"code": 503, "metadata": {"raw": upstream}}
+        "error": {"code": status, "metadata": {"raw": upstream}}
     }
-    if billed:
+    if evidence == "billed":
         envelope["usage"] = {"prompt_tokens": 4, "cost": "0.01"}
+    if evidence == "invalid_cost":
+        envelope["usage"] = {"prompt_tokens": 4, "cost": "fixture_cost"}
     body = json.dumps(envelope)
+    if evidence == "invalid_cost":
+        body = body.replace('"fixture_cost"', oversize)
     if large_field_location == "outer":
         body = body[:-1] + f',"ignored":{oversize}' + "}"
 
-    respond = Mock(side_effect=lambda _: httpx.Response(503, content=body.encode()))
+    respond = Mock(side_effect=lambda _: httpx.Response(status, content=body.encode()))
     waits: list[float] = []
     monkeypatch.setattr(openrouter.time, "sleep", waits.append)
     provider = OpenRouterModelProvider(
@@ -3224,7 +3229,9 @@ def test_d162_large_unused_integer_preserves_typed_input_rejection(
     ) as client:
         provider._client = client
         error_type = (
-            OpenRouterProviderError if billed else ProviderEmbeddingInputRejected
+            ProviderEmbeddingInputRejected
+            if evidence == "none"
+            else OpenRouterProviderError
         )
         with pytest.raises(error_type) as rejected:
             provider.embed(
@@ -3234,15 +3241,26 @@ def test_d162_large_unused_integer_preserves_typed_input_rejection(
                     hosted_passage=True,
                 )
             )
-    if not billed:
+    if evidence == "none":
         assert isinstance(rejected.value, ProviderEmbeddingInputRejected)
         assert rejected.value.code == "embedding.input_too_large"
-    assert rejected.value.status_code == 503
+    assert rejected.value.status_code == status
     respond.assert_called_once()
     assert waits == []
 
 
+@pytest.mark.parametrize(
+    ("status", "error", "empty_usage"),
+    [
+        (200, {"code": 503}, {"usage": None}),
+        (503, {"metadata": {"error_type": "provider_unavailable"}}, {}),
+        (402, {"metadata": {"reason": "in_flight_budget_exhausted"}}, {"usage": None}),
+    ],
+)
 def test_hosted_embedding_retries_empty_transient_response(
+    status: int,
+    error: dict[str, object],
+    empty_usage: dict[str, object],
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     waits: list[float] = []
@@ -3258,7 +3276,9 @@ def test_hosted_embedding_retries_empty_transient_response(
     respond = Mock(
         side_effect=[
             httpx.Response(
-                200, json={"error": {"code": 503}, "data": [], "usage": None}
+                status,
+                json={"id": "fixture", "error": error, "data": [], **empty_usage},
+                headers={"Retry-After": "1"},
             ),
             httpx.Response(
                 200,
