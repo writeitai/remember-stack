@@ -73,7 +73,7 @@ the exact aggregate `provider_cost_usd` alongside `embedding_cost_usd` and
 Bearer and the existing deployment meter token in
 `X-Remember-Meter-Authorization`. A document list with no provider calls
 reports `"0"`. An unresolved provider attempt leaves the aggregate absent and
-logs `read_provider_cost_unavailable`; the receiver can still use the embedding
+logs `read_provider_cost_unavailable`. The receiver can use the embedding
 operands on incumbent rates.
 
 The flag defaults to false and requires an HTTPS spend lease URL. Verify the
@@ -81,7 +81,8 @@ deployed receiver accepts both cost
 operands with the scoped meter credential before enabling it. Check the
 enabled sender across all managed read-serving generations before activating
 successor rates. A transport retry of the commit reuses the reservation and
-the identical body. A failed read releases its reservation.
+the identical body. The replay can finish in the spend worker after the
+middleware's response deadline. A failed read releases its reservation.
 
 ## Original retained-storage capture
 

@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import logging
 import re
-from time import monotonic
 from typing import Any
 from uuid import UUID
 
@@ -16,6 +15,7 @@ from rememberstack.model import SpendLeaseRefused
 from rememberstack.model import SpendLeaseUnavailable
 
 _logger = logging.getLogger(__name__)
+_MAX_EMBEDDING_TOKENS = 100_000_000
 
 
 class ControlPlaneSpendLease:
@@ -86,8 +86,11 @@ class ControlPlaneSpendLease:
             embedding_cost = read_cost.embedding_cost_usd
             if embedding_cost is None:
                 raise SpendLeaseUnavailable("invalid read embedding cost")
+            embedding_tokens = read_cost.tokens
+            if not 0 <= embedding_tokens <= _MAX_EMBEDDING_TOKENS:
+                raise SpendLeaseUnavailable("invalid read embedding tokens")
             payload["embedding_cost_usd"] = embedding_cost
-            payload["embedding_tokens"] = read_cost.tokens
+            payload["embedding_tokens"] = embedding_tokens
             if self._read_meter_token is not None:
                 provider_cost = read_cost.provider_cost_usd
                 if provider_cost is None:
@@ -133,11 +136,8 @@ class ControlPlaneSpendLease:
                 f"Bearer {meter_token.get_secret_value()}"
             )
         attempts = 2 if retry_transport else 1
-        deadline = monotonic() + self._timeout_s
+        timeout = self._timeout_s / attempts
         for attempt in range(attempts):
-            # Reserve part of the commit deadline for a replay after a read
-            # timeout, including when the receiver already settled the lease.
-            timeout = max(0.0, deadline - monotonic()) / (attempts - attempt)
             try:
                 response = self._client.post(
                     f"{self._base_url}{path}",
@@ -147,9 +147,10 @@ class ControlPlaneSpendLease:
                 )
                 break
             except httpx.TransportError as error:
-                # Read commits retry. A lost acknowledgement can be replayed
-                # against the same reservation, with the exact same evidence.
-                if attempt + 1 < attempts and monotonic() < deadline:
+                # The middleware bounds response wait separately. A commit
+                # that outlives that wait can still replay once with the
+                # same reservation, headers and body.
+                if attempt + 1 < attempts:
                     continue
                 detail = (
                     "spend lease timed out"

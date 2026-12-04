@@ -36,7 +36,7 @@ def _accounting_number(raw: str) -> Decimal | None:
         return None
 
 
-def _accounting_integer(raw: str) -> int | None:
+def provider_json_integer(raw: str) -> int | None:
     """Keep normal integers without losing the response to an unrelated large one."""
     try:
         return int(raw)
@@ -48,7 +48,7 @@ def provider_accounting_json(response: httpx.Response) -> object:
     """Preserve decimal charges and reject JSON with ambiguous fields."""
     return response.json(
         parse_float=_accounting_number,
-        parse_int=_accounting_integer,
+        parse_int=provider_json_integer,
         object_pairs_hook=_unique_json_fields,
     )
 

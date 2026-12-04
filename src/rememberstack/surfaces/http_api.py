@@ -3434,7 +3434,7 @@ def _install_spend_lease(*, app: FastAPI) -> None:
                 )
             except (SpendLeaseRefused, SpendLeaseUnavailable) as error:
                 logger.error(
-                    "The spend lease could not be committed.",
+                    "The spend lease commit could not be confirmed.",
                     extra={
                         "error_code": "spend_lease_commit_failed",
                         "operation": operation_name,

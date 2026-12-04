@@ -887,6 +887,25 @@ def test_legacy_embedding_operand_keeps_its_original_decimal_range() -> None:
     )
 
 
+def test_read_commit_refuses_embedding_tokens_above_receiver_limit() -> None:
+    lease, requests, _ = _read_wire()
+    read = ReadEmbeddingCost()
+    read.add(
+        usage=ProviderCallUsage(
+            model_name="embed",
+            tokens_in=100_000_001,
+            tokens_out=0,
+            cost_usd=Decimal("0.001"),
+            latency_ms=1,
+        )
+    )
+    with pytest.raises(SpendLeaseUnavailable, match="invalid read embedding tokens"):
+        lease.commit(
+            authorization=f"Bearer {_SECRET}", reservation_id=uuid4(), read_cost=read
+        )
+    assert requests == []
+
+
 @pytest.mark.parametrize(
     ("raw", "expected"),
     [
@@ -1101,22 +1120,23 @@ def test_embedding_only_wire_preserves_raw_decimal_and_replays_lost_commit() -> 
     assert len(committed) == 1
 
 
-def test_read_commit_retains_time_to_replay_after_ack_timeout(
+def test_read_commit_replays_after_the_middleware_deadline(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    now = 100.0
+    reservation = uuid4()
     requested: list[httpx.Request] = []
-    monkeypatch.setattr(
-        "rememberstack.adapters.selfhost.control_plane_spend_lease.monotonic",
-        lambda: now,
-    )
+    allow_timeout = threading.Event()
+    replayed = threading.Event()
+    monkeypatch.setattr("rememberstack.surfaces.http_api._SPEND_CALL_TIMEOUT_S", 0.25)
 
     def handle(request: httpx.Request) -> httpx.Response:
-        nonlocal now
+        if request.url.path.endswith("/reserve"):
+            return httpx.Response(200, json={"reservation_id": str(reservation)})
         requested.append(request)
         if len(requested) == 1:
-            now += request.extensions["timeout"]["read"]
+            assert allow_timeout.wait(timeout=5)
             raise httpx.ReadTimeout("fixture lost acknowledgement", request=request)
+        replayed.set()
         return httpx.Response(200, json={})
 
     lease = ControlPlaneSpendLease(
@@ -1124,11 +1144,15 @@ def test_read_commit_retains_time_to_replay_after_ack_timeout(
         read_meter_token=SecretStr(_METER_TOKEN),
         transport=httpx.MockTransport(handle),
     )
-    lease.commit(
-        authorization=f"Bearer {_SECRET}",
-        reservation_id=uuid4(),
-        read_cost=ReadEmbeddingCost(),
-    )
+    client = _documents_app(lease=lease, inventory=_EmptyInventory())
+    try:
+        response = client.get(
+            "/documents", headers={"Authorization": f"Bearer {_SECRET}"}
+        )
+    finally:
+        allow_timeout.set()
+    assert response.status_code == 200
+    assert replayed.wait(timeout=5)
     first, replay = requested
     assert first.extensions["timeout"]["read"] == 2.5
     assert replay.extensions["timeout"]["read"] == 2.5
@@ -1304,14 +1328,16 @@ def test_read_totals_include_a_billed_attempt_with_unusable_output() -> None:
     _assert_read_wire(requests[-1], embedding="0.03", tokens=9, aggregate="0.03")
 
 
-def test_extreme_unused_json_number_does_not_hide_exact_accounting() -> None:
+@pytest.mark.parametrize("unused", [b"1e" + b"9" * 24, b"9" * 5000])
+def test_extreme_unused_json_number_does_not_hide_exact_accounting(
+    unused: bytes,
+) -> None:
     def handle(request: httpx.Request) -> httpx.Response:
         response = _provider_response(
             path=request.url.path, cost="0.001", model="embed"
         )
-        # An unused field exceeds Decimal's exponent range. Only the exact
-        # usage fields need decoding for the attestation.
-        extension = b', "ignored": 1e' + b"9" * 24 + b"}"
+        # The provider's unused field exceeds Decimal's or int's input range.
+        extension = b', "ignored": ' + unused + b"}"
         return httpx.Response(200, content=response.content[:-1] + extension)
 
     lease, requests, _ = _read_wire()

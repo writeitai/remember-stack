@@ -32,6 +32,7 @@ from rememberstack.adapters.generation_recorder import GenerationRecorder
 from rememberstack.adapters.provider_identity import native_provider_id
 from rememberstack.adapters.provider_identity import provider_accounting_json
 from rememberstack.adapters.provider_identity import provider_decimal
+from rememberstack.adapters.provider_identity import provider_json_integer
 from rememberstack.core.hosted_embedding_ceiling import HOSTED_EMBEDDING_MODEL
 from rememberstack.core.hosted_embedding_ceiling import HOSTED_EMBEDDING_PROVIDER
 from rememberstack.model import EmbeddingRequest
@@ -1425,7 +1426,7 @@ def _success_body(
     body: object = None
     decode_failure: str | None = None
     try:
-        body = response.json()
+        body = response.json(parse_int=provider_json_integer)
     except json.JSONDecodeError as error:
         decode_failure = f"decode_error={error.msg!r}, decode_pos={error.pos}"
     except ValueError:
