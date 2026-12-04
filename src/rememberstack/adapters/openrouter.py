@@ -30,6 +30,8 @@ from pydantic_settings import SettingsConfigDict
 from rememberstack.adapters.generation_recorder import GenerationOutcome
 from rememberstack.adapters.generation_recorder import GenerationRecord
 from rememberstack.adapters.generation_recorder import GenerationRecorder
+from rememberstack.adapters.provider_identity import native_provider_id
+from rememberstack.adapters.provider_identity import provider_accounting_json
 from rememberstack.core.hosted_embedding_ceiling import HOSTED_EMBEDDING_MODEL
 from rememberstack.core.hosted_embedding_ceiling import HOSTED_EMBEDDING_PROVIDER
 from rememberstack.model import EmbeddingRequest
@@ -45,6 +47,7 @@ from rememberstack.model import record_embedding_usage
 from rememberstack.model import StructuredResponseModel
 from rememberstack.model.model_provider import EmbeddingRejectionCode
 from rememberstack.model.model_provider import ProviderEmbeddingInputRejected
+from rememberstack.model.provider_cost import issue_provider_call
 
 ResponseT = TypeVar("ResponseT", bound=StructuredResponseModel)
 
@@ -408,6 +411,14 @@ class OpenRouterInvalidResponseError(
     OpenRouterProviderError, ProviderInvalidResponseError
 ):
     """OpenRouter completed a generation without a schema-valid output."""
+
+
+class _AccountedCompletion(dict[str, Any]):
+    """Keep the original response fields and an already verified usage result."""
+
+    def __init__(self, *, body: dict[str, Any], usage: ProviderCallUsage) -> None:
+        super().__init__(body)
+        self.usage = usage
 
 
 class OpenRouterModelProvider:
@@ -944,6 +955,8 @@ class OpenRouterModelProvider:
         self, *, body: dict[str, Any], started_ns: int
     ) -> ProviderCallUsage:
         """Use inline accounting, or recover it by the existing generation id."""
+        if isinstance(body, _AccountedCompletion):
+            return body.usage
         try:
             return recover_completion_usage(
                 body=body, started_ns=started_ns, fetch_generation=self._get_generation
@@ -1213,7 +1226,45 @@ class OpenRouterModelProvider:
 
     def _post_once(self, *, path: str, payload: dict[str, object]) -> httpx.Response:
         """POST once and return the raw response for the caller to classify."""
-        return self._client.post(path, json=payload)
+        started_ns = time.monotonic_ns()
+        call = issue_provider_call(provider="openrouter", model=str(payload["model"]))
+        response = self._client.post(path, json=payload)
+        if call is None:
+            return response
+        try:
+            body = provider_accounting_json(response)
+        except ValueError:
+            return response
+        if not isinstance(body, dict):
+            return response
+        if explicit_unbilled_rejection(response=response, body=body):
+            call.unbilled()
+            return response
+        native_id = native_provider_id(body=body, response=response)
+        if native_id is None:
+            return response
+        if path == "/chat/completions" and response.is_success:
+            if "error" in body and _retryable_upstream_error(response=response):
+                # Retry policy can recognize a capacity error with incomplete
+                # evidence. Only definitive evidence above closes its slot.
+                return response
+            usage = self._completion_usage(
+                body=dict(body, id=native_id), started_ns=started_ns
+            )
+        elif isinstance(body.get("usage"), dict):
+            try:
+                usage = _usage(
+                    body=body,
+                    latency_ms=(time.monotonic_ns() - started_ns) // 1_000_000,
+                )
+            except ProviderAccountingError:  # error-contract: expected incomplete evidence; the caller classifies the response with the slot unresolved
+                return response
+        else:
+            return response
+        call.record(native_id=native_id, cost_usd=usage.cost_usd)
+        if path == "/chat/completions" and response.is_success:
+            response.extensions["rememberstack.accounted_completion"] = usage
+        return response
 
     def _get_generation(self, *, generation_id: str) -> dict[str, Any]:
         """Fetch metadata for one already-created generation without its content."""
@@ -1378,7 +1429,12 @@ def _success_body(
             provider_host=provider_host,
             status_code=response.status_code,
         )
-    return body
+    usage = response.extensions.get("rememberstack.accounted_completion")
+    return (
+        _AccountedCompletion(body=body, usage=usage)
+        if isinstance(usage, ProviderCallUsage)
+        else body
+    )
 
 
 def _in_flight_budget_retry_after(
@@ -1471,6 +1527,44 @@ def unbilled_capacity_rejection(*, response: httpx.Response) -> bool:
         # preserve choices/usage as a strict boundary against replaying output.
         return True
     return "id" not in body and response.status_code in (429, 503)
+
+
+def explicit_unbilled_rejection(
+    *, response: httpx.Response, body: dict[str, Any]
+) -> bool:
+    """A status alone cannot establish that an issued request incurred no cost."""
+    if any(key in body for key in ("usage", "choices", "data", "answers")):
+        return False
+    if ("id" in body or response.headers.get_list("x-generation-id")) and (
+        native_provider_id(body=body, response=response) is None
+    ):
+        return False
+    error = body.get("error")
+    if not isinstance(error, dict):
+        return False
+    metadata = error.get("metadata")
+    if not isinstance(metadata, dict):
+        return False
+    code = str(error.get("code"))
+    if response.status_code != 200:
+        status = str(response.status_code)
+        if "code" in error and code != status:
+            return False
+        code = status
+    if code == "402" and metadata.get("reason") == "in_flight_budget_exhausted":
+        return True
+    if (
+        code == "429"
+        and metadata.get("limit_source") == "openrouter_free_tier_per_minute"
+        and "id" not in body
+        and not response.headers.get_list("x-generation-id")
+    ):
+        # The gateway identifies its own limiter before provider routing.
+        return True
+    return (
+        code in {str(value) for value in _TRANSIENT_UPSTREAM_CODES}
+        and metadata.get("error_type") == "provider_unavailable"
+    )
 
 
 def _retryable_upstream_error(
@@ -1856,7 +1950,7 @@ def read_generation_metadata(
             status_code=response.status_code,
         )
     try:
-        body = response.json()
+        body = provider_accounting_json(response)
     except ValueError as error:
         raise OpenRouterProviderError(
             "OpenRouter /generation returned non-JSON metadata"

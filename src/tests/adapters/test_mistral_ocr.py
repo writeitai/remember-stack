@@ -13,6 +13,7 @@ import random
 import string
 from typing import Any
 from typing import cast
+from unittest.mock import Mock
 
 import httpx
 import pytest
@@ -29,6 +30,7 @@ from rememberstack.model import ConversionResult
 from rememberstack.model import ConverterLaneError
 from rememberstack.model import ProviderCallError
 from rememberstack.model.metering import ManagedPdfMeterProfile
+from rememberstack.model.provider_cost import ProviderCostEvidenceRejected
 from tests.adapters.test_document_family_converters import _pdf
 
 _PNG_BYTES = b"\x89PNG-fake-payload"
@@ -349,6 +351,51 @@ def test_managed_pdf_response_cap_preserves_landed_provider_cost() -> None:
     assert len(calls) == 1
     assert not failure.value.retryable
     assert failure.value.usage_events[0].usage.cost_usd == Decimal("0.002")
+
+
+@pytest.mark.parametrize("evidence", ["valid", "oversize", "wrong-tariff"])
+def test_managed_pdf_error_preserves_exact_usage_within_the_response_cap(
+    monkeypatch: pytest.MonkeyPatch, evidence: str
+) -> None:
+    call = Mock()
+    rejected = ProviderCostEvidenceRejected("wrong serving model")
+    if evidence == "wrong-tariff":
+        call.record.side_effect = rejected
+    monkeypatch.setattr(
+        "rememberstack.adapters.converters.mistral_ocr.issue_provider_call",
+        Mock(return_value=call),
+    )
+    body = {
+        "model": "mistral-ocr-2508",
+        "usage_info": {"pages_processed": 1},
+        "message": "source text" * (513 if evidence == "oversize" else 1),
+    }
+    converter = _converter(
+        httpx.MockTransport(
+            lambda _: httpx.Response(503, json=body, headers={"x-request-id": "ocr-1"})
+        ),
+        managed_pdf_profile=ManagedPdfMeterProfile(
+            max_source_bytes=100_000,
+            max_pages=2,
+            max_tokens_per_page=32,
+            max_ocr_response_bytes=512,
+        ),
+    )
+    with pytest.raises(MistralOcrProviderError, match="503") as failure:
+        converter.convert(
+            content=_pdf(pages=["text layer", None]), mime="application/pdf"
+        )
+    assert "source text" not in str(failure.value)
+    assert failure.value.__cause__ is (rejected if evidence == "wrong-tariff" else None)
+    if evidence == "oversize":
+        call.record.assert_not_called()
+    else:
+        call.record.assert_called_once_with(
+            native_id="ocr-1",
+            cost_usd=Decimal(0),
+            billable_units=1,
+            serving_model="mistral-ocr-2508",
+        )
 
 
 def test_missing_pdf_ocr_page_is_typed_and_preserves_metered_usage() -> None:

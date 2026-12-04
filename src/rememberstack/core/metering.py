@@ -30,6 +30,7 @@ from typing import Final
 from rememberstack.model.metering import CostClass
 from rememberstack.model.metering import ManagedDocumentVersionOutcomeV4
 from rememberstack.model.metering import ManagedIngestMeasurementV4
+from rememberstack.model.metering import ProviderCostAttestation
 
 METERING_CLASSIFIER_VERSION: Final = "route-cost-class-v2"
 """Pins the route → cost-class table below."""
@@ -113,3 +114,13 @@ def v4_receipt_digest(
 ) -> str:
     """Pin the exact authenticated v4 body by plain SHA-256."""
     return hashlib.sha256(canonical_v4_receipt_bytes(receipt=receipt)).hexdigest()
+
+
+def canonical_cost_attestation(*, evidence: ProviderCostAttestation) -> bytes:
+    """Render the receiver's exact ASCII JSON wire representation."""
+    return json.dumps(
+        evidence.model_dump(mode="json"),
+        ensure_ascii=True,
+        sort_keys=True,
+        separators=(",", ":"),
+    ).encode("ascii")

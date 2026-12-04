@@ -10,7 +10,9 @@ from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from dataclasses import field
 from dataclasses import replace
+from decimal import Decimal
 from functools import partial
+import hashlib
 import json
 import logging
 from pathlib import Path
@@ -60,6 +62,7 @@ from rememberstack.model import EmbeddingRequest
 from rememberstack.model import ObjectStoreUnavailableError
 from rememberstack.model import PipelineStage
 from rememberstack.model.metering import ManagedPdfMeterProfile
+from rememberstack.model.provider_cost import SupplierTariff
 from rememberstack.ports.auth import AuthPerimeterPort
 from rememberstack.ports.model_provider import ModelProviderPort
 from rememberstack.ports.p1_index import P1_VECTOR_DIMENSIONS
@@ -289,6 +292,9 @@ class SelfHostSettings(BaseSettings):
     require_metering: bool = False
     meter_receipt_version: Literal["v3", "v4"] = "v3"
     meter_pdf_token_profile: Annotated[ManagedPdfMeterProfile | None, NoDecode] = None
+    meter_supplier_tariffs: Annotated[tuple[SupplierTariff, ...] | None, NoDecode] = (
+        None
+    )
     meter_receipt_timeout_s: float = Field(default=10.0, gt=0, le=60)
     meter_receipt_poll_s: float = Field(default=2.0, gt=0, le=300)
     graph_pool_size: int = Field(default=4, ge=1, le=32)
@@ -365,6 +371,16 @@ class SelfHostSettings(BaseSettings):
         ):
             raise ValueError(
                 "meter_pdf_token_profile requires meter_receipt_version v4"
+            )
+        tariffs = self.meter_supplier_tariffs
+        if tariffs is not None and (
+            self.meter_receipt_version != "v4"
+            or len(tariffs) > 32
+            or len({(tariff.provider, tariff.model, tariff.unit) for tariff in tariffs})
+            != len(tariffs)
+        ):
+            raise ValueError(
+                "meter_supplier_tariffs requires v4 and at most 32 distinct bindings"
             )
         if token is not None and not token.startswith("umc_mi_"):
             raise ValueError("meter_ingest_token must use the umc_mi_ prefix")
@@ -484,12 +500,12 @@ class SelfHostSettings(BaseSettings):
         """Treat an empty Compose interpolation as the default v3."""
         return "v3" if isinstance(value, str) and not value.strip() else value
 
-    @field_validator("meter_pdf_token_profile", mode="before")
+    @field_validator("meter_pdf_token_profile", "meter_supplier_tariffs", mode="before")
     @classmethod
     def _parse_meter_pdf_token_profile(cls, value: object) -> object:
         """Decode only a supplied operator profile, including Compose env values."""
         if isinstance(value, str):
-            return json.loads(value) if value.strip() else None
+            return json.loads(value, parse_float=Decimal) if value.strip() else None
         return value
 
     @field_validator("meter_org_id", "meter_project_id", mode="before")
@@ -1028,6 +1044,13 @@ class SelfHostProfile:
         self._model_provider_settings = model_provider_settings
         self._work_ledger_settings = work_ledger_settings or WorkLedgerSettings()
         self._conversion_routes = conversion_routes
+        if settings.meter_supplier_tariffs is not None and (
+            not isinstance(model_provider, OpenRouterModelProvider)
+            or conversion_routes is not None
+        ):
+            raise ConfigurationError(
+                "provider cost evidence requires instrumented model and converter bindings"
+            )
         self._corpus_caches = corpus_caches
         self._k_git = k_git
         self._systemone_settings: TypeSafeSettings | None = None
@@ -1083,6 +1106,13 @@ class SelfHostProfile:
                 )
             self._systemone_settings = systemone_settings
             self._systemone_openrouter = openrouter
+            if (
+                settings.meter_supplier_tariffs is not None
+                and systemone_settings.backup != "none"
+            ):
+                raise ConfigurationError(
+                    "provider cost evidence requires an instrumented Jev route"
+                )
 
     def _checked_fact_settings(self) -> FactAdjudicationSettings:
         """The fact-adjudication settings checked when the profile was built.
@@ -1659,7 +1689,55 @@ class SelfHostProfile:
             project_id=self._settings.meter_project_id,
             identity_key=self._settings.meter_identity_key,
             pdf_token_profile=self._settings.meter_pdf_token_profile,
+            provider_cost_tariffs=self._settings.meter_supplier_tariffs,
+            provider_dispatch_profile=self._provider_dispatch_profile(),
         )
+
+    def _provider_dispatch_profile(self) -> str | None:
+        """Pin the non-secret paid request settings used by the composed workers."""
+        if self._settings.meter_supplier_tariffs is None:
+            return None
+        from rememberstack.adapters.converters.mistral_ocr import MistralOcrSettings
+        from rememberstack.spine import ObservationSettings
+        from rememberstack.workers import E1Settings
+        from rememberstack.workers import E2Settings
+        from rememberstack.workers import E3Settings
+        from rememberstack.workers import P1Settings
+        from rememberstack.workers import RoleSettings
+        from rememberstack.workers import SkeletonCheckSettings
+        from rememberstack.workers import StructurerSettings
+        from rememberstack.workers import SummarySettings
+
+        assert isinstance(self._model_provider, OpenRouterModelProvider)
+        settings = (
+            self._model_provider._settings,  # noqa: SLF001 - use the actual adapter binding
+            MistralOcrSettings(api_key=SecretStr("profile-fingerprint")),
+            self._systemone_settings,
+            self._fact_settings,
+            self._work_ledger_settings,
+            E1Settings(),
+            E2Settings(),
+            E3Settings(),
+            ObservationSettings(),
+            P1Settings(),
+            RoleSettings(),
+            SkeletonCheckSettings(),
+            StructurerSettings(),
+            SummarySettings(),
+        )
+        pins: dict[str, object] = {
+            type(binding).__name__: binding.model_dump(
+                mode="json", exclude={"api_key", "invalid_completion_capture_dir"}
+            )
+            for binding in settings
+            if binding is not None
+        }
+        pins["components"] = _expected_components()
+        return hashlib.sha256(
+            json.dumps(
+                pins, sort_keys=True, separators=(",", ":"), ensure_ascii=True
+            ).encode("ascii")
+        ).hexdigest()
 
     def meter_catalog(self):  # noqa: ANN202
         """Compose the durable local outbox with its authenticated CP adapter."""
@@ -1670,12 +1748,16 @@ class SelfHostProfile:
         settings = self._settings
         if settings.meter_ingest_url is None or settings.meter_ingest_token is None:
             raise RuntimeError("managed metering is not configured")
+        receipts = ControlPlaneMeterReceipts(
+            base_url=settings.meter_ingest_url,
+            token=settings.meter_ingest_token,
+            timeout_s=settings.meter_receipt_timeout_s,
+        )
         return ManagedMeterCatalog(
             engine=self._engine,
-            receipts=ControlPlaneMeterReceipts(
-                base_url=settings.meter_ingest_url,
-                token=settings.meter_ingest_token,
-                timeout_s=settings.meter_receipt_timeout_s,
+            receipts=receipts,
+            deliver_provider_cost=lambda evidence: receipts.acknowledge_provider_cost(
+                evidence=evidence
             ),
             readiness=PipelineReadinessCatalog(
                 engine=self._engine,
@@ -1692,11 +1774,12 @@ class SelfHostProfile:
             result = catalog.drain_once(limit=limit)
             _logger.info(
                 "managed meter drain measurements_accepted=%s parked=%s "
-                "outcomes_created=%s outcomes_accepted=%s",
+                "outcomes_created=%s outcomes_accepted=%s costs_accepted=%s",
                 result.measurements_accepted,
                 result.measurements_parked,
                 result.outcomes_created,
                 result.outcomes_accepted,
+                result.costs_accepted,
             )
             if once:
                 return
@@ -1794,6 +1877,7 @@ class SelfHostProfile:
         from rememberstack.adapters.selfhost import FanoutTelemetry
         from rememberstack.adapters.selfhost import JsonLineTelemetry
         from rememberstack.spine import WorkLedger
+        from rememberstack.spine.provider_cost import dispatch_for_work
         from rememberstack.workers import HandlerRegistry
         from rememberstack.workers import Worker
 
@@ -1807,11 +1891,21 @@ class SelfHostProfile:
             if self._error_telemetry is None
             else FanoutTelemetry(sinks=(local_telemetry, self._error_telemetry))
         )
+        dispatch_profile = self._provider_dispatch_profile()
         return Worker(
             ledger=ledger,
             registry=registry,
             queue=self._queue(ledger=ledger),
             telemetry=telemetry,
+            provider_dispatch=lambda work: dispatch_for_work(
+                engine=self._engine,
+                work=work,
+                enabled=(
+                    self._settings.meter_receipt_version == "v4"
+                    and self._settings.meter_supplier_tariffs is not None
+                ),
+                dispatch_profile=dispatch_profile,
+            ),
         )
 
     def run_worker(self, *, worker_class: str, concurrency: int) -> None:

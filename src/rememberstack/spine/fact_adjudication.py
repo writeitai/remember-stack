@@ -41,12 +41,19 @@ from rememberstack.spine.fact_applications import application_block
 from rememberstack.spine.fact_applications import ApplicationInputChanged
 from rememberstack.spine.fact_applications import canonical_json
 from rememberstack.spine.fact_applications import FactApplicationCatalog
+from rememberstack.spine.fact_applications import FactApplicationStreamBlocked
 from rememberstack.spine.fact_applications import PreparedApplication
 from rememberstack.spine.fact_applications import snapshot_hash
 from rememberstack.spine.period_adjudication import share_period_fence_on
 from rememberstack.spine.period_adjudication import store_period_bases_on
 from rememberstack.spine.period_adjudication import verified_period_bases_on
 from rememberstack.spine.period_adjudication import watch_periods_on
+from rememberstack.spine.provider_cost import ApplicationQuoteEnded
+from rememberstack.spine.provider_cost import attribute_application
+from rememberstack.spine.provider_cost import lock_application_attempt_on
+from rememberstack.spine.provider_cost import lock_fact_projection_inputs_on
+from rememberstack.spine.provider_cost import require_application_authority_on
+from rememberstack.spine.provider_cost import require_current_provider_quote
 
 _logger = logging.getLogger(__name__)
 
@@ -301,40 +308,51 @@ class FactAdjudicator:
         """
         results: list[UUID] = []
         while True:
-            prepared = self.prepare(
-                deployment_id=deployment_id, subject_entity_id=subject_entity_id
-            )
-            if prepared is None:
-                return tuple(results)
-            if prepared.decision is None:
-                presentation, mapping = project_concise_inputs(snapshot=prepared.inputs)
-                if self._settings.engine == "jev":
-                    decision = self._adjudicate_jev(
-                        prepared=prepared,
-                        presentation=presentation,
-                        mapping=mapping,
-                        meter=meter,
-                        call_key=call_key,
-                    )
-                else:
-                    decision = self._adjudicate_prompt(
-                        prepared=prepared,
-                        presentation=presentation,
-                        mapping=mapping,
-                        meter=meter,
-                        call_key=call_key,
-                    )
-                published = self._catalog.publish_decision(
-                    deployment_id=deployment_id, prepared=prepared, decision=decision
+            try:
+                prepared = self.prepare(
+                    deployment_id=deployment_id, subject_entity_id=subject_entity_id
                 )
-                if not published:
-                    continue
-            result = self.apply(
-                deployment_id=deployment_id,
-                subject_entity_id=subject_entity_id,
-                application_id=prepared.application_id,
-                lane=lane,
-            )
+            except FactApplicationStreamBlocked:
+                require_current_provider_quote()
+                raise
+            if prepared is None:
+                require_current_provider_quote()
+                return tuple(results)
+            try:
+                if prepared.decision is None:
+                    presentation, mapping = project_concise_inputs(
+                        snapshot=prepared.inputs
+                    )
+                    adjudicate = (
+                        self._adjudicate_jev
+                        if self._settings.engine == "jev"
+                        else self._adjudicate_prompt
+                    )
+                    with attribute_application(application_id=prepared.application_id):
+                        decision = adjudicate(
+                            prepared=prepared,
+                            presentation=presentation,
+                            mapping=mapping,
+                            meter=meter,
+                            call_key=call_key,
+                        )
+                    published = self._catalog.publish_decision(
+                        deployment_id=deployment_id,
+                        prepared=prepared,
+                        decision=decision,
+                    )
+                    if not published:
+                        continue
+                result = self.apply(
+                    deployment_id=deployment_id,
+                    subject_entity_id=subject_entity_id,
+                    application_id=prepared.application_id,
+                    lane=lane,
+                )
+            except (
+                ApplicationQuoteEnded
+            ):  # error-contract: expected retired stream head
+                continue
             if result is not None:
                 results.append(UUID(result["fact_id"]))
 
@@ -687,6 +705,7 @@ class FactAdjudicator:
                 members=members,
                 normalizer_version=FACT_NORMALIZER_VERSION,
                 adjudicator_versions=(active_rel, active_obs),
+                defer_blocked=True,
             )
             if app is None:
                 return None
@@ -814,6 +833,7 @@ class FactAdjudicator:
                         "applied receipt has no aggregate evidence for its current support"
                     )
                 return dict(receipt["result"])
+            lock_application_attempt_on(connection=connection)
             app = self._catalog.admit_head(
                 connection=connection,
                 deployment_id=deployment_id,
@@ -825,6 +845,15 @@ class FactAdjudicator:
                 return None
             if app["decision"] is None:
                 return None
+            prepared_inputs = app["prepared"]
+            lock_fact_projection_inputs_on(
+                connection=connection,
+                deployment_id=deployment_id,
+                snapshot=prepared_inputs,
+            )
+            require_application_authority_on(
+                connection=connection, application_id=application_id
+            )
             # D140 §8.2: from the final input validation through commit, no
             # lineage fan-out can read stored period bases (they would be stale)
             share_period_fence_on(connection=connection, deployment_id=deployment_id)

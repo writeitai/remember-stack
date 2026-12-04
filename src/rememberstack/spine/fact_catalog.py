@@ -21,6 +21,8 @@ from rememberstack.model import RelationUpsert
 from rememberstack.model.fact_windows import FactWindow
 from rememberstack.ports.p1_index import FACT_INPUT_POLICY
 from rememberstack.spine.fact_applications import FactApplicationCatalog
+from rememberstack.spine.provider_cost import fact_projection_lock_keys
+from rememberstack.spine.provider_cost import FACT_PROJECTION_REVISION
 
 OTHER_PREDICATE_GRAMMAR: Final = re.compile(r"other:[a-z][a-z0-9_]{1,40}")
 """The D5 escape-value grammar: short snake_case behind the other: prefix."""
@@ -79,12 +81,10 @@ class FactCatalog:
         A waiter rechecks eligibility after acquisition, so already embedded
         facts do not cause another paid call. Independent facts use other keys.
         """
-        keys = sorted(
-            {f"{deployment_id}:label-fact:relation:{item}" for item in relation_ids}
-            | {
-                f"{deployment_id}:label-fact:observation:{item}"
-                for item in observation_ids
-            }
+        keys = fact_projection_lock_keys(
+            deployment_id=deployment_id,
+            relation_ids=relation_ids,
+            observation_ids=observation_ids,
         )
         if not keys:
             yield
@@ -104,6 +104,40 @@ class FactCatalog:
                 if not connection.invalidated:
                     for key in reversed(attempted):
                         connection.execute(_RELEASE_LABEL_LOCK, {"key": key})
+
+    def projection_batch(
+        self,
+        *,
+        deployment_id: UUID,
+        application_id: UUID | None,
+        owned_only: bool,
+        relation_ids: tuple[UUID, ...],
+        observation_ids: tuple[UUID, ...],
+    ) -> tuple[tuple[UUID, ...], tuple[UUID, ...]]:
+        """Choose current work under the shared label lock before opening paid slots."""
+        with self._engine.connect() as connection:
+            owners = {
+                (row["kind"], row["fact_id"]): row["application_id"]
+                for row in connection.execute(
+                    _ACTIVE_PROJECTION_OWNERS,
+                    {
+                        "deployment_id": deployment_id,
+                        "relation_ids": list(relation_ids),
+                        "observation_ids": list(observation_ids),
+                    },
+                ).mappings()
+            }
+
+        def eligible(kind: str, fact_id: UUID) -> bool:
+            owner = owners.get((kind, fact_id))
+            if owner is None:
+                return not owned_only
+            return owner == application_id
+
+        return (
+            tuple(item for item in relation_ids if eligible("relation", item)),
+            tuple(item for item in observation_ids if eligible("observation", item)),
+        )
 
     def application_changes(
         self, *, deployment_id: UUID, application_id: UUID
@@ -631,6 +665,28 @@ _SELECT_RELATIONS_FOR_LABELING = text(
     ORDER BY r.created_at, r.relation_id
     """
 )
+
+_ACTIVE_PROJECTION_OWNERS = text(f"""
+    WITH wanted AS (
+        SELECT 'relation' AS kind, relation_id AS fact_id,
+               {FACT_PROJECTION_REVISION} AS digest
+        FROM relations fact WHERE deployment_id=:deployment_id AND relation_id=ANY(:relation_ids)
+        UNION ALL
+        SELECT 'observation', observation_id, {FACT_PROJECTION_REVISION}
+        FROM observations fact
+        WHERE deployment_id=:deployment_id AND observation_id=ANY(:observation_ids)
+    )
+    SELECT revision.kind, revision.fact_id, revision.application_id
+    FROM wanted
+    JOIN managed_provider_projection_facts revision USING (kind,fact_id)
+    WHERE revision.deployment_id=:deployment_id AND revision.revision_digest=wanted.digest
+      AND EXISTS (
+          SELECT 1 FROM processing_state work
+          WHERE work.deployment_id=:deployment_id AND work.target_kind='fact_application'
+            AND work.target_id=revision.application_id AND work.stage='label_relation'
+            AND work.status NOT IN ('succeeded','skipped','dead_letter')
+      )
+""")
 
 _ACQUIRE_LABEL_LOCK = text("SELECT pg_advisory_lock(hashtextextended(:key, 0))")
 _RELEASE_LABEL_LOCK = text("SELECT pg_advisory_unlock(hashtextextended(:key, 0))")

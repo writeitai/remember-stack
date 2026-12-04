@@ -10,12 +10,14 @@ acknowledged.
 from __future__ import annotations
 
 import base64
+from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import datetime
 from datetime import timedelta
 from datetime import timezone
 import hashlib
 import hmac
+import json
 import logging
 from typing import Any
 from typing import Literal
@@ -26,6 +28,7 @@ from sqlalchemy.engine import Connection
 from sqlalchemy.engine import Engine
 
 from rememberstack.core.metering import v4_receipt_digest
+from rememberstack.model import PipelineStage
 from rememberstack.model import ReadinessRequirements
 from rememberstack.model.client import ProcessingLayer
 from rememberstack.model.metering import EVIDENCE_UNIT
@@ -42,10 +45,18 @@ from rememberstack.model.metering import MeterReceiptConflict
 from rememberstack.model.metering import MeterReceiptUnauthorized
 from rememberstack.model.metering import MeterReceiptUnavailable
 from rememberstack.model.metering import OutcomeReceipt
+from rememberstack.model.metering import ProviderCostAttestation
 from rememberstack.model.processing_layers import profile_layers
 from rememberstack.ports.metering import MeterReceiptPort
 from rememberstack.spine.processing_layers import layer_configuration_on
+from rememberstack.spine.provider_cost import close_ready_provider_costs
+from rememberstack.spine.provider_cost import lock_projection_dependencies_on
+from rememberstack.spine.provider_cost import lock_source_status_on
+from rememberstack.spine.provider_cost import managed_projection_statuses_on
+from rememberstack.spine.provider_cost import provider_projections_on
+from rememberstack.spine.provider_cost import seal_provider_cost_on
 from rememberstack.spine.readiness import PipelineReadinessCatalog
+from rememberstack.spine.work_ledger import recover_shared_normalizations
 from rememberstack.spine.work_ledger import release_admission_on
 
 _logger = logging.getLogger(__name__)
@@ -59,6 +70,7 @@ class MeterDrainResult:
     measurements_parked: int = 0
     outcomes_created: int = 0
     outcomes_accepted: int = 0
+    costs_accepted: int = 0
 
 
 def record_managed_measurement_on(
@@ -102,6 +114,17 @@ def record_managed_measurement_on(
         "measurement_algorithm_version": draft.measurement_algorithm_version,
         "processing_profile_id": draft.processing_profile_id,
         "measured_at": draft.measured_at,
+        "provider_dispatch_profile": draft.provider_dispatch_profile,
+        "provider_cost_tariffs": (
+            json.dumps(
+                [
+                    tariff.model_dump(mode="json")
+                    for tariff in draft.provider_cost_tariffs
+                ]
+            )
+            if draft.provider_cost_tariffs is not None
+            else None
+        ),
         "convert_component_version": convert_component_version,
         "lane": lane,
     }
@@ -129,9 +152,18 @@ def measurement_state_on(*, connection: Connection, version_id: UUID) -> str | N
     ).scalar_one_or_none()
 
 
+@dataclass(frozen=True, slots=True)
+class AcceptedTokenMeasurement:
+    """Stored conversion approval and whether the provider ledger covers it."""
+
+    measurement: ManagedIngestMeasurementV4
+    authorization: ManagedDispatchAuthorization
+    cost_scoped: bool
+
+
 def accepted_token_measurement_on(
     *, connection: Connection, version_id: UUID
-) -> tuple[ManagedIngestMeasurementV4, ManagedDispatchAuthorization] | None:
+) -> AcceptedTokenMeasurement | None:
     """Load the exact approved measurement and dispatch proof for v4 work."""
     row = (
         connection.execute(_ACCEPTED_TOKEN_MEASUREMENT, {"version_id": version_id})
@@ -140,9 +172,12 @@ def accepted_token_measurement_on(
     )
     if row is None:
         return None
-    return (
-        ManagedIngestMeasurementV4.model_validate(row["v4_measurement"]),
-        ManagedDispatchAuthorization.model_validate(row["v4_dispatch_authorization"]),
+    return AcceptedTokenMeasurement(
+        measurement=ManagedIngestMeasurementV4.model_validate(row["v4_measurement"]),
+        authorization=ManagedDispatchAuthorization.model_validate(
+            row["v4_dispatch_authorization"]
+        ),
+        cost_scoped=row["cost_scoped"],
     )
 
 
@@ -168,11 +203,13 @@ class ManagedMeterCatalog:
         engine: Engine,
         receipts: MeterReceiptPort,
         readiness: PipelineReadinessCatalog,
+        deliver_provider_cost: Callable[[ProviderCostAttestation], None] | None = None,
     ) -> None:
         """Bind the spine, control-plane adapter, and exact profile readiness."""
         self._engine = engine
         self._receipts = receipts
         self._readiness = readiness
+        self._deliver_cost = deliver_provider_cost
 
     def drain_once(self, *, limit: int = 100) -> MeterDrainResult:
         """Run one bounded measurement, terminalization, and outcome replay pass."""
@@ -180,12 +217,16 @@ class ManagedMeterCatalog:
             raise ValueError("limit must be between 1 and 1000")
         accepted, parked = self._deliver_measurements(limit=limit)
         created = self._materialize_outcomes(limit=limit)
+        recover_shared_normalizations(engine=self._engine, limit=limit)
         outcomes = self._deliver_outcomes(limit=limit)
+        if self._deliver_cost is not None:
+            close_ready_provider_costs(engine=self._engine, limit=limit)
         return MeterDrainResult(
             measurements_accepted=accepted,
             measurements_parked=parked,
             outcomes_created=created,
             outcomes_accepted=outcomes,
+            costs_accepted=self._deliver_provider_costs(limit=limit),
         )
 
     def _deliver_measurements(self, *, limit: int) -> tuple[int, int]:
@@ -281,7 +322,7 @@ class ManagedMeterCatalog:
                     or current["version_status"] == "deleted"
                 ):
                     connection.execute(_ACCEPT_MEASUREMENT, acceptance)
-                    _insert_terminal_on(
+                    persist_managed_terminal_on(
                         connection=connection,
                         measurement_id=receipt.measurement_id,
                         version_id=str(current["version_id"]),
@@ -341,6 +382,8 @@ class ManagedMeterCatalog:
         for row in rows:
             deployment_id = UUID(str(row["deployment_id"]))
             version_id = UUID(str(row["version_id"]))
+            recheck_normalization = False
+            projection_failure_component = None
             if row["version_status"] in {"failed", "deleted"}:
                 outcome = "failed"
                 completed_at = datetime.now(timezone.utc)
@@ -368,7 +411,9 @@ class ManagedMeterCatalog:
                     discharged_as_skipped=False,
                 )
                 version = report.versions[0]
-                failed = any(stage.status == "dead_letter" for stage in version.stages)
+                failures = [
+                    stage for stage in version.stages if stage.status == "dead_letter"
+                ]
                 profile_changed = self._profile_unreachable(
                     deployment_id=deployment_id,
                     version_id=version_id,
@@ -379,7 +424,14 @@ class ManagedMeterCatalog:
                     completed_at = datetime.now(timezone.utc)
                     reason_code = "processing_profile_changed"
                     sequence = None
-                elif failed:
+                elif failures:
+                    if row["cost_scoped"] and len(failures) == 1:
+                        stage = failures[0]
+                        recheck_normalization = (
+                            stage.stage == PipelineStage.NORMALIZE_RELATIONS
+                        )
+                        if stage.stage == PipelineStage.LABEL_RELATION:
+                            projection_failure_component = stage.component_version
                     outcome = "failed"
                     completed_at = max(
                         (
@@ -409,7 +461,16 @@ class ManagedMeterCatalog:
                     )
                     continue
             with self._engine.begin() as connection:
-                created += _insert_terminal_on(
+                if (
+                    recheck_normalization
+                    and not self._readiness.normalization_failed_on(
+                        connection=connection,
+                        deployment_id=deployment_id,
+                        version_id=version_id,
+                    )
+                ):
+                    continue
+                created += persist_managed_terminal_on(
                     connection=connection,
                     measurement_id=UUID(str(row["measurement_id"])),
                     version_id=str(version_id),
@@ -417,6 +478,7 @@ class ManagedMeterCatalog:
                     completed_at=completed_at,
                     reason_code=reason_code,
                     sequence=sequence,
+                    projection_failure_component=projection_failure_component,
                 )
         return created
 
@@ -530,6 +592,65 @@ class ManagedMeterCatalog:
                     accepted += 1
         return accepted
 
+    def _deliver_provider_costs(self, *, limit: int) -> int:
+        """Only send proofs whose ordinary v4 outcomes are already acknowledged."""
+        deliver = self._deliver_cost
+        if deliver is None:
+            return 0
+        with self._engine.connect() as connection:
+            rows = (
+                connection.execute(_DUE_PROVIDER_COSTS, {"limit": limit})
+                .mappings()
+                .all()
+            )
+        accepted = 0
+        for row in rows:
+            measurement_id = row["measurement_id"]
+            state = "accepted"
+            try:
+                deliver(ProviderCostAttestation.model_validate_json(bytes(row["body"])))
+            except MeterReceiptUnauthorized:
+                state = "retry"
+                _logger.error(
+                    "managed provider cost proof credential refused",
+                    extra={
+                        "measurement_id": str(measurement_id),
+                        "error_code": "meter_receipt_unauthorized",
+                    },
+                )
+            except MeterReceiptConflict:
+                state = "rejected"
+                _logger.error(
+                    "managed provider cost proof rejected",
+                    extra={
+                        "measurement_id": str(measurement_id),
+                        "error_code": "provider_cost_proof_rejected",
+                    },
+                )
+            except MeterReceiptUnavailable:  # error-contract: expected retry
+                state = "retry"
+                _logger.warning(
+                    "managed provider cost proof deferred",
+                    extra={
+                        "measurement_id": str(measurement_id),
+                        "error_code": "provider_cost_proof_retry",
+                    },
+                )
+            with self._engine.begin() as connection:
+                result = connection.execute(
+                    _UPDATE_PROVIDER_COST,
+                    {
+                        "measurement_id": measurement_id,
+                        "state": state,
+                        "next_attempt_at": _next_attempt(
+                            attempts=row["delivery_attempts"]
+                        ),
+                    },
+                )
+                if state == "accepted":
+                    accepted += max(0, result.rowcount or 0)
+        return accepted
+
 
 def _next_attempt(*, attempts: int) -> datetime:
     """Return a bounded exponential replay time without random content metadata."""
@@ -568,7 +689,7 @@ def _dispatch_authorization(
     return authorization
 
 
-def _insert_terminal_on(
+def persist_managed_terminal_on(
     *,
     connection: Connection,
     measurement_id: UUID,
@@ -577,6 +698,7 @@ def _insert_terminal_on(
     completed_at: datetime,
     reason_code: str | None,
     sequence: int | None = None,
+    projection_failure_component: str | None = None,
 ) -> int:
     """Persist the original version's terminal body, once."""
     # Read the conversion proof after readiness. A due-list read can precede
@@ -588,7 +710,59 @@ def _insert_terminal_on(
         .mappings()
         .one()
     )
+    if outcome == "succeeded":
+        status = lock_source_status_on(
+            connection=connection,
+            deployment_id=proof["deployment_id"],
+            version_id=UUID(version_id),
+        )
+        if status is None:
+            return 0
+        if status in {"deleted", "failed"}:
+            outcome = "failed"
+            completed_at = datetime.now(timezone.utc)
+            reason_code = (
+                "source_forgotten"
+                if status == "deleted"
+                else "pipeline_terminal_failure"
+            )
+            sequence = None
+    if proof["provider_cost_tariffs"] is not None and (
+        outcome == "succeeded" or projection_failure_component is not None
+    ):
+        deployment_id = proof["deployment_id"]
+        lock_projection_dependencies_on(
+            connection=connection, deployment_id=deployment_id
+        )
+    if projection_failure_component is not None:
+        projection = managed_projection_statuses_on(
+            connection=connection,
+            deployment_id=proof["deployment_id"],
+            version_ids=(UUID(version_id),),
+        ).get(UUID(version_id))
+        if (projection is None or projection["status"] != "dead_letter") and not (
+            connection.execute(
+                _TERMINAL_VERSION_LABEL,
+                {
+                    "deployment_id": proof["deployment_id"],
+                    "version_id": version_id,
+                    "component_version": projection_failure_component,
+                },
+            ).scalar_one()
+        ):
+            return 0
+    if outcome == "succeeded" and proof["provider_cost_tariffs"] is not None:
+        projection_status, projection_finished = provider_projections_on(
+            connection=connection,
+            deployment_id=proof["deployment_id"],
+            measurement_id=measurement_id,
+        )
+        if projection_status != "complete":
+            return 0
+        if projection_finished is not None:
+            completed_at = max(completed_at, projection_finished)
     v4_outcome = None
+    measurement = None
     if proof["v4_measurement"] is not None:
         measurement = ManagedIngestMeasurementV4.model_validate(proof["v4_measurement"])
         final_tokens = proof["v4_final_tokens"]
@@ -610,7 +784,7 @@ def _insert_terminal_on(
             version_commit_sequence=sequence,
             final_tokens=final_tokens if outcome == "succeeded" else None,
             completed_pages=completed_pages if outcome == "succeeded" else None,
-        ).model_dump_json(exclude_none=True)
+        )
     result = connection.execute(
         _INSERT_OUTCOME,
         {
@@ -621,10 +795,29 @@ def _insert_terminal_on(
             "reason_code": reason_code,
             "profile_complete": outcome == "succeeded",
             "version_commit_sequence": sequence,
-            "v4_outcome": v4_outcome,
+            "v4_outcome": (
+                v4_outcome.model_dump_json(exclude_none=True)
+                if v4_outcome is not None
+                else None
+            ),
         },
     )
-    return max(0, result.rowcount or 0)
+    inserted = max(0, result.rowcount or 0)
+    if (
+        inserted
+        and measurement is not None
+        and v4_outcome is not None
+        and proof["provider_cost_tariffs"] is not None
+    ):
+        seal_provider_cost_on(
+            connection=connection,
+            measurement=measurement,
+            authorization=ManagedDispatchAuthorization.model_validate(
+                proof["v4_dispatch_authorization"]
+            ),
+            outcome=v4_outcome,
+        )
+    return inserted
 
 
 def _measurement_from_row(*, row: dict[str, Any]) -> MeasurementReceipt:
@@ -677,14 +870,16 @@ _INSERT_MEASUREMENT = text(
       org_id, project_id, opaque_lineage_id, opaque_source_version_id,
       format_family, cost_class, native_quantity, unit, canonical_source_bytes,
       classifier_version, measurement_algorithm_version, processing_profile_id,
-      measured_at, convert_component_version, lane, v4_measurement
+      measured_at, convert_component_version, lane, v4_measurement, provider_cost_tariffs,
+      provider_dispatch_profile
     ) VALUES (
       :measurement_id, :deployment_id, :doc_id, :version_id, :ingest_attempt_id,
       :org_id, :project_id, :opaque_lineage_id, :opaque_source_version_id,
       :format_family, :cost_class, :native_quantity, :unit,
       :canonical_source_bytes, :classifier_version,
       :measurement_algorithm_version, :processing_profile_id, :measured_at,
-      :convert_component_version, CAST(:lane AS processing_lane), CAST(:v4_measurement AS jsonb)
+      :convert_component_version, CAST(:lane AS processing_lane), CAST(:v4_measurement AS jsonb),
+      CAST(:provider_cost_tariffs AS jsonb), :provider_dispatch_profile
     )
     ON CONFLICT (deployment_id, version_id) DO NOTHING
     """
@@ -697,7 +892,8 @@ _MEASUREMENT_STATE = text(
 
 _ACCEPTED_TOKEN_MEASUREMENT = text(
     """
-    SELECT v4_measurement, v4_dispatch_authorization
+    SELECT v4_measurement, v4_dispatch_authorization,
+           provider_cost_tariffs IS NOT NULL AS cost_scoped
     FROM managed_ingest_measurements
     WHERE version_id = :version_id AND delivery_state = 'accepted'
       AND v4_measurement IS NOT NULL
@@ -749,8 +945,10 @@ _LOCK_MEASUREMENT = text(
     SELECT m.*,
            -- D159: a forgotten version's row is erased; its receipt keeps the
            -- version UUID as billing metadata and reports it deleted.
-           COALESCE((SELECT v.status::text FROM document_versions v
-                     WHERE v.version_id = m.version_id FOR UPDATE),
+           COALESCE((SELECT CASE WHEN v.deleted_at IS NOT NULL OR lineage.deleted_at IS NOT NULL
+                                 THEN 'deleted' ELSE v.status::text END
+                     FROM document_versions v JOIN documents lineage USING (deployment_id, doc_id)
+                     WHERE v.version_id = m.version_id FOR UPDATE OF v),
                     'deleted') AS version_status
     FROM managed_ingest_measurements m
     WHERE m.measurement_id = :measurement_id
@@ -801,16 +999,21 @@ _QUARANTINE_MEASUREMENT = text(
 _AWAITING_OUTCOMES = text(
     """
     SELECT m.measurement_id, m.deployment_id, m.version_id,
-           m.processing_profile_id,
-           COALESCE(v.status::text, 'deleted') AS version_status
+           m.processing_profile_id, m.provider_cost_tariffs IS NOT NULL AS cost_scoped,
+           state.version_status
     FROM managed_ingest_measurements m
-    LEFT JOIN document_versions v ON v.version_id = m.version_id
+    LEFT JOIN document_versions v USING (deployment_id, version_id)
+    LEFT JOIN documents lineage ON lineage.deployment_id=v.deployment_id AND lineage.doc_id=v.doc_id
     LEFT JOIN managed_ingest_outcomes o ON o.measurement_id = m.measurement_id
+    CROSS JOIN LATERAL (
+        SELECT CASE WHEN v.deleted_at IS NOT NULL OR lineage.deleted_at IS NOT NULL
+                    THEN 'deleted' ELSE COALESCE(v.status::text, 'deleted') END AS version_status
+    ) state
     WHERE m.delivery_state = 'accepted'
       AND o.measurement_id IS NULL
       AND (m.outcome_next_attempt_at IS NULL
            OR m.outcome_next_attempt_at <= statement_timestamp()
-           OR COALESCE(v.status::text, 'deleted') IN ('failed', 'deleted'))
+           OR state.version_status IN ('failed', 'deleted'))
     ORDER BY m.accepted_at, m.measurement_id
     LIMIT :limit
     """
@@ -818,11 +1021,21 @@ _AWAITING_OUTCOMES = text(
 
 _TERMINAL_MEASUREMENT_PROOF = text(
     """
-    SELECT v4_measurement, v4_final_tokens, v4_completed_pages
+    SELECT deployment_id, v4_measurement, v4_final_tokens, v4_completed_pages,
+           v4_dispatch_authorization, provider_cost_tariffs
     FROM managed_ingest_measurements WHERE measurement_id = :measurement_id
-    FOR UPDATE
+    FOR NO KEY UPDATE
     """
 )
+
+_TERMINAL_VERSION_LABEL = text("""
+    SELECT EXISTS (
+        SELECT 1 FROM processing_state
+        WHERE deployment_id=:deployment_id AND target_kind='document_version'
+          AND target_id=:version_id AND stage='label_relation'
+          AND component_version=:component_version AND status='dead_letter'
+    )
+""")
 
 _VERSION_GAPS = text(
     """
@@ -831,6 +1044,24 @@ _VERSION_GAPS = text(
     WHERE deployment_id = :deployment_id AND version_id = :version_id
     """
 )
+
+_DUE_PROVIDER_COSTS = text("""
+    SELECT c.measurement_id, c.body, c.delivery_attempts
+    FROM managed_provider_cost_attestations c JOIN managed_ingest_outcomes o USING (measurement_id)
+    WHERE o.delivery_state = 'accepted' AND c.accepted_at IS NULL AND c.rejected_at IS NULL
+      AND (c.next_attempt_at IS NULL OR c.next_attempt_at <= statement_timestamp())
+    ORDER BY c.next_attempt_at NULLS FIRST, c.measurement_id
+    LIMIT :limit
+""")
+
+_UPDATE_PROVIDER_COST = text("""
+    UPDATE managed_provider_cost_attestations
+    SET delivery_attempts = delivery_attempts + 1,
+        accepted_at = CASE WHEN :state = 'accepted' THEN statement_timestamp() END,
+        rejected_at = CASE WHEN :state = 'rejected' THEN statement_timestamp() END,
+        next_attempt_at = :next_attempt_at
+    WHERE measurement_id = :measurement_id AND accepted_at IS NULL AND rejected_at IS NULL
+""")
 
 _OUTCOME_CHECK_ATTEMPTS = text(
     "SELECT outcome_check_attempts FROM managed_ingest_measurements "

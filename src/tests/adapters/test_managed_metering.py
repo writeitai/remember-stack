@@ -21,6 +21,7 @@ from rememberstack.model import MeterReceiptUnauthorized
 from rememberstack.model import MeterReceiptUnavailable
 from rememberstack.model.metering import ManagedDocumentVersionOutcomeV4
 from rememberstack.model.metering import ManagedIngestMeasurementV4
+from rememberstack.model.metering import ProviderCostAttestation
 
 _ORG = UUID("10000000-0000-0000-0000-000000000001")
 _PROJECT = UUID("20000000-0000-0000-0000-000000000001")
@@ -197,3 +198,54 @@ def test_a_receipt_unit_must_be_its_cost_class_unit() -> None:
         ManagedIngestMeasurement.model_validate(
             _measurement().model_dump() | {"native_quantity": 0}
         )
+
+
+def test_provider_cost_posts_canonical_bytes_with_the_deployment_bearer() -> None:
+    evidence = ProviderCostAttestation(
+        org_id=_ORG,
+        project_id=_PROJECT,
+        deployment_id=_DEPLOYMENT,
+        measurement_id=_MEASUREMENT,
+        measurement_digest="a" * 64,
+        ingest_attempt_id="ing_1",
+        quote_id=UUID("50000000-0000-0000-0000-000000000001"),
+        quote_digest="b" * 64,
+        document_version_id="version-1",
+        outcome_digest="c" * 64,
+        call_count=1,
+        provider_cost_usd="0.000000123456789012",
+        supplier_tariff_digests=("d" * 64,),
+        ledger_digest="e" * 64,
+    )
+    requests: list[bytes] = []
+
+    def handle(request: httpx.Request) -> httpx.Response:
+        assert request.url.path == "/v1/meter/processed-input/cost-attestations"
+        assert request.headers["Authorization"] == "Bearer umc_mi_fixture"
+        requests.append(request.content)
+        if len(requests) == 1:
+            return httpx.Response(
+                503, json={"detail": {"code": "provider_cost_outcome_unavailable"}}
+            )
+        return httpx.Response(200, json={"acknowledged": True})
+
+    adapter = ControlPlaneMeterReceipts(
+        base_url="https://meter.example.test/v1/meter",
+        token=SecretStr("umc_mi_fixture"),
+        transport=httpx.MockTransport(handle),
+    )
+    with pytest.raises(MeterReceiptUnavailable):
+        adapter.acknowledge_provider_cost(evidence=evidence)
+    adapter.acknowledge_provider_cost(evidence=evidence)
+    assert (
+        requests
+        == [
+            json.dumps(
+                evidence.model_dump(mode="json"),
+                sort_keys=True,
+                separators=(",", ":"),
+                ensure_ascii=True,
+            ).encode("ascii")
+        ]
+        * 2
+    )

@@ -37,6 +37,8 @@ from rememberstack.adapters.converters.pdf import pdf_source_has_body
 from rememberstack.adapters.converters.pdf import pdf_source_page_count
 from rememberstack.adapters.converters.pdf import pdf_source_size
 from rememberstack.adapters.converters.pdf import PdfSource
+from rememberstack.adapters.provider_identity import native_provider_id
+from rememberstack.adapters.provider_identity import provider_accounting_json
 from rememberstack.core.content_detection import has_pdf_body
 from rememberstack.model import ConversionCoverage
 from rememberstack.model import ConversionError
@@ -56,6 +58,8 @@ from rememberstack.model import ProviderCallUsage
 from rememberstack.model import SourceLocator
 from rememberstack.model import SourceMapEntry
 from rememberstack.model.metering import ManagedPdfMeterProfile
+from rememberstack.model.provider_cost import issue_provider_call
+from rememberstack.model.provider_cost import ProviderCostEvidenceRejected
 
 MISTRAL_OCR_CONVERTER_VERSION: Final = "mistral-ocr-2026.08"
 """Pins this route's normalization behavior. The full converter version is
@@ -422,9 +426,16 @@ class MistralOcrConverter:
             "extract_footer": self._settings.extract_headers_and_footers,
             "confidence_scores_granularity": self._settings.confidence_granularity,
         }
+        call = issue_provider_call(
+            provider="mistral_ocr", model=self._settings.model, unit="page"
+        )
         try:
             response = (
-                self._bounded_pdf_response(payload=payload, pages=bounded_pdf_pages)
+                self._bounded_pdf_response(
+                    payload=payload,
+                    pages=bounded_pdf_pages,
+                    capture_error_accounting=call is not None,
+                )
                 if bounded_pdf_pages is not None
                 else self._client.post("/v1/ocr", json=payload)
             )
@@ -432,16 +443,43 @@ class MistralOcrConverter:
             raise MistralOcrProviderError(
                 f"mistral ocr transport failure: {type(err).__name__}"
             ) from err
-        if response.status_code in (400, 413, 422):
-            raise ConversionError(
-                f"mistral ocr rejected the document deterministically "
-                f"(HTTP {response.status_code}): {response.text[:300]}"
+        accounting = None
+        rejected_evidence = None
+        if call is not None:
+            try:
+                accounting = provider_accounting_json(response)
+            except ValueError:
+                pass
+        if call is not None and isinstance(accounting, dict):
+            usage = accounting.get("usage_info")
+            units = usage.get("pages_processed") if isinstance(usage, dict) else None
+            native_id = native_provider_id(
+                body=accounting, response=response, header_name="x-request-id"
             )
+            model = accounting.get("model")
+            if type(units) is int and units >= 0 and native_id is not None:
+                try:
+                    call.record(
+                        native_id=native_id,
+                        cost_usd=Decimal(0),
+                        billable_units=units,
+                        serving_model=model if isinstance(model, str) else None,
+                    )
+                except ProviderCostEvidenceRejected as error:
+                    if response.status_code == 200:
+                        raise
+                    rejected_evidence = error
         if response.status_code != 200:
+            # Bounded PDF errors may echo source text. Only report their status.
+            detail = response.text[:300] if bounded_pdf_pages is None else ""
+            if response.status_code in (400, 413, 422):
+                raise ConversionError(
+                    f"mistral ocr rejected the document deterministically "
+                    f"(HTTP {response.status_code}): {detail}"
+                ) from rejected_evidence
             raise MistralOcrProviderError(
-                f"mistral ocr call failed (HTTP {response.status_code}): "
-                f"{response.text[:300]}"
-            )
+                f"mistral ocr call failed (HTTP {response.status_code}): {detail}"
+            ) from rejected_evidence
         try:
             decoded = response.json()
         except ValueError:
@@ -464,7 +502,7 @@ class MistralOcrConverter:
         return decoded
 
     def _bounded_pdf_response(
-        self, *, payload: dict[str, object], pages: int
+        self, *, payload: dict[str, object], pages: int, capture_error_accounting: bool
     ) -> httpx.Response:
         """Keep the v4 response within the accepted work profile before decoding."""
         profile = self._managed_pdf_profile
@@ -474,8 +512,7 @@ class MistralOcrConverter:
         with self._client.stream(
             "POST", "/v1/ocr", json=payload, headers={"Accept-Encoding": "identity"}
         ) as response:
-            if response.status_code != 200:
-                # Provider bodies can echo source text. The status is all the error needs.
+            if response.status_code != 200 and not capture_error_accounting:
                 return httpx.Response(response.status_code, content=b"")
             reason = None
             if (
@@ -484,16 +521,32 @@ class MistralOcrConverter:
             ):
                 reason = "d123_ocr_response_encoding"
             else:
-                for chunk in response.iter_bytes(chunk_size=65_536):
-                    if len(buffered) + len(chunk) > profile.max_ocr_response_bytes:
-                        reason = "d123_ocr_response_byte_limit"
-                        break
-                    if time.monotonic() - started > self._settings.timeout_s:
-                        reason = "d123_ocr_response_time_limit"
-                        break
-                    buffered.extend(chunk)
+                try:
+                    for chunk in response.iter_bytes(chunk_size=65_536):
+                        if len(buffered) + len(chunk) > profile.max_ocr_response_bytes:
+                            reason = "d123_ocr_response_byte_limit"
+                            break
+                        if time.monotonic() - started > self._settings.timeout_s:
+                            reason = "d123_ocr_response_time_limit"
+                            break
+                        buffered.extend(chunk)
+                except httpx.HTTPError:
+                    if response.status_code == 200:
+                        raise
+                    return httpx.Response(response.status_code, content=b"")
             if reason is None:
-                return httpx.Response(200, content=bytes(buffered))
+                return httpx.Response(
+                    response.status_code,
+                    content=bytes(buffered),
+                    headers=[
+                        ("x-request-id", identity)
+                        for identity in response.headers.get_list("x-request-id")
+                    ],
+                )
+            if response.status_code != 200:
+                # Preserve the HTTP error and leave accounting unresolved when
+                # a complete error envelope cannot fit within the profile.
+                return httpx.Response(response.status_code, content=b"")
         elapsed_ms = int((time.monotonic() - started) * 1000)
         raise ConverterLaneError(
             reason,

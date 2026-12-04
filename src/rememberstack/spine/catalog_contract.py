@@ -163,6 +163,12 @@ EXPECTED_TABLES: Final = (
     "knowledge_refresh_queue",
     "knowledge_rule_keys",
     "knowledge_subscriptions",
+    "managed_provider_calls",
+    "managed_provider_cost_attestations",
+    "managed_provider_cost_conflicts",
+    "managed_provider_projection_sources",
+    "managed_provider_projection_facts",
+    "managed_provider_projection_reuse",
     "mentions",
     "normalize_observation_staging",
     "merge_events",
@@ -395,10 +401,10 @@ EMPTY_AT_HEAD: Final = ("deployments", "entity_types", "predicates")
 # pg_constraint. The catalog contract pins them with the other structural
 # constraint kinds instead of pretending the database still exposes PG16's shape.
 EXPECTED_CONSTRAINT_COUNTS: Final = {
-    "c": 125,
-    "f": 155,
-    "n": 684,
-    "p": 90,
+    "c": 133,
+    "f": 161,
+    "n": 710,
+    "p": 96,
     "t": 7,
     "u": 40,
 }

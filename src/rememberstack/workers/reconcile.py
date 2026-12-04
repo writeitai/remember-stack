@@ -49,6 +49,7 @@ from rememberstack.spine.lifecycle import archive_reconciliation_id
 from rememberstack.spine.lifecycle import LifecycleCatalog
 from rememberstack.spine.processing_layers import lineage_changed_on
 from rememberstack.spine.processing_layers import take_layer_fence_on
+from rememberstack.spine.provider_cost import operator_provider_work
 from rememberstack.spine.review import ReviewQueue
 from rememberstack.workers.base import HandlerOutcome
 from rememberstack.workers.e1 import E2_EXTRACTOR_VERSION
@@ -263,13 +264,14 @@ class ReconcileHandler:
             ),
         )
         try:
-            self._profile_refresher.refresh_for_facts(
-                deployment_id=deployment_id,
-                relation_ids=relation_ids,
-                observation_ids=observation_ids,
-                meter=meter,
-                call_key=f"profile:reconcile:{reconciliation_id}",
-            )
+            with operator_provider_work():
+                self._profile_refresher.refresh_for_facts(
+                    deployment_id=deployment_id,
+                    relation_ids=relation_ids,
+                    observation_ids=observation_ids,
+                    meter=meter,
+                    call_key=f"profile:reconcile:{reconciliation_id}",
+                )
         except ProfileRefreshContendedError:
             _logger.warning(
                 "profile.refresh_contended reconciliation_id=%s; "
@@ -384,13 +386,14 @@ class ReconcileHandler:
             archive=False,
         )
         try:
-            self._profile_refresher.refresh_for_facts(
-                deployment_id=deployment_id,
-                relation_ids=delta.recounted_relations,
-                observation_ids=delta.recounted_observations,
-                meter=meter,
-                call_key=f"profile:reconcile-deleted:{reconciliation_id}",
-            )
+            with operator_provider_work():
+                self._profile_refresher.refresh_for_facts(
+                    deployment_id=deployment_id,
+                    relation_ids=delta.recounted_relations,
+                    observation_ids=delta.recounted_observations,
+                    meter=meter,
+                    call_key=f"profile:reconcile-deleted:{reconciliation_id}",
+                )
         except ProfileRefreshContendedError:
             _logger.warning(
                 "profile.refresh_contended reconciliation_id=%s; "
@@ -496,13 +499,14 @@ class ReconcileHandler:
                 settled=True,
             )
         try:
-            self._profile_refresher.refresh_for_facts(
-                deployment_id=deployment_id,
-                relation_ids=delta.recounted_relations,
-                observation_ids=delta.recounted_observations,
-                meter=meter,
-                call_key=f"profile:reconcile-archived:{work.processing_id}",
-            )
+            with operator_provider_work():
+                self._profile_refresher.refresh_for_facts(
+                    deployment_id=deployment_id,
+                    relation_ids=delta.recounted_relations,
+                    observation_ids=delta.recounted_observations,
+                    meter=meter,
+                    call_key=f"profile:reconcile-archived:{work.processing_id}",
+                )
         except ProfileRefreshContendedError:
             _logger.warning(
                 "profile.refresh_contended reconciliation_id=%s; "
