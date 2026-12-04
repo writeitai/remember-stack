@@ -5,7 +5,29 @@
 PostgreSQL 18 as the sole reference server. Graph reads use ordinary joins
 and bounded traversal; SQL/PGQ no longer justifies a prerelease dependency.
 
-## PostgreSQL 18 base (2026-11-14)
+## PostgreSQL 18.7 base for v0.22.15 (2026-12-04)
+
+Both stages use the official `postgres:18.7-trixie` index
+`sha256:eb63372c1e05c755f55fa30cbd07aecc443676fc6c0fa90b9002d01537841e1a`.
+The [Docker Library record from November 20](https://github.com/docker-library/repo-info/blob/3d04e76a04dd2d3113363d280069c4b11950576e/repos/postgres/remote/18.7-trixie.md)
+records the server package `18.7-1.pgdg13+5` and both supported children.
+The extension build uses those server headers and the client headers matching
+the base image's libpq.
+
+| Platform | Official base child digest |
+|---|---|
+| linux/amd64 | `sha256:ec003ee60c23d320d1b81868f255a6fc724ac06d8f1ced4468532f7d8593f357` |
+| linux/arm64 | `sha256:af98f9bf838b7b6bbc9b41cc14454549cc45b2a31addc617d3e2c74c76532acb` |
+
+The native arm64 verification passed all 82 upstream pg_textsearch regression
+tests and 93 engine, migration, graph, capture and packaging tests. Its local
+manifest is `sha256:c4eaa2dc345cf2c47480bfc3995985de774b77387a64264005d99d8a31b5c7f8`
+and its `artifacts.sha256` file has SHA-256
+`468131104a72f27ac56973394437b3102fe26027150e7477a08bc290b006da69`.
+The v0.22.15 GitHub release includes `postgres-image-digests.json` with both
+published image coordinates.
+
+## Initial PostgreSQL 18.6 base (2026-11-14)
 
 The official image is `postgres:18.6-trixie`, pinned in both stages to index
 `sha256:979bccfde35445db618c65107d27d08c6c21339d8dc3ad4c830c6633947be0e4`.
