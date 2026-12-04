@@ -2,6 +2,7 @@
 
 import json
 from pathlib import Path
+import re
 import subprocess
 import sys
 import tomllib
@@ -152,6 +153,9 @@ def test_release_publishes_immutable_image_receipts_to_umc() -> None:
         assert "github.ref == 'refs/heads/main'" in job
         assert "secrets.REMEMBER_RELEASE_AUTOMATION_APP_PRIVATE_KEY" not in job
     assert "&& needs.prepare.outputs.tag != ''" in notification
+    assert "&& needs.prepare.outputs.tag != 'v0.22.15'" in notification
+    assert "needs.prepare.outputs.tag == 'v0.22.15'" in publication
+    assert "drain in-flight captures before migrating" in publication
     assert "application-image-digest.json" in workflow
     assert "postgres-image-digests.json" in workflow
     assert "source_revision:$revision" in workflow
@@ -449,14 +453,15 @@ def test_compose_pulls_the_published_postgres_image(tmp_path: Path) -> None:
     dockerfile = tmp_path / "Dockerfile.postgres"
     source = dockerfile.read_text(encoding="utf-8")
     for before, after in (
-        ("18.6-trixie@", "19rc1-trixie@"),
+        ("FROM postgres:18.", "FROM postgres:19."),
         ("@sha256:", "@unpinned:"),
     ):
         dockerfile.write_text(source.replace(before, after), encoding="utf-8")
         with pytest.raises(ValueError, match="PostgreSQL 18 by digest"):
             _validate_postgres_release(root=tmp_path, version=version)
     dockerfile.write_text(
-        source.replace("18.6-trixie@", "18.7-trixie@", 1), encoding="utf-8"
+        re.sub(r"sha256:[0-9a-f]{64}", "sha256:" + "0" * 64, source, count=1),
+        encoding="utf-8",
     )
     with pytest.raises(ValueError, match="same base image"):
         _validate_postgres_release(root=tmp_path, version=version)

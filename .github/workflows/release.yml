@@ -585,6 +585,8 @@ jobs:
             Self-hosted engine: [`ghcr.io/writeitai/remember-stack:${{ needs.prepare.outputs.version }}`](https://github.com/writeitai/remember-stack/pkgs/container/remember-stack) (linux/amd64 and linux/arm64)
 
             The repository remains `writeitai/remember-stack`; `remember` is its sole current Python distribution.
+
+            ${{ needs.prepare.outputs.tag == 'v0.22.15' && '**Storage capture upgrade.** Pause new captures and drain in-flight captures before migrating to `p9_66_0087`. Install both matching capture helpers and register the regenerated capture profile before resuming. For an existing cluster, review the [PostgreSQL 18.7 migration notes](https://www.postgresql.org/docs/release/18.7/#RELEASE-18-7-MIGRATION) for affected indexes and incremental backups.' || '' }}
           files: |
             dist/remember-*
             release-evidence/postgres-image-digests.json
@@ -604,7 +606,11 @@ jobs:
     name: Notify UMC dependency automation
     needs: [prepare, github-release]
     # Manual resumes of completed releases still have receipts to send.
-    if: always() && github.ref == 'refs/heads/main' && needs.prepare.result == 'success' && needs.prepare.outputs.tag != ''
+    # v0.22.15 requires a coordinated capture migration and billing handoff.
+    # Publish both immutable receipts; the coordinated UMC pin consumes them.
+    if: >-
+      always() && github.ref == 'refs/heads/main' && needs.prepare.result == 'success'
+      && needs.prepare.outputs.tag != '' && needs.prepare.outputs.tag != 'v0.22.15'
     runs-on: ubuntu-latest
     environment: production
     permissions:

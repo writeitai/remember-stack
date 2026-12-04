@@ -24,6 +24,24 @@ release. What it serves is on
 
 </Cloud>
 
+## 0.22.15 (December 2026)
+
+**PostgreSQL 18.7.** The self-hosted database image uses the PostgreSQL 18.7
+base and rebuilds pg_textsearch against its matching server headers. When
+upgrading an existing cluster, review the upstream guidance for affected
+indexes and take a fresh full backup if you use PostgreSQL incremental
+backups. [PostgreSQL 18.7 migration notes](https://www.postgresql.org/docs/release/18.7/#RELEASE-18-7-MIGRATION).
+
+**Closed provider cost receipts for managed processing.** Opted-in managed
+workers record provider call costs against the continued quote and admitted
+source version. The engine can deliver a closed cost receipt once the ordinary
+v4 outcome has been acknowledged and the source's attributable calls have
+durable results.
+
+**Action needed (native storage capture operators).** Drain in-flight captures
+before migration `p9_66_0087`. Install the matching guard and catalog helpers
+and register the regenerated capture profile before starting new captures.
+
 ## 0.22.14 (December 2026)
 
 **Faster current-mention counts.** The query space looks up the survivor of

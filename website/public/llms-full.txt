@@ -504,8 +504,8 @@ is reachable from this machine only. To open it to others, see
 - **curl**: use curl 7.87 or later for the upload examples.
 
 The current release is
-[v0.22.14](https://github.com/writeitai/remember-stack/releases/tag/v0.22.14)
-([on PyPI](https://pypi.org/project/remember/0.22.14/)).
+[v0.22.15](https://github.com/writeitai/remember-stack/releases/tag/v0.22.15)
+([on PyPI](https://pypi.org/project/remember/0.22.15/)).
 
 ## 3. Point the client at your endpoint
 
@@ -9563,8 +9563,8 @@ Graviton, Ampere) runs them natively, without emulation:
 
 | Image | Used by |
 |---|---|
-| `ghcr.io/writeitai/remember-stack:0.22.14` | The API, the workers and `setup` |
-| `ghcr.io/writeitai/remember-stack-postgres:18-0.22.14` | PostgreSQL |
+| `ghcr.io/writeitai/remember-stack:0.22.15` | The API, the workers and `setup` |
+| `ghcr.io/writeitai/remember-stack-postgres:18-0.22.15` | PostgreSQL |
 
 Compose pulls both from GitHub Container Registry. It builds an image from
 source (`Dockerfile` or `Dockerfile.postgres`) only when the pull fails, or
@@ -9576,9 +9576,10 @@ published for both architectures.
 ## PostgreSQL 18
 
 RememberStack requires **PostgreSQL 18**, the sole supported server major.
-`Dockerfile.postgres` pins the official `18.6-trixie` image by digest. It is
-the newest minor and image satisfying the two-week minimum age at selection
-on 2026-11-14; 18.7 was released on 2026-11-12.
+`Dockerfile.postgres` pins the official Debian trixie base by immutable
+digest for both architectures. Each release selects the newest PostgreSQL
+18 minor and image that have been available for at least two weeks. See the
+[changelog](https://remember.dev/docs/project/changelog) for the version bundled in a release.
 
 Entity neighbourhoods and paths run live as ordinary SQL over the database
 that holds the facts. They need no separate graph store and no prerelease
@@ -9760,7 +9761,7 @@ that ship in the repository. Check [Requirements](https://remember.dev/docs/self
 ```bash
 git clone https://github.com/writeitai/remember-stack.git
 cd remember-stack
-git checkout v0.22.14
+git checkout v0.22.15
 cp .env.example .env
 printf 'REMEMBERSTACK_POSTGRES_PASSWORD=%s\nREMEMBERSTACK_MINIO_ACCESS_KEY=%s\nREMEMBERSTACK_MINIO_SECRET_KEY=%s\nREMEMBERSTACK_SELFHOST_DEPLOYMENT_ID=%s\n' \
   "$(openssl rand -hex 32)" "$(openssl rand -hex 12)" "$(openssl rand -hex 32)" \
@@ -9772,7 +9773,7 @@ credentials and the deployment id (a random UUID); `.env.example` ships
 none of them, and Compose refuses to start without them.
 
 Checking out a release tag keeps `compose.yaml` in step with the image tag
-it names (`ghcr.io/writeitai/remember-stack:0.22.14`). Each GitHub release
+it names (`ghcr.io/writeitai/remember-stack:0.22.15`). Each GitHub release
 also attaches `compose.yaml` and `.env.example`. GitHub renames the second
 one on download, so it appears as `default.env.example`.
 
@@ -13169,7 +13170,7 @@ space, `memory_v1`, a fixed set of prepared, read-only views and functions.
 The engine validates every statement against the query space before running it.
 
 The machine-readable schema is attached to every GitHub release:
-[openapi.json](https://github.com/writeitai/remember-stack/releases/download/v0.22.14/openapi.json).
+[openapi.json](https://github.com/writeitai/remember-stack/releases/download/v0.22.15/openapi.json).
 
 ## Base URL
 
@@ -23503,7 +23504,7 @@ agents.
   before publication, use the [SDK tarball instructions](https://remember.dev/docs/reference/typescript-sdk#build-and-install)
   and run `npx @rememberdev/client --help` in the project where you installed it.
 - **Python 3.12 or later.** Run `uvx remember --help` to use the published
-  `remember` CLI (v0.22.14). To keep a `remember` executable on PATH, use
+  `remember` CLI (v0.22.15). To keep a `remember` executable on PATH, use
   `uv tool install remember` or `pip install remember`.
 
 The examples use the executable name `remember`. Substitute
@@ -26430,6 +26431,24 @@ published as `rememberstack`.
 
 The engine is pre-1.0. A minor version can change the API; changes that
 need action from you are marked **Action needed**.
+
+## 0.22.15 (December 2026)
+
+**PostgreSQL 18.7.** The self-hosted database image uses the PostgreSQL 18.7
+base and rebuilds pg_textsearch against its matching server headers. When
+upgrading an existing cluster, review the upstream guidance for affected
+indexes and take a fresh full backup if you use PostgreSQL incremental
+backups. [PostgreSQL 18.7 migration notes](https://www.postgresql.org/docs/release/18.7/#RELEASE-18-7-MIGRATION).
+
+**Closed provider cost receipts for managed processing.** Opted-in managed
+workers record provider call costs against the continued quote and admitted
+source version. The engine can deliver a closed cost receipt once the ordinary
+v4 outcome has been acknowledged and the source's attributable calls have
+durable results.
+
+**Action needed (native storage capture operators).** Drain in-flight captures
+before migration `p9_66_0087`. Install the matching guard and catalog helpers
+and register the regenerated capture profile before starting new captures.
 
 ## 0.22.14 (December 2026)
 
