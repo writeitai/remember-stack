@@ -612,20 +612,23 @@ def verify_cloud_clients(
             check_cloud_cli(case)
             if case["method"] == "continue_processing_quote":
                 check_cloud_cli(case, quote_changed=True)
-            if document is not None:
-                validate_sample(
-                    document=document,
-                    route=route,
-                    operation=operations[route],
-                    wire={
-                        **wire,
-                        "path": path,
-                        "query": list(url.params.multi_items()),
-                        "headers": {"idempotency-key": wire["idempotencyKey"]},
-                    },
-                    response=case["reply"],
-                    status=case["status"],
-                )
+        if document is not None and (
+            "argv" in case
+            or case["method"] in {"create_project", "request_project_provisioning"}
+        ):
+            validate_sample(
+                document=document,
+                route=route,
+                operation=operations[route],
+                wire={
+                    **wire,
+                    "path": path,
+                    "query": list(url.params.multi_items()),
+                    "headers": {"idempotency-key": wire["idempotencyKey"]},
+                },
+                response=case["reply"],
+                status=case["status"],
+            )
     validate_inventory(
         surface="Cloud account SDK",
         routes=routes,

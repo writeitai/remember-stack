@@ -151,10 +151,11 @@ is the Czech National Bank fixing date for EUR. For USD it is null and
 `usd_to_credit` has a numeric value of 1. Price operands are decimal strings.
 The quote digest binds these terms and the quoted maximum.
 
-For a successful source, the unrounded charge is the larger of the provider
-cost in USD times the multiplier and conversion, or the minimum times the
-source-unit count. The unit count is one for text and the number of accepted
-pages for a PDF. The separate quoted processing maximum bounds the charge.
+For a successful source, multiply provider cost in USD by the pinned
+multiplier and currency conversion. A current quote shows a zero minimum.
+For a historical quote with a positive minimum, use the larger of that
+calculated charge and the minimum times the source-unit count. The separate
+quoted processing maximum still bounds the charge.
 
 After acceptance, check the quote's state. `continued` records
 acceptance, and `funded` means the service admitted the work. Funding still

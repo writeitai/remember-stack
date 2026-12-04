@@ -61,7 +61,8 @@ remember projects create --name "Billing migration" --monthly-cap 25.00 \
 result = client.account.create_project(
     name="Billing migration", monthly_subcap_credits="25.00", idempotency_key=create_key
 )
-print(result["project"])
+project_id = result["project"]["id"]
+print(project_id)
 ```
 
 </ClientTab>
@@ -74,7 +75,8 @@ const result = await client.account.createProject({
   monthlySubcapCredits: '25.00',
   idempotencyKey: createKey,
 });
-console.log(result.project);
+const projectId = result.project.id;
+console.log(projectId);
 ```
 
 </ClientTab>
@@ -162,7 +164,7 @@ remember projects show "$PROJECT_ID"
 <ClientTab client="python">
 
 ```python
-print(client.account.get_project(project_id="PROJECT_ID"))
+print(client.account.get_project(project_id=project_id))
 ```
 
 </ClientTab>
@@ -170,7 +172,7 @@ print(client.account.get_project(project_id="PROJECT_ID"))
 <ClientTab client="typescript">
 
 ```typescript
-console.log(await client.account.getProject({ projectId: 'PROJECT_ID' }));
+console.log(await client.account.getProject({ projectId }));
 ```
 
 </ClientTab>
@@ -214,12 +216,12 @@ from remember import Client
 
 key = client.account.create_key(
     name="Billing migration memory",
-    projects=["PROJECT_ID"],
+    projects=[project_id],
     permissions=["memory:read", "memory:write"],
-    default_project_id="PROJECT_ID",
+    default_project_id=project_id,
     lifetime_days=30,
 )
-with Client(api_key=key["key"], project="PROJECT_ID") as memory:
+with Client(api_key=key["key"], project=project_id) as memory:
     memory.ingest("billing-migration.md")
 ```
 
@@ -232,12 +234,12 @@ import { Client } from '@rememberdev/client';
 
 const key = await client.account.createKey({
   name: 'Billing migration memory',
-  projects: ['PROJECT_ID'],
+  projects: [projectId],
   permissions: ['memory:read', 'memory:write'],
-  defaultProjectId: 'PROJECT_ID',
+  defaultProjectId: projectId,
   lifetimeDays: 30,
 });
-const memory = new Client({ apiKey: String(key.key), project: 'PROJECT_ID' });
+const memory = new Client({ apiKey: String(key.key), project: projectId });
 await memory.ingestFile({ filePath: 'billing-migration.md' });
 ```
 

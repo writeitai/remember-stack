@@ -9,9 +9,13 @@
         "project_limit": 4,
         "projects": [
           {
+            "created_at": "2026-10-02T12:00:00Z",
             "id": "10000000-0000-0000-0000-000000000002",
+            "kind": "STANDARD",
             "monthly_subcap_credits": "25.00",
-            "name": "Research"
+            "name": "Research",
+            "org_id": "10000000-0000-0000-0000-000000000001",
+            "slug": "research"
           }
         ],
         "slots_used": 2
@@ -21,9 +25,13 @@
         "project_limit": 4,
         "projects": [
           {
+            "created_at": "2026-10-02T12:00:00Z",
             "id": "10000000-0000-0000-0000-000000000002",
+            "kind": "STANDARD",
             "monthly_subcap_credits": "25.00",
-            "name": "Research"
+            "name": "Research",
+            "org_id": "10000000-0000-0000-0000-000000000001",
+            "slug": "research"
           }
         ],
         "slots_used": 2
@@ -44,14 +52,22 @@
       "key": "rmb_eyJhbGciOiJFUzI1NiJ9.eyJpc3MiOiAiaHR0cHM6Ly9hY2NvdW50LW1ldGhvZHMuaW52YWxpZCIsICJvcmciOiAiMTAwMDAwMDAtMDAwMC0wMDAwLTAwMDAtMDAwMDAwMDAwMDAxIn0.fixture",
       "method": "get_project",
       "reply": {
+        "created_at": "2026-10-02T12:00:00Z",
         "id": "10000000-0000-0000-0000-000000000002",
+        "kind": "STANDARD",
         "monthly_subcap_credits": "25.00",
-        "name": "Research"
+        "name": "Research",
+        "org_id": "10000000-0000-0000-0000-000000000001",
+        "slug": "research"
       },
       "result": {
+        "created_at": "2026-10-02T12:00:00Z",
         "id": "10000000-0000-0000-0000-000000000002",
+        "kind": "STANDARD",
         "monthly_subcap_credits": "25.00",
-        "name": "Research"
+        "name": "Research",
+        "org_id": "10000000-0000-0000-0000-000000000001",
+        "slug": "research"
       },
       "status": 200,
       "typescriptMethod": "getProject",
@@ -72,16 +88,24 @@
       "method": "create_project",
       "reply": {
         "project": {
+          "created_at": "2026-10-02T12:00:00Z",
           "id": "10000000-0000-0000-0000-000000000002",
+          "kind": "STANDARD",
           "monthly_subcap_credits": "25.00",
-          "name": "Research"
+          "name": "Research",
+          "org_id": "10000000-0000-0000-0000-000000000001",
+          "slug": "research"
         }
       },
       "result": {
         "project": {
+          "created_at": "2026-10-02T12:00:00Z",
           "id": "10000000-0000-0000-0000-000000000002",
+          "kind": "STANDARD",
           "monthly_subcap_credits": "25.00",
-          "name": "Research"
+          "name": "Research",
+          "org_id": "10000000-0000-0000-0000-000000000001",
+          "slug": "research"
         }
       },
       "status": 200,
@@ -106,16 +130,24 @@
       "method": "create_project",
       "reply": {
         "project": {
+          "created_at": "2026-10-02T12:00:00Z",
           "id": "10000000-0000-0000-0000-000000000002",
+          "kind": "STANDARD",
           "monthly_subcap_credits": "25.00",
-          "name": "Research"
+          "name": "Research",
+          "org_id": "10000000-0000-0000-0000-000000000001",
+          "slug": "research"
         }
       },
       "result": {
         "project": {
+          "created_at": "2026-10-02T12:00:00Z",
           "id": "10000000-0000-0000-0000-000000000002",
+          "kind": "STANDARD",
           "monthly_subcap_credits": "25.00",
-          "name": "Research"
+          "name": "Research",
+          "org_id": "10000000-0000-0000-0000-000000000001",
+          "slug": "research"
         }
       },
       "status": 200,
@@ -141,14 +173,22 @@
       "key": "rmb_eyJhbGciOiJFUzI1NiJ9.eyJpc3MiOiAiaHR0cHM6Ly9hY2NvdW50LW1ldGhvZHMuaW52YWxpZCIsICJvcmciOiAiMTAwMDAwMDAtMDAwMC0wMDAwLTAwMDAtMDAwMDAwMDAwMDAxIn0.fixture",
       "method": "set_project_spend_cap",
       "reply": {
+        "created_at": "2026-10-02T12:00:00Z",
         "id": "10000000-0000-0000-0000-000000000002",
+        "kind": "STANDARD",
         "monthly_subcap_credits": "25.00",
-        "name": "Research"
+        "name": "Research",
+        "org_id": "10000000-0000-0000-0000-000000000001",
+        "slug": "research"
       },
       "result": {
+        "created_at": "2026-10-02T12:00:00Z",
         "id": "10000000-0000-0000-0000-000000000002",
+        "kind": "STANDARD",
         "monthly_subcap_credits": "25.00",
-        "name": "Research"
+        "name": "Research",
+        "org_id": "10000000-0000-0000-0000-000000000001",
+        "slug": "research"
       },
       "status": 200,
       "typescriptMethod": "setProjectSpendCap",
@@ -171,14 +211,22 @@
       "key": "rmb_eyJhbGciOiJFUzI1NiJ9.eyJpc3MiOiAiaHR0cHM6Ly9hY2NvdW50LW1ldGhvZHMuaW52YWxpZCIsICJvcmciOiAiMTAwMDAwMDAtMDAwMC0wMDAwLTAwMDAtMDAwMDAwMDAwMDAxIn0.fixture",
       "method": "set_project_spend_cap",
       "reply": {
+        "created_at": "2026-10-02T12:00:00Z",
         "id": "10000000-0000-0000-0000-000000000002",
+        "kind": "STANDARD",
         "monthly_subcap_credits": null,
-        "name": "Research"
+        "name": "Research",
+        "org_id": "10000000-0000-0000-0000-000000000001",
+        "slug": "research"
       },
       "result": {
+        "created_at": "2026-10-02T12:00:00Z",
         "id": "10000000-0000-0000-0000-000000000002",
+        "kind": "STANDARD",
         "monthly_subcap_credits": null,
-        "name": "Research"
+        "name": "Research",
+        "org_id": "10000000-0000-0000-0000-000000000001",
+        "slug": "research"
       },
       "status": 200,
       "typescriptMethod": "setProjectSpendCap",
@@ -203,17 +251,25 @@
       "reply": {
         "project": {
           "activation_state": "requested",
+          "created_at": "2026-10-02T12:00:00Z",
           "id": "10000000-0000-0000-0000-000000000002",
+          "kind": "STANDARD",
           "monthly_subcap_credits": "25.00",
-          "name": "Research"
+          "name": "Research",
+          "org_id": "10000000-0000-0000-0000-000000000001",
+          "slug": "research"
         }
       },
       "result": {
         "project": {
           "activation_state": "requested",
+          "created_at": "2026-10-02T12:00:00Z",
           "id": "10000000-0000-0000-0000-000000000002",
+          "kind": "STANDARD",
           "monthly_subcap_credits": "25.00",
-          "name": "Research"
+          "name": "Research",
+          "org_id": "10000000-0000-0000-0000-000000000001",
+          "slug": "research"
         }
       },
       "status": 200,
@@ -236,17 +292,25 @@
       "reply": {
         "project": {
           "activation_state": "requested",
+          "created_at": "2026-10-02T12:00:00Z",
           "id": "10000000-0000-0000-0000-000000000002",
+          "kind": "STANDARD",
           "monthly_subcap_credits": "25.00",
-          "name": "Research"
+          "name": "Research",
+          "org_id": "10000000-0000-0000-0000-000000000001",
+          "slug": "research"
         }
       },
       "result": {
         "project": {
           "activation_state": "requested",
+          "created_at": "2026-10-02T12:00:00Z",
           "id": "10000000-0000-0000-0000-000000000002",
+          "kind": "STANDARD",
           "monthly_subcap_credits": "25.00",
-          "name": "Research"
+          "name": "Research",
+          "org_id": "10000000-0000-0000-0000-000000000001",
+          "slug": "research"
         }
       },
       "status": 200,

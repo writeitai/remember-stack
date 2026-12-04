@@ -1982,7 +1982,15 @@ def account_method_fixtures() -> list[dict[str, Any]]:
     endpoint = issuer + "/app/api"
     claims = base64.urlsafe_b64encode(json.dumps({"iss": issuer, "org": ID}).encode())
     key = "rmb_eyJhbGciOiJFUzI1NiJ9." + claims.rstrip(b"=").decode() + ".fixture"
-    project = {"id": OTHER_ID, "name": "Research", "monthly_subcap_credits": "25.00"}
+    project = {
+        "id": OTHER_ID,
+        "org_id": ID,
+        "kind": "STANDARD",
+        "slug": "research",
+        "name": "Research",
+        "created_at": "2026-10-02T12:00:00Z",
+        "monthly_subcap_credits": "25.00",
+    }
     created = {"project": project}
     requested = {"project": {**project, "activation_state": "requested"}}
     key_info = {"id": "key-fixture", "name": "Memory", "state": "active"}

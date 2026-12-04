@@ -7,20 +7,21 @@ export const metadata = {
 
 <AppliesTo products={["remember.dev"]} />
 
-remember.dev is prepaid. You buy credits, and four things draw on them:
-keeping a project running, processing the documents you send, storing
-what the memory holds, and reading it.
+remember.dev is prepaid. Credits cover successful processing, retained
+storage and qualifying reads.
 
 ## Credits
 
 - You buy credits through Stripe Checkout under **Billing**, choosing the
   amount and whether the purchase is for personal or business use. The
-  console shows the minimum and maximum you can buy at once. Check the
-  total including any tax before confirming payment.
+  minimum purchase is USD 5 or EUR 5 in the wallet's currency. The separate
+  top-up fee is 5% of the purchase amount, rounded to the nearest cent,
+  plus 0.30 in that currency, before tax. The purchase amount funds the
+  wallet. Check the fee and applicable tax before confirming payment.
 - Credits belong to the organisation. Every project in it draws on the same
   balance.
 - **Credits do not expire.**
-- There is no free tier and no trial balance.
+
 
 The personal-use purchase form explains the request for service to
 start once your payment clears. If you need to withdraw from a purchase,
@@ -35,32 +36,21 @@ setup for each Project from that wallet. See
 See [current rates](#see-the-current-rates) for the applicable units and
 amounts.
 
-### Processed text
+### Processing
 
-This is charged once for each new document version that finishes
-processing successfully. The quantity is the number of characters in the
-document's text, after whitespace is normalised: every run of spaces, tabs
-and line breaks counts as one character. The size of the file in bytes does
-not matter; a character outside ASCII counts once, however many bytes it
-takes.
-
-The charge is taken only after processing succeeds. A rate may set a
-minimum billable quantity per document; the rate card shows it.
-
-Processing is priced by kind of input on the rate card. Every format read
-without a model (text, Markdown, code, HTML, Office files, spreadsheets,
-email, notebooks and the rest) is charged as processed text, by the
-characters of its reading. A PDF is charged by its pages instead, because
-every page is read with OCR. A file that takes the card route (a raster
-image such as PNG or JPEG, audio, video or an archive) is stored but not
-read: it has no processing charge, and its storage is charged as stored
-data. An SVG is read as text and charged as processed text. See [Limits](/docs/cloud/limits#ingest).
+Successful supported text and PDF processing costs the recorded provider
+cost plus 30%. The published rate card supplies the USD conversion for an
+EUR wallet. Charges use the recorded cost, including PDF OCR where used.
+Current prices have no minimum per file or page. Earlier quotes keep their
+original terms.
 
 ### Stored data
 
 Once a day each deployment measures what it holds, and remember.dev charges
 for that day: gibibytes held multiplied by the part of the day the project
-was active. The console shows the rate per GiB-month.
+was active. The console shows the rate per GiB-month. Before the first verified paid
+Credits purchase, the organisation has up to 1 GiB of retained storage
+across all its Projects.
 
 The measurement includes:
 
@@ -76,10 +66,9 @@ never estimates a storage charge.
 
 ### Reads
 
-A read that searches by meaning turns your question into an embedding, and
-the embedding provider reports what that call cost. The rate card defines
-the charge and how the provider cost is converted to credits. A read that
-makes no embedding call, such as a SQL query, costs nothing.
+A successful read that uses an embedding is charged the reported provider
+cost plus 30%, converted using the rate card. A read that requires no
+provider work, such as a SQL query, has zero charge.
 
 Every memory read counts: searches, the assured operations, graph queries,
 SQL queries, the document list and the other read routes, whether they come
@@ -103,16 +92,13 @@ When the balance reaches zero or a cap is reached, reads stop; see
 - **Sending the same content again.** Re-ingesting a document whose content
   has not changed does not create a new version, so there is nothing to
   process and nothing to charge.
-- **How the work is done.** Model tokens, retries, processing time and the
-  number of claims or relations produced are remember.dev's costs, not
-  meters. Reads are the one charge based on a provider's cost, because a
-  read has no quantity of your own to price.
+- **Project setup.** An owner requests setup from the organisation wallet.
+  Starting a Project has no separate charge.
 
 ## Holds: how the balance moves
 
-Before remember.dev processes a document, keeps a project running or stores new
-data, it places a **hold**: it takes the
-most the work can cost from your available balance. When the work is done
+Before work with a positive maximum processing or storage charge begins,
+remember.dev places a **hold** for that maximum against your balance. When the work is done
 it charges the exact amount, which is never more than the hold, and returns
 the difference. If the work fails or is cancelled, the whole hold comes
 back.
@@ -132,8 +118,7 @@ It lists the charges and credits from the organisation's ledger for a
 period, and its closing balance. Once published, a statement does not
 change; a correction appears as a new line on a later statement.
 
-A **receipt** is Stripe's record that you paid for credits. It shows money
-in, not usage.
+A **receipt** is Stripe's record that you paid for credits. It shows the Credits purchase amount, the top-up fee and any applicable tax.
 
 The ledger behind both is append-only: nothing is edited or deleted after
 it is written. A correction is added as a new entry.
