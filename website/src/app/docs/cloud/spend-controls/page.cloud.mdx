@@ -163,8 +163,8 @@ it on.
 
 ### Turn it on
 
-1. Buy credits once with **Save card for auto top-up** ticked. That saves
-   the card with Stripe for later charges.
+1. Save a card with Stripe. You can do this when claiming start Credits or
+   when buying Credits. Auto top-up requires separate consent to the charges.
 2. Under **Billing → Auto top-up**, set:
     - **Threshold:** the balance, in whole credits, below which a top-up is
       bought (default 5);
@@ -172,7 +172,7 @@ it on.
       and maximum as a manual purchase (default 25);
     - **Monthly ceiling:** the most auto top-up may charge in a calendar
       month, in your organisation's billing currency (default 200). It must
-      be at least the amount.
+      cover the Credits, top-up fee and applicable tax for a purchase.
 3. Enable it.
 
 If the card cannot be saved or billing is not active yet, the card says so
@@ -182,8 +182,10 @@ turned on for your organisation yet.
 ### What it does
 
 When the balance is below the threshold, remember.dev charges the saved card
-for the amount, without you present. The credits are added when Stripe
-confirms the payment, exactly as for a manual purchase.
+for the Credits, top-up fee and applicable tax. Credits are added when Stripe
+confirms payment, as with a manual purchase. If you enabled auto top-up
+before the top-up fee took effect, it pauses until you consent to the new
+total. You can still add Credits manually.
 
 It does not charge when:
 

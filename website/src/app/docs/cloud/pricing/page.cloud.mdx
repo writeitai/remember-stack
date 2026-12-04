@@ -1,79 +1,69 @@
 export const metadata = {
   title: "Pricing and credits",
-  description: "How remember.dev Credits pay for successful processing, retained storage and embeddings used by reads.",
+  description: "How remember.dev Credits pay for successful processing, AI work during reads and retained storage.",
 };
 
 # Pricing and credits
 
 <AppliesTo products={["remember.dev"]} />
 
-Buy Credits for your organisation. Its Projects share that balance, and
-remember.dev deducts charges for successful processing, retained storage
-and reads that use embeddings. See <a href="/pricing">current rates</a> in EUR or USD.
+Use prepaid Credits to pay for AI work and retained storage. Your
+organisation's Projects share one balance. See <a href="/pricing">the price list</a>
+for current prices and promotions in EUR or USD.
 
-## Buy Credits and set up a Project
+## Fund your organisation and set up a Project
 
-An owner buys Credits under **Billing**, chooses the amount and states
-whether the purchase is for personal or business use. The console shows
-purchase limits and the available currency. One Credit corresponds to one
-unit of that currency before tax. Base prices exclude tax. Checkout shows
-any applicable tax and the payment total before you commit.
-Credits do not expire.
+An eligible organisation can receive start Credits once when its owner saves
+a card. Each card can qualify once. Saving the card is free and does not
+enable auto top-up. If your balance runs out, processing pauses and you can
+buy more Credits with the saved card.
+
+To buy Credits, open **Billing** as an owner. Choose an amount and say whether
+the purchase is for personal or business use. The top-up fee has a percentage
+and a fixed amount. You pay it on every purchase, including auto top-up.
+Checkout shows the Credits amount, the fee, any applicable tax and the total
+before you pay. One purchased Credit corresponds to one unit of the
+organisation's currency before the fee and tax. Credits do not expire.
 
 The personal-use order explains how to request paid service to start once
 payment clears and how withdrawal works. See
 [consumer withdrawal](/docs/cloud/leaving#withdraw-from-a-consumer-agreement).
 
-A purchase adds Credits to the organisation's wallet. After payment, an
-owner requests setup for **Default** or another Project. The balance,
-spending limits and available capacity determine when it can start. See
-[Organisations, projects and members](/docs/cloud/organisations-and-projects).
+Once the wallet is funded, an owner requests setup for **Default** or another
+Project. The balance, spending limits and available capacity determine when it
+can start. See [Organisations, projects and members](/docs/cloud/organisations-and-projects).
 
-## Processed input
+## AI work
 
-A source version incurs one processing charge when the required processing
-finishes successfully. The meter counts `o200k_base` tokens in the
-extracted text before chunking. It collapses runs of Unicode whitespace to
-one space and trims whitespace from both ends. For PDFs, it uses the OCR
-text from every accepted page in page order. A successful PDF includes
-every page in its page tree, including blank pages.
+The same markup applies to provider costs for successful processing and the
+model calls your reads make. See <a href="/pricing">the price list</a> for the
+markup. EUR costs use the conversion pinned in the relevant rate version.
 
-- **Text.** We bill the larger of the extracted token count and the text
-  minimum shown on the price list. A source below that minimum is billed at
-  the minimum.
-- **PDF.** We bill the larger of the token-based charge and the per-page
-  minimum multiplied by the number of accepted pages. For a successful
-  two-page PDF, its minimum charge is twice the selected currency's
-  per-page minimum, even when both pages are blank.
-
-The processing quote shows the maximum processing charge and a separate
-storage estimate. Review and accept the quote before processing begins.
-If the required work fails, the processing charge is zero. Sending an
-unchanged source again creates no new version to charge. Supported files
-that are kept as unread file cards count toward storage. See
-[Limits](/docs/cloud/limits#ingest).
-
-Model prompts, output tokens, processing retries and generated claims are
-outside the processing meter. It counts only the normalized extracted input.
+- **Processing.** A successfully processed source version is charged once
+  for its measured provider costs, including any OCR, embedding and other
+  model calls attributed to that source. Review and accept the quote, which
+  shows the maximum processing charge and a separate storage estimate.
+  Failed processing carries no processing charge. Sending the same unchanged
+  source again creates no new version to charge. Files kept as unread cards
+  count toward storage. See [Limits](/docs/cloud/limits#ingest).
+- **Reads.** A read is charged for its reported provider costs, including
+  embeddings and any other model calls it makes. A read without model costs
+  has no read charge. The balance and spending limits still govern memory
+  access.
 
 ## Retained storage
+
+The first GiB of storage across the organisation is free until its first
+paid purchase. After that purchase, the storage rate applies to the measured
+data going forward. Mounting a Project's files with mountable.io is free.
 
 We use verified daily storage measurements of the Project data, including
 its database, indexes, retained source files and derived artifacts. The
 GiB-month charge is prorated by the number of bytes and seconds the
-measurement covers in that UTC calendar month. For example, a GiB held
-for ten full covered days of a thirty-day UTC month costs one third of the
-monthly GiB rate. Operations data, including audit logs, caches and temporary
-upgrade copies, is excluded. A missing measurement produces no estimated
+measurement covers in that UTC calendar month. For example, a GiB of
+billable data held for ten full days of a thirty-day UTC month costs one
+third of the monthly GiB rate. A missing measurement produces no estimated
 charge.
-
-## Reads
-
-A read that calls an embedding model uses the provider-reported embedding
-cost multiplied by the factor in the price list. The same price list gives
-the conversion from provider USD to Credits.
-A read without an embedding call has no read charge. The balance and
-spending limits still govern memory access.
 
 ## Holds
 
@@ -85,19 +75,19 @@ cannot cover a required hold, the work waits. See
 
 ## Statements and receipts
 
-Your usage statement records Credits charged and the closing balance. The
-purchase receipt records the original payment, including any tax. Corrections
-are recorded as new entries. A new price applies to future usage once it
-takes effect for your organisation. An accepted processing quote keeps its
-quoted rate through settlement. Prior purchases, statements and charges
-keep their original amounts. See [unused Credit refunds](/docs/cloud/leaving#unused-credit).
+Your usage statement records Credits charged and the closing balance.
+The receipt records the original Credits purchase, top-up fee, applicable
+tax and total paid. Corrections are recorded as new entries. A new price
+applies to future usage once it takes effect for your organisation. An
+accepted processing quote keeps its quoted terms through settlement.
+Prior purchases, statements and charges keep their original amounts.
+See [unused Credit refunds](/docs/cloud/leaving#unused-credit).
 
 ## Read rates over HTTP
 
 The <a href="/pricing">price list</a> reads the same public endpoint you can query by
 currency. Set `REMEMBER_ORIGIN` to the HTTPS origin of your console. In
 Sandbox, use `https://sandbox.remember.dev`.
-The browser price list is at `$REMEMBER_ORIGIN/pricing`.
 
 ```bash
 curl --silent --show-error --fail-with-body "$REMEMBER_ORIGIN/app/api/v1/pricing/rates?currency=eur"
@@ -105,13 +95,10 @@ curl --silent --show-error --fail-with-body "$REMEMBER_ORIGIN/app/api/v1/pricing
 ```
 
 The response gives the effective version and the published rows for that
-currency. `minimum_billable_quantity` uses the row's price unit. For the
-`doc-text` rate class, multiply that field by one million to get the minimum
-token count. The `doc-scan` rate class's `source_unit_minimum_credits` is the
-minimum in Credits per accepted page. The row with `meter_kind: "read"`
-supplies `provider_cost_multiplier` and `usd_to_credit`.
-`404 pricing_not_published` means the current price list
-is unavailable for that currency.
+currency. The provider-cost rows give the multiplier and the conversion
+from provider USD to Credits. The storage row gives the price per
+GiB-month. `404 pricing_not_published` means the current price list is
+unavailable for that currency.
 
 ## Related
 
