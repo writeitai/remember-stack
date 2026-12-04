@@ -14,6 +14,7 @@ from typing import Annotated
 from typing import Any
 from typing import cast
 from typing import Final
+from typing import Mapping
 from typing import Protocol
 from typing import TypeVar
 
@@ -1158,7 +1159,12 @@ class OpenRouterModelProvider:
                 "provider returned an embedding dimension that differs from the request",
                 usage=usage,
             )
-        return EmbeddingResponse(vectors=vectors, usage=usage)
+        try:
+            return EmbeddingResponse(vectors=vectors, usage=usage)
+        except ValidationError as error:
+            raise OpenRouterInvalidResponseError(
+                "provider returned invalid embedding vectors", usage=usage
+            ) from error
 
     def _post(
         self,
@@ -1264,17 +1270,15 @@ class OpenRouterModelProvider:
         ambiguous_identity = isinstance(body, ProviderJsonFields) and body.ambiguous(
             "id"
         )
-        wrapped_charge = _wrapped_provider_charge(body)
         if (
             not ambiguous_identity
             and not _ambiguous_unbilled_evidence(body)
             and explicit_unbilled_rejection(response=response, body=body)
         ):
-            if not wrapped_charge:
-                if call is not None:
-                    call.unbilled()
-                if read_call is not None:
-                    read_call.unbilled()
+            if call is not None:
+                call.unbilled()
+            if read_call is not None:
+                read_call.unbilled()
             return response
         native_id = (
             None
@@ -1335,7 +1339,9 @@ class OpenRouterModelProvider:
                 return response
         else:
             return response
-        if not wrapped_charge and _inline_cost_agrees(raw_usage, usage.cost_usd):
+        if not has_wrapped_provider_charge(body) and _inline_cost_agrees(
+            raw_usage, usage.cost_usd
+        ):
             if call is not None and native_id is not None:
                 call.record(native_id=native_id, cost_usd=usage.cost_usd)
             if read_call is not None and attestable:
@@ -1410,7 +1416,7 @@ def _embedding_input_rejection(
     if (
         body is None
         or not _unbilled_embedding_input_error(body)
-        or _wrapped_provider_charge(body, allow_partial_tokens=True)
+        or has_wrapped_provider_charge(body, allow_partial_tokens=True)
     ):
         return None
     error = body.get("error")
@@ -1469,8 +1475,8 @@ def _wrapped_provider_error(metadata: dict[str, Any]) -> dict[str, Any] | None:
     return raw if isinstance(raw, dict) else None
 
 
-def _wrapped_provider_charge(
-    body: dict[str, Any], *, allow_partial_tokens: bool = False
+def has_wrapped_provider_charge(
+    body: Mapping[str, Any], *, allow_partial_tokens: bool = False
 ) -> bool:
     """Treat ambiguous or billed error wrappers as evidence of possible work."""
     wrapper_names = ("error", "metadata", "raw")
@@ -1648,7 +1654,7 @@ def _in_flight_budget_retry_after(
         or "choices" in body
         or body.get("data") not in (None, [])
         or _ambiguous_unbilled_evidence(body)
-        or _wrapped_provider_charge(body)
+        or has_wrapped_provider_charge(body)
     ):
         return None
     error = body.get("error")
@@ -1710,7 +1716,7 @@ def unbilled_capacity_rejection(*, response: httpx.Response) -> bool:
     body = _provider_error_fields(response)
     return (
         body is not None
-        and not _wrapped_provider_charge(body)
+        and not has_wrapped_provider_charge(body)
         and _is_unbilled_capacity_response(response=response, body=body)
     )
 
@@ -1778,6 +1784,8 @@ def explicit_unbilled_rejection(
     """A status alone cannot establish that an issued request incurred no cost."""
     if any(key in body for key in ("usage", "choices", "data", "answers")):
         return False
+    if has_wrapped_provider_charge(body):
+        return False
     if ("id" in body or response.headers.get_list("x-generation-id")) and (
         native_provider_id(body=body, response=response) is None
     ):
@@ -1822,7 +1830,7 @@ def _retryable_upstream_error(
     transient_codes = _TRANSIENT_UPSTREAM_CODES
     body = _provider_error_fields(response)
     if body is not None:
-        if _wrapped_provider_charge(body):
+        if has_wrapped_provider_charge(body):
             return False
         if _is_unbilled_capacity_response(response=response, body=body):
             return True

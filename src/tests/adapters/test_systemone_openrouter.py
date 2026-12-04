@@ -278,6 +278,50 @@ def test_managed_jev_ambiguous_completion_does_not_retry(
     call.record.assert_not_called()
 
 
+@pytest.mark.parametrize("status", [402, 503])
+def test_managed_jev_wrapped_charge_cannot_close_a_capacity_rejection(
+    status: int, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from rememberstack.model.provider_cost import bind_provider_dispatch
+    from rememberstack.model.provider_cost import ProviderDispatchScope
+
+    scope = Mock(spec=ProviderDispatchScope)
+    call = scope.issue.return_value
+    body = (
+        json.dumps(
+            {
+                "id": "native",
+                "error": {
+                    "code": status,
+                    "metadata": {
+                        "reason": "in_flight_budget_exhausted",
+                        "error_type": "provider_unavailable",
+                        "raw": {"usage": {"cost": "0.01"}},
+                    },
+                },
+            }
+        )[:-1]
+        + ', "ignored": '
+        + "9" * 5000
+        + "}"
+    )
+    respond = Mock(return_value=httpx.Response(status, content=body))
+    monkeypatch.setattr("rememberstack.adapters.typesafe.time.sleep", lambda _: None)
+    provider = _routed_client(
+        openrouter=OpenRouterSettings(api_key="test-key"),
+        transport=httpx.MockTransport(respond),
+    )
+    try:
+        with bind_provider_dispatch(scope=scope), pytest.raises(TypeSafeProviderError):
+            provider.evaluate(state={}, questions={})
+    finally:
+        provider.close()
+    respond.assert_called_once()
+    scope.issue.assert_called_once()
+    call.unbilled.assert_not_called()
+    call.record.assert_not_called()
+
+
 def test_openrouter_route_without_zdr_sends_no_provider_preferences() -> None:
     """ZDR is opt-in per deployment, mirroring OpenRouter chat and embeddings."""
     seen: list[httpx.Request] = []

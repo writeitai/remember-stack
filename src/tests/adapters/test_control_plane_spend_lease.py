@@ -1121,6 +1121,44 @@ def test_embedding_only_wire_preserves_raw_decimal_and_replays_lost_commit() -> 
     assert len(committed) == 1
 
 
+def test_search_releases_an_embedding_with_an_unreadable_vector_number() -> None:
+    def handle(request: httpx.Request) -> httpx.Response:
+        body = _provider_response(
+            path=request.url.path,
+            cost="0.001",
+            model="embed",
+            dimensions=json.loads(request.content)["dimensions"],
+        ).text
+        return httpx.Response(200, content=body.replace("0.1", "9" * 5000, 1))
+
+    lease, requests, _ = _read_wire(meter_token=None)
+    app = build_api(
+        engine=QueryEngine(
+            engine=create_engine("sqlite://"),
+            search_index=_NullSearch(),  # type: ignore[arg-type]
+            model_provider=_read_openrouter(handle),
+            embedding_model="embed",
+        ),
+        deployment_id=_DEPLOYMENT,
+        auth=HashedBearerAuth(
+            issued_deployment_id=_DEPLOYMENT,
+            digest=digest_bearer_secret(secret=_SECRET),
+        ),
+        spend_lease=lease,
+    )
+    response = TestClient(app).get(
+        "/search/chunks",
+        params={"query": "fixture"},
+        headers={"Authorization": f"Bearer {_SECRET}"},
+    )
+    assert response.status_code == 503
+    assert response.json() == {"detail": "model provider unavailable"}
+    assert [request.url.path.rsplit("/", 1)[-1] for request in requests] == [
+        "reserve",
+        "release",
+    ]
+
+
 @pytest.mark.parametrize("meter_token", [None, _METER_TOKEN])
 @pytest.mark.parametrize(
     "duplicate_field",

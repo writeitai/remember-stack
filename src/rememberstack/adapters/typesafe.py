@@ -14,11 +14,13 @@ from pydantic_settings import BaseSettings
 from pydantic_settings import SettingsConfigDict
 
 from rememberstack.adapters.openrouter import explicit_unbilled_rejection
+from rememberstack.adapters.openrouter import has_wrapped_provider_charge
 from rememberstack.adapters.openrouter import OpenRouterSettings
 from rememberstack.adapters.provider_identity import native_provider_id
 from rememberstack.adapters.provider_identity import provider_accounting_json
 from rememberstack.adapters.provider_identity import provider_decimal
 from rememberstack.adapters.provider_identity import provider_json_integer
+from rememberstack.adapters.provider_identity import ProviderJsonFields
 from rememberstack.model import ProviderAccountingError
 from rememberstack.model import ProviderCallError
 from rememberstack.model import ProviderCallUsage
@@ -227,7 +229,10 @@ class TypeSafeSystemOneClient(SystemOnePort):
             retry_body: object = None
             if transient_status:
                 try:
-                    retry_body = response.json(parse_int=provider_json_integer)
+                    retry_body = response.json(
+                        parse_int=provider_json_integer,
+                        object_pairs_hook=ProviderJsonFields,
+                    )
                 except ValueError:
                     pass
             accounting_body: object = retry_body
@@ -247,8 +252,9 @@ class TypeSafeSystemOneClient(SystemOnePort):
             if transient_status:
                 # Ambiguous cost cannot resolve the slot, but any completion
                 # fields still prevent retrying a potentially billed request.
-                if isinstance(retry_body, dict) and any(
-                    key in retry_body for key in ("answers", "usage")
+                if isinstance(retry_body, dict) and (
+                    any(key in retry_body for key in ("answers", "usage"))
+                    or (reported_cost and has_wrapped_provider_charge(retry_body))
                 ):
                     failure = TypeSafeProviderError(
                         "TypeSafe error response carried completion accounting",
@@ -373,6 +379,8 @@ def _record_cost(
     reported_cost: bool,
 ) -> None:
     if call is None or not isinstance(body, Mapping):
+        return
+    if reported_cost and has_wrapped_provider_charge(body):
         return
     identity = native_provider_id(
         body=body,
