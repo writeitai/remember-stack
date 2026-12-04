@@ -1242,16 +1242,7 @@ class OpenRouterModelProvider:
         if call is None and read_call is None:
             return response
         try:
-            # An out-of-range value in model output or metadata must not
-            # prevent the read scope from checking the accounting fields.
-            body = provider_accounting_json(
-                response,
-                parse_float=(
-                    _read_accounting_number
-                    if read_call is not None and call is None
-                    else Decimal
-                ),
-            )
+            body = provider_accounting_json(response)
         except ValueError:
             return response
         if not isinstance(body, dict):
@@ -1994,14 +1985,6 @@ def read_generation_metadata(
             "OpenRouter /generation returned malformed metadata"
         )
     return body
-
-
-def _read_accounting_number(raw: str) -> Decimal | None:
-    """Preserve exact numbers and let usage validation reject undecodable fields."""
-    try:
-        return Decimal(raw)
-    except InvalidOperation:
-        return None
 
 
 def _usage(

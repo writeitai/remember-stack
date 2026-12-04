@@ -1,6 +1,5 @@
 """Decode provider accounting and validate its native request identity."""
 
-from collections.abc import Callable
 from collections.abc import Mapping
 from decimal import Decimal
 from decimal import InvalidOperation
@@ -15,16 +14,19 @@ def _unique_json_fields(fields: list[tuple[str, object]]) -> dict[str, object]:
     return result
 
 
-def provider_accounting_json(
-    response: httpx.Response, *, parse_float: Callable[[str], object] = Decimal
-) -> object:
-    """Preserve decimal charges and reject JSON with ambiguous fields."""
+def _accounting_number(raw: str) -> Decimal | None:
+    """Keep exact numbers and let the caller validate the accounting fields."""
     try:
-        return response.json(
-            parse_float=parse_float, object_pairs_hook=_unique_json_fields
-        )
-    except InvalidOperation as error:
-        raise ValueError("provider accounting number exceeds decimal range") from error
+        return Decimal(raw)
+    except InvalidOperation:
+        return None
+
+
+def provider_accounting_json(response: httpx.Response) -> object:
+    """Preserve decimal charges and reject JSON with ambiguous fields."""
+    return response.json(
+        parse_float=_accounting_number, object_pairs_hook=_unique_json_fields
+    )
 
 
 def native_provider_id(

@@ -7,14 +7,12 @@ request's context and share its accumulator across threads.
 
 from __future__ import annotations
 
+from collections import Counter
 from collections.abc import Iterator
 from contextlib import contextmanager
 from contextvars import ContextVar
-from decimal import Context
 from decimal import Decimal
-from decimal import DecimalException
-from decimal import Inexact
-from decimal import localcontext
+import heapq
 import threading
 
 from rememberstack.model.model_provider import ProviderCallUsage
@@ -24,10 +22,6 @@ _MAX_READ_COST_LENGTH = 64
 _EMBEDDING_FIXED_POINT_SCALE = 128
 # The incumbent receiver persists the operand in PostgreSQL NUMERIC.
 _EMBEDDING_NUMERIC_MAX_SCALE = 16_383
-_EMBEDDING_COST_ARITHMETIC = Context(prec=_EMBEDDING_NUMERIC_MAX_SCALE + 5)
-# Keep extra precision for intermediate sums. If exact arithmetic exceeds this
-# bound, leave the evidence unavailable instead of rounding it into a charge.
-_READ_COST_ARITHMETIC = Context(prec=2 * _MAX_READ_COST_LENGTH)
 
 
 class SpendLeaseRefused(Exception):
@@ -50,10 +44,10 @@ class ReadEmbeddingCost:
     def __init__(self) -> None:
         """Start with no provider calls and complete evidence for zero."""
         self._lock = threading.Lock()
-        self._cost_usd = Decimal(0)
+        self._embedding_costs: list[Decimal] = []
         self._embedding_cost_valid = True
         self._tokens = 0
-        self._provider_cost_usd = Decimal(0)
+        self._provider_costs: list[Decimal] = []
         self._pending_calls = 0
         self._provider_cost_valid = True
 
@@ -65,13 +59,9 @@ class ReadEmbeddingCost:
         exact_embedding_usage: bool = True,
     ) -> None:
         """Record legacy embedding usage, independently of transport evidence."""
-        with self._lock, localcontext(_EMBEDDING_COST_ARITHMETIC) as arithmetic:
+        with self._lock:
             if exact_embedding_usage:
-                arithmetic.traps[Inexact] = True
-                try:
-                    self._cost_usd += usage.cost_usd
-                except DecimalException:
-                    self._embedding_cost_valid = False
+                self._embedding_costs.append(usage.cost_usd)
             else:
                 self._embedding_cost_valid = False
             self._tokens += usage.tokens_in
@@ -85,16 +75,9 @@ class ReadEmbeddingCost:
         return ReadProviderCall(read=self)
 
     def _resolve(self, *, cost_usd: Decimal) -> None:
-        with self._lock, localcontext(_READ_COST_ARITHMETIC) as arithmetic:
+        with self._lock:
             self._pending_calls -= 1
-            if not cost_usd.is_finite() or not 0 <= cost_usd <= _MAX_READ_COST_USD:
-                self._provider_cost_valid = False
-                return
-            arithmetic.traps[Inexact] = True
-            try:
-                self._provider_cost_usd += cost_usd
-            except DecimalException:
-                self._provider_cost_valid = False
+            self._provider_costs.append(cost_usd)
 
     @property
     def provider_cost_usd(self) -> str | None:
@@ -102,30 +85,31 @@ class ReadEmbeddingCost:
         with self._lock:
             if self._pending_calls or not self._provider_cost_valid:
                 return None
-            return _plain_read_cost_usd(cost_usd=self._provider_cost_usd)
+            total = _exact_read_cost(
+                amounts=self._provider_costs, max_scale=_MAX_READ_COST_LENGTH - 2
+            )
+        if total is None:
+            return None
+        wire = format(total, "f")
+        return wire if len(wire) <= _MAX_READ_COST_LENGTH else None
 
     @property
-    def cost_usd(self) -> Decimal:
-        """Sum of the provider-reported cost, in USD."""
+    def cost_usd(self) -> Decimal | None:
+        """Exact incumbent embedding cost, when all legacy operands are valid."""
         with self._lock:
-            return self._cost_usd
+            if not self._embedding_cost_valid:
+                return None
+            return _exact_read_cost(
+                amounts=self._embedding_costs, max_scale=_EMBEDDING_NUMERIC_MAX_SCALE
+            )
 
     @property
     def embedding_cost_usd(self) -> str | None:
         """Serialize the incumbent Decimal operand without expanding tiny exponents."""
-        with self._lock:
-            if not self._embedding_cost_valid:
-                return None
-            cost = self._cost_usd
-        if not cost.is_finite() or not 0 <= cost <= _MAX_READ_COST_USD:
+        cost = self.cost_usd
+        if cost is None:
             return None
-        if cost.is_zero():
-            return "0"
-        with localcontext(_EMBEDDING_COST_ARITHMETIC):
-            cost = cost.normalize()
         exponent = cost.as_tuple().exponent
-        if isinstance(exponent, int) and exponent < -_EMBEDDING_NUMERIC_MAX_SCALE:
-            return None
         if isinstance(exponent, int) and exponent < -_EMBEDDING_FIXED_POINT_SCALE:
             # The incumbent receiver accepts exponent notation. Preserve the
             # amount without letting its scale determine the request size.
@@ -139,24 +123,39 @@ class ReadEmbeddingCost:
             return self._tokens
 
 
-def _plain_read_cost_usd(*, cost_usd: Decimal) -> str | None:
-    """Validate bounds and format USD without exponent notation or rounding."""
-    if not cost_usd.is_finite() or not 0 <= cost_usd <= _MAX_READ_COST_USD:
-        return None
-    with localcontext(_READ_COST_ARITHMETIC) as arithmetic:
-        arithmetic.traps[Inexact] = True
-        try:
-            total = cost_usd.normalize()
-        except DecimalException:
+def _exact_read_cost(*, amounts: list[Decimal], max_scale: int) -> Decimal | None:
+    """Carry decimal digits exactly, regardless of arrival order or exponent gaps."""
+    columns: Counter[int] = Counter()
+    for amount in amounts:
+        if not amount.is_finite() or not 0 <= amount <= _MAX_READ_COST_USD:
             return None
-    if total.is_zero():
-        return "0"
-    # Bound the formatted length before expanding a small exponent.
-    exponent = total.as_tuple().exponent
-    if isinstance(exponent, int) and exponent < 2 - _MAX_READ_COST_LENGTH:
-        return None
-    wire = format(total, "f")
-    return wire if len(wire) <= _MAX_READ_COST_LENGTH else None
+        _, digits, exponent = amount.as_tuple()
+        assert isinstance(exponent, int)  # finite amounts have an integer exponent
+        for power, digit in enumerate(reversed(digits), start=exponent):
+            if digit:
+                columns[power] += digit
+
+    positions = list(columns)
+    heapq.heapify(positions)
+    significant: dict[int, int] = {}
+    while positions:
+        power = heapq.heappop(positions)
+        carry, digit = divmod(columns[power], 10)
+        if carry:
+            if power + 1 not in columns:
+                heapq.heappush(positions, power + 1)
+            columns[power + 1] += carry
+        if digit:
+            if not -max_scale <= power <= _MAX_READ_COST_USD.adjusted():
+                return None
+            significant[power] = digit
+
+    if not significant:
+        return Decimal(0)
+    first, last = max(significant), min(significant)
+    digits = tuple(significant.get(power, 0) for power in range(first, last - 1, -1))
+    total = Decimal((0, digits, last))
+    return total if total <= _MAX_READ_COST_USD else None
 
 
 class ReadProviderCall:

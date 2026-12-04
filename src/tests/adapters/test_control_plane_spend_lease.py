@@ -687,8 +687,9 @@ def test_concurrent_reads_do_not_mix_costs() -> None:
         assert [r.status_code for r in responses] == [200, 200]
 
     asyncio.run(both())
-    costs = sorted(cost.cost_usd for cost in lease.read_costs if cost is not None)
-    assert costs == [Decimal("0.001"), Decimal("0.003")]
+    assert len(lease.read_costs) == 2
+    costs = {cost.cost_usd for cost in lease.read_costs if cost is not None}
+    assert costs == {Decimal("0.001"), Decimal("0.003")}
 
 
 def test_sql_read_commits_zero_cost() -> None:
@@ -905,6 +906,15 @@ def test_aggregate_cost_is_bounded_plain_exact_decimal(
     read = ReadEmbeddingCost()
     read.issue_provider_call().record(cost_usd=Decimal(raw))
     assert read.provider_cost_usd == expected
+
+
+def test_exact_read_sum_is_independent_of_attempt_order() -> None:
+    amounts = (Decimal("1"), Decimal("1e-128"), Decimal("0." + "9" * 128))
+    for order in (amounts, tuple(reversed(amounts))):
+        read = ReadEmbeddingCost()
+        for amount in order:
+            read.issue_provider_call().record(cost_usd=amount)
+        assert read.provider_cost_usd == "2"
 
 
 def test_read_meter_credential_requires_tls_and_valid_header_value() -> None:
@@ -1286,6 +1296,40 @@ def test_extreme_unused_json_number_does_not_hide_exact_accounting() -> None:
     )
     assert response.status_code == 200
     _assert_read_wire(requests[-1], embedding="0.001", tokens=7, aggregate="0.001")
+
+
+def test_read_completion_lookup_keeps_exact_usage_with_unrelated_extreme_number() -> (
+    None
+):
+    def handle(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/chat/completions":
+            return httpx.Response(
+                200,
+                json={
+                    "id": "gen-read",
+                    "model": "chat",
+                    "choices": [{"message": {"content": '{"answer":"ok"}'}}],
+                },
+            )
+        assert request.url.params["id"] == "gen-read"
+        data = {
+            "id": "gen-read",
+            "model": "chat",
+            "tokens_prompt": 3,
+            "tokens_completion": 1,
+            "total_cost": "0.01",
+        }
+        content = json.dumps({"data": data}).encode()
+        content = content[:-1] + b', "ignored": 1e' + b"9" * 24 + b"}"
+        return httpx.Response(200, content=content)
+
+    provider = _read_openrouter(handle)
+    with track_read_embedding_cost() as read:
+        result = provider.generate(
+            request=ModelRequest(model="chat", prompt="private"), response_type=_Answer
+        )
+    assert result.output.answer == "ok"
+    assert read.provider_cost_usd == "0.01"
 
 
 @pytest.mark.parametrize(
