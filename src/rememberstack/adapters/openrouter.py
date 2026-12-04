@@ -1119,10 +1119,6 @@ class OpenRouterModelProvider:
             raise _embedding_error_without_data(
                 status_code=_embedding_error_status(body=body) or 200, usage=usage
             )
-        if _has_unreadable_embedding_shape(body.get("data")):
-            raise OpenRouterProviderError(
-                "provider returned an unreadable embedding response", usage=usage
-            )
         try:
             ordered = sorted(body["data"], key=lambda item: item["index"])
             raw_vectors = [item["embedding"] for item in ordered]
@@ -1396,6 +1392,9 @@ def _has_unreadable_embedding_shape(data: object) -> bool:
             pending.extend(item)
         elif isinstance(item, dict):
             pending.extend(item.values())
+            if isinstance(item, ProviderJsonFields):
+                for values in item.overwritten.values():
+                    pending.extend(values)
     return False
 
 
@@ -1615,7 +1614,10 @@ def _success_body(
     body: object = None
     decode_failure: str | None = None
     try:
-        body = response.json(parse_int=provider_json_integer)
+        body = response.json(
+            parse_int=provider_json_integer,
+            object_pairs_hook=ProviderJsonFields if path == "/embeddings" else None,
+        )
     except json.JSONDecodeError as error:
         decode_failure = f"decode_error={error.msg!r}, decode_pos={error.pos}"
     except ValueError:
@@ -1646,6 +1648,16 @@ def _success_body(
         )
     response_usage = response.extensions.get("rememberstack.accounted_usage")
     usage = response_usage if isinstance(response_usage, ProviderCallUsage) else None
+    if isinstance(body, ProviderJsonFields) and any(
+        _has_unreadable_embedding_shape(data)
+        for data in (body.get("data"), *body.overwritten.get("data", []))
+    ):
+        raise OpenRouterProviderError(
+            "provider returned an unreadable embedding response",
+            usage=usage,
+            provider_host=provider_host,
+            status_code=response.status_code,
+        )
     legacy_embedding_accounted = (
         response.extensions.get("rememberstack.legacy_embedding_accounted") is True
     )

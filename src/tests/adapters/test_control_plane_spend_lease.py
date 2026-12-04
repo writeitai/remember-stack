@@ -1121,7 +1121,13 @@ def test_embedding_only_wire_preserves_raw_decimal_and_replays_lost_commit() -> 
     assert len(committed) == 1
 
 
-def test_search_releases_an_embedding_with_an_unreadable_vector_number() -> None:
+@pytest.mark.parametrize("meter_token", [None, _METER_TOKEN])
+@pytest.mark.parametrize(
+    "field", ["coordinate", "overwritten_index", "overwritten_data"]
+)
+def test_search_releases_an_embedding_with_an_unreadable_vector_number(
+    meter_token: str | None, field: str
+) -> None:
     def handle(request: httpx.Request) -> httpx.Response:
         body = _provider_response(
             path=request.url.path,
@@ -1129,9 +1135,16 @@ def test_search_releases_an_embedding_with_an_unreadable_vector_number() -> None
             model="embed",
             dimensions=json.loads(request.content)["dimensions"],
         ).text
-        return httpx.Response(200, content=body.replace("0.1", "9" * 5000, 1))
+        huge = "9" * 5000
+        replacements = {
+            "coordinate": ("0.1", huge),
+            "overwritten_index": ('"index": 0', f'"index": {huge}, "index": 0'),
+            "overwritten_data": ('"data": [', f'"data": {huge}, "data": ['),
+        }
+        source, replacement = replacements[field]
+        return httpx.Response(200, content=body.replace(source, replacement, 1))
 
-    lease, requests, _ = _read_wire(meter_token=None)
+    lease, requests, _ = _read_wire(meter_token=meter_token)
     app = build_api(
         engine=QueryEngine(
             engine=create_engine("sqlite://"),

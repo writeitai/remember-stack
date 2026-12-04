@@ -19,13 +19,14 @@ class ProviderJsonFields(dict[str, object]):
     """Keep local duplicates visible to a policy that consumes selected fields."""
 
     def __init__(self, fields: list[tuple[str, object]]) -> None:
-        super().__init__(fields)
-        seen: set[str] = set()
+        super().__init__()
         self.duplicates: set[str] = set()
-        for name, _ in fields:
-            if name in seen:
+        self.overwritten: dict[str, list[object]] = {}
+        for name, value in fields:
+            if name in self:
                 self.duplicates.add(name)
-            seen.add(name)
+                self.overwritten.setdefault(name, []).append(self[name])
+            self[name] = value
 
     def ambiguous(self, *names: str) -> bool:
         return not self.duplicates.isdisjoint(names)
