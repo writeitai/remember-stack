@@ -1354,7 +1354,7 @@ def _embedding_input_rejection(
         if not response.is_error:
             return None
         try:
-            error = response.json()["error"]
+            error = response.json(parse_int=provider_json_integer)["error"]
         except (KeyError, TypeError, ValueError):
             return None
     if not isinstance(error, dict):
@@ -1365,7 +1365,7 @@ def _embedding_input_rejection(
         raw = metadata.get("raw")
         if isinstance(raw, str):
             try:
-                raw = json.loads(raw)
+                raw = json.loads(raw, parse_int=provider_json_integer)
             except ValueError:
                 raw = None
         if isinstance(raw, dict):

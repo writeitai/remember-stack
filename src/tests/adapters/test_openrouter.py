@@ -3189,6 +3189,48 @@ def test_d162_upstream_size_rejection_takes_precedence(
     assert waits == []
 
 
+@pytest.mark.parametrize("large_field_location", ["outer", "upstream"])
+def test_d162_large_unused_integer_preserves_typed_input_rejection(
+    large_field_location: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from rememberstack.adapters import openrouter
+    from rememberstack.model.model_provider import ProviderEmbeddingInputRejected
+
+    oversize = "9" * 5000
+    upstream = '{"error":{"code":"context_length_exceeded"}}'
+    if large_field_location == "upstream":
+        upstream = upstream[:-1] + f',"ignored":{oversize}' + "}"
+    body = json.dumps({"error": {"code": 503, "metadata": {"raw": upstream}}})
+    if large_field_location == "outer":
+        body = body[:-1] + f',"ignored":{oversize}' + "}"
+
+    respond = Mock(side_effect=lambda _: httpx.Response(503, content=body.encode()))
+    waits: list[float] = []
+    monkeypatch.setattr(openrouter.time, "sleep", waits.append)
+    provider = OpenRouterModelProvider(
+        settings=OpenRouterSettings(
+            api_key="offline", embedding_provider="nebius/bf16", zdr=True
+        )
+    )
+    provider._client.close()
+    with httpx.Client(
+        base_url="https://openrouter.ai/api/v1", transport=httpx.MockTransport(respond)
+    ) as client:
+        provider._client = client
+        with pytest.raises(ProviderEmbeddingInputRejected) as rejected:
+            provider.embed(
+                request=EmbeddingRequest(
+                    model="qwen/qwen3-embedding-8b",
+                    texts=("fixture",),
+                    hosted_passage=True,
+                )
+            )
+    assert rejected.value.code == "embedding.input_too_large"
+    assert rejected.value.status_code == 503
+    respond.assert_called_once()
+    assert waits == []
+
+
 @pytest.mark.parametrize(
     ("error", "reports_usage", "status_code"),
     [
