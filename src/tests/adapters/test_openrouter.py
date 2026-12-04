@@ -3819,6 +3819,36 @@ def test_managed_openrouter_duplicate_json_cannot_resolve_a_call(
     call.record.assert_not_called()
 
 
+def test_invalid_embedding_values_fail_the_batch_as_a_provider_outage() -> None:
+    from rememberstack.workers.e1 import _is_provider_outage
+
+    respond = Mock(
+        return_value=httpx.Response(
+            200,
+            json={
+                "model": "embed",
+                "usage": {"prompt_tokens": 2, "cost": "0.001"},
+                "data": [
+                    {"index": index, "embedding": [{"invalid": True}]}
+                    for index in range(2)
+                ],
+            },
+        )
+    )
+    provider = OpenRouterModelProvider(settings=OpenRouterSettings(api_key="offline"))
+    provider._client.close()
+    with httpx.Client(
+        base_url="https://provider.test", transport=httpx.MockTransport(respond)
+    ) as client:
+        provider._client = client
+        with pytest.raises(OpenRouterProviderError) as failure:
+            provider.embed(
+                request=EmbeddingRequest(model="embed", texts=("first", "second"))
+            )
+    assert _is_provider_outage(exc=failure.value)
+    respond.assert_called_once()
+
+
 @pytest.mark.parametrize(
     ("raw_usage", "confirms_price"),
     [

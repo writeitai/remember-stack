@@ -1162,7 +1162,9 @@ class OpenRouterModelProvider:
         try:
             return EmbeddingResponse(vectors=vectors, usage=usage)
         except ValidationError as error:
-            raise OpenRouterInvalidResponseError(
+            # Invalid numeric output can affect the whole provider. Keep the
+            # worker's outage path so it does not split and discard chunks.
+            raise OpenRouterProviderError(
                 "provider returned invalid embedding vectors", usage=usage
             ) from error
 
