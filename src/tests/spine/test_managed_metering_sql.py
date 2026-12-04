@@ -97,6 +97,7 @@ from rememberstack.spine.fact_catalog import FactCatalog
 from rememberstack.spine.managed_metering import ManagedMeterCatalog
 from rememberstack.spine.managed_metering import MeterDrainResult
 from rememberstack.spine.managed_metering import persist_managed_terminal_on
+from rememberstack.spine.processing_layers import claims_boundary_on
 from rememberstack.spine.processing_layers import facts_boundary_on
 from rememberstack.spine.processing_layers import take_layer_fence_on
 from rememberstack.spine.provider_cost import ApplicationQuoteEnded
@@ -1527,6 +1528,22 @@ def test_claim_backfill_respects_the_original_sources_only_admission(
                 "claim": claim,
             },
         ).scalar_one()
+        if not historical:
+            take_layer_fence_on(connection=connection, deployment_id=_DEPLOYMENT_ID)
+            assert not claims_boundary_on(
+                connection=connection,
+                deployment_id=_DEPLOYMENT_ID,
+                version_id=version_id,
+                lane=ProcessingLane.STEADY,
+            )
+            assert set(
+                connection.execute(
+                    text("""
+                SELECT layer FROM processing_layer_gaps WHERE version_id=:version AND entered_at IS NULL
+                """),
+                    {"version": version_id},
+                ).scalars()
+            ) == {"claims", "facts"}
     rig.ledger.enqueue(
         work=EnqueueWork(
             deployment_id=_DEPLOYMENT_ID,

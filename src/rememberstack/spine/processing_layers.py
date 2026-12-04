@@ -109,9 +109,12 @@ def claims_boundary_on(
     )
     lineage = _lock_lineage_of_version(connection=connection, version_id=version_id)
     deleted = lineage.deleted(version_id=version_id)
-    if not configuration.claims_enabled:
-        # §4.1 step 1 comes first: a disabled layer is never entered, and a
-        # deleted version records no gap either.
+    if (
+        not configuration.claims_enabled
+        or ProcessingLayer.CLAIMS not in lineage.admitted_layers
+    ):
+        # §4.1 step 1 comes first. Disabled and unadmitted layers remain
+        # open gaps until they can run. Deleted versions create no gaps.
         for layer in () if deleted else (ProcessingLayer.CLAIMS, ProcessingLayer.FACTS):
             _record_gap(
                 connection=connection,
@@ -841,6 +844,7 @@ class _LockedLineage:
     doc_id: UUID
     lineage_deleted: bool
     deleted_versions: frozenset[UUID]
+    admitted_layers: frozenset[ProcessingLayer]
 
     def deleted(self, *, version_id: UUID) -> bool:
         """Whether the version or its whole lineage is deleted."""
@@ -864,6 +868,9 @@ def _lock_lineage_of_version(
     )
     return _LockedLineage(
         doc_id=row["doc_id"],
+        admitted_layers=profile_layers(
+            processing_profile_id=row["admitted_profile"] or ""
+        ),
         lineage_deleted=deleted["lineage_deleted_at"] is not None,
         deleted_versions=frozenset(
             connection.execute(
@@ -1257,9 +1264,14 @@ _EXCLUSIVE_FENCE = text("SELECT pg_advisory_xact_lock(hashtextextended(:key, 0))
 
 _LOCK_LINEAGE = text("SELECT doc_id FROM documents WHERE doc_id = :doc_id FOR UPDATE")
 
-_SELECT_VERSION_LINEAGE = text(
-    "SELECT doc_id FROM document_versions WHERE version_id = :version_id"
-)
+_SELECT_VERSION_LINEAGE = text("""
+    SELECT version.doc_id,
+           CASE WHEN measurement.provider_cost_tariffs IS NOT NULL
+                THEN measurement.processing_profile_id END AS admitted_profile
+    FROM document_versions version
+    LEFT JOIN managed_ingest_measurements measurement USING (deployment_id, version_id)
+    WHERE version.version_id=:version_id
+""")
 
 _SELECT_LINEAGE_DELETION = text(
     "SELECT deleted_at AS lineage_deleted_at FROM documents WHERE doc_id = :doc_id"
