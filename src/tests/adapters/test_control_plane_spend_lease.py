@@ -1125,8 +1125,13 @@ def test_embedding_only_wire_preserves_raw_decimal_and_replays_lost_commit() -> 
 @pytest.mark.parametrize(
     "field", ["coordinate", "overwritten_index", "overwritten_data"]
 )
+@pytest.mark.parametrize(
+    "number",
+    ["9" * 5000, "1e999999999999999999999999", "-1e999999999999999999999999", "NaN"],
+    ids=["oversized-integer", "overflow", "negative-overflow", "not-a-number"],
+)
 def test_search_releases_an_embedding_with_an_unreadable_vector_number(
-    meter_token: str | None, field: str
+    meter_token: str | None, field: str, number: str
 ) -> None:
     def handle(request: httpx.Request) -> httpx.Response:
         body = _provider_response(
@@ -1135,11 +1140,10 @@ def test_search_releases_an_embedding_with_an_unreadable_vector_number(
             model="embed",
             dimensions=json.loads(request.content)["dimensions"],
         ).text
-        huge = "9" * 5000
         replacements = {
-            "coordinate": ("0.1", huge),
-            "overwritten_index": ('"index": 0', f'"index": {huge}, "index": 0'),
-            "overwritten_data": ('"data": [', f'"data": {huge}, "data": ['),
+            "coordinate": ("0.1", number),
+            "overwritten_index": ('"index": 0', f'"index": {number}, "index": 0'),
+            "overwritten_data": ('"data": [', f'"data": {number}, "data": ['),
         }
         source, replacement = replacements[field]
         return httpx.Response(200, content=body.replace(source, replacement, 1))

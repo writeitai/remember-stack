@@ -5,6 +5,7 @@ from decimal import InvalidOperation
 import hashlib
 import json
 import logging
+import math
 import os
 from pathlib import Path
 import random
@@ -1382,11 +1383,13 @@ def _has_embedding_error(*, body: dict[str, Any]) -> bool:
     return not body.get("data") and (isinstance(error, dict) or bool(error))
 
 
-def _has_unreadable_embedding_shape(data: object) -> bool:
+def _has_unusable_embedding_number(data: object) -> bool:
     pending = [data]
     while pending:
         item = pending.pop()
-        if isinstance(item, UnreadableProviderNumber):
+        if isinstance(item, UnreadableProviderNumber) or (
+            isinstance(item, float) and not math.isfinite(item)
+        ):
             return True
         if isinstance(item, list):
             pending.extend(item)
@@ -1649,7 +1652,7 @@ def _success_body(
     response_usage = response.extensions.get("rememberstack.accounted_usage")
     usage = response_usage if isinstance(response_usage, ProviderCallUsage) else None
     if isinstance(body, ProviderJsonFields) and any(
-        _has_unreadable_embedding_shape(data)
+        _has_unusable_embedding_number(data)
         for data in (body.get("data"), *body.overwritten.get("data", []))
     ):
         raise OpenRouterProviderError(
