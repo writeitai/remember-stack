@@ -1943,7 +1943,7 @@ def test_cross_source_fact_dispatch_and_publication_require_all_quotes(
         )
 
 
-@pytest.mark.parametrize("members", ["funded", "mixed", "expired"])
+@pytest.mark.parametrize("members", ["funded", "mixed", "expired", "reaped", "retired"])
 def test_shared_fact_projection_requires_a_live_quote_at_operator_cost(
     database_engine: Engine, tmp_path: Path, members: str
 ) -> None:
@@ -2058,7 +2058,7 @@ def test_shared_fact_projection_requires_a_live_quote_at_operator_cost(
             lane=ProcessingLane.STEADY,
         )
         assert isinstance(entity_work, ClaimedWork)
-        if members == "expired":
+        if members in {"expired", "reaped", "retired"}:
             with database_engine.begin() as connection:
                 connection.execute(
                     text("""
@@ -2077,15 +2077,49 @@ def test_shared_fact_projection_requires_a_live_quote_at_operator_cost(
                 ProviderDispatchDenied, match="outside its admitted quote"
             ):
                 dispatch_for_work(engine=database_engine, work=entity_work)
-            assert (
-                rig.ledger.fail(
-                    processing_id=entity_work.processing_id,
-                    attempt=entity_work.attempt,
-                    error="test expired dispatch",
-                    retryable=False,
+            if members == "expired":
+                assert (
+                    rig.ledger.fail(
+                        processing_id=entity_work.processing_id,
+                        attempt=entity_work.attempt,
+                        error="test expired dispatch",
+                        retryable=False,
+                    )
+                    is None
                 )
-                is None
-            )
+            elif members == "reaped":
+                with database_engine.begin() as connection:
+                    connection.execute(
+                        text("""
+                        UPDATE processing_state SET max_attempts=attempts,
+                            lease_until=clock_timestamp()-interval '1 second'
+                        WHERE processing_id=:id
+                        """),
+                        {"id": entity_work.processing_id},
+                    )
+                (reaped,) = rig.ledger.reap_expired_leases(
+                    deployment_id=_DEPLOYMENT_ID,
+                    stages=[PipelineStage.ADJUDICATE_OBSERVATIONS],
+                )
+                assert (
+                    reaped.work.processing_id == entity_work.processing_id
+                    and not reaped.requeued
+                )
+            else:
+                with (
+                    database_engine.begin() as connection,
+                    bind_provider_dispatch(scope=scope),
+                ):
+                    writer.catalog.admit_head(
+                        connection=connection,
+                        deployment_id=_DEPLOYMENT_ID,
+                        members=[writer.subject],
+                        normalizer_version=FACT_NORMALIZER_VERSION,
+                        adjudicator_versions=(
+                            RELATION_APPLICATION_VERSION,
+                            OBSERVATION_APPLICATION_VERSION,
+                        ),
+                    )
             with database_engine.connect() as connection:
                 assert (
                     connection.execute(
@@ -2208,7 +2242,7 @@ def test_shared_fact_projection_requires_a_live_quote_at_operator_cost(
             issue_provider_call(provider="openrouter", model="embed")
 
 
-def test_ordinary_outcome_precedes_source_projection_and_cost_seal(
+def test_terminal_success_rechecks_projection_dependencies(
     database_engine: Engine, tmp_path: Path
 ) -> None:
     rig, version_id, work = _funded_cost_source(
@@ -2238,10 +2272,8 @@ def test_ordinary_outcome_precedes_source_projection_and_cost_seal(
     rig.readiness.ready.add(version_id)
     _due(engine=database_engine)
     result = rig.meter.drain_once()
-    assert (result.outcomes_accepted, result.costs_accepted) == (1, 0)
-    (outcome,) = rig.receipts.v4_outcome_attempts
-    with pytest.raises(ProviderDispatchDenied, match="outside its admitted quote"):
-        dispatch_for_work(engine=database_engine, work=work)
+    assert (result.outcomes_accepted, result.costs_accepted) == (0, 0)
+    assert not rig.receipts.v4_outcome_attempts
     projection = rig.ledger.claim_one(
         deployment_id=_DEPLOYMENT_ID,
         stage=PipelineStage.LABEL_RELATION,
@@ -2256,7 +2288,11 @@ def test_ordinary_outcome_precedes_source_projection_and_cost_seal(
     rig.ledger.complete(
         processing_id=projection.processing_id, attempt=projection.attempt
     )
-    assert rig.meter.drain_once().costs_accepted == 1
+    completed = rig.meter.drain_once()
+    assert (completed.outcomes_accepted, completed.costs_accepted) == (1, 1)
+    (outcome,) = rig.receipts.v4_outcome_attempts
+    with pytest.raises(ProviderDispatchDenied, match="outside its admitted quote"):
+        dispatch_for_work(engine=database_engine, work=work)
     (proof,) = rig.receipts.provider_cost_attempts
     assert proof.provider_cost_usd == "0.001"
     assert proof.outcome_digest == v4_receipt_digest(receipt=outcome)
@@ -2307,9 +2343,15 @@ def test_expired_worker_drain_cannot_succeed_with_pending_fact_application(
         )
 
 
-@pytest.mark.parametrize("reuse_before_replacement", [False, True])
+@pytest.mark.parametrize(
+    ("reuse_before_replacement", "failed_old_projection"),
+    [(False, False), (True, False), (True, True)],
+)
 def test_projection_revision_and_readiness_follow_the_latest_application(
-    database_engine: Engine, tmp_path: Path, reuse_before_replacement: bool
+    database_engine: Engine,
+    tmp_path: Path,
+    reuse_before_replacement: bool,
+    failed_old_projection: bool,
 ) -> None:
     rig, first_version, first_work = _funded_cost_source(
         engine=database_engine, tmp_path=tmp_path
@@ -2388,14 +2430,17 @@ def test_projection_revision_and_readiness_follow_the_latest_application(
             )
         return version_id
 
+    original_status = "dead_letter" if failed_old_projection else "succeeded"
+    reused_version: UUID | None = None
     if reuse_before_replacement:
         with database_engine.begin() as connection:
             connection.execute(
                 text("""
-                UPDATE processing_state SET status='succeeded', finished_at=clock_timestamp()
+                UPDATE processing_state SET status=CAST(:status AS processing_status),
+                    finished_at=clock_timestamp()
                 WHERE stage='label_relation' AND target_id=:id
                 """),
-                {"id": older},
+                {"id": older, "status": original_status},
             )
         reused_version = attach_reused_source()
     with bind_provider_dispatch(scope=second):
@@ -2435,6 +2480,7 @@ def test_projection_revision_and_readiness_follow_the_latest_application(
 
     if not reuse_before_replacement:
         reused_version = attach_reused_source()
+    assert reused_version is not None
     version_stage = "test-version-label"
     for version_id in (first_version, reused_version):
         rig.ledger.enqueue(
@@ -2454,7 +2500,10 @@ def test_projection_revision_and_readiness_follow_the_latest_application(
             UPDATE processing_state SET status='succeeded', finished_at=clock_timestamp()
             WHERE stage='label_relation' AND target_id=ANY(:finished)
             """),
-            {"finished": [first_version, reused_version, older]},
+            {
+                "finished": [first_version, reused_version]
+                + ([] if failed_old_projection else [older])
+            },
         )
     readiness = PipelineReadinessCatalog(
         engine=database_engine,
@@ -2469,10 +2518,14 @@ def test_projection_revision_and_readiness_follow_the_latest_application(
         require=requirements,
     )
     assert len(report.versions) == 2
-    assert all(
-        not version.ready and version.stages[0].status == "pending"
-        for version in report.versions
+    assert all(not version.ready for version in report.versions)
+    stages = {
+        version.version_id: version.stages[0].status for version in report.versions
+    }
+    assert stages[first_version] == (
+        "dead_letter" if failed_old_projection else "pending"
     )
+    assert stages[reused_version] == "pending"
     with database_engine.begin() as connection:
         connection.execute(
             text("""
@@ -2486,7 +2539,8 @@ def test_projection_revision_and_readiness_follow_the_latest_application(
         version_ids=(first_version, reused_version),
         require=requirements,
     )
-    assert all(version.ready for version in report.versions)
+    ready = {version.version_id: version.ready for version in report.versions}
+    assert ready == {first_version: not failed_old_projection, reused_version: True}
 
 
 def test_quote_is_rechecked_after_waiting_for_a_lease_lock(

@@ -205,20 +205,8 @@ class ManagedProviderDispatch:
             row = _lock_measurement(
                 connection=connection, measurement_id=measurement_id
             )
-            now = _require_running_on(connection=connection, work=self.work)
             source = _work_source_on(connection=connection, work=self.work)
-            if (
-                source is not None
-                and self.work.target_kind.value == "fact_application"
-                and source["measurement_id"] != measurement_id
-                and source["dispatch_expires_at"] is not None
-                and source["dispatch_expires_at"] > source["checked_at"]
-                and source["delivery_state"] == "accepted"
-                and source["version_status"] not in {"failed", "deleted"}
-                and source["provider_dispatch_profile"] == self.dispatch_profile
-                and _allows_dispatch(source=source, work=self.work)
-            ):
-                raise ProjectionAuthorityChanged("shared projection authority changed")
+            _require_same_projection_authority(scope=self, source=source)
             if (
                 source is None
                 or source["target_mismatch"]
@@ -244,10 +232,17 @@ class ManagedProviderDispatch:
                 raise ProviderDispatchDenied(
                     "managed provider admission is unavailable"
                 )
+            now = _require_running_on(connection=connection, work=self.work)
+            if (
+                self.work.target_kind.value == "fact_application"
+                and self.authorization.dispatch_expires_at <= now
+            ):
+                _require_same_projection_authority(
+                    scope=self,
+                    source=_work_source_on(connection=connection, work=self.work),
+                )
             _require_current_quotes(
-                scope=self,
-                application_versions=application_versions,
-                now=max(now, source["checked_at"]),
+                scope=self, application_versions=application_versions, now=now
             )
             if (
                 operator
@@ -348,6 +343,23 @@ def operator_provider_work() -> Iterator[None]:
             yield
     else:
         yield
+
+
+def _require_same_projection_authority(
+    *, scope: ManagedProviderDispatch, source: RowMapping | None
+) -> None:
+    if (
+        source is not None
+        and scope.work.target_kind.value == "fact_application"
+        and source["measurement_id"] != scope.measurement_id
+        and source["dispatch_expires_at"] is not None
+        and source["dispatch_expires_at"] > source["checked_at"]
+        and source["delivery_state"] == "accepted"
+        and source["version_status"] not in {"failed", "deleted"}
+        and source["provider_dispatch_profile"] == scope.dispatch_profile
+        and _allows_dispatch(source=source, work=scope.work)
+    ):
+        raise ProjectionAuthorityChanged("shared projection authority changed")
 
 
 class ProjectionAuthorityChanged(RuntimeError):
@@ -617,6 +629,13 @@ def _application_versions_on(
     return tuple(versions)
 
 
+def lock_projection_dependencies_on(
+    *, connection: Connection, deployment_id: UUID
+) -> None:
+    """Fence enrollment of projection prerequisites against ordinary terminal receipts."""
+    connection.execute(_LOCK_PROJECTION_DEPENDENCIES, {"deployment_id": deployment_id})
+
+
 def bind_projection_source_on(
     *, connection: Connection, deployment_id: UUID, application_id: UUID
 ) -> None:
@@ -627,6 +646,9 @@ def bind_projection_source_on(
         application_id=application_id,
     )
     if versions:
+        lock_projection_dependencies_on(
+            connection=connection, deployment_id=deployment_id
+        )
         connection.execute(
             _BIND_PROJECTION,
             {
@@ -687,6 +709,14 @@ def bind_projection_facts_on(
         "kind": kind,
         "fact_ids": list(fact_ids),
     }
+    if (
+        not isinstance(current_provider_dispatch(), ManagedProviderDispatch)
+        and not connection.execute(
+            _HAS_PROJECTION_CUSTODY, {"deployment_id": deployment_id}
+        ).scalar_one()
+    ):
+        return
+    lock_projection_dependencies_on(connection=connection, deployment_id=deployment_id)
     connection.execute(_INHERIT_PROJECTION_PREREQUISITES, params)
     table = "relations" if kind == "relation" else "observations"
     connection.execute(
@@ -732,6 +762,7 @@ def register_reused_projection_dependencies_on(
         ),
     ):
         connection.execute(_LOCK_FACT_PROJECTION, {"key": key})
+    lock_projection_dependencies_on(connection=connection, deployment_id=deployment_id)
     connection.execute(_BIND_REUSED_PROJECTIONS, parameters)
 
 
@@ -748,14 +779,19 @@ def managed_projection_statuses_on(
     }
 
 
-def _provider_projections_on(
+def provider_projections_on(
     *, connection: Connection, deployment_id: UUID, measurement_id: UUID
-) -> str:
-    """Keep a source open until its admitted fact projection attempts finish."""
-    return connection.execute(
-        _PROJECTION_STATE,
-        {"deployment_id": deployment_id, "measurement_id": measurement_id},
-    ).scalar_one()
+) -> tuple[str, datetime | None]:
+    """Read the exact managed fact projection status and completion boundary."""
+    row = (
+        connection.execute(
+            _PROJECTION_STATE,
+            {"deployment_id": deployment_id, "measurement_id": measurement_id},
+        )
+        .mappings()
+        .one()
+    )
+    return row["status"], row["finished_at"]
 
 
 def close_ready_provider_costs(*, engine: Engine, limit: int) -> None:
@@ -786,15 +822,13 @@ def seal_provider_cost_on(
 ) -> None:
     """Seal once with the terminal receipt, under the same lock as slot issuance."""
     measurement_id = measurement.measurement_id
-    projections = (
-        _provider_projections_on(
+    projections = "failed"
+    if outcome.outcome == "succeeded":
+        projections, _ = provider_projections_on(
             connection=connection,
             deployment_id=measurement.deployment_id,
             measurement_id=measurement_id,
         )
-        if outcome.outcome == "succeeded"
-        else "failed"
-    )
     if projections == "pending":
         return
     rows = (
@@ -1033,6 +1067,11 @@ _BIND_PROJECTION = text("""
       )
     ON CONFLICT (application_id, measurement_id) DO NOTHING
 """)
+_LOCK_PROJECTION_DEPENDENCIES = text("""
+    SELECT pg_advisory_xact_lock(hashtextextended(
+        'managed-projection-dependencies:' || CAST(:deployment_id AS text), 0
+    ))
+""")
 _HAS_PROJECTION_CUSTODY = text("""
     SELECT EXISTS (SELECT 1 FROM managed_provider_projection_facts WHERE deployment_id=:deployment_id)
         OR EXISTS (
@@ -1065,6 +1104,9 @@ _REUSED_PROJECTION_FACTS_SQL = """
     WHERE staged.deployment_id=:deployment_id AND staged.version_id=:version_id
       AND staged.normalizer_version=:normalizer_version AND app.applied_at IS NOT NULL
       AND m.provider_cost_tariffs IS NOT NULL AND m.provider_cost_closed_at IS NULL
+      AND NOT EXISTS (
+          SELECT 1 FROM managed_ingest_outcomes outcome WHERE outcome.measurement_id=m.measurement_id
+      )
 """
 _REUSED_PROJECTION_FACTS = text(_REUSED_PROJECTION_FACTS_SQL)
 _BIND_REUSED_PROJECTIONS = text(f"""
@@ -1082,8 +1124,13 @@ _BIND_REUSED_PROJECTIONS = text(f"""
           AND current.kind=reused.output_kind AND current.fact_id=reused.fact_id
     )
     INSERT INTO managed_provider_projection_sources
-        (application_id, measurement_id, chargeable, original_member)
-    SELECT application_id, measurement_id, false, false FROM dependencies
+        (application_id, measurement_id, chargeable, original_member, repair_only)
+    SELECT dependency.application_id, dependency.measurement_id, false, false,
+           bool_and(work.status='dead_letter')
+    FROM dependencies dependency JOIN processing_state work
+      ON work.deployment_id=:deployment_id AND work.target_kind='fact_application'
+      AND work.target_id=dependency.application_id AND work.stage='label_relation'
+    GROUP BY dependency.application_id, dependency.measurement_id
     ON CONFLICT (application_id, measurement_id) DO NOTHING
 """)
 _VERSION_PROJECTION_STATES = text("""
@@ -1101,6 +1148,7 @@ _VERSION_PROJECTION_STATES = text("""
       AND work.target_kind='fact_application' AND work.target_id=source.application_id
       AND work.stage='label_relation'
     WHERE m.deployment_id=:deployment_id AND m.version_id=ANY(:version_ids)
+      AND (NOT source.repair_only OR work.status IS DISTINCT FROM 'dead_letter')
     GROUP BY m.version_id
 """)
 _PROJECTION_STATE = text("""
@@ -1108,13 +1156,15 @@ _PROJECTION_STATE = text("""
         WHEN bool_or(work.status IS NULL OR work.status NOT IN ('succeeded', 'skipped', 'dead_letter'))
             THEN 'pending'
         WHEN bool_or(work.status = 'dead_letter') THEN 'failed'
-        ELSE 'complete' END
+        ELSE 'complete' END AS status,
+        max(work.finished_at) AS finished_at
     FROM managed_provider_projection_sources source
     LEFT JOIN processing_state work
       ON work.deployment_id = :deployment_id
       AND work.target_kind = 'fact_application' AND work.target_id = source.application_id
       AND work.stage = 'label_relation'
     WHERE source.measurement_id = :measurement_id
+      AND (NOT source.repair_only OR work.status IS DISTINCT FROM 'dead_letter')
 """)
 _DUE_COST_CLOSE = text("""
     SELECT m.v4_measurement, m.v4_dispatch_authorization, o.v4_outcome

@@ -92,6 +92,7 @@ def upgrade() -> None:
         measurement_id uuid NOT NULL REFERENCES managed_ingest_measurements,
         chargeable boolean NOT NULL,
         original_member boolean NOT NULL,
+        repair_only boolean NOT NULL DEFAULT false,
         CHECK (NOT chargeable OR original_member),
         PRIMARY KEY (application_id, measurement_id)
       );

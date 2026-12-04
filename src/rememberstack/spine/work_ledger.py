@@ -878,7 +878,9 @@ class WorkLedger:
                 row["stage"] == "adjudicate_observations"
                 and row["target_kind"] == "entity"
             ):
-                _retire_expired_managed_flush_on(connection=connection, failed_work=row)
+                _retire_terminal_managed_flush_on(
+                    connection=connection, failed_work=row
+                )
             connection.execute(
                 _FAIL_DEAD_LETTER, {"processing_id": processing_id, "error": error}
             )
@@ -960,15 +962,28 @@ class WorkLedger:
         ``convert``, marking the version failed), as ``Worker`` does.
         """
         with self._engine.begin() as connection:
-            rows = connection.execute(
-                _REAP_EXPIRED_LEASES,
-                {
-                    "deployment_id": deployment_id,
-                    "stages": None
-                    if stages is None
-                    else [stage.value for stage in stages],
-                },
-            ).mappings()
+            rows = (
+                connection.execute(
+                    _REAP_EXPIRED_LEASES,
+                    {
+                        "deployment_id": deployment_id,
+                        "stages": None
+                        if stages is None
+                        else [stage.value for stage in stages],
+                    },
+                )
+                .mappings()
+                .all()
+            )
+            for row in rows:
+                if (
+                    not row["requeued"]
+                    and row["stage"] == "adjudicate_observations"
+                    and row["target_kind"] == "entity"
+                ):
+                    _retire_terminal_managed_flush_on(
+                        connection=connection, failed_work=row
+                    )
             return tuple(
                 ExpiredLease(work=_claimed_work(row=row), requeued=row["requeued"])
                 for row in rows
@@ -1764,13 +1779,13 @@ def _enqueue_entity_obs_flush_fanout(
     return outcomes
 
 
-def _retire_expired_managed_flush_on(
+def _retire_terminal_managed_flush_on(
     *, connection: Connection, failed_work: RowMapping
 ) -> None:
     """Remove only the ended funded membership and revisit the historical unit."""
     membership = (
         connection.execute(
-            _LOCK_EXPIRED_MANAGED_MEMBERSHIP,
+            _LOCK_TERMINAL_MANAGED_MEMBERSHIP,
             {key: failed_work[key] for key in ("deployment_id", "target_id")},
         )
         .mappings()
@@ -1778,11 +1793,29 @@ def _retire_expired_managed_flush_on(
     )
     if not membership:
         return
+    retire_managed_application_memberships_on(
+        connection=connection,
+        deployment_id=failed_work["deployment_id"],
+        version_id=membership[0]["version_id"],
+        application_ids=[row["application_id"] for row in membership],
+        component_version=failed_work["component_version"],
+    )
+
+
+def retire_managed_application_memberships_on(
+    *,
+    connection: Connection,
+    deployment_id: UUID,
+    version_id: UUID,
+    application_ids: list[UUID],
+    component_version: str,
+) -> None:
+    """Retire ended memberships and durably recheck affected historical units."""
     parameters = {
-        "deployment_id": failed_work["deployment_id"],
-        "version_id": membership[0]["version_id"],
-        "application_ids": [row["application_id"] for row in membership],
-        "component_version": failed_work["component_version"],
+        "deployment_id": deployment_id,
+        "version_id": version_id,
+        "application_ids": application_ids,
+        "component_version": component_version,
     }
     historical = (
         connection.execute(_LOCK_HISTORICAL_FLUSH_UNITS, parameters).scalars().all()
@@ -1805,7 +1838,7 @@ def _retire_expired_managed_flush_on(
                 )
 
 
-_LOCK_EXPIRED_MANAGED_MEMBERSHIP = text("""
+_LOCK_TERMINAL_MANAGED_MEMBERSHIP = text("""
     SELECT staged.version_id, app.application_id
     FROM obs_flush_entity_units unit
     JOIN normalize_observation_staging staged
@@ -1814,8 +1847,6 @@ _LOCK_EXPIRED_MANAGED_MEMBERSHIP = text("""
     JOIN managed_ingest_measurements measurement USING (deployment_id,version_id)
     WHERE unit.deployment_id=:deployment_id AND unit.unit_id=:target_id
       AND app.applied_at IS NULL AND measurement.provider_cost_tariffs IS NOT NULL
-      AND CAST(measurement.v4_dispatch_authorization->>'dispatch_expires_at' AS timestamptz)
-          <= clock_timestamp()
     ORDER BY app.application_id FOR UPDATE OF app
 """)
 _LOCK_HISTORICAL_FLUSH_UNITS = text("""

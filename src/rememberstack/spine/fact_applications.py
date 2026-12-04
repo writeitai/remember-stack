@@ -428,17 +428,34 @@ class FactApplicationCatalog:
                 .all()
             )
             if retired_apps:
-                connection.execute(
+                from rememberstack.spine.fact_adjudication import active_flush_version
+                from rememberstack.spine.fact_adjudication import (
+                    FactAdjudicationSettings,
+                )
+                from rememberstack.spine.work_ledger import (
+                    retire_managed_application_memberships_on,
+                )
+
+                retired_sources = connection.execute(
                     text(f"""
-                      DELETE FROM normalize_observation_staging staged
-                      USING ({_RETIRED_MANAGED_MEMBERSHIP}) retired
-                      WHERE staged.deployment_id=:deployment_id
-                        AND staged.application_id=ANY(:retired_apps)
-                        AND (staged.application_id, staged.version_id) =
-                            (retired.application_id, retired.version_id)
+                      SELECT version_id, array_agg(application_id ORDER BY application_id) AS application_ids
+                      FROM ({_RETIRED_MANAGED_MEMBERSHIP}) retired
+                      WHERE application_id=ANY(:retired_apps)
+                      GROUP BY version_id ORDER BY version_id
                     """),
                     {**params, "retired_apps": list(retired_apps)},
+                ).mappings()
+                component_version = active_flush_version(
+                    FactAdjudicationSettings().engine
                 )
+                for retired in retired_sources:
+                    retire_managed_application_memberships_on(
+                        connection=connection,
+                        deployment_id=deployment_id,
+                        version_id=retired["version_id"],
+                        application_ids=retired["application_ids"],
+                        component_version=component_version,
+                    )
         rows = (
             connection.execute(
                 text(f"""

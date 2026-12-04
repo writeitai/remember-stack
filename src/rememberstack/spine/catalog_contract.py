@@ -402,7 +402,7 @@ EMPTY_AT_HEAD: Final = ("deployments", "entity_types", "predicates")
 EXPECTED_CONSTRAINT_COUNTS: Final = {
     "c": 133,
     "f": 160,
-    "n": 706,
+    "n": 707,
     "p": 95,
     "t": 7,
     "u": 40,

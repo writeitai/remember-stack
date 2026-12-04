@@ -49,6 +49,8 @@ from rememberstack.model.processing_layers import profile_layers
 from rememberstack.ports.metering import MeterReceiptPort
 from rememberstack.spine.processing_layers import layer_configuration_on
 from rememberstack.spine.provider_cost import close_ready_provider_costs
+from rememberstack.spine.provider_cost import lock_projection_dependencies_on
+from rememberstack.spine.provider_cost import provider_projections_on
 from rememberstack.spine.provider_cost import seal_provider_cost_on
 from rememberstack.spine.readiness import PipelineReadinessCatalog
 from rememberstack.spine.work_ledger import release_admission_on
@@ -669,6 +671,20 @@ def _insert_terminal_on(
         .mappings()
         .one()
     )
+    if outcome == "succeeded" and proof["provider_cost_tariffs"] is not None:
+        deployment_id = proof["deployment_id"]
+        lock_projection_dependencies_on(
+            connection=connection, deployment_id=deployment_id
+        )
+        projection_status, projection_finished = provider_projections_on(
+            connection=connection,
+            deployment_id=deployment_id,
+            measurement_id=measurement_id,
+        )
+        if projection_status != "complete":
+            return 0
+        if projection_finished is not None:
+            completed_at = max(completed_at, projection_finished)
     v4_outcome = None
     measurement = None
     if proof["v4_measurement"] is not None:
@@ -921,10 +937,10 @@ _AWAITING_OUTCOMES = text(
 
 _TERMINAL_MEASUREMENT_PROOF = text(
     """
-    SELECT v4_measurement, v4_final_tokens, v4_completed_pages,
+    SELECT deployment_id, v4_measurement, v4_final_tokens, v4_completed_pages,
            v4_dispatch_authorization, provider_cost_tariffs
     FROM managed_ingest_measurements WHERE measurement_id = :measurement_id
-    FOR UPDATE
+    FOR NO KEY UPDATE
     """
 )
 

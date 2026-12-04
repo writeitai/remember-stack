@@ -751,16 +751,17 @@ class AdjudicateSupersessionHandler:
         affected_relation_ids = set(stable_relation_ids)
         stable_affected_ids = tuple(sorted(affected_relation_ids, key=str))
         profile_call_key = f"profile:supersession:{work.target_id}"
-        _run_profile_refresh(
-            action=lambda: self._profile_refresher.refresh_for_facts(
-                deployment_id=work.deployment_id,
-                relation_ids=stable_affected_ids,
-                observation_ids=(),
-                meter=meter,
+        with operator_provider_work():
+            _run_profile_refresh(
+                action=lambda: self._profile_refresher.refresh_for_facts(
+                    deployment_id=work.deployment_id,
+                    relation_ids=stable_affected_ids,
+                    observation_ids=(),
+                    meter=meter,
+                    call_key=profile_call_key,
+                ),
                 call_key=profile_call_key,
-            ),
-            call_key=profile_call_key,
-        )
+            )
         version_id = payload.get("version_id")
         representation_id = payload.get("representation_id")
         if not isinstance(version_id, str) or not isinstance(representation_id, str):
