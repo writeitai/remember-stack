@@ -330,7 +330,7 @@ The results use the account API's snake_case JSON fields.
 | `getStatement({ statementId })` | One statement with line items and ledger entry IDs. |
 | `getSpendGate({ deploymentId })` | Dispatch decision and headroom. |
 | `getSpendUsage({ deploymentId })` | Provider spend estimates, settlements and adjustments in USD. |
-| `listProcessingQuotes({ projectId })` | The project's pending quotes, including their digests and maximum charges. |
+| `listProcessingQuotes({ projectId })` | The project's pending quotes, with digests, maximum charges and cost terms when included. |
 | `continueProcessingQuote({ projectId, quoteId, quoteDigest })` | Records acceptance of the quoted terms. |
 | `createMountSession({ projectId, idempotencyKey })` | Session ID and expiry. Check for `ticket` on the first receipt. |
 | `getMountSession({ sessionId })` | Session metadata. |

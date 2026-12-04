@@ -109,6 +109,16 @@ export interface ProcessingQuoteList {
   quotes: Array<ProcessingQuote>;
 }
 
+/** Cost-plus operands frozen in a hosted processing quote. */
+export interface QuotedProviderCostTerms {
+  processing_profile_id: string;
+  provider_cost_multiplier: string;
+  usd_to_credit: string;
+  cnb_fixing_date: string | null;
+  minimum_credits_per_source_unit: string;
+  minimum_unit: "source" | "page";
+}
+
 export interface ProcessingQuote {
   cost_class: "doc-text" | "doc-scan";
   currency: string;
@@ -126,6 +136,7 @@ export interface ProcessingQuote {
   admission_reason?: string | null;
   max_tokens?: number | null;
   measured_tokens?: number | null;
+  provider_cost_terms?: QuotedProviderCostTerms | null;
   source_quantity?: number | null;
   source_unit?: "page" | null;
 }

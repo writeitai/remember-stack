@@ -975,7 +975,7 @@ does not cover the project.
 | `remember projects create --name NAME [--monthly-cap CREDITS] [--idempotency-key KEY]` | The new project ID and its activation payment outcome. Omit the cap for no project limit. |
 | `remember projects set-cap PROJECT_ID (--monthly-cap CREDITS \| --clear)` | The project with its new cap or with the cap cleared. |
 | `remember projects activate PROJECT_ID [--idempotency-key KEY]` | The activation payment outcome for an unpaid project. |
-| `remember projects quotes PROJECT_ID` | Processing quotes awaiting a decision, with their maximum charges and digests. |
+| `remember projects quotes PROJECT_ID` | Open processing quotes with their maximum charges, digests and frozen cost-plus terms when available. |
 | `remember projects continue-quote PROJECT_ID QUOTE_ID --quote-digest DIGEST` | Accept the quoted terms. Processing starts when Credits and caps allow. |
 
 Use `account:read` for `list` and `show`. Writes require an organisation
@@ -1011,6 +1011,11 @@ the list after reviewing the quoted charge. If the result is uncertain, read
 the quote list or retry the same quote ID and digest. An already accepted
 quote returns its current state. A changed, superseded or expired quote
 can return a conflict. Review fresh terms before accepting a new quote.
+
+In quote output, `provider_cost_terms` gives the pinned multiplier,
+currency conversion and minimum per text source or PDF page when the quote
+uses cost-plus pricing. The maximum processing charge and storage estimate
+are separate fields.
 
 ### `remember keys`
 

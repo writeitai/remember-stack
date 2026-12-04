@@ -1119,7 +1119,7 @@
         "projects",
         "continue-quote",
         "10000000-0000-0000-0000-000000000002",
-        "10000000-0000-0000-0000-000000000003",
+        "10000000-0000-0000-0000-000000000005",
         "--quote-digest",
         "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
       ],
@@ -1127,34 +1127,56 @@
       "key": "rmb_eyJhbGciOiJFUzI1NiJ9.eyJpc3MiOiAiaHR0cHM6Ly9hY2NvdW50LW1ldGhvZHMuaW52YWxpZCIsICJvcmciOiAiMTAwMDAwMDAtMDAwMC0wMDAwLTAwMDAtMDAwMDAwMDAwMDAxIn0.fixture",
       "method": "continue_processing_quote",
       "reply": {
-        "cost_class": "doc-text",
-        "currency": "USD",
+        "cost_class": "doc-scan",
+        "currency": "eur",
         "deployment_id": "10000000-0000-0000-0000-000000000004",
         "expires_at": "2026-10-03T12:00:00Z",
         "issued_at": "2026-10-02T12:00:00Z",
-        "max_processing_credits": "0.00125",
-        "measured_tokens": 125,
+        "max_processing_credits": "0.03549",
+        "max_tokens": 64,
+        "measured_tokens": null,
         "org_id": "10000000-0000-0000-0000-000000000001",
         "project_id": "10000000-0000-0000-0000-000000000002",
+        "provider_cost_terms": {
+          "cnb_fixing_date": "2026-10-01",
+          "minimum_credits_per_source_unit": "0.004",
+          "minimum_unit": "page",
+          "processing_profile_id": "doc-scan-fixture",
+          "provider_cost_multiplier": "1.30",
+          "usd_to_credit": "0.91"
+        },
         "quote_digest": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
-        "quote_id": "10000000-0000-0000-0000-000000000003",
+        "quote_id": "10000000-0000-0000-0000-000000000005",
         "rate_version_id": "test-rate",
+        "source_quantity": 2,
+        "source_unit": "page",
         "state": "continued",
         "storage_estimate_credits": "0.00001"
       },
       "result": {
-        "cost_class": "doc-text",
-        "currency": "USD",
+        "cost_class": "doc-scan",
+        "currency": "eur",
         "deployment_id": "10000000-0000-0000-0000-000000000004",
         "expires_at": "2026-10-03T12:00:00Z",
         "issued_at": "2026-10-02T12:00:00Z",
-        "max_processing_credits": "0.00125",
-        "measured_tokens": 125,
+        "max_processing_credits": "0.03549",
+        "max_tokens": 64,
+        "measured_tokens": null,
         "org_id": "10000000-0000-0000-0000-000000000001",
         "project_id": "10000000-0000-0000-0000-000000000002",
+        "provider_cost_terms": {
+          "cnb_fixing_date": "2026-10-01",
+          "minimum_credits_per_source_unit": "0.004",
+          "minimum_unit": "page",
+          "processing_profile_id": "doc-scan-fixture",
+          "provider_cost_multiplier": "1.30",
+          "usd_to_credit": "0.91"
+        },
         "quote_digest": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
-        "quote_id": "10000000-0000-0000-0000-000000000003",
+        "quote_id": "10000000-0000-0000-0000-000000000005",
         "rate_version_id": "test-rate",
+        "source_quantity": 2,
+        "source_unit": "page",
         "state": "continued",
         "storage_estimate_credits": "0.00001"
       },
@@ -1163,7 +1185,7 @@
       "typescriptOptions": {
         "projectId": "10000000-0000-0000-0000-000000000002",
         "quoteDigest": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
-        "quoteId": "10000000-0000-0000-0000-000000000003"
+        "quoteId": "10000000-0000-0000-0000-000000000005"
       },
       "wire": {
         "body": {
@@ -1172,7 +1194,7 @@
         "contentType": "application/json",
         "idempotencyKey": null,
         "method": "POST",
-        "url": "https://account-methods.invalid/app/api/v1/orgs/10000000-0000-0000-0000-000000000001/projects/10000000-0000-0000-0000-000000000002/processing-quotes/10000000-0000-0000-0000-000000000003/continue"
+        "url": "https://account-methods.invalid/app/api/v1/orgs/10000000-0000-0000-0000-000000000001/projects/10000000-0000-0000-0000-000000000002/processing-quotes/10000000-0000-0000-0000-000000000005/continue"
       }
     },
     {

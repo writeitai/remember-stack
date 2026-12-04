@@ -291,7 +291,7 @@ your key and return the issuer's JSON fields. [Account API](/docs/reference/clou
 | `get_statement(statement_id=…)` | One statement with line items and ledger entry IDs. |
 | `get_spend_gate(deployment_id=…)` | Dispatch decision and headroom. |
 | `get_spend_usage(deployment_id=…)` | Provider spend estimates, settlements and adjustments in USD. |
-| `list_processing_quotes(project_id=…)` | The project's pending quotes, including their digests and maximum charges. |
+| `list_processing_quotes(project_id=…)` | The project's pending quotes, with digests, maximum charges and cost terms when included. |
 | `continue_processing_quote(project_id=…, quote_id=…, quote_digest=…)` | Records acceptance of the quoted terms. |
 | `create_mount_session(project_id=…, idempotency_key=…)` | Session ID and expiry. The first receipt includes a one-time `ticket`. |
 | `get_mount_session(session_id=…)` | Session metadata. |
