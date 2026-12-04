@@ -236,12 +236,12 @@ def test_quote_lookup_filters_an_older_accounts_unfiltered_response() -> None:
             "quotes": quotes
         }
         assert client.account.list_processing_quotes(
-            project_id="p-notes", quote_id=quote_id.upper()
+            project_id="p-notes", quote_id=quote_id.replace("-", "").upper()
         ) == {"quotes": [quotes[1]]}
         assert client.account.list_processing_quotes(
             project_id="p-notes", quote_id="c0000000-0000-0000-0000-000000000003"
         ) == {"quotes": []}
-    assert fake.requests[1].url.params["quote_id"] == quote_id.upper()
+    assert fake.requests[1].url.params["quote_id"] == quote_id
 
 
 def test_credit_grants_require_an_array() -> None:

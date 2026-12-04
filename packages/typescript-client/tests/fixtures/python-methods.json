@@ -1120,7 +1120,7 @@
         "quotes",
         "10000000-0000-0000-0000-000000000002",
         "--quote-id",
-        "10000000-0000-0000-0000-000000000003"
+        "10000000000000000000000000000003"
       ],
       "issuer": "https://account-methods.invalid",
       "key": "rmb_eyJhbGciOiJFUzI1NiJ9.eyJpc3MiOiAiaHR0cHM6Ly9hY2NvdW50LW1ldGhvZHMuaW52YWxpZCIsICJvcmciOiAiMTAwMDAwMDAtMDAwMC0wMDAwLTAwMDAtMDAwMDAwMDAwMDAxIn0.fixture",
@@ -1185,7 +1185,7 @@
       "typescriptMethod": "listProcessingQuotes",
       "typescriptOptions": {
         "projectId": "10000000-0000-0000-0000-000000000002",
-        "quoteId": "10000000-0000-0000-0000-000000000003"
+        "quoteId": "10000000000000000000000000000003"
       },
       "wire": {
         "body": null,

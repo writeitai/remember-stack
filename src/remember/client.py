@@ -2201,18 +2201,16 @@ class AccountApi:
         self, *, project_id: str, quote_id: str | None = None
     ) -> AccountTypes.ProcessingQuoteList:
         """List pending processing quotes or look up one exact quote."""
+        requested_id = str(UUID(quote_id)) if quote_id is not None else None
         result = cast(
             AccountTypes.ProcessingQuoteList,
             self._object(
                 "GET",
                 self._project_path(project_id) + "/processing-quotes",
-                params={"quote_id": _account_id(quote_id)}
-                if quote_id is not None
-                else None,
+                params={"quote_id": requested_id} if requested_id is not None else None,
             ),
         )
-        if quote_id is not None:
-            requested_id = quote_id.lower()
+        if requested_id is not None:
             result["quotes"] = [
                 quote
                 for quote in result["quotes"]

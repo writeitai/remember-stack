@@ -223,10 +223,10 @@ def cloud_account_cases() -> list[tuple[str, dict[str, Any], Any, int, str]]:
         ),
         (
             "list_processing_quotes",
-            {"project_id": PROJECT_ID, "quote_id": RECORD_ID},
+            {"project_id": PROJECT_ID, "quote_id": RECORD_ID.replace("-", "")},
             {"quotes": [{**quote, "quote_id": DEPLOYMENT_ID}, quote]},
             200,
-            f"projects quotes {PROJECT_ID} --quote-id {RECORD_ID}",
+            f"projects quotes {PROJECT_ID} --quote-id {RECORD_ID.replace('-', '')}",
         ),
         (
             "list_processing_quotes",
