@@ -91,9 +91,6 @@ def upgrade() -> None:
         application_id uuid NOT NULL,
         measurement_id uuid NOT NULL REFERENCES managed_ingest_measurements,
         chargeable boolean NOT NULL,
-        original_member boolean NOT NULL,
-        repair_only boolean NOT NULL DEFAULT false,
-        CHECK (NOT chargeable OR original_member),
         PRIMARY KEY (application_id, measurement_id)
       );
       CREATE UNIQUE INDEX uq_managed_provider_projection_owner
@@ -110,6 +107,16 @@ def upgrade() -> None:
         FOREIGN KEY (deployment_id, application_id)
           REFERENCES fact_applications (deployment_id, application_id) ON DELETE CASCADE
       );
+      CREATE TABLE managed_provider_projection_reuse (
+        deployment_id uuid NOT NULL,
+        kind text NOT NULL CHECK (kind IN ('relation', 'observation')),
+        fact_id uuid NOT NULL,
+        measurement_id uuid NOT NULL REFERENCES managed_ingest_measurements,
+        repair_only_application_id uuid,
+        PRIMARY KEY (deployment_id, kind, fact_id, measurement_id)
+      );
+      CREATE INDEX ix_managed_provider_projection_reuse_measurement
+        ON managed_provider_projection_reuse (measurement_id);
       CREATE TABLE managed_provider_cost_attestations (
         measurement_id uuid PRIMARY KEY REFERENCES managed_ingest_outcomes,
         body bytea NOT NULL,
@@ -129,6 +136,8 @@ def upgrade() -> None:
         'Admitted source prerequisites for queued fact application projections.';
       COMMENT ON TABLE managed_provider_projection_facts IS
         'The application that last invalidated each managed fact projection.';
+      COMMENT ON TABLE managed_provider_projection_reuse IS
+        'Follow only the current projection revisions of the facts a source reuses.';
       COMMENT ON TABLE managed_provider_cost_attestations IS
         'One canonical immutable attestation body with independent delivery state.';
     """)
@@ -139,7 +148,8 @@ def downgrade() -> None:
     op.execute("""
       LOCK TABLE managed_ingest_measurements, managed_provider_calls,
         managed_provider_cost_conflicts, managed_provider_cost_attestations,
-        managed_provider_projection_sources, managed_provider_projection_facts
+        managed_provider_projection_sources, managed_provider_projection_facts,
+        managed_provider_projection_reuse
         IN ACCESS EXCLUSIVE MODE;
       DO $$ BEGIN
         IF EXISTS (SELECT 1 FROM managed_ingest_measurements
@@ -153,6 +163,7 @@ def downgrade() -> None:
       DROP TABLE managed_provider_cost_conflicts;
       DROP TABLE managed_provider_calls;
       DROP TABLE managed_provider_projection_sources;
+      DROP TABLE managed_provider_projection_reuse;
       DROP TABLE managed_provider_projection_facts;
       DROP INDEX ix_normalize_staging_application;
       ALTER TABLE managed_ingest_measurements

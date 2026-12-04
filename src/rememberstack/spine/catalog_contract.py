@@ -168,6 +168,7 @@ EXPECTED_TABLES: Final = (
     "managed_provider_cost_conflicts",
     "managed_provider_projection_sources",
     "managed_provider_projection_facts",
+    "managed_provider_projection_reuse",
     "mentions",
     "normalize_observation_staging",
     "merge_events",

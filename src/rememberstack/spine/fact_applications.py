@@ -26,7 +26,6 @@ from rememberstack.model.fact_application import FactApplicationDecision
 from rememberstack.model.provider_cost import has_provider_dispatch_scope
 from rememberstack.model.relations import NormalizationResponse
 from rememberstack.spine.provider_cost import lock_managed_application_stream_on
-from rememberstack.spine.provider_cost import register_reused_projection_dependencies_on
 
 _MANAGED_APPLICATION_ELIGIBLE = """
     (EXISTS (
@@ -627,9 +626,6 @@ def register_version_applications_on(
     """
         ),
         parameters,
-    )
-    register_reused_projection_dependencies_on(
-        connection=connection, parameters=parameters
     )
 
 

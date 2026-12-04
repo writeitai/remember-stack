@@ -111,6 +111,26 @@ class PipelineReadinessCatalog:
         self._graph_catalog_verified_at: float | None = None
         self._graph_catalog_cache_seconds = 30.0
 
+    def normalization_failed_on(
+        self, *, connection: Connection, deployment_id: UUID, version_id: UUID
+    ) -> bool:
+        """Recheck a normalization failure with the claim attempts locked."""
+        components = dict(self._expected)
+        parameters = {
+            "deployment_id": deployment_id,
+            "version_ids": (version_id,),
+            "normalize_version": components[PipelineStage.NORMALIZE_RELATIONS],
+            "chunker_version": packing_generation(params=ChunkerParams()),
+            "extractor_version": components[PipelineStage.EXTRACT_CLAIMS],
+        }
+        connection.execute(_LOCK_NORMALIZE_CLAIMS, parameters).all()
+        row = (
+            connection.execute(_NORMALIZE_CLAIM_STATUS, parameters)
+            .mappings()
+            .one_or_none()
+        )
+        return row is not None and row["status"] == "dead_letter"
+
     def inspect(
         self,
         *,
@@ -908,8 +928,37 @@ _EXTRACT_CHUNK_STATUS = text(
 
 # D88: normalize_relations primary rows target claims; derive version status.
 # dead_letter blocks readiness. Version-level coordinator success is ignored.
+_NORMALIZE_CLAIM_WORK_SQL = """
+    FROM document_versions v
+    LEFT JOIN document_representations r
+      ON r.representation_id = v.current_representation_id
+    LEFT JOIN chunks c
+      ON c.deployment_id = v.deployment_id
+     AND c.representation_id = r.representation_id
+     AND c.chunker_version = :chunker_version
+    -- D56: occurrence map is chunk_claims; claims.chunk_id is origin only.
+    LEFT JOIN chunk_claims cc
+      ON cc.deployment_id = c.deployment_id AND cc.chunk_id = c.chunk_id
+    LEFT JOIN claims cl
+      ON cl.deployment_id = cc.deployment_id AND cl.claim_id = cc.claim_id
+     AND cl.extractor_version = :extractor_version
+    LEFT JOIN processing_state p
+      ON p.deployment_id = v.deployment_id
+     AND p.target_kind = 'claim'
+     AND p.target_id = cl.claim_id
+     AND p.stage = 'normalize_relations'
+     AND p.component_version = :normalize_version
+"""
+_LOCK_NORMALIZE_CLAIMS = text(f"""
+    SELECT locked.processing_id FROM processing_state locked
+    WHERE locked.processing_id IN (
+        SELECT p.processing_id {_NORMALIZE_CLAIM_WORK_SQL}
+        WHERE v.deployment_id=:deployment_id AND v.version_id IN :version_ids
+    )
+    ORDER BY locked.processing_id FOR SHARE
+""").bindparams(bindparam("version_ids", expanding=True, type_=Uuid()))
 _NORMALIZE_CLAIM_STATUS = text(
-    """
+    f"""
     -- Same terminal gate as the extract block above, for the same reason: the
     -- status is derived by aggregating over claims, so a stage still running
     -- can hold real timestamps from claims that already succeeded. Normalize
@@ -931,47 +980,48 @@ _NORMALIZE_CLAIM_STATUS = text(
            CASE
              WHEN count(cl.claim_id) = 0 THEN 'succeeded'
              WHEN count(cl.claim_id) FILTER (
-                    WHERE p.status = 'succeeded'
+                    WHERE effective.status = 'succeeded'
                   ) = count(cl.claim_id)
                THEN 'succeeded'
-             WHEN bool_or(p.status = 'dead_letter') THEN 'dead_letter'
-             WHEN bool_or(p.status = 'running') THEN 'running'
-             WHEN bool_or(p.status = 'failed') THEN 'failed'
-             WHEN bool_or(p.status = 'pending') THEN 'pending'
+             WHEN bool_or(effective.status = 'dead_letter') THEN 'dead_letter'
+             WHEN bool_or(effective.status = 'running') THEN 'running'
+             WHEN bool_or(effective.status = 'failed') THEN 'failed'
+             WHEN bool_or(effective.status = 'pending') THEN 'pending'
              ELSE 'missing'
            END AS status,
            min(p.defer_reason::text) FILTER (
-             WHERE p.status = 'pending'
+             WHERE effective.status = 'pending'
            ) AS pending_defer_reason,
            COALESCE(
              max(p.finished_at),
              max(embed.finished_at)
            ) AS finished_at
-    FROM document_versions v
-    LEFT JOIN document_representations r
-      ON r.representation_id = v.current_representation_id
-    LEFT JOIN chunks c
-      ON c.representation_id = r.representation_id
-     AND c.chunker_version = :chunker_version
-    -- D56: occurrence map is chunk_claims; claims.chunk_id is origin only.
-    LEFT JOIN chunk_claims cc
-      ON cc.chunk_id = c.chunk_id
-    LEFT JOIN claims cl
-      ON cl.claim_id = cc.claim_id
-     AND cl.extractor_version = :extractor_version
-    LEFT JOIN processing_state p
-      ON p.deployment_id = :deployment_id
-     AND p.target_kind = 'claim'
-     AND p.target_id = cl.claim_id
-     AND p.stage = 'normalize_relations'
-     AND p.component_version = :normalize_version
+    {_NORMALIZE_CLAIM_WORK_SQL}
+    LEFT JOIN managed_ingest_measurements mine
+      ON mine.deployment_id=v.deployment_id AND mine.version_id=v.version_id
+      AND mine.delivery_state='accepted' AND mine.provider_cost_tariffs IS NOT NULL
+      AND mine.provider_cost_closed_at IS NULL
+      AND CAST(mine.v4_dispatch_authorization->>'dispatch_expires_at' AS timestamptz)
+          > statement_timestamp()
+    LEFT JOIN managed_ingest_measurements prior
+      ON prior.deployment_id=v.deployment_id AND prior.version_id<>v.version_id
+      AND prior.version_id=CAST(p.payload->>'version_id' AS uuid)
+      AND prior.provider_cost_tariffs IS NOT NULL
+      AND CAST(prior.v4_dispatch_authorization->>'dispatch_expires_at' AS timestamptz)
+          <= statement_timestamp()
+    -- A funded sibling can take over a terminal job whose quote has expired.
+    CROSS JOIN LATERAL (
+        SELECT CASE WHEN p.status='dead_letter' AND mine.measurement_id IS NOT NULL
+                         AND prior.measurement_id IS NOT NULL
+                    THEN 'pending'::processing_status ELSE p.status END AS status
+    ) effective
     LEFT JOIN processing_state embed
       ON embed.deployment_id = :deployment_id
      AND embed.target_kind = 'document_version'
      AND embed.target_id = v.version_id
      AND embed.stage = 'embed_chunk'
      AND embed.status = 'succeeded'
-    WHERE v.version_id IN :version_ids
+    WHERE v.deployment_id=:deployment_id AND v.version_id IN :version_ids
     GROUP BY v.version_id
     ) derived
     """

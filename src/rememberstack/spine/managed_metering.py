@@ -28,6 +28,7 @@ from sqlalchemy.engine import Connection
 from sqlalchemy.engine import Engine
 
 from rememberstack.core.metering import v4_receipt_digest
+from rememberstack.model import PipelineStage
 from rememberstack.model import ReadinessRequirements
 from rememberstack.model.client import ProcessingLayer
 from rememberstack.model.metering import EVIDENCE_UNIT
@@ -50,6 +51,7 @@ from rememberstack.ports.metering import MeterReceiptPort
 from rememberstack.spine.processing_layers import layer_configuration_on
 from rememberstack.spine.provider_cost import close_ready_provider_costs
 from rememberstack.spine.provider_cost import lock_projection_dependencies_on
+from rememberstack.spine.provider_cost import managed_projection_statuses_on
 from rememberstack.spine.provider_cost import provider_projections_on
 from rememberstack.spine.provider_cost import seal_provider_cost_on
 from rememberstack.spine.readiness import PipelineReadinessCatalog
@@ -365,6 +367,8 @@ class ManagedMeterCatalog:
         for row in rows:
             deployment_id = UUID(str(row["deployment_id"]))
             version_id = UUID(str(row["version_id"]))
+            recheck_normalization = False
+            projection_failure_component = None
             if row["version_status"] in {"failed", "deleted"}:
                 outcome = "failed"
                 completed_at = datetime.now(timezone.utc)
@@ -392,7 +396,9 @@ class ManagedMeterCatalog:
                     discharged_as_skipped=False,
                 )
                 version = report.versions[0]
-                failed = any(stage.status == "dead_letter" for stage in version.stages)
+                failures = [
+                    stage for stage in version.stages if stage.status == "dead_letter"
+                ]
                 profile_changed = self._profile_unreachable(
                     deployment_id=deployment_id,
                     version_id=version_id,
@@ -403,7 +409,14 @@ class ManagedMeterCatalog:
                     completed_at = datetime.now(timezone.utc)
                     reason_code = "processing_profile_changed"
                     sequence = None
-                elif failed:
+                elif failures:
+                    if row["cost_scoped"] and len(failures) == 1:
+                        stage = failures[0]
+                        recheck_normalization = (
+                            stage.stage == PipelineStage.NORMALIZE_RELATIONS
+                        )
+                        if stage.stage == PipelineStage.LABEL_RELATION:
+                            projection_failure_component = stage.component_version
                     outcome = "failed"
                     completed_at = max(
                         (
@@ -433,6 +446,15 @@ class ManagedMeterCatalog:
                     )
                     continue
             with self._engine.begin() as connection:
+                if (
+                    recheck_normalization
+                    and not self._readiness.normalization_failed_on(
+                        connection=connection,
+                        deployment_id=deployment_id,
+                        version_id=version_id,
+                    )
+                ):
+                    continue
                 created += persist_managed_terminal_on(
                     connection=connection,
                     measurement_id=UUID(str(row["measurement_id"])),
@@ -441,6 +463,7 @@ class ManagedMeterCatalog:
                     completed_at=completed_at,
                     reason_code=reason_code,
                     sequence=sequence,
+                    projection_failure_component=projection_failure_component,
                 )
         return created
 
@@ -660,6 +683,7 @@ def persist_managed_terminal_on(
     completed_at: datetime,
     reason_code: str | None,
     sequence: int | None = None,
+    projection_failure_component: str | None = None,
 ) -> int:
     """Persist the original version's terminal body, once."""
     # Read the conversion proof after readiness. A due-list read can precede
@@ -671,14 +695,34 @@ def persist_managed_terminal_on(
         .mappings()
         .one()
     )
-    if outcome == "succeeded" and proof["provider_cost_tariffs"] is not None:
+    if proof["provider_cost_tariffs"] is not None and (
+        outcome == "succeeded" or projection_failure_component is not None
+    ):
         deployment_id = proof["deployment_id"]
         lock_projection_dependencies_on(
             connection=connection, deployment_id=deployment_id
         )
+    if projection_failure_component is not None:
+        projection = managed_projection_statuses_on(
+            connection=connection,
+            deployment_id=proof["deployment_id"],
+            version_ids=(UUID(version_id),),
+        ).get(UUID(version_id))
+        if (projection is None or projection["status"] != "dead_letter") and not (
+            connection.execute(
+                _TERMINAL_VERSION_LABEL,
+                {
+                    "deployment_id": proof["deployment_id"],
+                    "version_id": version_id,
+                    "component_version": projection_failure_component,
+                },
+            ).scalar_one()
+        ):
+            return 0
+    if outcome == "succeeded" and proof["provider_cost_tariffs"] is not None:
         projection_status, projection_finished = provider_projections_on(
             connection=connection,
-            deployment_id=deployment_id,
+            deployment_id=proof["deployment_id"],
             measurement_id=measurement_id,
         )
         if projection_status != "complete":
@@ -920,7 +964,7 @@ _QUARANTINE_MEASUREMENT = text(
 _AWAITING_OUTCOMES = text(
     """
     SELECT m.measurement_id, m.deployment_id, m.version_id,
-           m.processing_profile_id,
+           m.processing_profile_id, m.provider_cost_tariffs IS NOT NULL AS cost_scoped,
            COALESCE(v.status::text, 'deleted') AS version_status
     FROM managed_ingest_measurements m
     LEFT JOIN document_versions v ON v.version_id = m.version_id
@@ -943,6 +987,15 @@ _TERMINAL_MEASUREMENT_PROOF = text(
     FOR NO KEY UPDATE
     """
 )
+
+_TERMINAL_VERSION_LABEL = text("""
+    SELECT EXISTS (
+        SELECT 1 FROM processing_state
+        WHERE deployment_id=:deployment_id AND target_kind='document_version'
+          AND target_id=:version_id AND stage='label_relation'
+          AND component_version=:component_version AND status='dead_letter'
+    )
+""")
 
 _VERSION_GAPS = text(
     """

@@ -745,10 +745,7 @@ def bind_projection_facts_on(
     ):
         return
     lock_projection_dependencies_on(connection=connection, deployment_id=deployment_id)
-    previous_owners = (
-        connection.execute(_SUPERSEDED_PROJECTION_OWNERS, params).scalars().all()
-    )
-    connection.execute(_INHERIT_PROJECTION_PREREQUISITES, params)
+    connection.execute(_FOLLOW_REPLACED_PROJECTIONS, params)
     table = "relations" if kind == "relation" else "observations"
     connection.execute(
         text(f"""
@@ -772,32 +769,25 @@ def bind_projection_facts_on(
         },
     )
 
-    if previous_owners:
-        connection.execute(
-            _DROP_SUPERSEDED_REUSE, {**params, "previous_owners": list(previous_owners)}
-        )
-
 
 def register_reused_projection_dependencies_on(
-    *, connection: Connection, parameters: dict[str, Any]
+    *,
+    connection: Connection,
+    deployment_id: UUID,
+    version_ids: list[UUID],
+    normalizer_version: str,
 ) -> None:
-    """Follow both the reused receipt and the current revisions it changed."""
-    coordinates = (
-        connection.execute(_REUSED_PROJECTION_FACTS, parameters).mappings().all()
-    )
-    if not coordinates:
-        return
-    deployment_id = parameters["deployment_id"]
-    for key in fact_projection_lock_keys(
-        deployment_id=deployment_id,
-        relation_ids=tuple(
-            row["fact_id"] for row in coordinates if row["output_kind"] == "relation"
-        ),
-        observation_ids=tuple(
-            row["fact_id"] for row in coordinates if row["output_kind"] == "observation"
-        ),
+    """Enroll reused fact revisions after all sibling staging writes."""
+    parameters = {
+        "deployment_id": deployment_id,
+        "version_ids": version_ids,
+        "normalizer_version": normalizer_version,
+    }
+    if (
+        not version_ids
+        or not connection.execute(_HAS_REUSED_PROJECTION_FACTS, parameters).scalar_one()
     ):
-        connection.execute(_LOCK_FACT_PROJECTION, {"key": key})
+        return
     lock_projection_dependencies_on(connection=connection, deployment_id=deployment_id)
     connection.execute(_BIND_REUSED_PROJECTIONS, parameters)
 
@@ -1093,8 +1083,8 @@ _APPLICATION_VERSIONS = text("""
 """)
 _BIND_PROJECTION = text("""
     INSERT INTO managed_provider_projection_sources
-        (application_id, measurement_id, chargeable, original_member)
-    SELECT :application_id, m.measurement_id, :chargeable AND m.provider_cost_tariffs IS NOT NULL, true
+        (application_id, measurement_id, chargeable)
+    SELECT :application_id, m.measurement_id, :chargeable AND m.provider_cost_tariffs IS NOT NULL
     FROM managed_ingest_measurements m
     WHERE m.deployment_id=:deployment_id AND m.version_id=ANY(:version_ids)
       AND m.delivery_state='accepted'
@@ -1121,75 +1111,66 @@ _HAS_PROJECTION_CUSTODY = text("""
         )
 """)
 _LOCK_FACT_PROJECTION = text("SELECT pg_advisory_xact_lock(hashtextextended(:key, 0))")
-_SUPERSEDED_PROJECTION_OWNERS = text("""
-    SELECT DISTINCT application_id FROM managed_provider_projection_facts
-    WHERE deployment_id=:deployment_id AND kind=:kind AND fact_id=ANY(:fact_ids)
-      AND application_id<>:application_id
-""")
-_DROP_SUPERSEDED_REUSE = text("""
-    DELETE FROM managed_provider_projection_sources source
-    USING managed_ingest_measurements measurement
-    WHERE source.measurement_id=measurement.measurement_id
-      AND measurement.deployment_id=:deployment_id AND NOT source.original_member
-      AND measurement.provider_cost_closed_at IS NULL
-      AND NOT EXISTS (
-          SELECT 1 FROM managed_ingest_outcomes outcome
-          WHERE outcome.measurement_id=measurement.measurement_id
-      )
-      AND source.application_id=ANY(:previous_owners)
-      AND NOT EXISTS (
-          SELECT 1 FROM managed_provider_projection_facts live
-          WHERE live.deployment_id=:deployment_id AND live.application_id=source.application_id
-      )
-""")
-_INHERIT_PROJECTION_PREREQUISITES = text("""
-    INSERT INTO managed_provider_projection_sources
-        (application_id, measurement_id, chargeable, original_member)
-    SELECT DISTINCT :application_id, previous.measurement_id, false, false
+_FOLLOW_REPLACED_PROJECTIONS = text("""
+    INSERT INTO managed_provider_projection_reuse
+        (deployment_id, kind, fact_id, measurement_id)
+    SELECT revision.deployment_id, revision.kind, revision.fact_id, original.measurement_id
     FROM managed_provider_projection_facts revision
-    JOIN managed_provider_projection_sources previous USING (application_id)
+    JOIN managed_provider_projection_sources original USING (application_id)
     JOIN managed_ingest_measurements measurement USING (measurement_id)
     LEFT JOIN managed_ingest_outcomes outcome USING (measurement_id)
     WHERE revision.deployment_id=:deployment_id AND revision.kind=:kind
-      AND revision.fact_id=ANY(:fact_ids)
+      AND revision.fact_id=ANY(:fact_ids) AND revision.application_id<>:application_id
       AND measurement.delivery_state='accepted'
       AND measurement.provider_cost_closed_at IS NULL AND outcome.measurement_id IS NULL
-    ON CONFLICT (application_id, measurement_id) DO NOTHING
+    ON CONFLICT (deployment_id, kind, fact_id, measurement_id) DO NOTHING
 """)
 _REUSED_PROJECTION_FACTS_SQL = """
-    SELECT app.application_id, app.output_kind, CAST(changed.fact_id AS uuid) AS fact_id,
-           m.measurement_id
+    SELECT app.output_kind, CAST(changed.fact_id AS uuid) AS fact_id, m.measurement_id
     FROM normalize_observation_staging staged
     JOIN fact_applications app USING (deployment_id, application_id)
     JOIN managed_ingest_measurements m USING (deployment_id, version_id)
     CROSS JOIN LATERAL jsonb_array_elements_text(app.result->'changed_fact_ids') changed(fact_id)
-    WHERE staged.deployment_id=:deployment_id AND staged.version_id=:version_id
+    WHERE staged.deployment_id=:deployment_id AND staged.version_id=ANY(:version_ids)
       AND staged.normalizer_version=:normalizer_version AND app.applied_at IS NOT NULL
       AND m.provider_cost_tariffs IS NOT NULL AND m.provider_cost_closed_at IS NULL
       AND NOT EXISTS (
           SELECT 1 FROM managed_ingest_outcomes outcome WHERE outcome.measurement_id=m.measurement_id
       )
 """
-_REUSED_PROJECTION_FACTS = text(_REUSED_PROJECTION_FACTS_SQL)
+_HAS_REUSED_PROJECTION_FACTS = text(f"SELECT EXISTS ({_REUSED_PROJECTION_FACTS_SQL})")
 _BIND_REUSED_PROJECTIONS = text(f"""
-    WITH reused AS ({_REUSED_PROJECTION_FACTS_SQL}),
-    dependencies AS (
-        SELECT current.application_id, reused.measurement_id
-        FROM reused
-        JOIN managed_provider_projection_facts current ON current.deployment_id=:deployment_id
-          AND current.kind=reused.output_kind AND current.fact_id=reused.fact_id
+    WITH reused AS ({_REUSED_PROJECTION_FACTS_SQL})
+    INSERT INTO managed_provider_projection_reuse
+        (deployment_id, kind, fact_id, measurement_id, repair_only_application_id)
+    SELECT :deployment_id, reused.output_kind, reused.fact_id, reused.measurement_id,
+           CASE WHEN bool_and(work.status='dead_letter') THEN current.application_id END
+    FROM reused
+    JOIN managed_provider_projection_facts current ON current.deployment_id=:deployment_id
+      AND current.kind=reused.output_kind AND current.fact_id=reused.fact_id
+    LEFT JOIN processing_state work ON work.deployment_id=:deployment_id
+      AND work.target_kind='fact_application'
+      AND work.target_id=current.application_id AND work.stage='label_relation'
+    WHERE NOT EXISTS (
+        SELECT 1 FROM managed_provider_projection_sources original
+        WHERE original.application_id=current.application_id AND original.measurement_id=reused.measurement_id
     )
-    INSERT INTO managed_provider_projection_sources
-        (application_id, measurement_id, chargeable, original_member, repair_only)
-    SELECT dependency.application_id, dependency.measurement_id, false, false,
-           bool_and(work.status='dead_letter')
-    FROM dependencies dependency JOIN processing_state work
-      ON work.deployment_id=:deployment_id AND work.target_kind='fact_application'
-      AND work.target_id=dependency.application_id AND work.stage='label_relation'
-    GROUP BY dependency.application_id, dependency.measurement_id
-    ON CONFLICT (application_id, measurement_id) DO NOTHING
+    GROUP BY reused.output_kind, reused.fact_id, reused.measurement_id, current.application_id
+    ON CONFLICT (deployment_id, kind, fact_id, measurement_id) DO NOTHING
 """)
-_VERSION_PROJECTION_STATES = text("""
+# Reused prerequisites follow the current revision of each particular fact.
+# The original application remains a separate prerequisite and dispatch owner.
+_PROJECTION_DEPENDENCIES = """
+    SELECT application_id, measurement_id, chargeable, false AS repair_only
+    FROM managed_provider_projection_sources
+    UNION ALL
+    SELECT current.application_id, reuse.measurement_id, false AS chargeable,
+           current.application_id IS NOT DISTINCT FROM reuse.repair_only_application_id
+    FROM managed_provider_projection_reuse reuse
+    JOIN managed_provider_projection_facts current USING (deployment_id, kind, fact_id)
+"""
+_VERSION_PROJECTION_STATES = text(f"""
+    WITH dependencies AS ({_PROJECTION_DEPENDENCIES})
     SELECT m.version_id,
         CASE
           WHEN bool_or(work.status='dead_letter') THEN 'dead_letter'
@@ -1198,7 +1179,7 @@ _VERSION_PROJECTION_STATES = text("""
         END AS status,
         max(work.finished_at) AS finished_at
     FROM managed_ingest_measurements m
-    JOIN managed_provider_projection_sources source USING (measurement_id)
+    JOIN dependencies source USING (measurement_id)
     LEFT JOIN processing_state work
       ON work.deployment_id=m.deployment_id
       AND work.target_kind='fact_application' AND work.target_id=source.application_id
@@ -1207,14 +1188,15 @@ _VERSION_PROJECTION_STATES = text("""
       AND (NOT source.repair_only OR work.status IS DISTINCT FROM 'dead_letter')
     GROUP BY m.version_id
 """)
-_PROJECTION_STATE = text("""
+_PROJECTION_STATE = text(f"""
+    WITH dependencies AS ({_PROJECTION_DEPENDENCIES})
     SELECT CASE
         WHEN bool_or(work.status IS NULL OR work.status NOT IN ('succeeded', 'skipped', 'dead_letter'))
             THEN 'pending'
         WHEN bool_or(work.status = 'dead_letter') THEN 'failed'
         ELSE 'complete' END AS status,
         max(work.finished_at) AS finished_at
-    FROM managed_provider_projection_sources source
+    FROM dependencies source
     LEFT JOIN processing_state work
       ON work.deployment_id = :deployment_id
       AND work.target_kind = 'fact_application' AND work.target_id = source.application_id
@@ -1222,13 +1204,14 @@ _PROJECTION_STATE = text("""
     WHERE source.measurement_id = :measurement_id
       AND (NOT source.repair_only OR work.status IS DISTINCT FROM 'dead_letter')
 """)
-_DUE_COST_CLOSE = text("""
+_DUE_COST_CLOSE = text(f"""
+    WITH dependencies AS ({_PROJECTION_DEPENDENCIES})
     SELECT m.v4_measurement, m.v4_dispatch_authorization, o.v4_outcome
     FROM managed_ingest_measurements m
     JOIN managed_ingest_outcomes o USING (measurement_id)
     WHERE m.provider_cost_tariffs IS NOT NULL AND m.provider_cost_closed_at IS NULL
       AND NOT EXISTS (
-        SELECT 1 FROM managed_provider_projection_sources source
+        SELECT 1 FROM dependencies source
         LEFT JOIN processing_state work
           ON work.deployment_id = m.deployment_id
           AND work.target_kind = 'fact_application' AND work.target_id = source.application_id
@@ -1243,8 +1226,8 @@ _INSERT_PROOF = text("""
     INSERT INTO managed_provider_cost_attestations (measurement_id, body)
     VALUES (:measurement_id, :body)
 """)
-_SOURCE = text("""
-    WITH owned AS (
+_SOURCE = text(f"""
+    WITH dependencies AS ({_PROJECTION_DEPENDENCIES}), owned AS (
         SELECT v.version_id
         FROM document_versions v
         WHERE :target_kind = 'document_version'
@@ -1271,7 +1254,7 @@ _SOURCE = text("""
         UNION
         SELECT projection.version_id FROM LATERAL (
           SELECT m.version_id
-          FROM managed_provider_projection_sources projected
+          FROM dependencies projected
           JOIN managed_ingest_measurements m USING (measurement_id)
           JOIN document_versions v USING (deployment_id, version_id)
           LEFT JOIN managed_ingest_outcomes outcome USING (measurement_id)

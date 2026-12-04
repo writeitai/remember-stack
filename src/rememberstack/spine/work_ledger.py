@@ -60,6 +60,7 @@ from rememberstack.spine.fact_applications import version_applications_ready_on
 from rememberstack.spine.new_work import NewWork
 from rememberstack.spine.new_work import record_new_work
 from rememberstack.spine.provider_cost import lock_managed_application_stream_on
+from rememberstack.spine.provider_cost import register_reused_projection_dependencies_on
 
 if TYPE_CHECKING:
     from rememberstack.workers.base import EmptyObsFlushComplete
@@ -577,6 +578,7 @@ class WorkLedger:
             outcomes = [
                 enqueue_on(connection=connection, work=work) for work in follow_up
             ]
+            reused_projection_versions: list[UUID] = []
             for rep_key in sorted(by_rep):
                 for candidate in by_rep[rep_key]:
                     deployment_id = UUID(str(candidate["deployment_id"]))
@@ -630,8 +632,15 @@ class WorkLedger:
                             content_hash=barrier.content_hash,
                             lane=barrier.lane,
                             doc_id=UUID(str(candidate["doc_id"])),
+                            reused_projection_versions=reused_projection_versions,
                         )
                     )
+            register_reused_projection_dependencies_on(
+                connection=connection,
+                deployment_id=barrier.deployment_id,
+                version_ids=reused_projection_versions,
+                normalizer_version=barrier.normalize_component_version,
+            )
             return tuple(outcomes)
 
     def complete_entity_obs_flush(
@@ -1563,6 +1572,7 @@ def _enqueue_claim_normalize_fanout(
             content_hash=content_hash,
             lane=lane,
             doc_id=None,
+            reused_projection_versions=[],
         )
     outcomes: list[EnqueueOutcome] = []
     doc_id = rows[0]["doc_id"]
@@ -1590,6 +1600,7 @@ def _enqueue_claim_normalize_fanout(
             )
         )
     # If every claim job already succeeded (replay/migration), fire downstream.
+    reused_projection_versions: list[UUID] = []
     if _normalize_claim_barrier_ready(
         connection=connection,
         deployment_id=deployment_id,
@@ -1613,8 +1624,15 @@ def _enqueue_claim_normalize_fanout(
                 content_hash=content_hash,
                 lane=lane,
                 doc_id=UUID(str(doc_id)),
+                reused_projection_versions=reused_projection_versions,
             )
         )
+    register_reused_projection_dependencies_on(
+        connection=connection,
+        deployment_id=deployment_id,
+        version_ids=reused_projection_versions,
+        normalizer_version=normalize_component_version,
+    )
     return outcomes
 
 
@@ -1631,6 +1649,7 @@ def _enqueue_entity_obs_flush_fanout(
     content_hash: str,
     lane: ProcessingLane | None,
     doc_id: UUID | None,
+    reused_projection_versions: list[UUID],
 ) -> list[EnqueueOutcome]:
     """D90: materialize entity units + processing rows, or empty super+embed."""
     from rememberstack.model import ProcessingTarget
@@ -1680,6 +1699,8 @@ def _enqueue_entity_obs_flush_fanout(
             "observation_version": active_obs,
         },
     )
+
+    reused_projection_versions.append(version_id)
 
     entity_rows = (
         connection.execute(
@@ -2042,7 +2063,6 @@ _RELATED_MANAGED_FLUSH_BARRIERS = text("""
       AND work.stage='adjudicate_observations' AND work.component_version=:component_version
     WHERE current.deployment_id=:deployment_id AND current.version_id=:version_id
       AND current.provider_cost_tariffs IS NOT NULL AND legacy.provider_cost_tariffs IS NULL
-      AND own.original_member AND related.original_member
       AND state.normalizer_version=:normalizer_version AND state.fanout_status='materialized'
     ORDER BY state.version_id, work.processing_id
 """)
