@@ -3302,6 +3302,50 @@ def test_hosted_embedding_retries_empty_transient_response(
     assert len(waits) == 1
 
 
+@pytest.mark.parametrize("status", [402, 413])
+@pytest.mark.parametrize(
+    "usage_kind", ["malformed", "duplicate_malformed", "duplicate_null"]
+)
+def test_hosted_embedding_does_not_repeat_ambiguous_usage(
+    status: int, usage_kind: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    waits: list[float] = []
+    monkeypatch.setattr("rememberstack.adapters.openrouter.time.sleep", waits.append)
+    provider = OpenRouterModelProvider(
+        settings=OpenRouterSettings(
+            api_key="offline", embedding_provider="nebius/bf16", zdr=True
+        )
+    )
+    request = EmbeddingRequest(
+        model="qwen/qwen3-embedding-8b",
+        texts=("first input", "second input"),
+        hosted_passage=True,
+    )
+    error = (
+        {"metadata": {"reason": "in_flight_budget_exhausted"}}
+        if status == 402
+        else {"code": "context_length_exceeded"}
+    )
+    body = json.dumps({"error": error, "data": []})[:-1]
+    if usage_kind.startswith("duplicate"):
+        body += ', "usage": {"cost": "0.01", "prompt_tokens": 4}'
+    malformed_usage = "null" if usage_kind == "duplicate_null" else "9" * 5000
+    body += ', "usage": ' + malformed_usage + "}"
+    respond = Mock(
+        return_value=httpx.Response(status, content=body, headers={"Retry-After": "1"})
+    )
+    provider._client.close()
+    with httpx.Client(
+        base_url="https://openrouter.ai/api/v1", transport=httpx.MockTransport(respond)
+    ) as client:
+        provider._client = client
+        with pytest.raises(OpenRouterProviderError) as failure:
+            provider.embed(request=request)
+    assert failure.value.status_code == status
+    respond.assert_called_once()
+    assert waits == []
+
+
 @pytest.mark.parametrize(
     ("error", "reports_usage", "status_code"),
     [

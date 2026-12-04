@@ -1369,16 +1369,12 @@ def _embedding_input_rejection(
     Explicit input codes take precedence over an outer capacity status. A size
     code in either layer takes precedence over other input rejections.
     """
-    if success_body is not None:
-        body = success_body
-    else:
-        if not response.is_error:
-            return None
-        try:
-            body = response.json(parse_int=provider_json_integer)
-        except ValueError:
-            return None
-    if not isinstance(body, dict) or body.get("data"):
+    if success_body is not None and not _has_embedding_error(body=success_body):
+        return None
+    if success_body is None and not response.is_error:
+        return None
+    body = _provider_error_fields(response)
+    if body is None or body.ambiguous("usage", "data", "error") or body.get("data"):
         return None
     usage = body.get("usage")
     if usage is not None and (not isinstance(usage, dict) or "cost" in usage):
@@ -1498,18 +1494,18 @@ def _in_flight_budget_retry_after(
     """Return one bounded wait only for OpenRouter's transient credit reservation."""
     if status_code != 402:
         return None
-    try:
-        body = response.json(parse_int=provider_json_integer)
-        if (
-            not isinstance(body, dict)
-            or body.get("usage") is not None
-            or "choices" in body
-            or ("data" in body and body["data"] != [])
-        ):
-            return None
-        metadata = body["error"]["metadata"]
-    except (KeyError, TypeError, ValueError):
+    body = _provider_error_fields(response)
+    if (
+        body is None
+        or body.ambiguous("usage", "choices", "data")
+        or body.get("usage") is not None
+        or "choices" in body
+        or ("data" in body and body["data"] != [])
+        or _ambiguous_unbilled_evidence(body)
+    ):
         return None
+    error = body.get("error")
+    metadata = error.get("metadata") if isinstance(error, dict) else None
     if not isinstance(metadata, dict) or metadata.get("reason") != (
         "in_flight_budget_exhausted"
     ):
@@ -1552,14 +1548,25 @@ def _response_retry_after_s(*, response: httpx.Response) -> float | None:
     return parsed
 
 
+def _provider_error_fields(response: httpx.Response) -> ProviderJsonFields | None:
+    try:
+        body = response.json(
+            parse_int=provider_json_integer, object_pairs_hook=ProviderJsonFields
+        )
+    except ValueError:
+        return None
+    return body if isinstance(body, ProviderJsonFields) else None
+
+
 def unbilled_capacity_rejection(*, response: httpx.Response) -> bool:
     """Identify an explicit unbilled rejection, never infer it from a timeout."""
-    try:
-        body = response.json(parse_int=provider_json_integer)
-    except ValueError:
-        return False
-    if not isinstance(body, dict) or (
-        "usage" in body or "choices" in body or ("data" in body and body["data"] != [])
+    body = _provider_error_fields(response)
+    if (
+        body is None
+        or _ambiguous_unbilled_evidence(body)
+        or "usage" in body
+        or "choices" in body
+        or ("data" in body and body["data"] != [])
     ):
         return False
     error = body.get("error")
@@ -1659,15 +1666,13 @@ def _retryable_upstream_error(
     transient_codes = _TRANSIENT_UPSTREAM_CODES
     if unbilled_capacity_rejection(response=response):
         return True
-    try:
-        body = response.json(parse_int=provider_json_integer)
-    except ValueError:
-        body = None
+    body = _provider_error_fields(response)
     # A request ID, empty vectors, or null usage can accompany an error-only
     # hosted embedding response.
     hosted_error_only = hosted_embedding_error and response.status_code == 200
-    if isinstance(body, dict) and (
-        "choices" in body
+    if body is not None and (
+        body.ambiguous("usage", "choices", "data")
+        or "choices" in body
         or ("data" in body and body["data"] != [])
         or ("usage" in body and (not hosted_error_only or body["usage"] is not None))
         or ("id" in body and not hosted_error_only)

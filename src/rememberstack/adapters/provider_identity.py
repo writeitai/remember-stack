@@ -52,12 +52,19 @@ def _accounting_number(raw: str) -> Decimal | None:
         return None
 
 
-def provider_json_integer(raw: str) -> int | None:
-    """Keep normal integers without losing the response to an unrelated large one."""
+class _InvalidProviderInteger:
+    """Keep an unsupported JSON number distinct from an explicit null."""
+
+
+_INVALID_INTEGER = _InvalidProviderInteger()
+
+
+def provider_json_integer(raw: str) -> int | _InvalidProviderInteger:
+    """Keep valid integers and preserve the presence of unsupported ones."""
     try:
         return int(raw)
     except ValueError:
-        return None
+        return _INVALID_INTEGER
 
 
 def provider_accounting_json(
