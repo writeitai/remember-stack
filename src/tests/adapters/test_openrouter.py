@@ -3820,17 +3820,20 @@ def test_managed_openrouter_duplicate_json_cannot_resolve_a_call(
 
 
 @pytest.mark.parametrize(
-    ("raw_price", "confirms_price"),
+    ("raw_usage", "confirms_price"),
     [
         ("null", True),
-        ("0", True),
-        ("0.012", False),
-        ("1e-999999999999999999999999", False),
+        ('{"prompt_tokens":2,"cost":null}', True),
+        ('{"prompt_tokens":2,"cost":0}', True),
+        ('{"prompt_tokens":2,"cost":0.012}', False),
+        ('{"prompt_tokens":2,"cost":1e-999999999999999999999999}', False),
+        ('{"prompt_tokens":2,"cost":' + "9" * 5000 + "}", False),
         ("9" * 5000, False),
+        (json.dumps('{"cost":"0.01"}'), False),
     ],
 )
 def test_durable_dispatch_reconciles_inline_price_with_generation_lookup(
-    raw_price: str, confirms_price: bool
+    raw_usage: str, confirms_price: bool
 ) -> None:
     from rememberstack.model.provider_cost import bind_provider_dispatch
     from rememberstack.model.provider_cost import ProviderDispatchScope
@@ -3843,9 +3846,9 @@ def test_durable_dispatch_reconciles_inline_price_with_generation_lookup(
             "id": "native",
             "model": model,
             "choices": [{"message": {"content": '{"answer":"ok"}'}}],
-            "usage": {"prompt_tokens": 2, "cost": "fixture_cost"},
+            "usage": "fixture_usage",
         }
-    ).replace('"fixture_cost"', raw_price)
+    ).replace('"fixture_usage"', raw_usage)
 
     def respond(request: httpx.Request) -> httpx.Response:
         if request.method == "POST":

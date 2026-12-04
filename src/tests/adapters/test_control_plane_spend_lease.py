@@ -1618,17 +1618,21 @@ def test_read_completion_lookup_keeps_exact_usage_with_extreme_numbers(
 
 
 @pytest.mark.parametrize(
-    ("raw_inline_cost", "metadata_cost", "expected"),
+    ("raw_inline_usage", "metadata_cost", "expected"),
     [
         ("null", "0.012", "0.012"),
-        ('"0.012"', "0.012", "0.012"),
-        ('"0.012"', "0", None),
-        ("1e-999999999999999999999999", "0", None),
+        ('{"prompt_tokens":3,"cost":null}', "0.012", "0.012"),
+        ('{"prompt_tokens":3,"cost":"0.012"}', "0.012", "0.012"),
+        ('{"prompt_tokens":3,"cost":"0.012"}', "0", None),
+        ('{"prompt_tokens":3,"cost":1e-999999999999999999999999}', "0", None),
+        ('{"prompt_tokens":3,"cost":' + "9" * 5000 + "}", "0", None),
         ("9" * 5000, "0", None),
+        (json.dumps('{"cost":"0.01"}'), "0", None),
+        ('[{"cost":"0.01"}]', "0", None),
     ],
 )
 def test_recovered_completion_cost_must_agree_with_inline_price(
-    raw_inline_cost: str, metadata_cost: str, expected: str | None
+    raw_inline_usage: str, metadata_cost: str, expected: str | None
 ) -> None:
     def handle(request: httpx.Request) -> httpx.Response:
         if request.url.path == "/chat/completions":
@@ -1637,11 +1641,11 @@ def test_recovered_completion_cost_must_agree_with_inline_price(
                     "id": "gen-read",
                     "model": "chat",
                     "choices": [{"message": {"content": '{"answer":"ok"}'}}],
-                    "usage": {"prompt_tokens": 3, "cost": "fixture_cost"},
+                    "usage": "fixture_usage",
                 }
             )
             return httpx.Response(
-                200, content=body.replace('"fixture_cost"', raw_inline_cost)
+                200, content=body.replace('"fixture_usage"', raw_inline_usage)
             )
         assert request.url.params["id"] == "gen-read"
         return httpx.Response(

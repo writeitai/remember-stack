@@ -2247,10 +2247,15 @@ def _provider_token_count(raw: Any) -> Any:
 
 
 def _inline_cost_agrees(raw_usage: object, resolved_cost: Decimal) -> bool:
-    if not isinstance(raw_usage, dict) or raw_usage.get("cost") is None:
+    if raw_usage is None:
+        return True
+    if not isinstance(raw_usage, dict):
+        return False
+    inline_price = raw_usage.get("cost")
+    if inline_price is None:
         return True
     try:
-        inline_cost = provider_decimal(str(raw_usage["cost"]))
+        inline_cost = provider_decimal(str(inline_price))
     except InvalidOperation:
         return False
     return inline_cost.is_finite() and inline_cost == resolved_cost
