@@ -1398,7 +1398,10 @@ def test_read_totals_include_a_billed_attempt_with_unusable_output() -> None:
 
 @pytest.mark.parametrize("status", [402, 503])
 @pytest.mark.parametrize("fallback", [False, True])
-@pytest.mark.parametrize("usage_location", ["inline", "wrapped", "conflicting"])
+@pytest.mark.parametrize(
+    "usage_location",
+    ["inline", "wrapped", "conflicting", "nested_duplicate", "nested_duplicate_inline"],
+)
 def test_billed_embedding_error_with_large_unused_integer_is_never_retried(
     status: int, fallback: bool, usage_location: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -1420,9 +1423,13 @@ def test_billed_embedding_error_with_large_unused_integer_is_never_retried(
             }
             if usage_location != "inline":
                 metadata["raw"] = {"error": {"usage": usage}}
+            if usage_location.startswith("nested_duplicate"):
+                metadata["raw"] = (
+                    '{"error":{"metadata":{"usage":{"cost":"0.001"}},"metadata":{}}}'
+                )
             if usage_location == "inline":
                 envelope["usage"] = usage
-            if usage_location == "conflicting":
+            if usage_location in ("conflicting", "nested_duplicate_inline"):
                 envelope["usage"] = {"prompt_tokens": 5, "cost": "0"}
             body = json.dumps(envelope).encode()
             return httpx.Response(
@@ -1455,7 +1462,7 @@ def test_billed_embedding_error_with_large_unused_integer_is_never_retried(
         _assert_read_wire(
             requests[-1],
             embedding="0.003" if usage_location == "inline" else "0.002",
-            tokens=7 if usage_location == "wrapped" else 12,
+            tokens=7 if usage_location in ("wrapped", "nested_duplicate") else 12,
             aggregate="0.003" if usage_location == "inline" else None,
         )
     else:

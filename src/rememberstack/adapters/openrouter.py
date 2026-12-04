@@ -1375,7 +1375,11 @@ def _embedding_input_rejection(
     if success_body is None and not response.is_error:
         return None
     body = _provider_error_fields(response)
-    if body is None or not _unbilled_embedding_input_error(body):
+    if (
+        body is None
+        or not _unbilled_embedding_input_error(body)
+        or _wrapped_provider_charge(body, allow_partial_tokens=True)
+    ):
         return None
     error = body.get("error")
     if not isinstance(error, ProviderJsonFields) or not _unbilled_embedding_input_error(
@@ -1433,31 +1437,47 @@ def _wrapped_provider_error(metadata: dict[str, Any]) -> dict[str, Any] | None:
     return raw if isinstance(raw, dict) else None
 
 
-def _wrapped_provider_charge(body: dict[str, Any]) -> bool:
-    """Keep contradictory upstream evidence out of no-charge and retry decisions."""
+def _wrapped_provider_charge(
+    body: dict[str, Any], *, allow_partial_tokens: bool = False
+) -> bool:
+    """Treat ambiguous or billed error wrappers as evidence of possible work."""
     if isinstance(body, ProviderJsonFields) and body.ambiguous("error"):
         return True
-    error = body.get("error")
-    if not isinstance(error, dict):
-        return False
-    if isinstance(error, ProviderJsonFields) and error.ambiguous("metadata"):
-        return True
-    metadata = error.get("metadata")
-    if isinstance(metadata, ProviderJsonFields) and metadata.ambiguous("raw"):
-        return True
-    raw = _wrapped_provider_error(metadata) if isinstance(metadata, dict) else None
-    for fields in (error, raw, raw.get("error") if raw is not None else None):
-        if isinstance(fields, dict) and (
+    wrappers = [body.get("error")]
+    while wrappers:
+        fields = wrappers.pop()
+        if not isinstance(fields, dict):
+            continue
+        if (
             (
                 isinstance(fields, ProviderJsonFields)
-                and fields.ambiguous("usage", "data", "choices", "answers", "error")
+                and fields.ambiguous(
+                    "usage", "data", "choices", "answers", "error", "metadata", "raw"
+                )
             )
-            or fields.get("usage") is not None
+            or "cost" in fields
+            or "total_cost" in fields
             or any(
                 fields.get(name) not in (None, [])
                 for name in ("data", "choices", "answers")
             )
         ):
+            return True
+        usage = fields.get("usage")
+        if usage is not None and not (
+            allow_partial_tokens and _is_partial_embedding_usage(usage)
+        ):
+            return True
+        wrappers.extend((fields.get("error"), fields.get("metadata")))
+        raw = fields.get("raw")
+        if isinstance(raw, dict):
+            wrappers.append(raw)
+        elif isinstance(raw, str) and raw.lstrip().startswith(("{", "[")):
+            decoded = _wrapped_provider_error(fields)
+            if decoded is None:
+                return True
+            wrappers.append(decoded)
+        elif raw is not None and not isinstance(raw, str):
             return True
     return False
 
@@ -1477,9 +1497,13 @@ def _unbilled_embedding_input_error(body: ProviderJsonFields) -> bool:
         return True
     # Hosted input validation can report token counts without a price. Other
     # or malformed usage fields can indicate a response for already-paid work.
+    return _is_partial_embedding_usage(usage)
+
+
+def _is_partial_embedding_usage(usage: object) -> bool:
     return (
-        isinstance(usage, ProviderJsonFields)
-        and not usage.duplicates
+        isinstance(usage, dict)
+        and not (isinstance(usage, ProviderJsonFields) and usage.duplicates)
         and all(
             name in ("prompt_tokens", "completion_tokens", "total_tokens")
             and type(value) is int
