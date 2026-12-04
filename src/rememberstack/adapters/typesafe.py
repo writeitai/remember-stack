@@ -291,7 +291,7 @@ class TypeSafeSystemOneClient(SystemOnePort):
                             elapsed_s=time.monotonic() - started_at,
                             reported_cost=reported_cost,
                         )
-                    except ProviderAccountingError:
+                    except ProviderAccountingError:  # error-contract: raised later as the provider HTTP error with the slot still unresolved
                         pass
                     else:
                         _record_cost(
