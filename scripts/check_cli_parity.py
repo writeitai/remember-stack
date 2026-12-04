@@ -478,16 +478,14 @@ def account_cases(commands: tuple[list[str], list[str]], directory: Path) -> Non
                 assert process.returncode == 0, process.stderr
                 assert process.stdout == heading + message, process.stdout
                 assert not process.stderr, process.stderr
-        probe.project_create_response = {"project": {"id": ID, "name": "fixture"}}
-        compare(
-            commands=commands,
-            argv=[*create, "--json"],
-            env=env,
-            probe=probe,
-            code=0,
-            account_origin=origin,
-            key=key,
-        )
+        probe.project_create_response = {
+            "project": {"id": ID, "name": "fixture", "slug": "fixture"}
+        }
+        for command in commands:
+            process = invoke(command, [*create, "--json"], env)
+            assert process.returncode == 0, process.stderr
+            assert json.loads(process.stdout) == probe.project_create_response
+            assert not process.stderr, process.stderr
     print(
         f"Account CLI parity passed for {len(cases)} commands (success and HTTP 401)."
     )
