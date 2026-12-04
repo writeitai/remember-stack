@@ -385,7 +385,9 @@ default.
   `guarded_merge_accept` only if the guarded stratum passed). The current choice,
   from the 2026-12-03 record, is `merge_threshold` 0.80 and `different_threshold`
   0.90, with `guarded_merge_accept` unset (reason in
-  [the record](../../benchmarks/d166.md)). Flip `auto_merge_enabled` to `true` in
+  [the record](../../benchmarks/d166.md)). The flip also sets `ask_both_orders` to
+  `true`: the record's order-swap disagreement, 6.95 %, exceeds the 2 % tolerance
+  (design §11 item 6). Flip `auto_merge_enabled` to `true` in
   the pull request that carries the calibration record or the one right after it,
   together with the protocol identity above.
 - Replay qualification on private clones of the retained stores with auto-merge on

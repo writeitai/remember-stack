@@ -2297,13 +2297,14 @@ Thresholds are measured, not assumed:
 5. **Record** in `benchmarks/d166.md` with the release and served model id. The
    thresholds' defaults are chosen by the project owner from the latest passing record
    for the current question version and release, never below the record's passing
-   cutoff (the value items 3 and 4 select); a setting the record leaves unset keeps its
-   shipped default, so `guarded_merge_accept` stays unset. The record states the
-   choice, its reason, and the precision and recall at the chosen values. A default
-   above the cutoff accepts a subset of the pairs the cutoff accepted, so it adds no
-   error the cutoff did not make; its own Wilson bound, over fewer pairs, can fall
-   below item 3's bound, which selects the cutoff and is not applied again to the
-   choice. The margin above the cutoff allows for live data being harder than the
+   cutoff (the value items 3 and 4 select). `guarded_merge_accept` is set only when
+   that record's guarded stratum passed, and is unset otherwise, whatever an earlier
+   record set (item 4). `ask_both_orders` is set when that record requires it
+   (item 6). The record states the choice, its reason, and the precision and recall at
+   the chosen values. A default above the cutoff accepts a subset of the pairs the
+   cutoff accepted, so it adds no error the cutoff did not make; its own Wilson bound,
+   over fewer pairs, can fall below item 3's bound, which selects the cutoff and is not
+   applied again to the choice. The margin above the cutoff allows for live data being harder than the
    fixture: the fixture is built from LoCoMo conversations and constructed pairs, so
    its precision is optimistic, and real-world data holds more entities that sound
    alike but are different. The current choice, from the 2026-12-03 record (passing
