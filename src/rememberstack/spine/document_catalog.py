@@ -44,7 +44,6 @@ from rememberstack.model.document_metadata import DocumentMetadata
 from rememberstack.model.documents import IngestPrincipal
 from rememberstack.model.documents import IngestPrincipalKind
 from rememberstack.model.metering import ManagedConversionEvidence
-from rememberstack.model.metering import ManagedDispatchAuthorization
 from rememberstack.model.metering import ManagedIngestMeasurementV4
 from rememberstack.model.metering import ManagedMeasurementDraft
 from rememberstack.spine.document_metadata import merge_converter_metadata_on
@@ -56,6 +55,7 @@ from rememberstack.spine.effective_time import resolve_version_key_on
 from rememberstack.spine.forget import guard_forgotten_on
 from rememberstack.spine.forget import release_forgotten_on
 from rememberstack.spine.managed_metering import accepted_token_measurement_on
+from rememberstack.spine.managed_metering import AcceptedTokenMeasurement
 from rememberstack.spine.managed_metering import measurement_state_on
 from rememberstack.spine.managed_metering import record_managed_measurement_on
 from rememberstack.spine.managed_metering import record_v4_conversion_on
@@ -92,7 +92,7 @@ class DocumentCatalog:
 
     def accepted_token_measurement(
         self, *, version_id: UUID
-    ) -> tuple[ManagedIngestMeasurementV4, ManagedDispatchAuthorization] | None:
+    ) -> AcceptedTokenMeasurement | None:
         """The version's immutable v4 approval, or None for a legacy version."""
         with self._engine.connect() as connection:
             return accepted_token_measurement_on(

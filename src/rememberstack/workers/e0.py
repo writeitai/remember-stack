@@ -130,7 +130,6 @@ from rememberstack.model import UnroutableMimeError
 from rememberstack.model import UploadRecord
 from rememberstack.model.metering import CostClass
 from rememberstack.model.metering import ManagedConversionEvidence
-from rememberstack.model.metering import ManagedDispatchAuthorization
 from rememberstack.model.metering import ManagedIngestMeasurementV4
 from rememberstack.model.metering import ManagedMeasurementDraft
 from rememberstack.model.metering import ManagedMeterScope
@@ -148,6 +147,7 @@ from rememberstack.ports.object_store import PresignedReadPort
 from rememberstack.ports.object_store import StreamingReadPort
 from rememberstack.ports.purge import ObjectPurgePort
 from rememberstack.spine.document_catalog import DocumentCatalog
+from rememberstack.spine.managed_metering import AcceptedTokenMeasurement
 from rememberstack.workers.base import AdmissionPendingError
 from rememberstack.workers.base import HandlerOutcome
 from rememberstack.workers.base import NoRouteHandlerError
@@ -946,12 +946,29 @@ class ConvertHandler:
             and cost_class is None
             else None
         )
+        # A pre-upgrade attempt may have committed conversion before handoff.
+        # Admission parking can refund the attempt, so replay by toolchain.
+        existing = self._catalog.existing_representation(
+            version_id=source.version_id,
+            route=converter.name,
+            converter_version=converter.version,
+            blockizer_version=BLOCKIZER_VERSION,
+            compatible_blockizer_versions=LEGACY_LINE_GRID_VERSIONS
+            if BLOCKIZER_VERSION == BLOCKIZER_VERSION_07C
+            else (),
+        )
         try:
-            if token_approval is not None:
+            if token_approval is not None and (
+                existing is None or token_approval.cost_scoped
+            ):
                 self._require_v4_approval(
                     source=source, converter=converter, approval=token_approval
                 )
-            elif self._token_profile is not None and cost_class is None:
+            elif (
+                token_approval is None
+                and self._token_profile is not None
+                and cost_class is None
+            ):
                 if converter.name not in FREE_ROUTES:
                     raise ConversionError("d123_legacy_admission_requires_drain")
                 if (
@@ -966,20 +983,9 @@ class ConvertHandler:
                 version_id=source.version_id, error=str(err)
             )
             raise NonRetryableHandlerError(str(err)) from err
-        # A pre-upgrade attempt may have committed conversion before handoff.
-        # Admission parking can refund the attempt, so replay by toolchain.
-        existing = self._catalog.existing_representation(
-            version_id=source.version_id,
-            route=converter.name,
-            converter_version=converter.version,
-            blockizer_version=BLOCKIZER_VERSION,
-            compatible_blockizer_versions=LEGACY_LINE_GRID_VERSIONS
-            if BLOCKIZER_VERSION == BLOCKIZER_VERSION_07C
-            else (),
-        )
         if existing is not None:
             if token_approval is not None and not self._catalog.has_v4_conversion(
-                measurement=token_approval[0], version_id=source.version_id
+                measurement=token_approval.measurement, version_id=source.version_id
             ):
                 error = "d123_prior_conversion_unmeasured"
                 self._catalog.mark_version_failed(
@@ -1053,15 +1059,15 @@ class ConvertHandler:
                 )
                 if (
                     token_approval is not None
-                    and token_approval[0].cost_class == "doc-scan"
+                    and token_approval.measurement.cost_class == "doc-scan"
                 ):
                     if not isinstance(converter, PageCountingConverter) or (
                         converter.count_pages(content=content)
-                        != token_approval[0].source_quantity
+                        != token_approval.measurement.source_quantity
                     ):
                         raise ConversionError("d123_accepted_pdf_page_count_changed")
                     # Check the dispatch clock again after local input inspection.
-                    if token_approval[1].dispatch_expires_at <= datetime.now(
+                    if token_approval.authorization.dispatch_expires_at <= datetime.now(
                         timezone.utc
                     ):
                         raise ConversionError("d123_dispatch_authorization_expired")
@@ -1088,11 +1094,13 @@ class ConvertHandler:
             _require_coherent_envelope(result=result)
             if token_approval is not None:
                 metering_evidence = _v4_conversion_evidence(
-                    measurement=token_approval[0], result=result
+                    measurement=token_approval.measurement, result=result
                 )
-                if token_approval[0].cost_class == "doc-text" and token_approval[
-                    1
-                ].dispatch_expires_at <= datetime.now(timezone.utc):
+                if (
+                    token_approval.measurement.cost_class == "doc-text"
+                    and token_approval.authorization.dispatch_expires_at
+                    <= datetime.now(timezone.utc)
+                ):
                     raise ConversionError("d123_dispatch_authorization_expired")
             elif cost_class == "doc-text" and self._token_profile is not None:
                 _require_v4_text(result=result)
@@ -1472,9 +1480,10 @@ class ConvertHandler:
         cost_class: CostClass,
         converter_version: str | None,
         include_supplier_tariffs: bool = True,
+        measured_layer_profile: str | None = None,
     ) -> str:
         """Bind v4 dispatch to the same converter, layers and finite PDF profile."""
-        layer_profile = self._catalog.processing_profile_id(
+        layer_profile = measured_layer_profile or self._catalog.processing_profile_id(
             deployment_id=source.deployment_id, cost_class=cost_class
         )
         if converter_version is None:
@@ -1512,10 +1521,12 @@ class ConvertHandler:
         *,
         source: ConvertSource,
         converter: Converter,
-        approval: tuple[ManagedIngestMeasurementV4, ManagedDispatchAuthorization],
+        approval: AcceptedTokenMeasurement,
     ) -> None:
         """Refuse changed pins, scope or an expired quote before conversion."""
-        measurement, authorization = approval
+        measurement = approval.measurement
+        authorization = approval.authorization
+        layer_profile = measurement.processing_profile_id.rpartition(":")[2]
         scope = self._meter_scope
         profile = self._token_profile
         assert scope is not None
@@ -1530,16 +1541,15 @@ class ConvertHandler:
             or measurement.normalizer_version != NORMALIZER_VERSION
             or measurement.encoder_sha256 != ENCODER_SHA256
             or measurement.cost_class != cost_class_for_route(route=converter.name)
+            or not layer_profile.startswith(f"{measurement.cost_class}-")
             or measurement.processing_profile_id
-            not in {
-                self._processing_profile_id(
-                    source=source,
-                    cost_class=measurement.cost_class,
-                    converter_version=converter.version,
-                    include_supplier_tariffs=include_tariffs,
-                )
-                for include_tariffs in (True, False)
-            }
+            != self._processing_profile_id(
+                source=source,
+                cost_class=measurement.cost_class,
+                converter_version=converter.version,
+                include_supplier_tariffs=approval.cost_scoped,
+                measured_layer_profile=layer_profile,
+            )
             or authorization.measurement_digest
             != v4_receipt_digest(receipt=measurement)
         ):

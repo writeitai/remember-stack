@@ -1600,7 +1600,7 @@ def test_claim_backfill_respects_the_original_sources_only_admission(
         )
 
 
-def test_claims_only_receipt_finishes_when_facts_are_enabled_before_the_barrier(
+def test_claims_only_receipt_finishes_when_facts_are_enabled_before_convert_resumes(
     database_engine: Engine, tmp_path: Path
 ) -> None:
     rig = _rig(
@@ -1622,6 +1622,16 @@ def test_claims_only_receipt_finishes_when_facts_are_enabled_before_the_barrier(
     )
     assert rig.convert() is RunResultOutcome.ADMISSION_PARKED
     assert rig.meter.drain_once().measurements_accepted == 1
+    with database_engine.begin() as connection:
+        take_layer_fence_on(
+            connection=connection, deployment_id=_DEPLOYMENT_ID, exclusive=True
+        )
+        connection.execute(
+            text(
+                "UPDATE deployment_processing_layers SET facts_enabled=true WHERE deployment_id=:deployment"
+            ),
+            {"deployment": _DEPLOYMENT_ID},
+        )
     assert rig.convert() is RunResultOutcome.SUCCEEDED
     with database_engine.connect() as connection:
         representation_id = connection.execute(
@@ -1648,12 +1658,6 @@ def test_claims_only_receipt_finishes_when_facts_are_enabled_before_the_barrier(
     with database_engine.begin() as connection:
         take_layer_fence_on(
             connection=connection, deployment_id=_DEPLOYMENT_ID, exclusive=True
-        )
-        connection.execute(
-            text(
-                "UPDATE deployment_processing_layers SET facts_enabled=true WHERE deployment_id=:deployment"
-            ),
-            {"deployment": _DEPLOYMENT_ID},
         )
         connection.execute(
             text(
@@ -2119,16 +2123,26 @@ def test_provider_read_timeout_and_successful_retry_keep_both_attempts(
 
 
 @pytest.mark.parametrize(
-    "expired", [True, False], ids=["expired", "missing-conversion-proof"]
+    ("historical", "expired"),
+    [(True, True), (False, True), (True, False), (False, False)],
+    ids=[
+        "historical-expired",
+        "funded-expired",
+        "historical-missing-proof",
+        "funded-missing-proof",
+    ],
 )
 def test_v4_conversion_replay_checks_authority_before_followup(
-    database_engine: Engine, tmp_path: Path, expired: bool
+    database_engine: Engine, tmp_path: Path, historical: bool, expired: bool
 ) -> None:
+    converter = NamedConverter(name="passthrough")
     rig = _rig(
         engine=database_engine,
         tmp_path=tmp_path,
-        scope=_V4_SCOPE,
-        routes={"text/plain": MarkdownPassthroughConverter()},
+        scope=_V4_SCOPE
+        if historical
+        else _V4_SCOPE.model_copy(update={"provider_cost_tariffs": ()}),
+        routes={"text/plain": converter},
     )
     version_id = rig.upload(
         name="replayed.txt", mime="text/plain", content=b"original reading"
@@ -2137,6 +2151,7 @@ def test_v4_conversion_replay_checks_authority_before_followup(
     assert rig.meter.drain_once().measurements_accepted == 1
     assert rig.convert() is RunResultOutcome.SUCCEEDED
     before = _structure_count(engine=database_engine, version_id=version_id)
+    conversions = converter.calls
     with database_engine.begin() as connection:
         connection.execute(
             text("""
@@ -2168,7 +2183,13 @@ def test_v4_conversion_replay_checks_authority_before_followup(
             """),
                 {"version_id": version_id},
             )
-    assert rig.convert() is RunResultOutcome.DEAD_LETTERED
+    expected = (
+        RunResultOutcome.SUCCEEDED
+        if historical and expired
+        else RunResultOutcome.DEAD_LETTERED
+    )
+    assert rig.convert() is expected
+    assert converter.calls == conversions
     assert _structure_count(engine=database_engine, version_id=version_id) == before
 
 

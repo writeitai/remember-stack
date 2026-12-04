@@ -151,9 +151,18 @@ def measurement_state_on(*, connection: Connection, version_id: UUID) -> str | N
     ).scalar_one_or_none()
 
 
+@dataclass(frozen=True, slots=True)
+class AcceptedTokenMeasurement:
+    """Stored conversion approval and whether the provider ledger covers it."""
+
+    measurement: ManagedIngestMeasurementV4
+    authorization: ManagedDispatchAuthorization
+    cost_scoped: bool
+
+
 def accepted_token_measurement_on(
     *, connection: Connection, version_id: UUID
-) -> tuple[ManagedIngestMeasurementV4, ManagedDispatchAuthorization] | None:
+) -> AcceptedTokenMeasurement | None:
     """Load the exact approved measurement and dispatch proof for v4 work."""
     row = (
         connection.execute(_ACCEPTED_TOKEN_MEASUREMENT, {"version_id": version_id})
@@ -162,9 +171,12 @@ def accepted_token_measurement_on(
     )
     if row is None:
         return None
-    return (
-        ManagedIngestMeasurementV4.model_validate(row["v4_measurement"]),
-        ManagedDispatchAuthorization.model_validate(row["v4_dispatch_authorization"]),
+    return AcceptedTokenMeasurement(
+        measurement=ManagedIngestMeasurementV4.model_validate(row["v4_measurement"]),
+        authorization=ManagedDispatchAuthorization.model_validate(
+            row["v4_dispatch_authorization"]
+        ),
+        cost_scoped=row["cost_scoped"],
     )
 
 
@@ -862,7 +874,8 @@ _MEASUREMENT_STATE = text(
 
 _ACCEPTED_TOKEN_MEASUREMENT = text(
     """
-    SELECT v4_measurement, v4_dispatch_authorization
+    SELECT v4_measurement, v4_dispatch_authorization,
+           provider_cost_tariffs IS NOT NULL AS cost_scoped
     FROM managed_ingest_measurements
     WHERE version_id = :version_id AND delivery_state = 'accepted'
       AND v4_measurement IS NOT NULL
