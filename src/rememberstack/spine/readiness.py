@@ -38,6 +38,7 @@ from rememberstack.spine.postgres_graph_sql import CURRENT_NEIGHBORHOOD_ONE_HOP
 from rememberstack.spine.postgres_graph_sql import HISTORY_NEIGHBORHOOD_GUARD
 from rememberstack.spine.postgres_graph_sql import HISTORY_NEIGHBORHOOD_ONE_HOP
 from rememberstack.spine.processing_layers import layer_configuration_on
+from rememberstack.spine.provider_cost import managed_projection_statuses_on
 
 _FACTS_PREREQUISITES = {
     PipelineStage.STRUCTURE: PipelineStage.CONVERT,
@@ -231,6 +232,15 @@ class PipelineReadinessCatalog:
                 connection=connection, deployment_id=deployment_id
             )
             expected_layers = configuration.served if layers is None else layers
+            projection_statuses = (
+                managed_projection_statuses_on(
+                    connection=connection,
+                    deployment_id=deployment_id,
+                    version_ids=lookup_ids,
+                )
+                if ProcessingLayer.FACTS in expected_layers
+                else {}
+            )
             discharged = {
                 (UUID(str(row["version_id"])), ProcessingLayer(str(row["layer"])))
                 for row in connection.execute(
@@ -359,6 +369,18 @@ class PipelineReadinessCatalog:
                         component_version = RECONCILE_CLAIMS_VERSION
                 status = "missing" if row is None else str(row["status"])
                 finished_at = None if row is None else row["finished_at"]
+                if stage is PipelineStage.LABEL_RELATION:
+                    projection = projection_statuses.get(version_id)
+                    if projection is not None and status in {"succeeded", "skipped"}:
+                        status = str(projection["status"])
+                        projection_finished_at = projection["finished_at"]
+                        if status == "pending":
+                            finished_at = None
+                        elif (
+                            finished_at is not None
+                            and projection_finished_at is not None
+                        ):
+                            finished_at = max(finished_at, projection_finished_at)
                 if (
                     discharged_as_skipped
                     and status != "succeeded"

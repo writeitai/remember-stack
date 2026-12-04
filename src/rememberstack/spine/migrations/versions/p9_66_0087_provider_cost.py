@@ -88,11 +88,25 @@ def upgrade() -> None:
         ON managed_provider_cost_conflicts (native_id_digest)
         WHERE native_id_digest IS NOT NULL;
       CREATE TABLE managed_provider_projection_sources (
-        application_id uuid PRIMARY KEY,
-        measurement_id uuid NOT NULL REFERENCES managed_ingest_measurements
+        application_id uuid NOT NULL,
+        measurement_id uuid NOT NULL REFERENCES managed_ingest_measurements,
+        chargeable boolean NOT NULL,
+        PRIMARY KEY (application_id, measurement_id)
       );
+      CREATE UNIQUE INDEX uq_managed_provider_projection_owner
+        ON managed_provider_projection_sources (application_id) WHERE chargeable;
       CREATE INDEX ix_managed_provider_projections_measurement
         ON managed_provider_projection_sources (measurement_id, application_id);
+      CREATE TABLE managed_provider_projection_facts (
+        deployment_id uuid NOT NULL,
+        kind text NOT NULL CHECK (kind IN ('relation', 'observation')),
+        fact_id uuid NOT NULL,
+        application_id uuid NOT NULL,
+        revision_digest bytea NOT NULL,
+        PRIMARY KEY (deployment_id, kind, fact_id),
+        FOREIGN KEY (deployment_id, application_id)
+          REFERENCES fact_applications (deployment_id, application_id) ON DELETE CASCADE
+      );
       CREATE TABLE managed_provider_cost_attestations (
         measurement_id uuid PRIMARY KEY REFERENCES managed_ingest_outcomes,
         body bytea NOT NULL,
@@ -109,7 +123,9 @@ def upgrade() -> None:
       COMMENT ON TABLE managed_provider_cost_conflicts IS
         'Content-free contradictory results kept apart from immutable closed evidence.';
       COMMENT ON TABLE managed_provider_projection_sources IS
-        'Exact source ownership for queued fact application projection work.';
+        'Admitted source prerequisites for queued fact application projections.';
+      COMMENT ON TABLE managed_provider_projection_facts IS
+        'The application that last invalidated each managed fact projection.';
       COMMENT ON TABLE managed_provider_cost_attestations IS
         'One canonical immutable attestation body with independent delivery state.';
     """)
@@ -120,7 +136,7 @@ def downgrade() -> None:
     op.execute("""
       LOCK TABLE managed_ingest_measurements, managed_provider_calls,
         managed_provider_cost_conflicts, managed_provider_cost_attestations,
-        managed_provider_projection_sources
+        managed_provider_projection_sources, managed_provider_projection_facts
         IN ACCESS EXCLUSIVE MODE;
       DO $$ BEGIN
         IF EXISTS (SELECT 1 FROM managed_ingest_measurements
@@ -134,6 +150,7 @@ def downgrade() -> None:
       DROP TABLE managed_provider_cost_conflicts;
       DROP TABLE managed_provider_calls;
       DROP TABLE managed_provider_projection_sources;
+      DROP TABLE managed_provider_projection_facts;
       DROP INDEX ix_normalize_staging_application;
       ALTER TABLE managed_ingest_measurements
         DROP COLUMN provider_cost_close_reason,

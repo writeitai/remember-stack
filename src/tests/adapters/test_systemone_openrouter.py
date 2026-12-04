@@ -2,6 +2,7 @@
 
 from decimal import Decimal
 import json
+from unittest.mock import Mock
 
 import httpx
 import pytest
@@ -84,6 +85,43 @@ def test_openrouter_route_uses_deployment_key_and_zdr_routing() -> None:
     assert usage.tokens_in == 476
     assert usage.tokens_out == 70
     assert usage.cost_usd == Decimal("0.0000731")
+
+
+@pytest.mark.parametrize("conflicting", [False, True])
+def test_openrouter_jev_requires_agreeing_native_identity(
+    monkeypatch: pytest.MonkeyPatch, conflicting: bool
+) -> None:
+    call = Mock()
+    monkeypatch.setattr(
+        "rememberstack.adapters.typesafe.issue_provider_call", Mock(return_value=call)
+    )
+    native_id = str(_OPENROUTER_BODY["id"])
+
+    def response(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            200,
+            json=_OPENROUTER_BODY,
+            headers={"x-generation-id": "different" if conflicting else native_id},
+        )
+
+    client = _routed_client(
+        openrouter=OpenRouterSettings(api_key="project-key"),
+        transport=httpx.MockTransport(response),
+    )
+    try:
+        client.evaluate(state={}, questions={})
+    finally:
+        client.close()
+    if conflicting:
+        call.record.assert_not_called()
+        call.unbilled.assert_not_called()
+    else:
+        call.record.assert_called_once_with(
+            native_id=native_id,
+            cost_usd=Decimal("0.0000731"),
+            billable_units=None,
+            serving_model="typesafe/jev-1.13-20260917",
+        )
 
 
 def test_openrouter_route_without_zdr_sends_no_provider_preferences() -> None:

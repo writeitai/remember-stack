@@ -10,6 +10,7 @@ Label and embed are checkpointed separately so crash/retry does not discard
 paid or CPU work (plan/designs/postgres_p1_search_projection_design.md §7).
 """
 
+from contextlib import nullcontext
 from typing import Final
 from uuid import UUID
 
@@ -35,6 +36,7 @@ from rememberstack.ports.profile_refresher import ProfileRefresherPort
 from rememberstack.spine.chunk_catalog import ChunkCatalog
 from rememberstack.spine.claim_catalog import ClaimCatalog
 from rememberstack.spine.fact_catalog import FactCatalog
+from rememberstack.spine.provider_cost import operator_provider_work
 from rememberstack.workers.base import HandlerOutcome
 
 P1_EMBED_CLAIMS_VERSION: Final = "p1-embed-claims-2026.07"
@@ -171,13 +173,10 @@ class LabelFactsHandler:
 
     def handle(self, *, work: ClaimedWork, meter: CostMeterPort) -> HandlerOutcome:
         """Label (checkpointed) then embed facts still lacking this generation."""
-        if (
-            work.target_kind is ProcessingTarget.DOCUMENT_VERSION
+        paid_application = (
+            work.target_kind is ProcessingTarget.FACT_APPLICATION
             and has_provider_dispatch_scope()
-        ):
-            # Application jobs own the paid projections in managed processing.
-            # The document scan would race their fact locks and consume their work.
-            return HandlerOutcome()
+        )
         relation_ids: tuple[UUID, ...] = ()
         observation_ids: tuple[UUID, ...] = ()
         if work.target_kind is ProcessingTarget.FACT_APPLICATION:
@@ -251,25 +250,40 @@ class LabelFactsHandler:
                 relation_ids=batch_relations,
                 observation_ids=batch_observations,
             ):
-                self._project_batch(
+                batch_relations, batch_observations = self._facts.projection_batch(
                     deployment_id=work.deployment_id,
+                    application_id=work.target_id
+                    if work.target_kind is ProcessingTarget.FACT_APPLICATION
+                    else None,
+                    owned_only=paid_application,
                     relation_ids=batch_relations,
                     observation_ids=batch_observations,
-                    meter=meter,
-                    call_offset=batch_start,
                 )
+                if batch_relations or batch_observations:
+                    custody = (
+                        nullcontext() if paid_application else operator_provider_work()
+                    )
+                    with custody:
+                        self._project_batch(
+                            deployment_id=work.deployment_id,
+                            relation_ids=batch_relations,
+                            observation_ids=batch_observations,
+                            meter=meter,
+                            call_offset=batch_start,
+                        )
         if self._profile_refresher is not None:
             if doc_id is not None:
                 relation_ids, observation_ids = self._facts.document_fact_ids(
                     deployment_id=work.deployment_id, doc_id=doc_id
                 )
-            self._profile_refresher.refresh_for_facts(
-                deployment_id=work.deployment_id,
-                relation_ids=relation_ids,
-                observation_ids=observation_ids,
-                meter=meter,
-                call_key=f"profile:application:{work.target_id}",
-            )
+            with operator_provider_work():
+                self._profile_refresher.refresh_for_facts(
+                    deployment_id=work.deployment_id,
+                    relation_ids=relation_ids,
+                    observation_ids=observation_ids,
+                    meter=meter,
+                    call_key=f"profile:application:{work.target_id}",
+                )
         return HandlerOutcome()
 
     def _project_batch(

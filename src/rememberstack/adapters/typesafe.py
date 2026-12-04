@@ -14,6 +14,7 @@ from pydantic_settings import BaseSettings
 from pydantic_settings import SettingsConfigDict
 
 from rememberstack.adapters.openrouter import explicit_unbilled_rejection
+from rememberstack.adapters.openrouter import native_provider_id
 from rememberstack.adapters.openrouter import OpenRouterSettings
 from rememberstack.model import ProviderAccountingError
 from rememberstack.model import ProviderCallError
@@ -330,10 +331,12 @@ def _record_cost(
 ) -> None:
     if call is None or not isinstance(body, Mapping):
         return
-    identity = body.get("id") or response.headers.get(
-        "x-generation-id" if reported_cost else "x-request-id"
+    identity = native_provider_id(
+        body=body,
+        response=response,
+        header_name="x-generation-id" if reported_cost else "x-request-id",
     )
-    if isinstance(identity, str) and identity.strip():
+    if identity is not None:
         call.record(
             native_id=identity,
             cost_usd=usage.cost_usd,

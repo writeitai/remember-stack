@@ -1,5 +1,6 @@
 """The OpenRouter model-provider adapter (D63/D70): the shipped default binding."""
 
+from collections.abc import Mapping
 from decimal import Decimal
 from decimal import InvalidOperation
 import hashlib
@@ -1238,12 +1239,8 @@ class OpenRouterModelProvider:
         if explicit_unbilled_rejection(response=response, body=body):
             call.unbilled()
             return response
-        body_id = body.get("id")
-        header_id = response.headers.get("x-generation-id")
-        if body_id and header_id and body_id != header_id:
-            return response
-        native_id = body_id or header_id
-        if not isinstance(native_id, str) or not native_id.strip():
+        native_id = native_provider_id(body=body, response=response)
+        if native_id is None:
             return response
         if path == "/chat/completions" and response.is_success:
             usage = self._completion_usage(
@@ -1521,6 +1518,24 @@ def unbilled_capacity_rejection(*, response: httpx.Response) -> bool:
         # preserve choices/usage as a strict boundary against replaying output.
         return True
     return "id" not in body and response.status_code in (429, 503)
+
+
+def native_provider_id(
+    *,
+    body: Mapping[str, object],
+    response: httpx.Response,
+    header_name: str = "x-generation-id",
+) -> str | None:
+    """Accept an exact native identity when the available sources agree."""
+    body_id = body.get("id")
+    header_id = response.headers.get(header_name)
+    if body_id is not None and (not isinstance(body_id, str) or not body_id.strip()):
+        return None
+    if header_id is not None and (
+        not header_id.strip() or body_id not in (None, header_id)
+    ):
+        return None
+    return header_id or body_id
 
 
 def explicit_unbilled_rejection(

@@ -19,6 +19,7 @@ from rememberstack.model.fact_application import FactApplicationDecision
 from rememberstack.model.fact_windows import FactWindow
 from rememberstack.model.provider_cost import has_provider_dispatch_scope
 from rememberstack.spine.fact_applications import canonical_json
+from rememberstack.spine.provider_cost import bind_projection_facts_on
 from rememberstack.spine.provider_cost import bind_projection_source_on
 
 
@@ -355,6 +356,13 @@ def apply_fact_decision(
             deployment_id=deployment_id,
             application_id=application_id,
         )
+    bind_projection_facts_on(
+        connection=connection,
+        deployment_id=deployment_id,
+        application_id=application_id,
+        kind=kind,
+        fact_ids=tuple(sorted(set(created) | window_updates)),
+    )
     connection.execute(
         text(
             """DELETE FROM normalize_observation_staging s WHERE s.deployment_id=:deployment_id AND s.application_id=:application_id

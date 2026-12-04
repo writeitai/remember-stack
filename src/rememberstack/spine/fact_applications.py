@@ -50,6 +50,31 @@ _MANAGED_APPLICATION_ELIGIBLE = """
 """
 
 
+_UNSCOPED_APPLICATION_ELIGIBLE = """
+    NOT EXISTS (
+      SELECT 1
+      FROM normalize_observation_staging staged
+      JOIN managed_ingest_measurements measurement USING (deployment_id, version_id)
+      WHERE staged.deployment_id=a.deployment_id AND staged.application_id=a.application_id
+        AND measurement.provider_cost_tariffs IS NOT NULL
+    )
+"""
+_RETIRED_MANAGED_MEMBERSHIP = """
+    SELECT staged.application_id, staged.version_id
+    FROM normalize_observation_staging staged
+    JOIN fact_applications a USING (deployment_id, application_id)
+    JOIN managed_ingest_measurements measurement USING (deployment_id, version_id)
+    JOIN document_versions version USING (deployment_id, version_id)
+    LEFT JOIN managed_ingest_outcomes outcome USING (measurement_id)
+    WHERE a.deployment_id=:deployment_id AND a.subject_entity_id=ANY(:members)
+      AND a.applied_at IS NULL
+      AND (measurement.provider_cost_closed_at IS NOT NULL
+           OR outcome.measurement_id IS NOT NULL OR version.status IN ('failed', 'deleted')
+           OR CAST(measurement.v4_dispatch_authorization->>'dispatch_expires_at'
+                   AS timestamptz) <= clock_timestamp())
+"""
+
+
 class ApplicationInputChanged(RuntimeError):
     """Retry preparation after an input participant changed while acquiring locks."""
 
@@ -381,9 +406,37 @@ class FactApplicationCatalog:
             "normalizer_version": normalizer_version,
             "adjudicator_versions": list(adjudicator_versions),
         }
-        managed_eligibility = (
-            _MANAGED_APPLICATION_ELIGIBLE if has_provider_dispatch_scope() else "true"
-        )
+        managed_eligibility = _UNSCOPED_APPLICATION_ELIGIBLE
+        if has_provider_dispatch_scope():
+            managed_eligibility = _MANAGED_APPLICATION_ELIGIBLE
+            # The application FK serializes new membership against removal of
+            # an expired source. Keep its immutable claim and application.
+            retired_apps = (
+                connection.execute(
+                    text(f"""
+                  SELECT a.application_id FROM fact_applications a
+                  WHERE a.deployment_id=:deployment_id AND a.application_id IN (
+                    SELECT application_id FROM ({_RETIRED_MANAGED_MEMBERSHIP}) retired
+                  )
+                  ORDER BY a.application_id FOR UPDATE
+                """),
+                    params,
+                )
+                .scalars()
+                .all()
+            )
+            if retired_apps:
+                connection.execute(
+                    text(f"""
+                      DELETE FROM normalize_observation_staging staged
+                      USING ({_RETIRED_MANAGED_MEMBERSHIP}) retired
+                      WHERE staged.deployment_id=:deployment_id
+                        AND staged.application_id=ANY(:retired_apps)
+                        AND (staged.application_id, staged.version_id) =
+                            (retired.application_id, retired.version_id)
+                    """),
+                    {**params, "retired_apps": list(retired_apps)},
+                )
         rows = (
             connection.execute(
                 text(f"""
@@ -550,6 +603,25 @@ def register_version_applications_on(
       WHERE a.application_id IS NOT NULL ON CONFLICT DO NOTHING
     """
         ),
+        parameters,
+    )
+    # A later reuse may attach after the original application has already
+    # published. Join its existing projection as a prerequisite only.
+    connection.execute(
+        text("""
+          INSERT INTO managed_provider_projection_sources (application_id, measurement_id, chargeable)
+          SELECT staged.application_id, m.measurement_id, false
+          FROM normalize_observation_staging staged
+          JOIN managed_ingest_measurements m USING (deployment_id, version_id)
+          WHERE staged.deployment_id=:deployment_id AND staged.version_id=:version_id
+            AND staged.normalizer_version=:normalizer_version
+            AND m.provider_cost_tariffs IS NOT NULL AND m.provider_cost_closed_at IS NULL
+            AND EXISTS (
+              SELECT 1 FROM managed_provider_projection_sources existing
+              WHERE existing.application_id=staged.application_id
+            )
+          ON CONFLICT (application_id, measurement_id) DO NOTHING
+        """),
         parameters,
     )
 

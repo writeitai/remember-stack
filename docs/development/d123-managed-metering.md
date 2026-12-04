@@ -124,16 +124,19 @@ sources. Drain prior producers before changing the fleet settings.
 
 The processing profile also pins the workers' model, routing, request limits,
 retry and component settings. A worker with different settings cannot issue
-provider work for the earlier profile. The ordinary v4 outcome keeps its own
-readiness boundary. The cost ledger remains open for fact projection work
-already bound to that source, and the cost receipt is emitted after those
-attempts finish.
+provider work for the earlier profile. The ordinary v4 outcome requires the
+current fact projections of the admitted source to finish, including shared
+application work. The separate cost ledger also checks those attempts before
+sealing.
 
 An application with one incoming source keeps that source's quote even when
 another worker in the entity's ordered stream handles the application.
 Applications that span several admitted source versions remain operator work.
-Application projection jobs own the paid fact embeddings, so a lineage-wide
-scan cannot use the same provider work ahead of those jobs.
+The application that changed a fact projection owns the paid embedding for
+that revision. A newer revision carries forward any open source prerequisites.
+Entity-level profile refreshes and fallback projections for unowned revisions
+remain in the operator ledger. An ended quote's staged membership can be
+retired while other admitted sources reuse the existing application.
 
 A database slot is committed before each paid transport attempt. The slot
 retains the owning admission and lease attempt without the request content.

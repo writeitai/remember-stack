@@ -49,6 +49,7 @@ from rememberstack.spine.period_adjudication import verified_period_bases_on
 from rememberstack.spine.period_adjudication import watch_periods_on
 from rememberstack.spine.provider_cost import ApplicationQuoteEnded
 from rememberstack.spine.provider_cost import attribute_application
+from rememberstack.spine.provider_cost import lock_fact_projection_inputs_on
 from rememberstack.spine.provider_cost import require_application_authority_on
 from rememberstack.spine.provider_cost import require_current_provider_quote
 
@@ -836,6 +837,12 @@ class FactAdjudicator:
                 return None
             if app["decision"] is None:
                 return None
+            prepared_inputs = app["prepared"]
+            lock_fact_projection_inputs_on(
+                connection=connection,
+                deployment_id=deployment_id,
+                snapshot=prepared_inputs,
+            )
             require_application_authority_on(
                 connection=connection, application_id=application_id
             )

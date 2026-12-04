@@ -9,6 +9,7 @@ from datetime import datetime
 from decimal import Decimal
 import hashlib
 import json
+from typing import Any
 from uuid import UUID
 from uuid import uuid4
 
@@ -586,24 +587,109 @@ def _application_versions_on(
 def bind_projection_source_on(
     *, connection: Connection, deployment_id: UUID, application_id: UUID
 ) -> None:
-    """Keep the incoming source binding with the queued application projection."""
+    """Keep all admitted source prerequisites, with at most one billable owner."""
     versions = _application_versions_on(
         connection=connection,
         deployment_id=deployment_id,
         application_id=application_id,
     )
-    if len(versions) == 1:
-        measurement_id = connection.execute(
-            _LOCK_PROJECTION_MEASUREMENT,
-            {"version_id": versions[0], "deployment_id": deployment_id},
-        ).scalar_one_or_none()
-        if measurement_id is not None and not _has_outcome(
-            connection=connection, measurement_id=measurement_id
+    if versions:
+        connection.execute(
+            _BIND_PROJECTION,
+            {
+                "deployment_id": deployment_id,
+                "application_id": application_id,
+                "version_ids": list(versions),
+                "chargeable": len(versions) == 1,
+            },
+        )
+
+
+def fact_projection_lock_keys(
+    *,
+    deployment_id: UUID,
+    relation_ids: tuple[UUID, ...],
+    observation_ids: tuple[UUID, ...],
+) -> list[str]:
+    """Take shared projection/mutation locks in a stable fact order."""
+    return sorted(
+        {f"{deployment_id}:label-fact:relation:{item}" for item in relation_ids}
+        | {f"{deployment_id}:label-fact:observation:{item}" for item in observation_ids}
+    )
+
+
+def lock_fact_projection_inputs_on(
+    *, connection: Connection, deployment_id: UUID, snapshot: dict[str, Any]
+) -> None:
+    """Prevent replacement of prepared fact revisions during a paid projection."""
+    fact_ids = tuple(UUID(str(fact["fact_id"])) for fact in snapshot["facts"])
+    if (
+        fact_ids
+        and connection.execute(
+            _HAS_PROJECTION_CUSTODY, {"deployment_id": deployment_id}
+        ).scalar_one()
+    ):
+        for key in fact_projection_lock_keys(
+            deployment_id=deployment_id,
+            relation_ids=fact_ids if snapshot["kind"] == "relation" else (),
+            observation_ids=fact_ids if snapshot["kind"] == "observation" else (),
         ):
-            connection.execute(
-                _BIND_PROJECTION,
-                {"measurement_id": measurement_id, "application_id": application_id},
+            connection.execute(_LOCK_FACT_PROJECTION, {"key": key})
+
+
+def bind_projection_facts_on(
+    *,
+    connection: Connection,
+    deployment_id: UUID,
+    application_id: UUID,
+    kind: str,
+    fact_ids: tuple[UUID, ...],
+) -> None:
+    """Replace the ownership only for projection changes caused by this application."""
+    if not fact_ids:
+        return
+    params = {
+        "deployment_id": deployment_id,
+        "application_id": application_id,
+        "kind": kind,
+        "fact_ids": list(fact_ids),
+    }
+    connection.execute(_INHERIT_PROJECTION_PREREQUISITES, params)
+    table = "relations" if kind == "relation" else "observations"
+    connection.execute(
+        text(f"""
+            INSERT INTO managed_provider_projection_facts (
+                deployment_id, kind, fact_id, application_id, revision_digest
             )
+            SELECT fact.deployment_id, :kind, fact.{kind}_id, :application_id,
+                   {FACT_PROJECTION_REVISION}
+            FROM {table} fact
+            LEFT JOIN managed_provider_projection_facts existing
+              ON existing.deployment_id=fact.deployment_id
+              AND existing.kind=:kind AND existing.fact_id=fact.{kind}_id
+            WHERE fact.deployment_id=:deployment_id AND fact.{kind}_id=ANY(:fact_ids)
+              AND (:managed OR existing.fact_id IS NOT NULL)
+            ON CONFLICT (deployment_id, kind, fact_id) DO UPDATE SET
+                application_id=EXCLUDED.application_id, revision_digest=EXCLUDED.revision_digest
+        """),
+        {
+            **params,
+            "managed": isinstance(current_provider_dispatch(), ManagedProviderDispatch),
+        },
+    )
+
+
+def managed_projection_statuses_on(
+    *, connection: Connection, deployment_id: UUID, version_ids: tuple[UUID, ...]
+) -> dict[UUID, RowMapping]:
+    """Read the exact version's application projection prerequisites for readiness."""
+    return {
+        row["version_id"]: row
+        for row in connection.execute(
+            _VERSION_PROJECTION_STATES,
+            {"deployment_id": deployment_id, "version_ids": list(version_ids)},
+        ).mappings()
+    }
 
 
 def _provider_projections_on(
@@ -776,13 +862,13 @@ _LOCK_APPLICATION_MEASUREMENTS = text("""
     FROM managed_ingest_measurements m
     JOIN document_versions v USING (deployment_id, version_id)
     WHERE m.deployment_id = :deployment_id AND m.version_id = ANY(CAST(:versions AS uuid[]))
-    ORDER BY m.version_id FOR UPDATE OF m
+    ORDER BY m.version_id FOR NO KEY UPDATE OF m
 """)
 _MEASUREMENT = text("""
     SELECT measurement_id, deployment_id, version_id, delivery_state,
            v4_dispatch_authorization, provider_cost_tariffs, provider_cost_closed_at,
            provider_dispatch_profile
-    FROM managed_ingest_measurements WHERE measurement_id = :measurement_id FOR UPDATE
+    FROM managed_ingest_measurements WHERE measurement_id = :measurement_id FOR NO KEY UPDATE
 """)
 _HAS_OUTCOME = text("""
     SELECT EXISTS (SELECT 1 FROM managed_ingest_outcomes WHERE measurement_id = :measurement_id)
@@ -843,6 +929,12 @@ _HAS_CONFLICT = text("""
         AND call.provider = origin.provider
     )
 """)
+FACT_PROJECTION_REVISION = """
+    sha256(convert_to(jsonb_build_array(
+        extract(epoch FROM fact.valid_from), extract(epoch FROM fact.valid_until),
+        fact.valid_precision::text
+    )::text, 'UTF8'))
+"""
 _EXACT_TOTAL = text("""
     SELECT COALESCE(sum(cost_usd), 0)
     FROM managed_provider_calls
@@ -873,17 +965,54 @@ _APPLICATION_VERSIONS = text("""
     WHERE deployment_id = :deployment_id AND application_id = :application_id
     ORDER BY version_id
 """)
-_LOCK_PROJECTION_MEASUREMENT = text("""
-    SELECT measurement_id
-    FROM managed_ingest_measurements
-    WHERE deployment_id = :deployment_id AND version_id = :version_id
-      AND delivery_state = 'accepted' AND provider_cost_tariffs IS NOT NULL
-    FOR UPDATE
-""")
 _BIND_PROJECTION = text("""
-    INSERT INTO managed_provider_projection_sources (application_id, measurement_id)
-    VALUES (:application_id, :measurement_id)
-    ON CONFLICT (application_id) DO NOTHING
+    INSERT INTO managed_provider_projection_sources (application_id, measurement_id, chargeable)
+    SELECT :application_id, m.measurement_id, :chargeable
+    FROM managed_ingest_measurements m
+    WHERE m.deployment_id=:deployment_id AND m.version_id=ANY(:version_ids)
+      AND m.delivery_state='accepted' AND m.provider_cost_tariffs IS NOT NULL
+      AND NOT EXISTS (
+          SELECT 1 FROM managed_ingest_outcomes outcome WHERE outcome.measurement_id=m.measurement_id
+      )
+    ON CONFLICT (application_id, measurement_id) DO NOTHING
+""")
+_HAS_PROJECTION_CUSTODY = text("""
+    SELECT EXISTS (SELECT 1 FROM managed_provider_projection_facts WHERE deployment_id=:deployment_id)
+        OR EXISTS (
+            SELECT 1 FROM managed_ingest_measurements WHERE deployment_id=:deployment_id
+              AND provider_cost_tariffs IS NOT NULL AND provider_cost_closed_at IS NULL
+        )
+""")
+_LOCK_FACT_PROJECTION = text("SELECT pg_advisory_xact_lock(hashtextextended(:key, 0))")
+_INHERIT_PROJECTION_PREREQUISITES = text("""
+    INSERT INTO managed_provider_projection_sources (application_id, measurement_id, chargeable)
+    SELECT DISTINCT :application_id, previous.measurement_id, false
+    FROM managed_provider_projection_facts revision
+    JOIN managed_provider_projection_sources previous USING (application_id)
+    JOIN processing_state work
+      ON work.deployment_id=revision.deployment_id AND work.target_kind='fact_application'
+      AND work.target_id=revision.application_id AND work.stage='label_relation'
+    WHERE revision.deployment_id=:deployment_id AND revision.kind=:kind
+      AND revision.fact_id=ANY(:fact_ids)
+      AND work.status NOT IN ('succeeded','skipped','dead_letter')
+    ON CONFLICT (application_id, measurement_id) DO NOTHING
+""")
+_VERSION_PROJECTION_STATES = text("""
+    SELECT m.version_id,
+        CASE
+          WHEN bool_or(work.status='dead_letter') THEN 'dead_letter'
+          WHEN bool_or(work.status IS NULL OR work.status NOT IN ('succeeded','skipped')) THEN 'pending'
+          ELSE 'succeeded'
+        END AS status,
+        max(work.finished_at) AS finished_at
+    FROM managed_ingest_measurements m
+    JOIN managed_provider_projection_sources source USING (measurement_id)
+    LEFT JOIN processing_state work
+      ON work.deployment_id=m.deployment_id
+      AND work.target_kind='fact_application' AND work.target_id=source.application_id
+      AND work.stage='label_relation'
+    WHERE m.deployment_id=:deployment_id AND m.version_id=ANY(:version_ids)
+    GROUP BY m.version_id
 """)
 _PROJECTION_STATE = text("""
     SELECT CASE
@@ -913,7 +1042,7 @@ _DUE_COST_CLOSE = text("""
           AND (work.status IS NULL OR work.status NOT IN ('succeeded', 'skipped', 'dead_letter'))
       )
     ORDER BY o.created_at, m.measurement_id
-    LIMIT :limit FOR UPDATE OF m SKIP LOCKED
+    LIMIT :limit FOR NO KEY UPDATE OF m SKIP LOCKED
 """)
 _INSERT_PROOF = text("""
     INSERT INTO managed_provider_cost_attestations (measurement_id, body)
@@ -950,6 +1079,7 @@ _SOURCE = text("""
         JOIN managed_ingest_measurements m USING (measurement_id)
         WHERE :target_kind = 'fact_application' AND :stage = 'label_relation'
           AND m.deployment_id = :deployment_id AND projected.application_id = :target_id
+          AND projected.chargeable
     )
     SELECT owned.version_id, m.measurement_id, m.v4_measurement, m.v4_dispatch_authorization,
            m.provider_cost_tariffs, m.delivery_state, m.provider_cost_closed_at,

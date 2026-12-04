@@ -55,6 +55,7 @@ from rememberstack.model import ObjectKey
 from rememberstack.model import PipelineStage
 from rememberstack.model import ProcessingLane
 from rememberstack.model import ProcessingTarget
+from rememberstack.model import ReadinessRequirements
 from rememberstack.model import RunResultOutcome
 from rememberstack.model.metering import ManagedDispatchAuthorization
 from rememberstack.model.metering import ManagedDocumentVersionOutcome
@@ -82,6 +83,7 @@ from rememberstack.spine import WorkLedgerSettings
 from rememberstack.spine.fact_adjudication import FACT_NORMALIZER_VERSION
 from rememberstack.spine.fact_adjudication import OBSERVATION_APPLICATION_VERSION
 from rememberstack.spine.fact_adjudication import RELATION_APPLICATION_VERSION
+from rememberstack.spine.fact_catalog import FactCatalog
 from rememberstack.spine.managed_metering import ManagedMeterCatalog
 from rememberstack.spine.managed_metering import MeterDrainResult
 from rememberstack.spine.provider_cost import ApplicationQuoteEnded
@@ -1475,6 +1477,8 @@ def test_refuse_wrong_source_quote_and_attempt(
     database_engine: Engine, tmp_path: Path
 ) -> None:
     _, _, work = _funded_cost_source(engine=database_engine, tmp_path=tmp_path)
+    with pytest.raises(ProviderDispatchDenied, match="worker configuration changed"):
+        dispatch_for_work(engine=database_engine, work=work, enabled=False)
     with pytest.raises(ProviderDispatchDenied, match="source does not match"):
         dispatch_for_work(
             engine=database_engine,
@@ -1868,21 +1872,39 @@ def test_cross_source_fact_dispatch_and_publication_require_all_quotes(
             require_application_authority_on(
                 connection=connection, application_id=application_id
             )
-    writer.version = scope.version_id
-    _, valid_application = writer.stage(day=2)
-    with database_engine.begin() as connection, bind_provider_dispatch(scope=scope):
+    with database_engine.begin() as connection:
+        connection.execute(
+            text("""
+            INSERT INTO normalize_observation_staging
+                (deployment_id,version_id,application_id,claim_id,subject_entity_id,
+                 statement,doc_id,normalizer_version)
+            SELECT deployment_id,:live,application_id,claim_id,subject_entity_id,
+                   statement,doc_id,normalizer_version
+            FROM normalize_observation_staging WHERE application_id=:id
+            """),
+            {"id": application_id, "live": scope.version_id},
+        )
         connection.execute(
             text(
                 "UPDATE fact_applications SET admission_sequence=1 WHERE application_id=:id"
             ),
             {"id": application_id},
         )
-        connection.execute(
-            text(
-                "UPDATE fact_applications SET admission_sequence=2 WHERE application_id=:id"
-            ),
-            {"id": valid_application},
+    with database_engine.begin() as connection:
+        assert (
+            writer.catalog.admit_head(
+                connection=connection,
+                deployment_id=_DEPLOYMENT_ID,
+                members=[writer.subject],
+                normalizer_version=FACT_NORMALIZER_VERSION,
+                adjudicator_versions=(
+                    RELATION_APPLICATION_VERSION,
+                    OBSERVATION_APPLICATION_VERSION,
+                ),
+            )
+            is None
         )
+    with database_engine.begin() as connection, bind_provider_dispatch(scope=scope):
         head = writer.catalog.admit_head(
             connection=connection,
             deployment_id=_DEPLOYMENT_ID,
@@ -1893,7 +1915,19 @@ def test_cross_source_fact_dispatch_and_publication_require_all_quotes(
                 OBSERVATION_APPLICATION_VERSION,
             ),
         )
-        assert head is not None and head["application_id"] == valid_application
+        assert head is not None and head["application_id"] == application_id
+        assert (
+            connection.execute(
+                text(
+                    "SELECT version_id FROM normalize_observation_staging WHERE application_id=:id"
+                ),
+                {"id": application_id},
+            ).scalar_one()
+            == scope.version_id
+        )
+        require_application_authority_on(
+            connection=connection, application_id=application_id
+        )
 
 
 def test_ordinary_outcome_precedes_source_projection_and_cost_seal(
@@ -1993,6 +2027,136 @@ def test_expired_worker_drain_cannot_succeed_with_pending_fact_application(
             ).scalar_one()
             is None
         )
+
+
+def test_projection_revision_and_readiness_follow_the_latest_application(
+    database_engine: Engine, tmp_path: Path
+) -> None:
+    rig, first_version, first_work = _funded_cost_source(
+        engine=database_engine, tmp_path=tmp_path
+    )
+    first = dispatch_for_work(engine=database_engine, work=first_work)
+    assert first is not None
+    writer = WriterCase(engine=database_engine, deployment_id=_DEPLOYMENT_ID)
+    writer.version = first_version
+    _, older = writer.stage(day=10)
+    with database_engine.begin() as connection:
+        connection.execute(
+            text(
+                "UPDATE fact_applications SET admission_sequence=1 WHERE application_id=:id"
+            ),
+            {"id": older},
+        )
+    with bind_provider_dispatch(scope=first):
+        (fact_id,) = writer.writer.drain(
+            deployment_id=_DEPLOYMENT_ID,
+            subject_entity_id=writer.subject,
+            meter=NoopCostMeter(),
+            call_key="first-projection",
+        )
+
+    second_version = rig.upload(
+        name="other.txt", mime="text/plain", content=b"a different source"
+    )
+    assert rig.convert() is RunResultOutcome.ADMISSION_PARKED
+    assert rig.meter.drain_once().measurements_accepted == 1
+    assert rig.convert() is RunResultOutcome.SUCCEEDED
+    second_work = rig.ledger.claim_one(
+        deployment_id=_DEPLOYMENT_ID,
+        stage=PipelineStage.STRUCTURE,
+        lane=ProcessingLane.STEADY,
+    )
+    assert isinstance(second_work, ClaimedWork)
+    second = dispatch_for_work(engine=database_engine, work=second_work)
+    assert second is not None and second.version_id == second_version
+    writer.version = second_version
+    claim, newer = writer.stage(day=12)
+    with database_engine.begin() as connection:
+        connection.execute(
+            text(
+                "UPDATE fact_applications SET admission_sequence=2 WHERE application_id=:id"
+            ),
+            {"id": newer},
+        )
+    with bind_provider_dispatch(scope=second):
+        assert (
+            writer.decide(
+                decision={
+                    "target": {"fact_id": str(fact_id)},
+                    "window": {
+                        "window": {
+                            "valid_from": "2022-05-12T00:00:00Z",
+                            "valid_until": "2022-05-13T00:00:00Z",
+                            "valid_precision": "day",
+                        },
+                        "supporting_claim_ids": [str(claim)],
+                    },
+                }
+            )
+            == newer
+        )
+        assert writer.apply(app=newer)["fact_id"] == str(fact_id)
+    facts = FactCatalog(engine=database_engine)
+    with facts.label_lock(
+        deployment_id=_DEPLOYMENT_ID, relation_ids=(), observation_ids=(fact_id,)
+    ):
+        for app, owned_only, expected in (
+            (older, True, ()),
+            (newer, True, (fact_id,)),
+            (None, False, ()),
+        ):
+            assert facts.projection_batch(
+                deployment_id=_DEPLOYMENT_ID,
+                application_id=app,
+                owned_only=owned_only,
+                relation_ids=(),
+                observation_ids=(fact_id,),
+            ) == ((), expected)
+
+    version_stage = "test-version-label"
+    rig.ledger.enqueue(
+        work=EnqueueWork(
+            deployment_id=_DEPLOYMENT_ID,
+            stage=PipelineStage.LABEL_RELATION,
+            target_kind=ProcessingTarget.DOCUMENT_VERSION,
+            target_id=first_version,
+            component_version=version_stage,
+            content_hash=first_version.hex,
+            lane=ProcessingLane.STEADY,
+        )
+    )
+    with database_engine.begin() as connection:
+        connection.execute(
+            text("""
+            UPDATE processing_state SET status='succeeded', finished_at=clock_timestamp()
+            WHERE stage='label_relation' AND target_id=ANY(:finished)
+            """),
+            {"finished": [first_version, older]},
+        )
+    readiness = PipelineReadinessCatalog(
+        engine=database_engine,
+        expected_components={PipelineStage.LABEL_RELATION: version_stage},
+    )
+    requirements = ReadinessRequirements(
+        pipeline=True, p1=False, live_graph=False, p3=False
+    )
+    report = readiness.inspect(
+        deployment_id=_DEPLOYMENT_ID, version_ids=(first_version,), require=requirements
+    )
+    assert not report.versions[0].ready
+    assert report.versions[0].stages[0].status == "pending"
+    with database_engine.begin() as connection:
+        connection.execute(
+            text("""
+            UPDATE processing_state SET status='succeeded', finished_at=clock_timestamp()
+            WHERE stage='label_relation' AND target_id=:id
+            """),
+            {"id": newer},
+        )
+    report = readiness.inspect(
+        deployment_id=_DEPLOYMENT_ID, version_ids=(first_version,), require=requirements
+    )
+    assert report.versions[0].ready
 
 
 def test_quote_is_rechecked_after_waiting_for_a_lease_lock(

@@ -167,6 +167,7 @@ EXPECTED_TABLES: Final = (
     "managed_provider_cost_attestations",
     "managed_provider_cost_conflicts",
     "managed_provider_projection_sources",
+    "managed_provider_projection_facts",
     "mentions",
     "normalize_observation_staging",
     "merge_events",
@@ -399,10 +400,10 @@ EMPTY_AT_HEAD: Final = ("deployments", "entity_types", "predicates")
 # pg_constraint. The catalog contract pins them with the other structural
 # constraint kinds instead of pretending the database still exposes PG16's shape.
 EXPECTED_CONSTRAINT_COUNTS: Final = {
-    "c": 131,
-    "f": 159,
-    "n": 699,
-    "p": 94,
+    "c": 132,
+    "f": 160,
+    "n": 705,
+    "p": 95,
     "t": 7,
     "u": 40,
 }

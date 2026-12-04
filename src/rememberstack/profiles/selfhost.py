@@ -1897,17 +1897,14 @@ class SelfHostProfile:
             registry=registry,
             queue=self._queue(ledger=ledger),
             telemetry=telemetry,
-            provider_dispatch=(
-                (
-                    lambda work: dispatch_for_work(
-                        engine=self._engine,
-                        work=work,
-                        enabled=self._settings.meter_supplier_tariffs is not None,
-                        dispatch_profile=dispatch_profile,
-                    )
-                )
-                if self._settings.meter_receipt_version == "v4"
-                else None
+            provider_dispatch=lambda work: dispatch_for_work(
+                engine=self._engine,
+                work=work,
+                enabled=(
+                    self._settings.meter_receipt_version == "v4"
+                    and self._settings.meter_supplier_tariffs is not None
+                ),
+                dispatch_profile=dispatch_profile,
             ),
         )
 

@@ -131,6 +131,10 @@
           "purpose": "truth_provenance"
         },
         {
+          "native_class_id": "2f07919f244b2975110c884650405663a69bd52b1fbcca5e9db90086d4f24eb5",
+          "purpose": "audit_operations"
+        },
+        {
           "native_class_id": "2f87062786cf1ebfe2cfd968ffa5d917890ffaa53a51160da0e3447400e522b9",
           "purpose": "projection_origin"
         },
@@ -543,13 +547,13 @@
           "purpose": "truth_provenance"
         }
       ],
-      "schema_profile_digest": "b0d9907373cefb30ae3a07a82afaacb19f55edda6f6435342ba21236883be0ba",
-      "source_digest": "df537e609cf0a0b6176b1f6fb92974da20b58aff75381fd94184accf42ee305e"
+      "schema_profile_digest": "b67714112615d36b7c544f6ea39b294006053e45d30be68df29ff789ca3bbfa5",
+      "source_digest": "ee58544712b85eecea8b01ba237ad3c212a9964662570588503d815b7facf1f2"
     },
     "contract": "rememberstack.managed_storage_profile.v1",
     "managed_runtime_source_digest": "6666666666666666666666666666666666666666666666666666666666666666",
     "mapping": {
-      "classification_digest": "8209936351c5d15ff5ceaa20d2c304096b438fd4a97e18612e14dfbfe8d84114",
+      "classification_digest": "66601e02efe4b6153469410e4782c3887ef2852e7c52934523ec719baef712ad",
       "contract": "rememberstack.storage_mapping.v1",
       "rules": [
         {
@@ -680,6 +684,11 @@
         {
           "component": "postgres_allocated",
           "native_class_id": "2bcfe26b2e2d6484290a3634e3f3b9864033a70dc8160897734df7b12843b442",
+          "store_binding_id": "postgres"
+        },
+        {
+          "component": null,
+          "native_class_id": "2f07919f244b2975110c884650405663a69bd52b1fbcca5e9db90086d4f24eb5",
           "store_binding_id": "postgres"
         },
         {
@@ -1213,33 +1222,33 @@
     "native": {
       "clock_error_us": "1000",
       "clock_profile_digest": "5555555555555555555555555555555555555555555555555555555555555555",
-      "profile_digest": "e189595f680fc4577eecf699c779445c766aa247afd39654d38b3af44f0c1fab",
+      "profile_digest": "2e99c041fd7b700cc62d8af21c44fbfc3a33aa8b9dc82950fdd4c26891ab23aa",
       "release_margin_us": 500000,
-      "schema_digest": "7acdd1ec4e4ccba83b233bbd1c5455359c1db9cc7a3a2ce0bf3a9a34a7561180",
-      "schema_profile_digest": "b0d9907373cefb30ae3a07a82afaacb19f55edda6f6435342ba21236883be0ba",
-      "source_digest": "df537e609cf0a0b6176b1f6fb92974da20b58aff75381fd94184accf42ee305e",
+      "schema_digest": "a998e2b51f460ce6bc30ffca5b7b0385c7531931b9a0c1184d1a2f6b1b6498c1",
+      "schema_profile_digest": "b67714112615d36b7c544f6ea39b294006053e45d30be68df29ff789ca3bbfa5",
+      "source_digest": "ee58544712b85eecea8b01ba237ad3c212a9964662570588503d815b7facf1f2",
       "view_lifetime_ms": 30000
     },
     "provider_clock_profile_digest": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
     "provider_profile_digest": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
   },
   "request": {
-    "classification_digest": "8209936351c5d15ff5ceaa20d2c304096b438fd4a97e18612e14dfbfe8d84114",
+    "classification_digest": "66601e02efe4b6153469410e4782c3887ef2852e7c52934523ec719baef712ad",
     "contract": "rememberstack.storage_capture_request.v1",
     "cut_at_unix_us": "1800000000000000",
     "deployment_id": "00000000000000000000000000000001",
-    "native_capture_profile_digest": "e189595f680fc4577eecf699c779445c766aa247afd39654d38b3af44f0c1fab",
-    "operator_mapping_digest": "cf7cccffaf644ff0edd3de66196c3c01704017028dccf14a66958547fe7613b6",
-    "schema_profile_digest": "b0d9907373cefb30ae3a07a82afaacb19f55edda6f6435342ba21236883be0ba",
+    "native_capture_profile_digest": "2e99c041fd7b700cc62d8af21c44fbfc3a33aa8b9dc82950fdd4c26891ab23aa",
+    "operator_mapping_digest": "48c58ca8f7080e4a4162ced4eab2049900a03a12ad3720cebb8d4e2a1a785327",
+    "schema_profile_digest": "b67714112615d36b7c544f6ea39b294006053e45d30be68df29ff789ca3bbfa5",
     "store_binding_digest": "50fe01daa1cae64852cf6628bcccaac1e966d1c7d7a190f425e05577bcde3fc7"
   },
   "schema": {
     "catalog": {
       "EXPECTED_CONSTRAINT_COUNTS": {
-        "c": 131,
-        "f": 159,
-        "n": 699,
-        "p": 94,
+        "c": 132,
+        "f": 160,
+        "n": 705,
+        "p": 95,
         "t": 7,
         "u": 40
       },
@@ -1525,6 +1534,7 @@
         "managed_provider_cost_attestations",
         "managed_provider_cost_conflicts",
         "managed_provider_projection_sources",
+        "managed_provider_projection_facts",
         "mentions",
         "normalize_observation_staging",
         "merge_events",
@@ -1649,6 +1659,7 @@
       "managed_provider_calls",
       "managed_provider_cost_attestations",
       "managed_provider_cost_conflicts",
+      "managed_provider_projection_facts",
       "managed_provider_projection_sources",
       "mentions",
       "merge_events",
@@ -1783,7 +1794,7 @@
       "p9_63_0084_identity_convergence.py": "34379a69ea78345b05e79db2b747accafcc58b635a5e114aac9b2be0ffd2139b",
       "p9_64_0085_document_bindings_entity_index.py": "3aa5fb1914854d015e7ed94528cb58dfe30b916c2182ec409a69765a15202bdb",
       "p9_65_0086_key_mention_survivor.py": "a34cfdc548f4d64b88a3fd4d3a7b0788c44f74111c2e5c2c1333087a2d4c9851",
-      "p9_66_0087_provider_cost.py": "5c03e0c520290c8ad7675feed697f6b4197fb59639eaa5406261090e187c9cc3"
+      "p9_66_0087_provider_cost.py": "d282e317957d9b46263390d2d31887fad72bf90379de49741b09f3c3402cbce8"
     },
     "records": {
       "NativeCatalogAcquisition": {
@@ -3321,6 +3332,12 @@
     ],
     [
       "postgres.public.managed_provider_projection_sources",
+      "postgres",
+      "audit_operations",
+      null
+    ],
+    [
+      "postgres.public.managed_provider_projection_facts",
       "postgres",
       "audit_operations",
       null

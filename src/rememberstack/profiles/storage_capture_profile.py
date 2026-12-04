@@ -116,6 +116,7 @@ _PG_EXCLUDED: dict[StoragePurpose, tuple[str, ...]] = {
         "managed_provider_cost_attestations",
         "managed_provider_cost_conflicts",
         "managed_provider_projection_sources",
+        "managed_provider_projection_facts",
         "saved_query_audit",
         "surface_cost_ledger",
         "surface_cost_meter_state",
