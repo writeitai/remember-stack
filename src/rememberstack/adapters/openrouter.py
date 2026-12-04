@@ -1374,28 +1374,35 @@ def _embedding_input_rejection(
     if success_body is None and not response.is_error:
         return None
     body = _provider_error_fields(response)
-    if body is None or body.ambiguous("usage", "data", "error") or body.get("data"):
-        return None
-    usage = body.get("usage")
-    if usage is not None and (not isinstance(usage, dict) or "cost" in usage):
-        # A billed or potentially billed result belongs to the provider error
-        # path. Splitting it as an input rejection can buy the work again.
+    if body is None or not _unbilled_embedding_input_error(body):
         return None
     error = body.get("error")
-    if not isinstance(error, dict):
+    if not isinstance(error, ProviderJsonFields) or not _unbilled_embedding_input_error(
+        error
+    ):
         return None
     details = [error]
     metadata = error.get("metadata")
-    if isinstance(metadata, dict):
+    if isinstance(metadata, ProviderJsonFields):
+        if metadata.ambiguous("raw"):
+            return None
         raw = metadata.get("raw")
         if isinstance(raw, str):
             try:
-                raw = json.loads(raw, parse_int=provider_json_integer)
+                raw = json.loads(
+                    raw,
+                    parse_int=provider_json_integer,
+                    object_pairs_hook=ProviderJsonFields,
+                )
             except ValueError:
                 raw = None
-        if isinstance(raw, dict):
+        if isinstance(raw, ProviderJsonFields):
+            if not _unbilled_embedding_input_error(raw):
+                return None
             upstream = raw.get("error", raw)
-            if isinstance(upstream, dict):
+            if isinstance(upstream, ProviderJsonFields):
+                if not _unbilled_embedding_input_error(upstream):
+                    return None
                 details.append(upstream)
     rejection = None
     for detail in details:
@@ -1418,6 +1425,33 @@ def _embedding_input_rejection(
         ):
             rejection = "embedding.input_rejected"
     return rejection
+
+
+def _unbilled_embedding_input_error(body: ProviderJsonFields) -> bool:
+    """Split only error envelopes with neither a result nor potential billing."""
+    if (
+        body.ambiguous(
+            "usage", "data", "choices", "error", "code", "type", "param", "metadata"
+        )
+        or body.get("data") not in (None, [])
+        or body.get("choices") not in (None, [])
+    ):
+        return False
+    usage = body.get("usage")
+    if usage is None:
+        return True
+    # Hosted input validation can report token counts without a price. Other
+    # or malformed usage fields can indicate a response for already-paid work.
+    return (
+        isinstance(usage, ProviderJsonFields)
+        and not usage.duplicates
+        and all(
+            name in ("prompt_tokens", "completion_tokens", "total_tokens")
+            and type(value) is int
+            and value >= 0
+            for name, value in usage.items()
+        )
+    )
 
 
 def _success_body(

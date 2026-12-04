@@ -3190,7 +3190,18 @@ def test_d162_upstream_size_rejection_takes_precedence(
 
 
 @pytest.mark.parametrize("large_field_location", ["outer", "upstream"])
-@pytest.mark.parametrize("evidence", ["none", "billed", "invalid_cost"])
+@pytest.mark.parametrize(
+    "evidence",
+    [
+        "none",
+        "billed",
+        "invalid_cost",
+        "invalid_tokens",
+        "duplicate_tokens",
+        "upstream_usage",
+        "upstream_output",
+    ],
+)
 def test_d162_large_unused_integer_preserves_typed_input_rejection(
     large_field_location: str, evidence: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -3199,9 +3210,13 @@ def test_d162_large_unused_integer_preserves_typed_input_rejection(
 
     oversize = "9" * 5000
     upstream = '{"error":{"code":"context_length_exceeded"}}'
+    if evidence == "upstream_usage":
+        upstream = upstream[:-1] + ', "usage":{"prompt_tokens":4,"cost":"0.01"}}'
+    if evidence == "upstream_output":
+        upstream = upstream[:-1] + ', "data":[{"index":0,"embedding":[0.5]}]}'
     if large_field_location == "upstream":
         upstream = upstream[:-1] + f',"ignored":{oversize}' + "}"
-    status = 413 if evidence == "invalid_cost" else 503
+    status = 503 if evidence in ("none", "billed") else 413
     envelope: dict[str, object] = {
         "error": {"code": status, "metadata": {"raw": upstream}}
     }
@@ -3212,6 +3227,14 @@ def test_d162_large_unused_integer_preserves_typed_input_rejection(
     body = json.dumps(envelope)
     if evidence == "invalid_cost":
         body = body.replace('"fixture_cost"', oversize)
+    if evidence == "invalid_tokens":
+        body = body[:-1] + f', "usage":{{"prompt_tokens":{oversize}}}' + "}"
+    if evidence == "duplicate_tokens":
+        body = (
+            body[:-1]
+            + f', "usage":{{"prompt_tokens":{oversize},"prompt_tokens":4}}'
+            + "}"
+        )
     if large_field_location == "outer":
         body = body[:-1] + f',"ignored":{oversize}' + "}"
 
