@@ -1121,6 +1121,58 @@ def test_embedding_only_wire_preserves_raw_decimal_and_replays_lost_commit() -> 
     assert len(committed) == 1
 
 
+@pytest.mark.parametrize("meter_token", [None, _METER_TOKEN])
+@pytest.mark.parametrize("duplicate_cost", [False, True])
+def test_read_commit_applies_duplicate_checks_to_billing_fields(
+    meter_token: str | None, duplicate_cost: bool
+) -> None:
+    def respond(request: httpx.Request) -> httpx.Response:
+        body = _provider_response(
+            path=request.url.path,
+            cost="0.001",
+            model="embed",
+            dimensions=json.loads(request.content)["dimensions"],
+        ).text
+        if duplicate_cost:
+            body = body.replace('"cost": 0.001', '"cost": 0.001, "cost": 0.002')
+        else:
+            body = body[:-1] + ', "ignored": 1, "ignored": 2}'
+        return httpx.Response(200, content=body)
+
+    lease, requests, _ = _read_wire(meter_token=meter_token)
+    app = build_api(
+        engine=QueryEngine(
+            engine=create_engine("sqlite://"),
+            search_index=_NullSearch(),  # type: ignore[arg-type]
+            model_provider=_read_openrouter(respond),
+            embedding_model="embed",
+        ),
+        deployment_id=_DEPLOYMENT,
+        auth=HashedBearerAuth(
+            issued_deployment_id=_DEPLOYMENT,
+            digest=digest_bearer_secret(secret=_SECRET),
+        ),
+        spend_lease=lease,
+    )
+    response = TestClient(app).get(
+        "/search/chunks",
+        params={"query": "fixture"},
+        headers={"Authorization": f"Bearer {_SECRET}"},
+    )
+    assert response.status_code == 200
+    assert requests[0].url.path.endswith("/reserve")
+    if duplicate_cost:
+        assert len(requests) == 1
+    else:
+        _, commit = requests
+        _assert_read_wire(
+            commit,
+            embedding="0.001",
+            tokens=7,
+            aggregate="0.001" if meter_token else None,
+        )
+
+
 def test_read_commit_replays_after_the_middleware_deadline(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

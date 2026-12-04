@@ -63,6 +63,25 @@ _TRANSIENT_UPSTREAM_CODES: Final = frozenset({429, 500, 502, 503, 504, 529})
 _GENERATION_USAGE_POLL_DELAYS_S: Final[tuple[float, ...]] = (0.0, 1.0, 2.0, 3.0, 5.0)
 _GENERATION_USAGE_TIMEOUT_S: Final[float] = 10.0
 _IN_FLIGHT_BUDGET_MAX_RETRY_AFTER_S: Final[float] = 120.0
+_READ_ACCOUNTING_FIELDS: Final = frozenset(
+    {
+        "id",
+        "model",
+        "usage",
+        "cost",
+        "prompt_tokens",
+        "completion_tokens",
+        "error",
+        "metadata",
+        "code",
+        "reason",
+        "limit_source",
+        "error_type",
+        "choices",
+        "data",
+        "answers",
+    }
+)
 _UPSTREAM_OVERLOAD_MAX_RETRY_AFTER_S: Final[float] = 30.0
 _IN_FLIGHT_BUDGET_RETRIES: Final[int] = 3
 _SAFE_FINISH_REASONS: Final[frozenset[str]] = frozenset(
@@ -1241,7 +1260,17 @@ class OpenRouterModelProvider:
         if call is None and read_call is None:
             return response
         try:
-            body = provider_accounting_json(response)
+            # A duplicate in an unrelated provider field does not invalidate
+            # the incumbent read operands. Durable ingest keeps its strict
+            # envelope check.
+            body = provider_accounting_json(
+                response,
+                guarded_fields=(
+                    _READ_ACCOUNTING_FIELDS
+                    if read_call is not None and call is None
+                    else None
+                ),
+            )
         except ValueError:
             return response
         if not isinstance(body, dict):
@@ -1347,16 +1376,24 @@ def _embedding_input_rejection(
     code in either layer takes precedence over other input rejections.
     """
     if success_body is not None:
-        if success_body.get("data"):
-            return None
-        error = success_body.get("error")
+        body = success_body
     else:
         if not response.is_error:
             return None
         try:
-            error = response.json(parse_int=provider_json_integer)["error"]
-        except (KeyError, TypeError, ValueError):
+            body = response.json(parse_int=provider_json_integer)
+        except ValueError:
             return None
+    if not isinstance(body, dict) or body.get("data"):
+        return None
+    usage = body.get("usage")
+    if usage is not None and (
+        not isinstance(usage, dict) or usage.get("cost") is not None
+    ):
+        # A billed or potentially billed result belongs to the provider error
+        # path. Splitting it as an input rejection can buy the work again.
+        return None
+    error = body.get("error")
     if not isinstance(error, dict):
         return None
     details = [error]
@@ -1615,11 +1652,12 @@ def _retryable_upstream_error(
         body = response.json(parse_int=provider_json_integer)
     except ValueError:
         body = None
-    # A request ID or null usage can accompany an error-only hosted embedding response.
+    # A request ID, empty vectors, or null usage can accompany an error-only
+    # hosted embedding response.
     hosted_error_only = hosted_embedding_error and response.status_code == 200
     if isinstance(body, dict) and (
         "choices" in body
-        or "data" in body
+        or ("data" in body and (not hosted_error_only or body["data"]))
         or ("usage" in body and (not hosted_error_only or body["usage"] is not None))
         or ("id" in body and not hosted_error_only)
     ):
