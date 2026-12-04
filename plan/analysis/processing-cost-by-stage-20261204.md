@@ -76,11 +76,9 @@ documents and one edit through the normal upload API. The edit changed
 one inspection day in a six-section register. It used the same lineage,
 file name and title after the original completed its processing and
 billing outcome. The 124-token handover used two admission deliveries
-after a transient control-plane error, before any provider work. Two
-fact-label jobs for the original register retried after contention
-refreshing an entity profile. The two compact fixtures give the
-first-attempt baseline. The handover and the register lineage also show
-the costs of a broader input and an edit.
+after a transient control-plane error, before any provider work. The
+register lineage had retries after contention refreshing entity
+profiles. The two compact fixtures give the first-attempt baseline.
 
 Count source tokens by reading each full UTF-8 fixture, normalizing Unicode
 whitespace and applying the bundled D123 `o200k_base` tokenizer. Use
@@ -118,6 +116,89 @@ recorded spend. Periodic identity convergence ran at deployment scope,
 where a pair can span existing and newly created entities. The
 whole-window readback below accounts for this operator spend.
 
+### Full sandbox window
+
+The read-only ledger snapshot covers 11:30:52–11:48:30 UTC on December 4.
+The Project's five source versions use the source reference prefix
+`cost-by-stage-20261204:`. Their full source lengths were 124 tokens for
+the handover, 766 for the register, 766 for its edit, 84 for the atelier
+and 76 for the signal log. The 1,816 source tokens give the denominator
+for this table. The periodic identity row uses the same denominator to
+show the effect of allocating the window's shared cost to this workload.
+
+| Stage | Calls | Native input | Native output | Provider USD | USD / million source tokens |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Relation normalization | 111 | 202,493 | 28,924 | 0.037882 | 20.860 |
+| Extraction and grounding | 28 | 102,527 | 19,644 | 0.022637 | 12.465 |
+| Entity recognition | 76 | 57,776 | 8,132 | 0.010412 | 5.733 |
+| Adjudication and supersession | 61 | 174,857 | 7,866 | 0.007342 | 4.043 |
+| Conversion and structure | 25 | 8,424 | 1,943 | 0.001816 | 1.000 |
+| Profile refresh | 170 | 26,763 | 0 | 0.000276 | 0.152 |
+| Embeddings outside profile refresh | 143 | 5,206 | 0 | 0.000030 | 0.017 |
+| Relation labelling | 0 | 0 | 0 | 0 | 0 |
+| **Attributed to the five versions** | **614** | **578,046** | **66,509** | **0.080395** | **44.270** |
+| Periodic identity convergence (deployment scope) | 80 | 99,323 | 3,198 | 0.004169 | 2.296 |
+
+The raw ledger had 698 rows and USD 0.084568, including four rows and
+USD 0.000004 linked to earlier documents outside the cohort. There were
+zero null cost or token fields. All rows matched Cloud Logging
+`worker.run` on processing ID and attempt at `umc-llm-00106-sfw`.
+The 80 convergence rows include 78 Jev pair calls and two profile-vector
+calls. Fifty-eight pair calls touched an entity created during the
+window. The remaining 20 compared two older entities. Charge the
+deployment-level work to operator cost under D127's source-attribution
+rule. Attributing the entire convergence window to this measurement's
+operator spend gives **4.93%** of raw provider USD.
+[D127 cost evidence][cost-evidence].
+
+The control plane recorded five successful, complete outcomes and five
+legacy processing charges totaling 0.223620 sandbox Credits. Failed
+or uncharged source versions account for **0%** of version-attributed
+provider cost. Four failed first attempts in fact labelling posted 16
+embedding/profile calls totaling USD 0.000025. The jobs later succeeded.
+These costs are inside the successful-version totals. Admission and
+worker retries used the normal scheduler, and the total observed
+provider spend stayed below the USD 5 ceiling with existing accounts.
+The window measures recorded usage at the ledger's six-decimal USD
+precision. Supplier invoices would be needed to qualify true costs and
+any spend missing from the ledger.
+
+The original register made seven Selection calls and seven Claimify
+calls. The one-day edit made one Selection and four Claimify calls, and
+cost USD 0.022524 by version attribution. Fifty later fact embedding
+and profile rows costing USD 0.000066 map to the original register's
+claim origins. The cost of the edit is therefore a source-attribution
+subtotal. The known eight-chunk Claimify reference window can extend
+grounding work beyond the changed section. An edit benchmark must count
+Selection and Claimify independently. [D56 reuse contract][reuse-rule].
+
+## Ranked savings experiments
+
+Use the four first ingests for the scenarios below. They contain 1,050
+normalized source tokens and USD 0.057805 in recorded version-attributed
+provider cost through their initial completions. The normalization
+experiment can run independently, and the recognition estimate depends
+on D167 qualification. The ranges are targets for measurement. The Luna
+scenarios price only removed
+input at the dated uncached USD 0.10 per million native input tokens
+and hold output fixed. Actual cached pricing and provider usage can
+change the savings. [Dated provider rates][november].
+
+| Rank and experiment | Estimated provider savings per million source tokens | Quality risk and effort | Autoboard |
+| --- | ---: | --- | --- |
+| 1. Share or shorten the relation-normalization instructions. Test a compact prompt before batching independently keyed claims. | **USD 3.26–5.21** if this removes 25–40% of the 136,812 input tokens across 75 calls. | Medium effort. Check omissions, attribution, predicates, temporal scope and context references per claim. A batch must keep per-claim provenance and retry behavior. | `c38e05ee` |
+| 2. Measure the Jev recognition cut in the existing D167 plan. Account for D166 identity settlement and consequent reprocessing. | **USD 4.95–7.09 gross** versus the 71 Luna T4 calls at USD 0.009698, assuming one Jev pass with 1–2× their 53,614 input tokens at USD 0.042 per million native input. Deduct additional convergence and repair. | Low incremental measurement effort within the D167 rollout. Recognition errors can fragment entities or merge unrelated ones. Use D167's precision, reuse and retrieval gates and report the net provider delta after settlement. | `403fe164` |
+| 3. Render a source interval once when Claimify repeats it in the chunk bundle, focus or passage catalog. Keep the labels required for grounding. | **USD 0.82–1.37** at a 15–25% reduction in the 57,721 input tokens across 11 Claimify calls. | Low to medium effort. Check exact evidence spans, omitted claims, cross-section and conversational references, and reuse on single-section edits. | `f4e439c0` |
+
+Use the version-reuse and text-origin tests to check that each candidate
+preserves paid-work reuse outside its declared change boundary. Under
+Option C, each dollar of successfully billed provider work removed lowers
+the corresponding USD processing charge by USD 1.30 before tax. Shared
+operator spend affects contribution separately. Representative document
+mix, format expansion, supplier invoices, worker compute and payment fees
+remain qualification inputs. [D56 reuse tests][reuse],
+[D167 delivery plan][recognition], [D127 cost evidence][cost-evidence].
+
 [november]: https://github.com/writeitai/ultimate-memory-cloud/blob/d904017a2/design/analysis/paid-processing-margin-qualification-2026-12-03.markdown
 [ledger]: ../../src/rememberstack/spine/migrations/versions/p0_02_0002_infrastructure_registries.py
 [label]: ../../src/rememberstack/workers/p1.py
@@ -127,3 +208,6 @@ whole-window readback below accounts for this operator spend.
 [deploy]: https://github.com/writeitai/ultimate-memory-cloud/actions/runs/47321269321/job/145007438785
 [tokens]: ../../src/rememberstack/core/managed_tokens.py
 [cost-evidence]: https://github.com/writeitai/ultimate-memory-cloud/blob/d904017a2/design/designs/project-metered-billing.md#provider-cost-evidence
+[reuse]: ../../src/tests/workers/test_reuse_lifecycle.py
+[reuse-rule]: ../../CLAUDE.md#rule-4--a-new-version-costs-only-its-edit-d56
+[recognition]: ../plans/conservative_recognition.md#work-packages
