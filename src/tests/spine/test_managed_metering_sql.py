@@ -967,6 +967,8 @@ def test_v4_pending_quotes_match_each_exact_upload_on_both_polls(
         "unavailable",
         "expired",
         "wrong_digest",
+        "rewritten_quote_digest",
+        "rewritten_quote_expiry",
         "legacy",
         "older_quote",
         "expired_newer_first",
@@ -1030,6 +1032,9 @@ def test_v4_parallel_replay_keeps_the_latest_verified_quote(
             deployment_id=_DEPLOYMENT_ID, include_pending_quote=True
         ).documents
         quote = document.latest.pending_processing_quote
+        if quote is not None and quote.quote_id == before_id:
+            assert quote.quote_digest == "b" * 64
+            assert quote.expires_at == expires_at
         return quote.quote_id if quote is not None else None
 
     first_started, replacement_started, release_replacement = Event(), Event(), Event()
@@ -1083,11 +1088,12 @@ def test_v4_parallel_replay_keeps_the_latest_verified_quote(
         assert quote is not None
         if reply == "legacy":
             return previous.model_copy(update={"pending_processing_quote": None})
-        update = (
-            {"expires_at": datetime.now(timezone.utc) - timedelta(minutes=1)}
-            if reply == "expired"
-            else {"measurement_digest": "0" * 64}
-        )
+        update = {
+            "expired": {"expires_at": expires_at - timedelta(minutes=10)},
+            "rewritten_quote_digest": {"quote_digest": "c" * 64},
+            "rewritten_quote_expiry": {"expires_at": expires_at + timedelta(minutes=5)},
+            "wrong_digest": {"measurement_digest": "0" * 64},
+        }[reply]
         return previous.model_copy(
             update={"pending_processing_quote": quote.model_copy(update=update)}
         )

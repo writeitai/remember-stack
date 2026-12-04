@@ -429,9 +429,17 @@ class ManagedMeterCatalog:
                     matches = prior_quote_id == reference.quote_id or (
                         retired is not None and prior_quote_id is None
                     )
+                    if quote is not None:
+                        matches = (
+                            matches
+                            and quote.quote_digest == previous["pending_quote_digest"]
+                            and quote.expires_at == previous["pending_quote_expires_at"]
+                        )
                     if reference.quote_sequence < prior_sequence or (
                         reference.quote_sequence == prior_sequence and not matches
                     ):
+                        retry["reason_code"] = "quote_reference_unavailable"
+                        connection.execute(_RETRY_MEASUREMENT, retry)
                         return
                 written = connection.execute(
                     _PARK_MEASUREMENT,
@@ -1086,7 +1094,8 @@ _ACCEPT_MEASUREMENT = text(
 
 _LOCK_PARKED_DECISION = text(
     """
-    SELECT pending_quote_id, last_quote_sequence
+    SELECT pending_quote_id, pending_quote_digest, pending_quote_expires_at,
+           last_quote_sequence
     FROM managed_ingest_measurements
     WHERE measurement_id = :measurement_id
       AND delivery_state IN ('pending', 'parked')
