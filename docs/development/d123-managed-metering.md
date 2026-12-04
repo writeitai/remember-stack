@@ -203,6 +203,9 @@ failure before its matching measurement, it records the exact deployment and
 receipt digests so the delayed measurement ends without a quote or holds. An
 already in-flight admission is checked again for deletion before releasing
 work. The receiver refuses continuation once it records the terminal outcome.
+During the reader-first rollout an older receiver can defer an unseen terminal
+receipt with `measurement_unavailable`. The reader retains the original
+outcome, checks again after five minutes, and never starts the forgotten work.
 Canonical receipt bytes and the two-hold dispatch approval contract stay the
 same.
 

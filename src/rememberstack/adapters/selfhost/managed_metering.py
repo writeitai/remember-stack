@@ -8,10 +8,12 @@ from pydantic import SecretStr
 from rememberstack.core.metering import canonical_cost_attestation
 from rememberstack.core.metering import canonical_v4_receipt_bytes
 from rememberstack.model.metering import ManagedDocumentVersionOutcome
+from rememberstack.model.metering import ManagedDocumentVersionOutcomeV4
 from rememberstack.model.metering import ManagedIngestMeasurement
 from rememberstack.model.metering import ManagedIngestMeasurementV4
 from rememberstack.model.metering import MeasurementReceipt
 from rememberstack.model.metering import MeterAdmissionResult
+from rememberstack.model.metering import MeterReceiptAwaitingCustody
 from rememberstack.model.metering import MeterReceiptConflict
 from rememberstack.model.metering import MeterReceiptUnauthorized
 from rememberstack.model.metering import MeterReceiptUnavailable
@@ -78,6 +80,11 @@ class ControlPlaneMeterReceipts:
                 if isinstance(receipt, ManagedIngestMeasurementV4)
                 else None
             ),
+            early_forget=(
+                isinstance(receipt, ManagedDocumentVersionOutcomeV4)
+                and receipt.reason_code == "source_forgotten"
+                and receipt.document_version_id is None
+            ),
         )
 
     def _post_body(
@@ -87,6 +94,7 @@ class ControlPlaneMeterReceipts:
         content: bytes | None,
         json_body: dict[str, object] | None = None,
         headers: dict[str, str] | None = None,
+        early_forget: bool = False,
     ) -> dict[str, object]:
         try:
             response = self._client.post(
@@ -102,6 +110,18 @@ class ControlPlaneMeterReceipts:
         except (httpx.TimeoutException, httpx.HTTPError) as error:
             raise MeterReceiptUnavailable("meter ingest unavailable") from error
         if response.status_code in {409, 422}:
+            if early_forget and response.status_code == 409:
+                try:
+                    detail = response.json().get("detail")
+                except (AttributeError, ValueError):
+                    detail = None
+                if (
+                    isinstance(detail, dict)
+                    and detail.get("code") == "measurement_unavailable"
+                ):
+                    raise MeterReceiptAwaitingCustody(
+                        "meter cannot accept the forgotten outcome before its measurement"
+                    )
             raise MeterReceiptConflict("meter receipt rejected")
         if response.status_code in {401, 403}:
             raise MeterReceiptUnauthorized("meter producer credential rejected")

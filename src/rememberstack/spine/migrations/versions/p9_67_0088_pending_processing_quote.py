@@ -21,6 +21,7 @@ def upgrade() -> None:
           ADD COLUMN pending_quote_digest text,
           ADD COLUMN pending_quote_expires_at timestamptz,
           ADD COLUMN last_quote_sequence bigint,
+          ADD COLUMN last_quote_id uuid,
           ADD CONSTRAINT managed_ingest_pending_quote_shape CHECK (
             num_nonnulls(pending_quote_id, pending_quote_digest, pending_quote_expires_at) = 0
             OR (
@@ -29,6 +30,8 @@ def upgrade() -> None:
               AND v4_measurement IS NOT NULL
               AND last_quote_sequence IS NOT NULL
               AND last_quote_sequence > 0
+              AND last_quote_id IS NOT NULL
+              AND last_quote_id = pending_quote_id
             )
           ) NOT VALID
         """
@@ -44,6 +47,7 @@ def downgrade() -> None:
           DROP COLUMN pending_quote_id,
           DROP COLUMN pending_quote_digest,
           DROP COLUMN pending_quote_expires_at,
-          DROP COLUMN last_quote_sequence
+          DROP COLUMN last_quote_sequence,
+          DROP COLUMN last_quote_id
         """
     )

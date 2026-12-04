@@ -43,6 +43,7 @@ from rememberstack.model.metering import ManagedPendingProcessingQuote
 from rememberstack.model.metering import ManagedRetiredProcessingQuote
 from rememberstack.model.metering import MeasurementReceipt
 from rememberstack.model.metering import MeterAdmissionResult
+from rememberstack.model.metering import MeterReceiptAwaitingCustody
 from rememberstack.model.metering import MeterReceiptConflict
 from rememberstack.model.metering import MeterReceiptUnauthorized
 from rememberstack.model.metering import MeterReceiptUnavailable
@@ -426,17 +427,20 @@ class ManagedMeterCatalog:
                     prior_quote_id = previous["pending_quote_id"]
                     # A refusal and its quote share an issuance sequence. Retiring
                     # that issuance wins, regardless of response order.
-                    matches = prior_quote_id == reference.quote_id or (
-                        retired is not None and prior_quote_id is None
-                    )
+                    same_id = reference.quote_id == previous["last_quote_id"]
+                    matches = same_id
                     if quote is not None:
                         matches = (
                             matches
+                            and quote.quote_id == prior_quote_id
                             and quote.quote_digest == previous["pending_quote_digest"]
                             and quote.expires_at == previous["pending_quote_expires_at"]
                         )
-                    if reference.quote_sequence < prior_sequence or (
-                        reference.quote_sequence == prior_sequence and not matches
+                    reused_id = same_id and reference.quote_sequence != prior_sequence
+                    if (
+                        reused_id
+                        or reference.quote_sequence < prior_sequence
+                        or (reference.quote_sequence == prior_sequence and not matches)
                     ):
                         retry["reason_code"] = "quote_reference_unavailable"
                         connection.execute(_RETRY_MEASUREMENT, retry)
@@ -453,6 +457,9 @@ class ManagedMeterCatalog:
                         if quote is not None
                         else None,
                         "quote_sequence": reference.quote_sequence
+                        if reference is not None
+                        else None,
+                        "last_quote_id": reference.quote_id
                         if reference is not None
                         else None,
                     },
@@ -648,20 +655,20 @@ class ManagedMeterCatalog:
                             "measurement_id": str(receipt.measurement_id),
                         },
                     )
-                elif isinstance(error, MeterReceiptUnavailable):
-                    _logger.warning(
-                        "managed meter outcome deferred: control plane unavailable",
-                        extra={
-                            "error_code": "meter_receipt_retry",
-                            "measurement_id": str(receipt.measurement_id),
-                        },
-                    )
-                else:
+                elif isinstance(error, MeterReceiptConflict):
                     _logger.error(
                         "managed meter outcome conflicts with the recorded receipt",
                         exc_info=error,
                         extra={
                             "error_code": "meter_receipt_conflict",
+                            "measurement_id": str(receipt.measurement_id),
+                        },
+                    )
+                elif not isinstance(error, MeterReceiptAwaitingCustody):
+                    _logger.warning(
+                        "managed meter outcome deferred: control plane unavailable",
+                        extra={
+                            "error_code": "meter_receipt_retry",
                             "measurement_id": str(receipt.measurement_id),
                         },
                     )
@@ -676,7 +683,10 @@ class ManagedMeterCatalog:
                         _RETRY_OUTCOME,
                         {
                             "measurement_id": receipt.measurement_id,
-                            "next_attempt_at": _next_attempt(attempts=attempts),
+                            "next_attempt_at": datetime.now(timezone.utc)
+                            + timedelta(minutes=5)
+                            if isinstance(error, MeterReceiptAwaitingCustody)
+                            else _next_attempt(attempts=attempts),
                         },
                     )
                 continue
@@ -1095,7 +1105,7 @@ _ACCEPT_MEASUREMENT = text(
 _LOCK_PARKED_DECISION = text(
     """
     SELECT pending_quote_id, pending_quote_digest, pending_quote_expires_at,
-           last_quote_sequence
+           last_quote_sequence, last_quote_id
     FROM managed_ingest_measurements
     WHERE measurement_id = :measurement_id
       AND delivery_state IN ('pending', 'parked')
@@ -1112,6 +1122,7 @@ _PARK_MEASUREMENT = text(
         pending_quote_digest = CASE WHEN offer.live THEN CAST(:quote_digest AS text) END,
         pending_quote_expires_at = CASE WHEN offer.live THEN offer.expires_at END,
         last_quote_sequence = COALESCE(CAST(:quote_sequence AS bigint), last_quote_sequence),
+        last_quote_id = COALESCE(CAST(:last_quote_id AS uuid), last_quote_id),
         delivery_attempts = delivery_attempts + 1,
         last_attempt_at = statement_timestamp(), next_attempt_at = :next_attempt_at
     FROM (

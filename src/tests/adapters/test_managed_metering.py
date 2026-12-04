@@ -21,6 +21,7 @@ from rememberstack.model import MeterReceiptUnauthorized
 from rememberstack.model import MeterReceiptUnavailable
 from rememberstack.model.metering import ManagedDocumentVersionOutcomeV4
 from rememberstack.model.metering import ManagedIngestMeasurementV4
+from rememberstack.model.metering import MeterReceiptAwaitingCustody
 from rememberstack.model.metering import ProviderCostAttestation
 
 _ORG = UUID("10000000-0000-0000-0000-000000000001")
@@ -169,6 +170,39 @@ def test_changed_identity_conflict_is_not_treated_as_transient_approval() -> Non
     )
     with pytest.raises(MeterReceiptConflict):
         adapter.admit_measurement(measurement=_measurement())
+
+
+def test_legacy_receiver_defers_custody_of_an_unseen_forgotten_source() -> None:
+    """Keep the original outcome bytes until a compatible receiver accepts custody."""
+    replies = iter(
+        (
+            httpx.Response(409, json={"detail": {"code": "measurement_unavailable"}}),
+            httpx.Response(200, json={"acknowledged": True}),
+        )
+    )
+    bodies: list[bytes] = []
+
+    def handle(request: httpx.Request) -> httpx.Response:
+        bodies.append(request.read())
+        return next(replies)
+
+    adapter = ControlPlaneMeterReceipts(
+        base_url="https://meter.invalid/v1/meter",
+        token=SecretStr("umc_mi_secret"),
+        transport=httpx.MockTransport(handle),
+    )
+    forgotten = ManagedDocumentVersionOutcomeV4(
+        measurement_id=_MEASUREMENT,
+        measurement_digest="a" * 64,
+        outcome="failed",
+        completed_at=datetime(2026, 9, 1, tzinfo=UTC),
+        reason_code="source_forgotten",
+        profile_complete=False,
+    )
+    with pytest.raises(MeterReceiptAwaitingCustody):
+        adapter.acknowledge_outcome(outcome=forgotten)
+    adapter.acknowledge_outcome(outcome=forgotten)
+    assert bodies[0] == bodies[1]
 
 
 def test_rejected_credential_is_distinct_from_payload_conflict() -> None:

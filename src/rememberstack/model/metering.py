@@ -411,5 +411,9 @@ class MeterReceiptUnauthorized(MeterReceiptUnavailable):
     """The producer credential was rejected and requires fleet reconciliation."""
 
 
+class MeterReceiptAwaitingCustody(MeterReceiptUnavailable):
+    """The receiver needs the measurement before it can accept this outcome."""
+
+
 class MeterReceiptConflict(MeterReceiptError):
     """The control plane rejected a changed or contradictory stable identity."""

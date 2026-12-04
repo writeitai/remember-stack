@@ -78,6 +78,7 @@ from rememberstack.model.metering import ManagedPendingProcessingQuote
 from rememberstack.model.metering import ManagedRetiredProcessingQuote
 from rememberstack.model.metering import MeasurementReceipt
 from rememberstack.model.metering import MeterAdmissionResult
+from rememberstack.model.metering import MeterReceiptAwaitingCustody
 from rememberstack.model.metering import MeterReceiptConflict
 from rememberstack.model.metering import MeterReceiptUnauthorized
 from rememberstack.model.metering import MeterReceiptUnavailable
@@ -969,6 +970,7 @@ def test_v4_pending_quotes_match_each_exact_upload_on_both_polls(
         "wrong_digest",
         "rewritten_quote_digest",
         "rewritten_quote_expiry",
+        "rewritten_quote_sequence",
         "legacy",
         "older_quote",
         "expired_newer_first",
@@ -1092,6 +1094,11 @@ def test_v4_parallel_replay_keeps_the_latest_verified_quote(
             "expired": {"expires_at": expires_at - timedelta(minutes=10)},
             "rewritten_quote_digest": {"quote_digest": "c" * 64},
             "rewritten_quote_expiry": {"expires_at": expires_at + timedelta(minutes=5)},
+            "rewritten_quote_sequence": {
+                "quote_sequence": 3,
+                "quote_digest": "c" * 64,
+                "expires_at": expires_at + timedelta(minutes=5),
+            },
             "wrong_digest": {"measurement_digest": "0" * 64},
         }[reply]
         return previous.model_copy(
@@ -1181,10 +1188,15 @@ def test_v4_forgotten_source_sends_terminal_outcome_without_replaying_admission(
         .documents
     )
 
-    rig.receipts.fail_outcome_next = MeterReceiptUnavailable(
-        "synthetic transport failure"
+    rig.receipts.fail_outcome_next = (
+        MeterReceiptAwaitingCustody("older receiver has no matching measurement")
+        if lost_reply
+        else MeterReceiptUnavailable("synthetic transport failure")
     )
     assert rig.meter.drain_once() == MeterDrainResult(outcomes_created=1)
+    if lost_reply:
+        assert rig.meter.drain_once() == MeterDrainResult()
+        assert len(rig.receipts.v4_outcome_attempts) == 1
     _due(engine=database_engine)
     assert rig.meter.drain_once() == MeterDrainResult(outcomes_accepted=1)
     first, replay = rig.receipts.v4_outcome_attempts
