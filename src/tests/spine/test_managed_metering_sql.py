@@ -959,12 +959,21 @@ def test_v4_pending_quotes_match_each_exact_upload_on_both_polls(
 
 
 @pytest.mark.parametrize(
-    "reply", ["unavailable", "expired", "wrong_digest", "legacy", "older_quote"]
+    "reply",
+    [
+        "unavailable",
+        "expired",
+        "wrong_digest",
+        "legacy",
+        "older_quote",
+        "refusal_first",
+        "refusal_last",
+    ],
 )
 def test_v4_parallel_replay_keeps_the_latest_verified_quote(
     database_engine: Engine, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, reply: str
 ) -> None:
-    """Keep the live reference while allowing a parallel verified replacement."""
+    """A replay cannot block a newer quote or the refusal of that same quote."""
     rig = _rig(
         engine=database_engine,
         tmp_path=tmp_path,
@@ -1006,28 +1015,38 @@ def test_v4_parallel_replay_keeps_the_latest_verified_quote(
     assert rig.meter.drain_once().measurements_parked == 1
     inventory = DocumentInventory(engine=database_engine)
 
-    def visible_quote() -> UUID:
+    def visible_quote() -> UUID | None:
         """Read the exact association through the Document polling contract."""
         (document,) = inventory.list_documents(
             deployment_id=_DEPLOYMENT_ID, include_pending_quote=True
         ).documents
-        assert document.latest.pending_processing_quote is not None
-        return document.latest.pending_processing_quote.quote_id
+        quote = document.latest.pending_processing_quote
+        return quote.quote_id if quote is not None else None
 
     first_started, replacement_started, release_replacement = Event(), Event(), Event()
+    refused = MeterAdmissionResult(
+        decision="parked", reason_code="INSUFFICIENT_BALANCE"
+    )
 
     def replay(*, measurement: MeasurementReceipt) -> MeterAdmissionResult:
         """Complete the unverified reply before the parallel valid reply."""
         if first_started.is_set():
             replacement_started.set()
             assert release_replacement.wait(timeout=5)
-            return parked(measurement=measurement, quote_id=after_id)
+            if reply == "refusal_last":
+                return refused
+            return parked(
+                measurement=measurement,
+                quote_id=before_id if reply == "refusal_first" else after_id,
+            )
         first_started.set()
         assert replacement_started.wait(timeout=5)
         if reply == "unavailable":
             raise MeterReceiptUnavailable("synthetic transport failure")
+        if reply == "refusal_first":
+            return refused
         previous = parked(measurement=measurement, quote_id=before_id)
-        if reply == "older_quote":
+        if reply in {"older_quote", "refusal_last"}:
             return previous
         quote = previous.pending_processing_quote
         assert quote is not None
@@ -1050,11 +1069,13 @@ def test_v4_parallel_replay_keeps_the_latest_verified_quote(
         replacement = executor.submit(rig.meter.drain_once)
         try:
             assert unverified.result(timeout=10).measurements_parked == 1
-            assert visible_quote() == before_id
+            assert visible_quote() == (None if reply == "refusal_first" else before_id)
         finally:
             release_replacement.set()
         assert replacement.result(timeout=10).measurements_parked == 1
-    assert visible_quote() == after_id
+    assert visible_quote() == (
+        None if reply in {"refusal_first", "refusal_last"} else after_id
+    )
     assert rig.convert() is RunResultOutcome.NO_WORK
 
 

@@ -1095,7 +1095,15 @@ _PARK_MEASUREMENT = text(
         pending_quote_id = :quote_id, pending_quote_digest = :quote_digest,
         pending_quote_expires_at = :quote_expires_at,
         last_quote_issued_at = COALESCE(CAST(:issued_at AS timestamptz), last_quote_issued_at),
-        parked_decision_revision = parked_decision_revision + 1,
+        -- Replaying the same reference must not fence a concurrent refusal.
+        parked_decision_revision = parked_decision_revision + CASE
+          WHEN (pending_quote_id, pending_quote_digest, pending_quote_expires_at)
+                 IS NOT DISTINCT FROM (
+                   CAST(:quote_id AS uuid), CAST(:quote_digest AS text),
+                   CAST(:quote_expires_at AS timestamptz)
+                 )
+               AND (pending_quote_id IS NOT NULL OR decision_reason = :reason_code)
+          THEN 0 ELSE 1 END,
         delivery_attempts = delivery_attempts + 1,
         last_attempt_at = statement_timestamp(), next_attempt_at = :next_attempt_at
     WHERE measurement_id = :measurement_id
