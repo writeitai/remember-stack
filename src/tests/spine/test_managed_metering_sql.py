@@ -848,6 +848,7 @@ def test_v4_pending_quotes_match_each_exact_upload_on_both_polls(
     quote_ids: dict[str, UUID] = {}
     seen: list[ManagedIngestMeasurementV4] = []
     expires_at = datetime.now(timezone.utc) + timedelta(minutes=5)
+    quote_sequence = 1
 
     def park(*, measurement: MeasurementReceipt) -> MeterAdmissionResult:
         """Return the quote issued for exactly this receipt's opaque version."""
@@ -862,7 +863,7 @@ def test_v4_pending_quotes_match_each_exact_upload_on_both_polls(
                 ),
                 quote_digest="a" * 64,
                 measurement_digest=v4_receipt_digest(receipt=measurement),
-                issued_at=expires_at - timedelta(minutes=5),
+                quote_sequence=quote_sequence,
                 expires_at=expires_at,
             ),
         )
@@ -945,7 +946,7 @@ def test_v4_pending_quotes_match_each_exact_upload_on_both_polls(
         ).documents
     )
     quote_ids.clear()
-    expires_at = datetime.now(timezone.utc) + timedelta(minutes=5)
+    quote_sequence += 1
     _due(engine=database_engine)
     assert rig.meter.drain_once().measurements_parked == 2
     assert {UUID(ref["quote_id"]) for ref in refs.values()}.isdisjoint(
@@ -988,18 +989,13 @@ def test_v4_parallel_replay_keeps_the_latest_verified_quote(
     rig.upload(name="pending.txt", mime="text/plain", content=b"pending quote")
     assert rig.convert() is RunResultOutcome.ADMISSION_PARKED
     before_id, after_id = uuid4(), uuid4()
-    before_issued = datetime.now(timezone.utc) - timedelta(minutes=1)
+    expires_at = datetime.now(timezone.utc) + timedelta(minutes=5)
 
     def parked(
         *, measurement: MeasurementReceipt, quote_id: UUID
     ) -> MeterAdmissionResult:
         """Create a valid reply against the supplied receipt."""
         assert isinstance(measurement, ManagedIngestMeasurementV4)
-        issued = (
-            before_issued
-            if quote_id == before_id
-            else before_issued + timedelta(seconds=1)
-        )
         return MeterAdmissionResult(
             decision="parked",
             reason_code="quote_acceptance_required",
@@ -1007,8 +1003,10 @@ def test_v4_parallel_replay_keeps_the_latest_verified_quote(
                 quote_id=quote_id,
                 quote_digest="b" * 64,
                 measurement_digest=v4_receipt_digest(receipt=measurement),
-                issued_at=issued,
-                expires_at=issued + timedelta(minutes=5),
+                quote_sequence=1 if quote_id == before_id else 2,
+                expires_at=expires_at
+                if quote_id == before_id
+                else expires_at - timedelta(minutes=1),
             ),
         )
 
@@ -1040,7 +1038,7 @@ def test_v4_parallel_replay_keeps_the_latest_verified_quote(
             retired_processing_quote=ManagedRetiredProcessingQuote(
                 quote_id=before_id,
                 measurement_digest=v4_receipt_digest(receipt=measurement),
-                issued_at=before_issued,
+                quote_sequence=1,
             ),
         )
 
@@ -1142,7 +1140,7 @@ def test_v4_forgotten_source_sends_terminal_outcome_without_replaying_admission(
                 quote_id=uuid4(),
                 quote_digest="1" * 64,
                 measurement_digest=v4_receipt_digest(receipt=measurement),
-                issued_at=now,
+                quote_sequence=1,
                 expires_at=now + timedelta(minutes=5),
             ),
         )
@@ -1172,6 +1170,46 @@ def test_v4_forgotten_source_sends_terminal_outcome_without_replaying_admission(
     assert first.document_version_id is None
     assert not rig.receipts.holds and not rig.receipts.provider_cost_attempts
     assert rig.convert() is RunResultOutcome.NO_WORK
+
+
+def test_v4_approval_after_forget_sends_only_the_receipt_identity(
+    database_engine: Engine, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The meter can release its holds without learning the local version UUID."""
+    rig = _rig(
+        engine=database_engine,
+        tmp_path=tmp_path,
+        scope=_V4_SCOPE,
+        routes={"text/plain": MarkdownPassthroughConverter()},
+    )
+    uploaded = rig.ingestor.ingest(
+        deployment_id=_DEPLOYMENT_ID,
+        upload=DocumentUpload(
+            filename="late-approval.txt", mime="text/plain", content=b"forgotten"
+        ),
+    )
+    assert rig.convert() is RunResultOutcome.ADMISSION_PARKED
+    approve = rig.receipts.admit_measurement
+
+    def approve_after_forget(
+        *, measurement: MeasurementReceipt
+    ) -> MeterAdmissionResult:
+        _, created = ForgetService(
+            engine=database_engine, catalog=ForgetCatalog(engine=database_engine)
+        ).request(deployment_id=_DEPLOYMENT_ID, doc_id=uploaded.doc_id)
+        assert created
+        return approve(measurement=measurement)
+
+    monkeypatch.setattr(rig.receipts, "admit_measurement", approve_after_forget)
+    assert rig.meter.drain_once().outcomes_accepted == 1
+    [receipt] = rig.receipts.v4_measurements
+    [terminal] = rig.receipts.v4_outcome_attempts
+    assert receipt.measurement_id in rig.receipts.holds
+    assert terminal.measurement_digest == v4_receipt_digest(receipt=receipt)
+    assert terminal.reason_code == "source_forgotten"
+    assert terminal.document_version_id is None
+    assert rig.convert() is RunResultOutcome.NO_WORK
+    assert rig.receipts.provider_cost_attempts == []
 
 
 def test_v4_forget_during_batch_selection_prevents_later_admission_send(

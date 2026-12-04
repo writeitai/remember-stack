@@ -12,7 +12,7 @@ depends_on: str | Sequence[str] | None = None
 
 def upgrade() -> None:
     """Add the optional data-plane projection without rewriting receipt rows."""
-    # All pre-existing rows acquire three nulls. Enforce the shape on writes
+    # All pre-existing rows acquire nulls. Enforce the shape on writes
     # without scanning receipt history under the ALTER TABLE lock.
     op.execute(
         """
@@ -20,15 +20,15 @@ def upgrade() -> None:
           ADD COLUMN pending_quote_id uuid,
           ADD COLUMN pending_quote_digest text,
           ADD COLUMN pending_quote_expires_at timestamptz,
-          ADD COLUMN last_quote_issued_at timestamptz,
+          ADD COLUMN last_quote_sequence bigint,
           ADD CONSTRAINT managed_ingest_pending_quote_shape CHECK (
             num_nonnulls(pending_quote_id, pending_quote_digest, pending_quote_expires_at) = 0
             OR (
               num_nonnulls(pending_quote_id, pending_quote_digest, pending_quote_expires_at) = 3
               AND pending_quote_digest ~ '^[0-9a-f]{64}$'
               AND v4_measurement IS NOT NULL
-              AND last_quote_issued_at IS NOT NULL
-              AND pending_quote_expires_at > last_quote_issued_at
+              AND last_quote_sequence IS NOT NULL
+              AND last_quote_sequence > 0
             )
           ) NOT VALID
         """
@@ -44,6 +44,6 @@ def downgrade() -> None:
           DROP COLUMN pending_quote_id,
           DROP COLUMN pending_quote_digest,
           DROP COLUMN pending_quote_expires_at,
-          DROP COLUMN last_quote_issued_at
+          DROP COLUMN last_quote_sequence
         """
     )

@@ -183,13 +183,14 @@ After applying migration `p9_67_0088`, the meter drain advertises
 control plane may return `pending_processing_quote` only on a
 `quote_acceptance_required` parked response to an opted-in producer.
 The reference contains the quote ID, quote digest, measurement digest,
-issuance time and expiry. The drain checks the digest of the installed
+issuance sequence and expiry. The sequence orders quotes for one receipt even
+when the receiver clock changes. The drain checks the digest of the installed
 canonical receipt before recording the reference on that receipt's exact
 document and version.
 An unavailable receiver, a legacy reply, or an expired or mismatched
 reference leaves the last verified projection visible until its expiry.
 A refusal after continuation includes `retired_processing_quote` with that
-quote's ID, issuance time and measurement digest. This clears that issuance
+quote's ID, issuance sequence and measurement digest. This clears that issuance
 even when the refused decision arrives before its open-quote replay, and a
 refusal of an older issuance leaves a newer quote visible. Approval clears the
 reference as part of releasing work.

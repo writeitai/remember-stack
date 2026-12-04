@@ -350,7 +350,15 @@ class ManagedMeterCatalog:
                     current["delivery_state"] == "cancelled"
                     or current["version_status"] == "deleted"
                 ):
-                    connection.execute(_ACCEPT_MEASUREMENT, acceptance)
+                    if isinstance(receipt, ManagedIngestMeasurementV4):
+                        # The remote holds settle by receipt digest. Keeping out
+                        # the late grant also keeps the local version off the wire.
+                        connection.execute(
+                            _CANCEL_UNADMITTED,
+                            {"measurement_id": receipt.measurement_id},
+                        )
+                    else:
+                        connection.execute(_ACCEPT_MEASUREMENT, acceptance)
                     persist_managed_terminal_on(
                         connection=connection,
                         measurement_id=receipt.measurement_id,
@@ -412,17 +420,17 @@ class ManagedMeterCatalog:
                     return
                 if (
                     reference is not None
-                    and previous["last_quote_issued_at"] is not None
+                    and previous["last_quote_sequence"] is not None
                 ):
-                    prior_issued_at = previous["last_quote_issued_at"]
+                    prior_sequence = previous["last_quote_sequence"]
                     prior_quote_id = previous["pending_quote_id"]
-                    # A refusal and its quote share issuance time. Retiring
+                    # A refusal and its quote share an issuance sequence. Retiring
                     # that issuance wins, regardless of response order.
                     matches = prior_quote_id == reference.quote_id or (
                         retired is not None and prior_quote_id is None
                     )
-                    if reference.issued_at < prior_issued_at or (
-                        reference.issued_at == prior_issued_at and not matches
+                    if reference.quote_sequence < prior_sequence or (
+                        reference.quote_sequence == prior_sequence and not matches
                     ):
                         return
                 written = connection.execute(
@@ -436,7 +444,7 @@ class ManagedMeterCatalog:
                         "quote_expires_at": quote.expires_at
                         if quote is not None
                         else None,
-                        "issued_at": reference.issued_at
+                        "quote_sequence": reference.quote_sequence
                         if reference is not None
                         else None,
                     },
@@ -1078,7 +1086,7 @@ _ACCEPT_MEASUREMENT = text(
 
 _LOCK_PARKED_DECISION = text(
     """
-    SELECT pending_quote_id, last_quote_issued_at
+    SELECT pending_quote_id, last_quote_sequence
     FROM managed_ingest_measurements
     WHERE measurement_id = :measurement_id
       AND delivery_state IN ('pending', 'parked')
@@ -1093,13 +1101,12 @@ _PARK_MEASUREMENT = text(
     SET delivery_state = 'parked', decision_reason = :reason_code,
         pending_quote_id = :quote_id, pending_quote_digest = :quote_digest,
         pending_quote_expires_at = :quote_expires_at,
-        last_quote_issued_at = COALESCE(CAST(:issued_at AS timestamptz), last_quote_issued_at),
+        last_quote_sequence = COALESCE(CAST(:quote_sequence AS bigint), last_quote_sequence),
         delivery_attempts = delivery_attempts + 1,
         last_attempt_at = statement_timestamp(), next_attempt_at = :next_attempt_at
     WHERE measurement_id = :measurement_id
       AND (CAST(:quote_expires_at AS timestamptz) IS NULL
-           OR (CAST(:quote_expires_at AS timestamptz) > statement_timestamp()
-               AND CAST(:quote_expires_at AS timestamptz) > CAST(:issued_at AS timestamptz)))
+           OR CAST(:quote_expires_at AS timestamptz) > statement_timestamp())
     """
 )
 
