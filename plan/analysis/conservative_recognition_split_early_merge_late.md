@@ -422,11 +422,13 @@ auto-merge. So rows stay, carry `recorded_contract`, and only `v2` and
 `explicit` rows take part in replay and conflict detection. Rows written by
 explicit decisions (resolution decisions stored with `decided_by = 'human'`,
 which means an explicit decision) are relabelled `explicit`, so an explicitly
-recorded split still blocks replay. An unmerge writes such decisions only for
-snapshot mentions that the merge had moved; where the absorbed entity's
-mentions were still decided to it, or forget erased the snapshot, it writes
-none, and the explicit cannot-link between the two entities blocks replay
-instead (design §3.1.2, replay rule 2).
+recorded split still blocks replay. A merge only redirects the absorbed
+entity and moves no mention decision, so an unmerge writes such a decision
+only for a snapshot mention whose live decision now names a different entity
+(a later decision moved it); where the mention's decision still names the
+absorbed entity, or forget erased the snapshot, it writes none, and the
+explicit cannot-link between the two entities blocks replay instead (design
+§3.1.2, replay rule 2).
 
 **One-time cost on existing lineages.** After the rebuild, the first mention of
 each name in the changed content of an existing lineage pays a full
@@ -610,13 +612,15 @@ fragment.
    its claim and normalization output. Exhausted attempts reach the DLQ and
    remain replayable. Accounting failures stay non-retryable and invalid
    answers retry, as in other stages. Any other failed call is classified with
-   D166's `jev_unavailable` (the adapter attaches the HTTP status to every
-   error for a response of 400 or above): a 400, 413 or 422 refusal fails the
-   item non-retryably with code `recognition_jev_refused`, visible in the DLQ
-   and replayable after a fix; every other status, and no status, is an
-   outage. A refusal is not turned into a mint, because a refusal that is
-   really deployment-wide (a release ID the route rejects, a question-schema
-   defect) would otherwise degrade every ambiguous mention silently. A
+   D166's `jev_model_unknown`, then `jev_unavailable` (the adapter attaches
+   the HTTP status to every error for a response of 400 or above): an unknown
+   model (a 400 or 404 saying the pinned release does not exist or is not a
+   valid id) is an outage; any other 400, 413 or 422 refusal fails the item
+   non-retryably with code `recognition_jev_refused`, visible in the DLQ and
+   replayable after a fix; every other status, and no status, is an outage.
+   A refusal is not turned into a mint, because a refusal that is really
+   deployment-wide (a question-schema defect, say) would otherwise degrade
+   every ambiguous mention silently. A
    retried attempt does not recognize the claim's already-committed references
    again, because their mention ids are deterministic (design §3.3.4); without
    that, a retry in a same-name conflict document could mint a duplicate.
@@ -759,9 +763,10 @@ and with the owner's autonomy direction:
 7. **Profile build.** A missing or unsafe System One route refuses the
    self-host profile at build (D166 defines the refusal; recognition relies on
    it).
-8. **Outage versus refusal.** Recognition uses D166's `jev_unavailable` rule
-   after separating accounting failures (non-retryable) and invalid answers
-   (retryable): an outage takes dependency backoff, and a 400, 413 or 422
+8. **Outage versus refusal.** Recognition uses D166's `jev_model_unknown` and
+   `jev_unavailable` rules, in that order, after separating accounting
+   failures (non-retryable) and invalid answers (retryable): an unknown model
+   or any other outage takes dependency backoff, and any other 400, 413 or 422
    refusal fails the item non-retryably and visibly. No failure mints.
 9. **Calibration reuse.** WP-R.1 reuses D166's labelled fixture format and
    Wilson-bound harness, and sizes its set for a 0.97 bound (at least 150
@@ -807,3 +812,12 @@ no `principal_id`, `keep_apart` refuses on already-merged entities):
    `different` and multi-candidate quotas count only T4-reaching cases, so
    the threshold always meets plausible wrong candidates; the whole cascade
    keeps its pooled precision floor and canary checks.
+
+A second review round tightened four details without new machinery: an anchor
+authorizes replay only while a live version still carries its claim (a
+decision that commits just after a version removal cannot anchor later
+replays); both lemma-locked transactions read at `READ COMMITTED` after the
+lock is granted, so a waiting retry sees the winner's decision; an unknown Jev
+model is an outage, as in D166, not a refusal; and coordinate-less explicit
+decisions are expanded by both rebuilds and the explicit pass, never by the
+trigger.

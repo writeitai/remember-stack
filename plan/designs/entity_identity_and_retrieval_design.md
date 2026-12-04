@@ -273,7 +273,16 @@ confident match (`t3_match`, `t4_match`) or a mint (`mint_no_candidates`,
 `anchor_decided_at` partition coordinate on that entity's row. Replays and
 explicit decisions create membership rows but do not anchor. The source pair must
 still identify a current (`superseded_by IS NULL`) `document-t0-v2` decision
-for that entity, and the entity must remain active. Decisions recorded under
+for that entity, the entity must remain active, and the source decision's
+claim must still be carried by a live version of the live lineage (the
+live-lineage rebuild's `LIVE_CARRIAGE_SQL`). The resolver checks the source in
+its first lemma-locked transaction, which already holds the lineage row
+`FOR SHARE` (`_LIVE_SOURCE`); version removal, archive and forget take or
+update that row exclusively, so none of them can commit while the check reads.
+A decision that commits just after a version removal withdrew its claim leaves
+an anchor that never authorizes replay; it only sends the document's later
+mentions of the name to the cascade until the next live-lineage rebuild or the
+full repair removes the row. Decisions recorded under
 `document-t0-v1`, including D100's match-biased T4 matches, never authorize a
 `document-t0-v2` replay.
 
@@ -373,18 +382,20 @@ uses that count to recognize hubs.
 insert, by the live-lineage rebuild that runs when an archived lineage comes
 back or a version is removed (`LifecycleCatalog.rebuild_live_document_bindings`
 through `live_binding_rows`), and by the setup rebuild
-(`DocumentBindingRebuilder`). All three apply the same rule to a decision,
-including the conservative alias expansion of a coordinate-less decision (the
-live-lineage rebuild today selects only v1-coordinate decisions and passes an
-empty alias map; it takes the same inputs as setup):
+(`DocumentBindingRebuilder`). All three apply the same rule to a decision
+with a `document_t0` coordinate. A coordinate-less (pre-D102) decision has no
+document and lemma for the trigger to write; both rebuilds and the v1 → v2
+explicit pass (step 2 below) expand it conservatively over the entity's
+canonical aliases (the live-lineage rebuild today selects only v1-coordinate
+decisions and passes an empty alias map; it takes the same inputs as setup):
 
 | Decision | `recorded_contract` | Anchors the row? |
 |---|---|---|
 | `decided_by = 'human'`: an explicit decision, such as an unmerge's snapshot replay ([D166 §8.4](periodic_identity_convergence_design.md#84-explicit-decisions)), with a `document_t0` coordinate of any contract | `explicit`, at that coordinate | no |
-| `decided_by = 'human'` without a coordinate (pre-D102 rows) | not written by the trigger (it has no document/lemma); setup and the v1 → v2 explicit pass expand it conservatively over the entity's canonical aliases in the mention's document, as D102's rebuild does, as `explicit` | no |
+| `decided_by = 'human'` without a coordinate (pre-D102 rows) | not written by the trigger (it has no document/lemma); the setup rebuild, the live-lineage rebuild and the v1 → v2 explicit pass expand it conservatively over the entity's canonical aliases in the mention's document, as D102's rebuild does, as `explicit` | no |
 | automatic, `document_t0.contract = 'document-t0-v2'` | `document-t0-v2` | yes when `recognition_basis` is `t3_match`, `t4_match`, `mint_no_candidates`, `mint_names_only`, `t4_new` or `t4_unsure`; never for `document_replay` |
 | automatic, `document_t0.contract = 'document-t0-v1'` (historical: written before the cutover, so only the two rebuilds meet it) | `document-t0-v1` | the D102 rule: `T4_small` and not new |
-| automatic, no `document_t0` coordinate (pre-D102) | not written by the trigger; the setup rebuild's conservative alias expansion writes `document-t0-v1` | no |
+| automatic, no `document_t0` coordinate (pre-D102) | not written by the trigger; the conservative alias expansion of both rebuilds writes `document-t0-v1` | no |
 
 `explicit` is the name of the binding contract; the decision it is derived from keeps
 its stored actor value `decided_by = 'human'`, which D166 defines as an explicit
@@ -612,12 +623,16 @@ classifies it in this order, the same order D166's identity job uses
    repeated and paid twice.
 2. **Invalid answer** (`ProviderInvalidResponseError`, or an answer that fails
    the validation above): a visible, retryable worker failure.
-3. Any other `ProviderCallError` is classified with D166's `jev_unavailable`
-   rule and its `JEV_REQUEST_REFUSALS` set (400, 413, 422) in
-   `spine/identity_convergence.py`. The adapter attaches the HTTP
-   `status_code` to every error it raises for a response of 400 or above.
-   - **Outage**: no status (a connection failure or timeout after the
-     client's retries) or any status outside 400/413/422, including 408, 429,
+3. Any other `ProviderCallError` is classified with D166's rules in
+   `spine/identity_convergence.py`, in D166's order: `jev_model_unknown`
+   first, then `jev_unavailable` and its `JEV_REQUEST_REFUSALS` set (400, 413,
+   422). The adapter attaches the HTTP `status_code` to every error it raises
+   for a response of 400 or above.
+   - **Outage**: an unknown model (D166's `jev_model_unknown`: a 404 saying
+     the requested model does not exist, or a 400 or 404 saying its id is not
+     valid; the route does not serve the pinned release, which every mention
+     would meet), no status (a connection failure or timeout after the
+     client's retries), or any status outside 400/413/422, including 408, 429,
      5xx, 529 and the deployment-wide 401, 402, 403 and 404. The resolver
      raises a typed System One outage error that subclasses
      `ProviderCallError`, so it keeps the original `usage` (metered by the
@@ -627,14 +642,14 @@ classifies it in this order, the same order D166's identity job uses
      backoff): the attempt is retried later, its claim and normalization output
      are kept, and exhausted attempts reach the DLQ, where they stay
      replayable.
-   - **Refusal** (400, 413 or 422): the provider rejected this request's
-     content. Retrying the same state cannot help, so the resolver raises a
-     typed non-retryable refusal error (also a `ProviderCallError` subclass,
+   - **Refusal** (400, 413 or 422, and not an unknown model): the provider
+     rejected this request's content. Retrying the same state cannot help,
+     so the resolver raises a typed non-retryable refusal error (also a `ProviderCallError` subclass,
      with D158 error code `recognition_jev_refused`). The normalize work item
      fails visibly to the DLQ and is replayable once the cause is fixed. It is
      deliberately not turned into a mint: a refusal that is really
-     deployment-wide (a release ID the route rejects, a question-schema
-     defect) would otherwise degrade every ambiguous mention silently into a
+     deployment-wide (a question-schema defect, say; a release the route
+     does not serve is the unknown-model outage above) would otherwise degrade every ambiguous mention silently into a
      fragment that D166 could not repair either, because its own calls would
      be refused the same way. The state is bounded (candidate, alias and fact
      caps), so a genuine per-mention refusal is not expected.
@@ -960,11 +975,19 @@ its first lemma-locked transaction, always looks up the live decision for that
 before it commits any provider-free decision. There is no shortcut for the
 attempt that published the normalization: that attempt can stall past its
 lease while a requeued attempt resolves the same reference, so only a lookup
-under the lemma lock is safe. Every such decision was made after
+under the lemma lock is safe. Both lemma-locked transactions run at
+`READ COMMITTED` (the engine default that `_resolution_transaction` uses
+today) and issue the lookup as a statement after the lemma lock is granted,
+so it sees every decision committed before the lock was granted. Under
+`REPEATABLE READ` the transaction's snapshot would be taken by its first
+statement, the source check, before the lock wait, and a retry could miss the
+winner's decision; D166's lock-then-read checks use `READ COMMITTED` for the
+same reason. Every such decision was made after
 the normalization was published, so the bound loses nothing, and it lets
 PostgreSQL prune every monthly `resolution_decisions` partition older than the
-publication: for recent work that leaves one or two, and even a late replay
-of a dead-lettered item probes only the partitions since its normalization.
+publication, so even a late replay of a dead-lettered item probes only the
+partitions from its normalization onward (including the empty ones pg_partman
+creates in advance, `p_premake = 4`, and the default partition).
 If a decision exists, the resolver returns it with no provider call and no
 write. Because T3/T4 run outside the lock, two overlapping attempts on the same
 reference (for example after a lease expired and the reaper requeued the item)
@@ -1357,10 +1380,10 @@ Minimum rows:
 | names-only rule | when no candidate has a non-empty profile description or salient fact, mint with `mint_names_only`; no T3 embedding and no System One call |
 | composition | profile build validates the primary System One route (route, ZDR, OpenRouter settings; no backup) whichever fact engine is selected and refuses to build on failure; the `normalize_relations` handler constructs a primary `TypeSafeSystemOneClient` from the checked settings, never the backup wrapper; the API key is checked at client construction |
 | T4 model | route-independent `t4_release` (starting `jev-1.14`, the same pinned release as D166's identity job) in `resolver_versions.tier_config`; the resolver passes it through `SystemOnePort`; the adapter maps it with `TypeSafeSystemOneClient.wire_model_id` (shared with D166) to `jev-X.Y.0` (direct) or `typesafe/jev-X.Y` (OpenRouter); never an alias; the served model ID is recorded in every T4 decision; readiness `entity_resolution` reports the release, with `resolver_version` and `t4_match_accept`, and `systemone_route` (when not `typesafe`) is emitted whichever fact engine is selected, while `systemone_backup*` describes fact adjudication only |
-| T4 failures | the resolver uses the primary `TypeSafeSystemOneClient` only, never the `openai_decisions` backup; `ProviderAccountingError` is non-retryable; `ProviderInvalidResponseError` is a retryable invalid answer; any other `ProviderCallError` is classified by D166's `jev_unavailable`: an outage raises a typed `ProviderCallError` subclass that `_dependency_unavailable` recognizes (dependency backoff), a 400/413/422 refusal raises a typed non-retryable `ProviderCallError` subclass with code `recognition_jev_refused` (DLQ, replayable); no failure mints, matches or falls back to a generative call |
-| retry idempotency | `resolve` takes an optional recognition coordinate (normalizer generation, output coordinate, `normalized_at`); with it, `mention_id` = UUIDv5 over deployment, claim, generation and coordinate, and every attempt looks up a live decision for that id with `decided_at >= normalized_at` (partition-pruned) in its first lemma-locked transaction, before any provider-free commit, returning it with no provider call; a paid path repeats the lookup in its commit transaction; without a coordinate, `uuid4` and no lookup (§3.3.4) |
+| T4 failures | the resolver uses the primary `TypeSafeSystemOneClient` only, never the `openai_decisions` backup; `ProviderAccountingError` is non-retryable; `ProviderInvalidResponseError` is a retryable invalid answer; any other `ProviderCallError` is classified in D166's order, `jev_model_unknown` then `jev_unavailable`: an unknown model or any other outage raises a typed `ProviderCallError` subclass that `_dependency_unavailable` recognizes (dependency backoff), a 400/413/422 refusal that is not an unknown model raises a typed non-retryable `ProviderCallError` subclass with code `recognition_jev_refused` (DLQ, replayable); no failure mints, matches or falls back to a generative call |
+| retry idempotency | `resolve` takes an optional recognition coordinate (normalizer generation, output coordinate, `normalized_at`); with it, `mention_id` = UUIDv5 over deployment, claim, generation and coordinate, and every attempt looks up a live decision for that id with `decided_at >= normalized_at` (partition-pruned) in its first lemma-locked transaction, before any provider-free commit, returning it with no provider call; a paid path repeats the lookup in its commit transaction; both transactions run at `READ COMMITTED` and look up only after the lemma lock is granted; without a coordinate, `uuid4` and no lookup (§3.3.4) |
 | provider-free decisions | `document_replay`, `mint_no_candidates` and `mint_names_only` commit in the first lemma-locked transaction; only T3/T4 use the unlocked two-transaction path |
-| document-local binding | primary key `(deployment_id, doc_id, canonical_lemma, entity_id)` plus `recorded_contract`; the trigger, live-lineage rebuild and setup rebuild share the §3.1.2 derivation table; the contract only rises v1 < v2 < explicit; only v2/explicit rows replay or conflict; one active counted row with a current v2 anchor authorizes, zero/conflict fails to the global cascade |
+| document-local binding | primary key `(deployment_id, doc_id, canonical_lemma, entity_id)` plus `recorded_contract`; the trigger (for decisions with a coordinate), the live-lineage rebuild and the setup rebuild share the §3.1.2 derivation table, and both rebuilds and the explicit pass expand coordinate-less explicit decisions over aliases; the contract only rises v1 < v2 < explicit; replay needs both §3.1.2 rules: exactly one active v2/explicit row, whose anchor names a current v2 decision of an active entity with a live-carried claim, and no other entity bound to the document and lemma, under any contract, whose closure an effective explicit cannot-link separates from the anchored one; a v1 row for another entity without such a link does not stop replay; otherwise (no counted row, two counted rows, an invalid anchor or such a link) the mention takes the global cascade |
 | decision snapshot | retain candidate evidence/completeness and input digest; D151 matches follow an active canonical target, while creation rechecks candidate/local identity sets under the lemma lock |
 | resolution decision features | every decision stamps `document-t0-v2`, `doc_id`, canonical lemma and one `recognition_basis`; T4 also retains candidate completeness/order, every T3 score/gate, selectability, chosen option, full probability distribution, threshold and serving Jev model, plus one bounded T3 outcome reason; no provisional authority |
 | document-local T0 decision | normal mention plus method `T0`, `is_new_entity=false`, the source decision's confidence, `recognition_basis=document_replay`, document contract/coordinate and source decision id; no T1/T2, embedding, or System One call |
@@ -1451,8 +1474,13 @@ generations are abandoned, not dual-run. Sequencing:
   per mention.
 - Same exact name in another document, and similar/phonetic/possessive names in
   the anchored document, do not use document-local T0. An invalid or
-  `document-t0-v1` source, inactive entity, unset or v1 binding generation, and
-  a second active binding row fail to the ordinary cascade.
+  `document-t0-v1` source, an anchor whose claim no live version carries any
+  more (the version removed after the decision committed), inactive entity,
+  unset or v1 binding generation, and a second active `document-t0-v2` or
+  `explicit` row fail to the ordinary cascade. With a v2 anchor for A and only
+  a `document-t0-v1` row for B in the document, a later exact mention replays
+  to A when no explicit cannot-link separates their closures, and takes the
+  cascade when one does.
 - The v2 upgrade deletes no binding row: existing rows keep
   `recorded_contract=document-t0-v1`, explicit-decision rows are relabelled
   `explicit`, no provider is called, and `document-t0-v2` is set only after
@@ -1487,11 +1515,13 @@ generations are abandoned, not dual-run. Sequencing:
   away from one, or a chosen option that is not the argmax is an invalid
   provider response and retries visibly; a provider failure never becomes a
   mint or a match. The committed confidence equals `probabilities[choice]`.
-- A System One connection failure, timeout, or HTTP 401/402/403/404/408/429/5xx/529
-  rejection fails the normalize attempt as dependency-unavailable (dependency
-  backoff), keeps the claim's normalization output and meters any usage the
-  error carries. An HTTP 400, 413 or 422 refusal fails the item non-retryably
-  with code `recognition_jev_refused` and creates no entity. An accounting
+- A System One connection failure, timeout, unknown model (an HTTP 400 or 404
+  saying the pinned model id is not valid or does not exist, D166's
+  `jev_model_unknown`), or HTTP 401/402/403/404/408/429/5xx/529 rejection fails
+  the normalize attempt as dependency-unavailable (dependency backoff), keeps
+  the claim's normalization output and meters any usage the error carries. Any
+  other HTTP 400, 413 or 422 refusal fails the item non-retryably with code
+  `recognition_jev_refused` and creates no entity. An accounting
   failure is non-retryable; an invalid answer is a retryable worker failure. When the claim's third
   reference fails after two committed, the retry returns the two committed
   decisions without provider calls or new rows and recognizes only the third:
@@ -1534,7 +1564,8 @@ generations are abandoned, not dual-run. Sequencing:
   the normalization, stalled
   past its lease and resumed after a requeued attempt resolved the same
   reference returns that decision and writes nothing, also on a provider-free
-  path.
+  path, including when it began its transaction before the winner committed
+  and waited on the lemma lock.
 - After an unmerge restores an entity whose binding row in a document is
   still v1, a later exact mention of that name in the document does not
   replay to the survivor while an explicit cannot-link separates the two; it

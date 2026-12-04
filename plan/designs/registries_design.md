@@ -259,7 +259,8 @@ recognition is unsure it mints, and D166's periodic convergence merges later
   plus partition time; replays and explicit decisions (stored with
   `decided_by = human`) store membership only.
   Replay needs two conditions: exactly one active `document-t0-v2` or
-  `explicit` row with a still-current v2 source, and no other entity bound to
+  `explicit` row with a still-current v2 source whose claim a live version
+  still carries, and no other entity bound to
   the document and name (under any contract) in a closure that an effective
   explicit cannot-link separates from the anchored one. An explicit decision
   or v2 membership for a second exact entity is a conservative conflict. Each

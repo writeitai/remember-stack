@@ -9415,10 +9415,10 @@ retirement; fact consolidation after merges. Jev latency remains to be measured.
 > explicit decision, and lands the shared `jev-1.14`
 > release mapping. A missing or
 > unsafe System One route refuses the profile at build. Recognition classifies
-> Jev failures with D166's `jev_unavailable` after separating accounting and
-> invalid-answer failures: an outage takes dependency backoff, and a
-> 400/413/422 refusal fails the normalize item non-retryably and visibly; no
-> failure mints. The owner lifted hosted gates, so
+> Jev failures with D166's `jev_model_unknown`, then `jev_unavailable`, after
+> separating accounting and invalid-answer failures: an unknown model or any
+> other outage takes dependency backoff, and any other 400/413/422 refusal
+> fails the normalize item non-retryably and visibly; no failure mints. The owner lifted hosted gates, so
 > D167 ships without holds or kill switches. The clauses below are updated to
 > match.
 
@@ -9453,8 +9453,12 @@ convergence merges such entities later, with more evidence.
    (T3, or T4 at the threshold) or a mint. D100-era T4 matches never authorize
    replay. Binding rows record the contract that wrote them
    (`recorded_contract`, rising v1 < v2 < explicit); only v2 and explicit rows
-   replay or conflict, while v1 rows stay as membership history that D166's
-   hub guard counts. The insert trigger, the live-lineage rebuild and the setup
+   authorize replay or count as a conflict, while v1 rows stay as membership
+   history that D166's hub guard counts. Replay also refuses while an
+   explicit cannot-link separates the anchored entity's closure from another
+   entity bound to the same document and name, whatever that row's contract,
+   and an anchor authorizes only while a live version still carries its
+   claim. The insert trigger, the live-lineage rebuild and the setup
    rebuild share one derivation. A v1 deployment keeps `document-t0-v1` until
    explicit-decision rows are relabelled through a new partial index
    `ix_resdec_explicit` (over decisions stored with `decided_by = 'human'`,
@@ -9470,8 +9474,9 @@ convergence merges such entities later, with more evidence.
    (replay, candidate-free and names-only mints). A retried normalize attempt
    does not recognize already-committed references again: when the normalize
    worker supplies a recognition coordinate, `mention_id` is a UUIDv5 of the
-   claim, normalizer generation and reference coordinate, and a retry's
-   lookup is bounded by the normalization's publication time so it prunes
+   claim, normalizer generation and reference coordinate, and every
+   attempt's lookup, read at `READ COMMITTED` after the lemma lock is granted,
+   is bounded by the normalization's publication time so it prunes
    partitions; without a coordinate the id is random. T4 uses the primary Jev
    client only; D126's `openai_decisions` backup never answers recognition.
 
@@ -9498,8 +9503,9 @@ OpenRouter key suffices, and a missing or unsafe route refuses the profile at
 build. A Jev outage never mints or matches: the error propagates and the
 normalize work item takes the work ledger's existing dependency-unavailable
 retry path. Failures are classified as in D166: accounting failures are
-non-retryable, invalid answers retry, and `jev_unavailable` separates outages
-(dependency backoff) from 400/413/422 refusals, which fail the normalize item
+non-retryable, invalid answers retry, and `jev_model_unknown`, then
+`jev_unavailable`, separate outages, an unknown model included (dependency
+backoff), from other 400/413/422 refusals, which fail the normalize item
 non-retryably with code `recognition_jev_refused`. T4
 requests the versioned Jev release that D166 also pins (starting Jev 1.14; the
 providers document no requestable dated ID) and records the served model ID in
