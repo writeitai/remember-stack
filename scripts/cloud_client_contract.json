@@ -19,15 +19,15 @@
     "GET /v1/orgs/{org_id}/mount-sessions/{session_id}": "3569982e6008702d3119c2cfabfe400b76ba0ce4af2f5dab7035208bf8769d3c",
     "GET /v1/orgs/{org_id}/projects": "9ec7c8e21eb182bc1559ed36e04ad88ad8ef9cbe806e1e57839273bf70013426",
     "GET /v1/orgs/{org_id}/projects/{project_id}": "f468c0f727e6951695765ec085d86b9bdff0e18d0af4fd23c776bce8bfe9da60",
-    "GET /v1/orgs/{org_id}/projects/{project_id}/processing-quotes": "a4d2b896cb585b38e5a02090a2904794b25a61d07d7d5324da7debd848c00118",
+    "GET /v1/orgs/{org_id}/projects/{project_id}/processing-quotes": "6822d23717c3822b8157b604c4645867e91f9015ceb069d8efa636072f2418ae",
     "POST /oauth/revoke": "642055cabd6f8ec3eb73a18af28504618caf0fde20da9cbcf4916c3570dfe6cd",
     "POST /v1/device/authorize": "cd0c2c234988d7802458fe512a32538e85c852754459cecc5e64054215b3676e",
     "POST /v1/orgs/{org_id}/keys": "86fbfc5b31cb4494a803e7c4da739f73f7bfd14a25f6c8bf31503afddf42420f",
     "POST /v1/orgs/{org_id}/mount-sessions": "2723b09a172b278bb73f4aa352a48234cd3009fd1ead03dc985fdddf5c67ec78",
     "POST /v1/orgs/{org_id}/projects": "62b1ca0d0553e7aab298003127a23f3e50a94df500367b1a07c3b248c611392d",
     "POST /v1/orgs/{org_id}/projects/{project_id}/activation-checkout": "7e4098e2619a491199cf5693fafb03b240504ea03f49e2c4206bbbb0071e0e57",
-    "POST /v1/orgs/{org_id}/projects/{project_id}/processing-quotes/{quote_id}/continue": "a355d871e0d6aa231397730e518ebf052cce7eba089fbf2c873447fbfd6992c6",
+    "POST /v1/orgs/{org_id}/projects/{project_id}/processing-quotes/{quote_id}/continue": "4acfb535e2c02dbe1bce4581fc65203a150ea520b669f985f9027c0134f9e1c8",
     "PUT /v1/orgs/{org_id}/projects/{project_id}/spend-cap": "3a4ba92ef730b1ce7c8ae07093d444a8422502e9d2442aecaf89b9d24c7ea279"
   },
-  "umc_revision": "c1e2f9d9d4d3dd48ce8a45b01ac5328ed36a915a"
+  "umc_revision": "1ca17e17fc84de8987b411da59a80ac2bfeeade9"
 }

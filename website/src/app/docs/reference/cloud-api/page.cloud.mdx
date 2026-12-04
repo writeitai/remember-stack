@@ -143,11 +143,13 @@ takes a user ID or email.
 
 The processing quote list returns up to 200 open quotes the caller can
 act on. A quote states the maximum processing charge and a separate
-storage estimate. When a quote includes `provider_cost_terms`, read the
-pinned processing profile, provider-cost multiplier, USD-to-Credits
-conversion and the minimum per source or accepted PDF page from that object.
-The Czech National Bank fixing date applies to EUR quotes. Price operands
-are decimal strings. The quote digest binds these terms and the quoted maximum.
+storage estimate. When a quote includes `provider_cost_terms`, use
+`processing_profile_id`, `provider_cost_multiplier`, `usd_to_credit` and
+`minimum_credits_per_source_unit` from that object. The `minimum_unit` is
+`source` for text or `page` for each accepted PDF page. The `cnb_fixing_date`
+is the Czech National Bank fixing date for EUR. For USD it is null and
+`usd_to_credit` is `"1"`. Price operands are decimal strings. The quote digest
+binds these terms and the quoted maximum.
 
 After acceptance, check the quote's state. `continued` records
 acceptance, and `funded` means the service admitted the work. Funding still
