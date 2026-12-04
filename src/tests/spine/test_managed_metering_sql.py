@@ -36,6 +36,7 @@ from rememberstack.adapters.converters.pdf import PdfConverter
 from rememberstack.adapters.openrouter import OpenRouterModelProvider
 from rememberstack.adapters.openrouter import OpenRouterSettings
 from rememberstack.adapters.selfhost import LocalFSObjectStore
+from rememberstack.adapters.testing import NoopCostMeter
 from rememberstack.core import ConversionRouter
 from rememberstack.core import Converter
 from rememberstack.core import MarkdownPassthroughConverter
@@ -83,6 +84,7 @@ from rememberstack.spine.fact_adjudication import OBSERVATION_APPLICATION_VERSIO
 from rememberstack.spine.fact_adjudication import RELATION_APPLICATION_VERSION
 from rememberstack.spine.managed_metering import ManagedMeterCatalog
 from rememberstack.spine.managed_metering import MeterDrainResult
+from rememberstack.spine.provider_cost import ApplicationQuoteEnded
 from rememberstack.spine.provider_cost import attribute_application
 from rememberstack.spine.provider_cost import bind_projection_source_on
 from rememberstack.spine.provider_cost import dispatch_for_work
@@ -1856,12 +1858,12 @@ def test_cross_source_fact_dispatch_and_publication_require_all_quotes(
     with bind_provider_dispatch(scope=scope):
         with (
             attribute_application(application_id=application_id),
-            pytest.raises(ProviderDispatchDenied, match="outside an admitted quote"),
+            pytest.raises(ApplicationQuoteEnded, match="outside an admitted quote"),
         ):
             issue_provider_call(provider="openrouter", model="model")
         with (
             database_engine.begin() as connection,
-            pytest.raises(ProviderDispatchDenied, match="outside an admitted quote"),
+            pytest.raises(ApplicationQuoteEnded, match="outside an admitted quote"),
         ):
             require_application_authority_on(
                 connection=connection, application_id=application_id
@@ -1949,6 +1951,50 @@ def test_ordinary_outcome_precedes_source_projection_and_cost_seal(
     assert rig.receipts.v4_outcome_attempts == [outcome]
 
 
+def test_expired_worker_drain_cannot_succeed_with_pending_fact_application(
+    database_engine: Engine, tmp_path: Path
+) -> None:
+    _, version_id, work = _funded_cost_source(engine=database_engine, tmp_path=tmp_path)
+    scope = dispatch_for_work(engine=database_engine, work=work)
+    assert scope is not None and scope.authorization is not None
+    writer = WriterCase(engine=database_engine, deployment_id=_DEPLOYMENT_ID)
+    writer.version = version_id
+    _, application_id = writer.stage(day=1)
+    expires = datetime.now(timezone.utc) - timedelta(minutes=1)
+    authorization = scope.authorization.model_copy(
+        update={"dispatch_expires_at": expires}
+    )
+    with database_engine.begin() as connection:
+        connection.execute(
+            text("""
+            UPDATE managed_ingest_measurements
+            SET v4_dispatch_authorization = CAST(:authorization AS jsonb)
+            WHERE version_id = :version
+            """),
+            {"authorization": authorization.model_dump_json(), "version": version_id},
+        )
+    with (
+        bind_provider_dispatch(scope=replace(scope, authorization=authorization)),
+        pytest.raises(ProviderDispatchDenied, match="dispatch quote expired"),
+    ):
+        writer.writer.drain(
+            deployment_id=_DEPLOYMENT_ID,
+            subject_entity_id=writer.subject,
+            meter=NoopCostMeter(),
+            call_key="expired-observation-flush",
+        )
+    with database_engine.connect() as connection:
+        assert (
+            connection.execute(
+                text(
+                    "SELECT applied_at FROM fact_applications WHERE application_id = :id"
+                ),
+                {"id": application_id},
+            ).scalar_one()
+            is None
+        )
+
+
 def test_quote_is_rechecked_after_waiting_for_a_lease_lock(
     database_engine: Engine, tmp_path: Path
 ) -> None:
@@ -1983,8 +2029,9 @@ def test_quote_is_rechecked_after_waiting_for_a_lease_lock(
             pending.result(timeout=5)
 
 
+@pytest.mark.parametrize("repeated_result", [False, True])
 def test_native_conflict_prevents_both_open_admissions_from_attesting(
-    database_engine: Engine, tmp_path: Path
+    database_engine: Engine, tmp_path: Path, repeated_result: bool
 ) -> None:
     rig, first_version, first_work = _funded_cost_source(
         engine=database_engine, tmp_path=tmp_path
@@ -2008,9 +2055,10 @@ def test_native_conflict_prevents_both_open_admissions_from_attesting(
     assert isinstance(second_work, ClaimedWork)
     second = dispatch_for_work(engine=database_engine, work=second_work)
     assert second is not None and second.version_id == second_version
-    second.issue(provider="openrouter", model="model", unit=None).record(
-        native_id="conflicting-generation", cost_usd=Decimal("0.001")
-    )
+    second_call = second.issue(provider="openrouter", model="model", unit=None)
+    if repeated_result:
+        second_call.record(native_id="original-generation", cost_usd=Decimal("0.001"))
+    second_call.record(native_id="conflicting-generation", cost_usd=Decimal("0.001"))
     for work in (first_work, second_work):
         rig.ledger.complete(processing_id=work.processing_id, attempt=work.attempt)
     rig.readiness.ready.update({first_version, second_version})
@@ -2023,3 +2071,32 @@ def test_native_conflict_prevents_both_open_admissions_from_attesting(
             SELECT DISTINCT provider_cost_close_reason FROM managed_ingest_measurements
         """)
         ).scalars().all() == ["unresolved_or_conflicting_call"]
+
+
+def test_exact_total_outside_wire_bounds_cannot_attest(
+    database_engine: Engine, tmp_path: Path
+) -> None:
+    rig, version_id, work = _funded_cost_source(
+        engine=database_engine, tmp_path=tmp_path
+    )
+    scope = dispatch_for_work(engine=database_engine, work=work)
+    assert scope is not None
+    for native_id, cost in (("unit", Decimal(1)), ("tiny", Decimal("1e-100"))):
+        scope.issue(provider="openrouter", model="model", unit=None).record(
+            native_id=native_id, cost_usd=cost
+        )
+    rig.ledger.complete(processing_id=work.processing_id, attempt=work.attempt)
+    rig.readiness.ready.add(version_id)
+    _due(engine=database_engine)
+    result = rig.meter.drain_once()
+    assert (result.outcomes_accepted, result.costs_accepted) == (1, 0)
+    assert not rig.receipts.provider_cost_attempts
+    with database_engine.connect() as connection:
+        assert (
+            connection.execute(
+                text(
+                    "SELECT provider_cost_close_reason FROM managed_ingest_measurements"
+                )
+            ).scalar_one()
+            == "proof_outside_wire_bounds"
+        )

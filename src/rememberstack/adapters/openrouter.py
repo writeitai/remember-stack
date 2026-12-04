@@ -1527,9 +1527,7 @@ def explicit_unbilled_rejection(
     *, response: httpx.Response, body: dict[str, Any]
 ) -> bool:
     """A status alone cannot establish that an issued request incurred no cost."""
-    if body.get("usage") is not None or any(
-        key in body for key in ("choices", "data", "answers")
-    ):
+    if any(key in body for key in ("usage", "choices", "data", "answers")):
         return False
     error = body.get("error")
     if not isinstance(error, dict):

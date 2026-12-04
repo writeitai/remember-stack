@@ -7,7 +7,6 @@ from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import datetime
 from decimal import Decimal
-from decimal import localcontext
 import hashlib
 import json
 from uuid import UUID
@@ -113,6 +112,8 @@ class _ProviderCall:
             if current["disposition"] is not None:
                 if all(current[key] == values[key] for key in _RESULT_FIELDS):
                     return
+                if native_id_digest is not None:
+                    connection.execute(_LOCK_NATIVE, values)
                 digest = hashlib.sha256(
                     json.dumps(
                         [
@@ -227,11 +228,9 @@ class ManagedProviderDispatch:
                     "managed provider admission is unavailable"
                 )
             now = _require_running_on(connection=connection, work=self.work)
-            if self.authorization.dispatch_expires_at <= now or any(
-                not _live_application_quote(row=version, now=now)
-                for version in application_versions
-            ):
-                raise ProviderDispatchDenied("managed provider dispatch quote expired")
+            _require_current_quotes(
+                scope=self, application_versions=application_versions, now=now
+            )
             if operator or (
                 application_id is not None and len(application_versions) != 1
             ):
@@ -325,6 +324,42 @@ def operator_provider_work() -> Iterator[None]:
         yield
 
 
+class ApplicationQuoteEnded(ProviderDispatchDenied):
+    """A selected application must leave the eligible stream before another is chosen."""
+
+
+def require_current_provider_quote() -> None:
+    """Refuse an entity unit whose own quote expired while it drained the stream."""
+    scope = current_provider_dispatch()
+    if isinstance(scope, ManagedProviderDispatch) and scope.authorization is not None:
+        with scope.engine.connect() as connection:
+            _require_current_quotes(
+                scope=scope,
+                application_versions=(),
+                now=connection.execute(_NOW).scalar_one(),
+            )
+
+
+def _require_current_quotes(
+    *,
+    scope: ManagedProviderDispatch,
+    application_versions: tuple[RowMapping, ...],
+    now: datetime,
+) -> None:
+    if scope.authorization is None or scope.authorization.dispatch_expires_at <= now:
+        raise ProviderDispatchDenied("managed provider dispatch quote expired")
+    for version in application_versions:
+        authorization = ManagedDispatchAuthorization.model_validate(
+            version["v4_dispatch_authorization"]
+        )
+        if authorization.dispatch_expires_at <= now:
+            if version["version_id"] == scope.version_id:
+                raise ProviderDispatchDenied("managed provider dispatch quote expired")
+            raise ApplicationQuoteEnded(
+                "incoming application is outside an admitted quote"
+            )
+
+
 @contextmanager
 def attribute_application(*, application_id: UUID) -> Iterator[None]:
     """Carry the incoming application to Jev and Luna transport boundaries."""
@@ -344,21 +379,36 @@ def require_application_authority_on(
     """Hold the incoming source authorities through the fact publication transaction."""
     scope = current_provider_dispatch()
     if isinstance(scope, ManagedProviderDispatch):
-        _require_application_on(
+        versions = _require_application_on(
             connection=connection, scope=scope, application_id=application_id
         )
+        now = _require_running_on(connection=connection, work=scope.work)
+        _require_current_quotes(scope=scope, application_versions=versions, now=now)
 
 
 def _require_application_on(
     *, connection: Connection, scope: ManagedProviderDispatch, application_id: UUID
 ) -> tuple[RowMapping, ...]:
+    # New memberships take a foreign-key lock on the application row.
+    # Hold the row through issuer validation and result publication.
+    if (
+        connection.execute(
+            _LOCK_APPLICATION,
+            {
+                "deployment_id": scope.work.deployment_id,
+                "application_id": application_id,
+            },
+        ).scalar_one_or_none()
+        is None
+    ):
+        raise ApplicationQuoteEnded("incoming application was already retired")
     versions = _application_versions_on(
         connection=connection,
         deployment_id=scope.work.deployment_id,
         application_id=application_id,
     )
     if not versions:
-        raise ProviderDispatchDenied("managed application lacks an admitted source")
+        raise ApplicationQuoteEnded("incoming application lacks an admitted source")
     guarded = sorted(set((*versions, scope.version_id)))
     rows = (
         connection.execute(
@@ -369,33 +419,41 @@ def _require_application_on(
         .all()
     )
     now = connection.execute(_NOW).scalar_one()
-    if len(rows) != len(guarded):
-        raise ProviderDispatchDenied("managed application lacks its admitted sources")
+    available = {row["version_id"] for row in rows}
+    if scope.version_id not in available:
+        raise ProviderDispatchDenied("managed application lacks its worker admission")
+    if available != set(guarded):
+        raise ApplicationQuoteEnded("incoming application lacks an admitted source")
     for row in rows:
+        raw_authorization = row["v4_dispatch_authorization"]
+        authorization = (
+            ManagedDispatchAuthorization.model_validate(raw_authorization)
+            if raw_authorization is not None
+            else None
+        )
         if (
             row["delivery_state"] != "accepted"
-            or row["v4_dispatch_authorization"] is None
+            or authorization is None
+            or authorization.dispatch_expires_at <= now
             or row["provider_cost_closed_at"] is not None
-            or row["provider_dispatch_profile"] not in (None, scope.dispatch_profile)
             or row["version_status"] in {"deleted", "failed"}
-            or not _live_application_quote(row=row, now=now)
             or _has_outcome(connection=connection, measurement_id=row["measurement_id"])
         ):
+            if row["version_id"] != scope.version_id:
+                raise ApplicationQuoteEnded(
+                    "incoming application is outside an admitted quote"
+                )
             raise ProviderDispatchDenied(
                 "managed application is outside an admitted quote"
             )
+        measurement = ManagedIngestMeasurementV4.model_validate(row["v4_measurement"])
+        if authorization.measurement_digest != v4_receipt_digest(
+            receipt=measurement
+        ) or row["provider_dispatch_profile"] not in (None, scope.dispatch_profile):
+            raise ProviderDispatchDenied(
+                "managed application admission does not match the quote"
+            )
     return tuple(row for row in rows if row["version_id"] in versions)
-
-
-def _live_application_quote(*, row: RowMapping, now: datetime) -> bool:
-    authorization = ManagedDispatchAuthorization.model_validate(
-        row["v4_dispatch_authorization"]
-    )
-    measurement = ManagedIngestMeasurementV4.model_validate(row["v4_measurement"])
-    return (
-        authorization.dispatch_expires_at > now
-        and authorization.measurement_digest == v4_receipt_digest(receipt=measurement)
-    )
 
 
 def _require_running_on(*, connection: Connection, work: ClaimedWork) -> datetime:
@@ -627,8 +685,9 @@ def seal_provider_cost_on(
         )
         return
     charged = [row for row in rows if row["disposition"] == "cost"]
-    with localcontext(prec=90):
-        total = sum((row["cost_usd"] for row in charged), Decimal(0))
+    total = connection.execute(
+        _EXACT_TOTAL, {"measurement_id": measurement_id}
+    ).scalar_one()
     ledger_bytes = json.dumps(
         [
             dict(
@@ -705,6 +764,11 @@ def _has_outcome(*, connection: Connection, measurement_id: UUID) -> bool:
 
 
 _NOW = text("SELECT clock_timestamp()")
+_LOCK_APPLICATION = text("""
+    SELECT application_id FROM fact_applications
+    WHERE deployment_id = :deployment_id AND application_id = :application_id AND applied_at IS NULL
+    FOR UPDATE
+""")
 _LOCK_APPLICATION_MEASUREMENTS = text("""
     SELECT m.measurement_id, m.version_id, m.delivery_state, m.v4_dispatch_authorization,
            m.v4_measurement, m.provider_cost_tariffs, m.provider_cost_closed_at,
@@ -771,7 +835,18 @@ _HAS_CONFLICT = text("""
       JOIN managed_provider_calls conflict USING (provider, native_id_digest)
       WHERE call.measurement_id = :measurement_id AND call.disposition = 'cost'
         AND conflict.disposition = 'conflict'
+      UNION ALL
+      SELECT 1 FROM managed_provider_calls call
+      JOIN managed_provider_cost_conflicts conflict USING (native_id_digest)
+      JOIN managed_provider_calls origin ON origin.slot_id = conflict.slot_id
+      WHERE call.measurement_id = :measurement_id AND call.disposition = 'cost'
+        AND call.provider = origin.provider
     )
+""")
+_EXACT_TOTAL = text("""
+    SELECT COALESCE(sum(cost_usd), 0)
+    FROM managed_provider_calls
+    WHERE measurement_id = :measurement_id AND disposition = 'cost'
 """)
 _LOCK_CLOSED_NATIVE_IDENTITIES = text("""
     SELECT pg_advisory_xact_lock(identity)

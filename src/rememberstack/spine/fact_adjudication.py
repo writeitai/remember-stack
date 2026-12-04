@@ -47,8 +47,10 @@ from rememberstack.spine.period_adjudication import share_period_fence_on
 from rememberstack.spine.period_adjudication import store_period_bases_on
 from rememberstack.spine.period_adjudication import verified_period_bases_on
 from rememberstack.spine.period_adjudication import watch_periods_on
+from rememberstack.spine.provider_cost import ApplicationQuoteEnded
 from rememberstack.spine.provider_cost import attribute_application
 from rememberstack.spine.provider_cost import require_application_authority_on
+from rememberstack.spine.provider_cost import require_current_provider_quote
 
 _logger = logging.getLogger(__name__)
 
@@ -307,33 +309,43 @@ class FactAdjudicator:
                 deployment_id=deployment_id, subject_entity_id=subject_entity_id
             )
             if prepared is None:
+                require_current_provider_quote()
                 return tuple(results)
-            if prepared.decision is None:
-                presentation, mapping = project_concise_inputs(snapshot=prepared.inputs)
-                adjudicate = (
-                    self._adjudicate_jev
-                    if self._settings.engine == "jev"
-                    else self._adjudicate_prompt
-                )
-                with attribute_application(application_id=prepared.application_id):
-                    decision = adjudicate(
-                        prepared=prepared,
-                        presentation=presentation,
-                        mapping=mapping,
-                        meter=meter,
-                        call_key=call_key,
+            try:
+                if prepared.decision is None:
+                    presentation, mapping = project_concise_inputs(
+                        snapshot=prepared.inputs
                     )
-                published = self._catalog.publish_decision(
-                    deployment_id=deployment_id, prepared=prepared, decision=decision
+                    adjudicate = (
+                        self._adjudicate_jev
+                        if self._settings.engine == "jev"
+                        else self._adjudicate_prompt
+                    )
+                    with attribute_application(application_id=prepared.application_id):
+                        decision = adjudicate(
+                            prepared=prepared,
+                            presentation=presentation,
+                            mapping=mapping,
+                            meter=meter,
+                            call_key=call_key,
+                        )
+                    published = self._catalog.publish_decision(
+                        deployment_id=deployment_id,
+                        prepared=prepared,
+                        decision=decision,
+                    )
+                    if not published:
+                        continue
+                result = self.apply(
+                    deployment_id=deployment_id,
+                    subject_entity_id=subject_entity_id,
+                    application_id=prepared.application_id,
+                    lane=lane,
                 )
-                if not published:
-                    continue
-            result = self.apply(
-                deployment_id=deployment_id,
-                subject_entity_id=subject_entity_id,
-                application_id=prepared.application_id,
-                lane=lane,
-            )
+            except (
+                ApplicationQuoteEnded
+            ):  # error-contract: expected retired stream head
+                continue
             if result is not None:
                 results.append(UUID(result["fact_id"]))
 

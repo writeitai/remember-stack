@@ -54,6 +54,7 @@ from rememberstack.spine.fact_adjudication import RELATION_APPLICATION_VERSION
 from rememberstack.spine.fact_catalog import FactCatalog
 from rememberstack.spine.fact_catalog import OTHER_PREDICATE_GRAMMAR
 from rememberstack.spine.provider_cost import operator_provider_work
+from rememberstack.spine.provider_cost import require_current_provider_quote
 from rememberstack.spine.resolver import CascadeResolver
 from rememberstack.spine.supersession import SupersessionAdjudicator
 from rememberstack.workers.base import ClaimNormalizeBarrier
@@ -652,6 +653,7 @@ class AdjudicateObservationsHandler:
                 ),
                 call_key=profile_call_key,
             )
+        require_current_provider_quote()
         raw_doc_id = unit.get("doc_id")
         doc_id = UUID(str(raw_doc_id)) if raw_doc_id is not None else None
         membership_hash = unit.get("content_hash")

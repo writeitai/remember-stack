@@ -84,6 +84,9 @@ def upgrade() -> None:
         observed_at timestamptz NOT NULL DEFAULT clock_timestamp(),
         PRIMARY KEY (slot_id, evidence_digest)
       );
+      CREATE INDEX ix_managed_provider_cost_conflicts_native
+        ON managed_provider_cost_conflicts (native_id_digest)
+        WHERE native_id_digest IS NOT NULL;
       CREATE TABLE managed_provider_projection_sources (
         application_id uuid PRIMARY KEY,
         measurement_id uuid NOT NULL REFERENCES managed_ingest_measurements
