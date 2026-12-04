@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import asyncio
 import base64
+from collections.abc import AsyncIterator
 from collections.abc import Iterator
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
@@ -40,6 +42,7 @@ from rememberstack.adapters.converters.pdf import PdfConverter
 from rememberstack.adapters.openrouter import OpenRouterModelProvider
 from rememberstack.adapters.openrouter import OpenRouterSettings
 from rememberstack.adapters.selfhost import LocalFSObjectStore
+from rememberstack.adapters.selfhost.managed_metering import ControlPlaneMeterReceipts
 from rememberstack.adapters.testing import NoopCostMeter
 from rememberstack.adapters.testing import RecordingProfileRefresher
 from rememberstack.adapters.testing import RecordingTaskQueue
@@ -973,6 +976,7 @@ def test_v4_pending_quotes_match_each_exact_upload_on_both_polls(
         "rewritten_quote_expiry",
         "rewritten_quote_sequence",
         "rewritten_superseded_quote",
+        "rewritten_stale_quote",
         "legacy",
         "older_quote",
         "expired_newer_first",
@@ -1024,7 +1028,10 @@ def test_v4_parallel_replay_keeps_the_latest_verified_quote(
     monkeypatch.setattr(
         rig.receipts,
         "admit_measurement",
-        lambda *, measurement: parked(measurement=measurement, quote_id=before_id),
+        lambda *, measurement: parked(
+            measurement=measurement,
+            quote_id=after_id if reply == "rewritten_stale_quote" else before_id,
+        ),
     )
     if not reply.startswith("first_quote"):
         assert rig.meter.drain_once().measurements_parked == 1
@@ -1069,7 +1076,7 @@ def test_v4_parallel_replay_keeps_the_latest_verified_quote(
                     quote_id=before_id if reply.endswith("first") else after_id,
                     expired=reply.endswith("last"),
                 )
-            if reply == "rewritten_superseded_quote":
+            if reply in {"rewritten_superseded_quote", "rewritten_stale_quote"}:
                 previous = parked(measurement=measurement, quote_id=before_id)
                 quote = previous.pending_processing_quote
                 assert quote is not None
@@ -1095,9 +1102,11 @@ def test_v4_parallel_replay_keeps_the_latest_verified_quote(
         if reply == "expired_newer_first":
             return parked(measurement=measurement, quote_id=after_id, expired=True)
         previous = parked(measurement=measurement, quote_id=before_id)
-        if reply in {"older_quote", "expired_newer_last"} or reply.endswith(
-            "refusal_last"
-        ):
+        if reply in {
+            "older_quote",
+            "expired_newer_last",
+            "rewritten_stale_quote",
+        } or reply.endswith("refusal_last"):
             return previous
         quote = previous.pending_processing_quote
         assert quote is not None
@@ -1129,7 +1138,11 @@ def test_v4_parallel_replay_keeps_the_latest_verified_quote(
             expected = before_id
             if reply.endswith("refusal_first") or reply == "expired_newer_first":
                 expected = None
-            if reply in {"older_refusal_last", "rewritten_superseded_quote"}:
+            if reply in {
+                "older_refusal_last",
+                "rewritten_superseded_quote",
+                "rewritten_stale_quote",
+            }:
                 expected = after_id
             assert visible_quote() == expected
         finally:
@@ -1320,6 +1333,63 @@ def test_v4_forget_during_batch_selection_prevents_later_admission_send(
     [terminal] = rig.receipts.v4_outcome_attempts
     assert terminal.measurement_id == later.measurement_id
     assert terminal.reason_code == "source_forgotten"
+
+
+def test_v4_admission_deadline_cancels_stream_and_releases_source_lock(
+    database_engine: Engine, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Regular response chunks cannot keep a forgotten source locked indefinitely."""
+    rig = _rig(
+        engine=database_engine,
+        tmp_path=tmp_path,
+        scope=_V4_SCOPE,
+        routes={"text/plain": MarkdownPassthroughConverter()},
+    )
+    uploaded = rig.ingestor.ingest(
+        deployment_id=_DEPLOYMENT_ID,
+        upload=DocumentUpload(
+            filename="slow-meter.txt", mime="text/plain", content=b"pending"
+        ),
+    )
+    assert rig.convert() is RunResultOutcome.ADMISSION_PARKED
+    closed = Event()
+    exhausted = Event()
+
+    class Trickle(httpx.AsyncByteStream):
+        async def __aiter__(self) -> AsyncIterator[bytes]:
+            yield b"{"
+            for _ in range(100):
+                await asyncio.sleep(0.01)
+                yield b" "
+            exhausted.set()
+            yield b'"decision": "parked"}'
+
+        async def aclose(self) -> None:
+            closed.set()
+
+    adapter = ControlPlaneMeterReceipts(
+        base_url="https://meter.invalid/v1/meter",
+        token=SecretStr("umc_mi_test"),
+        timeout_s=0.1,
+        transport=httpx.MockTransport(
+            lambda _request: httpx.Response(200, stream=Trickle())
+        ),
+    )
+    monkeypatch.setattr(rig.receipts, "admit_measurement", adapter.admit_measurement)
+    assert rig.meter.drain_once().measurements_parked == 1
+    assert closed.is_set()
+    assert not exhausted.is_set()
+    with database_engine.begin() as connection:
+        connection.execute(
+            text(
+                "SELECT doc_id FROM documents WHERE doc_id = :doc_id FOR UPDATE NOWAIT"
+            ),
+            {"doc_id": uploaded.doc_id},
+        ).scalar_one()
+    _, created = ForgetService(
+        engine=database_engine, catalog=ForgetCatalog(engine=database_engine)
+    ).request(deployment_id=_DEPLOYMENT_ID, doc_id=uploaded.doc_id)
+    assert created
 
 
 def test_v4_terminal_reads_conversion_proof_committed_during_readiness(

@@ -422,6 +422,20 @@ class ManagedMeterCatalog:
                 if previous is None:
                     return
                 quote_sequences = previous["quote_sequences"] or {}
+                prior_issuance = None
+                if reference is not None:
+                    quote_id = str(reference.quote_id)
+                    prior_issuance = quote_sequences.get(quote_id)
+                    if prior_issuance is None:
+                        connection.execute(
+                            _REMEMBER_QUOTE_ISSUANCE,
+                            {
+                                "measurement_id": measurement_id,
+                                "quote_sequence_patch": json.dumps(
+                                    {quote_id: reference.quote_sequence}
+                                ),
+                            },
+                        )
                 if (
                     reference is not None
                     and previous["last_quote_sequence"] is not None
@@ -439,7 +453,6 @@ class ManagedMeterCatalog:
                             and quote.quote_digest == previous["pending_quote_digest"]
                             and quote.expires_at == previous["pending_quote_expires_at"]
                         )
-                    prior_issuance = quote_sequences.get(str(reference.quote_id))
                     reused_id = (
                         prior_issuance is not None
                         and reference.quote_sequence != prior_issuance
@@ -452,8 +465,6 @@ class ManagedMeterCatalog:
                         retry["reason_code"] = "quote_reference_unavailable"
                         connection.execute(_RETRY_MEASUREMENT, retry)
                         return
-                if reference is not None:
-                    quote_sequences[str(reference.quote_id)] = reference.quote_sequence
                 written = connection.execute(
                     _PARK_MEASUREMENT,
                     {
@@ -469,9 +480,6 @@ class ManagedMeterCatalog:
                         if reference is not None
                         else None,
                         "last_quote_id": reference.quote_id
-                        if reference is not None
-                        else None,
-                        "quote_sequences": json.dumps(quote_sequences)
                         if reference is not None
                         else None,
                     },
@@ -1127,6 +1135,15 @@ _LOCK_PARKED_DECISION = text(
     """
 )
 
+_REMEMBER_QUOTE_ISSUANCE = text(
+    """
+    UPDATE managed_ingest_measurements
+    SET quote_sequences = COALESCE(quote_sequences, '{}'::jsonb)
+                          || CAST(:quote_sequence_patch AS jsonb)
+    WHERE measurement_id = :measurement_id
+    """
+)
+
 _PARK_MEASUREMENT = text(
     """
     UPDATE managed_ingest_measurements
@@ -1136,7 +1153,6 @@ _PARK_MEASUREMENT = text(
         pending_quote_expires_at = CASE WHEN offer.live THEN offer.expires_at END,
         last_quote_sequence = COALESCE(CAST(:quote_sequence AS bigint), last_quote_sequence),
         last_quote_id = COALESCE(CAST(:last_quote_id AS uuid), last_quote_id),
-        quote_sequences = COALESCE(CAST(:quote_sequences AS jsonb), quote_sequences),
         delivery_attempts = delivery_attempts + 1,
         last_attempt_at = statement_timestamp(), next_attempt_at = :next_attempt_at
     FROM (
