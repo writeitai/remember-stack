@@ -21,6 +21,7 @@ from rememberstack.model.model_provider import ProviderCallUsage
 
 _MAX_READ_COST_USD = Decimal(1000)
 _MAX_READ_COST_LENGTH = 64
+_EMBEDDING_FIXED_POINT_SCALE = 128
 # Keep extra precision for intermediate sums. If exact arithmetic exceeds this
 # bound, leave the evidence unavailable instead of rounding it into a charge.
 _READ_COST_ARITHMETIC = Context(prec=2 * _MAX_READ_COST_LENGTH)
@@ -47,6 +48,7 @@ class ReadEmbeddingCost:
         """Start with no provider calls and complete evidence for zero."""
         self._lock = threading.Lock()
         self._cost_usd = Decimal(0)
+        self._embedding_cost_valid = True
         self._tokens = 0
         self._provider_cost_usd = Decimal(0)
         self._pending_calls = 0
@@ -57,9 +59,13 @@ class ReadEmbeddingCost:
     ) -> None:
         """Record legacy embedding usage, independently of transport evidence."""
         with self._lock, localcontext(_READ_COST_ARITHMETIC):
-            self._cost_usd += usage.cost_usd
+            try:
+                self._cost_usd += usage.cost_usd
+            except DecimalException:
+                self._embedding_cost_valid = False
             self._tokens += usage.tokens_in
-            self._provider_cost_valid &= transport_observed
+            if not transport_observed:
+                self._provider_cost_valid = False
 
     def issue_provider_call(self) -> ReadProviderCall:
         """Register an attempt before dispatch, including attempts that error."""
@@ -92,6 +98,24 @@ class ReadEmbeddingCost:
         """Sum of the provider-reported cost, in USD."""
         with self._lock:
             return self._cost_usd
+
+    @property
+    def embedding_cost_usd(self) -> str | None:
+        """Serialize the incumbent Decimal operand without expanding tiny exponents."""
+        with self._lock:
+            if not self._embedding_cost_valid:
+                return None
+            cost = self._cost_usd
+        if not cost.is_finite() or not 0 <= cost <= _MAX_READ_COST_USD:
+            return None
+        if cost.is_zero():
+            return "0"
+        exponent = cost.as_tuple().exponent
+        if isinstance(exponent, int) and exponent < -_EMBEDDING_FIXED_POINT_SCALE:
+            # The incumbent receiver accepts exponent notation. Preserve the
+            # amount without letting its scale determine the request size.
+            return format(cost, "e")
+        return format(cost, "f")
 
     @property
     def tokens(self) -> int:

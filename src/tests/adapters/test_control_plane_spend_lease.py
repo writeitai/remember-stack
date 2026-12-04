@@ -1288,6 +1288,42 @@ def test_undecodable_exact_accounting_does_not_break_a_usable_response() -> None
     _assert_read_wire(requests[-1], embedding="0.001", tokens=7, aggregate=None)
 
 
+@pytest.mark.parametrize(
+    ("raw", "embedding"),
+    [("0e-1000000", "0"), ("1e-1000000", "1e-1000000"), ("1e1000000", None)],
+)
+def test_extreme_embedding_exponents_do_not_expand_legacy_commits(
+    raw: str, embedding: str | None, caplog: pytest.LogCaptureFixture
+) -> None:
+    lease, requests, _ = _read_wire(meter_token=None)
+    provider = _read_openrouter(
+        lambda req: _provider_response(path=req.url.path, cost=raw, model="embed")
+    )
+    app = _guarded_app(lease=lease, ingest=_CountingIngest()).app
+    assert isinstance(app, FastAPI)
+
+    @app.post("/operations/embedding_read")
+    def embedding_read() -> dict[str, bool]:
+        provider.embed(request=EmbeddingRequest(model="embed", texts=("private",)))
+        return {"ok": True}
+
+    response = TestClient(app).post(
+        "/operations/embedding_read", headers={"Authorization": f"Bearer {_SECRET}"}
+    )
+    assert response.status_code == 200
+    if embedding is None:
+        assert len(requests) == 1
+        assert any(
+            getattr(record, "error_code", None) == "spend_lease_commit_failed"
+            for record in caplog.records
+        )
+    else:
+        reserve, commit = requests
+        assert reserve.url.path.endswith("/reserve")
+        _assert_read_wire(commit, embedding=embedding, tokens=7, aggregate=None)
+        assert len(commit.content) < 200
+
+
 def test_openrouter_embed_records_billed_cost_in_the_current_read() -> None:
     """The adapter adds each call's reported cost, even when the body is unusable."""
 

@@ -83,7 +83,10 @@ class ControlPlaneSpendLease:
         payload: dict[str, Any] = {"reservation_id": str(reservation_id)}
         meter_token = None
         if read_cost is not None:
-            payload["embedding_cost_usd"] = format(read_cost.cost_usd, "f")
+            embedding_cost = read_cost.embedding_cost_usd
+            if embedding_cost is None:
+                raise SpendLeaseUnavailable("invalid read embedding cost")
+            payload["embedding_cost_usd"] = embedding_cost
             payload["embedding_tokens"] = read_cost.tokens
             if self._read_meter_token is not None:
                 provider_cost = read_cost.provider_cost_usd
