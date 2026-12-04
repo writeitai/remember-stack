@@ -569,12 +569,12 @@ def _run_projects(args: argparse.Namespace) -> int:
         elif args.projects_command == "show":
             result = account.get_project(project_id=args.project_id)
         elif args.projects_command == "create":
-            activation = account.create_project(
+            created = account.create_project(
                 name=args.name,
                 monthly_subcap_credits=args.monthly_cap,
                 idempotency_key=args.idempotency_key,
             )
-            _print_project_activation(activation, machine=args.json)
+            _print_project_result(created, machine=args.json, require_payment=False)
             return 0
         elif args.projects_command == "set-cap":
             result = account.set_project_spend_cap(
@@ -592,14 +592,16 @@ def _run_projects(args: argparse.Namespace) -> int:
             activation = account.start_activation_checkout(
                 project_id=args.project_id, idempotency_key=args.idempotency_key
             )
-            _print_project_activation(activation, machine=args.json)
+            _print_project_result(activation, machine=args.json, require_payment=True)
             return 0
     print(json.dumps(result, indent=None if args.json else 2))
     return 0
 
 
-def _print_project_activation(result: Mapping[str, object], *, machine: bool) -> None:
-    """Report how activation was paid or hand off hosted Checkout."""
+def _print_project_result(
+    result: Mapping[str, object], *, machine: bool, require_payment: bool
+) -> None:
+    """Report the Project and any activation payment returned by its issuer."""
     if machine:
         print(json.dumps(result))
         return
@@ -613,6 +615,15 @@ def _print_project_activation(result: Mapping[str, object], *, machine: bool) ->
         raise MemoryApiError(
             status_code=200, detail="Account API returned an invalid project"
         )
+
+    heading = f"Project: {project['name']} ({project['id']})"
+    if not require_payment and {
+        "payment",
+        "requires_human_action",
+        "checkout",
+    }.isdisjoint(result):
+        print(heading)
+        return
 
     requires_human_action = result.get("requires_human_action")
     if requires_human_action is True:
@@ -641,7 +652,7 @@ def _print_project_activation(result: Mapping[str, object], *, machine: bool) ->
         )
         message = f"Project activated. Paid {source}."
 
-    print(f"Project: {project['name']} ({project['id']})")
+    print(heading)
     print(message)
 
 
