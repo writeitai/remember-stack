@@ -10,6 +10,7 @@ import pytest
 from rememberstack.adapters.openrouter import OpenRouterSettings
 from rememberstack.adapters.systemone import build_systemone_provider
 from rememberstack.adapters.typesafe import ConfigurationError
+from rememberstack.adapters.typesafe import TypeSafeProviderError
 from rememberstack.adapters.typesafe import TypeSafeSettings
 from rememberstack.adapters.typesafe import TypeSafeSystemOneClient
 from rememberstack.adapters.typesafe import TypeSafeUnavailableError
@@ -87,7 +88,7 @@ def test_openrouter_route_uses_deployment_key_and_zdr_routing() -> None:
     assert usage.cost_usd == Decimal("0.0000731")
 
 
-@pytest.mark.parametrize("conflict", ["none", "body", "headers"])
+@pytest.mark.parametrize("conflict", ["none", "body", "headers", "null"])
 def test_openrouter_jev_requires_agreeing_native_identity(
     monkeypatch: pytest.MonkeyPatch, conflict: str
 ) -> None:
@@ -102,6 +103,8 @@ def test_openrouter_jev_requires_agreeing_native_identity(
         # With no body ID, repeated disagreeing headers still cannot certify.
         if conflict == "headers":
             del body["id"]
+        if conflict == "null":
+            body["id"] = None
         header_ids = [native_id]
         if conflict == "body":
             header_ids = ["different"]
@@ -131,6 +134,38 @@ def test_openrouter_jev_requires_agreeing_native_identity(
             billable_units=None,
             serving_model="typesafe/jev-1.13-20260917",
         )
+
+
+@pytest.mark.parametrize("null_id", [False, True])
+def test_openrouter_jev_accounts_explicit_budget_rejection_without_retry(
+    monkeypatch: pytest.MonkeyPatch, null_id: bool
+) -> None:
+    call = Mock()
+    issue = Mock(return_value=call)
+    monkeypatch.setattr("rememberstack.adapters.typesafe.issue_provider_call", issue)
+
+    def rejected(_: httpx.Request) -> httpx.Response:
+        body: dict[str, object] = {
+            "error": {"code": 402, "metadata": {"reason": "in_flight_budget_exhausted"}}
+        }
+        if null_id:
+            body["id"] = None
+        return httpx.Response(
+            402, json=body, headers={"x-generation-id": "gen-rejected"}
+        )
+
+    client = _routed_client(
+        openrouter=OpenRouterSettings(api_key="project-key"),
+        transport=httpx.MockTransport(rejected),
+    )
+    try:
+        with pytest.raises(TypeSafeProviderError, match="402"):
+            client.evaluate(state={}, questions={})
+    finally:
+        client.close()
+    assert issue.call_count == 1
+    assert call.unbilled.call_count == int(not null_id)
+    call.record.assert_not_called()
 
 
 def test_openrouter_route_without_zdr_sends_no_provider_preferences() -> None:

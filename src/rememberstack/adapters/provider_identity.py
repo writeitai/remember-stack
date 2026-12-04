@@ -17,7 +17,7 @@ def native_provider_id(
     if any(not value.strip() or "," in value for value in header_values):
         return None
     identities = set(header_values)
-    if body_id is not None:
+    if "id" in body:
         if not isinstance(body_id, str) or not body_id.strip():
             return None
         identities.add(body_id)

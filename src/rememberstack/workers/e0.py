@@ -140,6 +140,8 @@ from rememberstack.model.object_store import object_store_outage_metadata
 from rememberstack.model.occurrence_provenance import (
     parse_persisted_conversion_manifest,
 )
+from rememberstack.model.provider_cost import current_provider_dispatch
+from rememberstack.model.provider_cost import ProviderDispatchDenied
 from rememberstack.ports.cost_meter import CostMeterPort
 from rememberstack.ports.model_provider import ModelProviderPort
 from rememberstack.ports.object_store import ObjectStorePort
@@ -148,6 +150,7 @@ from rememberstack.ports.object_store import StreamingReadPort
 from rememberstack.ports.purge import ObjectPurgePort
 from rememberstack.spine.document_catalog import DocumentCatalog
 from rememberstack.spine.managed_metering import AcceptedTokenMeasurement
+from rememberstack.spine.provider_cost import ManagedProviderDispatch
 from rememberstack.workers.base import AdmissionPendingError
 from rememberstack.workers.base import HandlerOutcome
 from rememberstack.workers.base import NoRouteHandlerError
@@ -1563,6 +1566,21 @@ class ConvertHandler:
             raise ConversionError("d123_dispatch_pdf_limit_mismatch")
         if authorization.dispatch_expires_at <= datetime.now(timezone.utc):
             raise ConversionError("d123_dispatch_authorization_expired")
+        if approval.cost_scoped:
+            dispatch = current_provider_dispatch()
+            if not isinstance(dispatch, ManagedProviderDispatch):
+                raise ProviderDispatchDenied(
+                    "managed conversion lacks worker dispatch custody"
+                )
+            if (
+                dispatch.authorization != authorization
+                or dispatch.measurement_id != measurement.measurement_id
+            ):
+                # A recovered convert can claim a measured version just before
+                # approval arrives. Refund the stale attempt before paid work.
+                raise AdmissionPendingError(
+                    "managed conversion approval moved during claim"
+                )
 
     def _verified_source_bytes(self, *, source: ConvertSource) -> bytes:
         """Bind local inspection and dispatch to the immutable source version."""

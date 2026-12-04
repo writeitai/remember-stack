@@ -219,25 +219,30 @@ class TypeSafeSystemOneClient(SystemOnePort):
                     f"TypeSafe request failed after {len(retry_delays)} retries: {error}"
                 ) from error
 
-            if response.status_code in (429, 500, 502, 503, 504, 529):
+            transient_status = response.status_code in (429, 500, 502, 503, 504, 529)
+            accounting_body: object = None
+            if transient_status or (call is not None and reported_cost):
                 try:
-                    rejected = (
+                    accounting_body = (
                         response.json(parse_float=Decimal) if call else response.json()
                     )
                 except ValueError:
-                    rejected = None
+                    accounting_body = None
                 if (
                     call is not None
                     and reported_cost
-                    and isinstance(rejected, dict)
-                    and explicit_unbilled_rejection(response=response, body=rejected)
+                    and isinstance(accounting_body, dict)
+                    and explicit_unbilled_rejection(
+                        response=response, body=accounting_body
+                    )
                 ):
                     call.unbilled()
-                if isinstance(rejected, dict) and any(
-                    key in rejected for key in ("answers", "usage")
+            if transient_status:
+                if isinstance(accounting_body, dict) and any(
+                    key in accounting_body for key in ("answers", "usage")
                 ):
                     usage = _typesafe_usage(
-                        body=rejected,
+                        body=accounting_body,
                         target_model=target_model,
                         elapsed_s=time.monotonic() - started_at,
                         reported_cost=reported_cost,
@@ -245,7 +250,7 @@ class TypeSafeSystemOneClient(SystemOnePort):
                     _record_cost(
                         call=call,
                         response=response,
-                        body=rejected,
+                        body=accounting_body,
                         usage=usage,
                         reported_cost=reported_cost,
                     )
@@ -255,7 +260,7 @@ class TypeSafeSystemOneClient(SystemOnePort):
                         status_code=response.status_code,
                     )
                 unavailable = response.status_code in (429, 529) and isinstance(
-                    rejected, dict
+                    accounting_body, dict
                 )
                 backup_eligible = backup_eligible and unavailable
                 error_type = (
@@ -280,11 +285,7 @@ class TypeSafeSystemOneClient(SystemOnePort):
             elapsed_s = time.monotonic() - started_at
             try:
                 data = response.json()
-                accounting = (
-                    response.json(parse_float=Decimal)
-                    if call and reported_cost
-                    else data
-                )
+                accounting = accounting_body if call and reported_cost else data
             except Exception as error:
                 raise ProviderAccountingError(
                     f"TypeSafe returned malformed JSON: {error}"

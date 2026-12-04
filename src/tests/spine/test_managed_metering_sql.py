@@ -1016,6 +1016,85 @@ def test_v4_pdf_reads_every_accepted_page_including_text_layers(
         assert cost.supplier_tariff_digests == (tariff.digest,)
 
 
+def test_pdf_approval_after_claim_refreshes_scope_before_ocr(
+    database_engine: Engine, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    calls: list[httpx.Request] = []
+
+    def ocr(request: httpx.Request) -> httpx.Response:
+        calls.append(request)
+        return httpx.Response(
+            200,
+            headers={"x-request-id": "ocr-after-admission"},
+            json={
+                "model": "mistral-ocr-fixture",
+                "usage_info": {"pages_processed": 1},
+                "pages": [{"index": 0, "markdown": "one scanned page"}],
+            },
+        )
+
+    tariff = SupplierTariff(
+        provider="mistral_ocr",
+        model="mistral-ocr-latest",
+        serving_model="mistral-ocr-fixture",
+        unit="page",
+        usd_per_unit=Decimal("0.001"),
+    )
+    rig = _rig(
+        engine=database_engine,
+        tmp_path=tmp_path,
+        scope=_V4_SCOPE.model_copy(update={"provider_cost_tariffs": (tariff,)}),
+        routes={
+            "application/pdf": PdfConverter(
+                ocr=_ocr_converter(
+                    httpx.MockTransport(ocr),
+                    managed_pdf_profile=_V4_SCOPE.pdf_token_profile,
+                )
+            )
+        },
+    )
+    version_id = rig.upload(
+        name="admission-race.pdf", mime="application/pdf", content=_pdf(pages=[None])
+    )
+    assert rig.convert() is RunResultOutcome.ADMISSION_PARKED
+    # A worker that died after measuring would leave the restored attempt
+    # claimable before the first park can be recorded.
+    with database_engine.begin() as connection:
+        connection.execute(
+            text("""
+            UPDATE processing_state SET defer_reason=NULL WHERE target_id=:version AND stage='convert'
+            """),
+            {"version": version_id},
+        )
+
+    def approve_during_claim(work: ClaimedWork):
+        before = dispatch_for_work(engine=database_engine, work=work)
+        assert before is not None
+        if before.authorization is None:
+            assert rig.meter.drain_once().measurements_accepted == 1
+        return before
+
+    monkeypatch.setattr(rig.worker, "_provider_dispatch", approve_during_claim)
+    assert rig.convert() is RunResultOutcome.ADMISSION_PARKED
+    assert calls == []
+    assert _convert_row(engine=database_engine, version_id=version_id) == {
+        "status": "pending",
+        "defer_reason": None,
+        "attempts": 0,
+    }
+    assert rig.convert() is RunResultOutcome.SUCCEEDED
+    assert len(calls) == 1
+    with database_engine.connect() as connection:
+        assert (
+            connection.execute(
+                text(
+                    "SELECT count(*) FROM managed_provider_calls WHERE disposition='cost'"
+                )
+            ).scalar_one()
+            == 1
+        )
+
+
 @pytest.mark.parametrize(
     "missing", [True, False], ids=["missing-quote", "expired-dispatch"]
 )
@@ -3402,6 +3481,23 @@ def test_reused_projection_follows_current_support_after_a_split(
             reused_version,
         }
         assert not repair.chargeable
+        with database_engine.begin() as connection:
+            connection.execute(
+                text("""
+                UPDATE managed_ingest_measurements SET v4_dispatch_authorization=jsonb_set(
+                    v4_dispatch_authorization, '{dispatch_expires_at}', to_jsonb(CAST(:expired AS text)))
+                WHERE version_id=:version
+                """),
+                {
+                    "version": source_version,
+                    "expired": (
+                        datetime.now(timezone.utc) - timedelta(minutes=1)
+                    ).isoformat(),
+                },
+            )
+        successor = dispatch_for_work(engine=database_engine, work=pending)
+        assert successor is not None and successor.version_id == reused_version
+        assert not successor.chargeable
     with database_engine.begin() as connection:
         connection.execute(
             text("""
