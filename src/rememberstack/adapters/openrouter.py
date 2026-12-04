@@ -1,5 +1,6 @@
 """The OpenRouter model-provider adapter (D63/D70): the shipped default binding."""
 
+from decimal import Decimal
 from decimal import InvalidOperation
 import hashlib
 import json
@@ -1324,7 +1325,7 @@ class OpenRouterModelProvider:
                             body=dict(body, usage=embedding_usage),
                             latency_ms=latency_ms,
                         )
-                    except ProviderAccountingError:  # error-contract: an unavailable incumbent operand cannot be sent
+                    except ProviderAccountingError:  # error-contract: expected if an incumbent operand is unavailable
                         return response
                     record_embedding_usage(usage=legacy_usage, transport_observed=True)
                     response.extensions["rememberstack.legacy_embedding_accounted"] = (
@@ -1335,7 +1336,12 @@ class OpenRouterModelProvider:
             return response
         if call is not None and native_id is not None:
             call.record(native_id=native_id, cost_usd=usage.cost_usd)
-        if read_call is not None and attestable and not wrapped_charge:
+        if (
+            read_call is not None
+            and attestable
+            and not wrapped_charge
+            and _inline_cost_agrees(raw_usage, usage.cost_usd)
+        ):
             read_call.record(cost_usd=usage.cost_usd)
         if read_embedding:
             # Paid attempts count even if the response's vector is unusable
@@ -1473,6 +1479,11 @@ def _wrapped_provider_charge(
     wrapper_names = ("error", "metadata", "raw")
     alternate_cost_fields = ("cost", "total_cost", "cost_details")
     if any(name in body for name in alternate_cost_fields):
+        return True
+    usage = body.get("usage")
+    if isinstance(usage, dict) and "total_cost" in usage:
+        # Inline usage uses `cost`. `total_cost` is authoritative on the
+        # generation lookup, not as a second price in the POST receipt.
         return True
     if isinstance(body, ProviderJsonFields) and body.ambiguous(*wrapper_names):
         return True
@@ -2217,8 +2228,8 @@ def _usage(
     try:
         return ProviderCallUsage(
             model_name=model_name,
-            tokens_in=raw["prompt_tokens"],
-            tokens_out=raw.get("completion_tokens", 0),
+            tokens_in=_provider_token_count(raw["prompt_tokens"]),
+            tokens_out=_provider_token_count(raw.get("completion_tokens", 0)),
             cost_usd=provider_decimal(str(raw["cost"])),
             latency_ms=latency_ms,
         )
@@ -2226,6 +2237,26 @@ def _usage(
         raise ProviderAccountingError(
             "OpenRouter response carries invalid usage accounting"
         ) from err
+
+
+def _provider_token_count(raw: Any) -> Any:
+    if not isinstance(raw, Decimal):
+        return raw
+    # Validate scale and size before handing an exact Decimal to the integer
+    # validator, which can expand a provider-controlled exponent.
+    if not raw.is_finite() or raw.adjusted() > 18 or raw != raw.to_integral_value():
+        raise ValueError("invalid exact provider token count")
+    return 0 if raw.is_zero() else int(raw)
+
+
+def _inline_cost_agrees(raw_usage: object, resolved_cost: Decimal) -> bool:
+    if not isinstance(raw_usage, dict) or raw_usage.get("cost") is None:
+        return True
+    try:
+        inline_cost = provider_decimal(str(raw_usage["cost"]))
+    except InvalidOperation:
+        return False
+    return inline_cost.is_finite() and inline_cost == resolved_cost
 
 
 def _generation_usage(

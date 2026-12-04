@@ -1131,6 +1131,7 @@ def test_embedding_only_wire_preserves_raw_decimal_and_replays_lost_commit() -> 
         "model",
         "output_tokens",
         "fractional_output_tokens",
+        "tiny_output_tokens",
         "cost",
     ],
 )
@@ -1157,6 +1158,11 @@ def test_read_commit_applies_duplicate_checks_to_billing_fields(
             body = body.replace(
                 '"prompt_tokens": 7',
                 '"prompt_tokens": 7, "completion_tokens": 2, "completion_tokens": 1.00000000000000001',
+            )
+        elif duplicate_field == "tiny_output_tokens":
+            body = body.replace(
+                '"prompt_tokens": 7',
+                '"prompt_tokens": 7, "completion_tokens": 1e-1000000000',
             )
         else:
             fragment = {
@@ -1441,6 +1447,7 @@ def test_read_totals_include_a_billed_attempt_with_unusable_output() -> None:
         "root_metadata_inline",
         "root_total_cost",
         "root_total_cost_inline",
+        "usage_total_cost_inline",
     ],
 )
 def test_billed_embedding_error_with_large_unused_integer_is_never_retried(
@@ -1482,6 +1489,13 @@ def test_billed_embedding_error_with_large_unused_integer_is_never_retried(
                 envelope["usage"] = usage
             if usage_location == "conflicting" or usage_location.endswith("_inline"):
                 envelope["usage"] = {"prompt_tokens": 5, "cost": "0"}
+            if usage_location == "usage_total_cost_inline":
+                metadata.pop("raw")
+                envelope["usage"] = {
+                    "prompt_tokens": 5,
+                    "cost": "0",
+                    "total_cost": "0.001",
+                }
             body = json.dumps(envelope).encode()
             return httpx.Response(
                 status, content=body[:-1] + b', "ignored": ' + b"9" * 5000 + b"}"
@@ -1593,6 +1607,47 @@ def test_read_completion_lookup_keeps_exact_usage_with_extreme_numbers(
         )
         content = content[:-1] + b', "ignored": ' + unused + b"}"
         return httpx.Response(200, content=content)
+
+    provider = _read_openrouter(handle)
+    with track_read_embedding_cost() as read:
+        result = provider.generate(
+            request=ModelRequest(model="chat", prompt="private"), response_type=_Answer
+        )
+    assert result.output.answer == "ok"
+    assert read.provider_cost_usd == expected
+
+
+@pytest.mark.parametrize(
+    ("inline_cost", "metadata_cost", "expected"),
+    [(None, "0.012", "0.012"), ("0.012", "0.012", "0.012"), ("0.012", "0", None)],
+)
+def test_recovered_completion_cost_must_agree_with_inline_price(
+    inline_cost: str | None, metadata_cost: str, expected: str | None
+) -> None:
+    def handle(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/chat/completions":
+            return httpx.Response(
+                200,
+                json={
+                    "id": "gen-read",
+                    "model": "chat",
+                    "choices": [{"message": {"content": '{"answer":"ok"}'}}],
+                    "usage": {"prompt_tokens": 3, "cost": inline_cost},
+                },
+            )
+        assert request.url.params["id"] == "gen-read"
+        return httpx.Response(
+            200,
+            json={
+                "data": {
+                    "id": "gen-read",
+                    "model": "chat",
+                    "tokens_prompt": 3,
+                    "tokens_completion": 1,
+                    "total_cost": metadata_cost,
+                }
+            },
+        )
 
     provider = _read_openrouter(handle)
     with track_read_embedding_cost() as read:
