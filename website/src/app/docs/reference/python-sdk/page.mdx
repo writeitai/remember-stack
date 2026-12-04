@@ -311,9 +311,6 @@ valid bearer key. The CLI reference explains
 [mount ticket handling](/docs/reference/cli#remember-mount-sessions).
 Typed account response dictionaries are available from `remember.account_types`.
 
-Both activation methods generate a UUID for `Idempotency-Key` unless you
-provide `idempotency_key`. Reuse it to retry the same request.
-
 The client generates an idempotency key for `create_project` unless you
 supply one. Reuse the same key on retry. An organisation owner funds the
 shared Credits wallet under **Billing** and requests deployment separately
@@ -321,6 +318,8 @@ under **Projects**. Older clients still expose `start_activation_checkout` for
 the previous paid Project activation endpoint.
 
 ```python
+from remember import Client
+
 with Client() as client:
     result = client.account.create_project(
         name="Billing migration", monthly_subcap_credits="25.00"
