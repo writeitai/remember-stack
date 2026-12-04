@@ -581,7 +581,9 @@ def _run_projects(args: argparse.Namespace) -> int:
                 project_id=args.project_id, monthly_subcap_credits=args.monthly_cap
             )
         elif args.projects_command == "quotes":
-            result = account.list_processing_quotes(project_id=args.project_id)
+            result = account.list_processing_quotes(
+                project_id=args.project_id, quote_id=args.quote_id
+            )
         elif args.projects_command == "continue-quote":
             result = account.continue_processing_quote(
                 project_id=args.project_id,
@@ -1908,6 +1910,9 @@ def _add_account_commands(commands: argparse._SubParsersAction) -> None:
         "quotes", parents=parents, help="list a project's processing quotes"
     )
     quotes.add_argument("project_id", metavar="PROJECT_ID")
+    quotes.add_argument(
+        "--quote-id", metavar="QUOTE_ID", help="look up one pending quote"
+    )
     continue_quote = project_commands.add_parser(
         "continue-quote", parents=parents, help="accept a processing quote"
     )

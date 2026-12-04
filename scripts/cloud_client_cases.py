@@ -222,6 +222,13 @@ def cloud_account_cases() -> list[tuple[str, dict[str, Any], Any, int, str]]:
             f"projects quotes {PROJECT_ID}",
         ),
         (
+            "list_processing_quotes",
+            {"project_id": PROJECT_ID, "quote_id": RECORD_ID},
+            {"quotes": [quote]},
+            200,
+            f"projects quotes {PROJECT_ID} --quote-id {RECORD_ID}",
+        ),
+        (
             "continue_processing_quote",
             {
                 "project_id": PROJECT_ID,

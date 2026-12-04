@@ -976,6 +976,7 @@ does not cover the project.
 | `remember projects set-cap PROJECT_ID (--monthly-cap CREDITS \| --clear)` | The project with its new cap or with the cap cleared. |
 | `remember projects activate PROJECT_ID [--idempotency-key KEY]` | The activation payment outcome for an unpaid project. |
 | `remember projects quotes PROJECT_ID` | Open processing quotes with their maximum charges, digests and frozen cost-plus terms when available. |
+| `remember projects quotes PROJECT_ID --quote-id QUOTE_ID` | Fetch the frozen terms for the pending quote named by one upload's polling response. |
 | `remember projects continue-quote PROJECT_ID QUOTE_ID --quote-digest DIGEST` | Accept the quoted terms. Processing starts when Credits and caps allow. |
 
 Use `account:read` for `list` and `show`. Writes require an organisation

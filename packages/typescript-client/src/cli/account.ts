@@ -58,7 +58,7 @@ export const accountCommands: Readonly<Record<string, AccountCommand>> = {
     }), machine, requirePayment: true,
   }),
   'projects quotes': async (c, a, machine) => json(await c.listProcessingQuotes({
-    projectId: a.get('project_id'),
+    projectId: a.get('project_id'), quoteId: a.get('quote_id'),
   }), machine ? undefined : 2),
   'projects continue-quote': async (c, a, machine) => json(await c.continueProcessingQuote({
     projectId: a.get('project_id'), quoteId: a.get('quote_id'), quoteDigest: a.get('quote_digest'),

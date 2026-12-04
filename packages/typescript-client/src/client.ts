@@ -640,9 +640,14 @@ export class AccountApi {
     return this.#object({method: 'GET', path: this.#spendSafetyPath(deploymentId) + '/usage', signal});
   }
 
-  /** List processing quotes for a project. */
-  async listProcessingQuotes({projectId, signal}: RequestOptions & {projectId: string}): Promise<AccountTypes.ProcessingQuoteList> {
-    return this.#object({method: 'GET', path: this.#projectPath(projectId) + '/processing-quotes', signal});
+  /** List pending processing quotes or look up one exact quote. */
+  async listProcessingQuotes({projectId, quoteId, signal}: RequestOptions & {projectId: string; quoteId?: string}): Promise<AccountTypes.ProcessingQuoteList> {
+    return this.#object({
+      method: 'GET',
+      path: this.#projectPath(projectId) + '/processing-quotes',
+      params: quoteId === undefined ? undefined : {quote_id: accountId(quoteId)},
+      signal,
+    });
   }
 
   /** Continue processing using the digest of the quoted terms. */

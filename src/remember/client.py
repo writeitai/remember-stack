@@ -2198,12 +2198,18 @@ class AccountApi:
         )
 
     def list_processing_quotes(
-        self, *, project_id: str
+        self, *, project_id: str, quote_id: str | None = None
     ) -> AccountTypes.ProcessingQuoteList:
-        """List processing quotes for a project."""
+        """List pending processing quotes or look up one exact quote."""
         return cast(
             AccountTypes.ProcessingQuoteList,
-            self._object("GET", self._project_path(project_id) + "/processing-quotes"),
+            self._object(
+                "GET",
+                self._project_path(project_id) + "/processing-quotes",
+                params={"quote_id": _account_id(quote_id)}
+                if quote_id is not None
+                else None,
+            ),
         )
 
     def continue_processing_quote(
