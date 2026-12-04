@@ -99,3 +99,42 @@ receipt digest. A matching member is storage evidence for reconciliation.
   The response limit and fixture costs are inputs to qualification ticket
   `93b08b8d-a462-4723-b6a5-09d36c1fe7ad`. UMC rating and funded provisioning
   are tracked in `45da5ae3-a6b7-4355-8de1-df48f4eb7c28`.
+
+## Closed provider cost evidence
+
+The managed worker can issue `rememberstack.processed_input_cost.v1` alongside
+a v4 receipt. The meter drain waits for acknowledgement of the ordinary v4
+outcome before it sends the canonical cost body. Both receipts refer to the
+same committed source version and outcome digest. The capture reader uses the
+ordinary receipt.
+
+The managed fleet supplies
+`REMEMBERSTACK_SELFHOST_METER_SUPPLIER_TARIFFS` as a JSON list on the v4
+producer and workers. A blank setting keeps historical metering. An empty
+list enables cost proofs for reported-USD providers. A unit tariff specifies
+`provider`, `model`, `unit` and a decimal string `usd_per_unit`. Mistral OCR
+uses `mistral_ocr` with `page`. Direct Jev uses `typesafe` with
+`input_token`. Configure the qualified serving model and tariff before
+admitting work. Each tariff's digest is the SHA-256 of compact, sorted ASCII
+JSON. The v4 processing profile includes the sorted tariff digests, and the
+local measurement retains the full tariff operands. Record the qualified
+profile and tariffs with the control-plane catalog before admitting paid
+sources. Drain prior producers before changing the fleet settings.
+
+A database slot is committed before each paid transport attempt. The slot
+retains the owning admission and lease attempt without the request content.
+A provider response can resolve it using reported USD or exact returned
+billable units and a pinned tariff. A timeout, missing native identity or
+failed accounting write leaves the slot unresolved. An unbilled slot needs
+an explicit supplier rejection. OCR page completeness and supplier-billed
+pages are checked independently, including for blank PDFs.
+
+To investigate exposure, join `managed_provider_calls` to
+`managed_ingest_measurements` and `managed_ingest_outcomes` by measurement.
+Inspect unresolved slots, late and conflicting resolutions, failed outcomes,
+and `provider_cost_close_reason`. Repeated or conflicting reports on an
+already resolved slot are recorded separately from the immutable cost
+proof. Deployment-wide work and work shared across sources remain in
+`cost_ledger`. The cost-attestation outbox records the custody acknowledgement
+or permanent rejection. The included storage capture rules classify the
+provider evidence tables as operational records.

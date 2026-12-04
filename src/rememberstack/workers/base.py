@@ -49,6 +49,8 @@ from rememberstack.model import TelemetryEvent
 from rememberstack.model import UnknownStageHandlerError
 from rememberstack.model import WorkNotRunningError
 from rememberstack.model.object_store import object_store_outage_metadata
+from rememberstack.model.provider_cost import bind_provider_dispatch
+from rememberstack.model.provider_cost import ProviderDispatchScope
 from rememberstack.ports.cost_meter import CostMeterPort
 from rememberstack.ports.queue import TaskQueuePort
 from rememberstack.ports.telemetry import TelemetryPort
@@ -424,6 +426,8 @@ class Worker:
         registry: HandlerRegistry,
         queue: TaskQueuePort | None = None,
         telemetry: TelemetryPort | None = None,
+        provider_dispatch: Callable[[ClaimedWork], ProviderDispatchScope | None]
+        | None = None,
     ) -> None:
         """Bind the runner to its ledger, handler registry, and optional queue port.
 
@@ -434,6 +438,7 @@ class Worker:
         self._registry = registry
         self._queue = queue
         self._telemetry = telemetry
+        self._provider_dispatch = provider_dispatch
 
     def run_one(
         self,
@@ -506,7 +511,13 @@ class Worker:
         meter = _LedgerCostMeter(ledger=self._ledger, work=claimed)
         failure: _HandlerFailure | AdmissionPendingError | NoRouteHandlerError
         try:
-            with _LeaseRenewal(ledger=self._ledger, work=claimed):
+            scope = (
+                self._provider_dispatch(claimed) if self._provider_dispatch else None
+            )
+            with (
+                _LeaseRenewal(ledger=self._ledger, work=claimed),
+                bind_provider_dispatch(scope=scope),
+            ):
                 outcome = handler.handle(work=claimed, meter=meter)
         except (AdmissionPendingError, NoRouteHandlerError) as error:
             failure = error

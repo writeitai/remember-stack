@@ -56,6 +56,7 @@ from rememberstack.model import ProviderCallUsage
 from rememberstack.model import SourceLocator
 from rememberstack.model import SourceMapEntry
 from rememberstack.model.metering import ManagedPdfMeterProfile
+from rememberstack.model.provider_cost import issue_provider_call
 
 MISTRAL_OCR_CONVERTER_VERSION: Final = "mistral-ocr-2026.08"
 """Pins this route's normalization behavior. The full converter version is
@@ -422,6 +423,9 @@ class MistralOcrConverter:
             "extract_footer": self._settings.extract_headers_and_footers,
             "confidence_scores_granularity": self._settings.confidence_granularity,
         }
+        call = issue_provider_call(
+            provider="mistral_ocr", model=self._settings.model, unit="page"
+        )
         try:
             response = (
                 self._bounded_pdf_response(payload=payload, pages=bounded_pdf_pages)
@@ -452,6 +456,14 @@ class MistralOcrConverter:
             if allow_empty_pages:
                 return {"pages": None}
             raise MistralOcrProviderError("mistral ocr returned a non-object JSON body")
+        if call is not None:
+            usage = decoded.get("usage_info")
+            units = usage.get("pages_processed") if isinstance(usage, dict) else None
+            native_id = decoded.get("id") or response.headers.get("x-request-id")
+            if type(units) is int and units >= 0 and isinstance(native_id, str):
+                call.record(
+                    native_id=native_id, cost_usd=Decimal(0), billable_units=units
+                )
         pages = decoded.get("pages")
         if not allow_empty_pages and (
             not isinstance(pages, list)
@@ -493,7 +505,14 @@ class MistralOcrConverter:
                         break
                     buffered.extend(chunk)
             if reason is None:
-                return httpx.Response(200, content=bytes(buffered))
+                native_id = response.headers.get("x-request-id")
+                return httpx.Response(
+                    200,
+                    content=bytes(buffered),
+                    headers={"x-request-id": native_id}
+                    if native_id is not None
+                    else None,
+                )
         elapsed_ms = int((time.monotonic() - started) * 1000)
         raise ConverterLaneError(
             reason,

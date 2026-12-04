@@ -18,6 +18,8 @@ from rememberstack.model import ProviderAccountingError
 from rememberstack.model import ProviderCallError
 from rememberstack.model import ProviderCallUsage
 from rememberstack.model import ProviderInvalidResponseError
+from rememberstack.model.provider_cost import issue_provider_call
+from rememberstack.model.provider_cost import IssuedProviderCall
 from rememberstack.ports.systemone import SystemOnePort
 
 
@@ -189,6 +191,11 @@ class TypeSafeSystemOneClient(SystemOnePort):
             if delay > 0.0:
                 time.sleep(delay)
             started_at = time.monotonic()
+            call = issue_provider_call(
+                provider="openrouter" if reported_cost else "typesafe",
+                model=target_model,
+                unit=None if reported_cost else "input_token",
+            )
             try:
                 response = self._client.post(
                     url, headers=headers, json=payload, timeout=timeout
@@ -212,7 +219,9 @@ class TypeSafeSystemOneClient(SystemOnePort):
 
             if response.status_code in (429, 500, 502, 503, 504, 529):
                 try:
-                    rejected = response.json()
+                    rejected = (
+                        response.json(parse_float=Decimal) if call else response.json()
+                    )
                 except ValueError:
                     rejected = None
                 if isinstance(rejected, dict) and any(
@@ -222,6 +231,13 @@ class TypeSafeSystemOneClient(SystemOnePort):
                         body=rejected,
                         target_model=target_model,
                         elapsed_s=time.monotonic() - started_at,
+                        reported_cost=reported_cost,
+                    )
+                    _record_cost(
+                        call=call,
+                        response=response,
+                        body=rejected,
+                        usage=usage,
                         reported_cost=reported_cost,
                     )
                     raise TypeSafeProviderError(
@@ -254,7 +270,7 @@ class TypeSafeSystemOneClient(SystemOnePort):
 
             elapsed_s = time.monotonic() - started_at
             try:
-                data = response.json()
+                data = response.json(parse_float=Decimal) if call else response.json()
             except Exception as error:
                 raise ProviderAccountingError(
                     f"TypeSafe returned malformed JSON: {error}"
@@ -264,6 +280,13 @@ class TypeSafeSystemOneClient(SystemOnePort):
                 body=data,
                 target_model=target_model,
                 elapsed_s=elapsed_s,
+                reported_cost=reported_cost,
+            )
+            _record_cost(
+                call=call,
+                response=response,
+                body=data,
+                usage=call_usage,
                 reported_cost=reported_cost,
             )
 
@@ -282,6 +305,25 @@ class TypeSafeSystemOneClient(SystemOnePort):
     def close(self) -> None:
         """Release the owned transport at process shutdown."""
         self._client.close()
+
+
+def _record_cost(
+    *,
+    call: IssuedProviderCall | None,
+    response: httpx.Response,
+    body: object,
+    usage: ProviderCallUsage,
+    reported_cost: bool,
+) -> None:
+    if call is None or not isinstance(body, Mapping):
+        return
+    identity = body.get("id") or response.headers.get("x-request-id")
+    if isinstance(identity, str) and identity.strip():
+        call.record(
+            native_id=identity,
+            cost_usd=usage.cost_usd,
+            billable_units=None if reported_cost else usage.tokens_in,
+        )
 
 
 def _typesafe_usage(
@@ -336,7 +378,7 @@ def _typesafe_usage(
 
 def _reported_cost(*, raw: object) -> Decimal:
     """Parse OpenRouter's billed ``usage.cost``; absence is an accounting gap."""
-    if isinstance(raw, bool) or not isinstance(raw, (int, float, str)):
+    if isinstance(raw, bool) or not isinstance(raw, (int, float, str, Decimal)):
         raise ProviderAccountingError("OpenRouter System One response carries no cost")
     try:
         cost = Decimal(str(raw))

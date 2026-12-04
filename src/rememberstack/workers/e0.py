@@ -1440,6 +1440,9 @@ class ConvertHandler:
                 ),
                 measured_at=datetime.now(timezone.utc),
                 identity_key=scope.identity_key,
+                provider_cost_tariffs=scope.provider_cost_tariffs
+                if token_operands is not None
+                else None,
                 token_operands=token_operands,
             ),
             deployment_id=source.deployment_id,
@@ -1455,6 +1458,7 @@ class ConvertHandler:
         source: ConvertSource,
         cost_class: CostClass,
         converter_version: str | None,
+        include_supplier_tariffs: bool = True,
     ) -> str:
         """Bind v4 dispatch to the same converter, layers and finite PDF profile."""
         layer_profile = self._catalog.processing_profile_id(
@@ -1472,6 +1476,15 @@ class ConvertHandler:
             else None,
             "tokenizer_version": TOKENIZER_VERSION,
         }
+        scope = self._meter_scope
+        if (
+            include_supplier_tariffs
+            and scope is not None
+            and scope.provider_cost_tariffs is not None
+        ):
+            pins["supplier_tariff_digests"] = sorted(
+                tariff.digest for tariff in scope.provider_cost_tariffs
+            )
         digest = hashlib.sha256(
             json.dumps(
                 pins, ensure_ascii=True, sort_keys=True, separators=(",", ":")
@@ -1504,11 +1517,15 @@ class ConvertHandler:
             or measurement.encoder_sha256 != ENCODER_SHA256
             or measurement.cost_class != cost_class_for_route(route=converter.name)
             or measurement.processing_profile_id
-            != self._processing_profile_id(
-                source=source,
-                cost_class=measurement.cost_class,
-                converter_version=converter.version,
-            )
+            not in {
+                self._processing_profile_id(
+                    source=source,
+                    cost_class=measurement.cost_class,
+                    converter_version=converter.version,
+                    include_supplier_tariffs=include_tariffs,
+                )
+                for include_tariffs in (True, False)
+            }
             or authorization.measurement_digest
             != v4_receipt_digest(receipt=measurement)
         ):

@@ -45,6 +45,7 @@ from rememberstack.model import record_embedding_usage
 from rememberstack.model import StructuredResponseModel
 from rememberstack.model.model_provider import EmbeddingRejectionCode
 from rememberstack.model.model_provider import ProviderEmbeddingInputRejected
+from rememberstack.model.provider_cost import issue_provider_call
 
 ResponseT = TypeVar("ResponseT", bound=StructuredResponseModel)
 
@@ -1213,7 +1214,33 @@ class OpenRouterModelProvider:
 
     def _post_once(self, *, path: str, payload: dict[str, object]) -> httpx.Response:
         """POST once and return the raw response for the caller to classify."""
-        return self._client.post(path, json=payload)
+        started_ns = time.monotonic_ns()
+        call = issue_provider_call(provider="openrouter", model=str(payload["model"]))
+        response = self._client.post(path, json=payload)
+        if call is None:
+            return response
+        try:
+            body = response.json(parse_float=Decimal)
+        except ValueError:
+            return response
+        if not isinstance(body, dict):
+            return response
+        if _explicit_unbilled_rejection(response=response, body=body):
+            call.unbilled()
+            return response
+        native_id = body.get("id")
+        if not isinstance(native_id, str) or not native_id.strip():
+            return response
+        if path == "/chat/completions" and response.is_success:
+            usage = self._completion_usage(body=body, started_ns=started_ns)
+        elif isinstance(body.get("usage"), dict):
+            usage = _usage(
+                body=body, latency_ms=(time.monotonic_ns() - started_ns) // 1_000_000
+            )
+        else:
+            return response
+        call.record(native_id=native_id, cost_usd=usage.cost_usd)
+        return response
 
     def _get_generation(self, *, generation_id: str) -> dict[str, Any]:
         """Fetch metadata for one already-created generation without its content."""
@@ -1471,6 +1498,31 @@ def unbilled_capacity_rejection(*, response: httpx.Response) -> bool:
         # preserve choices/usage as a strict boundary against replaying output.
         return True
     return "id" not in body and response.status_code in (429, 503)
+
+
+def _explicit_unbilled_rejection(
+    *, response: httpx.Response, body: dict[str, Any]
+) -> bool:
+    """A status alone cannot establish that an issued request incurred no cost."""
+    if any(key in body for key in ("usage", "choices", "data")):
+        return False
+    error = body.get("error")
+    if not isinstance(error, dict):
+        return False
+    metadata = error.get("metadata")
+    if (
+        response.status_code == 402
+        and isinstance(metadata, dict)
+        and metadata.get("reason") == "in_flight_budget_exhausted"
+    ):
+        return True
+    explicit_capacity = (
+        isinstance(metadata, dict)
+        and metadata.get("error_type") == "provider_unavailable"
+    ) or "flex processing is temporarily unavailable" in str(
+        error.get("message", "")
+    ).lower()
+    return explicit_capacity and unbilled_capacity_rejection(response=response)
 
 
 def _retryable_upstream_error(
@@ -1856,7 +1908,7 @@ def read_generation_metadata(
             status_code=response.status_code,
         )
     try:
-        body = response.json()
+        body = response.json(parse_float=Decimal)
     except ValueError as error:
         raise OpenRouterProviderError(
             "OpenRouter /generation returned non-JSON metadata"

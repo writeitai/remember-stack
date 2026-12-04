@@ -4,12 +4,16 @@ from __future__ import annotations
 
 import base64
 from collections.abc import Iterator
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
+from dataclasses import replace
 from datetime import datetime
 from datetime import timedelta
 from datetime import timezone
+from decimal import Decimal
 import json
 from pathlib import Path
+from threading import Barrier
 from typing import cast
 from uuid import NAMESPACE_URL
 from uuid import UUID
@@ -28,16 +32,21 @@ from sqlalchemy.engine import Engine
 from sqlalchemy.exc import DBAPIError
 
 from rememberstack.adapters.converters.pdf import PdfConverter
+from rememberstack.adapters.openrouter import OpenRouterModelProvider
+from rememberstack.adapters.openrouter import OpenRouterSettings
 from rememberstack.adapters.selfhost import LocalFSObjectStore
 from rememberstack.core import ConversionRouter
 from rememberstack.core import Converter
 from rememberstack.core import MarkdownPassthroughConverter
 from rememberstack.core.blockizer import BLOCKIZER_VERSION_07B
+from rememberstack.core.metering import canonical_cost_attestation
 from rememberstack.core.metering import normalized_character_count
 from rememberstack.core.metering import v4_receipt_digest
+from rememberstack.model import ClaimedWork
 from rememberstack.model import ConversionResult
 from rememberstack.model import DeploymentBootstrapInput
 from rememberstack.model import DocumentUpload
+from rememberstack.model import EmbeddingRequest
 from rememberstack.model import FileHints
 from rememberstack.model import ObjectKey
 from rememberstack.model import PipelineStage
@@ -56,6 +65,10 @@ from rememberstack.model.metering import MeterReceiptConflict
 from rememberstack.model.metering import MeterReceiptUnauthorized
 from rememberstack.model.metering import MeterReceiptUnavailable
 from rememberstack.model.metering import OutcomeReceipt
+from rememberstack.model.metering import ProviderCostAttestation
+from rememberstack.model.provider_cost import bind_provider_dispatch
+from rememberstack.model.provider_cost import ProviderDispatchDenied
+from rememberstack.model.provider_cost import SupplierTariff
 from rememberstack.ports.metering import MeterReceiptPort
 from rememberstack.spine import DeploymentBootstrapper
 from rememberstack.spine import DocumentCatalog
@@ -63,6 +76,7 @@ from rememberstack.spine import WorkLedger
 from rememberstack.spine import WorkLedgerSettings
 from rememberstack.spine.managed_metering import ManagedMeterCatalog
 from rememberstack.spine.managed_metering import MeterDrainResult
+from rememberstack.spine.provider_cost import dispatch_for_work
 from rememberstack.spine.readiness import PipelineReadinessCatalog
 from rememberstack.spine.settings import load_database_settings
 from rememberstack.workers import ConvertHandler
@@ -167,6 +181,9 @@ class ControlledReceipts(MeterReceiptPort):
         self.outcomes: list[ManagedDocumentVersionOutcome] = []
         self.v4_measurements: list[ManagedIngestMeasurementV4] = []
         self.v4_outcome_attempts: list[ManagedDocumentVersionOutcomeV4] = []
+        self.provider_cost_attempts: list[ProviderCostAttestation] = []
+        self.fail_cost_next: Exception | None = None
+        self.acked_outcomes: set[UUID] = set()
         self.omit_v4_proof = False
         self.expire_v4_proof = False
         self.holds: dict[UUID, tuple[UUID, UUID]] = {}
@@ -221,6 +238,14 @@ class ControlledReceipts(MeterReceiptPort):
             raise error
         if isinstance(outcome, ManagedDocumentVersionOutcome):
             self.outcomes.append(outcome)
+        self.acked_outcomes.add(outcome.measurement_id)
+
+    def acknowledge_provider_cost(self, *, evidence: ProviderCostAttestation) -> None:
+        assert evidence.measurement_id in self.acked_outcomes
+        self.provider_cost_attempts.append(evidence)
+        if self.fail_cost_next is not None:
+            error, self.fail_cost_next = self.fail_cost_next, None
+            raise error
 
 
 @pytest.fixture(scope="module")
@@ -333,6 +358,9 @@ def _due(*, engine: Engine) -> None:
         )
         connection.execute(
             text("UPDATE managed_ingest_outcomes SET next_attempt_at = NULL")
+        )
+        connection.execute(
+            text("UPDATE managed_provider_cost_attestations SET next_attempt_at = NULL")
         )
 
 
@@ -537,9 +565,18 @@ def _rig(
         meter=ManagedMeterCatalog(
             engine=engine,
             receipts=receipts,
+            cost_receipts=receipts,
             readiness=cast(PipelineReadinessCatalog, readiness),
         ),
-        worker=Worker(ledger=ledger, registry=registry),
+        worker=Worker(
+            ledger=ledger,
+            registry=registry,
+            provider_dispatch=(
+                (lambda work: dispatch_for_work(engine=engine, work=work))
+                if scope.provider_cost_tariffs is not None
+                else None
+            ),
+        ),
         ledger=ledger,
     )
 
@@ -796,6 +833,7 @@ def test_v4_migration_round_trips_v3_and_refuses_to_drop_v4(
     assert current.convert() is RunResultOutcome.ADMISSION_PARKED
     with pytest.raises(DBAPIError, match="downgrade would discard v4 meter evidence"):
         command.downgrade(config=config, revision="p9_61_0082")
+    command.upgrade(config=config, revision="head")
     assert current.meter.drain_once().measurements_accepted == 1
 
 
@@ -853,7 +891,9 @@ def test_v4_pdf_reads_every_accepted_page_including_text_layers(
         # Reverse provider order. The billing reading uses ascending page index.
         return httpx.Response(
             200,
+            headers={"x-request-id": "ocr-pdf-test"},
             json={
+                "usage_info": {"pages_processed": 3},
                 "pages": [
                     (
                         {"index": index, "markdown": body}
@@ -861,14 +901,20 @@ def test_v4_pdf_reads_every_accepted_page_including_text_layers(
                         else {"index": index}
                     )
                     for index, body in reversed(tuple(enumerate(markdown)))
-                ]
+                ],
             },
         )
 
+    tariff = SupplierTariff(
+        provider="mistral_ocr",
+        model="mistral-ocr-latest",
+        unit="page",
+        usd_per_unit=Decimal("0.00123456789"),
+    )
     rig = _rig(
         engine=database_engine,
         tmp_path=tmp_path,
-        scope=_V4_SCOPE,
+        scope=_V4_SCOPE.model_copy(update={"provider_cost_tariffs": (tariff,)}),
         routes={
             "application/pdf": PdfConverter(
                 ocr=_ocr_converter(
@@ -906,6 +952,15 @@ def test_v4_pdf_reads_every_accepted_page_including_text_layers(
     assert terminal.final_tokens == expected
     assert terminal.outcome == ("failed" if expected is None else "succeeded")
     assert terminal.completed_pages == (None if expected is None else 2)
+    if expected is None:
+        assert rig.receipts.provider_cost_attempts == []
+    else:
+        (cost,) = rig.receipts.provider_cost_attempts
+        assert cost.outcome_digest == v4_receipt_digest(receipt=terminal)
+        assert cost.measurement_digest == v4_receipt_digest(receipt=receipt)
+        assert cost.call_count == 1
+        assert cost.provider_cost_usd == "0.00370370367"
+        assert cost.supplier_tariff_digests == (tariff.digest,)
 
 
 @pytest.mark.parametrize(
@@ -1288,3 +1343,329 @@ def test_refused_and_unavailable_receipts_are_coded_and_replay_continues(
     ]
     assert errors[0].exc_info is not None
     assert isinstance(errors[0].exc_info[1], MeterReceiptUnauthorized)
+
+
+def _funded_cost_source(
+    *, engine: Engine, tmp_path: Path
+) -> tuple[Rig, UUID, ClaimedWork]:
+    rig = _rig(
+        engine=engine,
+        tmp_path=tmp_path,
+        scope=_V4_SCOPE.model_copy(update={"provider_cost_tariffs": ()}),
+        routes={"text/plain": MarkdownPassthroughConverter()},
+    )
+    version_id = rig.upload(
+        name="source.txt", mime="text/plain", content=b"a local source"
+    )
+    assert rig.convert() is RunResultOutcome.ADMISSION_PARKED
+    assert rig.meter.drain_once().measurements_accepted == 1
+    assert rig.convert() is RunResultOutcome.SUCCEEDED
+    work = rig.ledger.claim_one(
+        deployment_id=_DEPLOYMENT_ID,
+        stage=PipelineStage.STRUCTURE,
+        lane=ProcessingLane.STEADY,
+    )
+    assert isinstance(work, ClaimedWork)
+    return rig, version_id, work
+
+
+def test_cost_outbox_replays_identical_bytes_after_v4_ack(
+    database_engine: Engine, tmp_path: Path
+) -> None:
+    rig, version_id, work = _funded_cost_source(
+        engine=database_engine, tmp_path=tmp_path
+    )
+    scope = dispatch_for_work(engine=database_engine, work=work)
+    assert scope is not None
+    original = scope.issue(provider="openrouter", model="model", unit=None)
+    original.record(native_id="generation-1", cost_usd=Decimal("0.000000123456789012"))
+    original.record(native_id="generation-1", cost_usd=Decimal("0.0000001234567890120"))
+    duplicate = scope.issue(provider="openrouter", model="model", unit=None)
+    duplicate.record(native_id="generation-1", cost_usd=Decimal("0.000000123456789012"))
+    unbilled = scope.issue(provider="openrouter", model="model", unit=None)
+    unbilled.unbilled()
+    rig.ledger.complete(processing_id=work.processing_id, attempt=work.attempt)
+    rig.readiness.ready.add(version_id)
+    rig.receipts.fail_outcome_next = MeterReceiptUnavailable("drop outcome ACK")
+    _due(engine=database_engine)
+    first_delivery = rig.meter.drain_once()
+    assert (first_delivery.outcomes_created, first_delivery.costs_accepted) == (1, 0)
+    assert rig.receipts.provider_cost_attempts == []
+    rig.receipts.fail_cost_next = MeterReceiptUnavailable("drop cost ACK")
+    _due(engine=database_engine)
+    delivery = rig.meter.drain_once()
+    assert (delivery.outcomes_accepted, delivery.costs_accepted) == (1, 0)
+    _due(engine=database_engine)
+    assert rig.meter.drain_once().costs_accepted == 1
+    first, replay = rig.receipts.provider_cost_attempts
+    assert first.call_count == 1
+    assert first.provider_cost_usd == "0.000000123456789012"
+    assert first == replay
+    with database_engine.connect() as connection:
+        stored = connection.execute(
+            text("SELECT body FROM managed_provider_cost_attestations")
+        ).scalar_one()
+    assert bytes(stored) == canonical_cost_attestation(evidence=first)
+    assert {
+        v4_receipt_digest(receipt=outcome)
+        for outcome in rig.receipts.v4_outcome_attempts
+    } == {first.outcome_digest}
+    assert scope.authorization is not None
+    assert first.quote_id == scope.authorization.quote_id
+    original.record(native_id="generation-1", cost_usd=Decimal("0.01"))
+    with database_engine.connect() as connection:
+        assert (
+            connection.execute(
+                text("SELECT count(*) FROM managed_provider_cost_conflicts")
+            ).scalar_one()
+            == 1
+        )
+        assert (
+            bytes(
+                connection.execute(
+                    text("SELECT body FROM managed_provider_cost_attestations")
+                ).scalar_one()
+            )
+            == stored
+        )
+
+
+def test_zero_provider_work_and_source_reuse(
+    database_engine: Engine, tmp_path: Path
+) -> None:
+    rig, version_id, work = _funded_cost_source(
+        engine=database_engine, tmp_path=tmp_path
+    )
+    rig.ledger.complete(processing_id=work.processing_id, attempt=work.attempt)
+    rig.readiness.ready.add(version_id)
+    _due(engine=database_engine)
+    assert rig.meter.drain_once().costs_accepted == 1
+    (proof,) = rig.receipts.provider_cost_attempts
+    assert (
+        proof.call_count,
+        proof.provider_cost_usd,
+        proof.supplier_tariff_digests,
+    ) == (0, "0", ())
+    assert (
+        rig.upload(name="source.txt", mime="text/plain", content=b"a local source")
+        == version_id
+    )
+    assert rig.convert() is RunResultOutcome.NO_WORK
+    assert rig.meter.drain_once() == MeterDrainResult()
+
+
+def test_refuse_wrong_source_quote_and_attempt(
+    database_engine: Engine, tmp_path: Path
+) -> None:
+    _, _, work = _funded_cost_source(engine=database_engine, tmp_path=tmp_path)
+    with pytest.raises(ProviderDispatchDenied, match="source does not match"):
+        dispatch_for_work(
+            engine=database_engine,
+            work=work.model_copy(
+                update={"payload": {**(work.payload or {}), "version_id": str(uuid4())}}
+            ),
+        )
+    scope = dispatch_for_work(engine=database_engine, work=work)
+    assert scope is not None and scope.authorization is not None
+    wrong_quote = scope.authorization.model_copy(update={"quote_id": uuid4()})
+    for invalid in (
+        replace(scope, version_id=uuid4()),
+        replace(scope, authorization=wrong_quote),
+        replace(scope, work=work.model_copy(update={"attempt": work.attempt + 1})),
+    ):
+        with pytest.raises(ProviderDispatchDenied):
+            invalid.issue(provider="openrouter", model="model", unit=None)
+    with database_engine.connect() as connection:
+        assert (
+            connection.execute(
+                text("SELECT count(*) FROM managed_provider_calls")
+            ).scalar_one()
+            == 0
+        )
+
+
+def test_provider_cost_acquisition_and_terminal_replay_serialize(
+    database_engine: Engine, tmp_path: Path
+) -> None:
+    rig, version_id, work = _funded_cost_source(
+        engine=database_engine, tmp_path=tmp_path
+    )
+    scope = dispatch_for_work(engine=database_engine, work=work)
+    assert scope is not None
+    start = Barrier(3, timeout=10)
+    rig.readiness.ready.add(version_id)
+    _due(engine=database_engine)
+
+    def close() -> int:
+        start.wait()
+        return rig.meter.drain_once().outcomes_created
+
+    def issue() -> bool:
+        start.wait()
+        try:
+            slot = scope.issue(provider="openrouter", model="model", unit=None)
+        except ProviderDispatchDenied:
+            return False
+        slot.record(native_id="concurrent-call", cost_usd=Decimal("0.001"))
+        return True
+
+    with ThreadPoolExecutor(max_workers=3) as executor:
+        closes = (executor.submit(close), executor.submit(close))
+        acquired = executor.submit(issue).result(timeout=15)
+        assert sum(future.result(timeout=15) for future in closes) == 1
+    with pytest.raises(ProviderDispatchDenied, match="outside its admitted quote"):
+        dispatch_for_work(engine=database_engine, work=work)
+    with database_engine.connect() as connection:
+        count = connection.execute(
+            text("SELECT count(*) FROM managed_provider_calls")
+        ).scalar_one()
+        assert count == int(acquired)
+        dispositions = (
+            connection.execute(text("SELECT disposition FROM managed_provider_calls"))
+            .scalars()
+            .all()
+        )
+        proofs = (
+            connection.execute(
+                text("SELECT body FROM managed_provider_cost_attestations")
+            )
+            .scalars()
+            .all()
+        )
+    if dispositions == ["late"]:
+        assert proofs == []
+    else:
+        (raw,) = proofs
+        evidence = ProviderCostAttestation.model_validate_json(bytes(raw))
+        assert evidence.provider_cost_usd == ("0.001" if acquired else "0")
+
+
+def test_lost_cost_write_leaves_issued_slot_as_exposure(
+    database_engine: Engine, tmp_path: Path
+) -> None:
+    rig, version_id, work = _funded_cost_source(
+        engine=database_engine, tmp_path=tmp_path
+    )
+    scope = dispatch_for_work(engine=database_engine, work=work)
+    assert scope is not None
+    slot = scope.issue(provider="openrouter", model="model", unit=None)
+    with database_engine.begin() as connection:
+        connection.execute(
+            text("""
+            CREATE FUNCTION refuse_cost_write() RETURNS trigger LANGUAGE plpgsql
+            AS $$ BEGIN RAISE EXCEPTION 'synthetic lost cost write'; END $$;
+            CREATE TRIGGER lost_cost_write BEFORE UPDATE ON managed_provider_calls
+            FOR EACH ROW EXECUTE FUNCTION refuse_cost_write();
+        """)
+        )
+    try:
+        with pytest.raises(DBAPIError, match="synthetic lost cost write"):
+            slot.record(native_id="spent-but-lost", cost_usd=Decimal("0.01"))
+    finally:
+        with database_engine.begin() as connection:
+            connection.execute(
+                text("DROP TRIGGER lost_cost_write ON managed_provider_calls")
+            )
+            connection.execute(text("DROP FUNCTION refuse_cost_write()"))
+    rig.ledger.complete(processing_id=work.processing_id, attempt=work.attempt)
+    rig.readiness.ready.add(version_id)
+    _due(engine=database_engine)
+    assert rig.meter.drain_once().costs_accepted == 0
+    assert rig.receipts.provider_cost_attempts == []
+    slot.record(native_id="spent-but-lost", cost_usd=Decimal("0.01"))
+    with database_engine.connect() as connection:
+        assert (
+            connection.execute(
+                text("SELECT disposition FROM managed_provider_calls")
+            ).scalar_one()
+            == "late"
+        )
+        assert (
+            connection.execute(
+                text(
+                    "SELECT provider_cost_close_reason FROM managed_ingest_measurements"
+                )
+            ).scalar_one()
+            == "unresolved_or_conflicting_call"
+        )
+
+
+def test_provider_read_timeout_and_successful_retry_keep_both_attempts(
+    database_engine: Engine, tmp_path: Path
+) -> None:
+    rig, version_id, work = _funded_cost_source(
+        engine=database_engine, tmp_path=tmp_path
+    )
+    dispatches = 0
+
+    def handle(request: httpx.Request) -> httpx.Response:
+        nonlocal dispatches
+        dispatches += 1
+        with database_engine.connect() as connection:
+            assert (
+                connection.execute(
+                    text("SELECT count(*) FROM managed_provider_calls")
+                ).scalar_one()
+                == dispatches
+            )
+        if dispatches == 1:
+            raise httpx.ReadTimeout("response lost after dispatch", request=request)
+        return httpx.Response(
+            200,
+            content=b'{"id":"retry-2","model":"test/embed","usage":{"prompt_tokens":1,'
+            b'"cost":0.001234567890123456},"data":[{"embedding":[1,2],"index":0}]}',
+        )
+
+    provider = OpenRouterModelProvider(settings=OpenRouterSettings(api_key="test-key"))
+    request = EmbeddingRequest(model="test/embed", texts=("test",), dimensions=2)
+    first_scope = dispatch_for_work(engine=database_engine, work=work)
+    assert first_scope is not None
+    with httpx.Client(
+        base_url="https://test.invalid", transport=httpx.MockTransport(handle)
+    ) as client:
+        provider._client = client  # noqa: SLF001 - exercise the actual HTTP dispatch
+        with (
+            bind_provider_dispatch(scope=first_scope),
+            pytest.raises(httpx.ReadTimeout),
+        ):
+            provider.embed(request=request)
+        assert (
+            rig.ledger.fail(
+                processing_id=work.processing_id,
+                attempt=work.attempt,
+                error="timeout",
+                retryable=True,
+            )
+            is not None
+        )
+        with database_engine.begin() as connection:
+            connection.execute(
+                text(
+                    "UPDATE processing_state SET not_before = now() WHERE processing_id = :id"
+                ),
+                {"id": work.processing_id},
+            )
+        retry = rig.ledger.claim_one(
+            deployment_id=_DEPLOYMENT_ID,
+            stage=PipelineStage.STRUCTURE,
+            lane=ProcessingLane.STEADY,
+        )
+        assert isinstance(retry, ClaimedWork) and retry.attempt == work.attempt + 1
+        retry_scope = dispatch_for_work(engine=database_engine, work=retry)
+        assert retry_scope is not None
+        with bind_provider_dispatch(scope=retry_scope):
+            assert provider.embed(request=request).vectors == ((1.0, 2.0),)
+    rig.ledger.complete(processing_id=retry.processing_id, attempt=retry.attempt)
+    rig.readiness.ready.add(version_id)
+    _due(engine=database_engine)
+    assert rig.meter.drain_once().costs_accepted == 0
+    assert rig.receipts.provider_cost_attempts == []
+    with database_engine.connect() as connection:
+        assert connection.execute(
+            text("""
+            SELECT attempt, disposition, cost_usd FROM managed_provider_calls ORDER BY attempt
+        """)
+        ).all() == [
+            (work.attempt, None, None),
+            (retry.attempt, "cost", Decimal("0.001234567890123456")),
+        ]

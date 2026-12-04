@@ -19,6 +19,8 @@ from pydantic import Field
 from pydantic import model_validator
 from pydantic import SecretStr
 
+from rememberstack.model.provider_cost import SupplierTariff
+
 METER_MEASUREMENT_V4 = "rememberstack.ingest_measurement.v4"
 METER_OUTCOME_V4 = "rememberstack.document_version_outcome.v4"
 METER_COST_V1 = "rememberstack.processed_input_cost.v1"
@@ -287,6 +289,7 @@ class ManagedMeasurementDraft(BaseModel):
     measured_at: datetime
     identity_key: SecretStr = Field(exclude=True)
     token_operands: ManagedTokenOperands | None = None
+    provider_cost_tariffs: tuple[SupplierTariff, ...] | None = None
 
 
 class ManagedPdfMeterProfile(BaseModel):
@@ -309,6 +312,7 @@ class ManagedMeterScope(BaseModel):
     project_id: UUID
     identity_key: SecretStr
     pdf_token_profile: ManagedPdfMeterProfile | None = None
+    provider_cost_tariffs: tuple[SupplierTariff, ...] | None = None
 
 
 class ManagedDispatchAuthorization(BaseModel):

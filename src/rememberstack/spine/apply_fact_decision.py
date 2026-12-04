@@ -17,7 +17,9 @@ from rememberstack.model import ProcessingLane
 from rememberstack.model.claims import ClaimValidPrecision
 from rememberstack.model.fact_application import FactApplicationDecision
 from rememberstack.model.fact_windows import FactWindow
+from rememberstack.model.provider_cost import has_provider_dispatch_scope
 from rememberstack.spine.fact_applications import canonical_json
+from rememberstack.spine.provider_cost import bind_projection_source_on
 
 
 def _uuid(value: object) -> UUID:
@@ -346,6 +348,12 @@ def apply_fact_decision(
                 "consumed_claim_ids": sorted(claims),
                 "related_fact_id": target if fact_id != target else None,
             },
+        )
+    if has_provider_dispatch_scope():
+        bind_projection_source_on(
+            connection=connection,
+            deployment_id=deployment_id,
+            application_id=application_id,
         )
     connection.execute(
         text(
