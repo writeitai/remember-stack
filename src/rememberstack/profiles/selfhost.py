@@ -284,6 +284,7 @@ class SelfHostSettings(BaseSettings):
     api_admission_deployment_per_minute: int = Field(default=0, ge=0)
     api_admission_deployment_in_flight: int = Field(default=0, ge=0)
     spend_lease_url: str | None = None
+    read_provider_cost_enabled: bool = False
     meter_ingest_url: str | None = None
     meter_ingest_token: SecretStr | None = None
     meter_identity_key: SecretStr | None = None
@@ -353,6 +354,11 @@ class SelfHostSettings(BaseSettings):
             raise ValueError(
                 "managed metering requires URL, token, identity key, org_id, "
                 "and project_id"
+            )
+        if self.read_provider_cost_enabled and not (self.spend_lease_url and token):
+            raise ValueError(
+                "read_provider_cost_enabled requires the spend lease URL and"
+                " deployment meter credentials"
             )
         if self.require_metering and not all(value is not None for value in values):
             raise ValueError(
@@ -708,7 +714,12 @@ def resolve_selfhost_spend_lease(
         raise RuntimeError(
             "REMEMBERSTACK_SELFHOST_SPEND_LEASE_URL must be an absolute http(s) URL"
         )
-    return ControlPlaneSpendLease(base_url=url)
+    return ControlPlaneSpendLease(
+        base_url=url,
+        read_meter_token=(
+            settings.meter_ingest_token if settings.read_provider_cost_enabled else None
+        ),
+    )
 
 
 class SentrySettings(BaseSettings):
@@ -1459,6 +1470,12 @@ class SelfHostProfile:
         from rememberstack.surfaces.direct_admission import AdmissionLimits
         from rememberstack.surfaces.direct_admission import DirectPathAdmission
 
+        if self._settings.read_provider_cost_enabled and not isinstance(
+            self._model_provider, OpenRouterModelProvider
+        ):
+            raise ConfigurationError(
+                "read provider cost requires an instrumented OpenRouter binding"
+            )
         trust = resolve_selfhost_perimeter_trust(
             settings=self._settings, store=PerimeterStateCatalog(engine=self._engine)
         )

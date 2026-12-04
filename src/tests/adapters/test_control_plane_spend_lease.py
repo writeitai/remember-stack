@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+from collections.abc import Callable
 from datetime import datetime
 from datetime import UTC
 from decimal import Decimal
@@ -16,7 +17,9 @@ from uuid import uuid4
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 import httpx
+from pydantic import BaseModel
 from pydantic import SecretStr
+from pydantic import ValidationError
 import pytest
 from sqlalchemy import create_engine
 
@@ -33,6 +36,7 @@ from rememberstack.model import DocumentPage
 from rememberstack.model import EmbeddingRequest
 from rememberstack.model import EmbeddingResponse
 from rememberstack.model import IngestedVersion
+from rememberstack.model import ModelRequest
 from rememberstack.model import ProviderCallUsage
 from rememberstack.model import ReadEmbeddingCost
 from rememberstack.model import record_embedding_usage
@@ -49,6 +53,8 @@ from rememberstack.surfaces.query_sandbox.result import ResultLimits
 
 _DEPLOYMENT = UUID("54000000-0000-0000-0000-00000000000a")
 _SECRET = "umc_dp_test-secret-not-for-production"
+_METER_TOKEN = "umc_mi_read-fixture"
+_METER_HEADER = "X-Remember-Meter-Authorization"
 
 
 class _CountingIngest:
@@ -235,7 +241,10 @@ class _FakeOpenQuery:
 
 
 def _guarded_app(
-    *, lease: _FakeLease, ingest: _CountingIngest, open_query: object | None = None
+    *,
+    lease: _FakeLease | ControlPlaneSpendLease,
+    ingest: _CountingIngest,
+    open_query: object | None = None,
 ) -> TestClient:
     from sqlalchemy import create_engine
 
@@ -727,7 +736,9 @@ def test_failed_read_releases_without_commit() -> None:
     assert lease.releases == [lease._id]
 
 
-def _documents_app(*, lease: _FakeLease, inventory: _EmptyInventory) -> TestClient:
+def _documents_app(
+    *, lease: _FakeLease | ControlPlaneSpendLease, inventory: _EmptyInventory
+) -> TestClient:
     auth = HashedBearerAuth(
         issued_deployment_id=_DEPLOYMENT, digest=digest_bearer_secret(secret=_SECRET)
     )
@@ -853,6 +864,302 @@ def test_adapter_commit_sends_read_cost_as_plain_decimal() -> None:
         },
         {"reservation_id": str(reservation)},
     ]
+
+
+class _Answer(BaseModel):
+    answer: str
+
+
+def _read_wire(
+    *, meter_token: str | None = _METER_TOKEN, lose_first_ack: bool = False
+) -> tuple[ControlPlaneSpendLease, list[httpx.Request], dict[str, bytes]]:
+    """Lease transport with reservation replay semantics and no provider charges."""
+    requests: list[httpx.Request] = []
+    committed: dict[str, bytes] = {}
+
+    def handle(request: httpx.Request) -> httpx.Response:
+        requests.append(request)
+        if request.url.path.endswith("/reserve"):
+            return httpx.Response(200, json={"reservation_id": str(uuid4())})
+        if request.url.path.endswith("/commit"):
+            reservation = json.loads(request.content)["reservation_id"]
+            if reservation not in committed:
+                committed[reservation] = request.content
+                if lose_first_ack:
+                    raise httpx.RemoteProtocolError("fixture lost the commit response")
+            elif committed[reservation] != request.content:
+                return httpx.Response(409)
+        return httpx.Response(200, json={})
+
+    return (
+        ControlPlaneSpendLease(
+            base_url=f"https://control.test/v1/deployments/{_DEPLOYMENT}/spend",
+            read_meter_token=SecretStr(meter_token)
+            if meter_token is not None
+            else None,
+            transport=httpx.MockTransport(handle),
+        ),
+        requests,
+        committed,
+    )
+
+
+def _provider_response(
+    *, path: str, cost: str, model: str, dimensions: int = 2
+) -> httpx.Response:
+    usage: dict[str, object] = {"prompt_tokens": 7, "cost": "fixture_cost"}
+    body: dict[str, object] = {"model": model, "usage": usage}
+    if path == "/embeddings":
+        body["data"] = [{"index": 0, "embedding": [0.1] * dimensions}]
+    else:
+        usage["completion_tokens"] = 2
+        body["choices"] = [{"message": {"content": '{"answer":"ok"}'}}]
+        body["id"] = f"gen-{model}"
+    return httpx.Response(200, content=json.dumps(body).replace('"fixture_cost"', cost))
+
+
+def _read_openrouter(
+    handler: Callable[[httpx.Request], httpx.Response],
+) -> OpenRouterModelProvider:
+    provider = OpenRouterModelProvider(settings=OpenRouterSettings(api_key="fixture"))
+    provider._client.close()
+    provider._client = httpx.Client(
+        base_url="https://provider.test", transport=httpx.MockTransport(handler)
+    )
+    return provider
+
+
+def _assert_read_wire(
+    request: httpx.Request, *, embedding: str, tokens: int, aggregate: str | None
+) -> None:
+    body = json.loads(request.content)
+    UUID(body.pop("reservation_id"))
+    expected: dict[str, str | int] = {
+        "embedding_cost_usd": embedding,
+        "embedding_tokens": tokens,
+    }
+    if aggregate is not None:
+        expected["provider_cost_usd"] = aggregate
+    assert body == expected
+    assert request.headers["Authorization"] == f"Bearer {_SECRET}"
+    assert request.headers.get(_METER_HEADER) == (
+        f"Bearer {_METER_TOKEN}" if aggregate is not None else None
+    )
+
+
+def test_document_list_read_wire_emits_zero_only_when_enabled() -> None:
+    for token, expected in ((None, None), (_METER_TOKEN, "0")):
+        lease, requests, _ = _read_wire(meter_token=token)
+        response = _documents_app(lease=lease, inventory=_EmptyInventory()).get(
+            "/documents",
+            headers={
+                "Authorization": f"Bearer {_SECRET}",
+                _METER_HEADER: "Bearer client-supplied",
+            },
+        )
+        assert response.status_code == 200
+        reserve, commit = requests
+        assert _METER_HEADER not in reserve.headers
+        assert json.loads(reserve.content) == {"path_id": "search"}
+        _assert_read_wire(commit, embedding="0", tokens=0, aggregate=expected)
+
+
+def test_selfhost_read_cost_gate_requires_the_existing_meter_scope(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("REMEMBERSTACK_SELFHOST_READ_PROVIDER_COST_ENABLED", "true")
+    with pytest.raises(ValidationError, match="requires the spend lease URL"):
+        SelfHostSettings(deployment_id=_DEPLOYMENT)
+
+    settings = SelfHostSettings(
+        deployment_id=_DEPLOYMENT,
+        spend_lease_url=f"https://control.test/v1/deployments/{_DEPLOYMENT}/spend",
+        meter_ingest_url="https://meter.test/v1/meter",
+        meter_ingest_token=SecretStr(_METER_TOKEN),
+        meter_identity_key=SecretStr("umc_mik_" + "k" * 40),
+        meter_org_id=uuid4(),
+        meter_project_id=uuid4(),
+    )
+    lease = resolve_selfhost_spend_lease(settings=settings)
+    assert lease is not None
+    sent: list[httpx.Request] = []
+
+    def handle(request: httpx.Request) -> httpx.Response:
+        sent.append(request)
+        return httpx.Response(200, json={})
+
+    lease._client.close()
+    lease._client = httpx.Client(transport=httpx.MockTransport(handle))
+    lease.commit(
+        authorization=f"Bearer {_SECRET}",
+        reservation_id=uuid4(),
+        read_cost=ReadEmbeddingCost(),
+    )
+    _assert_read_wire(sent[0], embedding="0", tokens=0, aggregate="0")
+
+
+def test_embedding_only_wire_preserves_raw_decimal_and_replays_lost_commit() -> None:
+    cost = "0.000123456789012345678901234567891"
+    provider = _read_openrouter(
+        lambda req: _provider_response(
+            path=req.url.path,
+            cost=cost,
+            model="embed",
+            dimensions=json.loads(req.content)["dimensions"],
+        )
+    )
+    lease, requests, committed = _read_wire(lose_first_ack=True)
+    app = build_api(
+        engine=QueryEngine(
+            engine=create_engine("sqlite://"),
+            search_index=_NullSearch(),  # type: ignore[arg-type]
+            model_provider=provider,
+            embedding_model="embed",
+        ),
+        deployment_id=_DEPLOYMENT,
+        auth=HashedBearerAuth(
+            issued_deployment_id=_DEPLOYMENT,
+            digest=digest_bearer_secret(secret=_SECRET),
+        ),
+        spend_lease=lease,
+    )
+    response = TestClient(app).get(
+        "/search/chunks",
+        params={"query": "private text"},
+        headers={"Authorization": f"Bearer {_SECRET}"},
+    )
+    assert response.status_code == 200
+    reserve, first, second = requests
+    assert reserve.url.path.endswith("/reserve")
+    assert first.url.path.endswith("/commit")
+    _assert_read_wire(first, embedding=cost, tokens=7, aggregate=cost)
+    assert (second.content, second.headers) == (first.content, first.headers)
+    assert len(committed) == 1
+
+
+def test_multi_model_reads_keep_exact_and_separate_request_totals() -> None:
+    lease, _, committed = _read_wire()
+    barrier = threading.Barrier(2, timeout=10)
+
+    def handle(request: httpx.Request) -> httpx.Response:
+        model = json.loads(request.content)["model"]
+        return _provider_response(
+            path=request.url.path,
+            cost={
+                "embed": "0.000000000000000000000000000003",
+                "first": "0.010000000000000000000000000001",
+                "second": "0.020000000000000000000000000005",
+            }[model],
+            model=model,
+        )
+
+    provider = _read_openrouter(handle)
+    app = _guarded_app(lease=lease, ingest=_CountingIngest()).app
+    assert isinstance(app, FastAPI)
+
+    @app.post("/operations/model_read")
+    def model_read(model: str) -> dict[str, str]:
+        provider.embed(request=EmbeddingRequest(model="embed", texts=("private",)))
+        barrier.wait()
+        answer = provider.generate(
+            request=ModelRequest(model=model, prompt="private"), response_type=_Answer
+        )
+        return {"answer": answer.output.answer}
+
+    async def both() -> None:
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app), base_url="http://engine"
+        ) as client:
+            responses = await asyncio.gather(
+                *(
+                    client.post(
+                        "/operations/model_read",
+                        params={"model": model},
+                        headers={"Authorization": f"Bearer {_SECRET}"},
+                    )
+                    for model in ("first", "second")
+                )
+            )
+        assert [response.status_code for response in responses] == [200, 200]
+
+    asyncio.run(both())
+    costs = sorted(json.loads(body)["provider_cost_usd"] for body in committed.values())
+    assert costs == [
+        "0.010000000000000000000000000004",
+        "0.020000000000000000000000000008",
+    ]
+
+
+@pytest.mark.parametrize("unbilled", [True, False])
+def test_retry_requires_resolved_evidence_for_every_attempt(
+    unbilled: bool, caplog: pytest.LogCaptureFixture, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr("rememberstack.adapters.openrouter.time.sleep", lambda _: None)
+    attempts = 0
+
+    def handle(request: httpx.Request) -> httpx.Response:
+        nonlocal attempts
+        attempts += 1
+        if attempts == 1:
+            metadata = {"error_type": "provider_unavailable"} if unbilled else {}
+            return httpx.Response(
+                503, json={"error": {"code": 503, "metadata": metadata}}
+            )
+        return _provider_response(path=request.url.path, cost="0.001", model="embed")
+
+    lease, requests, _ = _read_wire()
+    provider = _read_openrouter(handle)
+    app = _guarded_app(lease=lease, ingest=_CountingIngest()).app
+    assert isinstance(app, FastAPI)
+
+    @app.post("/operations/retried_read")
+    def retried_read() -> dict[str, bool]:
+        provider.embed(request=EmbeddingRequest(model="embed", texts=("private",)))
+        return {"ok": True}
+
+    response = TestClient(app).post(
+        "/operations/retried_read", headers={"Authorization": f"Bearer {_SECRET}"}
+    )
+    assert response.status_code == 200
+    assert attempts == 2
+    _assert_read_wire(
+        requests[-1],
+        embedding="0.001",
+        tokens=7,
+        aggregate="0.001" if unbilled else None,
+    )
+    codes = {getattr(record, "error_code", None) for record in caplog.records}
+    assert ("read_provider_cost_unavailable" in codes) is not unbilled
+    assert _METER_TOKEN not in caplog.text
+
+
+def test_failed_read_and_successful_ingest_send_no_cost_or_meter_bearer() -> None:
+    lease, requests, committed = _read_wire()
+    client = _guarded_app(lease=lease, ingest=_CountingIngest())
+    headers = {"Authorization": f"Bearer {_SECRET}"}
+    assert (
+        client.post("/operations/missing", headers=headers, json={}).status_code == 404
+    )
+    assert (
+        client.post(
+            "/ingest?filename=n.txt&mime=text/plain",
+            headers=headers,
+            content=b"private",
+        ).status_code
+        == 200
+    )
+    assert [request.url.path.rsplit("/", 1)[-1] for request in requests] == [
+        "reserve",
+        "release",
+        "reserve",
+        "commit",
+    ]
+    assert all(_METER_HEADER not in request.headers for request in requests)
+    assert all(
+        set(json.loads(request.content)) == {"reservation_id"}
+        for request in (requests[1], requests[3])
+    )
+    assert len(committed) == 1
 
 
 def test_openrouter_embed_records_billed_cost_in_the_current_read() -> None:

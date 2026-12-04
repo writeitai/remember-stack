@@ -48,6 +48,7 @@ from rememberstack.model import StructuredResponseModel
 from rememberstack.model.model_provider import EmbeddingRejectionCode
 from rememberstack.model.model_provider import ProviderEmbeddingInputRejected
 from rememberstack.model.provider_cost import issue_provider_call
+from rememberstack.model.spend_lease import issue_read_provider_call
 
 ResponseT = TypeVar("ResponseT", bound=StructuredResponseModel)
 
@@ -413,7 +414,7 @@ class OpenRouterInvalidResponseError(
     """OpenRouter completed a generation without a schema-valid output."""
 
 
-class _AccountedCompletion(dict[str, Any]):
+class _AccountedResponse(dict[str, Any]):
     """Keep the original response fields and an already verified usage result."""
 
     def __init__(self, *, body: dict[str, Any], usage: ProviderCallUsage) -> None:
@@ -955,7 +956,7 @@ class OpenRouterModelProvider:
         self, *, body: dict[str, Any], started_ns: int
     ) -> ProviderCallUsage:
         """Use inline accounting, or recover it by the existing generation id."""
-        if isinstance(body, _AccountedCompletion):
+        if isinstance(body, _AccountedResponse):
             return body.usage
         try:
             return recover_completion_usage(
@@ -1087,11 +1088,15 @@ class OpenRouterModelProvider:
             )
         else:
             body = self._post(path="/embeddings", payload=payload)
-        usage = _usage(
-            body=body, latency_ms=(time.monotonic_ns() - started_ns) // 1_000_000
+        usage = (
+            body.usage
+            if isinstance(body, _AccountedResponse)
+            else _usage(
+                body=body, latency_ms=(time.monotonic_ns() - started_ns) // 1_000_000
+            )
         )
         # Billed from here on, even if the body below proves unusable.
-        record_embedding_usage(usage=usage)
+        record_embedding_usage(usage=usage, transport_observed=True)
         if hosted_passage and _has_embedding_error(body=body):
             raise _embedding_error_without_data(
                 status_code=_embedding_error_status(body=body) or 200, usage=usage
@@ -1228,8 +1233,9 @@ class OpenRouterModelProvider:
         """POST once and return the raw response for the caller to classify."""
         started_ns = time.monotonic_ns()
         call = issue_provider_call(provider="openrouter", model=str(payload["model"]))
+        read_call = issue_read_provider_call()
         response = self._client.post(path, json=payload)
-        if call is None:
+        if call is None and read_call is None:
             return response
         try:
             body = provider_accounting_json(response)
@@ -1238,19 +1244,25 @@ class OpenRouterModelProvider:
         if not isinstance(body, dict):
             return response
         if explicit_unbilled_rejection(response=response, body=body):
-            call.unbilled()
+            if call is not None:
+                call.unbilled()
+            if read_call is not None:
+                read_call.unbilled()
             return response
         native_id = native_provider_id(body=body, response=response)
-        if native_id is None:
+        if native_id is None and (
+            call is not None or "id" in body or "x-generation-id" in response.headers
+        ):
+            # A read has one local slot per attempt and can use inline usage
+            # without a native ID. If an ID was provided, it must be consistent.
             return response
         if path == "/chat/completions" and response.is_success:
             if "error" in body and _retryable_upstream_error(response=response):
                 # Retry policy can recognize a capacity error with incomplete
                 # evidence. Only definitive evidence above closes its slot.
                 return response
-            usage = self._completion_usage(
-                body=dict(body, id=native_id), started_ns=started_ns
-            )
+            accounting_body = body if native_id is None else dict(body, id=native_id)
+            usage = self._completion_usage(body=accounting_body, started_ns=started_ns)
         elif isinstance(body.get("usage"), dict):
             try:
                 usage = _usage(
@@ -1261,9 +1273,14 @@ class OpenRouterModelProvider:
                 return response
         else:
             return response
-        call.record(native_id=native_id, cost_usd=usage.cost_usd)
-        if path == "/chat/completions" and response.is_success:
-            response.extensions["rememberstack.accounted_completion"] = usage
+        if call is not None and native_id is not None:
+            call.record(native_id=native_id, cost_usd=usage.cost_usd)
+        if read_call is not None:
+            read_call.record(cost_usd=usage.cost_usd)
+        if response.is_success and (
+            path == "/chat/completions" or read_call is not None
+        ):
+            response.extensions["rememberstack.accounted_usage"] = usage
         return response
 
     def _get_generation(self, *, generation_id: str) -> dict[str, Any]:
@@ -1429,9 +1446,9 @@ def _success_body(
             provider_host=provider_host,
             status_code=response.status_code,
         )
-    usage = response.extensions.get("rememberstack.accounted_completion")
+    usage = response.extensions.get("rememberstack.accounted_usage")
     return (
-        _AccountedCompletion(body=body, usage=usage)
+        _AccountedResponse(body=body, usage=usage)
         if isinstance(usage, ProviderCallUsage)
         else body
     )
