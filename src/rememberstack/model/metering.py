@@ -8,6 +8,7 @@ text, names, hashes, or source locators through this contract.
 from __future__ import annotations
 
 from datetime import datetime
+from typing import Annotated
 from typing import Literal
 from uuid import UUID
 
@@ -20,6 +21,9 @@ from pydantic import SecretStr
 
 METER_MEASUREMENT_V4 = "rememberstack.ingest_measurement.v4"
 METER_OUTCOME_V4 = "rememberstack.document_version_outcome.v4"
+METER_COST_V1 = "rememberstack.processed_input_cost.v1"
+
+Digest = Annotated[str, Field(pattern=r"^[0-9a-f]{64}$")]
 
 CostClass = Literal["doc-text", "doc-scan", "image", "audio", "video"]
 """A processed-input cost class: what kind of work one source version needs."""
@@ -224,6 +228,44 @@ class ManagedDocumentVersionOutcomeV4(BaseModel):
 
 MeasurementReceipt = ManagedIngestMeasurement | ManagedIngestMeasurementV4
 OutcomeReceipt = ManagedDocumentVersionOutcome | ManagedDocumentVersionOutcomeV4
+
+
+class ProviderCostAttestation(BaseModel):
+    """Content-free proof of the closed provider ledger for a v4 success."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    contract_version: Literal["rememberstack.processed_input_cost.v1"] = METER_COST_V1
+    org_id: UUID
+    project_id: UUID
+    deployment_id: UUID
+    measurement_id: UUID
+    measurement_digest: Digest
+    ingest_attempt_id: str = Field(min_length=1, max_length=128)
+    quote_id: UUID
+    quote_digest: Digest
+    document_version_id: str = Field(min_length=1, max_length=128)
+    outcome_digest: Digest
+    call_count: int = Field(ge=0, le=2**31 - 1, strict=True)
+    provider_cost_usd: str = Field(
+        pattern=r"^(?:0|[1-9][0-9]{0,11})(?:\.[0-9]{0,17}[1-9])?$", max_length=31
+    )
+    supplier_tariff_digests: tuple[Digest, ...] = Field(max_length=32)
+    ledger_digest: Digest
+
+    @model_validator(mode="after")
+    def validate_closed_cost(self) -> ProviderCostAttestation:
+        """Check the closed-cost invariants shared with the receiver."""
+        if self.call_count == 0 and (
+            self.provider_cost_usd != "0" or self.supplier_tariff_digests
+        ):
+            raise ValueError("a zero-call attestation has zero cost and no tariff")
+        if (
+            tuple(sorted(set(self.supplier_tariff_digests)))
+            != self.supplier_tariff_digests
+        ):
+            raise ValueError("tariff digests must be sorted and distinct")
+        return self
 
 
 class ManagedMeasurementDraft(BaseModel):

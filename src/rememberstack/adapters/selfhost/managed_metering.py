@@ -5,6 +5,7 @@ from __future__ import annotations
 import httpx
 from pydantic import SecretStr
 
+from rememberstack.core.metering import canonical_cost_attestation
 from rememberstack.core.metering import canonical_v4_receipt_bytes
 from rememberstack.model.metering import ManagedDocumentVersionOutcome
 from rememberstack.model.metering import ManagedIngestMeasurement
@@ -14,6 +15,7 @@ from rememberstack.model.metering import MeterReceiptConflict
 from rememberstack.model.metering import MeterReceiptUnauthorized
 from rememberstack.model.metering import MeterReceiptUnavailable
 from rememberstack.model.metering import OutcomeReceipt
+from rememberstack.model.metering import ProviderCostAttestation
 
 
 class ControlPlaneMeterReceipts:
@@ -50,6 +52,15 @@ class ControlPlaneMeterReceipts:
         if body.get("acknowledged") is not True:
             raise MeterReceiptUnavailable("meter outcome returned no acknowledgement")
 
+    def acknowledge_provider_cost(self, *, evidence: ProviderCostAttestation) -> None:
+        """Post the canonical cost attestation and require a custody ACK."""
+        body = self._post_body(
+            path="/processed-input/cost-attestations",
+            content=canonical_cost_attestation(evidence=evidence),
+        )
+        if body.get("acknowledged") is not True:
+            raise MeterReceiptUnavailable("meter cost returned no acknowledgement")
+
     def _post(
         self, *, path: str, receipt: MeasurementReceipt | OutcomeReceipt
     ) -> dict[str, object]:
@@ -57,6 +68,19 @@ class ControlPlaneMeterReceipts:
         legacy = isinstance(
             receipt, (ManagedIngestMeasurement, ManagedDocumentVersionOutcome)
         )
+        return self._post_body(
+            path=path,
+            json_body=receipt.model_dump(mode="json") if legacy else None,
+            content=None if legacy else canonical_v4_receipt_bytes(receipt=receipt),
+        )
+
+    def _post_body(
+        self,
+        *,
+        path: str,
+        content: bytes | None,
+        json_body: dict[str, object] | None = None,
+    ) -> dict[str, object]:
         try:
             response = self._client.post(
                 f"{self._base_url}{path}",
@@ -64,8 +88,8 @@ class ControlPlaneMeterReceipts:
                     "Authorization": self._authorization,
                     "Content-Type": "application/json",
                 },
-                json=receipt.model_dump(mode="json") if legacy else None,
-                content=None if legacy else canonical_v4_receipt_bytes(receipt=receipt),
+                json=json_body,
+                content=content,
             )
         except (httpx.TimeoutException, httpx.HTTPError) as error:
             raise MeterReceiptUnavailable("meter ingest unavailable") from error
