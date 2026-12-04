@@ -36,7 +36,7 @@ export default {
       "create_project": {
         "arguments": "self, *, name: str, monthly_subcap_credits: str | None=None, idempotency_key: str | None=None",
         "property": false,
-        "returns": "ProjectActivationResult"
+        "returns": "ProjectCreateResult"
       },
       "get": {
         "arguments": "self, path: str, *, params: Mapping[str, str | int] | None=None",
@@ -118,6 +118,11 @@ export default {
         "property": false,
         "returns": "list[AccountTypes.StatementSummary]"
       },
+      "request_project_provisioning": {
+        "arguments": "self, *, project_id: str, idempotency_key: str | None=None",
+        "property": false,
+        "returns": "dict[str, object]"
+      },
       "revoke_key": {
         "arguments": "self, *, key_id: str",
         "property": false,
@@ -132,11 +137,6 @@ export default {
         "arguments": "self, *, project_id: str, monthly_subcap_credits: str | None",
         "property": false,
         "returns": "dict[str, object]"
-      },
-      "start_activation_checkout": {
-        "arguments": "self, *, project_id: str, idempotency_key: str | None=None",
-        "property": false,
-        "returns": "ProjectActivationResult"
       },
       "whoami": {
         "arguments": "self",
@@ -510,8 +510,7 @@ export default {
     "PipelineStageReadiness",
     "ProcessingLayer",
     "ProcessingLayerStates",
-    "ProjectActivationCheckout",
-    "ProjectActivationResult",
+    "ProjectCreateResult",
     "ProjectResolutionError",
     "QueryResultDict",
     "RateLimited",

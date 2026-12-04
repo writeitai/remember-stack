@@ -1,17 +1,18 @@
 export const metadata = {
   title: "Set up a Project from your agent",
-  description: "Use the remember CLI to create and activate a project with a spend cap and issue a project-scoped memory key.",
+  description: "Use the remember CLI to create and provision a project with a spend cap and issue a project-scoped memory key.",
 };
 
 # Set up a Project from your agent
 
 <AppliesTo products={["remember.dev"]} />
 
-Your agent can create and activate a project, set its monthly cap and issue
-a memory key using the `remember` CLI. A person approves sign-in. Your agent
-normally completes activation using the organisation's credit balance or
-saved card. To add a project, you need an organisation owner, active billing,
-a paid Default project activation and a free project slot.
+Your agent can create a project, request setup using the organisation's
+wallet, set a monthly cap, and issue a memory key using the `remember` CLI.
+A person approves sign-in. You need an owner credential and an available
+project slot. Fund the organisation's wallet in Billing before setup. An
+eligible organisation can claim [start Credits](/docs/cloud/pricing#credits)
+by saving a card without making a purchase.
 
 ## Sign in and create the project
 
@@ -27,12 +28,16 @@ or substitute `uvx remember` for `remember`. Both accept the same flags.
 
 Use the [Quickstart](/docs/start/quickstart) to initialise the SDK client.
 For curl, set `REMEMBER_API_KEY` to an organisation-wide key with the
-permissions below and set `ORG_ID` to its organisation ID. Generate a new
-UUID in `IDEMPOTENCY_KEY` for each create or activation attempt and reuse
-it when retrying that same request.
+permissions below and set `ORG_ID` to its organisation ID. Generate and retain a distinct UUID for each operation before sending it.
+Use `CREATE_KEY` for creation and `PROVISION_KEY` for setup.
+Reuse the same value to retry an operation. In the SDK examples, pass those
+saved values as `create_key` and `provision_key` in Python or `createKey`
+and `provisionKey` in TypeScript.
 
 ```bash
 remember login
+export CREATE_KEY="$(uuidgen)"
+export PROVISION_KEY="$(uuidgen)"
 ```
 
 On the approval page, choose organisation-wide project coverage so the key
@@ -46,7 +51,8 @@ Both switches are required when creating a project with a cap.
 <ClientTab client="cli">
 
 ```bash
-remember projects create --name "Billing migration" --monthly-cap 25.00
+remember projects create --name "Billing migration" --monthly-cap 25.00 \
+  --idempotency-key "$CREATE_KEY"
 ```
 
 </ClientTab>
@@ -55,9 +61,10 @@ remember projects create --name "Billing migration" --monthly-cap 25.00
 
 ```python
 result = client.account.create_project(
-    name="Billing migration", monthly_subcap_credits="25.00"
+    name="Billing migration", monthly_subcap_credits="25.00", idempotency_key=create_key
 )
-print(result["project"])
+project_id = str(result["project"]["id"])
+print(project_id)
 ```
 
 </ClientTab>
@@ -65,11 +72,13 @@ print(result["project"])
 <ClientTab client="typescript">
 
 ```typescript
-const result = await client.account.createProject({
+const created = await client.account.createProject({
   name: 'Billing migration',
   monthlySubcapCredits: '25.00',
+  idempotencyKey: createKey,
 });
-console.log(result.project);
+const projectId = String(created.project.id);
+console.log(projectId);
 ```
 
 </ClientTab>
@@ -79,7 +88,7 @@ console.log(result.project);
 ```bash
 curl -fsS "https://remember.dev/app/api/v1/orgs/$ORG_ID/projects" \
   -H "Authorization: Bearer $REMEMBER_API_KEY" \
-  -H "Idempotency-Key: $IDEMPOTENCY_KEY" \
+  -H "Idempotency-Key: $CREATE_KEY" \
   -H 'Content-Type: application/json' \
   -d '{"name": "Billing migration", "monthly_subcap_credits": "25.00"}'
 ```
@@ -90,22 +99,18 @@ curl -fsS "https://remember.dev/app/api/v1/orgs/$ORG_ID/projects" \
 
 The response identifies the new project. Use its ID as `PROJECT_ID` below.
 
-## Check activation
+## Request Project setup
 
-When `create` pays from the credit balance or saved card, it reports the
-payment method and remember.dev starts provisioning immediately. If the
-organisation has neither enough credits nor a saved card, `create` prints a
-Checkout URL. Give the URL to a person to open in a browser and complete
-payment.
-
-Use `activate` to retry payment for a project that's still unpaid.
+Request setup after the wallet has enough Credits and the organisation
+and project spending caps allow it. Retry an uncertain request with the
+same idempotency key.
 
 <ClientTabs>
 
 <ClientTab client="cli">
 
 ```bash
-remember projects activate "$PROJECT_ID"
+remember projects provision "$PROJECT_ID" --idempotency-key "$PROVISION_KEY"
 ```
 
 </ClientTab>
@@ -113,10 +118,10 @@ remember projects activate "$PROJECT_ID"
 <ClientTab client="python">
 
 ```python
-result = client.account.start_activation_checkout(project_id="PROJECT_ID")
-checkout = result.get("checkout")
-if checkout is not None:
-    print(checkout["url"])
+result = client.account.request_project_provisioning(
+    project_id=project_id, idempotency_key=provision_key
+)
+print(result)
 ```
 
 </ClientTab>
@@ -124,8 +129,11 @@ if checkout is not None:
 <ClientTab client="typescript">
 
 ```typescript
-const result = await client.account.startActivationCheckout({ projectId: 'PROJECT_ID' });
-if (result.checkout) console.log(result.checkout.url);
+const setup = await client.account.requestProjectProvisioning({
+  projectId,
+  idempotencyKey: provisionKey,
+});
+console.log(setup);
 ```
 
 </ClientTab>
@@ -133,17 +141,17 @@ if (result.checkout) console.log(result.checkout.url);
 <ClientTab client="curl">
 
 ```bash
-curl -fsS -X POST "https://remember.dev/app/api/v1/orgs/$ORG_ID/projects/$PROJECT_ID/activation-checkout" \
+curl -fsS -X POST "https://remember.dev/app/api/v1/orgs/$ORG_ID/projects/$PROJECT_ID/provision" \
   -H "Authorization: Bearer $REMEMBER_API_KEY" \
-  -H "Idempotency-Key: $IDEMPOTENCY_KEY"
+  -H "Idempotency-Key: $PROVISION_KEY"
 ```
 
 </ClientTab>
 
 </ClientTabs>
 
-If `activate` prints a new Checkout URL, it replaces the previous unpaid
-link. After payment, use `show` to check `activation_state` and `deployment`.
+Use `show` to check the project's status and deployment. Continue when the
+project is ready.
 
 <ClientTabs>
 
@@ -158,7 +166,7 @@ remember projects show "$PROJECT_ID"
 <ClientTab client="python">
 
 ```python
-print(client.account.get_project(project_id="PROJECT_ID"))
+print(client.account.get_project(project_id=project_id))
 ```
 
 </ClientTab>
@@ -166,7 +174,7 @@ print(client.account.get_project(project_id="PROJECT_ID"))
 <ClientTab client="typescript">
 
 ```typescript
-console.log(await client.account.getProject({ projectId: 'PROJECT_ID' }));
+console.log(await client.account.getProject({ projectId }));
 ```
 
 </ClientTab>
@@ -210,12 +218,12 @@ from remember import Client
 
 key = client.account.create_key(
     name="Billing migration memory",
-    projects=["PROJECT_ID"],
+    projects=[project_id],
     permissions=["memory:read", "memory:write"],
-    default_project_id="PROJECT_ID",
+    default_project_id=project_id,
     lifetime_days=30,
 )
-with Client(api_key=key["key"], project="PROJECT_ID") as memory:
+with Client(api_key=key["key"], project=project_id) as memory:
     memory.ingest("billing-migration.md")
 ```
 
@@ -228,12 +236,12 @@ import { Client } from '@rememberdev/client';
 
 const key = await client.account.createKey({
   name: 'Billing migration memory',
-  projects: ['PROJECT_ID'],
+  projects: [projectId],
   permissions: ['memory:read', 'memory:write'],
-  defaultProjectId: 'PROJECT_ID',
+  defaultProjectId: projectId,
   lifetimeDays: 30,
 });
-const memory = new Client({ apiKey: String(key.key), project: 'PROJECT_ID' });
+const memory = new Client({ apiKey: String(key.key), project: projectId });
 await memory.ingestFile({ filePath: 'billing-migration.md' });
 ```
 

@@ -46,38 +46,23 @@ from the first name, which never changes.
 ### The Default project
 
 Signing up creates one project called **Default**. It has no deployment
-yet. Your organisation's first credit purchase activates it: once Stripe
-confirms the payment, remember.dev creates the Default project's
-deployment. Nothing else creates the first deployment.
+yet. An owner can request setup when the organisation's wallet and spending caps
+cover it.
 
 ### Creating another project
 
-An owner can create another project from **Projects** in the console.
+An owner can allocate another Project from **Projects** in the console when
+an organisation slot is available. The project appears in the list. Setup
+is a separate step funded by the same organisation wallet.
 
-1. You name the project and choose **Create and activate**.
-2. remember.dev reserves a project slot and opens a Stripe Checkout for the
-   activation purchase.
-3. When Stripe confirms the payment, the credits go into the organisation's
-   balance and remember.dev creates this project's deployment.
+An agent can use `remember projects create` followed by
+`remember projects provision` using an owner's key with `account:manage`.
+Owners control this access in **Settings → Agent permissions**.
+[Set up a Project from your agent](/docs/cloud/setup-project-from-agent)
 
-Abandoning the Checkout does not create a deployment. The project stays in
-the list, not activated.
-
-An agent with a shell can create a project with `remember projects create`
-using an owner's key with `account:manage`. remember.dev uses the
-organisation's credit balance or saved card to pay for activation and starts
-provisioning immediately. If the organisation has neither enough credits nor
-a saved card, the command returns a Checkout link. Owners control project
-creation from **Settings → Agent permissions**. [Set up a Project from your agent](/docs/cloud/setup-project-from-agent)
-
-The `create_project` tool also returns a Checkout link for an owner's
-connection with `account:manage`. [Hosted MCP](/docs/cloud/hosted-mcp#account-tools)
-
-You can create another project only when:
-
-- the organisation's billing is active (its first purchase went through);
-- the Default project has been activated; and
-- a project slot is free.
+The hosted MCP `create_project` tool returns the Project metadata when
+called with an owner's connection and `account:manage`.
+[Hosted MCP](/docs/cloud/hosted-mcp#account-tools)
 
 A new organisation has one project slot. The console shows **Project slots**
 and says when all are in use. Ask [support](/docs/cloud/support) to raise the
@@ -87,14 +72,15 @@ limit; there is no self-service control for it yet.
 
 The **Projects** page shows two things for each project.
 
-**Activation** follows the paid activation:
+**Activation** shows setup progress. Older Projects can also show the status
+of an earlier activation payment:
 
 | State | Meaning |
 |---|---|
 | `pending_checkout`, `awaiting_payment` | Checkout opened; payment not confirmed |
 | `paid` | Payment confirmed |
 | `requested` | The deployment has been requested |
-| `waiting_capacity` | Paid, waiting for room on a remember.dev host. You are not charged for active compute while waiting |
+| `waiting_capacity` | Waiting for room on a remember.dev host |
 | `cancelled`, `refunded` | The activation did not go ahead |
 | `NEEDS_RECONCILIATION` | Payment and provisioning disagree; remember.dev resolves it. Contact support if it stays |
 
@@ -106,7 +92,7 @@ The **Projects** page shows two things for each project.
 | Requested | `requested` | Waiting to be provisioned |
 | Provisioning | `provisioning` | Being created |
 | Ready | `active` | Serving requests at its hostname |
-| Blocked | `blocked` | Stopped. Usually the balance or a cap cannot fund the next day of active compute; see [Spend caps and auto top-up](/docs/cloud/spend-controls) |
+| Blocked | `blocked` | Stopped. Usually the balance or a cap cannot fund the next period of storage coverage; see [Spend caps and auto top-up](/docs/cloud/spend-controls) |
 | Recovering | `recovering` | Funded again and coming back on the same hostname |
 | Offboarding | `disabled` | Being closed; see [Closing a project](/docs/cloud/leaving) |
 

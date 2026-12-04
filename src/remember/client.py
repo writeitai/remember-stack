@@ -86,7 +86,7 @@ from remember.models import HistoryReadTime
 from remember.models import IngestedVersion
 from remember.models import PipelineReadinessReport
 from remember.models import ProcessingLayerStates
-from remember.models import ProjectActivationResult
+from remember.models import ProjectCreateResult
 from remember.models import QueryResultDict
 from remember.models import ReadinessRequirements
 from remember.models import ReadTime
@@ -2048,15 +2048,15 @@ class AccountApi:
         name: str,
         monthly_subcap_credits: str | None = None,
         idempotency_key: str | None = None,
-    ) -> ProjectActivationResult:
-        """Create a project and return its activation payment outcome."""
+    ) -> ProjectCreateResult:
+        """Create Project metadata and return the issuer response."""
         result = self._object(
             "POST",
             self._org_path("projects"),
             json_body={"name": name, "monthly_subcap_credits": monthly_subcap_credits},
             idempotency_key=_project_idempotency_key(idempotency_key),
         )
-        return cast(ProjectActivationResult, result)
+        return cast(ProjectCreateResult, result)
 
     def set_project_spend_cap(
         self, *, project_id: str, monthly_subcap_credits: str | None
@@ -2068,16 +2068,15 @@ class AccountApi:
             json_body={"monthly_subcap_credits": monthly_subcap_credits},
         )
 
-    def start_activation_checkout(
+    def request_project_provisioning(
         self, *, project_id: str, idempotency_key: str | None = None
-    ) -> ProjectActivationResult:
-        """Pay for an unpaid project's activation or return a hosted Checkout."""
-        result = self._object(
+    ) -> dict[str, object]:
+        """Request wallet-funded setup for an existing Project."""
+        return self._object(
             "POST",
-            self._project_path(project_id) + "/activation-checkout",
+            self._project_path(project_id) + "/provision",
             idempotency_key=_project_idempotency_key(idempotency_key),
         )
-        return cast(ProjectActivationResult, result)
 
     def list_keys(self) -> dict[str, object] | list[object]:
         """List key metadata visible to the caller, without the secrets."""

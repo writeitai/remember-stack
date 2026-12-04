@@ -1,83 +1,63 @@
 export const metadata = {
   title: "Pricing and credits",
-  description: "How remember.dev charges for an active project, for text it processes, for data it stores and for reads, how prepaid credits and holds work, and what is never charged.",
+  description: "How remember.dev charges for the text it processes, for data it stores and for reads, how prepaid credits and holds work, and what is never charged.",
 };
 
 # Pricing and credits
 
 <AppliesTo products={["remember.dev"]} />
 
-remember.dev is prepaid. You buy credits, and four things draw on them:
-keeping a project running, processing the documents you send, storing
-what the memory holds, and reading it.
+remember.dev is prepaid. Credits cover successful processing, retained
+storage and qualifying reads.
 
 ## Credits
 
 - You buy credits through Stripe Checkout under **Billing**, choosing the
   amount and whether the purchase is for personal or business use. The
-  console shows the minimum and maximum you can buy at once. Check the
-  total including any tax before confirming payment.
+  minimum purchase is USD 5 or EUR 5 in the wallet's currency. The separate
+  top-up fee is 5% of the purchase amount, rounded to the nearest cent with halves rounded up,
+  plus 0.30 in that currency, before tax. The purchase amount funds the
+  wallet. Check the fee and applicable tax before confirming payment.
 - Credits belong to the organisation. Every project in it draws on the same
   balance.
 - **Credits do not expire.**
-- There is no free tier and no trial balance.
+- An eligible organisation can save a card to get USD 2 in promotional
+  start Credits or the EUR equivalent. Card verification schedules no
+  charge. The grant is available once per organisation and once per card.
+  When those Credits run out, processing pauses until the wallet is funded.
+  You can make a manual top-up using the saved card. Auto top-up is optional.
 
-The personal-use purchase form explains the request for service to
-start once your payment clears. If you need to withdraw from a purchase,
-see [consumer withdrawal](/docs/cloud/leaving#withdraw-from-a-consumer-agreement).
+For personal-use purchases, paid Credits become spendable after remember.dev
+records confirmation and either verifies your express request to start early
+with the required disclosures or the withdrawal window ends. Until the
+Credits become spendable, a Project without sufficient funds may stay
+paused. See [consumer withdrawal](/docs/cloud/leaving#withdraw-from-a-consumer-agreement).
 
-Your organisation's first purchase also activates its Default project; see
-[Organisations, projects and members](/docs/cloud/organisations-and-projects). Each
-additional project is activated with its own purchase, and those credits go
-into the same balance.
+Every purchase adds Credits to the organisation wallet. The owner requests
+setup for each Project from that wallet. See
+[Organisations, projects and members](/docs/cloud/organisations-and-projects).
 
-## The four charges
+## Usage charges
 
 See [current rates](#see-the-current-rates) for the applicable units and
 amounts.
 
-### Active project
+### Processing
 
-A project is charged only while its deployment is ready to serve you. The
-charge is prorated to the second across the UTC calendar month: a project
-that is active for ten days of a thirty-day month pays a third of the
-monthly rate.
-
-It is not charged while the project is waiting for payment, waiting for
-room on a host, being provisioned, blocked or closed.
-
-At the start of each UTC day remember.dev holds that day's maximum charge
-for each active project. At the end of the day it takes the exact amount
-for the seconds the project was active and releases the rest. If the
-balance or a cap cannot cover the next day's hold, the project is stopped
-until it can; see [Spend caps and auto top-up](/docs/cloud/spend-controls).
-
-### Processed text
-
-This is charged once for each new document version that finishes
-processing successfully. The quantity is the number of characters in the
-document's text, after whitespace is normalised: every run of spaces, tabs
-and line breaks counts as one character. The size of the file in bytes does
-not matter; a character outside ASCII counts once, however many bytes it
-takes.
-
-The charge is taken only after processing succeeds. A rate may set a
-minimum billable quantity per document; the rate card shows it.
-
-Processing is priced by kind of input on the rate card. Every format read
-without a model (text, Markdown, code, HTML, Office files, spreadsheets,
-email, notebooks and the rest) is charged as processed text, by the
-characters of its reading. A PDF is charged by its pages instead, because
-every page is read with OCR. A file that takes the card route (a raster
-image such as PNG or JPEG, audio, video or an archive) is stored but not
-read: it has no processing charge, and its storage is charged as stored
-data. An SVG is read as text and charged as processed text. See [Limits](/docs/cloud/limits#ingest).
+Successful supported text and PDF processing costs the recorded provider
+cost plus 30%. The published rate card supplies the USD conversion for an
+EUR wallet. Charges use the recorded cost, including PDF OCR where used.
+Current prices have no minimum per file or page. Earlier quotes keep their
+original terms.
 
 ### Stored data
 
 Once a day each deployment measures what it holds, and remember.dev charges
 for that day: gibibytes held multiplied by the part of the day the project
-was active. The console shows the rate per GiB-month.
+was active. The console shows the rate per GiB-month. Before the first verified paid
+Credits purchase, the first 1 GiB of verified retained storage across all
+Projects in the organisation is waived. Standard storage rates apply to
+bytes above that allowance.
 
 The measurement includes:
 
@@ -93,10 +73,10 @@ never estimates a storage charge.
 
 ### Reads
 
-A read that searches by meaning turns your question into an embedding, and
-the embedding provider reports what that call cost. The rate card defines
-the charge and how the provider cost is converted to credits. A read that
-makes no embedding call, such as a SQL query, costs nothing.
+A successful read with provider work is charged the total reported
+provider cost plus 30%, converted using the rate card. That includes
+embedding calls and any other model calls reported for the read. A read that requires no
+provider work, such as a SQL query, has zero charge.
 
 Every memory read counts: searches, the assured operations, graph queries,
 SQL queries, the document list and the other read routes, whether they come
@@ -120,16 +100,13 @@ When the balance reaches zero or a cap is reached, reads stop; see
 - **Sending the same content again.** Re-ingesting a document whose content
   has not changed does not create a new version, so there is nothing to
   process and nothing to charge.
-- **How the work is done.** Model tokens, retries, processing time and the
-  number of claims or relations produced are remember.dev's costs, not
-  meters. Reads are the one charge based on a provider's cost, because a
-  read has no quantity of your own to price.
+- **Project setup.** An owner requests setup from the organisation wallet.
+  Starting a Project has no separate charge.
 
 ## Holds: how the balance moves
 
-Before remember.dev processes a document, keeps a project running or stores new
-data, it places a **hold**: it takes the
-most the work can cost from your available balance. When the work is done
+Before work with a positive maximum processing or storage charge begins,
+remember.dev places a **hold** for that maximum against your balance. When the work is done
 it charges the exact amount, which is never more than the hold, and returns
 the difference. If the work fails or is cancelled, the whole hold comes
 back.
@@ -149,16 +126,15 @@ It lists the charges and credits from the organisation's ledger for a
 period, and its closing balance. Once published, a statement does not
 change; a correction appears as a new line on a later statement.
 
-A **receipt** is Stripe's record that you paid for credits. It shows money
-in, not usage.
+A **receipt** is Stripe's record that you paid for credits. It shows the Credits purchase amount, the top-up fee and any applicable tax.
 
 The ledger behind both is append-only: nothing is edited or deleted after
 it is written. A correction is added as a new entry.
 
 ## Refunds
 
-Unused credits can be refunded. remember.dev refunds them when you ask;
-they are never forfeited, including when you close your account. Write to
+You can request a refund for unused paid Credits, including when you close
+your account. Promotional Credits cannot be refunded in cash. Write to
 [support](/docs/cloud/support).
 
 ## See the current rates
@@ -170,11 +146,12 @@ The public rates endpoint is a raw HTTP read. The CLI and SDKs have no
 public pricing command or method.
 
 ```bash
-curl -s https://remember.dev/app/api/v1/pricing/rates
+curl -s 'https://remember.dev/app/api/v1/pricing/rates?currency=usd'
 ```
 
-The response lists each charge with its unit and rate in credits,
-including the `read` line. Until prices are published it
+The response includes the selected currency, effective rate, unit charges,
+provider markup and currency conversion, and the published purchase and
+storage offer. Omit `currency` for EUR or use `eur` or `usd` explicitly. Until prices are published it
 answers `404` with `pricing_not_published`. A new rate applies from the
 time it takes effect; it never changes a charge already made.
 

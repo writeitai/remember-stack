@@ -26,7 +26,6 @@ from tests.surfaces.fake_issuer import make_key
 ACCOUNT = f"{ISSUER}/app/api"
 TOKEN = make_key(projects="org:*", permissions=("account:read", "account:manage"))
 NEW_SECRET = "rmb_fixture_one_time_secret"
-CHECKOUT_URL = "https://payments.test/checkout/session"
 SETTINGS_URL = f"{ISSUER}/app/settings/agent-permissions"
 PROJECT = {
     "id": "p-notes",
@@ -36,32 +35,15 @@ PROJECT = {
     "activation_state": "awaiting_payment",
     "deployment": None,
 }
-CHECKOUT = {
-    "project": PROJECT,
-    "payment": "checkout",
-    "checkout": {
-        "checkout_session_id": "checkout-fixture",
-        "url": CHECKOUT_URL,
-        "amount_credits": "10.00",
-        "client_secret": None,
-    },
-    "requires_human_action": True,
-}
-AUTOMATIC_ACTIVATION = {
+CREATED = {"project": PROJECT}
+REQUESTED = {
     "project": {
         **PROJECT,
         "activation_state": "requested",
         "deployment": {"id": "d-notes", "state": "requested"},
     },
-    "requires_human_action": False,
+    "request_id": "setup-fixture",
 }
-CREDITS = {
-    **AUTOMATIC_ACTIVATION,
-    "payment": "credits",
-    "checkout": None,
-    "request_id": "activation-fixture",
-}
-SAVED_CARD = {**AUTOMATIC_ACTIVATION, "payment": "saved_card"}
 KEY = {"id": "k-notes", "name": "Research memory", "state": "active"}
 CREATE_KEY_ARGS = {
     "name": "Research memory",
@@ -114,7 +96,7 @@ ROUTES = (
         ("projects", "create", "--name", "Research", "--monthly-cap", "25.00"),
         "POST",
         "/projects",
-        CHECKOUT,
+        CREATED,
         {"name": "Research", "monthly_subcap_credits": "25.00"},
         idempotent_post=True,
     ),
@@ -128,12 +110,12 @@ ROUTES = (
         {"monthly_subcap_credits": "25.00"},
     ),
     AccountRoute(
-        "start_activation_checkout",
+        "request_project_provisioning",
         {"project_id": "p-notes"},
-        ("projects", "activate", "p-notes"),
+        ("projects", "provision", "p-notes"),
         "POST",
-        "/projects/p-notes/activation-checkout",
-        CHECKOUT,
+        "/projects/p-notes/provision",
+        REQUESTED,
         idempotent_post=True,
     ),
     AccountRoute("list_keys", {}, ("keys", "list"), "GET", "/keys", [KEY]),
@@ -265,38 +247,13 @@ def test_cli_calls_account_route(
     [route for route in ROUTES if route.idempotent_post],
     ids=lambda route: route.sdk,
 )
-@pytest.mark.parametrize(
-    ("result", "message"),
-    [
-        pytest.param(
-            CHECKOUT,
-            f"Checkout: {CHECKOUT_URL}\nA human must complete payment at this URL.",
-            id="checkout",
-        ),
-        pytest.param(
-            CREDITS,
-            "Project activated. Paid from the organisation's credit balance.",
-            id="credits",
-        ),
-        pytest.param(
-            SAVED_CARD,
-            "Project activated. Paid with the organisation's saved card.",
-            id="saved-card",
-        ),
-        pytest.param(
-            {**SAVED_CARD, "checkout": CHECKOUT["checkout"]},
-            "Project activated. Paid with the organisation's saved card.",
-            id="saved-card-with-checkout",
-        ),
-    ],
-)
-def test_project_payment_outcomes(
+def test_project_writes_preserve_retry_key_and_issuer_response(
     route: AccountRoute,
-    result: dict[str, object],
-    message: str,
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
 ) -> None:
+    """Both writes preserve the account result and exact operation identity."""
+    result = route.result
     fake = FakeAccount(result)
     fake.install_cli(monkeypatch)
     with Client(api_key=TOKEN, transport=fake.transport) as client:
@@ -309,7 +266,10 @@ def test_project_payment_outcomes(
     argv = [*route.argv, "--idempotency-key", "same-attempt"]
     assert main(argv) == 0
     out, err = capsys.readouterr()
-    assert out == f"Project: Research (p-notes)\n{message}\n"
+    if route.sdk == "create_project":
+        assert out == "Project: Research (p-notes)\n"
+    else:
+        assert json.loads(out) == result
     assert not err
     assert main([*argv, "--json"]) == 0
     out, err = capsys.readouterr()
@@ -480,7 +440,7 @@ def test_sdk_rejects_bad_retry_key_and_traversing_id() -> None:
             with pytest.raises(ValueError, match="Idempotency-Key"):
                 client.account.create_project(name="Research", idempotency_key=invalid)
         with pytest.raises(ValueError, match="path segment"):
-            client.account.start_activation_checkout(project_id="..")
+            client.account.request_project_provisioning(project_id="..")
     assert not fake.requests
 
 
@@ -510,20 +470,20 @@ def test_account_redirect_preserves_post_and_retry_key() -> None:
                 200, json={"issuer": ISSUER, "remember_account_endpoint": ACCOUNT}
             )
         requests.append(request)
-        if request.url.path.endswith("/activation-checkout"):
-            return httpx.Response(302, headers={"Location": "/app/api/checkout"})
-        assert request.url.path == "/app/api/checkout"
-        return httpx.Response(200, json=CHECKOUT)
+        if request.url.path.endswith("/provision"):
+            return httpx.Response(302, headers={"Location": "/app/api/setup"})
+        assert request.url.path == "/app/api/setup"
+        return httpx.Response(200, json=REQUESTED)
 
     with httpx.Client(
         transport=httpx.MockTransport(respond), follow_redirects=True
     ) as http:
         account = AccountApi(connection=resolve_connection(api_key=TOKEN), http=http)
         assert (
-            account.start_activation_checkout(
+            account.request_project_provisioning(
                 project_id="p-notes", idempotency_key="attempt"
             )
-            == CHECKOUT
+            == REQUESTED
         )
     first, second = requests
     assert second.method == first.method == "POST"

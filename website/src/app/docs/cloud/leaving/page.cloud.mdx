@@ -54,7 +54,7 @@ curl -s \
 |---|---|---|
 | Request | `requested` | The cancel window starts; `read_export_window_ends_at` says when it ends |
 | Stop work | `ingest_stopped` | The project's hostname stops answering. No new processing |
-| Stop compute | `compute_stopped` | The deployment is disabled and the active-project charge stops |
+| Stop compute | `compute_stopped` | The deployment is disabled |
 | Revoke access | `access_revoked` | Every API key that lists the project is revoked, MCP connections lose the project (one left with no project ends), and project memberships end. Keys covering all projects keep working for the others |
 | Delete storage | `storage_deleted` | The project's stored files and artifacts are deleted, with a deletion proof recorded as `deletion_evidence_ref` |
 | Complete | `completed` | Offboarding is finished. The project is then archived (`project_archived`) and its slot is free |
@@ -117,7 +117,7 @@ and your membership ends.
 
 Type your account email and `permanently delete`. If the console lists
 organisations that will close, acknowledge their closure. The form
-requests a refund of unused credit in those organisations by default.
+requests a refund of unused paid Credits in those organisations by default.
 Select **Request account deletion**. If prompted to sign in again,
 complete the action within five minutes of the new sign-in.
 
@@ -146,7 +146,11 @@ your free account agreement.
 Check the agreement and your contact information before you confirm.
 Withdrawing from the free account agreement opts your address out of
 product news and sends your closure request to support. A Credits notice
-applies to the purchase shown on the form.
+applies to the purchase shown on the form. A full reimbursement includes
+its top-up fee and any applicable tax. If you expressly requested early
+service and received the required disclosures, reimbursement applies the
+unused share to the original purchase amount, fee and attributable tax.
+A valid withdrawal without both conditions receives a full reimbursement.
 
 The confirmation shows a reference, when you submitted the notice and
 when remember.dev received it. Keep the acknowledgement email. Opening
@@ -158,8 +162,9 @@ postal instructions on the withdrawal page.
 
 ## Unused credit
 
-Unused credit is not forfeited when you close a project or your account.
-remember.dev refunds it when you ask. Write to support@remember.dev.
+You can request a refund for unused paid Credits when you close a project
+or your account. Promotional Credits cannot be refunded in cash. Contact
+support@remember.dev.
 
 ## Your data rights
 

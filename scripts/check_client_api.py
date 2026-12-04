@@ -612,20 +612,23 @@ def verify_cloud_clients(
             check_cloud_cli(case)
             if case["method"] == "continue_processing_quote":
                 check_cloud_cli(case, quote_changed=True)
-            if document is not None:
-                validate_sample(
-                    document=document,
-                    route=route,
-                    operation=operations[route],
-                    wire={
-                        **wire,
-                        "path": path,
-                        "query": list(url.params.multi_items()),
-                        "headers": {"idempotency-key": wire["idempotencyKey"]},
-                    },
-                    response=case["reply"],
-                    status=case["status"],
-                )
+        if document is not None and (
+            "argv" in case
+            or case["method"] in {"create_project", "request_project_provisioning"}
+        ):
+            validate_sample(
+                document=document,
+                route=route,
+                operation=operations[route],
+                wire={
+                    **wire,
+                    "path": path,
+                    "query": list(url.params.multi_items()),
+                    "headers": {"idempotency-key": wire["idempotencyKey"]},
+                },
+                response=case["reply"],
+                status=case["status"],
+            )
     validate_inventory(
         surface="Cloud account SDK",
         routes=routes,
@@ -637,10 +640,8 @@ def verify_cloud_clients(
     # cover those commands. Require an executable CLI case for every addition.
     legacy_cli_routes = {
         "GET /v1/orgs/{org_id}/projects",
-        "POST /v1/orgs/{org_id}/projects",
         "GET /v1/orgs/{org_id}/projects/{project_id}",
         "PUT /v1/orgs/{org_id}/projects/{project_id}/spend-cap",
-        "POST /v1/orgs/{org_id}/projects/{project_id}/activation-checkout",
         "GET /v1/orgs/{org_id}/keys",
         "POST /v1/orgs/{org_id}/keys",
         "DELETE /v1/orgs/{org_id}/keys/{key_id}",

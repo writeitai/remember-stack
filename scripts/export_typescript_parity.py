@@ -1982,24 +1982,17 @@ def account_method_fixtures() -> list[dict[str, Any]]:
     endpoint = issuer + "/app/api"
     claims = base64.urlsafe_b64encode(json.dumps({"iss": issuer, "org": ID}).encode())
     key = "rmb_eyJhbGciOiJFUzI1NiJ9." + claims.rstrip(b"=").decode() + ".fixture"
-    project = {"id": OTHER_ID, "name": "Research", "monthly_subcap_credits": "25.00"}
-    checkout = {
-        "project": project,
-        "payment": "checkout",
-        "checkout": {
-            "checkout_session_id": "checkout-fixture",
-            "url": "https://payments.invalid/checkout",
-            "amount_credits": "10.00",
-            "client_secret": None,
-        },
-        "requires_human_action": True,
+    project = {
+        "id": OTHER_ID,
+        "org_id": ID,
+        "kind": "STANDARD",
+        "slug": "research",
+        "name": "Research",
+        "created_at": "2026-10-02T12:00:00Z",
+        "monthly_subcap_credits": "25.00",
     }
-    automatic_activation = {
-        "project": {**project, "activation_state": "requested"},
-        "requires_human_action": False,
-    }
-    credits_result = {**automatic_activation, "payment": "credits", "checkout": None}
-    saved_card_result = {**automatic_activation, "payment": "saved_card"}
+    created = {"project": project}
+    requested = {"project": {**project, "activation_state": "requested"}}
     key_info = {"id": "key-fixture", "name": "Memory", "state": "active"}
     scenarios = [
         (
@@ -2013,7 +2006,11 @@ def account_method_fixtures() -> list[dict[str, Any]]:
             },
         ),
         ("get_project", {"project_id": OTHER_ID}, project),
-        ("create_project", {"name": "Research"}, checkout),
+        (
+            "create_project",
+            {"name": "Research"},
+            {"project": {**project, "monthly_subcap_credits": None}},
+        ),
         (
             "create_project",
             {
@@ -2021,9 +2018,8 @@ def account_method_fixtures() -> list[dict[str, Any]]:
                 "monthly_subcap_credits": "25.00",
                 "idempotency_key": "attempt",
             },
-            credits_result,
+            created,
         ),
-        ("create_project", {"name": "Research"}, saved_card_result),
         (
             "set_project_spend_cap",
             {"project_id": OTHER_ID, "monthly_subcap_credits": "25.00"},
@@ -2034,13 +2030,12 @@ def account_method_fixtures() -> list[dict[str, Any]]:
             {"project_id": OTHER_ID, "monthly_subcap_credits": None},
             {**project, "monthly_subcap_credits": None},
         ),
-        ("start_activation_checkout", {"project_id": OTHER_ID}, checkout),
+        ("request_project_provisioning", {"project_id": OTHER_ID}, requested),
         (
-            "start_activation_checkout",
+            "request_project_provisioning",
             {"project_id": OTHER_ID, "idempotency_key": "attempt"},
-            credits_result,
+            requested,
         ),
-        ("start_activation_checkout", {"project_id": OTHER_ID}, saved_card_result),
         ("list_keys", {}, [key_info]),
         (
             "create_key",
