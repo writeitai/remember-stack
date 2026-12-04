@@ -1910,12 +1910,14 @@ _NORMALIZATION_RECOVERY_JOINS = """
           AND chunk.chunk_id=occurrence.chunk_id
         JOIN document_versions version ON version.deployment_id=chunk.deployment_id
           AND version.version_id=chunk.version_id
+        JOIN documents lineage ON lineage.deployment_id=version.deployment_id AND lineage.doc_id=version.doc_id
         JOIN managed_ingest_measurements measurement ON measurement.deployment_id=version.deployment_id
           AND measurement.version_id=version.version_id
         WHERE occurrence.deployment_id=work.deployment_id AND occurrence.claim_id=work.target_id
           AND version.version_id<>old.version_id
           AND chunk.representation_id=version.current_representation_id
           AND version.status NOT IN ('failed','deleted')
+          AND version.deleted_at IS NULL AND lineage.deleted_at IS NULL
           AND measurement.delivery_state='accepted' AND measurement.provider_cost_tariffs IS NOT NULL
           AND measurement.provider_cost_closed_at IS NULL
           AND measurement.processing_profile_id NOT LIKE ALL(ARRAY['%-claims-v1','%-sources-v1'])

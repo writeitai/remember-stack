@@ -40,9 +40,12 @@ _MANAGED_APPLICATION_ELIGIBLE = """
       LEFT JOIN managed_ingest_outcomes outcome USING (measurement_id)
       LEFT JOIN document_versions version
         ON version.deployment_id=staged.deployment_id AND version.version_id=staged.version_id
+      LEFT JOIN documents lineage
+        ON lineage.deployment_id=version.deployment_id AND lineage.doc_id=version.doc_id
       WHERE staged.deployment_id=a.deployment_id AND staged.application_id=a.application_id
         AND (measurement.delivery_state IS DISTINCT FROM 'accepted'
              OR version.status IS NULL OR version.status IN ('failed', 'deleted')
+             OR version.deleted_at IS NOT NULL OR lineage.deleted_at IS NOT NULL
              OR (measurement.provider_cost_tariffs IS NOT NULL AND (
                  measurement.provider_cost_closed_at IS NOT NULL
                  OR outcome.measurement_id IS NOT NULL
@@ -69,15 +72,19 @@ _RETIRED_MANAGED_MEMBERSHIP = """
     JOIN fact_applications a USING (deployment_id, application_id)
     JOIN managed_ingest_measurements measurement USING (deployment_id, version_id)
     JOIN document_versions version USING (deployment_id, version_id)
+    JOIN documents lineage ON lineage.deployment_id=version.deployment_id AND lineage.doc_id=version.doc_id
     LEFT JOIN managed_ingest_outcomes outcome USING (measurement_id)
     WHERE a.deployment_id=:deployment_id AND a.subject_entity_id=ANY(:members)
       AND a.applied_at IS NULL
-      AND measurement.provider_cost_tariffs IS NOT NULL
-      AND (measurement.provider_cost_closed_at IS NOT NULL
-           OR measurement.processing_profile_id LIKE ANY(ARRAY['%-claims-v1','%-sources-v1'])
-           OR outcome.measurement_id IS NOT NULL OR version.status IN ('failed', 'deleted')
-           OR CAST(measurement.v4_dispatch_authorization->>'dispatch_expires_at'
-                   AS timestamptz) <= clock_timestamp())
+      AND (
+        version.status IN ('failed', 'deleted') OR version.deleted_at IS NOT NULL OR lineage.deleted_at IS NOT NULL
+        OR (measurement.provider_cost_tariffs IS NOT NULL AND (
+            measurement.provider_cost_closed_at IS NOT NULL OR outcome.measurement_id IS NOT NULL
+            OR measurement.processing_profile_id LIKE ANY(ARRAY['%-claims-v1','%-sources-v1'])
+            OR CAST(measurement.v4_dispatch_authorization->>'dispatch_expires_at'
+                    AS timestamptz) <= clock_timestamp()
+        ))
+      )
 """
 
 

@@ -3461,3 +3461,30 @@ def test_managed_rejection_requires_explicit_unbilled_envelope(
     body = {"error": {"code": 503 if status == 503 else 429}, **usage_fields}
     response = httpx.Response(status, json=body)
     assert explicit_unbilled_rejection(response=response, body=body) is unbilled
+
+
+@pytest.mark.parametrize(
+    ("body_id", "headers", "unbilled"),
+    [
+        (None, (), True),
+        ("native", ("native",), True),
+        ("native", ("different",), False),
+        (None, ("native", "different"), False),
+        ("native", ("",), False),
+        (7, (), False),
+    ],
+)
+def test_managed_capacity_rejection_requires_agreeing_supplied_native_ids(
+    body_id: object, headers: tuple[str, ...], unbilled: bool
+) -> None:
+    from rememberstack.adapters.openrouter import explicit_unbilled_rejection
+
+    body: dict[str, object] = {
+        "error": {"code": 503, "metadata": {"error_type": "provider_unavailable"}}
+    }
+    if body_id is not None:
+        body["id"] = body_id
+    response = httpx.Response(
+        503, json=body, headers=[("x-generation-id", item) for item in headers]
+    )
+    assert explicit_unbilled_rejection(response=response, body=body) is unbilled

@@ -51,6 +51,7 @@ from rememberstack.ports.metering import MeterReceiptPort
 from rememberstack.spine.processing_layers import layer_configuration_on
 from rememberstack.spine.provider_cost import close_ready_provider_costs
 from rememberstack.spine.provider_cost import lock_projection_dependencies_on
+from rememberstack.spine.provider_cost import lock_source_status_on
 from rememberstack.spine.provider_cost import managed_projection_statuses_on
 from rememberstack.spine.provider_cost import provider_projections_on
 from rememberstack.spine.provider_cost import seal_provider_cost_on
@@ -709,6 +710,23 @@ def persist_managed_terminal_on(
         .mappings()
         .one()
     )
+    if outcome == "succeeded":
+        status = lock_source_status_on(
+            connection=connection,
+            deployment_id=proof["deployment_id"],
+            version_id=UUID(version_id),
+        )
+        if status is None:
+            return 0
+        if status in {"deleted", "failed"}:
+            outcome = "failed"
+            completed_at = datetime.now(timezone.utc)
+            reason_code = (
+                "source_forgotten"
+                if status == "deleted"
+                else "pipeline_terminal_failure"
+            )
+            sequence = None
     if proof["provider_cost_tariffs"] is not None and (
         outcome == "succeeded" or projection_failure_component is not None
     ):
@@ -927,8 +945,10 @@ _LOCK_MEASUREMENT = text(
     SELECT m.*,
            -- D159: a forgotten version's row is erased; its receipt keeps the
            -- version UUID as billing metadata and reports it deleted.
-           COALESCE((SELECT v.status::text FROM document_versions v
-                     WHERE v.version_id = m.version_id FOR UPDATE),
+           COALESCE((SELECT CASE WHEN v.deleted_at IS NOT NULL OR lineage.deleted_at IS NOT NULL
+                                 THEN 'deleted' ELSE v.status::text END
+                     FROM document_versions v JOIN documents lineage USING (deployment_id, doc_id)
+                     WHERE v.version_id = m.version_id FOR UPDATE OF v),
                     'deleted') AS version_status
     FROM managed_ingest_measurements m
     WHERE m.measurement_id = :measurement_id
@@ -980,15 +1000,20 @@ _AWAITING_OUTCOMES = text(
     """
     SELECT m.measurement_id, m.deployment_id, m.version_id,
            m.processing_profile_id, m.provider_cost_tariffs IS NOT NULL AS cost_scoped,
-           COALESCE(v.status::text, 'deleted') AS version_status
+           state.version_status
     FROM managed_ingest_measurements m
-    LEFT JOIN document_versions v ON v.version_id = m.version_id
+    LEFT JOIN document_versions v USING (deployment_id, version_id)
+    LEFT JOIN documents lineage ON lineage.deployment_id=v.deployment_id AND lineage.doc_id=v.doc_id
     LEFT JOIN managed_ingest_outcomes o ON o.measurement_id = m.measurement_id
+    CROSS JOIN LATERAL (
+        SELECT CASE WHEN v.deleted_at IS NOT NULL OR lineage.deleted_at IS NOT NULL
+                    THEN 'deleted' ELSE COALESCE(v.status::text, 'deleted') END AS version_status
+    ) state
     WHERE m.delivery_state = 'accepted'
       AND o.measurement_id IS NULL
       AND (m.outcome_next_attempt_at IS NULL
            OR m.outcome_next_attempt_at <= statement_timestamp()
-           OR COALESCE(v.status::text, 'deleted') IN ('failed', 'deleted'))
+           OR state.version_status IN ('failed', 'deleted'))
     ORDER BY m.accepted_at, m.measurement_id
     LIMIT :limit
     """

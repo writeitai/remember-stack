@@ -1526,6 +1526,10 @@ def explicit_unbilled_rejection(
     """A status alone cannot establish that an issued request incurred no cost."""
     if any(key in body for key in ("usage", "choices", "data", "answers")):
         return False
+    if ("id" in body or response.headers.get_list("x-generation-id")) and (
+        native_provider_id(body=body, response=response) is None
+    ):
+        return False
     error = body.get("error")
     if not isinstance(error, dict):
         return False

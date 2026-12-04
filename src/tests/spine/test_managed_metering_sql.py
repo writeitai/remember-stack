@@ -94,6 +94,7 @@ from rememberstack.spine.fact_adjudication import FactAdjudicationSettings
 from rememberstack.spine.fact_adjudication import OBSERVATION_APPLICATION_VERSION
 from rememberstack.spine.fact_adjudication import RELATION_APPLICATION_VERSION
 from rememberstack.spine.fact_catalog import FactCatalog
+from rememberstack.spine.lifecycle import LifecycleCatalog
 from rememberstack.spine.managed_metering import ManagedMeterCatalog
 from rememberstack.spine.managed_metering import MeterDrainResult
 from rememberstack.spine.managed_metering import persist_managed_terminal_on
@@ -109,6 +110,7 @@ from rememberstack.spine.provider_cost import operator_provider_work
 from rememberstack.spine.provider_cost import ProjectionAuthorityChanged
 from rememberstack.spine.provider_cost import register_reused_projection_dependencies_on
 from rememberstack.spine.provider_cost import require_application_authority_on
+from rememberstack.spine.provider_cost import SourceAuthorityBusy
 from rememberstack.spine.readiness import PipelineReadinessCatalog
 from rememberstack.spine.settings import load_database_settings
 from rememberstack.workers import ConvertHandler
@@ -1448,6 +1450,18 @@ def test_claim_backfill_respects_the_original_sources_only_admission(
     )
     assert rig.convert() is RunResultOutcome.ADMISSION_PARKED
     assert rig.meter.drain_once().measurements_accepted == 1
+    if not historical:
+        with database_engine.begin() as connection:
+            take_layer_fence_on(
+                connection=connection, deployment_id=_DEPLOYMENT_ID, exclusive=True
+            )
+            connection.execute(
+                text("""
+                UPDATE deployment_processing_layers SET claims_enabled=true, facts_enabled=true
+                WHERE deployment_id=:deployment
+                """),
+                {"deployment": _DEPLOYMENT_ID},
+            )
     assert rig.convert() is RunResultOutcome.SUCCEEDED
     proof_before = None
     if historical:
@@ -1598,6 +1612,10 @@ def test_claim_backfill_respects_the_original_sources_only_admission(
             ).scalar_one_or_none()
             == proof_before
         )
+    if not historical:
+        rig.readiness.ready.add(version_id)
+        _due(engine=database_engine)
+        assert rig.meter.drain_once().outcomes_accepted == 1
 
 
 def test_claims_only_receipt_finishes_when_facts_are_enabled_before_convert_resumes(
@@ -1810,6 +1828,70 @@ def test_funded_stream_preserves_a_historical_backfill_membership(
             ).scalar_one()
             == 0
         )
+
+
+@pytest.mark.parametrize("lineage", [False, True])
+def test_deleted_source_can_neither_issue_a_slot_nor_freeze_success(
+    database_engine: Engine, tmp_path: Path, lineage: bool
+) -> None:
+    rig, version_id, work = _funded_cost_source(
+        engine=database_engine, tmp_path=tmp_path
+    )
+    scope = dispatch_for_work(engine=database_engine, work=work)
+    assert scope is not None
+    with database_engine.begin() as deletion:
+        doc_id = deletion.execute(
+            text("""
+            SELECT doc_id FROM documents JOIN document_versions USING (deployment_id, doc_id)
+            WHERE version_id=:version FOR UPDATE OF documents
+            """),
+            {"version": version_id},
+        ).scalar_one()
+        with pytest.raises(SourceAuthorityBusy):
+            scope.issue(provider="openrouter", model="model", unit=None)
+    lifecycle = LifecycleCatalog(engine=database_engine)
+    if lineage:
+        lifecycle.delete_lineage(doc_id=doc_id)
+    else:
+        lifecycle.delete_version(version_id=version_id)
+    with pytest.raises(ProviderDispatchDenied, match="admission is unavailable"):
+        scope.issue(provider="openrouter", model="model", unit=None)
+    with pytest.raises(ProviderDispatchDenied, match="outside its admitted quote"):
+        dispatch_for_work(engine=database_engine, work=work)
+    if lineage:
+        # Simulate the readiness snapshot reporting success before the tombstone.
+        assert scope.measurement_id is not None
+        with database_engine.begin() as connection:
+            assert (
+                persist_managed_terminal_on(
+                    connection=connection,
+                    measurement_id=scope.measurement_id,
+                    version_id=str(version_id),
+                    outcome="succeeded",
+                    completed_at=datetime.now(timezone.utc),
+                    reason_code=None,
+                    sequence=1,
+                )
+                == 1
+            )
+    rig.readiness.ready.add(version_id)
+    assert rig.meter.drain_once().outcomes_accepted == 1
+    with database_engine.connect() as connection:
+        assert (
+            connection.execute(
+                text("SELECT count(*) FROM managed_provider_calls")
+            ).scalar_one()
+            == 0
+        )
+        assert connection.execute(
+            text("""
+            SELECT outcome.outcome, outcome.reason_code, measurement.provider_cost_close_reason
+            FROM managed_ingest_outcomes outcome
+            JOIN managed_ingest_measurements measurement USING (measurement_id)
+            WHERE measurement.version_id=:version
+            """),
+            {"version": version_id},
+        ).one() == ("failed", "source_forgotten", "source_failed")
 
 
 def test_cost_outbox_replays_identical_bytes_after_v4_ack(
@@ -3026,6 +3108,122 @@ def test_projection_revision_and_readiness_follow_the_latest_application(
             )
 
 
+def test_attaching_existing_fact_waits_for_its_prior_projection(
+    database_engine: Engine, tmp_path: Path
+) -> None:
+    rig, first_version, initial_work = _funded_cost_source(
+        engine=database_engine, tmp_path=tmp_path
+    )
+    first_scope = dispatch_for_work(engine=database_engine, work=initial_work)
+    assert first_scope is not None
+    writer = WriterCase(engine=database_engine, deployment_id=_DEPLOYMENT_ID)
+    writer.version = first_version
+    _, creation = writer.stage(day=10)
+    with database_engine.begin() as connection:
+        connection.execute(
+            text(
+                "UPDATE fact_applications SET admission_sequence=1 WHERE application_id=:app"
+            ),
+            {"app": creation},
+        )
+    with bind_provider_dispatch(scope=first_scope):
+        (fact_id,) = writer.writer.drain(
+            deployment_id=_DEPLOYMENT_ID,
+            subject_entity_id=writer.subject,
+            meter=NoopCostMeter(),
+            call_key="initial-pending-label",
+        )
+    supported_version = rig.upload(
+        name="additional-support.txt",
+        mime="text/plain",
+        content=b"a new supporting source",
+    )
+    assert rig.convert() is RunResultOutcome.ADMISSION_PARKED
+    assert rig.meter.drain_once().measurements_accepted == 1
+    assert rig.convert() is RunResultOutcome.SUCCEEDED
+    support_work = rig.ledger.claim_one(
+        deployment_id=_DEPLOYMENT_ID,
+        stage=PipelineStage.STRUCTURE,
+        lane=ProcessingLane.STEADY,
+    )
+    assert isinstance(support_work, ClaimedWork)
+    support_scope = dispatch_for_work(engine=database_engine, work=support_work)
+    assert support_scope is not None and support_scope.version_id == supported_version
+    writer.version = supported_version
+    _, attachment = writer.stage(day=14)
+    with database_engine.begin() as connection:
+        connection.execute(
+            text(
+                "UPDATE fact_applications SET admission_sequence=2 WHERE application_id=:app"
+            ),
+            {"app": attachment},
+        )
+    with bind_provider_dispatch(scope=support_scope):
+        assert (
+            writer.decide(decision={"target": {"fact_id": str(fact_id)}}) == attachment
+        )
+        assert writer.apply(app=attachment)["created_fact_ids"] == []
+
+    label_version = "meter-attachment"
+    rig.ledger.enqueue(
+        work=EnqueueWork(
+            deployment_id=_DEPLOYMENT_ID,
+            target_kind=ProcessingTarget.DOCUMENT_VERSION,
+            target_id=supported_version,
+            stage=PipelineStage.LABEL_RELATION,
+            lane=ProcessingLane.STEADY,
+            component_version=label_version,
+            content_hash="test",
+        )
+    )
+    with database_engine.begin() as connection:
+        connection.execute(
+            text("""
+            UPDATE processing_state SET status='succeeded', finished_at=clock_timestamp()
+            WHERE stage='label_relation' AND target_id=ANY(:finished)
+            """),
+            {"finished": [attachment, supported_version]},
+        )
+        assert (
+            connection.execute(
+                text("""
+            SELECT status::text FROM processing_state WHERE stage='label_relation' AND target_id=:app
+            """),
+                {"app": creation},
+            ).scalar_one()
+            == "pending"
+        )
+    meter = ManagedMeterCatalog(
+        engine=database_engine,
+        receipts=rig.receipts,
+        deliver_provider_cost=lambda evidence: rig.receipts.acknowledge_provider_cost(
+            evidence=evidence
+        ),
+        readiness=PipelineReadinessCatalog(
+            engine=database_engine,
+            expected_components={PipelineStage.LABEL_RELATION: label_version},
+        ),
+    )
+    _due(engine=database_engine)
+    held = meter.drain_once()
+    assert held.outcomes_created == 0 and held.costs_accepted == 0
+    with database_engine.begin() as connection:
+        connection.execute(
+            text("""
+            UPDATE processing_state SET status='succeeded', finished_at=clock_timestamp()
+            WHERE stage='label_relation' AND target_id=:app
+            """),
+            {"app": creation},
+        )
+    _due(engine=database_engine)
+    settled = meter.drain_once()
+    assert settled.outcomes_accepted == 1 and settled.costs_accepted == 1
+    assert rig.receipts.provider_cost_attempts[0].document_version_id == str(
+        supported_version
+    )
+    assert rig.receipts.provider_cost_attempts[0].provider_cost_usd == "0"
+
+
 @pytest.mark.parametrize(
     ("attach_before_split", "historical_split"),
     [(False, False), (True, False), (False, True), (True, True)],
@@ -3492,14 +3690,18 @@ def test_sibling_normalization_finishes_staging_before_fencing_projections(
         completion.result(timeout=10)
     assert set(staged) == {first_version, second_version}
     with database_engine.connect() as connection:
-        assert connection.execute(
-            text("""
+        assert set(
+            connection.execute(
+                text("""
             SELECT measurement.version_id FROM managed_provider_projection_reuse reuse
             JOIN managed_ingest_measurements measurement USING (measurement_id)
             WHERE reuse.coordinate_id=:app AND reuse.follows_support
             """),
-            {"app": app},
-        ).scalars().all() == [second_version]
+                {"app": app},
+            )
+            .scalars()
+            .all()
+        ) == {first_version, second_version}
 
 
 @pytest.mark.parametrize(

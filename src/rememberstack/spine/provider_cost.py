@@ -244,6 +244,19 @@ class ManagedProviderDispatch:
                 raise ProviderDispatchDenied(
                     "managed provider admission is unavailable"
                 )
+            status = lock_source_status_on(
+                connection=connection,
+                deployment_id=self.work.deployment_id,
+                version_id=self.version_id,
+            )
+            if status is None:
+                raise SourceAuthorityBusy(
+                    "managed provider source authority is being updated"
+                )
+            if status in {"deleted", "failed"}:
+                raise ProviderDispatchDenied(
+                    "managed provider admission is unavailable"
+                )
             if not _profile_allows_stage(
                 processing_profile_id=source["processing_profile_id"],
                 stage=self.work.stage,
@@ -385,6 +398,10 @@ class ProjectionAuthorityChanged(RuntimeError):
     """Retry a projection against its newly selected source admission."""
 
 
+class SourceAuthorityBusy(RuntimeError):
+    """Retry after the source or lineage releases its lifecycle locks."""
+
+
 class ApplicationQuoteEnded(ProviderDispatchDenied):
     """A selected application must leave the eligible stream before another is chosen."""
 
@@ -508,7 +525,16 @@ def _require_application_on(
     if available != set(guarded):
         raise ApplicationQuoteEnded("incoming application lacks an admitted source")
     for row in rows:
-        unavailable = row["delivery_state"] != "accepted" or row["version_status"] in {
+        status = lock_source_status_on(
+            connection=connection,
+            deployment_id=scope.work.deployment_id,
+            version_id=row["version_id"],
+        )
+        if status is None:
+            raise SourceAuthorityBusy(
+                "managed application source authority is being updated"
+            )
+        unavailable = row["delivery_state"] != "accepted" or status in {
             "deleted",
             "failed",
         }
@@ -552,6 +578,15 @@ def _require_application_on(
                 "managed application admission does not match the quote"
             )
     return tuple(row for row in rows if row["version_id"] in versions)
+
+
+def lock_source_status_on(
+    *, connection: Connection, deployment_id: UUID, version_id: UUID
+) -> str | None:
+    """Hold the source and lineage through dispatch or a terminal outcome."""
+    return connection.execute(
+        _LOCK_SOURCE_STATUS, {"deployment_id": deployment_id, "version_id": version_id}
+    ).scalar_one_or_none()
 
 
 def _require_running_on(*, connection: Connection, work: ClaimedWork) -> datetime:
@@ -723,6 +758,11 @@ def bind_projection_source_on(
                 "version_ids": list(versions),
                 "chargeable": len(versions) == 1,
             },
+        )
+
+        connection.execute(
+            _BIND_NEW_ASSERTION_SUPPORT,
+            {"deployment_id": deployment_id, "application_id": application_id},
         )
 
 
@@ -1005,7 +1045,7 @@ _LOCK_APPLICATION = text("""
 _LOCK_APPLICATION_MEASUREMENTS = text("""
     SELECT m.measurement_id, m.version_id, m.delivery_state, m.v4_dispatch_authorization,
            m.v4_measurement, m.provider_cost_tariffs, m.provider_cost_closed_at,
-           m.provider_dispatch_profile, m.processing_profile_id, v.status::text AS version_status
+           m.provider_dispatch_profile, m.processing_profile_id
     FROM managed_ingest_measurements m
     JOIN document_versions v USING (deployment_id, version_id)
     WHERE m.deployment_id = :deployment_id AND m.version_id = ANY(CAST(:versions AS uuid[]))
@@ -1019,6 +1059,13 @@ _MEASUREMENT = text("""
 """)
 _HAS_OUTCOME = text("""
     SELECT EXISTS (SELECT 1 FROM managed_ingest_outcomes WHERE measurement_id = :measurement_id)
+""")
+_LOCK_SOURCE_STATUS = text("""
+    SELECT CASE WHEN version.deleted_at IS NOT NULL OR lineage.deleted_at IS NOT NULL
+                THEN 'deleted' ELSE version.status::text END
+    FROM document_versions version JOIN documents lineage USING (deployment_id, doc_id)
+    WHERE version.deployment_id=:deployment_id AND version.version_id=:version_id
+    FOR SHARE OF version, lineage SKIP LOCKED
 """)
 _RUNNING = text("""
     SELECT lease_until FROM processing_state
@@ -1177,8 +1224,7 @@ _REUSED_PROJECTION_APPLICATIONS_SQL = """
 _HAS_REUSED_PROJECTION_FACTS = text(
     f"SELECT EXISTS ({_REUSED_PROJECTION_APPLICATIONS_SQL})"
 )
-_BIND_REUSED_PROJECTIONS = text(f"""
-    WITH reused AS ({_REUSED_PROJECTION_APPLICATIONS_SQL})
+_INSERT_ASSERTION_SUPPORT_SQL = """
     INSERT INTO managed_provider_projection_reuse
         (deployment_id, kind, coordinate_id, follows_support, measurement_id, repair_only_application_id)
     SELECT :deployment_id, reused.output_kind, reused.application_id, true, reused.measurement_id,
@@ -1191,6 +1237,22 @@ _BIND_REUSED_PROJECTIONS = text(f"""
       AND work.target_id=current.application_id AND work.stage='label_relation'
     GROUP BY reused.output_kind, reused.application_id, reused.measurement_id, current.application_id
     ON CONFLICT (deployment_id, kind, coordinate_id, follows_support, measurement_id) DO NOTHING
+"""
+_BIND_REUSED_PROJECTIONS = text(f"""
+    WITH reused AS ({_REUSED_PROJECTION_APPLICATIONS_SQL})
+    {_INSERT_ASSERTION_SUPPORT_SQL}
+""")
+_BIND_NEW_ASSERTION_SUPPORT = text(f"""
+    WITH reused AS (
+        SELECT app.application_id, app.output_kind, source.measurement_id,
+               COALESCE(app.support_relation_id, app.support_observation_id) AS support_fact_id
+        FROM managed_provider_projection_sources source
+        JOIN fact_applications app USING (application_id)
+        JOIN managed_ingest_measurements measurement USING (measurement_id)
+        WHERE app.deployment_id=:deployment_id AND app.application_id=:application_id
+          AND app.applied_at IS NOT NULL AND measurement.provider_cost_tariffs IS NOT NULL
+    )
+    {_INSERT_ASSERTION_SUPPORT_SQL}
 """)
 # Reused assertions follow their current support through splits. Original
 # sources also follow subsequent revisions of the projections they funded.
@@ -1208,6 +1270,10 @@ _PROJECTION_DEPENDENCIES = """
       AND current.fact_id=CASE WHEN reuse.follows_support
           THEN COALESCE(assertion.support_relation_id, assertion.support_observation_id)
           ELSE reuse.coordinate_id END
+    WHERE NOT EXISTS (
+        SELECT 1 FROM managed_provider_projection_sources original
+        WHERE original.application_id=current.application_id AND original.measurement_id=reuse.measurement_id
+    )
 """
 _VERSION_PROJECTION_STATES = text(f"""
     WITH dependencies AS ({_PROJECTION_DEPENDENCIES})
@@ -1297,6 +1363,7 @@ _SOURCE = text(f"""
           FROM dependencies projected
           JOIN managed_ingest_measurements m USING (measurement_id)
           JOIN document_versions v USING (deployment_id, version_id)
+          JOIN documents lineage ON lineage.deployment_id=v.deployment_id AND lineage.doc_id=v.doc_id
           LEFT JOIN managed_ingest_outcomes outcome USING (measurement_id)
           WHERE :target_kind = 'fact_application' AND :stage = 'label_relation'
             AND m.deployment_id = :deployment_id AND projected.application_id = :target_id
@@ -1304,6 +1371,7 @@ _SOURCE = text(f"""
             AND m.processing_profile_id NOT LIKE ALL(ARRAY['%-claims-v1','%-sources-v1'])
           ORDER BY (m.delivery_state='accepted' AND m.provider_cost_closed_at IS NULL
                     AND v.status NOT IN ('failed','deleted')
+                    AND v.deleted_at IS NULL AND lineage.deleted_at IS NULL
                     AND outcome.outcome IS DISTINCT FROM 'failed'
                     AND COALESCE(CAST(m.v4_dispatch_authorization->>'dispatch_expires_at' AS timestamptz),
                                  '-infinity') > clock_timestamp()) DESC,
@@ -1321,7 +1389,8 @@ _SOURCE = text(f"""
            ) ELSE true END AS chargeable,
            o.outcome, clock_timestamp() AS checked_at,
            CAST(m.v4_dispatch_authorization->>'dispatch_expires_at' AS timestamptz) AS dispatch_expires_at,
-           v.status::text AS version_status,
+           CASE WHEN v.deleted_at IS NOT NULL OR lineage.deleted_at IS NOT NULL
+                THEN 'deleted' ELSE v.status::text END AS version_status,
            representation.route AS representation_route,
            ((CAST(:claimed_version AS uuid) IS NOT NULL AND
              CAST(:claimed_version AS uuid) <> owned.version_id)
@@ -1332,6 +1401,7 @@ _SOURCE = text(f"""
             ))) AS target_mismatch
     FROM owned
     JOIN document_versions v ON v.deployment_id = :deployment_id AND v.version_id = owned.version_id
+    JOIN documents lineage ON lineage.deployment_id=v.deployment_id AND lineage.doc_id=v.doc_id
     LEFT JOIN document_representations representation
       ON representation.deployment_id = :deployment_id
       AND representation.version_id = owned.version_id
