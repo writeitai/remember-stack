@@ -1264,16 +1264,17 @@ class OpenRouterModelProvider:
         ambiguous_identity = isinstance(body, ProviderJsonFields) and body.ambiguous(
             "id"
         )
-        wrapped_charge = read_call is not None and _wrapped_provider_charge(body)
+        wrapped_charge = _wrapped_provider_charge(body)
         if (
             not ambiguous_identity
             and not _ambiguous_unbilled_evidence(body)
             and explicit_unbilled_rejection(response=response, body=body)
         ):
-            if call is not None:
-                call.unbilled()
-            if read_call is not None and not wrapped_charge:
-                read_call.unbilled()
+            if not wrapped_charge:
+                if call is not None:
+                    call.unbilled()
+                if read_call is not None:
+                    read_call.unbilled()
             return response
         native_id = (
             None
@@ -1334,15 +1335,11 @@ class OpenRouterModelProvider:
                 return response
         else:
             return response
-        if call is not None and native_id is not None:
-            call.record(native_id=native_id, cost_usd=usage.cost_usd)
-        if (
-            read_call is not None
-            and attestable
-            and not wrapped_charge
-            and _inline_cost_agrees(raw_usage, usage.cost_usd)
-        ):
-            read_call.record(cost_usd=usage.cost_usd)
+        if not wrapped_charge and _inline_cost_agrees(raw_usage, usage.cost_usd):
+            if call is not None and native_id is not None:
+                call.record(native_id=native_id, cost_usd=usage.cost_usd)
+            if read_call is not None and attestable:
+                read_call.record(cost_usd=usage.cost_usd)
         if read_embedding:
             # Paid attempts count even if the response's vector is unusable
             # or a successful read falls back after a billed provider error.

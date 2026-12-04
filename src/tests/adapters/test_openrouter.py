@@ -3793,6 +3793,7 @@ def test_managed_capacity_rejection_requires_agreeing_supplied_native_ids(
     [
         '{"id":null,"id":"generation","error":{"code":503,"metadata":{"error_type":"provider_unavailable"}}}',
         '{"id":"generation","usage":{"cost":0.2,"cost":0.001}}',
+        '{"id":"generation","error":{"code":503,"metadata":{"error_type":"provider_unavailable","raw":{"usage":{"cost":0.01}}}}}',
     ],
 )
 def test_managed_openrouter_duplicate_json_cannot_resolve_a_call(
@@ -3816,6 +3817,73 @@ def test_managed_openrouter_duplicate_json_cannot_resolve_a_call(
         provider._post_once(path="/chat/completions", payload={"model": "test/model"})
     call.unbilled.assert_not_called()
     call.record.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    ("raw_price", "confirms_price"),
+    [
+        ("null", True),
+        ("0", True),
+        ("0.012", False),
+        ("1e-999999999999999999999999", False),
+        ("9" * 5000, False),
+    ],
+)
+def test_durable_dispatch_reconciles_inline_price_with_generation_lookup(
+    raw_price: str, confirms_price: bool
+) -> None:
+    from rememberstack.model.provider_cost import bind_provider_dispatch
+    from rememberstack.model.provider_cost import ProviderDispatchScope
+
+    scope = Mock(spec=ProviderDispatchScope)
+    call = scope.issue.return_value
+    model = "test/model"
+    post_body = json.dumps(
+        {
+            "id": "native",
+            "model": model,
+            "choices": [{"message": {"content": '{"answer":"ok"}'}}],
+            "usage": {"prompt_tokens": 2, "cost": "fixture_cost"},
+        }
+    ).replace('"fixture_cost"', raw_price)
+
+    def respond(request: httpx.Request) -> httpx.Response:
+        if request.method == "POST":
+            return httpx.Response(200, content=post_body)
+        assert request.url.params["id"] == "native"
+        return httpx.Response(
+            200,
+            json={
+                "data": {
+                    "id": "native",
+                    "model": model,
+                    "tokens_prompt": 2,
+                    "tokens_completion": 1,
+                    "total_cost": "0",
+                }
+            },
+        )
+
+    provider = OpenRouterModelProvider(settings=OpenRouterSettings(api_key="offline"))
+    provider._client.close()
+    with (
+        httpx.Client(
+            base_url="https://openrouter.ai/api/v1",
+            transport=httpx.MockTransport(respond),
+        ) as client,
+        bind_provider_dispatch(scope=scope),
+    ):
+        provider._client = client
+        response = provider.generate(
+            request=ModelRequest(model=model, prompt="offline"), response_type=_Answer
+        )
+    assert response.output.answer == "ok"
+    scope.issue.assert_called_once_with(provider="openrouter", model=model, unit=None)
+    call.unbilled.assert_not_called()
+    if confirms_price:
+        call.record.assert_called_once_with(native_id="native", cost_usd=Decimal("0"))
+    else:
+        call.record.assert_not_called()
 
 
 @pytest.mark.parametrize("routed", [False, True])
