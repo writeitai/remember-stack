@@ -1099,18 +1099,23 @@ _PARK_MEASUREMENT = text(
     """
     UPDATE managed_ingest_measurements
     SET delivery_state = 'parked', decision_reason = :reason_code,
-        pending_quote_id = :quote_id, pending_quote_digest = :quote_digest,
-        pending_quote_expires_at = :quote_expires_at,
+        pending_quote_id = CASE WHEN offer.live THEN CAST(:quote_id AS uuid) END,
+        pending_quote_digest = CASE WHEN offer.live THEN CAST(:quote_digest AS text) END,
+        pending_quote_expires_at = CASE WHEN offer.live THEN offer.expires_at END,
         last_quote_sequence = COALESCE(CAST(:quote_sequence AS bigint), last_quote_sequence),
         delivery_attempts = delivery_attempts + 1,
         last_attempt_at = statement_timestamp(), next_attempt_at = :next_attempt_at
+    FROM (
+      SELECT CAST(:quote_expires_at AS timestamptz) AS expires_at,
+             CAST(:quote_expires_at AS timestamptz) > statement_timestamp() AS live
+    ) AS offer
     WHERE measurement_id = :measurement_id
-      AND (CAST(:quote_expires_at AS timestamptz) IS NULL
-           OR CAST(:quote_expires_at AS timestamptz) > statement_timestamp())
+      AND (offer.expires_at IS NULL OR offer.live OR last_quote_sequence IS NULL
+           OR last_quote_sequence < CAST(:quote_sequence AS bigint))
     """
 )
 
-# Transport failures and expired hints carry no new quote decision. They may
+# Transport failures and expired replays carry no new quote decision. They may
 # schedule a retry without fencing a valid response from a concurrent drain.
 _RETRY_MEASUREMENT = text(
     """

@@ -969,6 +969,8 @@ def test_v4_pending_quotes_match_each_exact_upload_on_both_polls(
         "wrong_digest",
         "legacy",
         "older_quote",
+        "expired_newer_first",
+        "expired_newer_last",
         "refusal_first",
         "refusal_last",
         "first_quote_refusal_first",
@@ -992,10 +994,15 @@ def test_v4_parallel_replay_keeps_the_latest_verified_quote(
     expires_at = datetime.now(timezone.utc) + timedelta(minutes=5)
 
     def parked(
-        *, measurement: MeasurementReceipt, quote_id: UUID
+        *, measurement: MeasurementReceipt, quote_id: UUID, expired: bool = False
     ) -> MeterAdmissionResult:
         """Create a valid reply against the supplied receipt."""
         assert isinstance(measurement, ManagedIngestMeasurementV4)
+        expiry = (
+            expires_at if quote_id == before_id else expires_at - timedelta(minutes=1)
+        )
+        if expired:
+            expiry -= timedelta(minutes=10)
         return MeterAdmissionResult(
             decision="parked",
             reason_code="quote_acceptance_required",
@@ -1004,9 +1011,7 @@ def test_v4_parallel_replay_keeps_the_latest_verified_quote(
                 quote_digest="b" * 64,
                 measurement_digest=v4_receipt_digest(receipt=measurement),
                 quote_sequence=1 if quote_id == before_id else 2,
-                expires_at=expires_at
-                if quote_id == before_id
-                else expires_at - timedelta(minutes=1),
+                expires_at=expiry,
             ),
         )
 
@@ -1049,6 +1054,12 @@ def test_v4_parallel_replay_keeps_the_latest_verified_quote(
             assert release_replacement.wait(timeout=5)
             if reply.endswith("refusal_last"):
                 return refuse(measurement=measurement)
+            if reply.startswith("expired_newer"):
+                return parked(
+                    measurement=measurement,
+                    quote_id=before_id if reply.endswith("first") else after_id,
+                    expired=reply.endswith("last"),
+                )
             return parked(
                 measurement=measurement,
                 quote_id=before_id if reply.endswith("refusal_first") else after_id,
@@ -1061,8 +1072,12 @@ def test_v4_parallel_replay_keeps_the_latest_verified_quote(
             return refuse(measurement=measurement)
         if reply == "older_refusal_last":
             return parked(measurement=measurement, quote_id=after_id)
+        if reply == "expired_newer_first":
+            return parked(measurement=measurement, quote_id=after_id, expired=True)
         previous = parked(measurement=measurement, quote_id=before_id)
-        if reply == "older_quote" or reply.endswith("refusal_last"):
+        if reply in {"older_quote", "expired_newer_last"} or reply.endswith(
+            "refusal_last"
+        ):
             return previous
         quote = previous.pending_processing_quote
         assert quote is not None
@@ -1086,7 +1101,7 @@ def test_v4_parallel_replay_keeps_the_latest_verified_quote(
         try:
             assert unverified.result(timeout=10).measurements_parked == 1
             expected = before_id
-            if reply.endswith("refusal_first"):
+            if reply.endswith("refusal_first") or reply == "expired_newer_first":
                 expected = None
             if reply == "older_refusal_last":
                 expected = after_id
@@ -1095,7 +1110,10 @@ def test_v4_parallel_replay_keeps_the_latest_verified_quote(
             release_replacement.set()
         assert replacement.result(timeout=10).measurements_parked == 1
     assert visible_quote() == (
-        None if "refusal" in reply and reply != "older_refusal_last" else after_id
+        None
+        if ("refusal" in reply and reply != "older_refusal_last")
+        or reply.startswith("expired_newer")
+        else after_id
     )
     assert rig.convert() is RunResultOutcome.NO_WORK
 
