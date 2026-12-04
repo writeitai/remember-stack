@@ -40,6 +40,7 @@ from rememberstack.model.processing_layers import LayerConfiguration
 from rememberstack.model.processing_layers import LayerConfigurationError
 from rememberstack.model.processing_layers import LayerSelectionError
 from rememberstack.model.processing_layers import LayerUnavailableError
+from rememberstack.model.processing_layers import profile_layers
 from rememberstack.model.processing_layers import UNCONFIGURED
 
 
@@ -671,6 +672,7 @@ class _VersionState:
     claims_frontier: bool
     facts_frontier: bool
     claims_reconcile_status: str | None
+    admitted_layers: frozenset[ProcessingLayer]
     gaps: Mapping[ProcessingLayer, _Gap]
 
     def frontier(self, *, layer: ProcessingLayer) -> bool:
@@ -682,7 +684,11 @@ class _VersionState:
     def settled(self, *, layer: ProcessingLayer) -> bool:
         """Reached the frontier, or will never be processed by the layer."""
         gap = self.gaps.get(layer)
-        return self.frontier(layer=layer) or (gap is not None and gap.discharged)
+        return (
+            layer not in self.admitted_layers
+            or self.frontier(layer=layer)
+            or (gap is not None and gap.discharged)
+        )
 
     def facts_settled(self) -> bool:
         """No fact work of this version is in flight (§4.3)."""
@@ -719,6 +725,7 @@ class _Lineage:
             version
             for version in self.versions
             if not version.deleted
+            and layer in version.admitted_layers
             and (gap := version.gaps.get(layer)) is not None
             and not gap.entered
             and not gap.discharged
@@ -810,6 +817,9 @@ def _read_lineage(
                 and row["embed_claim_status"] == "succeeded",
                 facts_frontier=row["reconcile_status"] == "succeeded",
                 claims_reconcile_status=row["claims_reconcile_status"],
+                admitted_layers=profile_layers(
+                    processing_profile_id=row["admitted_profile"] or ""
+                ),
                 gaps=gaps.get(version_id, {}),
             )
         )
@@ -944,11 +954,11 @@ def _open_owed_claims_tails(
 ) -> list[EnqueueOutcome]:
     """Step 0: open every claims tail the lineage owes and §4.3 now allows.
 
-    A version owes a tail when its occurrences are complete, it has no tail
-    yet, and it will not enter facts now: facts are disabled, its facts gap is
-    discharged, or (snapshot) it waits behind an earlier unentered facts gap.
-    The version being admitted to facts never owes one. The tail opens once no
-    earlier version has fact work in flight. Opening is idempotent.
+    A version owes a tail after its occurrences complete if it has no tail
+    and cannot yet enter facts. Facts may be disabled, outside the admitted
+    profile, discharged, or waiting behind an earlier snapshot gap. The
+    version being admitted to facts never owes a tail. Once earlier versions
+    have no fact work in flight, the tail can open idempotently.
     """
     outcomes: list[EnqueueOutcome] = []
     unentered_before = False
@@ -957,6 +967,7 @@ def _open_owed_claims_tails(
         waits_behind_gap = unentered_before
         if (
             not version.deleted
+            and ProcessingLayer.FACTS in version.admitted_layers
             and gap is not None
             and not gap.entered
             and not gap.discharged
@@ -969,10 +980,12 @@ def _open_owed_claims_tails(
             or gap.entered
             or version.has_claims_tail
             or not version.occurrences_complete
+            or ProcessingLayer.CLAIMS not in version.admitted_layers
         ):
             continue
         will_not_enter = (
             not facts_enabled
+            or ProcessingLayer.FACTS not in version.admitted_layers
             or gap.discharged
             or (not lineage.living and waits_behind_gap)
         )
@@ -1271,6 +1284,8 @@ _SELECT_LINEAGE = text(
 _SELECT_LINEAGE_VERSIONS = text(
     """
     SELECT v.version_id, v.version_no, v.deleted_at,
+           CASE WHEN measurement.provider_cost_tariffs IS NOT NULL
+                THEN measurement.processing_profile_id END AS admitted_profile,
            (SELECT p.status::text FROM processing_state p
             WHERE p.deployment_id = :deployment_id
               AND p.target_kind = 'document_version' AND p.target_id = v.version_id
@@ -1295,6 +1310,7 @@ _SELECT_LINEAGE_VERSIONS = text(
               AND p.component_version = :claims_reconcile_version)
              AS claims_reconcile_status
     FROM document_versions v
+    LEFT JOIN managed_ingest_measurements measurement USING (deployment_id, version_id)
     WHERE v.deployment_id = :deployment_id AND v.doc_id = :doc_id
     ORDER BY v.version_no
     """

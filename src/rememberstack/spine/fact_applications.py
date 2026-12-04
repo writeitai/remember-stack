@@ -42,14 +42,14 @@ _MANAGED_APPLICATION_ELIGIBLE = """
         ON version.deployment_id=staged.deployment_id AND version.version_id=staged.version_id
       WHERE staged.deployment_id=a.deployment_id AND staged.application_id=a.application_id
         AND (measurement.delivery_state IS DISTINCT FROM 'accepted'
-             OR measurement.provider_cost_closed_at IS NOT NULL
-             OR (measurement.provider_cost_tariffs IS NOT NULL AND
-                 measurement.processing_profile_id LIKE ANY(ARRAY['%-claims-v1','%-sources-v1']))
-             OR outcome.measurement_id IS NOT NULL
              OR version.status IS NULL OR version.status IN ('failed', 'deleted')
-             OR (measurement.v4_measurement IS NOT NULL
-                 AND COALESCE(CAST(measurement.v4_dispatch_authorization->>'dispatch_expires_at'
-                                  AS timestamptz), '-infinity') <= clock_timestamp()))
+             OR (measurement.provider_cost_tariffs IS NOT NULL AND (
+                 measurement.provider_cost_closed_at IS NOT NULL
+                 OR outcome.measurement_id IS NOT NULL
+                 OR measurement.processing_profile_id LIKE ANY(ARRAY['%-claims-v1','%-sources-v1'])
+                 OR COALESCE(CAST(measurement.v4_dispatch_authorization->>'dispatch_expires_at'
+                                  AS timestamptz), '-infinity') <= clock_timestamp()
+             )))
     ))
 """
 
@@ -72,9 +72,9 @@ _RETIRED_MANAGED_MEMBERSHIP = """
     LEFT JOIN managed_ingest_outcomes outcome USING (measurement_id)
     WHERE a.deployment_id=:deployment_id AND a.subject_entity_id=ANY(:members)
       AND a.applied_at IS NULL
+      AND measurement.provider_cost_tariffs IS NOT NULL
       AND (measurement.provider_cost_closed_at IS NOT NULL
-           OR (measurement.provider_cost_tariffs IS NOT NULL AND
-               measurement.processing_profile_id LIKE ANY(ARRAY['%-claims-v1','%-sources-v1']))
+           OR measurement.processing_profile_id LIKE ANY(ARRAY['%-claims-v1','%-sources-v1'])
            OR outcome.measurement_id IS NOT NULL OR version.status IN ('failed', 'deleted')
            OR CAST(measurement.v4_dispatch_authorization->>'dispatch_expires_at'
                    AS timestamptz) <= clock_timestamp())

@@ -410,10 +410,11 @@ def _require_current_quotes(
     if scope.authorization is None or scope.authorization.dispatch_expires_at <= now:
         raise ProviderDispatchDenied("managed provider dispatch quote expired")
     for version in application_versions:
-        raw = version["v4_dispatch_authorization"]
-        if raw is None:  # Legacy v3 membership was accepted without a v4 quote.
+        if version["provider_cost_tariffs"] is None:
             continue
-        authorization = ManagedDispatchAuthorization.model_validate(raw)
+        authorization = ManagedDispatchAuthorization.model_validate(
+            version["v4_dispatch_authorization"]
+        )
         if authorization.dispatch_expires_at <= now:
             if version["version_id"] == scope.version_id:
                 raise ProviderDispatchDenied("managed provider dispatch quote expired")
@@ -507,6 +508,17 @@ def _require_application_on(
     if available != set(guarded):
         raise ApplicationQuoteEnded("incoming application lacks an admitted source")
     for row in rows:
+        unavailable = row["delivery_state"] != "accepted" or row["version_status"] in {
+            "deleted",
+            "failed",
+        }
+        if row["provider_cost_tariffs"] is None:
+            # Historical memberships can still do operator work after their receipt.
+            if unavailable:
+                raise ApplicationQuoteEnded(
+                    "incoming historical application is unavailable"
+                )
+            continue
         raw_authorization = row["v4_dispatch_authorization"]
         authorization = (
             ManagedDispatchAuthorization.model_validate(raw_authorization)
@@ -514,18 +526,14 @@ def _require_application_on(
             else None
         )
         if (
-            row["delivery_state"] != "accepted"
-            or (authorization is None and row["v4_measurement"] is not None)
-            or (authorization is not None and authorization.dispatch_expires_at <= now)
-            or (
-                row["provider_cost_tariffs"] is not None
-                and not _profile_allows_stage(
-                    processing_profile_id=row["processing_profile_id"],
-                    stage=PipelineStage.ADJUDICATE_OBSERVATIONS,
-                )
+            unavailable
+            or authorization is None
+            or authorization.dispatch_expires_at <= now
+            or not _profile_allows_stage(
+                processing_profile_id=row["processing_profile_id"],
+                stage=PipelineStage.ADJUDICATE_OBSERVATIONS,
             )
             or row["provider_cost_closed_at"] is not None
-            or row["version_status"] in {"deleted", "failed"}
             or _has_outcome(connection=connection, measurement_id=row["measurement_id"])
         ):
             if row["version_id"] != scope.version_id:
@@ -535,12 +543,11 @@ def _require_application_on(
             raise ProviderDispatchDenied(
                 "managed application is outside an admitted quote"
             )
-        if authorization is None:
-            continue
         measurement = ManagedIngestMeasurementV4.model_validate(row["v4_measurement"])
-        if authorization.measurement_digest != v4_receipt_digest(
-            receipt=measurement
-        ) or row["provider_dispatch_profile"] not in (None, scope.dispatch_profile):
+        if (
+            authorization.measurement_digest != v4_receipt_digest(receipt=measurement)
+            or row["provider_dispatch_profile"] != scope.dispatch_profile
+        ):
             raise ProviderDispatchDenied(
                 "managed application admission does not match the quote"
             )

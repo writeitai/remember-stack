@@ -97,6 +97,8 @@ from rememberstack.spine.fact_catalog import FactCatalog
 from rememberstack.spine.managed_metering import ManagedMeterCatalog
 from rememberstack.spine.managed_metering import MeterDrainResult
 from rememberstack.spine.managed_metering import persist_managed_terminal_on
+from rememberstack.spine.processing_layers import facts_boundary_on
+from rememberstack.spine.processing_layers import take_layer_fence_on
 from rememberstack.spine.provider_cost import ApplicationQuoteEnded
 from rememberstack.spine.provider_cost import attribute_application
 from rememberstack.spine.provider_cost import bind_projection_source_on
@@ -115,6 +117,10 @@ from rememberstack.workers import UploadIngestor
 from rememberstack.workers import Worker
 from rememberstack.workers.base import ClaimNormalizeBarrier
 from rememberstack.workers.base import EntityObsFlushBarrier
+from rememberstack.workers.e1 import E1_EMBED_VERSION
+from rememberstack.workers.p1 import P1_EMBED_CLAIMS_VERSION
+from rememberstack.workers.reconcile import RECONCILE_CLAIMS_VERSION
+from rememberstack.workers.reconcile import RECONCILE_VERSION
 from tests.adapters.test_document_family_converters import _pdf
 from tests.adapters.test_mistral_ocr import _converter as _ocr_converter
 from tests.database_reset import reset_database
@@ -1574,6 +1580,214 @@ def test_claim_backfill_respects_the_original_sources_only_admission(
                 {"version": version_id},
             ).scalar_one_or_none()
             == proof_before
+        )
+
+
+def test_claims_only_receipt_finishes_when_facts_are_enabled_before_the_barrier(
+    database_engine: Engine, tmp_path: Path
+) -> None:
+    rig = _rig(
+        engine=database_engine,
+        tmp_path=tmp_path,
+        scope=_V4_SCOPE.model_copy(update={"provider_cost_tariffs": ()}),
+        routes={"text/plain": MarkdownPassthroughConverter()},
+    )
+    with database_engine.begin() as connection:
+        connection.execute(
+            text("""
+            INSERT INTO deployment_processing_layers (deployment_id, claims_enabled, facts_enabled, changed_at)
+            VALUES (:deployment, true, false, clock_timestamp())
+            """),
+            {"deployment": _DEPLOYMENT_ID},
+        )
+    version_id = rig.upload(
+        name="claims-only.txt", mime="text/plain", content=b"a claims only document"
+    )
+    assert rig.convert() is RunResultOutcome.ADMISSION_PARKED
+    assert rig.meter.drain_once().measurements_accepted == 1
+    assert rig.convert() is RunResultOutcome.SUCCEEDED
+    with database_engine.connect() as connection:
+        representation_id = connection.execute(
+            text(
+                "SELECT representation_id FROM document_representations WHERE version_id=:version"
+            ),
+            {"version": version_id},
+        ).scalar_one()
+    embed = rig.ledger.enqueue(
+        work=EnqueueWork(
+            deployment_id=_DEPLOYMENT_ID,
+            target_kind=ProcessingTarget.DOCUMENT_VERSION,
+            target_id=version_id,
+            stage=PipelineStage.EMBED_CHUNK,
+            lane=ProcessingLane.STEADY,
+            component_version=E1_EMBED_VERSION,
+            content_hash="test",
+            payload={
+                "version_id": str(version_id),
+                "representation_id": str(representation_id),
+            },
+        )
+    )
+    with database_engine.begin() as connection:
+        take_layer_fence_on(
+            connection=connection, deployment_id=_DEPLOYMENT_ID, exclusive=True
+        )
+        connection.execute(
+            text(
+                "UPDATE deployment_processing_layers SET facts_enabled=true WHERE deployment_id=:deployment"
+            ),
+            {"deployment": _DEPLOYMENT_ID},
+        )
+        connection.execute(
+            text(
+                "UPDATE processing_state SET status='succeeded' WHERE processing_id=:embed"
+            ),
+            {"embed": embed.processing_id},
+        )
+        tail = facts_boundary_on(
+            connection=connection,
+            deployment_id=_DEPLOYMENT_ID,
+            version_id=version_id,
+            lane=ProcessingLane.STEADY,
+        )
+        assert (
+            connection.execute(
+                text(
+                    "SELECT entered_at FROM processing_layer_gaps WHERE version_id=:version AND layer='facts'"
+                ),
+                {"version": version_id},
+            ).scalar_one()
+            is None
+        )
+        jobs = {"tail": [job.processing_id for job in tail]}
+        assert set(
+            connection.execute(
+                text(
+                    "SELECT stage::text, component_version FROM processing_state WHERE processing_id=ANY(:tail)"
+                ),
+                jobs,
+            ).all()
+        ) == {
+            ("embed_claim", P1_EMBED_CLAIMS_VERSION),
+            ("reconcile", RECONCILE_CLAIMS_VERSION),
+        }
+        connection.execute(
+            text("""
+            UPDATE processing_state SET status='succeeded', finished_at=clock_timestamp()
+            WHERE processing_id=ANY(:tail)
+            """),
+            jobs,
+        )
+    _due(engine=database_engine)
+    meter = ManagedMeterCatalog(
+        engine=database_engine,
+        receipts=rig.receipts,
+        readiness=PipelineReadinessCatalog(
+            engine=database_engine,
+            expected_components={
+                PipelineStage.EMBED_CLAIM: P1_EMBED_CLAIMS_VERSION,
+                PipelineStage.RECONCILE: RECONCILE_VERSION,
+            },
+        ),
+    )
+    assert meter.drain_once().outcomes_accepted == 1
+
+
+def test_funded_stream_preserves_a_historical_backfill_membership(
+    database_engine: Engine, tmp_path: Path
+) -> None:
+    _, _, funded_work = _funded_cost_source(engine=database_engine, tmp_path=tmp_path)
+    funded = dispatch_for_work(engine=database_engine, work=funded_work)
+    assert funded is not None
+    with database_engine.begin() as connection:
+        connection.execute(
+            text("""
+            INSERT INTO deployment_processing_layers (deployment_id, claims_enabled, facts_enabled, changed_at)
+            VALUES (:deployment, true, false, clock_timestamp())
+            """),
+            {"deployment": _DEPLOYMENT_ID},
+        )
+    historical = _rig(
+        engine=database_engine,
+        tmp_path=tmp_path / "historical",
+        scope=_V4_SCOPE,
+        routes={"text/plain": MarkdownPassthroughConverter()},
+    )
+    version_id = historical.upload(
+        name="historical-claims.txt",
+        mime="text/plain",
+        content=b"historical claims to backfill",
+    )
+    assert historical.convert() is RunResultOutcome.ADMISSION_PARKED
+    assert historical.meter.drain_once().measurements_accepted == 1
+    assert historical.convert() is RunResultOutcome.SUCCEEDED
+    historical.readiness.ready.add(version_id)
+    _due(engine=database_engine)
+    assert historical.meter.drain_once().outcomes_accepted == 1
+    writer = WriterCase(engine=database_engine, deployment_id=_DEPLOYMENT_ID)
+    writer.version = version_id
+    _, application = writer.stage(day=5)
+    with database_engine.begin() as connection:
+        connection.execute(
+            text(
+                "UPDATE deployment_processing_layers SET facts_enabled=true WHERE deployment_id=:deployment"
+            ),
+            {"deployment": _DEPLOYMENT_ID},
+        )
+        connection.execute(
+            text("""
+            UPDATE managed_ingest_measurements SET v4_dispatch_authorization=jsonb_set(
+                v4_dispatch_authorization, '{dispatch_expires_at}', to_jsonb(CAST(:expired AS text)))
+            WHERE version_id=:version
+            """),
+            {
+                "version": version_id,
+                "expired": (
+                    datetime.now(timezone.utc) - timedelta(minutes=1)
+                ).isoformat(),
+            },
+        )
+        connection.execute(
+            text("""
+            INSERT INTO obs_flush_entity_units (
+                unit_id,deployment_id,version_id,representation_id,subject_entity_id,
+                content_hash,normalizer_version,chunker_version,extractor_version
+            ) SELECT :unit,:deployment,:version,representation_id,:subject,
+                       'test',:normalizer,'test','test'
+              FROM document_representations WHERE version_id=:version
+            """),
+            {
+                "unit": uuid4(),
+                "deployment": _DEPLOYMENT_ID,
+                "version": version_id,
+                "subject": writer.subject,
+                "normalizer": FACT_NORMALIZER_VERSION,
+            },
+        )
+    with bind_provider_dispatch(scope=funded):
+        prepared = writer.writer.prepare(
+            deployment_id=_DEPLOYMENT_ID, subject_entity_id=writer.subject
+        )
+        assert prepared is not None and prepared.application_id == application
+        with database_engine.connect() as connection:
+            assert (
+                connection.execute(
+                    text(
+                        "SELECT version_id FROM normalize_observation_staging WHERE application_id=:app"
+                    ),
+                    {"app": application},
+                ).scalar_one()
+                == version_id
+            )
+        with attribute_application(application_id=application):
+            assert issue_provider_call(provider="openrouter", model="model") is None
+        assert writer.apply(app=application)["fact_id"]
+    with database_engine.connect() as connection:
+        assert (
+            connection.execute(
+                text("SELECT count(*) FROM managed_provider_calls")
+            ).scalar_one()
+            == 0
         )
 
 
