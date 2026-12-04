@@ -101,6 +101,7 @@ from rememberstack.spine.fact_adjudication import FactAdjudicationSettings
 from rememberstack.spine.fact_adjudication import OBSERVATION_APPLICATION_VERSION
 from rememberstack.spine.fact_adjudication import RELATION_APPLICATION_VERSION
 from rememberstack.spine.fact_catalog import FactCatalog
+from rememberstack.spine.forget import ForgetCatalog
 from rememberstack.spine.lifecycle import LifecycleCatalog
 from rememberstack.spine.managed_metering import ManagedMeterCatalog
 from rememberstack.spine.managed_metering import MeterDrainResult
@@ -131,6 +132,7 @@ from rememberstack.workers import Worker
 from rememberstack.workers.base import ClaimNormalizeBarrier
 from rememberstack.workers.base import EntityObsFlushBarrier
 from rememberstack.workers.e1 import E1_EMBED_VERSION
+from rememberstack.workers.forget import ForgetService
 from rememberstack.workers.p1 import P1_EMBED_CLAIMS_VERSION
 from rememberstack.workers.reconcile import RECONCILE_CLAIMS_VERSION
 from rememberstack.workers.reconcile import RECONCILE_VERSION
@@ -859,6 +861,7 @@ def test_v4_pending_quotes_match_each_exact_upload_on_both_polls(
                 ),
                 quote_digest="a" * 64,
                 measurement_digest=v4_receipt_digest(receipt=measurement),
+                issued_at=expires_at - timedelta(minutes=5),
                 expires_at=expires_at,
             ),
         )
@@ -955,8 +958,10 @@ def test_v4_pending_quotes_match_each_exact_upload_on_both_polls(
     } == set(quote_ids.values())
 
 
-@pytest.mark.parametrize("reply", ["unavailable", "expired", "wrong_digest", "legacy"])
-def test_v4_unverified_replay_cannot_displace_a_pending_quote(
+@pytest.mark.parametrize(
+    "reply", ["unavailable", "expired", "wrong_digest", "legacy", "older_quote"]
+)
+def test_v4_parallel_replay_keeps_the_latest_verified_quote(
     database_engine: Engine, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, reply: str
 ) -> None:
     """Keep the live reference while allowing a parallel verified replacement."""
@@ -969,13 +974,18 @@ def test_v4_unverified_replay_cannot_displace_a_pending_quote(
     rig.upload(name="pending.txt", mime="text/plain", content=b"pending quote")
     assert rig.convert() is RunResultOutcome.ADMISSION_PARKED
     before_id, after_id = uuid4(), uuid4()
-    before_expiry = datetime.now(timezone.utc) + timedelta(minutes=5)
+    before_issued = datetime.now(timezone.utc) - timedelta(minutes=1)
 
     def parked(
         *, measurement: MeasurementReceipt, quote_id: UUID
     ) -> MeterAdmissionResult:
         """Create a valid reply against the supplied receipt."""
         assert isinstance(measurement, ManagedIngestMeasurementV4)
+        issued = (
+            before_issued
+            if quote_id == before_id
+            else before_issued + timedelta(seconds=1)
+        )
         return MeterAdmissionResult(
             decision="parked",
             reason_code="quote_acceptance_required",
@@ -983,7 +993,8 @@ def test_v4_unverified_replay_cannot_displace_a_pending_quote(
                 quote_id=quote_id,
                 quote_digest="b" * 64,
                 measurement_digest=v4_receipt_digest(receipt=measurement),
-                expires_at=before_expiry,
+                issued_at=issued,
+                expires_at=issued + timedelta(minutes=5),
             ),
         )
 
@@ -1016,6 +1027,8 @@ def test_v4_unverified_replay_cannot_displace_a_pending_quote(
         if reply == "unavailable":
             raise MeterReceiptUnavailable("synthetic transport failure")
         previous = parked(measurement=measurement, quote_id=before_id)
+        if reply == "older_quote":
+            return previous
         quote = previous.pending_processing_quote
         assert quote is not None
         if reply == "legacy":
@@ -1042,6 +1055,70 @@ def test_v4_unverified_replay_cannot_displace_a_pending_quote(
             release_replacement.set()
         assert replacement.result(timeout=10).measurements_parked == 1
     assert visible_quote() == after_id
+    assert rig.convert() is RunResultOutcome.NO_WORK
+
+
+def test_v4_forgotten_quoted_source_sends_terminal_outcome_without_replaying_admission(
+    database_engine: Engine, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A quoted upload is retired even during backoff and before any holds exist."""
+    rig = _rig(
+        engine=database_engine,
+        tmp_path=tmp_path,
+        scope=_V4_SCOPE.model_copy(update={"provider_cost_tariffs": ()}),
+        routes={"text/plain": MarkdownPassthroughConverter()},
+    )
+    uploaded = rig.ingestor.ingest(
+        deployment_id=_DEPLOYMENT_ID,
+        upload=DocumentUpload(
+            filename="forget.txt", mime="text/plain", content=b"quoted then forgotten"
+        ),
+    )
+    assert rig.convert() is RunResultOutcome.ADMISSION_PARKED
+    measurements: list[ManagedIngestMeasurementV4] = []
+
+    def park(*, measurement: MeasurementReceipt) -> MeterAdmissionResult:
+        """A second call would ask the control plane to admit forgotten work."""
+        assert isinstance(measurement, ManagedIngestMeasurementV4)
+        assert not measurements
+        measurements.append(measurement)
+        now = datetime.now(timezone.utc)
+        return MeterAdmissionResult(
+            decision="parked",
+            reason_code="quote_acceptance_required",
+            pending_processing_quote=ManagedPendingProcessingQuote(
+                quote_id=uuid4(),
+                quote_digest="1" * 64,
+                measurement_digest=v4_receipt_digest(receipt=measurement),
+                issued_at=now,
+                expires_at=now + timedelta(minutes=5),
+            ),
+        )
+
+    monkeypatch.setattr(rig.receipts, "admit_measurement", park)
+    assert rig.meter.drain_once().measurements_parked == 1
+    _, created = ForgetService(
+        engine=database_engine, catalog=ForgetCatalog(engine=database_engine)
+    ).request(deployment_id=_DEPLOYMENT_ID, doc_id=uploaded.doc_id)
+    assert created
+    assert (
+        not DocumentInventory(engine=database_engine)
+        .list_documents(deployment_id=_DEPLOYMENT_ID, include_pending_quote=True)
+        .documents
+    )
+
+    rig.receipts.fail_outcome_next = MeterReceiptUnavailable(
+        "synthetic transport failure"
+    )
+    assert rig.meter.drain_once() == MeterDrainResult(outcomes_created=1)
+    _due(engine=database_engine)
+    assert rig.meter.drain_once() == MeterDrainResult(outcomes_accepted=1)
+    first, replay = rig.receipts.v4_outcome_attempts
+    assert first == replay
+    assert first.measurement_digest == v4_receipt_digest(receipt=measurements[0])
+    assert first.outcome == "failed" and first.reason_code == "source_forgotten"
+    assert first.document_version_id is None
+    assert not rig.receipts.holds and not rig.receipts.provider_cost_attempts
     assert rig.convert() is RunResultOutcome.NO_WORK
 
 

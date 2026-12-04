@@ -336,7 +336,15 @@ class ManagedPendingProcessingQuote(BaseModel):
     quote_id: UUID
     quote_digest: Digest
     measurement_digest: Digest
+    issued_at: AwareDatetime
     expires_at: AwareDatetime
+
+    @model_validator(mode="after")
+    def validate_lifetime(self) -> ManagedPendingProcessingQuote:
+        """Require a quote to expire after it was issued."""
+        if self.expires_at <= self.issued_at:
+            raise ValueError("pending quote expires at or before issuance")
+        return self
 
 
 class ManagedConversionEvidence(BaseModel):

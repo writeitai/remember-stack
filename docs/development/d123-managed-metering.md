@@ -182,13 +182,20 @@ After applying migration `p9_67_0088`, the meter drain advertises
 `X-Remember-Meter-Pending-Quote: 1` on v4 measurement requests. The
 control plane may return `pending_processing_quote` only on a
 `quote_acceptance_required` parked response to an opted-in producer.
-The reference contains the quote ID, quote digest, measurement digest and
-expiry. The drain checks the digest of the installed canonical receipt
-before recording the reference on that receipt's exact document and version.
+The reference contains the quote ID, quote digest, measurement digest,
+issuance time and expiry. The drain checks the digest of the installed
+canonical receipt before recording the reference on that receipt's exact
+document and version.
 An unavailable receiver, a legacy reply, or an expired or mismatched
 reference leaves the last verified projection visible until its expiry.
 An authoritative parked decision replaces or clears it. Approval clears
 it as part of releasing work.
+For a forgotten version with a previously verified quote, the drain stops
+reposting admission and sends a failed outcome on the existing terminal outbox.
+The receipt digest identifies the source without sending its local version ID.
+If an admission was already in flight, the engine checks the tombstone again
+before releasing work. The receiver refuses continuation once it records the
+terminal outcome.
 Canonical receipt bytes and the two-hold dispatch approval contract stay the
 same.
 

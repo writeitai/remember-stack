@@ -83,6 +83,7 @@ def test_v4_uses_authenticated_canonical_bytes_for_both_receipts() -> None:
                     "quote_id": str(_MEASUREMENT),
                     "quote_digest": "a" * 64,
                     "measurement_digest": measurement["sha256"],
+                    "issued_at": "2026-12-04T00:00:00Z",
                     "expires_at": "2026-12-05T00:00:00Z",
                 },
             },

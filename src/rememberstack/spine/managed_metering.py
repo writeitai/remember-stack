@@ -393,7 +393,12 @@ class ManagedMeterCatalog:
                 # the receipt row. A response can expire during that wait.
                 locked = connection.execute(
                     _LOCK_PARKED_DECISION,
-                    {"measurement_id": measurement_id, "revision": decision_revision},
+                    {
+                        "measurement_id": measurement_id,
+                        "revision": decision_revision,
+                        "reason_code": reason_code,
+                        "issued_at": quote.issued_at if quote is not None else None,
+                    },
                 ).scalar_one_or_none()
                 if locked is None:
                     return
@@ -408,6 +413,7 @@ class ManagedMeterCatalog:
                         "quote_expires_at": quote.expires_at
                         if quote is not None
                         else None,
+                        "issued_at": quote.issued_at if quote is not None else None,
                     },
                 )
                 if written.rowcount or quote is None:
@@ -515,6 +521,10 @@ class ManagedMeterCatalog:
                     )
                 ):
                     continue
+                if row["delivery_state"] == "parked":
+                    connection.execute(
+                        _CANCEL_PENDING_QUOTE, {"measurement_id": row["measurement_id"]}
+                    )
                 created += persist_managed_terminal_on(
                     connection=connection,
                     measurement_id=UUID(str(row["measurement_id"])),
@@ -821,7 +831,11 @@ def persist_managed_terminal_on(
         v4_outcome = ManagedDocumentVersionOutcomeV4(
             measurement_id=measurement_id,
             measurement_digest=v4_receipt_digest(receipt=measurement),
-            document_version_id=version_id,
+            document_version_id=(
+                None
+                if outcome == "failed" and proof["v4_dispatch_authorization"] is None
+                else version_id
+            ),
             outcome=outcome,
             completed_at=completed_at,
             reason_code=reason_code,
@@ -853,6 +867,10 @@ def persist_managed_terminal_on(
         and measurement is not None
         and v4_outcome is not None
         and proof["provider_cost_tariffs"] is not None
+        and (
+            v4_outcome.outcome == "succeeded"
+            or proof["v4_dispatch_authorization"] is not None
+        )
     ):
         seal_provider_cost_on(
             connection=connection,
@@ -978,9 +996,19 @@ _DUE_MEASUREMENTS = text(
            classifier_version, measurement_algorithm_version,
            processing_profile_id, measured_at, v4_measurement, delivery_attempts,
            parked_decision_revision
-    FROM managed_ingest_measurements
+    FROM managed_ingest_measurements m
     WHERE delivery_state IN ('pending', 'parked')
+      AND decision_reason IS DISTINCT FROM 'source_terminal'
       AND (next_attempt_at IS NULL OR next_attempt_at <= statement_timestamp())
+      AND (
+        last_quote_issued_at IS NULL OR EXISTS (
+          SELECT 1
+          FROM document_versions v JOIN documents d USING (deployment_id, doc_id)
+          WHERE (v.deployment_id, v.doc_id, v.version_id) =
+                (m.deployment_id, m.doc_id, m.version_id)
+            AND v.deleted_at IS NULL AND v.status <> 'deleted' AND d.deleted_at IS NULL
+        )
+      )
     ORDER BY created_at, measurement_id
     LIMIT :limit
     """
@@ -1024,7 +1052,22 @@ _LOCK_PARKED_DECISION = text(
     FROM managed_ingest_measurements
     WHERE measurement_id = :measurement_id
       AND delivery_state IN ('pending', 'parked')
-      AND parked_decision_revision = :revision
+      -- A later issuance wins over a concurrently replayed older quote.
+      -- A source confirmed terminal by the receiver cannot take another quote.
+      AND (
+        :reason_code = 'source_terminal'
+        OR (
+          decision_reason IS DISTINCT FROM 'source_terminal'
+          AND (
+            parked_decision_revision = :revision OR
+            CAST(:issued_at AS timestamptz) > last_quote_issued_at
+          )
+          AND (
+            CAST(:issued_at AS timestamptz) IS NULL OR last_quote_issued_at IS NULL
+            OR CAST(:issued_at AS timestamptz) >= last_quote_issued_at
+          )
+        )
+      )
     FOR UPDATE
     """
 )
@@ -1035,12 +1078,14 @@ _PARK_MEASUREMENT = text(
     SET delivery_state = 'parked', decision_reason = :reason_code,
         pending_quote_id = :quote_id, pending_quote_digest = :quote_digest,
         pending_quote_expires_at = :quote_expires_at,
+        last_quote_issued_at = COALESCE(CAST(:issued_at AS timestamptz), last_quote_issued_at),
         parked_decision_revision = parked_decision_revision + 1,
         delivery_attempts = delivery_attempts + 1,
         last_attempt_at = statement_timestamp(), next_attempt_at = :next_attempt_at
     WHERE measurement_id = :measurement_id
       AND (CAST(:quote_expires_at AS timestamptz) IS NULL
-           OR CAST(:quote_expires_at AS timestamptz) > statement_timestamp())
+           OR (CAST(:quote_expires_at AS timestamptz) > statement_timestamp()
+               AND CAST(:quote_expires_at AS timestamptz) > CAST(:issued_at AS timestamptz)))
     """
 )
 
@@ -1054,6 +1099,7 @@ _RETRY_MEASUREMENT = text(
         last_attempt_at = statement_timestamp(), next_attempt_at = :next_attempt_at
     WHERE measurement_id = :measurement_id
       AND delivery_state IN ('pending', 'parked')
+      AND decision_reason IS DISTINCT FROM 'source_terminal'
       AND delivery_attempts = :attempts
     """
 )
@@ -1075,7 +1121,7 @@ _AWAITING_OUTCOMES = text(
     """
     SELECT m.measurement_id, m.deployment_id, m.version_id,
            m.processing_profile_id, m.provider_cost_tariffs IS NOT NULL AS cost_scoped,
-           state.version_status
+           state.version_status, m.delivery_state
     FROM managed_ingest_measurements m
     LEFT JOIN document_versions v USING (deployment_id, version_id)
     LEFT JOIN documents lineage ON lineage.deployment_id=v.deployment_id AND lineage.doc_id=v.doc_id
@@ -1084,13 +1130,33 @@ _AWAITING_OUTCOMES = text(
         SELECT CASE WHEN v.deleted_at IS NOT NULL OR lineage.deleted_at IS NOT NULL
                     THEN 'deleted' ELSE COALESCE(v.status::text, 'deleted') END AS version_status
     ) state
-    WHERE m.delivery_state = 'accepted'
+    WHERE (m.delivery_state = 'accepted' OR (
+        m.delivery_state = 'parked'
+        AND m.last_quote_issued_at IS NOT NULL
+        AND m.decision_reason IS DISTINCT FROM 'source_terminal'
+        AND state.version_status = 'deleted'
+    ))
       AND o.measurement_id IS NULL
       AND (m.outcome_next_attempt_at IS NULL
            OR m.outcome_next_attempt_at <= statement_timestamp()
            OR state.version_status IN ('failed', 'deleted'))
-    ORDER BY m.accepted_at, m.measurement_id
+    ORDER BY m.accepted_at NULLS FIRST, m.measurement_id
     LIMIT :limit
+    """
+)
+
+_CANCEL_PENDING_QUOTE = text(
+    """
+    UPDATE managed_ingest_measurements
+    SET delivery_state = 'cancelled', decision_reason = 'source_forgotten',
+        next_attempt_at = NULL, pending_quote_id = NULL, pending_quote_digest = NULL,
+        pending_quote_expires_at = NULL,
+        -- A parked source has no local provider-call authority to close.
+        provider_cost_closed_at = CASE WHEN provider_cost_tariffs IS NOT NULL
+                                      THEN statement_timestamp() END,
+        provider_cost_close_reason = CASE WHEN provider_cost_tariffs IS NOT NULL
+                                         THEN 'source_failed' END
+    WHERE measurement_id = :measurement_id AND delivery_state = 'parked'
     """
 )
 
@@ -1159,7 +1225,7 @@ _DUE_OUTCOMES = text(
     """
     SELECT o.* FROM managed_ingest_outcomes o
     JOIN managed_ingest_measurements m USING (measurement_id)
-    WHERE m.delivery_state = 'accepted'
+    WHERE m.delivery_state IN ('accepted', 'cancelled')
       AND o.delivery_state <> 'accepted'
       AND (o.next_attempt_at IS NULL OR o.next_attempt_at <= statement_timestamp())
     ORDER BY o.created_at, o.measurement_id
