@@ -1618,22 +1618,30 @@ def test_read_completion_lookup_keeps_exact_usage_with_extreme_numbers(
 
 
 @pytest.mark.parametrize(
-    ("inline_cost", "metadata_cost", "expected"),
-    [(None, "0.012", "0.012"), ("0.012", "0.012", "0.012"), ("0.012", "0", None)],
+    ("raw_inline_cost", "metadata_cost", "expected"),
+    [
+        ("null", "0.012", "0.012"),
+        ('"0.012"', "0.012", "0.012"),
+        ('"0.012"', "0", None),
+        ("1e-999999999999999999999999", "0", None),
+        ("9" * 5000, "0", None),
+    ],
 )
 def test_recovered_completion_cost_must_agree_with_inline_price(
-    inline_cost: str | None, metadata_cost: str, expected: str | None
+    raw_inline_cost: str, metadata_cost: str, expected: str | None
 ) -> None:
     def handle(request: httpx.Request) -> httpx.Response:
         if request.url.path == "/chat/completions":
-            return httpx.Response(
-                200,
-                json={
+            body = json.dumps(
+                {
                     "id": "gen-read",
                     "model": "chat",
                     "choices": [{"message": {"content": '{"answer":"ok"}'}}],
-                    "usage": {"prompt_tokens": 3, "cost": inline_cost},
-                },
+                    "usage": {"prompt_tokens": 3, "cost": "fixture_cost"},
+                }
+            )
+            return httpx.Response(
+                200, content=body.replace('"fixture_cost"', raw_inline_cost)
             )
         assert request.url.params["id"] == "gen-read"
         return httpx.Response(
@@ -1649,13 +1657,25 @@ def test_recovered_completion_cost_must_agree_with_inline_price(
             },
         )
 
+    lease, requests, _ = _read_wire()
     provider = _read_openrouter(handle)
-    with track_read_embedding_cost() as read:
+    app = _guarded_app(lease=lease, ingest=_CountingIngest()).app
+    assert isinstance(app, FastAPI)
+
+    @app.post("/operations/recovered_completion")
+    def recovered_completion() -> dict[str, str]:
         result = provider.generate(
             request=ModelRequest(model="chat", prompt="private"), response_type=_Answer
         )
-    assert result.output.answer == "ok"
-    assert read.provider_cost_usd == expected
+        return {"answer": result.output.answer}
+
+    response = TestClient(app).post(
+        "/operations/recovered_completion",
+        headers={"Authorization": f"Bearer {_SECRET}"},
+    )
+    assert response.status_code == 200 and response.json() == {"answer": "ok"}
+    _, commit = requests
+    _assert_read_wire(commit, embedding="0", tokens=0, aggregate=expected)
 
 
 @pytest.mark.parametrize(
