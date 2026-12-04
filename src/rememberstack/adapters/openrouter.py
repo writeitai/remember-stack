@@ -1089,19 +1089,17 @@ class OpenRouterModelProvider:
             )
         else:
             body = self._post(path="/embeddings", payload=payload)
-        usage = (
-            body.usage
-            if isinstance(body, _AccountedResponse)
-            else _usage(
+        if isinstance(body, _AccountedResponse):
+            usage = body.usage
+        else:
+            usage = _usage(
                 body=body, latency_ms=(time.monotonic_ns() - started_ns) // 1_000_000
             )
-        )
-        # Billed from here on, even if the body below proves unusable.
-        record_embedding_usage(
-            usage=usage,
-            transport_observed=True,
-            exact_embedding_usage=isinstance(body, _AccountedResponse),
-        )
+            # The normal decoder can still serve the vector. The lease needs
+            # exact transport evidence to report its embedding operands.
+            record_embedding_usage(
+                usage=usage, transport_observed=True, exact_embedding_usage=False
+            )
         if hosted_passage and _has_embedding_error(body=body):
             raise _embedding_error_without_data(
                 status_code=_embedding_error_status(body=body) or 200, usage=usage
@@ -1262,9 +1260,7 @@ class OpenRouterModelProvider:
             and "id" not in body
             and "x-generation-id" not in response.headers
         )
-        read_embedding = (
-            read_call is not None and path == "/embeddings" and response.is_success
-        )
+        read_embedding = read_call is not None and path == "/embeddings"
         if not attestable and not read_embedding:
             return response
         if path == "/chat/completions" and response.is_success:
@@ -1288,7 +1284,11 @@ class OpenRouterModelProvider:
             call.record(native_id=native_id, cost_usd=usage.cost_usd)
         if read_call is not None and attestable:
             read_call.record(cost_usd=usage.cost_usd)
-        if read_embedding or (path == "/chat/completions" and response.is_success):
+        if read_embedding:
+            # Paid attempts count even if the response's vector is unusable
+            # or a successful read falls back after a billed provider error.
+            record_embedding_usage(usage=usage, transport_observed=True)
+        if response.is_success and (read_embedding or path == "/chat/completions"):
             response.extensions["rememberstack.accounted_usage"] = usage
         return response
 
@@ -1470,7 +1470,11 @@ def _in_flight_budget_retry_after(
     if status_code != 402:
         return None
     try:
-        body = response.json()
+        body = response.json(parse_int=provider_json_integer)
+        if not isinstance(body, dict) or any(
+            name in body for name in ("usage", "choices", "data")
+        ):
+            return None
         metadata = body["error"]["metadata"]
     except (KeyError, TypeError, ValueError):
         return None
@@ -1497,7 +1501,7 @@ def _response_retry_after_s(*, response: httpx.Response) -> float | None:
     """Parse an explicit Retry-After from headers or provider metadata."""
     retry_after: object = response.headers.get("Retry-After")
     try:
-        body = response.json()
+        body = response.json(parse_int=provider_json_integer)
         metadata = body["error"]["metadata"]
     except (KeyError, TypeError, ValueError):
         metadata = None
@@ -1519,10 +1523,12 @@ def _response_retry_after_s(*, response: httpx.Response) -> float | None:
 def unbilled_capacity_rejection(*, response: httpx.Response) -> bool:
     """Identify an explicit unbilled rejection, never infer it from a timeout."""
     try:
-        body = response.json()
+        body = response.json(parse_int=provider_json_integer)
     except ValueError:
         return False
-    if not isinstance(body, dict) or any(key in body for key in ("usage", "choices")):
+    if not isinstance(body, dict) or any(
+        key in body for key in ("usage", "choices", "data")
+    ):
         return False
     error = body.get("error")
     if not isinstance(error, dict):
@@ -1606,13 +1612,14 @@ def _retryable_upstream_error(
     if unbilled_capacity_rejection(response=response):
         return True
     try:
-        body = response.json()
+        body = response.json(parse_int=provider_json_integer)
     except ValueError:
         body = None
     # A request ID or null usage can accompany an error-only hosted embedding response.
     hosted_error_only = hosted_embedding_error and response.status_code == 200
     if isinstance(body, dict) and (
         "choices" in body
+        or "data" in body
         or ("usage" in body and (not hosted_error_only or body["usage"] is not None))
         or ("id" in body and not hosted_error_only)
     ):

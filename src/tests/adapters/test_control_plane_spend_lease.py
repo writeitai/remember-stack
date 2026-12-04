@@ -25,6 +25,7 @@ from sqlalchemy import create_engine
 
 from rememberstack.adapters.openrouter import OpenRouterInvalidResponseError
 from rememberstack.adapters.openrouter import OpenRouterModelProvider
+from rememberstack.adapters.openrouter import OpenRouterProviderError
 from rememberstack.adapters.openrouter import OpenRouterSettings
 from rememberstack.adapters.selfhost.control_plane_spend_lease import (
     ControlPlaneSpendLease,
@@ -1326,6 +1327,66 @@ def test_read_totals_include_a_billed_attempt_with_unusable_output() -> None:
     )
     assert response.status_code == 200
     _assert_read_wire(requests[-1], embedding="0.03", tokens=9, aggregate="0.03")
+
+
+@pytest.mark.parametrize("status", [402, 503])
+@pytest.mark.parametrize("fallback", [False, True])
+def test_billed_embedding_error_with_large_unused_integer_is_never_retried(
+    status: int, fallback: bool, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr("rememberstack.adapters.openrouter.time.sleep", lambda _: None)
+    models: list[str] = []
+
+    def handle(request: httpx.Request) -> httpx.Response:
+        model = json.loads(request.content)["model"]
+        models.append(model)
+        if len(models) == 1:
+            body = json.dumps(
+                {
+                    "model": model,
+                    "usage": {"prompt_tokens": 5, "cost": "0.001"},
+                    "error": {
+                        "code": status,
+                        "metadata": {
+                            "reason": "in_flight_budget_exhausted",
+                            "error_type": "provider_unavailable",
+                        },
+                    },
+                }
+            ).encode()
+            return httpx.Response(
+                status, content=body[:-1] + b', "ignored": ' + b"9" * 5000 + b"}"
+            )
+        return _provider_response(path=request.url.path, cost="0.002", model=model)
+
+    lease, requests, _ = _read_wire()
+    provider = _read_openrouter(handle)
+    app = _guarded_app(lease=lease, ingest=_CountingIngest()).app
+    assert isinstance(app, FastAPI)
+
+    @app.post("/operations/billed_embedding_error")
+    def billed_embedding_error() -> dict[str, bool]:
+        try:
+            provider.embed(request=EmbeddingRequest(model="first", texts=("private",)))
+        except OpenRouterProviderError:
+            if not fallback:
+                raise
+            provider.embed(request=EmbeddingRequest(model="backup", texts=("private",)))
+        return {"ok": True}
+
+    response = TestClient(app).post(
+        "/operations/billed_embedding_error",
+        headers={"Authorization": f"Bearer {_SECRET}"},
+    )
+    if fallback:
+        assert response.status_code == 200
+        assert models == ["first", "backup"]
+        _assert_read_wire(requests[-1], embedding="0.003", tokens=12, aggregate="0.003")
+    else:
+        assert response.status_code == 503
+        assert models == ["first"]
+        assert requests[-1].url.path.endswith("/release")
+        assert _METER_HEADER not in requests[-1].headers
 
 
 @pytest.mark.parametrize("unused", [b"1e" + b"9" * 24, b"9" * 5000])
