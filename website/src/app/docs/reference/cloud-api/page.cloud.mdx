@@ -149,10 +149,12 @@ date for EUR. For USD it is null and `usd_to_credit` is 1. Price operands
 are decimal strings. The quote digest binds these terms and the quoted
 maximum.
 
-For a successful source, multiply its attributed provider cost in USD by
-the multiplier and the conversion. The quoted processing maximum bounds
-the charge. Quotes accepted under a previous rate version keep their
-original terms.
+For a successful source on the current price list, multiply its attributed
+provider cost in USD by the multiplier and the conversion. The quoted
+processing maximum bounds the charge. An accepted quote keeps the terms
+of its rate version. If an earlier quote includes a source or page minimum,
+the unrounded charge is the greater of the converted cost with markup and
+the quoted minimum multiplied by the number of applicable units.
 
 After acceptance, check the quote's state. `continued` records
 acceptance, and `funded` means the service admitted the work. Funding still
