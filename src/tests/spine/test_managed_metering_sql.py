@@ -1058,8 +1058,12 @@ def test_v4_parallel_replay_keeps_the_latest_verified_quote(
     assert rig.convert() is RunResultOutcome.NO_WORK
 
 
-def test_v4_forgotten_quoted_source_sends_terminal_outcome_without_replaying_admission(
-    database_engine: Engine, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+@pytest.mark.parametrize("lost_reply", [False, True])
+def test_v4_forgotten_source_sends_terminal_outcome_without_replaying_admission(
+    database_engine: Engine,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    lost_reply: bool,
 ) -> None:
     """A quoted upload is retired even during backoff and before any holds exist."""
     rig = _rig(
@@ -1082,6 +1086,10 @@ def test_v4_forgotten_quoted_source_sends_terminal_outcome_without_replaying_adm
         assert isinstance(measurement, ManagedIngestMeasurementV4)
         assert not measurements
         measurements.append(measurement)
+        if lost_reply:
+            raise MeterReceiptUnavailable(
+                "synthetic response lost after quote creation"
+            )
         now = datetime.now(timezone.utc)
         return MeterAdmissionResult(
             decision="parked",
@@ -1120,6 +1128,48 @@ def test_v4_forgotten_quoted_source_sends_terminal_outcome_without_replaying_adm
     assert first.document_version_id is None
     assert not rig.receipts.holds and not rig.receipts.provider_cost_attempts
     assert rig.convert() is RunResultOutcome.NO_WORK
+
+
+def test_v4_forget_during_batch_selection_prevents_later_admission_send(
+    database_engine: Engine, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A later receipt selected in the same drain must recheck its live source."""
+    rig = _rig(
+        engine=database_engine,
+        tmp_path=tmp_path,
+        scope=_V4_SCOPE,
+        routes={"text/plain": MarkdownPassthroughConverter()},
+    )
+    for name in ("first.txt", "second.txt"):
+        rig.upload(name=name, mime="text/plain", content=name.encode())
+        assert rig.convert() is RunResultOutcome.ADMISSION_PARKED
+    with database_engine.connect() as connection:
+        first, later = connection.execute(
+            text(
+                "SELECT measurement_id, doc_id FROM managed_ingest_measurements "
+                "ORDER BY created_at, measurement_id"
+            )
+        ).all()
+    forget = ForgetService(
+        engine=database_engine, catalog=ForgetCatalog(engine=database_engine)
+    )
+
+    def send(*, measurement: MeasurementReceipt) -> MeterAdmissionResult:
+        """Tombstone the next source while processing the first batch entry."""
+        assert measurement.measurement_id == first.measurement_id
+        _, created = forget.request(deployment_id=_DEPLOYMENT_ID, doc_id=later.doc_id)
+        assert created
+        return MeterAdmissionResult(
+            decision="parked", reason_code="quote_acceptance_required"
+        )
+
+    monkeypatch.setattr(rig.receipts, "admit_measurement", send)
+    assert rig.meter.drain_once() == MeterDrainResult(
+        measurements_parked=1, outcomes_created=1, outcomes_accepted=1
+    )
+    [terminal] = rig.receipts.v4_outcome_attempts
+    assert terminal.measurement_id == later.measurement_id
+    assert terminal.reason_code == "source_forgotten"
 
 
 def test_v4_terminal_reads_conversion_proof_committed_during_readiness(

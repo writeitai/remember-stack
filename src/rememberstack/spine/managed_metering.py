@@ -240,6 +240,16 @@ class ManagedMeterCatalog:
         parked = 0
         for row in rows:
             receipt = _measurement_from_row(row=dict(row))
+            if isinstance(receipt, ManagedIngestMeasurementV4):
+                # The batch may have been selected before a forget committed.
+                # Recheck at the point where this individual send begins.
+                with self._engine.connect() as connection:
+                    live = connection.execute(
+                        _V4_ADMISSION_STILL_LIVE,
+                        {"measurement_id": receipt.measurement_id},
+                    ).scalar_one()
+                if not live:
+                    continue
             attempts = row["delivery_attempts"]
             try:
                 decision = self._receipts.admit_measurement(measurement=receipt)
@@ -521,9 +531,9 @@ class ManagedMeterCatalog:
                     )
                 ):
                     continue
-                if row["delivery_state"] == "parked":
+                if row["delivery_state"] != "accepted":
                     connection.execute(
-                        _CANCEL_PENDING_QUOTE, {"measurement_id": row["measurement_id"]}
+                        _CANCEL_UNADMITTED, {"measurement_id": row["measurement_id"]}
                     )
                 created += persist_managed_terminal_on(
                     connection=connection,
@@ -996,21 +1006,27 @@ _DUE_MEASUREMENTS = text(
            classifier_version, measurement_algorithm_version,
            processing_profile_id, measured_at, v4_measurement, delivery_attempts,
            parked_decision_revision
-    FROM managed_ingest_measurements m
+    FROM managed_ingest_measurements
     WHERE delivery_state IN ('pending', 'parked')
       AND decision_reason IS DISTINCT FROM 'source_terminal'
       AND (next_attempt_at IS NULL OR next_attempt_at <= statement_timestamp())
-      AND (
-        last_quote_issued_at IS NULL OR EXISTS (
-          SELECT 1
-          FROM document_versions v JOIN documents d USING (deployment_id, doc_id)
-          WHERE (v.deployment_id, v.doc_id, v.version_id) =
-                (m.deployment_id, m.doc_id, m.version_id)
-            AND v.deleted_at IS NULL AND v.status <> 'deleted' AND d.deleted_at IS NULL
-        )
-      )
     ORDER BY created_at, measurement_id
     LIMIT :limit
+    """
+)
+
+_V4_ADMISSION_STILL_LIVE = text(
+    """
+    SELECT EXISTS (
+      SELECT 1
+      FROM managed_ingest_measurements m
+      JOIN document_versions v USING (deployment_id, doc_id, version_id)
+      JOIN documents d USING (deployment_id, doc_id)
+      WHERE m.measurement_id = :measurement_id
+        AND m.delivery_state IN ('pending', 'parked')
+        AND m.decision_reason IS DISTINCT FROM 'source_terminal'
+        AND v.deleted_at IS NULL AND v.status <> 'deleted' AND d.deleted_at IS NULL
+    )
     """
 )
 
@@ -1131,8 +1147,8 @@ _AWAITING_OUTCOMES = text(
                     THEN 'deleted' ELSE COALESCE(v.status::text, 'deleted') END AS version_status
     ) state
     WHERE (m.delivery_state = 'accepted' OR (
-        m.delivery_state = 'parked'
-        AND m.last_quote_issued_at IS NOT NULL
+        m.delivery_state IN ('pending', 'parked')
+        AND m.v4_measurement IS NOT NULL
         AND m.decision_reason IS DISTINCT FROM 'source_terminal'
         AND state.version_status = 'deleted'
     ))
@@ -1145,7 +1161,7 @@ _AWAITING_OUTCOMES = text(
     """
 )
 
-_CANCEL_PENDING_QUOTE = text(
+_CANCEL_UNADMITTED = text(
     """
     UPDATE managed_ingest_measurements
     SET delivery_state = 'cancelled', decision_reason = 'source_forgotten',
@@ -1156,7 +1172,7 @@ _CANCEL_PENDING_QUOTE = text(
                                       THEN statement_timestamp() END,
         provider_cost_close_reason = CASE WHEN provider_cost_tariffs IS NOT NULL
                                          THEN 'source_failed' END
-    WHERE measurement_id = :measurement_id AND delivery_state = 'parked'
+    WHERE measurement_id = :measurement_id AND delivery_state IN ('pending', 'parked')
     """
 )
 

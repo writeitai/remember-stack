@@ -190,12 +190,14 @@ An unavailable receiver, a legacy reply, or an expired or mismatched
 reference leaves the last verified projection visible until its expiry.
 An authoritative parked decision replaces or clears it. Approval clears
 it as part of releasing work.
-For a forgotten version with a previously verified quote, the drain stops
-reposting admission and sends a failed outcome on the existing terminal outbox.
-The receipt digest identifies the source without sending its local version ID.
-If an admission was already in flight, the engine checks the tombstone again
-before releasing work. The receiver refuses continuation once it records the
-terminal outcome.
+Before each v4 admission request the drain checks that the source is live.
+For a forgotten version it sends a failed outcome through the terminal outbox,
+even when the first admission response was lost. The receipt digest identifies
+the source without sending its local version ID. If the receiver sees the
+failure before its matching measurement, it records the exact deployment and
+receipt digests so the delayed measurement ends without a quote or holds. An
+already in-flight admission is checked again for deletion before releasing
+work. The receiver refuses continuation once it records the terminal outcome.
 Canonical receipt bytes and the two-hold dispatch approval contract stay the
 same.
 
