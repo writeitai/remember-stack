@@ -1870,13 +1870,34 @@ def _recover_claim_normalization_on(
     )
 
 
-_NORMALIZATION_RECOVERY_SOURCE = text("""
-    SELECT old.measurement_id AS old_measurement_id, old.version_id AS old_version_id,
-           next.version_id, next.representation_id, next.chunker_version,
-           next.content_hash, clock_timestamp() AS checked_at
+def recover_expired_shared_normalizations(*, engine: Engine, limit: int) -> None:
+    """Revisit shared terminal attempts whose old quote expired after fan-out."""
+    with engine.connect() as connection:
+        processing_ids = (
+            connection.execute(_DUE_SHARED_NORMALIZATIONS, {"limit": limit})
+            .scalars()
+            .all()
+        )
+    for processing_id in processing_ids:
+        with engine.begin() as connection:
+            released = _recover_claim_normalization_on(
+                connection=connection, processing_id=processing_id, allow_running=False
+            )
+            if released is not None:
+                _announce_released_on(
+                    connection=connection,
+                    row=released,
+                    stage=PipelineStage.NORMALIZE_RELATIONS,
+                )
+
+
+_NORMALIZATION_RECOVERY_JOINS = """
     FROM processing_state work
     JOIN managed_ingest_measurements old ON old.deployment_id=work.deployment_id
       AND old.version_id=CAST(work.payload->>'version_id' AS uuid)
+      AND old.provider_cost_tariffs IS NOT NULL
+      AND CAST(old.v4_dispatch_authorization->>'dispatch_expires_at' AS timestamptz)
+          <= clock_timestamp()
     JOIN LATERAL (
         SELECT version.version_id, chunk.representation_id, chunk.chunker_version,
                version.content_hash
@@ -1908,14 +1929,26 @@ _NORMALIZATION_RECOVERY_SOURCE = text("""
         ORDER BY version.ingested_at DESC, version.version_id, chunk.chunk_id
         LIMIT 1
     ) next ON true
+"""
+_DUE_SHARED_NORMALIZATIONS = text(f"""
+    SELECT work.processing_id
+    {_NORMALIZATION_RECOVERY_JOINS}
+    WHERE work.target_kind='claim' AND work.stage='normalize_relations'
+      AND work.status='dead_letter'
+    ORDER BY work.finished_at, work.processing_id
+    LIMIT :limit
+""")
+_NORMALIZATION_RECOVERY_SOURCE = text(f"""
+    SELECT old.measurement_id AS old_measurement_id, old.version_id AS old_version_id,
+           next.version_id, next.representation_id, next.chunker_version,
+           next.content_hash, clock_timestamp() AS checked_at
+    {_NORMALIZATION_RECOVERY_JOINS}
     WHERE work.processing_id=:processing_id AND work.target_kind='claim'
       AND work.stage='normalize_relations'
       AND (work.status='dead_letter' OR (:allow_running AND work.status='running'))
-      AND old.provider_cost_tariffs IS NOT NULL
-      AND CAST(old.v4_dispatch_authorization->>'dispatch_expires_at' AS timestamptz)
-          <= clock_timestamp()
     FOR UPDATE OF work
 """)
+
 _RECOVER_CLAIM_NORMALIZATION = text("""
     UPDATE processing_state SET status='pending', finished_at=NULL, lease_until=NULL,
         defer_reason=NULL, not_before=clock_timestamp(), content_hash=:content_hash,

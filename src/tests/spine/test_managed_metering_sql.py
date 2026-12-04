@@ -2610,6 +2610,158 @@ def test_projection_revision_and_readiness_follow_the_latest_application(
             )
 
 
+@pytest.mark.parametrize("attach_before_split", [False, True])
+def test_reused_projection_follows_current_support_after_a_split(
+    database_engine: Engine, tmp_path: Path, attach_before_split: bool
+) -> None:
+    rig, source_version, paid_work = _funded_cost_source(
+        engine=database_engine, tmp_path=tmp_path
+    )
+    scope = dispatch_for_work(engine=database_engine, work=paid_work)
+    assert scope is not None
+    writer = WriterCase(engine=database_engine, deployment_id=_DEPLOYMENT_ID)
+    writer.version = source_version
+
+    def stage(day: int, sequence: int) -> UUID:
+        _, app = writer.stage(day=day)
+        with database_engine.begin() as connection:
+            connection.execute(
+                text(
+                    "UPDATE fact_applications SET admission_sequence=:sequence WHERE application_id=:app"
+                ),
+                {"app": app, "sequence": sequence},
+            )
+        return app
+
+    initial = stage(10, 1)
+    with bind_provider_dispatch(scope=scope):
+        (old_fact,) = writer.writer.drain(
+            deployment_id=_DEPLOYMENT_ID,
+            subject_entity_id=writer.subject,
+            meter=NoopCostMeter(),
+            call_key="initial-support",
+        )
+    later = stage(14, 2)
+    with bind_provider_dispatch(scope=scope):
+        assert writer.decide(decision={"target": {"fact_id": str(old_fact)}}) == later
+        applied = writer.apply(app=later)
+        assert applied["changed_fact_ids"] == [str(old_fact)]
+
+    reused_version = rig.upload(
+        name="split-reuse.txt",
+        mime="text/plain",
+        content=b"a reused assertion after a split",
+    )
+    assert rig.convert() is RunResultOutcome.ADMISSION_PARKED
+    assert rig.meter.drain_once().measurements_accepted == 1
+    assert rig.convert() is RunResultOutcome.SUCCEEDED
+
+    def enroll() -> None:
+        with database_engine.begin() as connection:
+            connection.execute(
+                text("""
+                INSERT INTO normalize_observation_staging
+                    (deployment_id,version_id,application_id,claim_id,subject_entity_id,
+                     doc_id,normalizer_version)
+                SELECT app.deployment_id,:version,app.application_id,app.claim_id,
+                       app.subject_entity_id,claim.doc_id,app.normalizer_version
+                FROM fact_applications app JOIN claims claim USING (deployment_id,claim_id)
+                WHERE app.application_id=:app
+                """),
+                {"version": reused_version, "app": later},
+            )
+            register_reused_projection_dependencies_on(
+                connection=connection,
+                deployment_id=_DEPLOYMENT_ID,
+                version_ids=[reused_version],
+                normalizer_version=FACT_NORMALIZER_VERSION,
+            )
+
+    if attach_before_split:
+        enroll()
+    split = stage(12, 3)
+    with bind_provider_dispatch(scope=scope):
+        assert (
+            writer.decide(
+                decision={
+                    "target": {"new_handle": "middle"},
+                    "new_facts": [
+                        {"handle": "middle", "assertion_application_id": str(split)},
+                        {"handle": "later", "assertion_application_id": str(later)},
+                    ],
+                    "support_moves": [
+                        {
+                            "application_id": str(later),
+                            "expected_fact_id": str(old_fact),
+                            "target": {"new_handle": "later"},
+                        }
+                    ],
+                }
+            )
+            == split
+        )
+        writer.apply(app=split)
+
+    if not attach_before_split:
+        enroll()
+    version_label = "split-version-label"
+    labels = rig.ledger.enqueue(
+        work=EnqueueWork(
+            deployment_id=_DEPLOYMENT_ID,
+            target_kind=ProcessingTarget.DOCUMENT_VERSION,
+            target_id=reused_version,
+            stage=PipelineStage.LABEL_RELATION,
+            component_version=version_label,
+            content_hash="test",
+            lane=ProcessingLane.STEADY,
+        )
+    )
+    with database_engine.begin() as connection:
+        connection.execute(
+            text("""
+            UPDATE processing_state SET status='succeeded', finished_at=clock_timestamp()
+            WHERE stage='label_relation' AND (processing_id=:labels OR target_id=ANY(:finished))
+            """),
+            {"labels": labels.processing_id, "finished": [initial, later]},
+        )
+    readiness = PipelineReadinessCatalog(
+        engine=database_engine,
+        expected_components={PipelineStage.LABEL_RELATION: version_label},
+    )
+
+    def label_status() -> str:
+        inspection = readiness.inspect(
+            deployment_id=_DEPLOYMENT_ID,
+            version_ids=(reused_version,),
+            require=ReadinessRequirements(
+                pipeline=True, p1=False, live_graph=False, p3=False
+            ),
+        )
+        return inspection.versions[0].stages[0].status
+
+    assert label_status() == "pending"
+    with database_engine.begin() as connection:
+        connection.execute(
+            text("""
+            UPDATE processing_state SET status='succeeded', finished_at=clock_timestamp()
+            WHERE stage='label_relation' AND target_id=:split
+            """),
+            {"split": split},
+        )
+        assert (
+            connection.execute(
+                text("""
+            SELECT count(*) FROM managed_provider_projection_sources source
+            JOIN managed_ingest_measurements measurement USING (measurement_id)
+            WHERE source.application_id=:initial AND source.chargeable AND measurement.version_id=:version
+            """),
+                {"initial": initial, "version": source_version},
+            ).scalar_one()
+            == 1
+        )
+    assert label_status() == "succeeded"
+
+
 def test_application_dispatch_locks_the_attempt_before_the_application(
     database_engine: Engine, tmp_path: Path
 ) -> None:
@@ -2656,6 +2808,86 @@ def test_application_dispatch_locks_the_attempt_before_the_application(
             assert pending.result(timeout=5) is not None
     finally:
         event.remove(database_engine, "before_cursor_execute", observe)
+
+
+def test_normalization_terminal_check_skips_a_locked_claim_attempt(
+    database_engine: Engine, tmp_path: Path
+) -> None:
+    rig, version_id, _ = _funded_cost_source(engine=database_engine, tmp_path=tmp_path)
+    writer = WriterCase(engine=database_engine, deployment_id=_DEPLOYMENT_ID)
+    writer.version = version_id
+    claims = (writer.stage(day=1)[0], writer.stage(day=2)[0])
+    readiness = PipelineReadinessCatalog(
+        engine=database_engine,
+        expected_components={
+            PipelineStage.EXTRACT_CLAIMS: "test",
+            PipelineStage.NORMALIZE_RELATIONS: FACT_NORMALIZER_VERSION,
+        },
+    )
+    with database_engine.begin() as connection:
+        representation_id = connection.execute(
+            text(
+                "SELECT representation_id FROM document_representations WHERE version_id=:version"
+            ),
+            {"version": version_id},
+        ).scalar_one()
+        connection.execute(
+            text(
+                "UPDATE document_versions SET current_representation_id=:rep WHERE version_id=:version"
+            ),
+            {"rep": representation_id, "version": version_id},
+        )
+        for ordinal, claim in enumerate(claims):
+            connection.execute(
+                text("""
+                UPDATE chunks SET version_id=:version, representation_id=:rep,
+                                  chunker_version=:chunker, ordinal=:ordinal
+                WHERE chunk_id IN (SELECT chunk_id FROM chunk_claims WHERE claim_id=:claim)
+                """),
+                {
+                    "version": version_id,
+                    "rep": representation_id,
+                    "claim": claim,
+                    "chunker": packing_generation(params=ChunkerParams()),
+                    "ordinal": ordinal,
+                },
+            )
+    attempts = sorted(
+        rig.ledger.enqueue(
+            work=EnqueueWork(
+                deployment_id=_DEPLOYMENT_ID,
+                target_kind=ProcessingTarget.CLAIM,
+                target_id=claim,
+                stage=PipelineStage.NORMALIZE_RELATIONS,
+                component_version=FACT_NORMALIZER_VERSION,
+                content_hash="test",
+                lane=ProcessingLane.STEADY,
+            )
+        ).processing_id
+        for claim in claims
+    )
+    with database_engine.begin() as connection:
+        connection.execute(
+            text(
+                "UPDATE processing_state SET status='dead_letter' WHERE processing_id=ANY(:ids)"
+            ),
+            {"ids": attempts},
+        )
+    lock = text(
+        "SELECT processing_id FROM processing_state WHERE processing_id=:id FOR UPDATE"
+    )
+    with database_engine.begin() as fanout:
+        fanout.execute(lock, {"id": attempts[1]})
+        with database_engine.begin() as meter:
+            meter.exec_driver_sql("SET LOCAL lock_timeout='2s'")
+            assert not readiness.normalization_failed_on(
+                connection=meter, deployment_id=_DEPLOYMENT_ID, version_id=version_id
+            )
+        fanout.execute(lock, {"id": attempts[0]})
+    with database_engine.begin() as meter:
+        assert readiness.normalization_failed_on(
+            connection=meter, deployment_id=_DEPLOYMENT_ID, version_id=version_id
+        )
 
 
 def test_sibling_normalization_finishes_staging_before_fencing_projections(
@@ -2804,20 +3036,27 @@ def test_sibling_normalization_finishes_staging_before_fencing_projections(
             text("""
             SELECT measurement.version_id FROM managed_provider_projection_reuse reuse
             JOIN managed_ingest_measurements measurement USING (measurement_id)
-            WHERE reuse.fact_id=:fact
+            WHERE reuse.coordinate_id=:app AND reuse.follows_support
             """),
-            {"fact": fact_id},
+            {"app": app},
         ).scalars().all() == [second_version]
 
 
 @pytest.mark.parametrize(
-    ("later_fanout", "stale_readiness"), [(False, False), (True, False), (True, True)]
+    ("later_fanout", "stale_readiness", "fanout_before_expiry"),
+    [
+        (False, False, False),
+        (True, False, False),
+        (True, True, False),
+        (True, False, True),
+    ],
 )
 def test_expired_normalization_rebinds_to_an_admitted_reused_occurrence(
     database_engine: Engine,
     tmp_path: Path,
     later_fanout: bool,
     stale_readiness: bool,
+    fanout_before_expiry: bool,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     rig, old_version, _ = _funded_cost_source(engine=database_engine, tmp_path=tmp_path)
@@ -2901,15 +3140,27 @@ def test_expired_normalization_rebinds_to_an_admitted_reused_occurrence(
                 ),
                 {"id": row.processing_id},
             )
-    if stale_readiness:
-        inspect = readiness.inspect
-
-        def inspect_before_expiry(**kwargs):
-            if kwargs["version_ids"] == (new_version,):
-                return before_expiry
-            return inspect(**kwargs)
-
-        before_expiry = inspect(
+    new_work = old_work.model_copy(
+        update={
+            "payload": {
+                **(old_work.payload or {}),
+                "version_id": str(new_version),
+                "representation_id": str(new_representation),
+            }
+        }
+    )
+    if fanout_before_expiry:
+        assert rig.ledger.enqueue(work=new_work).processing_id == row.processing_id
+        assert (
+            rig.ledger.claim_one(
+                deployment_id=_DEPLOYMENT_ID,
+                stage=PipelineStage.NORMALIZE_RELATIONS,
+                lane=ProcessingLane.STEADY,
+                processing_id=row.processing_id,
+            )
+            is None
+        )
+        before_expiry = readiness.inspect(
             deployment_id=_DEPLOYMENT_ID,
             version_ids=(new_version,),
             require=ReadinessRequirements(
@@ -2917,9 +3168,38 @@ def test_expired_normalization_rebinds_to_an_admitted_reused_occurrence(
             ),
         )
         assert any(
-            stage.status == "dead_letter" for stage in before_expiry.versions[0].stages
+            stage.stage == PipelineStage.NORMALIZE_RELATIONS
+            and stage.status == "pending"
+            for stage in before_expiry.versions[0].stages
         )
-        monkeypatch.setattr(readiness, "inspect", inspect_before_expiry)
+    if stale_readiness:
+        inspect = readiness.inspect
+        snapshot = inspect(
+            deployment_id=_DEPLOYMENT_ID,
+            version_ids=(new_version,),
+            require=ReadinessRequirements(
+                pipeline=True, p1=False, live_graph=False, p3=False
+            ),
+        )
+        version = snapshot.versions[0]
+        stale_stage = [
+            stage.model_copy(update={"status": "dead_letter"})
+            if stage.stage == PipelineStage.NORMALIZE_RELATIONS
+            else stage
+            for stage in version.stages
+        ]
+        stale_snapshot = snapshot.model_copy(
+            update={
+                "versions": (version.model_copy(update={"stages": tuple(stale_stage)}),)
+            }
+        )
+
+        def inspect_stale_snapshot(**kwargs: Any):
+            if kwargs["version_ids"] == (new_version,):
+                return stale_snapshot
+            return inspect(**kwargs)
+
+        monkeypatch.setattr(readiness, "inspect", inspect_stale_snapshot)
     with database_engine.begin() as connection:
         connection.execute(
             text("""
@@ -2936,27 +3216,26 @@ def test_expired_normalization_rebinds_to_an_admitted_reused_occurrence(
         )
         connection.execute(
             text(
-                "UPDATE managed_ingest_measurements SET outcome_next_attempt_at=NULL WHERE version_id=:version"
+                "UPDATE managed_ingest_measurements SET outcome_next_attempt_at=:next WHERE version_id=:version"
             ),
-            {"version": new_version},
+            {
+                "version": new_version,
+                "next": datetime.now(timezone.utc) + timedelta(minutes=5)
+                if fanout_before_expiry
+                else None,
+            },
         )
     if later_fanout:
-        # The reused occurrence was committed while its normalization fan-out
-        # was still pending. The meter must let the live source take over.
         meter = ManagedMeterCatalog(
             engine=database_engine, receipts=rig.receipts, readiness=readiness
         )
-        assert meter.drain_once().outcomes_created == 0
-        new_work = old_work.model_copy(
-            update={
-                "payload": {
-                    **(old_work.payload or {}),
-                    "version_id": str(new_version),
-                    "representation_id": str(new_representation),
-                }
-            }
-        )
-        assert rig.ledger.enqueue(work=new_work).processing_id == row.processing_id
+        if fanout_before_expiry:
+            # There is no second fan-out and the ordinary outcome is backed off.
+            # The meter sweep can still wake the shared normalization.
+            assert meter.drain_once().outcomes_created == 0
+        else:
+            assert meter._materialize_outcomes(limit=100) == 0
+            assert rig.ledger.enqueue(work=new_work).processing_id == row.processing_id
     else:
         assert (
             rig.ledger.fail(

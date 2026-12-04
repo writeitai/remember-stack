@@ -1113,8 +1113,8 @@ _HAS_PROJECTION_CUSTODY = text("""
 _LOCK_FACT_PROJECTION = text("SELECT pg_advisory_xact_lock(hashtextextended(:key, 0))")
 _FOLLOW_REPLACED_PROJECTIONS = text("""
     INSERT INTO managed_provider_projection_reuse
-        (deployment_id, kind, fact_id, measurement_id)
-    SELECT revision.deployment_id, revision.kind, revision.fact_id, original.measurement_id
+        (deployment_id, kind, coordinate_id, follows_support, measurement_id)
+    SELECT revision.deployment_id, revision.kind, revision.fact_id, false, original.measurement_id
     FROM managed_provider_projection_facts revision
     JOIN managed_provider_projection_sources original USING (application_id)
     JOIN managed_ingest_measurements measurement USING (measurement_id)
@@ -1123,43 +1123,45 @@ _FOLLOW_REPLACED_PROJECTIONS = text("""
       AND revision.fact_id=ANY(:fact_ids) AND revision.application_id<>:application_id
       AND measurement.delivery_state='accepted'
       AND measurement.provider_cost_closed_at IS NULL AND outcome.measurement_id IS NULL
-    ON CONFLICT (deployment_id, kind, fact_id, measurement_id) DO NOTHING
+    ON CONFLICT (deployment_id, kind, coordinate_id, follows_support, measurement_id) DO NOTHING
 """)
-_REUSED_PROJECTION_FACTS_SQL = """
-    SELECT app.output_kind, CAST(changed.fact_id AS uuid) AS fact_id, m.measurement_id
+_REUSED_PROJECTION_APPLICATIONS_SQL = """
+    SELECT app.application_id, app.output_kind, m.measurement_id,
+           COALESCE(app.support_relation_id, app.support_observation_id) AS support_fact_id
     FROM normalize_observation_staging staged
     JOIN fact_applications app USING (deployment_id, application_id)
     JOIN managed_ingest_measurements m USING (deployment_id, version_id)
-    CROSS JOIN LATERAL jsonb_array_elements_text(app.result->'changed_fact_ids') changed(fact_id)
     WHERE staged.deployment_id=:deployment_id AND staged.version_id=ANY(:version_ids)
       AND staged.normalizer_version=:normalizer_version AND app.applied_at IS NOT NULL
       AND m.provider_cost_tariffs IS NOT NULL AND m.provider_cost_closed_at IS NULL
       AND NOT EXISTS (
           SELECT 1 FROM managed_ingest_outcomes outcome WHERE outcome.measurement_id=m.measurement_id
       )
+      AND NOT EXISTS (
+          SELECT 1 FROM managed_provider_projection_sources original
+          WHERE original.application_id=app.application_id AND original.measurement_id=m.measurement_id
+      )
 """
-_HAS_REUSED_PROJECTION_FACTS = text(f"SELECT EXISTS ({_REUSED_PROJECTION_FACTS_SQL})")
+_HAS_REUSED_PROJECTION_FACTS = text(
+    f"SELECT EXISTS ({_REUSED_PROJECTION_APPLICATIONS_SQL})"
+)
 _BIND_REUSED_PROJECTIONS = text(f"""
-    WITH reused AS ({_REUSED_PROJECTION_FACTS_SQL})
+    WITH reused AS ({_REUSED_PROJECTION_APPLICATIONS_SQL})
     INSERT INTO managed_provider_projection_reuse
-        (deployment_id, kind, fact_id, measurement_id, repair_only_application_id)
-    SELECT :deployment_id, reused.output_kind, reused.fact_id, reused.measurement_id,
+        (deployment_id, kind, coordinate_id, follows_support, measurement_id, repair_only_application_id)
+    SELECT :deployment_id, reused.output_kind, reused.application_id, true, reused.measurement_id,
            CASE WHEN bool_and(work.status='dead_letter') THEN current.application_id END
     FROM reused
-    JOIN managed_provider_projection_facts current ON current.deployment_id=:deployment_id
-      AND current.kind=reused.output_kind AND current.fact_id=reused.fact_id
+    LEFT JOIN managed_provider_projection_facts current ON current.deployment_id=:deployment_id
+      AND current.kind=reused.output_kind AND current.fact_id=reused.support_fact_id
     LEFT JOIN processing_state work ON work.deployment_id=:deployment_id
       AND work.target_kind='fact_application'
       AND work.target_id=current.application_id AND work.stage='label_relation'
-    WHERE NOT EXISTS (
-        SELECT 1 FROM managed_provider_projection_sources original
-        WHERE original.application_id=current.application_id AND original.measurement_id=reused.measurement_id
-    )
-    GROUP BY reused.output_kind, reused.fact_id, reused.measurement_id, current.application_id
-    ON CONFLICT (deployment_id, kind, fact_id, measurement_id) DO NOTHING
+    GROUP BY reused.output_kind, reused.application_id, reused.measurement_id, current.application_id
+    ON CONFLICT (deployment_id, kind, coordinate_id, follows_support, measurement_id) DO NOTHING
 """)
-# Reused prerequisites follow the current revision of each particular fact.
-# The original application remains a separate prerequisite and dispatch owner.
+# Reused assertions follow their current support through splits. Original
+# sources also follow subsequent revisions of the projections they funded.
 _PROJECTION_DEPENDENCIES = """
     SELECT application_id, measurement_id, chargeable, false AS repair_only
     FROM managed_provider_projection_sources
@@ -1167,7 +1169,13 @@ _PROJECTION_DEPENDENCIES = """
     SELECT current.application_id, reuse.measurement_id, false AS chargeable,
            current.application_id IS NOT DISTINCT FROM reuse.repair_only_application_id
     FROM managed_provider_projection_reuse reuse
-    JOIN managed_provider_projection_facts current USING (deployment_id, kind, fact_id)
+    LEFT JOIN fact_applications assertion ON reuse.follows_support
+      AND assertion.deployment_id=reuse.deployment_id AND assertion.application_id=reuse.coordinate_id
+    JOIN managed_provider_projection_facts current
+      ON current.deployment_id=reuse.deployment_id AND current.kind=reuse.kind
+      AND current.fact_id=CASE WHEN reuse.follows_support
+          THEN COALESCE(assertion.support_relation_id, assertion.support_observation_id)
+          ELSE reuse.coordinate_id END
 """
 _VERSION_PROJECTION_STATES = text(f"""
     WITH dependencies AS ({_PROJECTION_DEPENDENCIES})

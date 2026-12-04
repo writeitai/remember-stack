@@ -55,6 +55,7 @@ from rememberstack.spine.provider_cost import managed_projection_statuses_on
 from rememberstack.spine.provider_cost import provider_projections_on
 from rememberstack.spine.provider_cost import seal_provider_cost_on
 from rememberstack.spine.readiness import PipelineReadinessCatalog
+from rememberstack.spine.work_ledger import recover_expired_shared_normalizations
 from rememberstack.spine.work_ledger import release_admission_on
 
 _logger = logging.getLogger(__name__)
@@ -202,6 +203,7 @@ class ManagedMeterCatalog:
         if limit < 1 or limit > 1000:
             raise ValueError("limit must be between 1 and 1000")
         accepted, parked = self._deliver_measurements(limit=limit)
+        recover_expired_shared_normalizations(engine=self._engine, limit=limit)
         created = self._materialize_outcomes(limit=limit)
         outcomes = self._deliver_outcomes(limit=limit)
         if self._deliver_cost is not None:

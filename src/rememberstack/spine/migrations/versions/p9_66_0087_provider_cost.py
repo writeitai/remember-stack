@@ -110,10 +110,11 @@ def upgrade() -> None:
       CREATE TABLE managed_provider_projection_reuse (
         deployment_id uuid NOT NULL,
         kind text NOT NULL CHECK (kind IN ('relation', 'observation')),
-        fact_id uuid NOT NULL,
+        coordinate_id uuid NOT NULL,
+        follows_support boolean NOT NULL,
         measurement_id uuid NOT NULL REFERENCES managed_ingest_measurements,
         repair_only_application_id uuid,
-        PRIMARY KEY (deployment_id, kind, fact_id, measurement_id)
+        PRIMARY KEY (deployment_id, kind, coordinate_id, follows_support, measurement_id)
       );
       CREATE INDEX ix_managed_provider_projection_reuse_measurement
         ON managed_provider_projection_reuse (measurement_id);
@@ -137,7 +138,7 @@ def upgrade() -> None:
       COMMENT ON TABLE managed_provider_projection_facts IS
         'The application that last invalidated each managed fact projection.';
       COMMENT ON TABLE managed_provider_projection_reuse IS
-        'Follow only the current projection revisions of the facts a source reuses.';
+        'Projection prerequisites keyed by a fact or a reused assertion and its current support.';
       COMMENT ON TABLE managed_provider_cost_attestations IS
         'One canonical immutable attestation body with independent delivery state.';
     """)

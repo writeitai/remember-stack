@@ -123,7 +123,10 @@ class PipelineReadinessCatalog:
             "chunker_version": packing_generation(params=ChunkerParams()),
             "extractor_version": components[PipelineStage.EXTRACT_CLAIMS],
         }
-        connection.execute(_LOCK_NORMALIZE_CLAIMS, parameters).all()
+        # A concurrent fan-out may already own several attempts. Skip this
+        # readiness pass rather than wait while holding locks it may need.
+        if not connection.execute(_LOCK_NORMALIZE_CLAIMS, parameters).scalar_one():
+            return False
         row = (
             connection.execute(_NORMALIZE_CLAIM_STATUS, parameters)
             .mappings()
@@ -950,12 +953,15 @@ _NORMALIZE_CLAIM_WORK_SQL = """
      AND p.component_version = :normalize_version
 """
 _LOCK_NORMALIZE_CLAIMS = text(f"""
-    SELECT locked.processing_id FROM processing_state locked
-    WHERE locked.processing_id IN (
-        SELECT p.processing_id {_NORMALIZE_CLAIM_WORK_SQL}
+    WITH expected AS MATERIALIZED (
+        SELECT DISTINCT p.processing_id {_NORMALIZE_CLAIM_WORK_SQL}
         WHERE v.deployment_id=:deployment_id AND v.version_id IN :version_ids
+          AND p.processing_id IS NOT NULL
+    ), locked AS MATERIALIZED (
+        SELECT work.processing_id FROM processing_state work JOIN expected USING (processing_id)
+        ORDER BY work.processing_id FOR SHARE OF work SKIP LOCKED
     )
-    ORDER BY locked.processing_id FOR SHARE
+    SELECT (SELECT count(*) FROM locked) = (SELECT count(*) FROM expected)
 """).bindparams(bindparam("version_ids", expanding=True, type_=Uuid()))
 _NORMALIZE_CLAIM_STATUS = text(
     f"""
@@ -1007,9 +1013,8 @@ _NORMALIZE_CLAIM_STATUS = text(
       ON prior.deployment_id=v.deployment_id AND prior.version_id<>v.version_id
       AND prior.version_id=CAST(p.payload->>'version_id' AS uuid)
       AND prior.provider_cost_tariffs IS NOT NULL
-      AND CAST(prior.v4_dispatch_authorization->>'dispatch_expires_at' AS timestamptz)
-          <= statement_timestamp()
-    -- A funded sibling can take over a terminal job whose quote has expired.
+    -- A funded sibling can take over a terminal job after the earlier quote
+    -- ends. Keep it pending through that boundary, even if fan-out already ran.
     CROSS JOIN LATERAL (
         SELECT CASE WHEN p.status='dead_letter' AND mine.measurement_id IS NOT NULL
                          AND prior.measurement_id IS NOT NULL
