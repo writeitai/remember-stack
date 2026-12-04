@@ -728,7 +728,7 @@ def bind_projection_facts_on(
     kind: str,
     fact_ids: tuple[UUID, ...],
 ) -> None:
-    """Replace the ownership only for projection changes caused by this application."""
+    """Track projection revisions, including operator repairs in managed deployments."""
     if not fact_ids:
         return
     params = {
@@ -755,18 +755,11 @@ def bind_projection_facts_on(
             SELECT fact.deployment_id, :kind, fact.{kind}_id, :application_id,
                    {FACT_PROJECTION_REVISION}
             FROM {table} fact
-            LEFT JOIN managed_provider_projection_facts existing
-              ON existing.deployment_id=fact.deployment_id
-              AND existing.kind=:kind AND existing.fact_id=fact.{kind}_id
             WHERE fact.deployment_id=:deployment_id AND fact.{kind}_id=ANY(:fact_ids)
-              AND (:managed OR existing.fact_id IS NOT NULL)
             ON CONFLICT (deployment_id, kind, fact_id) DO UPDATE SET
                 application_id=EXCLUDED.application_id, revision_digest=EXCLUDED.revision_digest
         """),
-        {
-            **params,
-            "managed": isinstance(current_provider_dispatch(), ManagedProviderDispatch),
-        },
+        params,
     )
 
 

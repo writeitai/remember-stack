@@ -2610,9 +2610,15 @@ def test_projection_revision_and_readiness_follow_the_latest_application(
             )
 
 
-@pytest.mark.parametrize("attach_before_split", [False, True])
+@pytest.mark.parametrize(
+    ("attach_before_split", "historical_split"),
+    [(False, False), (True, False), (False, True), (True, True)],
+)
 def test_reused_projection_follows_current_support_after_a_split(
-    database_engine: Engine, tmp_path: Path, attach_before_split: bool
+    database_engine: Engine,
+    tmp_path: Path,
+    attach_before_split: bool,
+    historical_split: bool,
 ) -> None:
     rig, source_version, paid_work = _funded_cost_source(
         engine=database_engine, tmp_path=tmp_path
@@ -2677,33 +2683,6 @@ def test_reused_projection_follows_current_support_after_a_split(
                 normalizer_version=FACT_NORMALIZER_VERSION,
             )
 
-    if attach_before_split:
-        enroll()
-    split = stage(12, 3)
-    with bind_provider_dispatch(scope=scope):
-        assert (
-            writer.decide(
-                decision={
-                    "target": {"new_handle": "middle"},
-                    "new_facts": [
-                        {"handle": "middle", "assertion_application_id": str(split)},
-                        {"handle": "later", "assertion_application_id": str(later)},
-                    ],
-                    "support_moves": [
-                        {
-                            "application_id": str(later),
-                            "expected_fact_id": str(old_fact),
-                            "target": {"new_handle": "later"},
-                        }
-                    ],
-                }
-            )
-            == split
-        )
-        writer.apply(app=split)
-
-    if not attach_before_split:
-        enroll()
     version_label = "split-version-label"
     labels = rig.ledger.enqueue(
         work=EnqueueWork(
@@ -2739,7 +2718,72 @@ def test_reused_projection_follows_current_support_after_a_split(
         )
         return inspection.versions[0].stages[0].status
 
+    if attach_before_split:
+        enroll()
+        assert label_status() == "succeeded"
+    split_scope = scope
+    if historical_split:
+        historical = _rig(
+            engine=database_engine,
+            tmp_path=tmp_path / "historical",
+            scope=_V4_SCOPE,
+            routes={"text/plain": MarkdownPassthroughConverter()},
+        )
+        historical_version = historical.upload(
+            name="historical-v4.txt",
+            mime="text/plain",
+            content=b"a historical funded admission",
+        )
+        assert historical.convert() is RunResultOutcome.ADMISSION_PARKED
+        assert historical.meter.drain_once().measurements_accepted == 1
+        assert historical.convert() is RunResultOutcome.SUCCEEDED
+        writer.version = historical_version
+        split_scope = None
+    split = stage(12, 3)
+    with bind_provider_dispatch(scope=split_scope):
+        assert (
+            writer.decide(
+                decision={
+                    "target": {"new_handle": "middle"},
+                    "new_facts": [
+                        {"handle": "middle", "assertion_application_id": str(split)},
+                        {"handle": "later", "assertion_application_id": str(later)},
+                    ],
+                    "support_moves": [
+                        {
+                            "application_id": str(later),
+                            "expected_fact_id": str(old_fact),
+                            "target": {"new_handle": "later"},
+                        }
+                    ],
+                }
+            )
+            == split
+        )
+        writer.apply(app=split)
+
+    if not attach_before_split:
+        enroll()
+
     assert label_status() == "pending"
+    if historical_split:
+        with database_engine.connect() as connection:
+            processing_id = connection.execute(
+                text(
+                    "SELECT processing_id FROM processing_state WHERE stage='label_relation' AND target_id=:split"
+                ),
+                {"split": split},
+            ).scalar_one()
+        pending = rig.ledger.claim_one(
+            deployment_id=_DEPLOYMENT_ID,
+            stage=PipelineStage.LABEL_RELATION,
+            lane=ProcessingLane.STEADY,
+            processing_id=processing_id,
+        )
+        assert isinstance(pending, ClaimedWork)
+        repair = dispatch_for_work(engine=database_engine, work=pending)
+        assert repair is not None and repair.version_id == reused_version
+        assert not repair.chargeable
     with database_engine.begin() as connection:
         connection.execute(
             text("""
@@ -3043,12 +3087,13 @@ def test_sibling_normalization_finishes_staging_before_fencing_projections(
 
 
 @pytest.mark.parametrize(
-    ("later_fanout", "stale_readiness", "fanout_before_expiry"),
+    ("later_fanout", "stale_readiness", "fanout_before_expiry", "early_terminal"),
     [
-        (False, False, False),
-        (True, False, False),
-        (True, True, False),
-        (True, False, True),
+        (False, False, False, False),
+        (True, False, False, False),
+        (True, True, False, False),
+        (True, False, True, False),
+        (True, False, True, True),
     ],
 )
 def test_expired_normalization_rebinds_to_an_admitted_reused_occurrence(
@@ -3057,6 +3102,7 @@ def test_expired_normalization_rebinds_to_an_admitted_reused_occurrence(
     later_fanout: bool,
     stale_readiness: bool,
     fanout_before_expiry: bool,
+    early_terminal: bool,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     rig, old_version, _ = _funded_cost_source(engine=database_engine, tmp_path=tmp_path)
@@ -3200,20 +3246,43 @@ def test_expired_normalization_rebinds_to_an_admitted_reused_occurrence(
             return inspect(**kwargs)
 
         monkeypatch.setattr(readiness, "inspect", inspect_stale_snapshot)
+    settled_at = datetime.now(timezone.utc)
     with database_engine.begin() as connection:
-        connection.execute(
-            text("""
-            UPDATE managed_ingest_measurements SET v4_dispatch_authorization=jsonb_set(
-                v4_dispatch_authorization, '{dispatch_expires_at}', to_jsonb(CAST(:expired AS text)))
-            WHERE version_id=:version
-            """),
-            {
-                "expired": (
-                    datetime.now(timezone.utc) - timedelta(minutes=1)
-                ).isoformat(),
-                "version": old_version,
-            },
-        )
+        if early_terminal:
+            measurement_id = connection.execute(
+                text("""
+                SELECT measurement_id FROM managed_ingest_measurements
+                WHERE version_id=:version
+                  AND CAST(v4_dispatch_authorization->>'dispatch_expires_at' AS timestamptz)
+                      > clock_timestamp()
+                """),
+                {"version": old_version},
+            ).scalar_one()
+            assert (
+                persist_managed_terminal_on(
+                    connection=connection,
+                    measurement_id=measurement_id,
+                    version_id=str(old_version),
+                    outcome="failed",
+                    completed_at=settled_at,
+                    reason_code="pipeline_terminal_failure",
+                )
+                == 1
+            )
+        else:
+            connection.execute(
+                text("""
+                UPDATE managed_ingest_measurements SET v4_dispatch_authorization=jsonb_set(
+                    v4_dispatch_authorization, '{dispatch_expires_at}', to_jsonb(CAST(:expired AS text)))
+                WHERE version_id=:version
+                """),
+                {
+                    "expired": (
+                        datetime.now(timezone.utc) - timedelta(minutes=1)
+                    ).isoformat(),
+                    "version": old_version,
+                },
+            )
         connection.execute(
             text(
                 "UPDATE managed_ingest_measurements SET outcome_next_attempt_at=:next WHERE version_id=:version"
@@ -3259,6 +3328,18 @@ def test_expired_normalization_rebinds_to_an_admitted_reused_occurrence(
     scope = dispatch_for_work(engine=database_engine, work=resumed)
     assert scope is not None and scope.version_id == new_version
     with database_engine.connect() as connection:
+        if early_terminal:
+            assert (
+                connection.execute(
+                    text("""
+                SELECT outcome.completed_at FROM managed_ingest_outcomes outcome
+                JOIN managed_ingest_measurements original USING (measurement_id)
+                WHERE original.version_id=:version
+                """),
+                    {"version": old_version},
+                ).scalar_one()
+                == settled_at
+            )
         assert (
             connection.execute(
                 text("""

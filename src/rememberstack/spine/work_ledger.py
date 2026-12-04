@@ -1870,8 +1870,8 @@ def _recover_claim_normalization_on(
     )
 
 
-def recover_expired_shared_normalizations(*, engine: Engine, limit: int) -> None:
-    """Revisit shared terminal attempts whose old quote expired after fan-out."""
+def recover_shared_normalizations(*, engine: Engine, limit: int) -> None:
+    """Revisit terminal shared attempts after their original authority ends."""
     with engine.connect() as connection:
         processing_ids = (
             connection.execute(_DUE_SHARED_NORMALIZATIONS, {"limit": limit})
@@ -1896,8 +1896,12 @@ _NORMALIZATION_RECOVERY_JOINS = """
     JOIN managed_ingest_measurements old ON old.deployment_id=work.deployment_id
       AND old.version_id=CAST(work.payload->>'version_id' AS uuid)
       AND old.provider_cost_tariffs IS NOT NULL
-      AND CAST(old.v4_dispatch_authorization->>'dispatch_expires_at' AS timestamptz)
-          <= clock_timestamp()
+      AND (
+        old.provider_cost_closed_at IS NOT NULL OR EXISTS (
+          SELECT 1 FROM managed_ingest_outcomes terminal WHERE terminal.measurement_id=old.measurement_id
+        ) OR CAST(old.v4_dispatch_authorization->>'dispatch_expires_at' AS timestamptz)
+            <= clock_timestamp()
+      )
     JOIN LATERAL (
         SELECT version.version_id, chunk.representation_id, chunk.chunker_version,
                version.content_hash
