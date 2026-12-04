@@ -5,7 +5,7 @@
 import type { OutputPendingProcessingQuote } from './OutputPendingProcessingQuote';
 import type { OutputPipelineStageReadiness } from './OutputPipelineStageReadiness';
 export type OutputVersionPipelineReadiness = {
-    pending_processing_quote: OutputPendingProcessingQuote | null;
+    pending_processing_quote?: OutputPendingProcessingQuote | null;
     ready: boolean;
     stages: Array<OutputPipelineStageReadiness>;
     version_id: string;

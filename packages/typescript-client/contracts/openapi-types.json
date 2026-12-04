@@ -5198,7 +5198,6 @@
           }
         },
         "required": [
-          "archived",
           "char_end",
           "char_start",
           "chunk_id",
@@ -5337,7 +5336,6 @@
         "required": [
           "evidence_count",
           "fact_id",
-          "in_documents_filter",
           "label",
           "validity"
         ],
@@ -7431,7 +7429,6 @@
         "required": [
           "error",
           "ingested_at",
-          "pending_processing_quote",
           "status",
           "version_id",
           "version_no"
@@ -8097,7 +8094,6 @@
           }
         },
         "required": [
-          "archived",
           "asserted_at",
           "char_end",
           "char_start",
@@ -8201,7 +8197,6 @@
         "required": [
           "fact_id",
           "fact_kind",
-          "in_documents_filter_total",
           "returned",
           "stance",
           "total"
@@ -8257,7 +8252,6 @@
           "claim_id",
           "fact_id",
           "fact_kind",
-          "in_documents_filter",
           "stance"
         ],
         "title": "FactEvidence",
@@ -9905,7 +9899,6 @@
           }
         },
         "required": [
-          "blocked_by",
           "component_version",
           "defer_reason",
           "finished_at",
@@ -12383,7 +12376,6 @@
           }
         },
         "required": [
-          "pending_processing_quote",
           "ready",
           "stages",
           "version_id"

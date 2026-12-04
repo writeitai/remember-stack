@@ -6,7 +6,7 @@ import type { OutputPendingProcessingQuote } from './OutputPendingProcessingQuot
 export type OutputDocumentVersionSummary = {
     error: string | null;
     ingested_at: string;
-    pending_processing_quote: OutputPendingProcessingQuote | null;
+    pending_processing_quote?: OutputPendingProcessingQuote | null;
     status: 'ingesting' | 'converting' | 'structuring' | 'ready' | 'failed' | 'deleted';
     version_id: string;
     version_no: number;

@@ -373,7 +373,11 @@ def artifacts() -> dict[Path, str]:
         components[name] = reference_tree(value=schema, prefix="#/components/schemas/")
         output = copy.deepcopy(components[name])
         if output.get("type") == "object":
-            output["required"] = sorted(output.get("properties", {}))
+            output["required"] = sorted(
+                field
+                for field, shape in output.get("properties", {}).items()
+                if not shape.get("x-exclude-if-none")
+            )
         components["Output" + name] = output
     # Output references use output models so nested defaults remain non-optional.
     for name in schemas:
