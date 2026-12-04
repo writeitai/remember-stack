@@ -94,6 +94,7 @@ from rememberstack.spine import ClaimCatalog
 from rememberstack.spine import DeploymentBootstrapper
 from rememberstack.spine import DocumentCatalog
 from rememberstack.spine import DocumentInventory
+from rememberstack.spine import managed_metering
 from rememberstack.spine import work_ledger
 from rememberstack.spine import WorkLedger
 from rememberstack.spine import WorkLedgerSettings
@@ -971,6 +972,7 @@ def test_v4_pending_quotes_match_each_exact_upload_on_both_polls(
         "rewritten_quote_digest",
         "rewritten_quote_expiry",
         "rewritten_quote_sequence",
+        "rewritten_superseded_quote",
         "legacy",
         "older_quote",
         "expired_newer_first",
@@ -1067,6 +1069,17 @@ def test_v4_parallel_replay_keeps_the_latest_verified_quote(
                     quote_id=before_id if reply.endswith("first") else after_id,
                     expired=reply.endswith("last"),
                 )
+            if reply == "rewritten_superseded_quote":
+                previous = parked(measurement=measurement, quote_id=before_id)
+                quote = previous.pending_processing_quote
+                assert quote is not None
+                return previous.model_copy(
+                    update={
+                        "pending_processing_quote": quote.model_copy(
+                            update={"quote_sequence": 3, "quote_digest": "c" * 64}
+                        )
+                    }
+                )
             return parked(
                 measurement=measurement,
                 quote_id=before_id if reply.endswith("refusal_first") else after_id,
@@ -1077,7 +1090,7 @@ def test_v4_parallel_replay_keeps_the_latest_verified_quote(
             raise MeterReceiptUnavailable("synthetic transport failure")
         if reply.endswith("refusal_first"):
             return refuse(measurement=measurement)
-        if reply == "older_refusal_last":
+        if reply in {"older_refusal_last", "rewritten_superseded_quote"}:
             return parked(measurement=measurement, quote_id=after_id)
         if reply == "expired_newer_first":
             return parked(measurement=measurement, quote_id=after_id, expired=True)
@@ -1116,7 +1129,7 @@ def test_v4_parallel_replay_keeps_the_latest_verified_quote(
             expected = before_id
             if reply.endswith("refusal_first") or reply == "expired_newer_first":
                 expected = None
-            if reply == "older_refusal_last":
+            if reply in {"older_refusal_last", "rewritten_superseded_quote"}:
                 expected = after_id
             assert visible_quote() == expected
         finally:
@@ -1226,17 +1239,36 @@ def test_v4_approval_after_forget_sends_only_the_receipt_identity(
     )
     assert rig.convert() is RunResultOutcome.ADMISSION_PARKED
     approve = rig.receipts.admit_measurement
+    authorize = managed_metering._dispatch_authorization
 
-    def approve_after_forget(
-        *, measurement: MeasurementReceipt
-    ) -> MeterAdmissionResult:
+    def send_while_locked(*, measurement: MeasurementReceipt) -> MeterAdmissionResult:
+        # A concurrent forget cannot take its lineage write lock between the
+        # liveness check and this request.
+        with (
+            pytest.raises(DBAPIError, match="could not obtain lock"),
+            database_engine.begin() as connection,
+        ):
+            connection.execute(
+                text(
+                    "SELECT doc_id FROM documents WHERE doc_id = :doc_id FOR UPDATE NOWAIT"
+                ),
+                {"doc_id": uploaded.doc_id},
+            )
+        return approve(measurement=measurement)
+
+    def forget_before_applying_approval(
+        *, measurement: MeasurementReceipt, decision: MeterAdmissionResult
+    ) -> ManagedDispatchAuthorization | None:
         _, created = ForgetService(
             engine=database_engine, catalog=ForgetCatalog(engine=database_engine)
         ).request(deployment_id=_DEPLOYMENT_ID, doc_id=uploaded.doc_id)
         assert created
-        return approve(measurement=measurement)
+        return authorize(measurement=measurement, decision=decision)
 
-    monkeypatch.setattr(rig.receipts, "admit_measurement", approve_after_forget)
+    monkeypatch.setattr(rig.receipts, "admit_measurement", send_while_locked)
+    monkeypatch.setattr(
+        managed_metering, "_dispatch_authorization", forget_before_applying_approval
+    )
     assert rig.meter.drain_once().outcomes_accepted == 1
     [receipt] = rig.receipts.v4_measurements
     [terminal] = rig.receipts.v4_outcome_attempts

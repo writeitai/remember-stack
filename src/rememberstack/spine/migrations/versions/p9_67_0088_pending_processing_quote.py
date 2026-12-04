@@ -22,6 +22,7 @@ def upgrade() -> None:
           ADD COLUMN pending_quote_expires_at timestamptz,
           ADD COLUMN last_quote_sequence bigint,
           ADD COLUMN last_quote_id uuid,
+          ADD COLUMN quote_sequences jsonb,
           ADD CONSTRAINT managed_ingest_pending_quote_shape CHECK (
             num_nonnulls(pending_quote_id, pending_quote_digest, pending_quote_expires_at) = 0
             OR (
@@ -48,6 +49,7 @@ def downgrade() -> None:
           DROP COLUMN pending_quote_digest,
           DROP COLUMN pending_quote_expires_at,
           DROP COLUMN last_quote_sequence,
-          DROP COLUMN last_quote_id
+          DROP COLUMN last_quote_id,
+          DROP COLUMN quote_sequences
         """
     )

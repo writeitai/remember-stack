@@ -195,7 +195,8 @@ quote's ID, issuance sequence and measurement digest. This clears that issuance
 even when the refused decision arrives before its open-quote replay, and a
 refusal of an older issuance leaves a newer quote visible. Approval clears the
 reference as part of releasing work.
-Before each v4 admission request the drain checks that the source is live.
+The drain holds the live source's shared lock through each bounded v4
+admission request so a concurrent forget cannot commit before the send.
 For a forgotten version it sends a failed outcome through the terminal outbox,
 even when the first admission response was lost. The receipt digest identifies
 the source without sending its local version ID. If the receiver sees the

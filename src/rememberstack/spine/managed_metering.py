@@ -242,19 +242,21 @@ class ManagedMeterCatalog:
         parked = 0
         for row in rows:
             receipt = _measurement_from_row(row=dict(row))
-            if isinstance(receipt, ManagedIngestMeasurementV4):
-                # The batch may have been selected before a forget committed.
-                # Recheck at the point where this individual send begins.
-                with self._engine.connect() as connection:
-                    live = connection.execute(
-                        _V4_ADMISSION_STILL_LIVE,
-                        {"measurement_id": receipt.measurement_id},
-                    ).scalar_one()
-                if not live:
-                    continue
             attempts = row["delivery_attempts"]
             try:
-                decision = self._receipts.admit_measurement(measurement=receipt)
+                if isinstance(receipt, ManagedIngestMeasurementV4):
+                    # Keep the source live across the bounded meter request.
+                    # Forget takes the conflicting lineage lock before hiding it.
+                    with self._engine.begin() as connection:
+                        live = connection.execute(
+                            _V4_ADMISSION_STILL_LIVE,
+                            {"measurement_id": receipt.measurement_id},
+                        ).scalar_one()
+                        if not live:
+                            continue
+                        decision = self._receipts.admit_measurement(measurement=receipt)
+                else:
+                    decision = self._receipts.admit_measurement(measurement=receipt)
                 authorization = _dispatch_authorization(
                     measurement=receipt, decision=decision
                 )
@@ -419,6 +421,7 @@ class ManagedMeterCatalog:
                 )
                 if previous is None:
                     return
+                quote_sequences = previous["quote_sequences"] or {}
                 if (
                     reference is not None
                     and previous["last_quote_sequence"] is not None
@@ -436,7 +439,11 @@ class ManagedMeterCatalog:
                             and quote.quote_digest == previous["pending_quote_digest"]
                             and quote.expires_at == previous["pending_quote_expires_at"]
                         )
-                    reused_id = same_id and reference.quote_sequence != prior_sequence
+                    prior_issuance = quote_sequences.get(str(reference.quote_id))
+                    reused_id = (
+                        prior_issuance is not None
+                        and reference.quote_sequence != prior_issuance
+                    )
                     if (
                         reused_id
                         or reference.quote_sequence < prior_sequence
@@ -445,6 +452,8 @@ class ManagedMeterCatalog:
                         retry["reason_code"] = "quote_reference_unavailable"
                         connection.execute(_RETRY_MEASUREMENT, retry)
                         return
+                if reference is not None:
+                    quote_sequences[str(reference.quote_id)] = reference.quote_sequence
                 written = connection.execute(
                     _PARK_MEASUREMENT,
                     {
@@ -460,6 +469,9 @@ class ManagedMeterCatalog:
                         if reference is not None
                         else None,
                         "last_quote_id": reference.quote_id
+                        if reference is not None
+                        else None,
+                        "quote_sequences": json.dumps(quote_sequences)
                         if reference is not None
                         else None,
                     },
@@ -1066,6 +1078,7 @@ _V4_ADMISSION_STILL_LIVE = text(
         AND m.delivery_state IN ('pending', 'parked')
         AND m.decision_reason IS DISTINCT FROM 'source_terminal'
         AND v.deleted_at IS NULL AND v.status <> 'deleted' AND d.deleted_at IS NULL
+      FOR SHARE OF v, d SKIP LOCKED
     )
     """
 )
@@ -1105,7 +1118,7 @@ _ACCEPT_MEASUREMENT = text(
 _LOCK_PARKED_DECISION = text(
     """
     SELECT pending_quote_id, pending_quote_digest, pending_quote_expires_at,
-           last_quote_sequence, last_quote_id
+           last_quote_sequence, last_quote_id, quote_sequences
     FROM managed_ingest_measurements
     WHERE measurement_id = :measurement_id
       AND delivery_state IN ('pending', 'parked')
@@ -1123,6 +1136,7 @@ _PARK_MEASUREMENT = text(
         pending_quote_expires_at = CASE WHEN offer.live THEN offer.expires_at END,
         last_quote_sequence = COALESCE(CAST(:quote_sequence AS bigint), last_quote_sequence),
         last_quote_id = COALESCE(CAST(:last_quote_id AS uuid), last_quote_id),
+        quote_sequences = COALESCE(CAST(:quote_sequences AS jsonb), quote_sequences),
         delivery_attempts = delivery_attempts + 1,
         last_attempt_at = statement_timestamp(), next_attempt_at = :next_attempt_at
     FROM (
