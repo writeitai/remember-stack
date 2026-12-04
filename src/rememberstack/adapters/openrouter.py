@@ -1678,16 +1678,14 @@ def _retryable_upstream_error(
         or ("id" in body and not hosted_error_only)
     ):
         return False
-    if isinstance(body, dict) and isinstance(body.get("error"), dict):
-        code = str(body["error"].get("code", ""))
+    error = body.get("error") if body is not None else None
+    if isinstance(error, dict):
+        code = str(error.get("code", ""))
         if code.isdecimal() and 400 <= int(code) < 500 and code != "429":
             return False
     if response.status_code in transient_codes:
         return True
-    if response.status_code != 200 or not isinstance(body, dict):
-        return False
-    error = body.get("error")
-    if not isinstance(error, dict):
+    if response.status_code != 200 or not isinstance(error, dict):
         return False
     code = str(error.get("code", ""))
     if code.isdecimal():
