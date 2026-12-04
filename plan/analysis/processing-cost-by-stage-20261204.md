@@ -131,14 +131,14 @@ scheduled a retry, matched by processing ID and attempt. The four first
 ingests use the December 2 08:00 UTC source date. The register edit uses
 December 3 08:00 UTC.
 
-| Fixture | Source SHA-256 | Source tokens | Admission deliveries | Worker attempts succeeded / retry scheduled | Calls | Provider USD | Legacy charge (Credits) |
-| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| Handover | `b5a1fa05927e369480518091ad50653a01d9cb36e8c6d5cb266280750489a84e` | 124 | 2 | 37 / 0 | 62 | 0.008862 | 0.020000 |
-| Register | `fb0c59783524a58466d7a8bfb558dcfac17814e80069e7d3409709bff76d14ec` | 766 | 1 | 138 / 2 | 304 | 0.040588 | 0.081840 |
-| Atelier | `b0baa97baf09ba1a8cabfb56414c32e68fe1a1e5816dfc6f6bfc28643b214e33` | 84 | 1 | 25 / 0 | 33 | 0.004252 | 0.020000 |
-| Signal log | `ca31b26a0f01717d60407df1e2e09b04a89435f9cb7044a2f14d24f0f6724c89` | 76 | 1 | 25 / 0 | 37 | 0.004107 | 0.020000 |
-| Register edit | `8c7087c7b47df06f754236c70e87fbcb35fbb83cd49f8e93ea4b03aae3f5581b` | 766 | 1 | 111 / 2 | 182 | 0.022590 | 0.081780 |
-| **Total** | | **1,816** | **6** | **336 / 4** | **618** | **0.080399** | **0.223620** |
+| Fixture | Source SHA-256 | Source tokens | Admission deliveries | Worker attempts succeeded / retry scheduled | Outcome completed (UTC) | Calls | Provider USD | Legacy charge (Credits) |
+| --- | --- | ---: | ---: | ---: | --- | ---: | ---: | ---: |
+| Handover | `b5a1fa05927e369480518091ad50653a01d9cb36e8c6d5cb266280750489a84e` | 124 | 2 | 37 / 0 | 11:34:31 | 62 | 0.008862 | 0.020000 |
+| Register | `fb0c59783524a58466d7a8bfb558dcfac17814e80069e7d3409709bff76d14ec` | 766 | 1 | 138 / 2 | 11:40:50 | 304 | 0.040588 | 0.081840 |
+| Atelier | `b0baa97baf09ba1a8cabfb56414c32e68fe1a1e5816dfc6f6bfc28643b214e33` | 84 | 1 | 25 / 0 | 11:44:06 | 33 | 0.004252 | 0.020000 |
+| Signal log | `ca31b26a0f01717d60407df1e2e09b04a89435f9cb7044a2f14d24f0f6724c89` | 76 | 1 | 25 / 0 | 11:43:55 | 37 | 0.004107 | 0.020000 |
+| Register edit | `8c7087c7b47df06f754236c70e87fbcb35fbb83cd49f8e93ea4b03aae3f5581b` | 766 | 1 | 111 / 2 | 11:47:53 | 182 | 0.022590 | 0.081780 |
+| **Total** | | **1,816** | **6** | **336 / 4** | | **618** | **0.080399** | **0.223620** |
 
 The 1,816 source tokens give the denominator for the stage rates. The
 periodic identity row uses the same denominator to show the effect of
@@ -171,15 +171,23 @@ recorded provider spend in the full window.
 [D127 cost evidence][cost-evidence].
 
 Failed or uncharged source versions under legacy settlement account for
-**0%** of the USD 0.080399 attributed to versions. Four first attempts in
-fact labelling scheduled retries after posting 16 embedding and profile
-calls totaling USD 0.000025. The four second attempts succeeded and
-posted zero calls and USD 0. Each version-attributed row posted by its
-version's terminal outcome. D127 collectability requires dispatch-time
-attribution and closed evidence. Total observed provider spend stayed
-below the USD 5 ceiling with existing accounts. The ledger records USD
-to six decimal places. Supplier invoices are needed to qualify true
-costs and any spend missing from the ledger.
+**0%** of the USD 0.080399 attributed to versions. Four first attempts
+in fact labelling scheduled retries after their provider calls returned
+success. The original register's two attempts posted eight embedding
+and profile calls totaling USD 0.000013. The edited register's two
+attempts posted eight calls totaling USD 0.000012. The handover,
+atelier and signal log each recorded zero of these calls and USD 0.
+Every version recorded zero calls and USD 0 on higher attempt numbers.
+A read-only follow-up through **12:27:19 UTC** found zero calls and USD
+0 for each version after its precise `managed_ingest_outcomes.completed_at`
+timestamp.
+
+D127 collectability requires dispatch-time attribution and closed
+per-source attestations. The shares collectable or unbilled under
+D127 remain undetermined in this legacy sample. Total observed
+provider spend stayed below the USD 5 ceiling with existing accounts.
+The ledger records USD to six decimal places. Supplier invoices are
+needed to qualify true costs and any spend missing from the ledger.
 
 The original register made seven Selection calls and seven Claimify
 calls. The edited register had seven corresponding chunks, numbered
@@ -187,8 +195,8 @@ calls. The edited register had seven corresponding chunks, numbered
 hash and text-origin date. It made the edit's only chunk embedding and
 Selection calls. Chunks 0–2 retained their Claimify input hashes and
 made zero Claimify calls. Chunks 3–6 had new Claimify hashes and reran
-that stage. The unchanged chunks 4–6 were within the preceding-eight
-reference window for the changed chunk. They kept their text-origin
+that stage. Changed chunk 3 was within the preceding-eight reference
+window of each unchanged chunk 4–6. They kept their text-origin
 dates and caused zero chunk embedding or Selection calls. The edit
 cost USD 0.022590 by version attribution. [D56 reuse contract][reuse-rule].
 
