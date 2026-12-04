@@ -419,7 +419,9 @@ evidence would mint again. Deleting v1 rows would avoid that, but D166's hub
 guard counts the distinct documents per entity from these same rows; deleting
 them would make long-established hubs look small and let two of them
 auto-merge. So rows stay, carry `recorded_contract`, and only `v2` and
-`explicit` rows take part in replay and conflict detection. Rows written by
+`explicit` rows can authorize replay or count as a second anchored row (design
+§3.1.2, replay rule 1); a v1 row of another entity stops replay only through
+an explicit cannot-link (rule 2). Rows written by
 explicit decisions (resolution decisions stored with `decided_by = 'human'`,
 which means an explicit decision) are relabelled `explicit`, so an explicitly
 recorded split still blocks replay. A merge only redirects the absorbed
@@ -614,8 +616,8 @@ fragment.
    answers retry, as in other stages. Any other failed call is classified with
    D166's `jev_model_unknown`, then `jev_unavailable` (the adapter attaches
    the HTTP status to every error for a response of 400 or above): an unknown
-   model (a 400 or 404 saying the pinned release does not exist or is not a
-   valid id) is an outage; any other 400, 413 or 422 refusal fails the item
+   model (a 404 saying the pinned release does not exist, or a 400 or 404
+   saying its id is not valid) is an outage; any other 400, 413 or 422 refusal fails the item
    non-retryably with code `recognition_jev_refused`, visible in the DLQ and
    replayable after a fix; every other status, and no status, is an outage.
    A refusal is not turned into a mint, because a refusal that is really
@@ -820,4 +822,10 @@ replays); both lemma-locked transactions read at `READ COMMITTED` after the
 lock is granted, so a waiting retry sees the winner's decision; an unknown Jev
 model is an outage, as in D166, not a refusal; and coordinate-less explicit
 decisions are expanded by both rebuilds and the explicit pass, never by the
-trigger.
+trigger. A third round made version removal replace the document's binding
+rows from surviving testimony in its own transaction instead of only clearing
+them, so no window exists in which a cleared conflict row lets a new anchor
+replay a second same-name entity. A decision that commits just after a removal
+withdrew its claim still writes a membership row; it can only make D166's hub
+guard refuse a merge it should allow, never cause a wrong one, and it clears on
+the next rebuild. That is a stated residual.

@@ -9458,7 +9458,8 @@ convergence merges such entities later, with more evidence.
    explicit cannot-link separates the anchored entity's closure from another
    entity bound to the same document and name, whatever that row's contract,
    and an anchor authorizes only while a live version still carries its
-   claim. The insert trigger, the live-lineage rebuild and the setup
+   claim. Version removal replaces the document's rows from surviving
+   testimony in its own transaction instead of only clearing them. The insert trigger, the live-lineage rebuild and the setup
    rebuild share one derivation. A v1 deployment keeps `document-t0-v1` until
    explicit-decision rows are relabelled through a new partial index
    `ix_resdec_explicit` (over decisions stored with `decided_by = 'human'`,

@@ -279,8 +279,10 @@ recognition is unsure it mints, and D166's periodic convergence merges later
   never accept, and a different document never inherits the binding.
 - Explicit resolution decisions use the same transactional binding writer
   before exposing changed membership. Merge status filters inactive rows.
-  Removing a version, archiving a lineage or forgetting it clears the entire
-  document binding prefix. Setup and repair clear deployment generation
+  Archiving a lineage or forgetting it clears the entire document binding
+  prefix; removing a version replaces it from the surviving versions'
+  decisions in the same transaction (the live-lineage rebuild, under the
+  lineage lock the removal holds). Setup and repair clear deployment generation
   readiness before rebuilding; repair replaces each document's rows under its
   lineage lock
   ([entity identity §3.1.2](entity_identity_and_retrieval_design.md#312-document-local-t0-anchor-d102-amended-by-d167)).

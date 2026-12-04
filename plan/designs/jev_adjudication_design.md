@@ -617,8 +617,8 @@ call has its own receipt. Invalid native answers follow the same ownership rule.
    - Every error raised for a response of 400 or above carries its HTTP
      `status_code` (D166 slice 1). Identity convergence (D166) and recognition
      (D167) classify it with `jev_model_unknown`, then `jev_unavailable`: a
-     400 or 404 naming an unknown or invalid model is an outage of the route
-     (the release is not served); any other 400, 413 or 422 refuses one
+     404 saying the model does not exist, or a 400 or 404 saying its id is not
+     valid, is an outage of the route (the release is not served); any other 400, 413 or 422 refuses one
      request's content; every other failure is an outage of the route.
    - If retries fail:
      - If `fallback_to_prompt=True`: log warning and delegate attempt to prompt engine (using `self._provider`).

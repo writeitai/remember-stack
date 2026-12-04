@@ -279,12 +279,27 @@ live-lineage rebuild's `LIVE_CARRIAGE_SQL`). The resolver checks the source in
 its first lemma-locked transaction, which already holds the lineage row
 `FOR SHARE` (`_LIVE_SOURCE`); version removal, archive and forget take or
 update that row exclusively, so none of them can commit while the check reads.
-A decision that commits just after a version removal withdrew its claim leaves
-an anchor that never authorizes replay; it only sends the document's later
-mentions of the name to the cascade until the next live-lineage rebuild or the
-full repair removes the row. Decisions recorded under
+**Residual:** a decision whose transaction reaches the lineage row only after a
+version removal withdrew its claim still writes its binding row. Its anchor
+never authorizes replay (the check above), so the row can only send the
+document's later mentions of the name to the cascade, and its membership
+counts toward D166's hub guard, which can therefore refuse a merge it should
+allow, never cause a wrong one. The row clears on the next live-lineage
+rebuild of that document (the reconcile worker's after the removal, an
+unarchive or a later removal) or the full repair. Decisions recorded under
 `document-t0-v1`, including D100's match-biased T4 matches, never authorize a
 `document-t0-v2` replay.
+
+**Version removal replaces the rows, never only clears them.** Removing a
+version runs the live-lineage rebuild inside the removal's tombstone
+transaction, under the lineage lock that transaction already holds: the
+document's binding prefix is replaced from the decisions its surviving
+versions still carry, in the same commit as the tombstone. Today removal only
+clears the prefix and the reconcile worker rebuilds later; in that window a new
+anchor for one Jan could replay a mention of a second Jan whose conflict row
+had been cleared. The reconcile worker's later rebuild stays and is
+idempotent. Archive and forget still clear the whole prefix, because no live
+version remains for the document.
 
 Why a mint may anchor: a newly minted entity has no profile until its
 document's claims have all been normalized (the claim-normalize barrier,
@@ -379,9 +394,10 @@ uses that count to recognize hubs.
 
 **One derivation, three writers.** Rows are written by the
 `maintain_document_entity_binding()` trigger after each `resolution_decisions`
-insert, by the live-lineage rebuild that runs when an archived lineage comes
-back or a version is removed (`LifecycleCatalog.rebuild_live_document_bindings`
-through `live_binding_rows`), and by the setup rebuild
+insert, by the live-lineage rebuild that runs inside a version removal's
+transaction, from the reconcile worker afterwards and when an archived lineage
+comes back (`LifecycleCatalog.rebuild_live_document_bindings` through
+`live_binding_rows`), and by the setup rebuild
 (`DocumentBindingRebuilder`). All three apply the same rule to a decision
 with a `document_t0` coordinate. A coordinate-less (pre-D102) decision has no
 document and lemma for the trigger to write; both rebuilds and the v1 → v2
@@ -1396,7 +1412,7 @@ Minimum rows:
 | `_INSERT_MENTION` | no `emitted_type` |
 | `_INSERT_ENTITY` | no `type` column |
 | `_signature_allows` | removed |
-| version removal / lineage archive | clear every binding for the affected `doc_id` in the archive transaction; a surviving or reingested version earns a new anchor rather than reusing archived evidence |
+| version removal / lineage archive | version removal replaces the `doc_id`'s bindings from the surviving versions' live-carried decisions (the live-lineage rebuild) in its tombstone transaction, under the lineage lock it holds; lineage archive and forget clear every binding for the `doc_id` in their transaction; a surviving or reingested version earns a new anchor rather than reusing archived or withdrawn evidence |
 | `GraphQueries.neighborhood` | empty predicates = all `RELATES` (keep) |
 | `judge_pair` | lemma equality is not automatic match |
 | E3 prompt | names + governed predicates; no REGISTRY TYPES; bare-noun refusal |
@@ -1498,8 +1514,12 @@ generations are abandoned, not dual-run. Sequencing:
 - Archive and forget remove document bindings; clearing readiness disables replay; rebuild
   restores rows with their recorded contract and keeps explicit memberships.
 - An explicit resolution decision writes binding membership before it can
-  expose a split; version removal or lineage archive clears the document's
-  bindings so reingest cannot reuse archived evidence.
+  expose a split; lineage archive clears the document's bindings and version
+  removal replaces them from surviving testimony in the same transaction, so
+  reingest cannot reuse archived or withdrawn evidence. A document whose
+  surviving versions carry two Jans keeps both conflict rows through the
+  removal of an unrelated version: a mention after the removal and before the
+  reconcile worker's rebuild does not replay to either.
 - T4 sees every candidate jointly; candidates without profile evidence are
   shown but not selectable.
 - Compatible same-name evidence with only different topics yields `UNSURE` or
@@ -1515,9 +1535,9 @@ generations are abandoned, not dual-run. Sequencing:
   away from one, or a chosen option that is not the argmax is an invalid
   provider response and retries visibly; a provider failure never becomes a
   mint or a match. The committed confidence equals `probabilities[choice]`.
-- A System One connection failure, timeout, unknown model (an HTTP 400 or 404
-  saying the pinned model id is not valid or does not exist, D166's
-  `jev_model_unknown`), or HTTP 401/402/403/404/408/429/5xx/529 rejection fails
+- A System One connection failure, timeout, unknown model (D166's
+  `jev_model_unknown`: an HTTP 404 saying the model does not exist, or an HTTP
+  400 or 404 saying its id is not valid), or HTTP 401/402/403/404/408/429/5xx/529 rejection fails
   the normalize attempt as dependency-unavailable (dependency backoff), keeps
   the claim's normalization output and meters any usage the error carries. Any
   other HTTP 400, 413 or 422 refusal fails the item non-retryably with code
@@ -1541,7 +1561,10 @@ generations are abandoned, not dual-run. Sequencing:
 - The D166 hub guard's distinct-document count is unchanged by the
   `recorded_contract` column: it reads every binding row.
 - The binding trigger, live-lineage rebuild and setup rebuild produce the same
-  rows and `recorded_contract` for the same decisions; an explicit decision raises
+  rows and `recorded_contract` for the same decisions with a `document_t0`
+  coordinate; for a coordinate-less explicit decision the trigger writes no row
+  and both rebuilds and the explicit pass write the same alias-expanded rows; an
+  explicit decision raises
   a v1 or v2 row to `explicit` and never lowers it; unarchive keeps v2, explicit and
   v1 rows.
 - A v1 deployment keeps `document-t0-v1` until the explicit pass and its
