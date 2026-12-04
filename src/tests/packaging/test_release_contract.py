@@ -83,6 +83,16 @@ def test_release_workflow_is_main_only_and_derives_one_immutable_coordinate() ->
     assert "event_type=release-completed" in workflow
 
 
+def test_release_replay_authenticates_the_published_asset_lookup() -> None:
+    """Without a token, gh misclassifies a complete release as incomplete."""
+    root = Path(__file__).resolve().parents[3]
+    workflow = (root / ".github/workflows/release.yml").read_text(encoding="utf-8")
+    _, lookup_step = workflow.split("name: Bind the version to this main commit", 1)
+    release_lookup, _ = lookup_step.split("\n  verify:\n", 1)
+    assert "GH_TOKEN: ${{ github.token }}" in release_lookup
+    assert 'gh release view "$tag" --json assets' in release_lookup
+
+
 def test_release_preparation_uses_app_identity_and_only_opens_the_pr() -> None:
     """Bot pushes trigger normal checks; a human finishes and merges the release."""
     root = Path(__file__).resolve().parents[3]
