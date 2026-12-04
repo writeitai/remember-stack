@@ -2201,7 +2201,7 @@ class AccountApi:
         self, *, project_id: str, quote_id: str | None = None
     ) -> AccountTypes.ProcessingQuoteList:
         """List pending processing quotes or look up one exact quote."""
-        return cast(
+        result = cast(
             AccountTypes.ProcessingQuoteList,
             self._object(
                 "GET",
@@ -2211,6 +2211,14 @@ class AccountApi:
                 else None,
             ),
         )
+        if quote_id is not None:
+            requested_id = quote_id.lower()
+            result["quotes"] = [
+                quote
+                for quote in result["quotes"]
+                if quote["quote_id"].lower() == requested_id
+            ]
+        return result
 
     def continue_processing_quote(
         self, *, project_id: str, quote_id: str, quote_digest: str

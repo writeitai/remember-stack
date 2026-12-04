@@ -642,12 +642,15 @@ export class AccountApi {
 
   /** List pending processing quotes or look up one exact quote. */
   async listProcessingQuotes({projectId, quoteId, signal}: RequestOptions & {projectId: string; quoteId?: string}): Promise<AccountTypes.ProcessingQuoteList> {
-    return this.#object({
+    const result = await this.#object<AccountTypes.ProcessingQuoteList>({
       method: 'GET',
       path: this.#projectPath(projectId) + '/processing-quotes',
       params: quoteId === undefined ? undefined : {quote_id: accountId(quoteId)},
       signal,
     });
+    if (quoteId === undefined) return result;
+    const requestedId = quoteId.toLowerCase();
+    return {...result, quotes: result.quotes.filter(quote => quote.quote_id.toLowerCase() === requestedId)};
   }
 
   /** Continue processing using the digest of the quoted terms. */

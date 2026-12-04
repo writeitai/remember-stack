@@ -226,6 +226,24 @@ def test_sdk_calls_account_route(route: AccountRoute) -> None:
     _assert_wire(route, request)
 
 
+def test_quote_lookup_filters_an_older_accounts_unfiltered_response() -> None:
+    quote_id = "a0000000-0000-0000-0000-000000000001"
+    other_id = "b0000000-0000-0000-0000-000000000002"
+    quotes = [{"quote_id": other_id}, {"quote_id": quote_id}]
+    fake = FakeAccount({"quotes": quotes})
+    with Client(api_key=TOKEN, transport=fake.transport) as client:
+        assert client.account.list_processing_quotes(project_id="p-notes") == {
+            "quotes": quotes
+        }
+        assert client.account.list_processing_quotes(
+            project_id="p-notes", quote_id=quote_id.upper()
+        ) == {"quotes": [quotes[1]]}
+        assert client.account.list_processing_quotes(
+            project_id="p-notes", quote_id="c0000000-0000-0000-0000-000000000003"
+        ) == {"quotes": []}
+    assert fake.requests[1].url.params["quote_id"] == quote_id.upper()
+
+
 def test_credit_grants_require_an_array() -> None:
     fake = FakeAccount({"grants": []})
     with Client(api_key=TOKEN, transport=fake.transport) as client:

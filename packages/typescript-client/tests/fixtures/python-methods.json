@@ -1138,6 +1138,22 @@
             "org_id": "10000000-0000-0000-0000-000000000001",
             "project_id": "10000000-0000-0000-0000-000000000002",
             "quote_digest": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "quote_id": "10000000-0000-0000-0000-000000000004",
+            "rate_version_id": "test-rate",
+            "state": "awaiting_continuation",
+            "storage_estimate_credits": "0.00001"
+          },
+          {
+            "cost_class": "doc-text",
+            "currency": "USD",
+            "deployment_id": "10000000-0000-0000-0000-000000000004",
+            "expires_at": "2026-10-03T12:00:00Z",
+            "issued_at": "2026-10-02T12:00:00Z",
+            "max_processing_credits": "0.00125",
+            "measured_tokens": 125,
+            "org_id": "10000000-0000-0000-0000-000000000001",
+            "project_id": "10000000-0000-0000-0000-000000000002",
+            "quote_digest": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
             "quote_id": "10000000-0000-0000-0000-000000000003",
             "rate_version_id": "test-rate",
             "state": "awaiting_continuation",
@@ -1177,6 +1193,54 @@
         "idempotencyKey": null,
         "method": "GET",
         "url": "https://account-methods.invalid/app/api/v1/orgs/10000000-0000-0000-0000-000000000001/projects/10000000-0000-0000-0000-000000000002/processing-quotes?quote_id=10000000-0000-0000-0000-000000000003"
+      }
+    },
+    {
+      "argv": [
+        "projects",
+        "quotes",
+        "10000000-0000-0000-0000-000000000002",
+        "--quote-id",
+        "10000000-0000-0000-0000-000000000005"
+      ],
+      "issuer": "https://account-methods.invalid",
+      "key": "rmb_eyJhbGciOiJFUzI1NiJ9.eyJpc3MiOiAiaHR0cHM6Ly9hY2NvdW50LW1ldGhvZHMuaW52YWxpZCIsICJvcmciOiAiMTAwMDAwMDAtMDAwMC0wMDAwLTAwMDAtMDAwMDAwMDAwMDAxIn0.fixture",
+      "method": "list_processing_quotes",
+      "reply": {
+        "quotes": [
+          {
+            "cost_class": "doc-text",
+            "currency": "USD",
+            "deployment_id": "10000000-0000-0000-0000-000000000004",
+            "expires_at": "2026-10-03T12:00:00Z",
+            "issued_at": "2026-10-02T12:00:00Z",
+            "max_processing_credits": "0.00125",
+            "measured_tokens": 125,
+            "org_id": "10000000-0000-0000-0000-000000000001",
+            "project_id": "10000000-0000-0000-0000-000000000002",
+            "quote_digest": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "quote_id": "10000000-0000-0000-0000-000000000003",
+            "rate_version_id": "test-rate",
+            "state": "awaiting_continuation",
+            "storage_estimate_credits": "0.00001"
+          }
+        ]
+      },
+      "result": {
+        "quotes": []
+      },
+      "status": 200,
+      "typescriptMethod": "listProcessingQuotes",
+      "typescriptOptions": {
+        "projectId": "10000000-0000-0000-0000-000000000002",
+        "quoteId": "10000000-0000-0000-0000-000000000005"
+      },
+      "wire": {
+        "body": null,
+        "contentType": null,
+        "idempotencyKey": null,
+        "method": "GET",
+        "url": "https://account-methods.invalid/app/api/v1/orgs/10000000-0000-0000-0000-000000000001/projects/10000000-0000-0000-0000-000000000002/processing-quotes?quote_id=10000000-0000-0000-0000-000000000005"
       }
     },
     {
