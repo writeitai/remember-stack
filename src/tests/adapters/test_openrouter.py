@@ -3819,22 +3819,29 @@ def test_managed_openrouter_duplicate_json_cannot_resolve_a_call(
     call.record.assert_not_called()
 
 
-def test_invalid_embedding_values_fail_the_batch_as_a_provider_outage() -> None:
+@pytest.mark.parametrize(
+    "data",
+    [
+        [{"index": 0, "embedding": [{"invalid": True}]}],
+        [{"index": 0, "embedding": ["unreadable"]}],
+        [{"index": 0, "embedding": "unreadable"}],
+        [{"index": "unreadable", "embedding": [0.1]}],
+        ["unreadable"],
+        "unreadable",
+    ],
+)
+def test_invalid_embedding_values_fail_the_batch_as_a_provider_outage(
+    data: object,
+) -> None:
     from rememberstack.workers.e1 import _is_provider_outage
 
-    respond = Mock(
-        return_value=httpx.Response(
-            200,
-            json={
-                "model": "embed",
-                "usage": {"prompt_tokens": 2, "cost": "0.001"},
-                "data": [
-                    {"index": index, "embedding": [{"invalid": True}]}
-                    for index in range(2)
-                ],
-            },
-        )
-    )
+    if isinstance(data, list):
+        first = data[0]
+        data = [first, dict(first, index=1) if isinstance(first, dict) else first]
+    body = json.dumps(
+        {"model": "embed", "usage": {"prompt_tokens": 2, "cost": "0.001"}, "data": data}
+    ).replace('"unreadable"', "9" * 5000)
+    respond = Mock(return_value=httpx.Response(200, content=body))
     provider = OpenRouterModelProvider(settings=OpenRouterSettings(api_key="offline"))
     provider._client.close()
     with httpx.Client(

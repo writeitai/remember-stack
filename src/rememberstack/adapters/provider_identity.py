@@ -44,14 +44,14 @@ def provider_decimal(raw: str) -> Decimal:
         raise
 
 
-class _InvalidProviderNumber:
+class UnreadableProviderNumber:
     """Keep an unsupported JSON number distinct from an explicit null."""
 
 
-_INVALID_NUMBER = _InvalidProviderNumber()
+_INVALID_NUMBER = UnreadableProviderNumber()
 
 
-def _accounting_number(raw: str) -> Decimal | _InvalidProviderNumber:
+def _accounting_number(raw: str) -> Decimal | UnreadableProviderNumber:
     """Keep exact numbers and let the caller validate the accounting fields."""
     try:
         return provider_decimal(raw)
@@ -59,7 +59,7 @@ def _accounting_number(raw: str) -> Decimal | _InvalidProviderNumber:
         return _INVALID_NUMBER
 
 
-def provider_json_integer(raw: str) -> int | _InvalidProviderNumber:
+def provider_json_integer(raw: str) -> int | UnreadableProviderNumber:
     """Keep valid integers and preserve the presence of unsupported ones."""
     try:
         return int(raw)

@@ -36,6 +36,7 @@ from rememberstack.adapters.provider_identity import provider_accounting_json
 from rememberstack.adapters.provider_identity import provider_decimal
 from rememberstack.adapters.provider_identity import provider_json_integer
 from rememberstack.adapters.provider_identity import ProviderJsonFields
+from rememberstack.adapters.provider_identity import UnreadableProviderNumber
 from rememberstack.core.hosted_embedding_ceiling import HOSTED_EMBEDDING_MODEL
 from rememberstack.core.hosted_embedding_ceiling import HOSTED_EMBEDDING_PROVIDER
 from rememberstack.model import EmbeddingRequest
@@ -1118,6 +1119,10 @@ class OpenRouterModelProvider:
             raise _embedding_error_without_data(
                 status_code=_embedding_error_status(body=body) or 200, usage=usage
             )
+        if _has_unreadable_embedding_shape(body.get("data")):
+            raise OpenRouterProviderError(
+                "provider returned an unreadable embedding response", usage=usage
+            )
         try:
             ordered = sorted(body["data"], key=lambda item: item["index"])
             raw_vectors = [item["embedding"] for item in ordered]
@@ -1379,6 +1384,20 @@ def _has_embedding_error(*, body: dict[str, Any]) -> bool:
     """Recognize an error envelope in a success response with no vectors."""
     error = body.get("error")
     return not body.get("data") and (isinstance(error, dict) or bool(error))
+
+
+def _has_unreadable_embedding_shape(data: object) -> bool:
+    if not isinstance(data, list):
+        return isinstance(data, UnreadableProviderNumber)
+    for item in data:
+        if isinstance(item, UnreadableProviderNumber):
+            return True
+        if isinstance(item, dict) and any(
+            isinstance(item.get(name), UnreadableProviderNumber)
+            for name in ("index", "embedding")
+        ):
+            return True
+    return False
 
 
 def _embedding_error_status(*, body: dict[str, Any]) -> int | None:
