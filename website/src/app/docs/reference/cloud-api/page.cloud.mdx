@@ -143,7 +143,13 @@ takes a user ID or email.
 
 The processing quote list returns up to 200 open quotes the caller can
 act on. A quote states the maximum processing charge and a separate
-storage estimate. After acceptance, check its state. `continued` records
+storage estimate. When a quote includes `provider_cost_terms`, read the
+pinned processing profile, provider-cost multiplier, USD-to-Credits
+conversion and the minimum per source or accepted PDF page from that object.
+The Czech National Bank fixing date applies to EUR quotes. Price operands
+are decimal strings. The quote digest binds these terms and the quoted maximum.
+
+After acceptance, check the quote's state. `continued` records
 acceptance, and `funded` means the service admitted the work. Funding still
 depends on the balance and caps. If the API returns `409` with
 `quote_changed`, `quote_superseded`, or `quote_expired`, read the current
