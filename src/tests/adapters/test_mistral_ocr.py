@@ -30,6 +30,7 @@ from rememberstack.model import ConversionResult
 from rememberstack.model import ConverterLaneError
 from rememberstack.model import ProviderCallError
 from rememberstack.model.metering import ManagedPdfMeterProfile
+from rememberstack.model.provider_cost import ProviderCostEvidenceRejected
 from tests.adapters.test_document_family_converters import _pdf
 
 _PNG_BYTES = b"\x89PNG-fake-payload"
@@ -352,11 +353,14 @@ def test_managed_pdf_response_cap_preserves_landed_provider_cost() -> None:
     assert failure.value.usage_events[0].usage.cost_usd == Decimal("0.002")
 
 
-@pytest.mark.parametrize("oversize", [False, True])
+@pytest.mark.parametrize("evidence", ["valid", "oversize", "wrong-tariff"])
 def test_managed_pdf_error_preserves_exact_usage_within_the_response_cap(
-    monkeypatch: pytest.MonkeyPatch, oversize: bool
+    monkeypatch: pytest.MonkeyPatch, evidence: str
 ) -> None:
     call = Mock()
+    rejected = ProviderCostEvidenceRejected("wrong serving model")
+    if evidence == "wrong-tariff":
+        call.record.side_effect = rejected
     monkeypatch.setattr(
         "rememberstack.adapters.converters.mistral_ocr.issue_provider_call",
         Mock(return_value=call),
@@ -364,7 +368,7 @@ def test_managed_pdf_error_preserves_exact_usage_within_the_response_cap(
     body = {
         "model": "mistral-ocr-2508",
         "usage_info": {"pages_processed": 1},
-        "message": "source text" * (513 if oversize else 1),
+        "message": "source text" * (513 if evidence == "oversize" else 1),
     }
     converter = _converter(
         httpx.MockTransport(
@@ -382,7 +386,8 @@ def test_managed_pdf_error_preserves_exact_usage_within_the_response_cap(
             content=_pdf(pages=["text layer", None]), mime="application/pdf"
         )
     assert "source text" not in str(failure.value)
-    if oversize:
+    assert failure.value.__cause__ is (rejected if evidence == "wrong-tariff" else None)
+    if evidence == "oversize":
         call.record.assert_not_called()
     else:
         call.record.assert_called_once_with(

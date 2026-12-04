@@ -40,6 +40,8 @@ from rememberstack.adapters.openrouter import OpenRouterModelProvider
 from rememberstack.adapters.openrouter import OpenRouterSettings
 from rememberstack.adapters.selfhost import LocalFSObjectStore
 from rememberstack.adapters.testing import NoopCostMeter
+from rememberstack.adapters.testing import RecordingProfileRefresher
+from rememberstack.adapters.testing import RecordingTaskQueue
 from rememberstack.core import chunker_version as packing_generation
 from rememberstack.core import ChunkerParams
 from rememberstack.core import ConversionRouter
@@ -83,6 +85,8 @@ from rememberstack.model.provider_cost import issue_provider_call
 from rememberstack.model.provider_cost import ProviderDispatchDenied
 from rememberstack.model.provider_cost import SupplierTariff
 from rememberstack.ports.metering import MeterReceiptPort
+from rememberstack.spine import ChunkCatalog
+from rememberstack.spine import ClaimCatalog
 from rememberstack.spine import DeploymentBootstrapper
 from rememberstack.spine import DocumentCatalog
 from rememberstack.spine import work_ledger
@@ -113,6 +117,7 @@ from rememberstack.spine.provider_cost import require_application_authority_on
 from rememberstack.spine.provider_cost import SourceAuthorityBusy
 from rememberstack.spine.readiness import PipelineReadinessCatalog
 from rememberstack.spine.settings import load_database_settings
+from rememberstack.workers import AdjudicateObservationsHandler
 from rememberstack.workers import ConvertHandler
 from rememberstack.workers import e0
 from rememberstack.workers import HandlerRegistry
@@ -2555,6 +2560,165 @@ def test_cross_source_fact_dispatch_and_publication_require_all_quotes(
         require_application_authority_on(
             connection=connection, application_id=application_id
         )
+
+
+def test_historical_flush_waits_for_the_funded_canonical_head(
+    database_engine: Engine, tmp_path: Path
+) -> None:
+    rig, funded_version, funded_work = _funded_cost_source(
+        engine=database_engine, tmp_path=tmp_path / "funded"
+    )
+    historical = _rig(
+        engine=database_engine,
+        tmp_path=tmp_path / "historical",
+        scope=_V4_SCOPE,
+        routes={"text/plain": MarkdownPassthroughConverter()},
+    )
+    historical_version = historical.upload(
+        name="historical.txt", mime="text/plain", content=b"historical assertion"
+    )
+    assert historical.convert() is RunResultOutcome.ADMISSION_PARKED
+    assert historical.meter.drain_once().measurements_accepted == 1
+    assert historical.convert() is RunResultOutcome.SUCCEEDED
+
+    writer = WriterCase(engine=database_engine, deployment_id=_DEPLOYMENT_ID)
+    writer.version = funded_version
+    _, first = writer.stage(day=1)
+    writer.version = historical_version
+    _, second = writer.stage(day=2)
+    unit_id = uuid4()
+    representation_id = uuid4()
+    with database_engine.begin() as connection:
+        for sequence, app in enumerate((first, second), start=1):
+            connection.execute(
+                text(
+                    "UPDATE fact_applications SET admission_sequence=:sequence WHERE application_id=:app"
+                ),
+                {"sequence": sequence, "app": app},
+            )
+        connection.execute(
+            text("""
+                INSERT INTO obs_flush_entity_units(
+                    unit_id,deployment_id,version_id,representation_id,subject_entity_id,
+                    normalizer_version,chunker_version,extractor_version,content_hash
+                ) VALUES (:unit,:dep,:version,:representation,:subject,:normalizer,'test','test','test')
+            """),
+            {
+                "unit": unit_id,
+                "dep": _DEPLOYMENT_ID,
+                "version": historical_version,
+                "representation": representation_id,
+                "subject": writer.subject,
+                "normalizer": FACT_NORMALIZER_VERSION,
+            },
+        )
+        connection.execute(
+            text("""
+                INSERT INTO obs_flush_version_state(
+                    deployment_id,version_id,representation_id,normalizer_version,
+                    chunker_version,extractor_version,content_hash,fanout_status
+                ) VALUES (:dep,:version,:representation,:normalizer,'test','test','test','materialized')
+            """),
+            {
+                "dep": _DEPLOYMENT_ID,
+                "version": historical_version,
+                "representation": representation_id,
+                "normalizer": FACT_NORMALIZER_VERSION,
+            },
+        )
+    stage = PipelineStage.ADJUDICATE_OBSERVATIONS
+    lane = ProcessingLane.STEADY
+    work = rig.ledger.enqueue(
+        work=EnqueueWork(
+            deployment_id=_DEPLOYMENT_ID,
+            target_kind=ProcessingTarget.ENTITY,
+            target_id=unit_id,
+            stage=stage,
+            component_version=active_flush_version(FactAdjudicationSettings().engine),
+            content_hash=historical_version.hex,
+            lane=lane,
+            max_attempts=1,
+        )
+    )
+    scope = dispatch_for_work(engine=database_engine, work=funded_work)
+    assert scope is not None
+    with bind_provider_dispatch(scope=scope):
+        prepared = writer.writer.prepare(
+            deployment_id=_DEPLOYMENT_ID, subject_entity_id=writer.subject
+        )
+    assert prepared is not None and prepared.application_id == first
+
+    registry = HandlerRegistry()
+    registry.register(
+        stage=stage,
+        handler=AdjudicateObservationsHandler(
+            facts=FactCatalog(engine=database_engine),
+            observation_adjudicator=writer.writer,
+            profile_refresher=RecordingProfileRefresher(),
+            chunk_catalog=ChunkCatalog(engine=database_engine),
+            claim_catalog=ClaimCatalog(engine=database_engine),
+            chunker_version="test",
+        ),
+    )
+    queue = RecordingTaskQueue()
+    worker = Worker(ledger=rig.ledger, registry=registry, queue=queue)
+
+    def run_flush() -> RunResultOutcome:
+        return worker.run_one(
+            deployment_id=_DEPLOYMENT_ID,
+            stage=stage,
+            lane=lane,
+            processing_id=work.processing_id,
+        ).outcome
+
+    assert run_flush() is RunResultOutcome.RETRY_SCHEDULED
+    with database_engine.connect() as connection:
+        deferred = connection.execute(
+            text("""SELECT status, defer_reason, attempts, max_attempts, last_error, not_before
+                    FROM processing_state WHERE processing_id=:id"""),
+            {"id": work.processing_id},
+        ).one()
+        assert deferred[:5] == ("pending", "scheduled", 1, 2, None)
+        assert deferred.not_before > datetime.now(timezone.utc)
+        assert (
+            connection.execute(
+                text(
+                    "SELECT count(*) FROM fact_applications WHERE applied_at IS NOT NULL"
+                )
+            ).scalar_one()
+            == 0
+        )
+    assert queue.announcements[0].not_before_snapshot == deferred.not_before
+
+    with bind_provider_dispatch(scope=scope):
+        writer.apply(app=first)
+    assert (
+        writer.decide(
+            decision={
+                "target": {"new_handle": "later"},
+                "new_facts": [
+                    {"handle": "later", "assertion_application_id": str(second)}
+                ],
+            }
+        )
+        == second
+    )
+    with database_engine.begin() as connection:
+        connection.execute(
+            text(
+                "UPDATE processing_state SET not_before=clock_timestamp() WHERE processing_id=:id"
+            ),
+            {"id": work.processing_id},
+        )
+    assert run_flush() is RunResultOutcome.SUCCEEDED
+    with database_engine.connect() as connection:
+        assert list(
+            connection.execute(
+                text(
+                    "SELECT application_id FROM fact_applications WHERE applied_at IS NOT NULL ORDER BY applied_at"
+                )
+            ).scalars()
+        ) == [first, second]
 
 
 @pytest.mark.parametrize("members", ["funded", "mixed", "expired", "reaped", "retired"])

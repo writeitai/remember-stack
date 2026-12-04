@@ -27,7 +27,19 @@ from rememberstack.model.provider_cost import has_provider_dispatch_scope
 from rememberstack.model.relations import NormalizationResponse
 from rememberstack.spine.provider_cost import lock_managed_application_stream_on
 
-_MANAGED_APPLICATION_ELIGIBLE = """
+_LIVE_MANAGED_APPLICATION_MEMBERSHIP = """
+    (measurement.delivery_state = 'accepted'
+     AND version.status NOT IN ('failed', 'deleted')
+     AND version.deleted_at IS NULL AND lineage.deleted_at IS NULL
+     AND (measurement.provider_cost_tariffs IS NULL OR (
+         measurement.provider_cost_closed_at IS NULL
+         AND outcome.measurement_id IS NULL
+         AND measurement.processing_profile_id NOT LIKE ALL(ARRAY['%-claims-v1','%-sources-v1'])
+         AND COALESCE(CAST(measurement.v4_dispatch_authorization->>'dispatch_expires_at'
+                          AS timestamptz), '-infinity') > clock_timestamp()
+     )))
+"""
+_MANAGED_APPLICATION_ELIGIBLE = f"""
     (EXISTS (
       SELECT 1 FROM normalize_observation_staging staged
       WHERE staged.deployment_id=a.deployment_id AND staged.application_id=a.application_id
@@ -43,16 +55,7 @@ _MANAGED_APPLICATION_ELIGIBLE = """
       LEFT JOIN documents lineage
         ON lineage.deployment_id=version.deployment_id AND lineage.doc_id=version.doc_id
       WHERE staged.deployment_id=a.deployment_id AND staged.application_id=a.application_id
-        AND (measurement.delivery_state IS DISTINCT FROM 'accepted'
-             OR version.status IS NULL OR version.status IN ('failed', 'deleted')
-             OR version.deleted_at IS NOT NULL OR lineage.deleted_at IS NOT NULL
-             OR (measurement.provider_cost_tariffs IS NOT NULL AND (
-                 measurement.provider_cost_closed_at IS NOT NULL
-                 OR outcome.measurement_id IS NOT NULL
-                 OR measurement.processing_profile_id LIKE ANY(ARRAY['%-claims-v1','%-sources-v1'])
-                 OR COALESCE(CAST(measurement.v4_dispatch_authorization->>'dispatch_expires_at'
-                                  AS timestamptz), '-infinity') <= clock_timestamp()
-             )))
+        AND {_LIVE_MANAGED_APPLICATION_MEMBERSHIP} IS NOT TRUE
     ))
 """
 
@@ -65,6 +68,18 @@ _UNSCOPED_APPLICATION_ELIGIBLE = """
       WHERE staged.deployment_id=a.deployment_id AND staged.application_id=a.application_id
         AND measurement.provider_cost_tariffs IS NOT NULL
     )
+"""
+_STREAM_APPLICATION_ELIGIBLE = f"""
+    ({_UNSCOPED_APPLICATION_ELIGIBLE} OR EXISTS (
+      SELECT 1
+      FROM normalize_observation_staging staged
+      JOIN managed_ingest_measurements measurement USING (deployment_id, version_id)
+      LEFT JOIN managed_ingest_outcomes outcome USING (measurement_id)
+      JOIN document_versions version USING (deployment_id, version_id)
+      JOIN documents lineage ON lineage.deployment_id=version.deployment_id AND lineage.doc_id=version.doc_id
+      WHERE staged.deployment_id=a.deployment_id AND staged.application_id=a.application_id
+        AND {_LIVE_MANAGED_APPLICATION_MEMBERSHIP}
+    ))
 """
 _RETIRED_MANAGED_MEMBERSHIP = """
     SELECT staged.application_id, staged.version_id
@@ -90,6 +105,10 @@ _RETIRED_MANAGED_MEMBERSHIP = """
 
 class ApplicationInputChanged(RuntimeError):
     """Retry preparation after an input participant changed while acquiring locks."""
+
+
+class FactApplicationStreamBlocked(Exception):
+    """The canonical pending application requires another worker's authority."""
 
 
 @dataclass(frozen=True)
@@ -411,6 +430,7 @@ class FactApplicationCatalog:
         members: list[UUID],
         normalizer_version: str,
         adjudicator_versions: tuple[str, str],
+        defer_blocked: bool = False,
     ) -> Mapping[str, Any] | None:
         """Admit a finite eligible set, then return only the canonical stream's head."""
         params = {
@@ -477,7 +497,7 @@ class FactApplicationCatalog:
           WHERE a.deployment_id=:deployment_id AND a.subject_entity_id=ANY(:members)
             AND a.normalizer_version=:normalizer_version AND a.adjudicator_version=ANY(:adjudicator_versions)
             AND a.applied_at IS NULL AND a.admission_sequence IS NULL
-            AND {managed_eligibility}
+            AND {_STREAM_APPLICATION_ELIGIBLE}
             AND EXISTS (
               SELECT 1 FROM normalize_observation_staging s JOIN obs_flush_entity_units u
                 ON u.deployment_id=s.deployment_id AND u.version_id=s.version_id
@@ -516,10 +536,15 @@ class FactApplicationCatalog:
         row = (
             connection.execute(
                 text(f"""
-          SELECT a.* FROM fact_applications a WHERE a.deployment_id=:deployment_id
+          SELECT a.*, ({managed_eligibility}) AS worker_eligible
+          FROM fact_applications a WHERE a.deployment_id=:deployment_id
             AND a.subject_entity_id=ANY(:members) AND a.applied_at IS NULL
             AND a.admission_sequence IS NOT NULL
-            AND {managed_eligibility}
+            AND {_STREAM_APPLICATION_ELIGIBLE}
+            AND EXISTS (
+              SELECT 1 FROM normalize_observation_staging staged
+              WHERE staged.deployment_id=a.deployment_id AND staged.application_id=a.application_id
+            )
           ORDER BY a.admission_sequence LIMIT 1
         """),
                 params,
@@ -527,7 +552,13 @@ class FactApplicationCatalog:
             .mappings()
             .one_or_none()
         )
-        return dict(row) if row is not None else None
+        if row is None:
+            return None
+        if row["worker_eligible"]:
+            return dict(row)
+        if defer_blocked:
+            raise FactApplicationStreamBlocked()
+        return None
 
     def publish_decision(
         self,

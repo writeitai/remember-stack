@@ -32,6 +32,7 @@ from rememberstack.model.processing_layers import processing_stage_layer
 from rememberstack.model.processing_layers import profile_layers
 from rememberstack.model.provider_cost import bind_provider_dispatch
 from rememberstack.model.provider_cost import current_provider_dispatch
+from rememberstack.model.provider_cost import ProviderCostEvidenceRejected
 from rememberstack.model.provider_cost import ProviderDispatchDenied
 from rememberstack.model.provider_cost import SupplierTariff
 from rememberstack.model.queue import PipelineStage
@@ -77,10 +78,10 @@ class _ProviderCall:
             or ((self.tariff is None) != (billable_units is None))
             or (billable_units is not None and not 0 <= billable_units < 2**63)
         ):
-            raise ProviderDispatchDenied("invalid managed provider accounting")
+            raise ProviderCostEvidenceRejected("invalid managed provider accounting")
         if self.tariff is not None and billable_units is not None:
             if serving_model != (self.tariff.serving_model or self.tariff.model):
-                raise ProviderDispatchDenied(
+                raise ProviderCostEvidenceRejected(
                     "managed provider tariff does not match the serving model"
                 )
             cost_usd = self.tariff.cost(units=billable_units)

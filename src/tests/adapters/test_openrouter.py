@@ -3574,3 +3574,63 @@ def test_managed_openrouter_duplicate_json_cannot_resolve_a_call(
         provider._post_once(path="/chat/completions", payload={"model": "test/model"})
     call.unbilled.assert_not_called()
     call.record.assert_not_called()
+
+
+@pytest.mark.parametrize("routed", [False, True])
+def test_managed_flex_message_preserves_retry_without_resolving_its_slot(
+    monkeypatch: pytest.MonkeyPatch, routed: bool
+) -> None:
+    first, second = Mock(), Mock()
+    issue = Mock(side_effect=(first, second))
+    monkeypatch.setattr("rememberstack.adapters.openrouter.issue_provider_call", issue)
+    monkeypatch.setattr("rememberstack.adapters.openrouter.time.sleep", lambda _: None)
+    responses = iter(
+        [
+            httpx.Response(
+                200,
+                json={
+                    "id": "gen-ambiguous",
+                    "error": {"message": "Flex processing is temporarily unavailable."},
+                },
+            ),
+            httpx.Response(
+                200,
+                json={
+                    "id": "gen-completed",
+                    "model": "openai/gpt-6-luna",
+                    "choices": [{"message": {"content": '{"answer":"ok"}'}}],
+                    "usage": {
+                        "prompt_tokens": 10,
+                        "completion_tokens": 5,
+                        "cost": "0.01",
+                    },
+                },
+            ),
+        ]
+    )
+
+    def respond(request: httpx.Request) -> httpx.Response:
+        assert request.method == "POST"
+        return next(responses)
+
+    provider = OpenRouterModelProvider(
+        settings=OpenRouterSettings(
+            api_key="offline", chat_provider_only=["openai/flex"] if routed else None
+        )
+    )
+    provider._client.close()
+    with httpx.Client(
+        base_url="https://openrouter.ai/api/v1", transport=httpx.MockTransport(respond)
+    ) as client:
+        provider._client = client
+        response = provider.generate(
+            request=ModelRequest(model="openai/gpt-6-luna", prompt="offline"),
+            response_type=_Answer,
+        )
+    assert response.output.answer == "ok"
+    assert issue.call_count == 2
+    first.unbilled.assert_not_called()
+    first.record.assert_not_called()
+    second.record.assert_called_once_with(
+        native_id="gen-completed", cost_usd=Decimal("0.01")
+    )

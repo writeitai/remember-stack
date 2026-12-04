@@ -54,6 +54,7 @@ from rememberstack.model.provider_cost import ProviderDispatchScope
 from rememberstack.ports.cost_meter import CostMeterPort
 from rememberstack.ports.queue import TaskQueuePort
 from rememberstack.ports.telemetry import TelemetryPort
+from rememberstack.spine.fact_applications import FactApplicationStreamBlocked
 from rememberstack.spine.work_ledger import WorkLedger
 
 _logger = logging.getLogger(__name__)
@@ -509,7 +510,12 @@ class Worker:
     def _run_claimed(self, *, claimed: ClaimedWork, started_ns: int) -> RunResult:
         handler = self._registry.handler_for(stage=claimed.stage)
         meter = _LedgerCostMeter(ledger=self._ledger, work=claimed)
-        failure: _HandlerFailure | AdmissionPendingError | NoRouteHandlerError
+        failure: (
+            _HandlerFailure
+            | AdmissionPendingError
+            | NoRouteHandlerError
+            | FactApplicationStreamBlocked
+        )
         try:
             scope = (
                 self._provider_dispatch(claimed) if self._provider_dispatch else None
@@ -521,7 +527,11 @@ class Worker:
                 outcome = handler.handle(work=claimed, meter=meter)
         except WorkNotRunningError:
             return self._lease_lost(claimed=claimed, started_ns=started_ns)
-        except (AdmissionPendingError, NoRouteHandlerError) as error:
+        except (
+            AdmissionPendingError,
+            NoRouteHandlerError,
+            FactApplicationStreamBlocked,
+        ) as error:
             failure = error
         except Exception as error:  # error-contract: exempt _fail_claimed
             metadata = _failure_metadata(stage=claimed.stage, exception=error)
@@ -546,7 +556,10 @@ class Worker:
 
         # A bookkeeping traceback can capture frame locals as well as chained
         # exceptions. Protected failures carry only metadata past this point.
-        if isinstance(failure, (AdmissionPendingError, NoRouteHandlerError)):
+        if isinstance(
+            failure,
+            (AdmissionPendingError, NoRouteHandlerError, FactApplicationStreamBlocked),
+        ):
             return self._park_claimed(
                 claimed=claimed, started_ns=started_ns, exception=failure
             )
@@ -563,21 +576,40 @@ class Worker:
         *,
         claimed: ClaimedWork,
         started_ns: int,
-        exception: AdmissionPendingError | NoRouteHandlerError,
+        exception: AdmissionPendingError
+        | NoRouteHandlerError
+        | FactApplicationStreamBlocked,
     ) -> RunResult:
+        attempt = None
         try:
             if isinstance(exception, AdmissionPendingError):
                 self._ledger.park_for_admission(
                     processing_id=claimed.processing_id, attempt=claimed.attempt
                 )
                 outcome = RunResultOutcome.ADMISSION_PARKED
-            else:
+            elif isinstance(exception, NoRouteHandlerError):
                 self._ledger.park_no_route(
                     processing_id=claimed.processing_id,
                     attempt=claimed.attempt,
                     mime=exception.mime,
                 )
                 outcome = RunResultOutcome.NO_ROUTE_PARKED
+            else:
+                attempt = claimed.attempt
+                retry_at = self._ledger.defer_fact_stream(
+                    processing_id=claimed.processing_id, attempt=attempt
+                )
+                if self._queue is not None:
+                    self._queue.announce(
+                        processing_id=claimed.processing_id,
+                        route_snapshot=QueueRoute(
+                            deployment_id=claimed.deployment_id,
+                            stage=claimed.stage,
+                            lane=claimed.lane,
+                        ),
+                        not_before_snapshot=retry_at,
+                    )
+                outcome = RunResultOutcome.RETRY_SCHEDULED
         except WorkNotRunningError:
             return self._lease_lost(claimed=claimed, started_ns=started_ns)
         self._export_event(
@@ -586,7 +618,7 @@ class Worker:
                 processing_id=claimed.processing_id,
                 stage=claimed.stage,
                 lane=claimed.lane,
-                attempt=None,
+                attempt=attempt,
                 outcome=outcome,
                 started_ns=started_ns,
             )

@@ -1244,6 +1244,10 @@ class OpenRouterModelProvider:
         if native_id is None:
             return response
         if path == "/chat/completions" and response.is_success:
+            if "error" in body and _retryable_upstream_error(response=response):
+                # Retry policy can recognize a capacity error with incomplete
+                # evidence. Only definitive evidence above closes its slot.
+                return response
             usage = self._completion_usage(
                 body=dict(body, id=native_id), started_ns=started_ns
             )

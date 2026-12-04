@@ -23,6 +23,7 @@ from rememberstack.model import ProviderCallUsage
 from rememberstack.model import ProviderInvalidResponseError
 from rememberstack.model.provider_cost import issue_provider_call
 from rememberstack.model.provider_cost import IssuedProviderCall
+from rememberstack.model.provider_cost import ProviderCostEvidenceRejected
 from rememberstack.ports.systemone import SystemOnePort
 
 
@@ -253,18 +254,22 @@ class TypeSafeSystemOneClient(SystemOnePort):
                         elapsed_s=time.monotonic() - started_at,
                         reported_cost=reported_cost,
                     )
-                    _record_cost(
-                        call=call,
-                        response=response,
-                        body=accounting_body,
-                        usage=usage,
-                        reported_cost=reported_cost,
-                    )
-                    raise TypeSafeProviderError(
+                    failure = TypeSafeProviderError(
                         "TypeSafe error response carried completion accounting",
                         usage=usage,
                         status_code=response.status_code,
                     )
+                    try:
+                        _record_cost(
+                            call=call,
+                            response=response,
+                            body=accounting_body,
+                            usage=usage,
+                            reported_cost=reported_cost,
+                        )
+                    except ProviderCostEvidenceRejected as error:
+                        raise failure from error
+                    raise failure
                 unavailable = response.status_code in (429, 529) and isinstance(
                     retry_body, dict
                 )
@@ -299,15 +304,18 @@ class TypeSafeSystemOneClient(SystemOnePort):
                             elapsed_s=time.monotonic() - started_at,
                             reported_cost=reported_cost,
                         )
-                    except ProviderAccountingError as error:
+                        _record_cost(
+                            call=call,
+                            response=response,
+                            body=accounting_body,
+                            usage=failure.usage,
+                            reported_cost=reported_cost,
+                        )
+                    except (
+                        ProviderAccountingError,
+                        ProviderCostEvidenceRejected,
+                    ) as error:
                         raise failure from error
-                    _record_cost(
-                        call=call,
-                        response=response,
-                        body=accounting_body,
-                        usage=failure.usage,
-                        reported_cost=reported_cost,
-                    )
                 raise failure
 
             elapsed_s = time.monotonic() - started_at

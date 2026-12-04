@@ -59,6 +59,7 @@ from rememberstack.model import SourceLocator
 from rememberstack.model import SourceMapEntry
 from rememberstack.model.metering import ManagedPdfMeterProfile
 from rememberstack.model.provider_cost import issue_provider_call
+from rememberstack.model.provider_cost import ProviderCostEvidenceRejected
 
 MISTRAL_OCR_CONVERTER_VERSION: Final = "mistral-ocr-2026.08"
 """Pins this route's normalization behavior. The full converter version is
@@ -443,6 +444,7 @@ class MistralOcrConverter:
                 f"mistral ocr transport failure: {type(err).__name__}"
             ) from err
         accounting = None
+        rejected_evidence = None
         if call is not None:
             try:
                 accounting = provider_accounting_json(response)
@@ -456,12 +458,17 @@ class MistralOcrConverter:
             )
             model = accounting.get("model")
             if type(units) is int and units >= 0 and native_id is not None:
-                call.record(
-                    native_id=native_id,
-                    cost_usd=Decimal(0),
-                    billable_units=units,
-                    serving_model=model if isinstance(model, str) else None,
-                )
+                try:
+                    call.record(
+                        native_id=native_id,
+                        cost_usd=Decimal(0),
+                        billable_units=units,
+                        serving_model=model if isinstance(model, str) else None,
+                    )
+                except ProviderCostEvidenceRejected as error:
+                    if response.status_code == 200:
+                        raise
+                    rejected_evidence = error
         if response.status_code != 200:
             # Bounded PDF errors may echo source text. Only report their status.
             detail = response.text[:300] if bounded_pdf_pages is None else ""
@@ -469,10 +476,10 @@ class MistralOcrConverter:
                 raise ConversionError(
                     f"mistral ocr rejected the document deterministically "
                     f"(HTTP {response.status_code}): {detail}"
-                )
+                ) from rejected_evidence
             raise MistralOcrProviderError(
                 f"mistral ocr call failed (HTTP {response.status_code}): {detail}"
-            )
+            ) from rejected_evidence
         try:
             decoded = response.json()
         except ValueError:

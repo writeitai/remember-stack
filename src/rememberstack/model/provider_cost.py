@@ -53,6 +53,10 @@ class ProviderDispatchDenied(NonRetryableHandlerError):
     """There is no valid paid dispatch or publication authority for this work."""
 
 
+class ProviderCostEvidenceRejected(ProviderDispatchDenied):
+    """A returned cost or tariff operand cannot resolve an issued slot."""
+
+
 class IssuedProviderCall(Protocol):
     """The durable slot for one physical provider request."""
 

@@ -1108,6 +1108,18 @@ class WorkLedger:
             if parked[0]["defer_reason"] is None:
                 _announce_released_on(connection=connection, row=parked[0])
 
+    def defer_fact_stream(self, *, processing_id: UUID, attempt: int) -> datetime:
+        """Reschedule a blocked flush and preserve both its attempt identity and retry allowance."""
+        with self._engine.begin() as connection:
+            resume_at = connection.execute(
+                _DEFER_FACT_STREAM, {"processing_id": processing_id, "attempt": attempt}
+            ).scalar_one_or_none()
+            if resume_at is None:
+                raise WorkNotRunningError(
+                    f"processing row {processing_id} is not the running fact flush attempt"
+                )
+            return resume_at
+
     def resume_no_route(
         self, *, deployment_id: UUID, routable_mimes: Collection[str]
     ) -> tuple[UUID, ...]:
@@ -2789,6 +2801,16 @@ _PARK_BUDGET = text(
     WHERE processing_id = :processing_id AND status IN ('pending', 'failed')
     """
 )
+
+_DEFER_FACT_STREAM = text("""
+    UPDATE processing_state
+    SET status='pending', defer_reason='scheduled',
+        not_before=clock_timestamp() + interval '30 seconds', lease_until=NULL,
+        max_attempts=LEAST(max_attempts+1, 32767)
+    WHERE processing_id=:processing_id AND stage='adjudicate_observations'
+      AND target_kind='entity' AND status='running' AND attempts=:attempt
+    RETURNING not_before
+""")
 
 _SELECT_DEAD_LETTER_FOR_REPLAY = text(
     """

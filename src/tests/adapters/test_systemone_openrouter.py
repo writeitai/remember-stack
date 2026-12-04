@@ -15,6 +15,7 @@ from rememberstack.adapters.typesafe import TypeSafeSettings
 from rememberstack.adapters.typesafe import TypeSafeSystemOneClient
 from rememberstack.adapters.typesafe import TypeSafeUnavailableError
 from rememberstack.model import ProviderAccountingError
+from rememberstack.model.provider_cost import ProviderCostEvidenceRejected
 
 _OPENROUTER_BODY: dict[str, object] = {
     "id": "gen-dec-1789738314-X5e5eKGQdvR9rblyX250",
@@ -201,10 +202,14 @@ def test_openrouter_jev_keeps_exact_cost_on_a_nonretryable_error(
     )
 
 
+@pytest.mark.parametrize("rejected_tariff", [False, True])
 def test_direct_jev_keeps_tariff_usage_on_a_nonretryable_error(
-    monkeypatch: pytest.MonkeyPatch,
+    monkeypatch: pytest.MonkeyPatch, rejected_tariff: bool
 ) -> None:
     call = Mock()
+    rejected = ProviderCostEvidenceRejected("wrong serving model")
+    if rejected_tariff:
+        call.record.side_effect = rejected
     issue = Mock(return_value=call)
     monkeypatch.setattr("rememberstack.adapters.typesafe.issue_provider_call", issue)
     body = {"model": "jev-1.13-20260917", "usage": {"input_tokens": 476}}
@@ -220,8 +225,10 @@ def test_direct_jev_keeps_tariff_usage_on_a_nonretryable_error(
         )
     ) as client:
         provider._client = client
-        with pytest.raises(TypeSafeProviderError, match="422"):
+        with pytest.raises(TypeSafeProviderError, match="422") as failure:
             provider.evaluate(state={}, questions={})
+    assert failure.value.status_code == 422
+    assert failure.value.__cause__ is (rejected if rejected_tariff else None)
     issue.assert_called_once_with(
         provider="typesafe", model="jev-latest", unit="input_token"
     )

@@ -41,6 +41,7 @@ from rememberstack.spine.fact_applications import application_block
 from rememberstack.spine.fact_applications import ApplicationInputChanged
 from rememberstack.spine.fact_applications import canonical_json
 from rememberstack.spine.fact_applications import FactApplicationCatalog
+from rememberstack.spine.fact_applications import FactApplicationStreamBlocked
 from rememberstack.spine.fact_applications import PreparedApplication
 from rememberstack.spine.fact_applications import snapshot_hash
 from rememberstack.spine.period_adjudication import share_period_fence_on
@@ -307,9 +308,13 @@ class FactAdjudicator:
         """
         results: list[UUID] = []
         while True:
-            prepared = self.prepare(
-                deployment_id=deployment_id, subject_entity_id=subject_entity_id
-            )
+            try:
+                prepared = self.prepare(
+                    deployment_id=deployment_id, subject_entity_id=subject_entity_id
+                )
+            except FactApplicationStreamBlocked:
+                require_current_provider_quote()
+                raise
             if prepared is None:
                 require_current_provider_quote()
                 return tuple(results)
@@ -700,6 +705,7 @@ class FactAdjudicator:
                 members=members,
                 normalizer_version=FACT_NORMALIZER_VERSION,
                 adjudicator_versions=(active_rel, active_obs),
+                defer_blocked=True,
             )
             if app is None:
                 return None
