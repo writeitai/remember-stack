@@ -1123,7 +1123,16 @@ def test_embedding_only_wire_preserves_raw_decimal_and_replays_lost_commit() -> 
 
 @pytest.mark.parametrize("meter_token", [None, _METER_TOKEN])
 @pytest.mark.parametrize(
-    "duplicate_field", ["ignored", "nested_id", "id", "model", "output_tokens", "cost"]
+    "duplicate_field",
+    [
+        "ignored",
+        "nested_id",
+        "id",
+        "model",
+        "output_tokens",
+        "fractional_output_tokens",
+        "cost",
+    ],
 )
 def test_read_commit_applies_duplicate_checks_to_billing_fields(
     meter_token: str | None, duplicate_field: str
@@ -1143,6 +1152,11 @@ def test_read_commit_applies_duplicate_checks_to_billing_fields(
             body = body.replace(
                 '"prompt_tokens": 7',
                 '"prompt_tokens": 7, "completion_tokens": 1, "completion_tokens": 2',
+            )
+        elif duplicate_field == "fractional_output_tokens":
+            body = body.replace(
+                '"prompt_tokens": 7',
+                '"prompt_tokens": 7, "completion_tokens": 2, "completion_tokens": 1.00000000000000001',
             )
         else:
             fragment = {
@@ -1185,8 +1199,7 @@ def test_read_commit_applies_duplicate_checks_to_billing_fields(
             tokens=7,
             aggregate=(
                 "0.001"
-                if meter_token
-                and duplicate_field not in ("id", "model", "output_tokens")
+                if meter_token and duplicate_field in ("ignored", "nested_id")
                 else None
             ),
         )
@@ -1426,6 +1439,8 @@ def test_read_totals_include_a_billed_attempt_with_unusable_output() -> None:
         "array_metadata_inline",
         "root_metadata",
         "root_metadata_inline",
+        "root_total_cost",
+        "root_total_cost_inline",
     ],
 )
 def test_billed_embedding_error_with_large_unused_integer_is_never_retried(
@@ -1460,6 +1475,9 @@ def test_billed_embedding_error_with_large_unused_integer_is_never_retried(
             if usage_location.startswith("root_metadata"):
                 metadata.pop("raw")
                 envelope["metadata"] = {"raw": {"usage": usage}}
+            if usage_location.startswith("root_total_cost"):
+                metadata.pop("raw")
+                envelope["total_cost"] = "0.001"
             if usage_location == "inline":
                 envelope["usage"] = usage
             if usage_location == "conflicting" or usage_location.endswith("_inline"):

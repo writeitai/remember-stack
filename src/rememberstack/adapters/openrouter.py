@@ -419,9 +419,16 @@ class OpenRouterInvalidResponseError(
 class _AccountedResponse(dict[str, Any]):
     """Keep the original response fields and an already verified usage result."""
 
-    def __init__(self, *, body: dict[str, Any], usage: ProviderCallUsage) -> None:
+    def __init__(
+        self,
+        *,
+        body: dict[str, Any],
+        usage: ProviderCallUsage | None,
+        legacy_embedding_accounted: bool,
+    ) -> None:
         super().__init__(body)
         self.usage = usage
+        self.legacy_embedding_accounted = legacy_embedding_accounted
 
 
 class OpenRouterModelProvider:
@@ -958,7 +965,7 @@ class OpenRouterModelProvider:
         self, *, body: dict[str, Any], started_ns: int
     ) -> ProviderCallUsage:
         """Use inline accounting, or recover it by the existing generation id."""
-        if isinstance(body, _AccountedResponse):
+        if isinstance(body, _AccountedResponse) and body.usage is not None:
             return body.usage
         try:
             return recover_completion_usage(
@@ -1090,7 +1097,7 @@ class OpenRouterModelProvider:
             )
         else:
             body = self._post(path="/embeddings", payload=payload)
-        if isinstance(body, _AccountedResponse):
+        if isinstance(body, _AccountedResponse) and body.usage is not None:
             usage = body.usage
         else:
             usage = _usage(
@@ -1098,9 +1105,13 @@ class OpenRouterModelProvider:
             )
             # The normal decoder can still serve the vector. The lease needs
             # exact transport evidence to report its embedding operands.
-            record_embedding_usage(
-                usage=usage, transport_observed=True, exact_embedding_usage=False
-            )
+            if (
+                not isinstance(body, _AccountedResponse)
+                or not body.legacy_embedding_accounted
+            ):
+                record_embedding_usage(
+                    usage=usage, transport_observed=True, exact_embedding_usage=False
+                )
         if hosted_passage and _has_embedding_error(body=body):
             raise _embedding_error_without_data(
                 status_code=_embedding_error_status(body=body) or 200, usage=usage
@@ -1301,12 +1312,24 @@ class OpenRouterModelProvider:
             accounting_body = body if native_id is None else dict(body, id=native_id)
             usage = self._completion_usage(body=accounting_body, started_ns=started_ns)
         elif isinstance(raw_usage, dict):
+            latency_ms = (time.monotonic_ns() - started_ns) // 1_000_000
             try:
-                usage = _usage(
-                    body=body,
-                    latency_ms=(time.monotonic_ns() - started_ns) // 1_000_000,
-                )
+                usage = _usage(body=body, latency_ms=latency_ms)
             except ProviderAccountingError:  # error-contract: expected incomplete evidence; the caller classifies the response with the slot unresolved
+                if read_embedding and "completion_tokens" in raw_usage:
+                    embedding_usage = dict(raw_usage)
+                    del embedding_usage["completion_tokens"]
+                    try:
+                        legacy_usage = _usage(
+                            body=dict(body, usage=embedding_usage),
+                            latency_ms=latency_ms,
+                        )
+                    except ProviderAccountingError:  # error-contract: an unavailable incumbent operand cannot be sent
+                        return response
+                    record_embedding_usage(usage=legacy_usage, transport_observed=True)
+                    response.extensions["rememberstack.legacy_embedding_accounted"] = (
+                        True
+                    )
                 return response
         else:
             return response
@@ -1448,6 +1471,9 @@ def _wrapped_provider_charge(
 ) -> bool:
     """Treat ambiguous or billed error wrappers as evidence of possible work."""
     wrapper_names = ("error", "metadata", "raw")
+    alternate_cost_fields = ("cost", "total_cost", "cost_details")
+    if any(name in body for name in alternate_cost_fields):
+        return True
     if isinstance(body, ProviderJsonFields) and body.ambiguous(*wrapper_names):
         return True
     wrappers = [(name, body.get(name)) for name in wrapper_names]
@@ -1477,8 +1503,7 @@ def _wrapped_provider_charge(
                     "usage", "data", "choices", "answers", "error", "metadata", "raw"
                 )
             )
-            or "cost" in fields
-            or "total_cost" in fields
+            or any(name in fields for name in alternate_cost_fields)
             or any(
                 fields.get(name) not in (None, [])
                 for name in ("data", "choices", "answers")
@@ -1585,10 +1610,18 @@ def _success_body(
             provider_host=provider_host,
             status_code=response.status_code,
         )
-    usage = response.extensions.get("rememberstack.accounted_usage")
+    response_usage = response.extensions.get("rememberstack.accounted_usage")
+    usage = response_usage if isinstance(response_usage, ProviderCallUsage) else None
+    legacy_embedding_accounted = (
+        response.extensions.get("rememberstack.legacy_embedding_accounted") is True
+    )
     return (
-        _AccountedResponse(body=body, usage=usage)
-        if isinstance(usage, ProviderCallUsage)
+        _AccountedResponse(
+            body=body,
+            usage=usage,
+            legacy_embedding_accounted=legacy_embedding_accounted,
+        )
+        if usage is not None or legacy_embedding_accounted
         else body
     )
 
