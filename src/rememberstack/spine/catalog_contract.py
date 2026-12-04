@@ -402,9 +402,9 @@ EMPTY_AT_HEAD: Final = ("deployments", "entity_types", "predicates")
 # constraint kinds instead of pretending the database still exposes PG16's shape.
 EXPECTED_CONSTRAINT_COUNTS: Final = {
     "c": 133,
-    "f": 160,
-    "n": 707,
-    "p": 95,
+    "f": 161,
+    "n": 709,
+    "p": 96,
     "t": 7,
     "u": 40,
 }
