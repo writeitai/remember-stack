@@ -221,17 +221,20 @@ class TypeSafeSystemOneClient(SystemOnePort):
                 ) from error
 
             transient_status = response.status_code in (429, 500, 502, 503, 504, 529)
-            accounting_body: object = None
-            if transient_status or call is not None:
+            retry_body: object = None
+            if transient_status:
                 try:
-                    accounting_body = (
-                        provider_accounting_json(response) if call else response.json()
-                    )
+                    retry_body = response.json()
+                except ValueError:
+                    pass
+            accounting_body: object = retry_body
+            if call is not None:
+                try:
+                    accounting_body = provider_accounting_json(response)
                 except ValueError:
                     accounting_body = None
                 if (
-                    call is not None
-                    and reported_cost
+                    reported_cost
                     and isinstance(accounting_body, dict)
                     and explicit_unbilled_rejection(
                         response=response, body=accounting_body
@@ -239,8 +242,10 @@ class TypeSafeSystemOneClient(SystemOnePort):
                 ):
                     call.unbilled()
             if transient_status:
-                if isinstance(accounting_body, dict) and any(
-                    key in accounting_body for key in ("answers", "usage")
+                # Ambiguous cost cannot resolve the slot, but any completion
+                # fields still prevent retrying a potentially billed request.
+                if isinstance(retry_body, dict) and any(
+                    key in retry_body for key in ("answers", "usage")
                 ):
                     usage = _typesafe_usage(
                         body=accounting_body,
@@ -261,7 +266,7 @@ class TypeSafeSystemOneClient(SystemOnePort):
                         status_code=response.status_code,
                     )
                 unavailable = response.status_code in (429, 529) and isinstance(
-                    accounting_body, dict
+                    retry_body, dict
                 )
                 backup_eligible = backup_eligible and unavailable
                 error_type = (
@@ -278,34 +283,32 @@ class TypeSafeSystemOneClient(SystemOnePort):
                 raise last_error
 
             if response.status_code >= 400:
-                error_usage = None
+                failure = TypeSafeProviderError(
+                    f"TypeSafe returned {response.status_code}: {response.text}",
+                    status_code=response.status_code,
+                )
                 if (
                     call is not None
-                    and reported_cost
                     and isinstance(accounting_body, dict)
+                    and "usage" in accounting_body
                 ):
                     try:
-                        error_usage = _typesafe_usage(
+                        failure.usage = _typesafe_usage(
                             body=accounting_body,
                             target_model=target_model,
                             elapsed_s=time.monotonic() - started_at,
                             reported_cost=reported_cost,
                         )
-                    except ProviderAccountingError:  # error-contract: raised later as the provider HTTP error with the slot still unresolved
-                        pass
-                    else:
-                        _record_cost(
-                            call=call,
-                            response=response,
-                            body=accounting_body,
-                            usage=error_usage,
-                            reported_cost=reported_cost,
-                        )
-                raise TypeSafeProviderError(
-                    f"TypeSafe returned {response.status_code}: {response.text}",
-                    usage=error_usage,
-                    status_code=response.status_code,
-                )
+                    except ProviderAccountingError as error:
+                        raise failure from error
+                    _record_cost(
+                        call=call,
+                        response=response,
+                        body=accounting_body,
+                        usage=failure.usage,
+                        reported_cost=reported_cost,
+                    )
+                raise failure
 
             elapsed_s = time.monotonic() - started_at
             try:

@@ -201,6 +201,64 @@ def test_openrouter_jev_keeps_exact_cost_on_a_nonretryable_error(
     )
 
 
+def test_direct_jev_keeps_tariff_usage_on_a_nonretryable_error(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    call = Mock()
+    issue = Mock(return_value=call)
+    monkeypatch.setattr("rememberstack.adapters.typesafe.issue_provider_call", issue)
+    body = {"model": "jev-1.13-20260917", "usage": {"input_tokens": 476}}
+    provider = TypeSafeSystemOneClient(
+        settings=TypeSafeSettings(route="typesafe", api_key="test-key")
+    )
+    provider.close()
+    with httpx.Client(
+        transport=httpx.MockTransport(
+            lambda _: httpx.Response(
+                422, json=body, headers={"x-request-id": "direct-1"}
+            )
+        )
+    ) as client:
+        provider._client = client
+        with pytest.raises(TypeSafeProviderError, match="422"):
+            provider.evaluate(state={}, questions={})
+    issue.assert_called_once_with(
+        provider="typesafe", model="jev-latest", unit="input_token"
+    )
+    call.record.assert_called_once_with(
+        native_id="direct-1",
+        cost_usd=Decimal("0.000019992"),
+        billable_units=476,
+        serving_model="jev-1.13-20260917",
+    )
+
+
+def test_openrouter_jev_ambiguous_completion_does_not_retry(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    call = Mock()
+    issue = Mock(return_value=call)
+    monkeypatch.setattr("rememberstack.adapters.typesafe.issue_provider_call", issue)
+    respond = Mock(
+        return_value=httpx.Response(
+            503, content=b'{"answers":{},"usage":{"cost":0.01,"cost":0.001}}'
+        )
+    )
+    client = _routed_client(
+        openrouter=OpenRouterSettings(api_key="project-key"),
+        transport=httpx.MockTransport(respond),
+    )
+    try:
+        with pytest.raises(ProviderAccountingError):
+            client.evaluate(state={}, questions={})
+    finally:
+        client.close()
+    respond.assert_called_once()
+    issue.assert_called_once()
+    call.unbilled.assert_not_called()
+    call.record.assert_not_called()
+
+
 def test_openrouter_route_without_zdr_sends_no_provider_preferences() -> None:
     """ZDR is opt-in per deployment, mirroring OpenRouter chat and embeddings."""
     seen: list[httpx.Request] = []

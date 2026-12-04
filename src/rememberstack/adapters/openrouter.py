@@ -1535,31 +1535,28 @@ def explicit_unbilled_rejection(
     if not isinstance(error, dict):
         return False
     metadata = error.get("metadata")
-    if (
-        (response.status_code == 402 or str(error.get("code")) == "402")
-        and isinstance(metadata, dict)
-        and metadata.get("reason") == "in_flight_budget_exhausted"
-    ):
+    if not isinstance(metadata, dict):
+        return False
+    code = str(error.get("code"))
+    if response.status_code != 200:
+        status = str(response.status_code)
+        if "code" in error and code != status:
+            return False
+        code = status
+    if code == "402" and metadata.get("reason") == "in_flight_budget_exhausted":
         return True
     if (
-        (
-            response.status_code == 429
-            or (response.is_success and str(error.get("code")) == "429")
-        )
-        and isinstance(metadata, dict)
+        code == "429"
         and metadata.get("limit_source") == "openrouter_free_tier_per_minute"
         and "id" not in body
         and not response.headers.get_list("x-generation-id")
     ):
         # The gateway identifies its own limiter before provider routing.
         return True
-    explicit_capacity = (
-        isinstance(metadata, dict)
+    return (
+        code in {str(value) for value in _TRANSIENT_UPSTREAM_CODES}
         and metadata.get("error_type") == "provider_unavailable"
-    ) or "flex processing is temporarily unavailable" in str(
-        error.get("message", "")
-    ).lower()
-    return explicit_capacity and unbilled_capacity_rejection(response=response)
+    )
 
 
 def _retryable_upstream_error(

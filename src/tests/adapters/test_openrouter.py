@@ -3465,6 +3465,46 @@ def test_d162_hosted_embedding_requires_one_integer_index_per_input(
             True,
         ),
         (503, {}, False),
+        (
+            503,
+            {
+                "error": {
+                    "code": 200,
+                    "metadata": {"error_type": "provider_unavailable"},
+                }
+            },
+            False,
+        ),
+        (
+            503,
+            {
+                "error": {
+                    "code": 503,
+                    "message": "Upstream did not confirm that flex processing is temporarily unavailable",
+                }
+            },
+            False,
+        ),
+        (
+            200,
+            {
+                "error": {
+                    "code": 503,
+                    "metadata": {"error_type": "provider_unavailable"},
+                }
+            },
+            True,
+        ),
+        (
+            402,
+            {
+                "error": {
+                    "code": 403,
+                    "metadata": {"reason": "in_flight_budget_exhausted"},
+                }
+            },
+            False,
+        ),
         (429, {"usage": None}, False),
         (429, {"usage": {"cost": 0.01}}, False),
     ],
