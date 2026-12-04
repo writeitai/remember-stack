@@ -22,15 +22,19 @@ from sqlalchemy.engine import RowMapping
 from rememberstack.core.metering import canonical_cost_attestation
 from rememberstack.core.metering import v4_receipt_digest
 from rememberstack.model import WorkNotRunningError
+from rememberstack.model.client import ProcessingLayer
 from rememberstack.model.metering import ManagedDispatchAuthorization
 from rememberstack.model.metering import ManagedDocumentVersionOutcomeV4
 from rememberstack.model.metering import ManagedIngestMeasurementV4
 from rememberstack.model.metering import ProviderCostAttestation
 from rememberstack.model.processing import ClaimedWork
+from rememberstack.model.processing_layers import processing_stage_layer
+from rememberstack.model.processing_layers import profile_layers
 from rememberstack.model.provider_cost import bind_provider_dispatch
 from rememberstack.model.provider_cost import current_provider_dispatch
 from rememberstack.model.provider_cost import ProviderDispatchDenied
 from rememberstack.model.provider_cost import SupplierTariff
+from rememberstack.model.queue import PipelineStage
 
 
 def _decimal_text(value: Decimal) -> str:
@@ -239,6 +243,13 @@ class ManagedProviderDispatch:
             ):
                 raise ProviderDispatchDenied(
                     "managed provider admission is unavailable"
+                )
+            if not _profile_allows_stage(
+                processing_profile_id=source["processing_profile_id"],
+                stage=self.work.stage,
+            ):
+                raise ProviderDispatchDenied(
+                    "managed provider stage is outside the admitted processing profile"
                 )
             now = _require_running_on(connection=connection, work=self.work)
             if (
@@ -506,6 +517,13 @@ def _require_application_on(
             row["delivery_state"] != "accepted"
             or (authorization is None and row["v4_measurement"] is not None)
             or (authorization is not None and authorization.dispatch_expires_at <= now)
+            or (
+                row["provider_cost_tariffs"] is not None
+                and not _profile_allows_stage(
+                    processing_profile_id=row["processing_profile_id"],
+                    stage=PipelineStage.ADJUDICATE_OBSERVATIONS,
+                )
+            )
             or row["provider_cost_closed_at"] is not None
             or row["version_status"] in {"deleted", "failed"}
             or _has_outcome(connection=connection, measurement_id=row["measurement_id"])
@@ -567,6 +585,9 @@ def dispatch_for_work(
                 "managed provider evidence worker configuration changed"
             )
         return None
+    if tariffs is None and source["measurement_id"] is not None:
+        # Keep historically admitted jobs on their previous dispatch path.
+        return None
     if source["target_mismatch"]:
         raise ProviderDispatchDenied(
             "managed provider work source does not match its target"
@@ -587,16 +608,16 @@ def dispatch_for_work(
             or source["version_status"] in {"deleted", "failed"}
             or authorization.dispatch_expires_at <= source["checked_at"]
             or source["provider_dispatch_profile"] != dispatch_profile
-            and tariffs is not None
         ):
             raise ProviderDispatchDenied(
                 "managed provider work is outside its admitted quote"
             )
-        if tariffs is None:
-            # Historically admitted work cannot attest its earlier dispatches.
-            return None
-    elif source["delivery_state"] == "accepted" and source["v4_measurement"] is None:
-        return None
+        if not _profile_allows_stage(
+            processing_profile_id=source["processing_profile_id"], stage=work.stage
+        ):
+            raise ProviderDispatchDenied(
+                "managed provider stage is outside the admitted processing profile"
+            )
     elif work.stage.value != "convert" and (
         source["measurement_id"] is not None
         or source["representation_route"] not in {None, "card"}
@@ -611,6 +632,16 @@ def dispatch_for_work(
         tariffs=tuple(SupplierTariff.model_validate(item) for item in (tariffs or ())),
         dispatch_profile=dispatch_profile,
         chargeable=source["chargeable"],
+    )
+
+
+def _profile_allows_stage(*, processing_profile_id: str, stage: PipelineStage) -> bool:
+    layers = profile_layers(processing_profile_id=processing_profile_id)
+    return (
+        processing_stage_layer(
+            stage=stage, facts_expected=ProcessingLayer.FACTS in layers
+        )
+        in layers
     )
 
 
@@ -967,7 +998,7 @@ _LOCK_APPLICATION = text("""
 _LOCK_APPLICATION_MEASUREMENTS = text("""
     SELECT m.measurement_id, m.version_id, m.delivery_state, m.v4_dispatch_authorization,
            m.v4_measurement, m.provider_cost_tariffs, m.provider_cost_closed_at,
-           m.provider_dispatch_profile, v.status::text AS version_status
+           m.provider_dispatch_profile, m.processing_profile_id, v.status::text AS version_status
     FROM managed_ingest_measurements m
     JOIN document_versions v USING (deployment_id, version_id)
     WHERE m.deployment_id = :deployment_id AND m.version_id = ANY(CAST(:versions AS uuid[]))
@@ -1127,6 +1158,7 @@ _REUSED_PROJECTION_APPLICATIONS_SQL = """
     WHERE staged.deployment_id=:deployment_id AND staged.version_id=ANY(:version_ids)
       AND staged.normalizer_version=:normalizer_version AND app.applied_at IS NOT NULL
       AND m.provider_cost_tariffs IS NOT NULL AND m.provider_cost_closed_at IS NULL
+      AND m.processing_profile_id NOT LIKE ALL(ARRAY['%-claims-v1','%-sources-v1'])
       AND NOT EXISTS (
           SELECT 1 FROM managed_ingest_outcomes outcome WHERE outcome.measurement_id=m.measurement_id
       )
@@ -1262,6 +1294,7 @@ _SOURCE = text(f"""
           WHERE :target_kind = 'fact_application' AND :stage = 'label_relation'
             AND m.deployment_id = :deployment_id AND projected.application_id = :target_id
             AND m.provider_cost_tariffs IS NOT NULL
+            AND m.processing_profile_id NOT LIKE ALL(ARRAY['%-claims-v1','%-sources-v1'])
           ORDER BY (m.delivery_state='accepted' AND m.provider_cost_closed_at IS NULL
                     AND v.status NOT IN ('failed','deleted')
                     AND outcome.outcome IS DISTINCT FROM 'failed'
@@ -1273,7 +1306,7 @@ _SOURCE = text(f"""
     )
     SELECT owned.version_id, m.measurement_id, m.v4_measurement, m.v4_dispatch_authorization,
            m.provider_cost_tariffs, m.delivery_state, m.provider_cost_closed_at,
-           m.provider_dispatch_profile,
+           m.provider_dispatch_profile, m.processing_profile_id,
            CASE WHEN :target_kind='fact_application' THEN EXISTS (
                SELECT 1 FROM managed_provider_projection_sources projected
                WHERE projected.measurement_id=m.measurement_id

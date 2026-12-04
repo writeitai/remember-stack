@@ -43,6 +43,8 @@ _MANAGED_APPLICATION_ELIGIBLE = """
       WHERE staged.deployment_id=a.deployment_id AND staged.application_id=a.application_id
         AND (measurement.delivery_state IS DISTINCT FROM 'accepted'
              OR measurement.provider_cost_closed_at IS NOT NULL
+             OR (measurement.provider_cost_tariffs IS NOT NULL AND
+                 measurement.processing_profile_id LIKE ANY(ARRAY['%-claims-v1','%-sources-v1']))
              OR outcome.measurement_id IS NOT NULL
              OR version.status IS NULL OR version.status IN ('failed', 'deleted')
              OR (measurement.v4_measurement IS NOT NULL
@@ -71,6 +73,8 @@ _RETIRED_MANAGED_MEMBERSHIP = """
     WHERE a.deployment_id=:deployment_id AND a.subject_entity_id=ANY(:members)
       AND a.applied_at IS NULL
       AND (measurement.provider_cost_closed_at IS NOT NULL
+           OR (measurement.provider_cost_tariffs IS NOT NULL AND
+               measurement.processing_profile_id LIKE ANY(ARRAY['%-claims-v1','%-sources-v1']))
            OR outcome.measurement_id IS NOT NULL OR version.status IN ('failed', 'deleted')
            OR CAST(measurement.v4_dispatch_authorization->>'dispatch_expires_at'
                    AS timestamptz) <= clock_timestamp())

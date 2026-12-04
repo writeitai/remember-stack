@@ -31,6 +31,7 @@ from rememberstack.model import PipelineStageReadiness
 from rememberstack.model import ReadinessRequirements
 from rememberstack.model import VersionPipelineReadiness
 from rememberstack.model.client import ProcessingLayer
+from rememberstack.model.processing_layers import processing_stage_layer
 from rememberstack.spine.corpus_export import served_corpus_documents_on
 from rememberstack.spine.graph_catalog import graph_catalog_problems
 from rememberstack.spine.postgres_graph_sql import CURRENT_NEIGHBORHOOD_GUARD
@@ -360,7 +361,9 @@ class PipelineReadinessCatalog:
         for version_id in version_ids:
             stage_rows: list[PipelineStageReadiness] = []
             for stage, configured_version in self._expected:
-                layer = _stage_layer(stage=stage, facts_expected=facts_expected)
+                layer = processing_stage_layer(
+                    stage=stage, facts_expected=facts_expected
+                )
                 if layer not in expected_layers:
                     continue
                 component_version = configured_version
@@ -650,39 +653,6 @@ _CITATION_PATH_HEALTH = text(
       :deployment_id, :candidate_id, :candidate_id, 1, 1, 8, 8, 1000
     )
     """
-)
-
-
-def _stage_layer(*, stage: PipelineStage, facts_expected: bool) -> ProcessingLayer:
-    """The processing layer an expected per-version stage belongs to (D143 §2).
-
-    ``reconcile`` belongs to facts when facts are expected (the full
-    reconcile) and to claims otherwise (either reconcile satisfies it).
-    """
-    if stage in _CLAIMS_STAGES:
-        return ProcessingLayer.CLAIMS
-    if stage is PipelineStage.RECONCILE:
-        return ProcessingLayer.FACTS if facts_expected else ProcessingLayer.CLAIMS
-    if stage in _FACTS_STAGES:
-        return ProcessingLayer.FACTS
-    return ProcessingLayer.SOURCES
-
-
-_CLAIMS_STAGES = frozenset(
-    {
-        PipelineStage.EXTRACT_CLAIMS,
-        PipelineStage.GROUND_CLAIMS,
-        PipelineStage.EMBED_CLAIM,
-    }
-)
-_FACTS_STAGES = frozenset(
-    {
-        PipelineStage.NORMALIZE_RELATIONS,
-        PipelineStage.ADJUDICATE_OBSERVATIONS,
-        PipelineStage.ADJUDICATE_SUPERSESSION,
-        PipelineStage.LABEL_RELATION,
-        PipelineStage.REVIEW_FACT_WINDOWS,
-    }
 )
 
 

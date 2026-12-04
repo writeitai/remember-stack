@@ -1413,6 +1413,170 @@ def _funded_cost_source(
     return rig, version_id, work
 
 
+@pytest.mark.parametrize("historical", [False, True])
+def test_claim_backfill_respects_the_original_sources_only_admission(
+    database_engine: Engine, tmp_path: Path, historical: bool
+) -> None:
+    scope = (
+        _V4_SCOPE
+        if historical
+        else _V4_SCOPE.model_copy(update={"provider_cost_tariffs": ()})
+    )
+    rig = _rig(
+        engine=database_engine,
+        tmp_path=tmp_path,
+        scope=scope,
+        routes={"text/plain": MarkdownPassthroughConverter()},
+    )
+    with database_engine.begin() as connection:
+        connection.execute(
+            text("""
+            INSERT INTO deployment_processing_layers (deployment_id, claims_enabled, facts_enabled, changed_at)
+            VALUES (:deployment, false, false, clock_timestamp())
+            """),
+            {"deployment": _DEPLOYMENT_ID},
+        )
+    version_id = rig.upload(
+        name="sources-only.txt", mime="text/plain", content=b"a sources only document"
+    )
+    assert rig.convert() is RunResultOutcome.ADMISSION_PARKED
+    assert rig.meter.drain_once().measurements_accepted == 1
+    assert rig.convert() is RunResultOutcome.SUCCEEDED
+    proof_before = None
+    if historical:
+        rig.readiness.ready.add(version_id)
+        with database_engine.begin() as connection:
+            connection.execute(
+                text(
+                    "UPDATE managed_ingest_measurements SET outcome_next_attempt_at=NULL WHERE version_id=:version"
+                ),
+                {"version": version_id},
+            )
+        assert rig.meter.drain_once().outcomes_accepted == 1
+        with database_engine.begin() as connection:
+            proof_before = connection.execute(
+                text("""
+                SELECT outcome.v4_outcome FROM managed_ingest_outcomes outcome
+                JOIN managed_ingest_measurements measurement USING (measurement_id)
+                WHERE measurement.version_id=:version
+                """),
+                {"version": version_id},
+            ).scalar_one()
+            connection.execute(
+                text("""
+                UPDATE managed_ingest_measurements SET v4_dispatch_authorization=jsonb_set(
+                    v4_dispatch_authorization, '{dispatch_expires_at}', to_jsonb(CAST(:expired AS text)))
+                WHERE version_id=:version
+                """),
+                {
+                    "version": version_id,
+                    "expired": (
+                        datetime.now(timezone.utc) - timedelta(minutes=1)
+                    ).isoformat(),
+                },
+            )
+    source_job = rig.ledger.claim_one(
+        deployment_id=_DEPLOYMENT_ID,
+        stage=PipelineStage.STRUCTURE,
+        lane=ProcessingLane.STEADY,
+    )
+    assert isinstance(source_job, ClaimedWork)
+    source_dispatch = dispatch_for_work(engine=database_engine, work=source_job)
+
+    writer = WriterCase(engine=database_engine, deployment_id=_DEPLOYMENT_ID)
+    writer.version = version_id
+    claim, _ = writer.stage(day=5)
+    with database_engine.begin() as connection:
+        assert (
+            connection.execute(
+                text(
+                    "SELECT processing_profile_id FROM managed_ingest_measurements WHERE version_id=:version"
+                ),
+                {"version": version_id},
+            )
+            .scalar_one()
+            .endswith("-sources-v1")
+        )
+        connection.execute(
+            text(
+                "UPDATE deployment_processing_layers SET claims_enabled=true WHERE deployment_id=:deployment"
+            ),
+            {"deployment": _DEPLOYMENT_ID},
+        )
+        representation_id = connection.execute(
+            text(
+                "SELECT representation_id FROM document_representations WHERE version_id=:version"
+            ),
+            {"version": version_id},
+        ).scalar_one()
+        chunk_id = connection.execute(
+            text("""
+            UPDATE chunks SET version_id=:version, representation_id=:representation
+            WHERE chunk_id=(SELECT chunk_id FROM chunk_claims WHERE claim_id=:claim)
+            RETURNING chunk_id
+            """),
+            {
+                "version": version_id,
+                "representation": representation_id,
+                "claim": claim,
+            },
+        ).scalar_one()
+    rig.ledger.enqueue(
+        work=EnqueueWork(
+            deployment_id=_DEPLOYMENT_ID,
+            target_kind=ProcessingTarget.CHUNK,
+            target_id=chunk_id,
+            stage=PipelineStage.EXTRACT_CLAIMS,
+            component_version="new-claims-backfill",
+            lane=ProcessingLane.BACKFILL,
+            content_hash="test",
+            payload={
+                "version_id": str(version_id),
+                "representation_id": str(representation_id),
+            },
+        )
+    )
+    backfill = rig.ledger.claim_one(
+        deployment_id=_DEPLOYMENT_ID,
+        stage=PipelineStage.EXTRACT_CLAIMS,
+        lane=ProcessingLane.BACKFILL,
+    )
+    assert isinstance(backfill, ClaimedWork)
+    if historical:
+        assert source_dispatch is None
+        assert dispatch_for_work(engine=database_engine, work=backfill) is None
+    else:
+        assert source_dispatch is not None
+        with pytest.raises(
+            ProviderDispatchDenied, match="outside the admitted processing profile"
+        ):
+            dispatch_for_work(engine=database_engine, work=backfill)
+        with pytest.raises(
+            ProviderDispatchDenied, match="outside the admitted processing profile"
+        ):
+            replace(source_dispatch, work=backfill).issue(
+                provider="openrouter", model="model", unit=None
+            )
+    with database_engine.connect() as connection:
+        assert (
+            connection.execute(
+                text("SELECT count(*) FROM managed_provider_calls")
+            ).scalar_one()
+            == 0
+        )
+        assert (
+            connection.execute(
+                text("""
+            SELECT outcome.v4_outcome FROM managed_ingest_outcomes outcome
+            JOIN managed_ingest_measurements measurement USING (measurement_id)
+            WHERE measurement.version_id=:version
+            """),
+                {"version": version_id},
+            ).scalar_one_or_none()
+            == proof_before
+        )
+
+
 def test_cost_outbox_replays_identical_bytes_after_v4_ack(
     database_engine: Engine, tmp_path: Path
 ) -> None:
