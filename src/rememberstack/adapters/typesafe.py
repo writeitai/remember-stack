@@ -330,12 +330,17 @@ def _record_cost(
 ) -> None:
     if call is None or not isinstance(body, Mapping):
         return
-    identity = body.get("id") or response.headers.get("x-request-id")
+    identity = body.get("id") or response.headers.get(
+        "x-generation-id" if reported_cost else "x-request-id"
+    )
     if isinstance(identity, str) and identity.strip():
         call.record(
             native_id=identity,
             cost_usd=usage.cost_usd,
             billable_units=None if reported_cost else usage.tokens_in,
+            serving_model=body.get("model")
+            if isinstance(body.get("model"), str)
+            else None,
         )
 
 

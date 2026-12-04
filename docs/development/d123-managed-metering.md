@@ -114,7 +114,8 @@ producer and workers. A blank setting keeps historical metering. An empty
 list enables cost proofs for reported-USD providers. A unit tariff specifies
 `provider`, `model`, `unit` and a decimal string `usd_per_unit`. Mistral OCR
 uses `mistral_ocr` with `page`. Direct Jev uses `typesafe` with
-`input_token`. Configure the qualified serving model and tariff before
+`input_token`. If the requested model is an alias, `serving_model` pins the
+exact model identifier the response must report. Configure the qualified tariff before
 admitting work. Each tariff's digest is the SHA-256 of compact, sorted ASCII
 JSON. The v4 processing profile includes the sorted tariff digests, and the
 local measurement retains the full tariff operands. Record the qualified
@@ -127,6 +128,12 @@ provider work for the earlier profile. The ordinary v4 outcome keeps its own
 readiness boundary. The cost ledger remains open for fact projection work
 already bound to that source, and the cost receipt is emitted after those
 attempts finish.
+
+An application with one incoming source keeps that source's quote even when
+another worker in the entity's ordered stream handles the application.
+Applications that span several admitted source versions remain operator work.
+Application projection jobs own the paid fact embeddings, so a lineage-wide
+scan cannot use the same provider work ahead of those jobs.
 
 A database slot is committed before each paid transport attempt. The slot
 retains the owning admission and lease attempt without the request content.

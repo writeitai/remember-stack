@@ -25,7 +25,7 @@ from rememberstack.model import P1ClaimRow
 from rememberstack.model import P1FactRow
 from rememberstack.model import ProcessingTarget
 from rememberstack.model.fact_windows import FactWindow
-from rememberstack.model.provider_cost import attribute_provider_source
+from rememberstack.model.provider_cost import has_provider_dispatch_scope
 from rememberstack.ports.cost_meter import CostMeterPort
 from rememberstack.ports.model_provider import ModelProviderPort
 from rememberstack.ports.p1_index import ClaimIndexPort
@@ -171,13 +171,13 @@ class LabelFactsHandler:
 
     def handle(self, *, work: ClaimedWork, meter: CostMeterPort) -> HandlerOutcome:
         """Label (checkpointed) then embed facts still lacking this generation."""
-        if work.target_kind is ProcessingTarget.DOCUMENT_VERSION:
-            # The lineage-wide scan can repair projections from other versions.
-            with attribute_provider_source(version_id=None):
-                return self._handle(work=work, meter=meter)
-        return self._handle(work=work, meter=meter)
-
-    def _handle(self, *, work: ClaimedWork, meter: CostMeterPort) -> HandlerOutcome:
+        if (
+            work.target_kind is ProcessingTarget.DOCUMENT_VERSION
+            and has_provider_dispatch_scope()
+        ):
+            # Application jobs own the paid projections in managed processing.
+            # The document scan would race their fact locks and consume their work.
+            return HandlerOutcome()
         relation_ids: tuple[UUID, ...] = ()
         observation_ids: tuple[UUID, ...] = ()
         if work.target_kind is ProcessingTarget.FACT_APPLICATION:

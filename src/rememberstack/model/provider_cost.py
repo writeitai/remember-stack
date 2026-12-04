@@ -27,6 +27,7 @@ class SupplierTariff(BaseModel):
 
     provider: Literal["mistral_ocr", "typesafe"]
     model: str = Field(min_length=1, max_length=128)
+    serving_model: str | None = Field(default=None, min_length=1, max_length=128)
     unit: Literal["page", "input_token"]
     usd_per_unit: Decimal = Field(ge=0, max_digits=24, decimal_places=18)
 
@@ -56,7 +57,12 @@ class IssuedProviderCall(Protocol):
     """The durable slot for one physical provider request."""
 
     def record(
-        self, *, native_id: str, cost_usd: Decimal, billable_units: int | None = None
+        self,
+        *,
+        native_id: str,
+        cost_usd: Decimal,
+        billable_units: int | None = None,
+        serving_model: str | None = None,
     ) -> None:
         """Record one provider-reported cost or its exact tariff operands."""
         ...
@@ -116,14 +122,3 @@ def has_provider_dispatch_scope() -> bool:
 def current_provider_dispatch() -> ProviderDispatchScope | None:
     """Return the guard bound to this worker attempt."""
     return _dispatch_scope.get()
-
-
-@contextmanager
-def attribute_provider_source(*, version_id: UUID | None) -> Iterator[None]:
-    """Keep shared provider work outside a single source's proof."""
-    scope = _dispatch_scope.get()
-    if scope is not None and scope.version_id != version_id:
-        with bind_provider_dispatch(scope=None):
-            yield
-    else:
-        yield

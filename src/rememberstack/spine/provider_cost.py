@@ -57,7 +57,12 @@ class _ProviderCall:
         self._resolve(disposition="unbilled")
 
     def record(
-        self, *, native_id: str, cost_usd: Decimal, billable_units: int | None = None
+        self,
+        *,
+        native_id: str,
+        cost_usd: Decimal,
+        billable_units: int | None = None,
+        serving_model: str | None = None,
     ) -> None:
         """Keep exact, deduplicated supplier evidence."""
         if (
@@ -69,6 +74,10 @@ class _ProviderCall:
         ):
             raise ProviderDispatchDenied("invalid managed provider accounting")
         if self.tariff is not None and billable_units is not None:
+            if serving_model != (self.tariff.serving_model or self.tariff.model):
+                raise ProviderDispatchDenied(
+                    "managed provider tariff does not match the serving model"
+                )
             cost_usd = self.tariff.cost(units=billable_units)
         self._resolve(
             disposition="cost",
@@ -171,40 +180,32 @@ class ManagedProviderDispatch:
         model: str,
         unit: str | None,
         application_id: UUID | None,
+        operator: bool = False,
     ) -> _ProviderCall | None:
-        """Lock the admission, verify current authority, then commit a slot."""
+        """Lock the admission and live attempt before committing a physical call."""
         measurement_id = self.measurement_id
         if measurement_id is None or self.authorization is None:
             raise ProviderDispatchDenied(
                 "managed provider dispatch has no admitted measurement"
             )
-        tariff = next(
-            (
-                item
-                for item in self.tariffs
-                if (item.provider, item.model, item.unit) == (provider, model, unit)
-            ),
-            None,
-        )
-        if unit is not None and tariff is None:
-            raise ProviderDispatchDenied("managed provider tariff is unqualified")
         slot_id = uuid4()
         with self.engine.begin() as connection:
-            if application_id is not None and not _require_application_on(
-                connection=connection, scope=self, application_id=application_id
-            ):
-                _require_running_on(connection=connection, work=self.work)
-                # The pipeline cost ledger retains shared work at worker grain.
-                return None
+            application_versions = (
+                _require_application_on(
+                    connection=connection, scope=self, application_id=application_id
+                )
+                if application_id is not None
+                else ()
+            )
             row = _lock_measurement(
                 connection=connection, measurement_id=measurement_id
             )
-            work_source = _work_source_on(connection=connection, work=self.work)
+            source = _work_source_on(connection=connection, work=self.work)
             if (
-                work_source is None
-                or work_source["target_mismatch"]
-                or work_source["measurement_id"] != measurement_id
-                or work_source["version_status"] in {"deleted", "failed"}
+                source is None
+                or source["target_mismatch"]
+                or source["measurement_id"] != measurement_id
+                or source["version_status"] in {"deleted", "failed"}
                 or row["deployment_id"] != self.work.deployment_id
                 or row["version_id"] != self.version_id
                 or row["provider_cost_tariffs"] is None
@@ -220,26 +221,55 @@ class ManagedProviderDispatch:
                     row["v4_dispatch_authorization"]
                 )
                 != self.authorization
-                or self.authorization.dispatch_expires_at
-                <= connection.execute(_NOW).scalar_one()
-                or not _allows_dispatch(source=work_source, work=self.work)
+                or not _allows_dispatch(source=source, work=self.work)
             ):
                 raise ProviderDispatchDenied(
                     "managed provider admission is unavailable"
                 )
-            _require_running_on(connection=connection, work=self.work)
+            now = _require_running_on(connection=connection, work=self.work)
+            if self.authorization.dispatch_expires_at <= now or any(
+                not _live_application_quote(row=version, now=now)
+                for version in application_versions
+            ):
+                raise ProviderDispatchDenied("managed provider dispatch quote expired")
+            if operator or (
+                application_id is not None and len(application_versions) != 1
+            ):
+                return None
+            admission = application_versions[0] if application_versions else row
+            if admission["provider_cost_tariffs"] is None:
+                # The exact incoming application belongs to a historical v4 admission.
+                return None
+            tariff = next(
+                (
+                    candidate
+                    for candidate in (
+                        SupplierTariff.model_validate(item)
+                        for item in admission["provider_cost_tariffs"]
+                    )
+                    if (candidate.provider, candidate.model, candidate.unit)
+                    == (provider, model, unit)
+                ),
+                None,
+            )
+            if unit is not None and tariff is None:
+                raise ProviderDispatchDenied("managed provider tariff is unqualified")
+            issued_measurement_id = admission["measurement_id"]
             connection.execute(
                 _ISSUE,
                 {
                     "slot_id": slot_id,
-                    "measurement_id": measurement_id,
+                    "measurement_id": issued_measurement_id,
                     "processing_id": self.work.processing_id,
                     "attempt": self.work.attempt,
                     "provider": provider,
                     "model": model,
+                    "application_id": application_id,
                 },
             )
-        return _ProviderCall(self.engine, slot_id, measurement_id, provider, tariff)
+        return _ProviderCall(
+            self.engine, slot_id, issued_measurement_id, provider, tariff
+        )
 
 
 @dataclass(frozen=True, slots=True)
@@ -262,6 +292,37 @@ class _ApplicationDispatch:
             unit=unit,
             application_id=self.application_id,
         )
+
+
+@dataclass(frozen=True, slots=True)
+class _OperatorDispatch:
+    """Retain the quote and lease guard for a shared profile refresh."""
+
+    parent: ManagedProviderDispatch
+
+    @property
+    def version_id(self) -> UUID:
+        return self.parent.version_id
+
+    def issue(self, *, provider: str, model: str, unit: str | None) -> None:
+        self.parent._issue(
+            provider=provider,
+            model=model,
+            unit=unit,
+            application_id=None,
+            operator=True,
+        )
+
+
+@contextmanager
+def operator_provider_work() -> Iterator[None]:
+    """Record shared work on the existing operator ledger under an active quote."""
+    scope = current_provider_dispatch()
+    if isinstance(scope, ManagedProviderDispatch):
+        with bind_provider_dispatch(scope=_OperatorDispatch(parent=scope)):
+            yield
+    else:
+        yield
 
 
 @contextmanager
@@ -290,7 +351,7 @@ def require_application_authority_on(
 
 def _require_application_on(
     *, connection: Connection, scope: ManagedProviderDispatch, application_id: UUID
-) -> bool:
+) -> tuple[RowMapping, ...]:
     versions = _application_versions_on(
         connection=connection,
         deployment_id=scope.work.deployment_id,
@@ -311,10 +372,9 @@ def _require_application_on(
     if len(rows) != len(guarded):
         raise ProviderDispatchDenied("managed application lacks its admitted sources")
     for row in rows:
-        raw = row["v4_dispatch_authorization"]
         if (
             row["delivery_state"] != "accepted"
-            or raw is None
+            or row["v4_dispatch_authorization"] is None
             or row["provider_cost_closed_at"] is not None
             or row["provider_dispatch_profile"] not in (None, scope.dispatch_profile)
             or row["version_status"] in {"deleted", "failed"}
@@ -324,7 +384,7 @@ def _require_application_on(
             raise ProviderDispatchDenied(
                 "managed application is outside an admitted quote"
             )
-    return versions == (scope.version_id,)
+    return tuple(row for row in rows if row["version_id"] in versions)
 
 
 def _live_application_quote(*, row: RowMapping, now: datetime) -> bool:
@@ -338,7 +398,7 @@ def _live_application_quote(*, row: RowMapping, now: datetime) -> bool:
     )
 
 
-def _require_running_on(*, connection: Connection, work: ClaimedWork) -> None:
+def _require_running_on(*, connection: Connection, work: ClaimedWork) -> datetime:
     running = connection.execute(
         _RUNNING,
         {
@@ -351,8 +411,10 @@ def _require_running_on(*, connection: Connection, work: ClaimedWork) -> None:
             "payload": json.dumps(work.payload),
         },
     ).scalar_one_or_none()
-    if running is None:
+    now = connection.execute(_NOW).scalar_one()
+    if running is None or running <= now:
         raise ProviderDispatchDenied("managed provider attempt lost its lease")
+    return now
 
 
 def dispatch_for_work(
@@ -549,10 +611,16 @@ def seal_provider_cost_on(
         row["disposition"] not in {"cost", "unbilled", "duplicate"} for row in rows
     ):
         reason = "unresolved_or_conflicting_call"
-    elif connection.execute(
-        _HAS_CONFLICT, {"measurement_id": measurement_id}
-    ).scalar_one():
-        reason = "unresolved_or_conflicting_call"
+    else:
+        # A conflicting report may own a different measurement lock. Serialize
+        # its native identity with certification of this source.
+        connection.execute(
+            _LOCK_CLOSED_NATIVE_IDENTITIES, {"measurement_id": measurement_id}
+        )
+        if connection.execute(
+            _HAS_CONFLICT, {"measurement_id": measurement_id}
+        ).scalar_one():
+            reason = "unresolved_or_conflicting_call"
     if reason is not None:
         connection.execute(
             _CLOSE_REASON, {"measurement_id": measurement_id, "reason": reason}
@@ -638,8 +706,8 @@ def _has_outcome(*, connection: Connection, measurement_id: UUID) -> bool:
 
 _NOW = text("SELECT clock_timestamp()")
 _LOCK_APPLICATION_MEASUREMENTS = text("""
-    SELECT m.measurement_id, m.delivery_state, m.v4_dispatch_authorization, m.v4_measurement,
-           m.provider_cost_closed_at,
+    SELECT m.measurement_id, m.version_id, m.delivery_state, m.v4_dispatch_authorization,
+           m.v4_measurement, m.provider_cost_tariffs, m.provider_cost_closed_at,
            m.provider_dispatch_profile, v.status::text AS version_status
     FROM managed_ingest_measurements m
     JOIN document_versions v USING (deployment_id, version_id)
@@ -647,7 +715,7 @@ _LOCK_APPLICATION_MEASUREMENTS = text("""
     ORDER BY m.version_id FOR UPDATE OF m
 """)
 _MEASUREMENT = text("""
-    SELECT deployment_id, version_id, delivery_state,
+    SELECT measurement_id, deployment_id, version_id, delivery_state,
            v4_dispatch_authorization, provider_cost_tariffs, provider_cost_closed_at,
            provider_dispatch_profile
     FROM managed_ingest_measurements WHERE measurement_id = :measurement_id FOR UPDATE
@@ -656,17 +724,17 @@ _HAS_OUTCOME = text("""
     SELECT EXISTS (SELECT 1 FROM managed_ingest_outcomes WHERE measurement_id = :measurement_id)
 """)
 _RUNNING = text("""
-    SELECT 1 FROM processing_state
+    SELECT lease_until FROM processing_state
     WHERE deployment_id = :deployment_id AND processing_id = :processing_id
-      AND status = 'running' AND attempts = :attempt AND lease_until > clock_timestamp()
+      AND status = 'running' AND attempts = :attempt
       AND target_kind::text = :target_kind AND target_id = :target_id AND stage::text = :stage
       AND COALESCE(payload, 'null'::jsonb) = CAST(:payload AS jsonb)
     FOR SHARE
 """)
 _ISSUE = text("""
     INSERT INTO managed_provider_calls
-      (slot_id, measurement_id, processing_id, attempt, provider, model)
-    VALUES (:slot_id, :measurement_id, :processing_id, :attempt, :provider, :model)
+      (slot_id, measurement_id, processing_id, attempt, provider, model, application_id)
+    VALUES (:slot_id, :measurement_id, :processing_id, :attempt, :provider, :model, :application_id)
 """)
 _SLOT = text("""
     SELECT disposition, native_id_digest, cost_usd, billable_units, tariff_digest
@@ -698,10 +766,24 @@ _HAS_CONFLICT = text("""
       SELECT 1 FROM managed_provider_calls call
       JOIN managed_provider_cost_conflicts conflict USING (slot_id)
       WHERE call.measurement_id = :measurement_id
+      UNION ALL
+      SELECT 1 FROM managed_provider_calls call
+      JOIN managed_provider_calls conflict USING (provider, native_id_digest)
+      WHERE call.measurement_id = :measurement_id AND call.disposition = 'cost'
+        AND conflict.disposition = 'conflict'
     )
 """)
+_LOCK_CLOSED_NATIVE_IDENTITIES = text("""
+    SELECT pg_advisory_xact_lock(identity)
+    FROM (
+      SELECT DISTINCT hashtextextended(provider || ':' || native_id_digest, 0) AS identity
+      FROM managed_provider_calls
+      WHERE measurement_id = :measurement_id AND disposition = 'cost'
+      ORDER BY identity
+    ) native
+""")
 _CLOSED_ROWS = text("""
-    SELECT slot_id, processing_id, attempt, provider, model, disposition, native_id_digest,
+    SELECT slot_id, processing_id, attempt, provider, model, application_id, disposition, native_id_digest,
            cost_usd, billable_units, tariff_digest
     FROM managed_provider_calls WHERE measurement_id = :measurement_id
     ORDER BY slot_id

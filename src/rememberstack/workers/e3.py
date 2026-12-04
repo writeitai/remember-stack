@@ -34,7 +34,6 @@ from rememberstack.model import ProviderCallError
 from rememberstack.model import ProviderInvalidResponseError
 from rememberstack.model import RelationCandidate
 from rememberstack.model.fact_application import AssertionKind
-from rememberstack.model.provider_cost import attribute_provider_source
 from rememberstack.ports.cost_meter import CostMeterPort
 from rememberstack.ports.model_provider import ModelProviderPort
 from rememberstack.ports.profile_refresher import ProfileRefreshContendedError
@@ -54,6 +53,7 @@ from rememberstack.spine.fact_adjudication import OBSERVATION_APPLICATION_VERSIO
 from rememberstack.spine.fact_adjudication import RELATION_APPLICATION_VERSION
 from rememberstack.spine.fact_catalog import FactCatalog
 from rememberstack.spine.fact_catalog import OTHER_PREDICATE_GRAMMAR
+from rememberstack.spine.provider_cost import operator_provider_work
 from rememberstack.spine.resolver import CascadeResolver
 from rememberstack.spine.supersession import SupersessionAdjudicator
 from rememberstack.workers.base import ClaimNormalizeBarrier
@@ -642,7 +642,7 @@ class AdjudicateObservationsHandler:
             lane=work.lane or ProcessingLane.STEADY,
         )
         profile_call_key = f"profile:observation_flush:{entity_id}"
-        with attribute_provider_source(version_id=None):
+        with operator_provider_work():
             _run_profile_refresh(
                 action=lambda: self._profile_refresher.refresh_many(
                     deployment_id=work.deployment_id,

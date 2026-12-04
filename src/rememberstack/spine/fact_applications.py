@@ -23,7 +23,31 @@ from sqlalchemy.engine import Engine
 from rememberstack.core.concise_adjudication import PROMPT_RENDERER_VERSION
 from rememberstack.model.fact_application import AssertionKind
 from rememberstack.model.fact_application import FactApplicationDecision
+from rememberstack.model.provider_cost import has_provider_dispatch_scope
 from rememberstack.model.relations import NormalizationResponse
+
+_MANAGED_APPLICATION_ELIGIBLE = """
+    (EXISTS (
+      SELECT 1 FROM normalize_observation_staging staged
+      WHERE staged.deployment_id=a.deployment_id AND staged.application_id=a.application_id
+    ) AND NOT EXISTS (
+      SELECT 1
+      FROM normalize_observation_staging staged
+      LEFT JOIN managed_ingest_measurements measurement
+        ON measurement.deployment_id=staged.deployment_id
+       AND measurement.version_id=staged.version_id
+      LEFT JOIN managed_ingest_outcomes outcome USING (measurement_id)
+      LEFT JOIN document_versions version
+        ON version.deployment_id=staged.deployment_id AND version.version_id=staged.version_id
+      WHERE staged.deployment_id=a.deployment_id AND staged.application_id=a.application_id
+        AND (measurement.delivery_state IS DISTINCT FROM 'accepted'
+             OR measurement.provider_cost_closed_at IS NOT NULL
+             OR outcome.measurement_id IS NOT NULL
+             OR version.status IS NULL OR version.status IN ('failed', 'deleted')
+             OR COALESCE(CAST(measurement.v4_dispatch_authorization->>'dispatch_expires_at'
+                              AS timestamptz), '-infinity') <= clock_timestamp())
+    ))
+"""
 
 
 class ApplicationInputChanged(RuntimeError):
@@ -357,13 +381,17 @@ class FactApplicationCatalog:
             "normalizer_version": normalizer_version,
             "adjudicator_versions": list(adjudicator_versions),
         }
+        managed_eligibility = (
+            _MANAGED_APPLICATION_ELIGIBLE if has_provider_dispatch_scope() else "true"
+        )
         rows = (
             connection.execute(
-                text("""
+                text(f"""
           SELECT a.application_id FROM fact_applications a JOIN claims c USING(deployment_id,claim_id)
           WHERE a.deployment_id=:deployment_id AND a.subject_entity_id=ANY(:members)
             AND a.normalizer_version=:normalizer_version AND a.adjudicator_version=ANY(:adjudicator_versions)
             AND a.applied_at IS NULL AND a.admission_sequence IS NULL
+            AND {managed_eligibility}
             AND EXISTS (
               SELECT 1 FROM normalize_observation_staging s JOIN obs_flush_entity_units u
                 ON u.deployment_id=s.deployment_id AND u.version_id=s.version_id
@@ -401,10 +429,12 @@ class FactApplicationCatalog:
         )
         row = (
             connection.execute(
-                text("""
+                text(f"""
           SELECT a.* FROM fact_applications a WHERE a.deployment_id=:deployment_id
             AND a.subject_entity_id=ANY(:members) AND a.applied_at IS NULL
-            AND a.admission_sequence IS NOT NULL ORDER BY a.admission_sequence LIMIT 1
+            AND a.admission_sequence IS NOT NULL
+            AND {managed_eligibility}
+          ORDER BY a.admission_sequence LIMIT 1
         """),
                 params,
             )

@@ -1238,11 +1238,17 @@ class OpenRouterModelProvider:
         if explicit_unbilled_rejection(response=response, body=body):
             call.unbilled()
             return response
-        native_id = body.get("id")
+        body_id = body.get("id")
+        header_id = response.headers.get("x-generation-id")
+        if body_id and header_id and body_id != header_id:
+            return response
+        native_id = body_id or header_id
         if not isinstance(native_id, str) or not native_id.strip():
             return response
         if path == "/chat/completions" and response.is_success:
-            usage = self._completion_usage(body=body, started_ns=started_ns)
+            usage = self._completion_usage(
+                body=dict(body, id=native_id), started_ns=started_ns
+            )
         elif isinstance(body.get("usage"), dict):
             usage = _usage(
                 body=body, latency_ms=(time.monotonic_ns() - started_ns) // 1_000_000
@@ -1521,7 +1527,9 @@ def explicit_unbilled_rejection(
     *, response: httpx.Response, body: dict[str, Any]
 ) -> bool:
     """A status alone cannot establish that an issued request incurred no cost."""
-    if any(key in body for key in ("usage", "choices", "data", "answers")):
+    if body.get("usage") is not None or any(
+        key in body for key in ("choices", "data", "answers")
+    ):
         return False
     error = body.get("error")
     if not isinstance(error, dict):
@@ -1531,6 +1539,14 @@ def explicit_unbilled_rejection(
         (response.status_code == 402 or str(error.get("code")) == "402")
         and isinstance(metadata, dict)
         and metadata.get("reason") == "in_flight_budget_exhausted"
+    ):
+        return True
+    error_code = str(error.get("code", ""))
+    if (
+        (response.status_code == 429 or (response.is_success and error_code == "429"))
+        and error_code in {"", "429"}
+        and not body.get("id")
+        and not response.headers.get("x-generation-id")
     ):
         return True
     explicit_capacity = (

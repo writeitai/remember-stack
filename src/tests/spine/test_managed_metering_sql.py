@@ -14,6 +14,7 @@ from decimal import Decimal
 import json
 from pathlib import Path
 from threading import Barrier
+import time
 from typing import cast
 from uuid import NAMESPACE_URL
 from uuid import UUID
@@ -77,6 +78,9 @@ from rememberstack.spine import DeploymentBootstrapper
 from rememberstack.spine import DocumentCatalog
 from rememberstack.spine import WorkLedger
 from rememberstack.spine import WorkLedgerSettings
+from rememberstack.spine.fact_adjudication import FACT_NORMALIZER_VERSION
+from rememberstack.spine.fact_adjudication import OBSERVATION_APPLICATION_VERSION
+from rememberstack.spine.fact_adjudication import RELATION_APPLICATION_VERSION
 from rememberstack.spine.managed_metering import ManagedMeterCatalog
 from rememberstack.spine.managed_metering import MeterDrainResult
 from rememberstack.spine.provider_cost import attribute_application
@@ -902,6 +906,7 @@ def test_v4_pdf_reads_every_accepted_page_including_text_layers(
             200,
             headers={"x-request-id": "ocr-pdf-test"},
             json={
+                "model": "mistral-ocr-fixture",
                 "usage_info": {"pages_processed": 3},
                 "pages": [
                     (
@@ -917,6 +922,7 @@ def test_v4_pdf_reads_every_accepted_page_including_text_layers(
     tariff = SupplierTariff(
         provider="mistral_ocr",
         model="mistral-ocr-latest",
+        serving_model="mistral-ocr-fixture",
         unit="page",
         usd_per_unit=Decimal("0.00123456789"),
     )
@@ -1623,7 +1629,8 @@ def test_provider_read_timeout_and_successful_retry_keep_both_attempts(
             raise httpx.ReadTimeout("response lost after dispatch", request=request)
         return httpx.Response(
             200,
-            content=b'{"id":"retry-2","model":"test/embed","usage":{"prompt_tokens":1,'
+            headers={"x-generation-id": "retry-2"},
+            content=b'{"model":"test/embed","usage":{"prompt_tokens":1,'
             b'"cost":0.001234567890123456},"data":[{"embedding":[1,2],"index":0}]}',
         )
 
@@ -1819,8 +1826,19 @@ def test_cross_source_fact_dispatch_and_publication_require_all_quotes(
         bind_provider_dispatch(scope=scope),
         attribute_application(application_id=application_id),
     ):
-        # The operator's shared call has source authority but no billable slot.
-        assert issue_provider_call(provider="openrouter", model="model") is None
+        call = issue_provider_call(provider="openrouter", model="model")
+        assert call is not None
+        call.record(native_id="winning-incoming-application", cost_usd=Decimal("0.001"))
+    with database_engine.connect() as connection:
+        assert (
+            connection.execute(
+                text("""
+            SELECT admitted.version_id FROM managed_provider_calls call
+            JOIN managed_ingest_measurements admitted USING (measurement_id)
+        """)
+            ).scalar_one()
+            == second_version
+        )
     with database_engine.begin() as connection:
         connection.execute(
             text("""
@@ -1848,6 +1866,32 @@ def test_cross_source_fact_dispatch_and_publication_require_all_quotes(
             require_application_authority_on(
                 connection=connection, application_id=application_id
             )
+    writer.version = scope.version_id
+    _, valid_application = writer.stage(day=2)
+    with database_engine.begin() as connection, bind_provider_dispatch(scope=scope):
+        connection.execute(
+            text(
+                "UPDATE fact_applications SET admission_sequence=1 WHERE application_id=:id"
+            ),
+            {"id": application_id},
+        )
+        connection.execute(
+            text(
+                "UPDATE fact_applications SET admission_sequence=2 WHERE application_id=:id"
+            ),
+            {"id": valid_application},
+        )
+        head = writer.catalog.admit_head(
+            connection=connection,
+            deployment_id=_DEPLOYMENT_ID,
+            members=[writer.subject],
+            normalizer_version=FACT_NORMALIZER_VERSION,
+            adjudicator_versions=(
+                RELATION_APPLICATION_VERSION,
+                OBSERVATION_APPLICATION_VERSION,
+            ),
+        )
+        assert head is not None and head["application_id"] == valid_application
 
 
 def test_ordinary_outcome_precedes_source_projection_and_cost_seal(
@@ -1903,3 +1947,79 @@ def test_ordinary_outcome_precedes_source_projection_and_cost_seal(
     assert proof.provider_cost_usd == "0.001"
     assert proof.outcome_digest == v4_receipt_digest(receipt=outcome)
     assert rig.receipts.v4_outcome_attempts == [outcome]
+
+
+def test_quote_is_rechecked_after_waiting_for_a_lease_lock(
+    database_engine: Engine, tmp_path: Path
+) -> None:
+    _, version_id, work = _funded_cost_source(engine=database_engine, tmp_path=tmp_path)
+    expires = datetime.now(timezone.utc) + timedelta(seconds=1)
+    with database_engine.begin() as connection:
+        connection.execute(
+            text("""
+            UPDATE managed_ingest_measurements SET v4_dispatch_authorization = jsonb_set(
+                v4_dispatch_authorization, '{dispatch_expires_at}', to_jsonb(CAST(:expires AS text)))
+            WHERE version_id = :version
+        """),
+            {"expires": expires.isoformat(), "version": version_id},
+        )
+    scope = dispatch_for_work(engine=database_engine, work=work)
+    assert scope is not None
+    with ThreadPoolExecutor(max_workers=1) as executor:
+        with database_engine.begin() as connection:
+            connection.execute(
+                text("""
+                SELECT processing_id FROM processing_state WHERE processing_id = :id FOR UPDATE
+            """),
+                {"id": work.processing_id},
+            )
+            pending = executor.submit(
+                scope.issue, provider="openrouter", model="model", unit=None
+            )
+            time.sleep(
+                max(0.0, (expires - datetime.now(timezone.utc)).total_seconds()) + 0.05
+            )
+        with pytest.raises(ProviderDispatchDenied, match="dispatch quote expired"):
+            pending.result(timeout=5)
+
+
+def test_native_conflict_prevents_both_open_admissions_from_attesting(
+    database_engine: Engine, tmp_path: Path
+) -> None:
+    rig, first_version, first_work = _funded_cost_source(
+        engine=database_engine, tmp_path=tmp_path
+    )
+    first = dispatch_for_work(engine=database_engine, work=first_work)
+    assert first is not None
+    first.issue(provider="openrouter", model="model", unit=None).record(
+        native_id="conflicting-generation", cost_usd=Decimal("0.001")
+    )
+    second_version = rig.upload(
+        name="other.txt", mime="text/plain", content=b"a different source"
+    )
+    assert rig.convert() is RunResultOutcome.ADMISSION_PARKED
+    assert rig.meter.drain_once().measurements_accepted == 1
+    assert rig.convert() is RunResultOutcome.SUCCEEDED
+    second_work = rig.ledger.claim_one(
+        deployment_id=_DEPLOYMENT_ID,
+        stage=PipelineStage.STRUCTURE,
+        lane=ProcessingLane.STEADY,
+    )
+    assert isinstance(second_work, ClaimedWork)
+    second = dispatch_for_work(engine=database_engine, work=second_work)
+    assert second is not None and second.version_id == second_version
+    second.issue(provider="openrouter", model="model", unit=None).record(
+        native_id="conflicting-generation", cost_usd=Decimal("0.001")
+    )
+    for work in (first_work, second_work):
+        rig.ledger.complete(processing_id=work.processing_id, attempt=work.attempt)
+    rig.readiness.ready.update({first_version, second_version})
+    _due(engine=database_engine)
+    result = rig.meter.drain_once()
+    assert (result.outcomes_accepted, result.costs_accepted) == (2, 0)
+    with database_engine.connect() as connection:
+        assert connection.execute(
+            text("""
+            SELECT DISTINCT provider_cost_close_reason FROM managed_ingest_measurements
+        """)
+        ).scalars().all() == ["unresolved_or_conflicting_call"]

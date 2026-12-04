@@ -50,6 +50,7 @@ def upgrade() -> None:
         slot_id uuid PRIMARY KEY,
         measurement_id uuid NOT NULL REFERENCES managed_ingest_measurements,
         processing_id uuid NOT NULL,
+        application_id uuid,
         attempt integer NOT NULL CHECK (attempt > 0),
         provider text NOT NULL,
         model text NOT NULL,
@@ -70,6 +71,9 @@ def upgrade() -> None:
       CREATE UNIQUE INDEX uq_managed_provider_native_cost
         ON managed_provider_calls (provider, native_id_digest)
         WHERE disposition IN ('cost', 'late') AND native_id_digest IS NOT NULL;
+      CREATE INDEX ix_managed_provider_native_conflict
+        ON managed_provider_calls (provider, native_id_digest)
+        WHERE disposition = 'conflict';
       CREATE TABLE managed_provider_cost_conflicts (
         slot_id uuid NOT NULL REFERENCES managed_provider_calls,
         evidence_digest text NOT NULL,

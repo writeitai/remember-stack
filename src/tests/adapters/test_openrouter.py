@@ -3441,3 +3441,22 @@ def test_d162_hosted_embedding_requires_one_integer_index_per_input(
         else:
             response = provider.embed(request=request)
             assert tuple(vector[0] for vector in response.vectors) == expected_order
+
+
+@pytest.mark.parametrize(
+    ("status", "usage", "unbilled"),
+    [
+        (429, None, True),
+        (200, None, True),
+        (503, None, False),
+        (429, {"cost": 0.01}, False),
+    ],
+)
+def test_managed_rejection_requires_explicit_unbilled_envelope(
+    status: int, usage: dict[str, float] | None, unbilled: bool
+) -> None:
+    from rememberstack.adapters.openrouter import explicit_unbilled_rejection
+
+    body = {"error": {"code": 503 if status == 503 else 429}, "usage": usage}
+    response = httpx.Response(status, json=body)
+    assert explicit_unbilled_rejection(response=response, body=body) is unbilled

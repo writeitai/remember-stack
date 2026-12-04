@@ -460,9 +460,13 @@ class MistralOcrConverter:
             usage = decoded.get("usage_info")
             units = usage.get("pages_processed") if isinstance(usage, dict) else None
             native_id = decoded.get("id") or response.headers.get("x-request-id")
+            model = decoded.get("model")
             if type(units) is int and units >= 0 and isinstance(native_id, str):
                 call.record(
-                    native_id=native_id, cost_usd=Decimal(0), billable_units=units
+                    native_id=native_id,
+                    cost_usd=Decimal(0),
+                    billable_units=units,
+                    serving_model=model if isinstance(model, str) else None,
                 )
         pages = decoded.get("pages")
         if not allow_empty_pages and (
