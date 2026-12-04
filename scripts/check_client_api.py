@@ -640,7 +640,7 @@ def verify_cloud_clients(
         "POST /v1/orgs/{org_id}/projects",
         "GET /v1/orgs/{org_id}/projects/{project_id}",
         "PUT /v1/orgs/{org_id}/projects/{project_id}/spend-cap",
-        "POST /v1/orgs/{org_id}/projects/{project_id}/activation-checkout",
+        "POST /v1/orgs/{org_id}/projects/{project_id}/provision",
         "GET /v1/orgs/{org_id}/keys",
         "POST /v1/orgs/{org_id}/keys",
         "DELETE /v1/orgs/{org_id}/keys/{key_id}",

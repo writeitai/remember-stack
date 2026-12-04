@@ -12,7 +12,6 @@ from enum import StrEnum
 from typing import Annotated
 from typing import Final
 from typing import Literal
-from typing import NotRequired
 from typing import Self
 from typing import TypeAlias
 from typing import TypedDict
@@ -46,26 +45,10 @@ UTCDateTime: TypeAlias = Annotated[
 ]
 
 
-class ProjectActivationCheckout(TypedDict):
-    """Hosted payment details for a project that needs human action."""
+class ProjectCreateResult(TypedDict):
+    """Issuer response containing the newly created Project metadata."""
 
-    checkout_session_id: str
-    url: str
-    amount_credits: str
-    client_secret: str | None
-
-
-# Evaluate NotRequired eagerly so the optional key is visible at runtime.
-ProjectActivationResult = TypedDict(
-    "ProjectActivationResult",
-    {
-        "project": dict[str, object],
-        "payment": Literal["credits", "saved_card", "checkout"],
-        "requires_human_action": bool,
-        "checkout": NotRequired[ProjectActivationCheckout | None],
-    },
-)
-"""Issuer JSON from creating a project or paying for activation."""
+    project: dict[str, object]
 
 
 # ---------------------------------------------------------------------------
