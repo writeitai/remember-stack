@@ -1387,16 +1387,15 @@ def _has_embedding_error(*, body: dict[str, Any]) -> bool:
 
 
 def _has_unreadable_embedding_shape(data: object) -> bool:
-    if not isinstance(data, list):
-        return isinstance(data, UnreadableProviderNumber)
-    for item in data:
+    pending = [data]
+    while pending:
+        item = pending.pop()
         if isinstance(item, UnreadableProviderNumber):
             return True
-        if isinstance(item, dict) and any(
-            isinstance(item.get(name), UnreadableProviderNumber)
-            for name in ("index", "embedding")
-        ):
-            return True
+        if isinstance(item, list):
+            pending.extend(item)
+        elif isinstance(item, dict):
+            pending.extend(item.values())
     return False
 
 
