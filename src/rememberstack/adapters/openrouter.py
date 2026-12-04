@@ -1252,9 +1252,13 @@ class OpenRouterModelProvider:
                 body=dict(body, id=native_id), started_ns=started_ns
             )
         elif isinstance(body.get("usage"), dict):
-            usage = _usage(
-                body=body, latency_ms=(time.monotonic_ns() - started_ns) // 1_000_000
-            )
+            try:
+                usage = _usage(
+                    body=body,
+                    latency_ms=(time.monotonic_ns() - started_ns) // 1_000_000,
+                )
+            except ProviderAccountingError:  # error-contract: expected incomplete evidence; the caller classifies the response with the slot unresolved
+                return response
         else:
             return response
         call.record(native_id=native_id, cost_usd=usage.cost_usd)

@@ -3271,6 +3271,50 @@ def test_d162_embedding_error_with_no_vectors_uses_the_worker_retry_budget(
     assert len(submitted) == 2 and submitted[0] == submitted[1]
 
 
+def test_managed_hosted_embedding_rejection_with_partial_usage_can_split(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from rememberstack.model.model_provider import ProviderEmbeddingInputRejected
+
+    call = Mock()
+    monkeypatch.setattr(
+        "rememberstack.adapters.openrouter.issue_provider_call", Mock(return_value=call)
+    )
+    provider = OpenRouterModelProvider(
+        settings=OpenRouterSettings(
+            api_key="offline", embedding_provider="nebius/bf16", zdr=True
+        )
+    )
+    provider._client.close()
+    response = httpx.Response(
+        413,
+        json={
+            "id": "rejected-batch",
+            "model": "qwen/qwen3-embedding-8b",
+            "error": {"code": "context_length_exceeded"},
+            "usage": {"prompt_tokens": 30},
+        },
+    )
+    with httpx.Client(
+        base_url="https://openrouter.ai/api/v1",
+        transport=httpx.MockTransport(lambda _: response),
+    ) as client:
+        provider._client = client
+        with pytest.raises(
+            ProviderEmbeddingInputRejected, match="embedding.input_too_large"
+        ) as failure:
+            provider.embed(
+                request=EmbeddingRequest(
+                    model="qwen/qwen3-embedding-8b",
+                    texts=("long input",),
+                    hosted_passage=True,
+                )
+            )
+    assert failure.value.status_code == 413
+    call.unbilled.assert_not_called()
+    call.record.assert_not_called()
+
+
 def test_d162_embedding_null_error_with_missing_usage_is_an_accounting_error() -> None:
     provider = OpenRouterModelProvider(
         settings=OpenRouterSettings(

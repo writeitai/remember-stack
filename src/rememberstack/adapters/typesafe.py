@@ -248,26 +248,30 @@ class TypeSafeSystemOneClient(SystemOnePort):
                 if isinstance(retry_body, dict) and any(
                     key in retry_body for key in ("answers", "usage")
                 ):
-                    usage = _typesafe_usage(
-                        body=accounting_body,
-                        target_model=target_model,
-                        elapsed_s=time.monotonic() - started_at,
-                        reported_cost=reported_cost,
-                    )
                     failure = TypeSafeProviderError(
                         "TypeSafe error response carried completion accounting",
-                        usage=usage,
                         status_code=response.status_code,
                     )
                     try:
+                        failure.usage = _typesafe_usage(
+                            body=accounting_body,
+                            target_model=target_model,
+                            elapsed_s=time.monotonic() - started_at,
+                            reported_cost=reported_cost,
+                        )
                         _record_cost(
                             call=call,
                             response=response,
                             body=accounting_body,
-                            usage=usage,
+                            usage=failure.usage,
                             reported_cost=reported_cost,
                         )
-                    except ProviderCostEvidenceRejected as error:
+                    except (
+                        ProviderAccountingError,
+                        ProviderCostEvidenceRejected,
+                    ) as error:
+                        if call is None:
+                            raise
                         raise failure from error
                     raise failure
                 unavailable = response.status_code in (429, 529) and isinstance(

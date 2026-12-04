@@ -2562,12 +2562,40 @@ def test_cross_source_fact_dispatch_and_publication_require_all_quotes(
         )
 
 
-def test_historical_flush_waits_for_the_funded_canonical_head(
-    database_engine: Engine, tmp_path: Path
+@pytest.mark.parametrize("claims_only", [False, True])
+def test_historical_flush_respects_funded_head_and_its_admitted_layers(
+    database_engine: Engine, tmp_path: Path, claims_only: bool
 ) -> None:
+    if claims_only:
+        with database_engine.begin() as connection:
+            connection.execute(
+                text("""
+                    INSERT INTO deployment_processing_layers (deployment_id, claims_enabled, facts_enabled, changed_at)
+                    VALUES (:dep, true, false, clock_timestamp())
+                """),
+                {"dep": _DEPLOYMENT_ID},
+            )
     rig, funded_version, funded_work = _funded_cost_source(
         engine=database_engine, tmp_path=tmp_path / "funded"
     )
+    if claims_only:
+        with database_engine.begin() as connection:
+            assert (
+                connection.execute(
+                    text(
+                        "SELECT processing_profile_id FROM managed_ingest_measurements WHERE version_id=:version"
+                    ),
+                    {"version": funded_version},
+                )
+                .scalar_one()
+                .endswith("-claims-v1")
+            )
+            connection.execute(
+                text(
+                    "UPDATE deployment_processing_layers SET facts_enabled=true WHERE deployment_id=:dep"
+                ),
+                {"dep": _DEPLOYMENT_ID},
+            )
     historical = _rig(
         engine=database_engine,
         tmp_path=tmp_path / "historical",
@@ -2585,11 +2613,26 @@ def test_historical_flush_waits_for_the_funded_canonical_head(
     writer.version = funded_version
     _, first = writer.stage(day=1)
     writer.version = historical_version
-    _, second = writer.stage(day=2)
+    applications = [first]
+    if not claims_only:
+        _, second = writer.stage(day=2)
+        applications.append(second)
     unit_id = uuid4()
     representation_id = uuid4()
     with database_engine.begin() as connection:
-        for sequence, app in enumerate((first, second), start=1):
+        if claims_only:
+            connection.execute(
+                text("""
+                    INSERT INTO normalize_observation_staging
+                        (deployment_id,version_id,application_id,claim_id,subject_entity_id,
+                         statement,doc_id,normalizer_version)
+                    SELECT deployment_id,:historical,application_id,claim_id,subject_entity_id,
+                           statement,doc_id,normalizer_version
+                    FROM normalize_observation_staging WHERE application_id=:app
+                """),
+                {"historical": historical_version, "app": first},
+            )
+        for sequence, app in enumerate(applications, start=1):
             connection.execute(
                 text(
                     "UPDATE fact_applications SET admission_sequence=:sequence WHERE application_id=:app"
@@ -2640,14 +2683,6 @@ def test_historical_flush_waits_for_the_funded_canonical_head(
             max_attempts=1,
         )
     )
-    scope = dispatch_for_work(engine=database_engine, work=funded_work)
-    assert scope is not None
-    with bind_provider_dispatch(scope=scope):
-        prepared = writer.writer.prepare(
-            deployment_id=_DEPLOYMENT_ID, subject_entity_id=writer.subject
-        )
-    assert prepared is not None and prepared.application_id == first
-
     registry = HandlerRegistry()
     registry.register(
         stage=stage,
@@ -2671,6 +2706,35 @@ def test_historical_flush_waits_for_the_funded_canonical_head(
             processing_id=work.processing_id,
         ).outcome
 
+    if claims_only:
+        assert run_flush() is RunResultOutcome.SUCCEEDED
+        assert not queue.announcements
+        with database_engine.connect() as connection:
+            assert (
+                connection.execute(
+                    text(
+                        "SELECT applied_at FROM fact_applications WHERE application_id=:app"
+                    ),
+                    {"app": first},
+                ).scalar_one()
+                is not None
+            )
+            assert not connection.execute(
+                text(
+                    "SELECT EXISTS (SELECT 1 FROM normalize_observation_staging WHERE version_id=:version)"
+                ),
+                {"version": funded_version},
+            ).scalar_one()
+        return
+
+    second = applications[1]
+    scope = dispatch_for_work(engine=database_engine, work=funded_work)
+    assert scope is not None
+    with bind_provider_dispatch(scope=scope):
+        prepared = writer.writer.prepare(
+            deployment_id=_DEPLOYMENT_ID, subject_entity_id=writer.subject
+        )
+    assert prepared is not None and prepared.application_id == first
     assert run_flush() is RunResultOutcome.RETRY_SCHEDULED
     with database_engine.connect() as connection:
         deferred = connection.execute(

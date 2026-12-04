@@ -439,12 +439,21 @@ class FactApplicationCatalog:
             "normalizer_version": normalizer_version,
             "adjudicator_versions": list(adjudicator_versions),
         }
-        managed_eligibility = _UNSCOPED_APPLICATION_ELIGIBLE
-        if has_provider_dispatch_scope():
+        scoped = has_provider_dispatch_scope()
+        worker_eligibility = (
+            _MANAGED_APPLICATION_ELIGIBLE if scoped else _UNSCOPED_APPLICATION_ELIGIBLE
+        )
+        if (
+            scoped
+            or connection.execute(
+                text(f"SELECT EXISTS ({_RETIRED_MANAGED_MEMBERSHIP})"), params
+            ).scalar_one()
+        ):
+            # A historical worker can be the only runnable worker on this
+            # stream when a sibling quote never admitted the facts layer.
             lock_managed_application_stream_on(
                 connection=connection, deployment_id=deployment_id
             )
-            managed_eligibility = _MANAGED_APPLICATION_ELIGIBLE
             # The application FK serializes new membership against removal of
             # an expired source. Keep its immutable claim and application.
             retired_apps = (
@@ -536,7 +545,7 @@ class FactApplicationCatalog:
         row = (
             connection.execute(
                 text(f"""
-          SELECT a.*, ({managed_eligibility}) AS worker_eligible
+          SELECT a.*, ({worker_eligibility}) AS worker_eligible
           FROM fact_applications a WHERE a.deployment_id=:deployment_id
             AND a.subject_entity_id=ANY(:members) AND a.applied_at IS NULL
             AND a.admission_sequence IS NOT NULL

@@ -2,6 +2,7 @@
 
 from decimal import Decimal
 import json
+from typing import Literal
 from unittest.mock import Mock
 
 import httpx
@@ -240,28 +241,32 @@ def test_direct_jev_keeps_tariff_usage_on_a_nonretryable_error(
     )
 
 
-def test_openrouter_jev_ambiguous_completion_does_not_retry(
-    monkeypatch: pytest.MonkeyPatch,
+@pytest.mark.parametrize("route", ["openrouter", "typesafe"])
+def test_managed_jev_ambiguous_completion_does_not_retry(
+    monkeypatch: pytest.MonkeyPatch, route: Literal["openrouter", "typesafe"]
 ) -> None:
     call = Mock()
     issue = Mock(return_value=call)
     monkeypatch.setattr("rememberstack.adapters.typesafe.issue_provider_call", issue)
-    respond = Mock(
-        return_value=httpx.Response(
-            503, content=b'{"answers":{},"usage":{"cost":0.01,"cost":0.001}}'
-        )
+    duplicate = (
+        b'{"usage":{"cost":0.01,"cost":0.001}}'
+        if route == "openrouter"
+        else b'{"usage":{"input_tokens":30,"input_tokens":3}}'
     )
-    client = _routed_client(
-        openrouter=OpenRouterSettings(api_key="project-key"),
-        transport=httpx.MockTransport(respond),
+    respond = Mock(return_value=httpx.Response(503, content=duplicate))
+    provider = TypeSafeSystemOneClient(
+        settings=TypeSafeSettings(route=route, api_key="test-key"),
+        openrouter=OpenRouterSettings(api_key="test-key", zdr=False),
     )
-    try:
-        with pytest.raises(ProviderAccountingError):
-            client.evaluate(state={}, questions={})
-    finally:
-        client.close()
+    provider.close()
+    with httpx.Client(transport=httpx.MockTransport(respond)) as client:
+        provider._client = client
+        with pytest.raises(TypeSafeProviderError) as failure:
+            provider.evaluate(state={}, questions={})
     respond.assert_called_once()
     issue.assert_called_once()
+    assert failure.value.status_code == 503
+    assert isinstance(failure.value.__cause__, ProviderAccountingError)
     call.unbilled.assert_not_called()
     call.record.assert_not_called()
 

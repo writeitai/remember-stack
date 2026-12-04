@@ -2081,7 +2081,8 @@ _RECHECK_HISTORICAL_FLUSH = text("""
     UPDATE processing_state SET
         status=CASE WHEN status='succeeded' THEN 'pending'::processing_status ELSE status END,
         payload=CASE WHEN status='running' THEN
-            jsonb_set(COALESCE(payload, '{}'::jsonb), '{shared_application_recheck}', 'true'::jsonb)
+            jsonb_set(COALESCE(NULLIF(payload, 'null'::jsonb), '{}'::jsonb),
+                      '{shared_application_recheck}', 'true'::jsonb)
             ELSE payload END,
         finished_at=NULL, not_before=clock_timestamp(), max_attempts=GREATEST(max_attempts, attempts+1)
     WHERE processing_id=ANY(:processing_ids)
