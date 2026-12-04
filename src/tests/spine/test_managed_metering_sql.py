@@ -1392,6 +1392,56 @@ def test_v4_admission_deadline_cancels_stream_and_releases_source_lock(
     assert created
 
 
+@pytest.mark.parametrize("fail_after_reply", [False, True])
+def test_v4_failed_version_cannot_use_an_unapplied_admission(
+    database_engine: Engine,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    fail_after_reply: bool,
+) -> None:
+    """A terminal failure after measurement fences acquisition and late approval."""
+    rig = _rig(
+        engine=database_engine,
+        tmp_path=tmp_path,
+        scope=_V4_SCOPE,
+        routes={"text/plain": MarkdownPassthroughConverter()},
+    )
+    version_id = rig.upload(name="failed.txt", mime="text/plain", content=b"retry")
+    assert rig.convert() is RunResultOutcome.ADMISSION_PARKED
+
+    def mark_failed() -> None:
+        with database_engine.begin() as connection:
+            connection.execute(
+                text(
+                    "UPDATE document_versions SET status = 'failed' WHERE version_id = :version_id"
+                ),
+                {"version_id": version_id},
+            )
+
+    if fail_after_reply:
+        authorize = managed_metering._dispatch_authorization
+
+        def fail_before_approval(
+            *, measurement: MeasurementReceipt, decision: MeterAdmissionResult
+        ) -> ManagedDispatchAuthorization | None:
+            mark_failed()
+            return authorize(measurement=measurement, decision=decision)
+
+        monkeypatch.setattr(
+            managed_metering, "_dispatch_authorization", fail_before_approval
+        )
+    else:
+        mark_failed()
+
+    assert rig.meter.drain_once().outcomes_accepted == 1
+    assert bool(rig.receipts.v4_measurements) == fail_after_reply
+    [terminal] = rig.receipts.v4_outcome_attempts
+    assert terminal.reason_code == "pipeline_terminal_failure"
+    assert terminal.document_version_id is None
+    assert rig.convert() is RunResultOutcome.NO_WORK
+    assert not rig.receipts.provider_cost_attempts
+
+
 def test_v4_terminal_reads_conversion_proof_committed_during_readiness(
     database_engine: Engine, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

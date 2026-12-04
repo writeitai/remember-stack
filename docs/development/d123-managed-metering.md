@@ -197,9 +197,9 @@ refusal of an older issuance leaves a newer quote visible. Approval clears the
 reference as part of releasing work.
 The drain holds the live source's shared lock through each bounded v4
 admission request so a concurrent forget cannot commit before the send.
-For a forgotten version it sends a failed outcome through the terminal outbox,
-even when the first admission response was lost. The receipt digest identifies
-the source without sending its local version ID. If the receiver sees the
+For a failed or forgotten version it sends a failed outcome through the
+terminal outbox, even when the first admission response was lost. The receipt
+digest identifies the source without sending its local version ID. If the receiver sees the
 failure before its matching measurement, it records the exact deployment and
 receipt digests so the delayed measurement ends without a quote or holds. An
 already in-flight admission is checked again for deletion before releasing

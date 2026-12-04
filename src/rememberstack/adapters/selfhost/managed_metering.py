@@ -94,9 +94,10 @@ class ControlPlaneMeterReceipts:
             path=path,
             json_body=receipt.model_dump(mode="json") if legacy else None,
             content=None if legacy else canonical_v4_receipt_bytes(receipt=receipt),
-            early_forget=(
+            early_terminal=(
                 isinstance(receipt, ManagedDocumentVersionOutcomeV4)
-                and receipt.reason_code == "source_forgotten"
+                and receipt.reason_code
+                in {"source_forgotten", "pipeline_terminal_failure"}
                 and receipt.document_version_id is None
             ),
         )
@@ -128,7 +129,7 @@ class ControlPlaneMeterReceipts:
         path: str,
         content: bytes | None,
         json_body: dict[str, object] | None = None,
-        early_forget: bool = False,
+        early_terminal: bool = False,
     ) -> dict[str, object]:
         try:
             response = self._client.post(
@@ -142,14 +143,14 @@ class ControlPlaneMeterReceipts:
             )
         except (httpx.TimeoutException, httpx.HTTPError) as error:
             raise MeterReceiptUnavailable("meter ingest unavailable") from error
-        return self._response_json(response=response, early_forget=early_forget)
+        return self._response_json(response=response, early_terminal=early_terminal)
 
     @staticmethod
     def _response_json(
-        *, response: httpx.Response, early_forget: bool = False
+        *, response: httpx.Response, early_terminal: bool = False
     ) -> dict[str, object]:
         if response.status_code in {409, 422}:
-            if early_forget and response.status_code == 409:
+            if early_terminal and response.status_code == 409:
                 try:
                     detail = response.json().get("detail")
                 except (AttributeError, ValueError):
@@ -159,7 +160,7 @@ class ControlPlaneMeterReceipts:
                     and detail.get("code") == "measurement_unavailable"
                 ):
                     raise MeterReceiptAwaitingCustody(
-                        "meter cannot accept the forgotten outcome before its measurement"
+                        "meter cannot accept the terminal outcome before its measurement"
                     )
             raise MeterReceiptConflict("meter receipt rejected")
         if response.status_code in {401, 403}:

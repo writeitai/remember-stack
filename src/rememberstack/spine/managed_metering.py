@@ -352,13 +352,25 @@ class ManagedMeterCatalog:
                 if (
                     current["delivery_state"] == "cancelled"
                     or current["version_status"] == "deleted"
+                    or (
+                        isinstance(receipt, ManagedIngestMeasurementV4)
+                        and current["version_status"] == "failed"
+                    )
                 ):
+                    reason_code = (
+                        "source_forgotten"
+                        if current["version_status"] == "deleted"
+                        else "pipeline_terminal_failure"
+                    )
                     if isinstance(receipt, ManagedIngestMeasurementV4):
                         # The remote holds settle by receipt digest. Keeping out
                         # the late grant also keeps the local version off the wire.
                         connection.execute(
                             _CANCEL_UNADMITTED,
-                            {"measurement_id": receipt.measurement_id},
+                            {
+                                "measurement_id": receipt.measurement_id,
+                                "reason_code": reason_code,
+                            },
                         )
                     else:
                         connection.execute(_ACCEPT_MEASUREMENT, acceptance)
@@ -368,7 +380,7 @@ class ManagedMeterCatalog:
                         version_id=str(current["version_id"]),
                         outcome="failed",
                         completed_at=datetime.now(timezone.utc),
-                        reason_code="source_forgotten",
+                        reason_code=reason_code,
                     )
                     accepted += 1
                     continue
@@ -591,7 +603,11 @@ class ManagedMeterCatalog:
                     continue
                 if row["delivery_state"] != "accepted":
                     connection.execute(
-                        _CANCEL_UNADMITTED, {"measurement_id": row["measurement_id"]}
+                        _CANCEL_UNADMITTED,
+                        {
+                            "measurement_id": row["measurement_id"],
+                            "reason_code": reason_code,
+                        },
                     )
                 created += persist_managed_terminal_on(
                     connection=connection,
@@ -1085,7 +1101,7 @@ _V4_ADMISSION_STILL_LIVE = text(
       WHERE m.measurement_id = :measurement_id
         AND m.delivery_state IN ('pending', 'parked')
         AND m.decision_reason IS DISTINCT FROM 'source_terminal'
-        AND v.deleted_at IS NULL AND v.status <> 'deleted' AND d.deleted_at IS NULL
+        AND v.deleted_at IS NULL AND v.status NOT IN ('failed', 'deleted') AND d.deleted_at IS NULL
       FOR SHARE OF v, d SKIP LOCKED
     )
     """
@@ -1210,7 +1226,7 @@ _AWAITING_OUTCOMES = text(
         m.delivery_state IN ('pending', 'parked')
         AND m.v4_measurement IS NOT NULL
         AND m.decision_reason IS DISTINCT FROM 'source_terminal'
-        AND state.version_status = 'deleted'
+        AND state.version_status IN ('failed', 'deleted')
     ))
       AND o.measurement_id IS NULL
       AND (m.outcome_next_attempt_at IS NULL
@@ -1224,7 +1240,7 @@ _AWAITING_OUTCOMES = text(
 _CANCEL_UNADMITTED = text(
     """
     UPDATE managed_ingest_measurements
-    SET delivery_state = 'cancelled', decision_reason = 'source_forgotten',
+    SET delivery_state = 'cancelled', decision_reason = :reason_code,
         next_attempt_at = NULL, pending_quote_id = NULL, pending_quote_digest = NULL,
         pending_quote_expires_at = NULL,
         -- A parked source has no local provider-call authority to close.
