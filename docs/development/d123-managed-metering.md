@@ -185,6 +185,10 @@ control plane may return `pending_processing_quote` only on a
 The reference contains the quote ID, quote digest, measurement digest and
 expiry. The drain checks the digest of the installed canonical receipt
 before recording the reference on that receipt's exact document and version.
+An unavailable receiver, a legacy reply, or an expired or mismatched
+reference leaves the last verified projection visible until its expiry.
+An authoritative parked decision replaces or clears it. Approval clears
+it as part of releasing work.
 Canonical receipt bytes and the two-hold dispatch approval contract stay the
 same.
 

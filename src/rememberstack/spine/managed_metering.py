@@ -251,7 +251,7 @@ class ManagedMeterCatalog:
                     not isinstance(receipt, ManagedIngestMeasurementV4)
                     or quote.measurement_digest != v4_receipt_digest(receipt=receipt)
                 ):
-                    raise MeterReceiptConflict(
+                    raise MeterReceiptUnavailable(
                         "pending quote does not bind the exact measurement"
                     )
             except MeterReceiptConflict:
@@ -306,6 +306,12 @@ class ManagedMeterCatalog:
                     attempts=attempts,
                     reason_code=decision.reason_code or "admission_parked",
                     quote=quote,
+                    decision_revision=(
+                        row["parked_decision_revision"]
+                        if quote is not None
+                        or decision.reason_code != "quote_acceptance_required"
+                        else None
+                    ),
                 )
                 parked += 1
                 continue
@@ -372,21 +378,42 @@ class ManagedMeterCatalog:
         attempts: int,
         reason_code: str,
         quote: ManagedPendingProcessingQuote | None = None,
+        decision_revision: int | None = None,
     ) -> None:
-        """Record a parked response if its delivery snapshot is still current."""
+        """Retry delivery and replace the reference only with an authoritative reply."""
+        retry = {
+            "measurement_id": measurement_id,
+            "attempts": attempts,
+            "reason_code": reason_code[:64],
+            "next_attempt_at": _next_attempt(attempts=attempts),
+        }
         with self._engine.begin() as connection:
-            connection.execute(
-                _PARK_MEASUREMENT,
-                {
-                    "measurement_id": measurement_id,
-                    "attempts": attempts,
-                    "reason_code": reason_code[:64],
-                    "next_attempt_at": _next_attempt(attempts=attempts),
-                    "quote_id": quote.quote_id if quote is not None else None,
-                    "quote_digest": quote.quote_digest if quote is not None else None,
-                    "quote_expires_at": quote.expires_at if quote is not None else None,
-                },
-            )
+            if decision_revision is not None:
+                # Sample the expiry in the next statement, after waiting for
+                # the receipt row. A response can expire during that wait.
+                locked = connection.execute(
+                    _LOCK_PARKED_DECISION,
+                    {"measurement_id": measurement_id, "revision": decision_revision},
+                ).scalar_one_or_none()
+                if locked is None:
+                    return
+                written = connection.execute(
+                    _PARK_MEASUREMENT,
+                    {
+                        **retry,
+                        "quote_id": quote.quote_id if quote is not None else None,
+                        "quote_digest": quote.quote_digest
+                        if quote is not None
+                        else None,
+                        "quote_expires_at": quote.expires_at
+                        if quote is not None
+                        else None,
+                    },
+                )
+                if written.rowcount or quote is None:
+                    return
+                retry["reason_code"] = "quote_reference_unavailable"
+            connection.execute(_RETRY_MEASUREMENT, retry)
 
     def _materialize_outcomes(self, *, limit: int) -> int:
         """Turn exact pipeline readiness or terminal failure into durable receipts."""
@@ -949,7 +976,8 @@ _DUE_MEASUREMENTS = text(
            opaque_lineage_id, opaque_source_version_id, format_family,
            cost_class, native_quantity, unit, canonical_source_bytes,
            classifier_version, measurement_algorithm_version,
-           processing_profile_id, measured_at, v4_measurement, delivery_attempts
+           processing_profile_id, measured_at, v4_measurement, delivery_attempts,
+           parked_decision_revision
     FROM managed_ingest_measurements
     WHERE delivery_state IN ('pending', 'parked')
       AND (next_attempt_at IS NULL OR next_attempt_at <= statement_timestamp())
@@ -990,12 +1018,38 @@ _ACCEPT_MEASUREMENT = text(
     """
 )
 
+_LOCK_PARKED_DECISION = text(
+    """
+    SELECT measurement_id
+    FROM managed_ingest_measurements
+    WHERE measurement_id = :measurement_id
+      AND delivery_state IN ('pending', 'parked')
+      AND parked_decision_revision = :revision
+    FOR UPDATE
+    """
+)
+
 _PARK_MEASUREMENT = text(
     """
     UPDATE managed_ingest_measurements
     SET delivery_state = 'parked', decision_reason = :reason_code,
         pending_quote_id = :quote_id, pending_quote_digest = :quote_digest,
         pending_quote_expires_at = :quote_expires_at,
+        parked_decision_revision = parked_decision_revision + 1,
+        delivery_attempts = delivery_attempts + 1,
+        last_attempt_at = statement_timestamp(), next_attempt_at = :next_attempt_at
+    WHERE measurement_id = :measurement_id
+      AND (CAST(:quote_expires_at AS timestamptz) IS NULL
+           OR CAST(:quote_expires_at AS timestamptz) > statement_timestamp())
+    """
+)
+
+# Transport failures and expired hints carry no new quote decision. They may
+# schedule a retry without fencing a valid response from a concurrent drain.
+_RETRY_MEASUREMENT = text(
+    """
+    UPDATE managed_ingest_measurements
+    SET delivery_state = 'parked', decision_reason = :reason_code,
         delivery_attempts = delivery_attempts + 1,
         last_attempt_at = statement_timestamp(), next_attempt_at = :next_attempt_at
     WHERE measurement_id = :measurement_id

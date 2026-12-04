@@ -17,7 +17,7 @@ _PENDING_QUOTES = text(
     JOIN document_versions v USING (deployment_id, doc_id, version_id)
     JOIN documents d USING (deployment_id, doc_id)
     WHERE m.deployment_id = :deployment_id AND m.version_id IN :version_ids
-      AND m.delivery_state = 'parked' AND m.decision_reason = 'quote_acceptance_required'
+      AND m.delivery_state = 'parked'
       AND m.pending_quote_expires_at > statement_timestamp()
       AND v.status NOT IN ('failed', 'deleted', 'ready') AND v.deleted_at IS NULL
       AND d.deleted_at IS NULL AND d.archived_at IS NULL

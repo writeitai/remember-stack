@@ -955,6 +955,96 @@ def test_v4_pending_quotes_match_each_exact_upload_on_both_polls(
     } == set(quote_ids.values())
 
 
+@pytest.mark.parametrize("reply", ["unavailable", "expired", "wrong_digest", "legacy"])
+def test_v4_unverified_replay_cannot_displace_a_pending_quote(
+    database_engine: Engine, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, reply: str
+) -> None:
+    """Keep the live reference while allowing a parallel verified replacement."""
+    rig = _rig(
+        engine=database_engine,
+        tmp_path=tmp_path,
+        scope=_V4_SCOPE,
+        routes={"text/plain": MarkdownPassthroughConverter()},
+    )
+    rig.upload(name="pending.txt", mime="text/plain", content=b"pending quote")
+    assert rig.convert() is RunResultOutcome.ADMISSION_PARKED
+    before_id, after_id = uuid4(), uuid4()
+    before_expiry = datetime.now(timezone.utc) + timedelta(minutes=5)
+
+    def parked(
+        *, measurement: MeasurementReceipt, quote_id: UUID
+    ) -> MeterAdmissionResult:
+        """Create a valid reply against the supplied receipt."""
+        assert isinstance(measurement, ManagedIngestMeasurementV4)
+        return MeterAdmissionResult(
+            decision="parked",
+            reason_code="quote_acceptance_required",
+            pending_processing_quote=ManagedPendingProcessingQuote(
+                quote_id=quote_id,
+                quote_digest="b" * 64,
+                measurement_digest=v4_receipt_digest(receipt=measurement),
+                expires_at=before_expiry,
+            ),
+        )
+
+    monkeypatch.setattr(
+        rig.receipts,
+        "admit_measurement",
+        lambda *, measurement: parked(measurement=measurement, quote_id=before_id),
+    )
+    assert rig.meter.drain_once().measurements_parked == 1
+    inventory = DocumentInventory(engine=database_engine)
+
+    def visible_quote() -> UUID:
+        """Read the exact association through the Document polling contract."""
+        (document,) = inventory.list_documents(
+            deployment_id=_DEPLOYMENT_ID, include_pending_quote=True
+        ).documents
+        assert document.latest.pending_processing_quote is not None
+        return document.latest.pending_processing_quote.quote_id
+
+    first_started, replacement_started, release_replacement = Event(), Event(), Event()
+
+    def replay(*, measurement: MeasurementReceipt) -> MeterAdmissionResult:
+        """Complete the unverified reply before the parallel valid reply."""
+        if first_started.is_set():
+            replacement_started.set()
+            assert release_replacement.wait(timeout=5)
+            return parked(measurement=measurement, quote_id=after_id)
+        first_started.set()
+        assert replacement_started.wait(timeout=5)
+        if reply == "unavailable":
+            raise MeterReceiptUnavailable("synthetic transport failure")
+        previous = parked(measurement=measurement, quote_id=before_id)
+        quote = previous.pending_processing_quote
+        assert quote is not None
+        if reply == "legacy":
+            return previous.model_copy(update={"pending_processing_quote": None})
+        update = (
+            {"expires_at": datetime.now(timezone.utc) - timedelta(minutes=1)}
+            if reply == "expired"
+            else {"measurement_digest": "0" * 64}
+        )
+        return previous.model_copy(
+            update={"pending_processing_quote": quote.model_copy(update=update)}
+        )
+
+    monkeypatch.setattr(rig.receipts, "admit_measurement", replay)
+    _due(engine=database_engine)
+    with ThreadPoolExecutor(max_workers=2) as executor:
+        unverified = executor.submit(rig.meter.drain_once)
+        assert first_started.wait(timeout=5)
+        replacement = executor.submit(rig.meter.drain_once)
+        try:
+            assert unverified.result(timeout=10).measurements_parked == 1
+            assert visible_quote() == before_id
+        finally:
+            release_replacement.set()
+        assert replacement.result(timeout=10).measurements_parked == 1
+    assert visible_quote() == after_id
+    assert rig.convert() is RunResultOutcome.NO_WORK
+
+
 def test_v4_terminal_reads_conversion_proof_committed_during_readiness(
     database_engine: Engine, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

@@ -19431,7 +19431,7 @@ does not mean claims and facts have been extracted; check
 |---|---|---|
 | `quote_id` | UUID | The quote issued for the enclosing `version_id`. |
 | `quote_digest` | string | SHA-256 digest of the frozen quote. |
-| `expires_at` | date-time | Last instant before the quote expires. |
+| `expires_at` | date-time | When the quote expires. |
 
 Use the reference with the billing service for the same project to retrieve
 the quoted terms. A reference only identifies the quote. Processing still
