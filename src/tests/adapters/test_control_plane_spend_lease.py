@@ -866,6 +866,60 @@ def test_adapter_commit_sends_read_cost_as_plain_decimal() -> None:
     ]
 
 
+def test_legacy_embedding_operand_keeps_its_original_decimal_range() -> None:
+    lease, requests, _ = _read_wire(meter_token=None)
+    read = ReadEmbeddingCost()
+    read.add(
+        usage=ProviderCallUsage(
+            model_name="embed",
+            tokens_in=1,
+            tokens_out=0,
+            cost_usd=Decimal("1e-63"),
+            latency_ms=1,
+        )
+    )
+    lease.commit(
+        authorization=f"Bearer {_SECRET}", reservation_id=uuid4(), read_cost=read
+    )
+    _assert_read_wire(
+        requests[0], embedding="0." + "0" * 62 + "1", tokens=1, aggregate=None
+    )
+
+
+@pytest.mark.parametrize(
+    ("raw", "expected"),
+    [
+        ("-0e-200", "0"),
+        ("1000.000", "1000"),
+        ("1e-62", "0." + "0" * 61 + "1"),
+        ("1e-63", None),
+        ("1000.00001", None),
+        ("-0.01", None),
+        ("NaN", None),
+        ("Infinity", None),
+    ],
+)
+def test_aggregate_cost_is_bounded_plain_exact_decimal(
+    raw: str, expected: str | None
+) -> None:
+    read = ReadEmbeddingCost()
+    read.issue_provider_call().record(cost_usd=Decimal(raw))
+    assert read.provider_cost_usd == expected
+
+
+def test_read_meter_credential_requires_tls_and_valid_header_value() -> None:
+    with pytest.raises(ValueError, match="requires an HTTPS spend lease URL"):
+        ControlPlaneSpendLease(
+            base_url="http://control.test/spend",
+            read_meter_token=SecretStr(_METER_TOKEN),
+        )
+    with pytest.raises(ValueError, match="invalid read meter credential format"):
+        ControlPlaneSpendLease(
+            base_url="https://control.test/spend",
+            read_meter_token=SecretStr("umc_mi_invalid\nvalue"),
+        )
+
+
 class _Answer(BaseModel):
     answer: str
 
@@ -1136,9 +1190,23 @@ def test_retry_requires_resolved_evidence_for_every_attempt(
 def test_failed_read_and_successful_ingest_send_no_cost_or_meter_bearer() -> None:
     lease, requests, committed = _read_wire()
     client = _guarded_app(lease=lease, ingest=_CountingIngest())
+    provider = _read_openrouter(
+        lambda req: httpx.Response(
+            200, json={"model": "embed", "usage": {"prompt_tokens": 1, "cost": "0.001"}}
+        )
+    )
+    app = client.app
+    assert isinstance(app, FastAPI)
+
+    @app.post("/operations/failed_read")
+    def failed_read() -> dict[str, bool]:
+        provider.embed(request=EmbeddingRequest(model="embed", texts=("private",)))
+        return {"ok": True}
+
     headers = {"Authorization": f"Bearer {_SECRET}"}
     assert (
-        client.post("/operations/missing", headers=headers, json={}).status_code == 404
+        client.post("/operations/failed_read", headers=headers, json={}).status_code
+        == 503
     )
     assert (
         client.post(
@@ -1160,6 +1228,64 @@ def test_failed_read_and_successful_ingest_send_no_cost_or_meter_bearer() -> Non
         for request in (requests[1], requests[3])
     )
     assert len(committed) == 1
+
+
+def test_read_totals_include_a_billed_attempt_with_unusable_output() -> None:
+    def handle(request: httpx.Request) -> httpx.Response:
+        model = json.loads(request.content)["model"]
+        if model == "first":
+            return httpx.Response(
+                200,
+                json={"model": model, "usage": {"prompt_tokens": 2, "cost": "0.01"}},
+            )
+        return _provider_response(path=request.url.path, cost="0.02", model=model)
+
+    lease, requests, _ = _read_wire()
+    provider = _read_openrouter(handle)
+    app = _guarded_app(lease=lease, ingest=_CountingIngest()).app
+    assert isinstance(app, FastAPI)
+
+    @app.post("/operations/recovered_read")
+    def recovered_read() -> dict[str, bool]:
+        try:
+            provider.embed(request=EmbeddingRequest(model="first", texts=("private",)))
+        except OpenRouterInvalidResponseError:
+            provider.embed(request=EmbeddingRequest(model="backup", texts=("private",)))
+        return {"ok": True}
+
+    response = TestClient(app).post(
+        "/operations/recovered_read", headers={"Authorization": f"Bearer {_SECRET}"}
+    )
+    assert response.status_code == 200
+    _assert_read_wire(requests[-1], embedding="0.03", tokens=9, aggregate="0.03")
+
+
+def test_undecodable_exact_accounting_does_not_break_a_usable_response() -> None:
+    def handle(request: httpx.Request) -> httpx.Response:
+        response = _provider_response(
+            path=request.url.path, cost="0.001", model="embed"
+        )
+        # An unused field overflows Decimal's exponent, but the normal
+        # embedding JSON path can still read the vector and legacy usage.
+        extension = b', "ignored": 1e' + b"9" * 24 + b"}"
+        return httpx.Response(200, content=response.content[:-1] + extension)
+
+    lease, requests, _ = _read_wire()
+    provider = _read_openrouter(handle)
+    app = _guarded_app(lease=lease, ingest=_CountingIngest()).app
+    assert isinstance(app, FastAPI)
+
+    @app.post("/operations/read_ignores_extension")
+    def read_ignores_extension() -> dict[str, bool]:
+        provider.embed(request=EmbeddingRequest(model="embed", texts=("private",)))
+        return {"ok": True}
+
+    response = TestClient(app).post(
+        "/operations/read_ignores_extension",
+        headers={"Authorization": f"Bearer {_SECRET}"},
+    )
+    assert response.status_code == 200
+    _assert_read_wire(requests[-1], embedding="0.001", tokens=7, aggregate=None)
 
 
 def test_openrouter_embed_records_billed_cost_in_the_current_read() -> None:

@@ -137,7 +137,7 @@ without the spend lease URL.
 | Variable | Default | Type | Purpose |
 |---|---|---|---|
 | `REMEMBERSTACK_SELFHOST_SPEND_LEASE_URL` | unset | URL | Billing service asked before paid work. Required with the metering values. |
-| `REMEMBERSTACK_SELFHOST_READ_PROVIDER_COST_ENABLED` | `false` | bool | Include attested provider cost on successful read commits. Requires managed metering, the spend lease URL and the OpenRouter adapter. Enable after verifying that the deployed lease receiver accepts both cost operands. |
+| `REMEMBERSTACK_SELFHOST_READ_PROVIDER_COST_ENABLED` | `false` | bool | Include attested provider cost on successful read commits. Requires managed metering, an HTTPS spend lease URL and the OpenRouter adapter. Enable after verifying that the deployed lease receiver accepts both cost operands. |
 | `REMEMBERSTACK_SELFHOST_METER_INGEST_URL` | unset | URL | Metering receipt endpoint. |
 | `REMEMBERSTACK_SELFHOST_METER_INGEST_TOKEN` | unset | secret (`umc_mi_…`) | Metering token. |
 | `REMEMBERSTACK_SELFHOST_METER_IDENTITY_KEY` | unset | secret (`umc_mik_…`, ≥ 40 chars) | Deployment-local metering key. |

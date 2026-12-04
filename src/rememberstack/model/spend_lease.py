@@ -85,7 +85,7 @@ class ReadEmbeddingCost:
         with self._lock:
             if self._pending_calls or not self._provider_cost_valid:
                 return None
-            return plain_read_cost_usd(cost_usd=self._provider_cost_usd)
+            return _plain_read_cost_usd(cost_usd=self._provider_cost_usd)
 
     @property
     def cost_usd(self) -> Decimal:
@@ -100,7 +100,7 @@ class ReadEmbeddingCost:
             return self._tokens
 
 
-def plain_read_cost_usd(*, cost_usd: Decimal) -> str | None:
+def _plain_read_cost_usd(*, cost_usd: Decimal) -> str | None:
     """Validate bounds and format USD without exponent notation or rounding."""
     if not cost_usd.is_finite() or not 0 <= cost_usd <= _MAX_READ_COST_USD:
         return None

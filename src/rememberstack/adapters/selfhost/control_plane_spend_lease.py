@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import re
 import time
 from typing import Any
 from uuid import UUID
@@ -13,7 +14,6 @@ from pydantic import SecretStr
 from rememberstack.model import ReadEmbeddingCost
 from rememberstack.model import SpendLeaseRefused
 from rememberstack.model import SpendLeaseUnavailable
-from rememberstack.model.spend_lease import plain_read_cost_usd
 
 _logger = logging.getLogger(__name__)
 
@@ -30,6 +30,14 @@ class ControlPlaneSpendLease:
         read_meter_token: SecretStr | None = None,
     ) -> None:
         """``base_url`` is the spend prefix, e.g. ``https://host/app/api/v1/spend``."""
+        if read_meter_token is not None:
+            url = httpx.URL(base_url)
+            if url.scheme != "https" or not url.host:
+                raise ValueError("attested read cost requires an HTTPS spend lease URL")
+            if not re.fullmatch(
+                r"umc_mi_[A-Za-z0-9_-]+", read_meter_token.get_secret_value()
+            ):
+                raise ValueError("invalid read meter credential format")
         self._base_url = base_url.rstrip("/")
         self._timeout_s = timeout_s
         self._client = httpx.Client(timeout=timeout_s, transport=transport)
@@ -75,10 +83,7 @@ class ControlPlaneSpendLease:
         payload: dict[str, Any] = {"reservation_id": str(reservation_id)}
         meter_token = None
         if read_cost is not None:
-            embedding_cost = plain_read_cost_usd(cost_usd=read_cost.cost_usd)
-            if embedding_cost is None:
-                raise SpendLeaseUnavailable("invalid read embedding cost")
-            payload["embedding_cost_usd"] = embedding_cost
+            payload["embedding_cost_usd"] = format(read_cost.cost_usd, "f")
             payload["embedding_tokens"] = read_cost.tokens
             if self._read_meter_token is not None:
                 provider_cost = read_cost.provider_cost_usd

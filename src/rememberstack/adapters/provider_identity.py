@@ -2,6 +2,7 @@
 
 from collections.abc import Mapping
 from decimal import Decimal
+from decimal import InvalidOperation
 
 import httpx
 
@@ -15,7 +16,10 @@ def _unique_json_fields(fields: list[tuple[str, object]]) -> dict[str, object]:
 
 def provider_accounting_json(response: httpx.Response) -> object:
     """Preserve decimal charges and reject JSON with ambiguous fields."""
-    return response.json(parse_float=Decimal, object_pairs_hook=_unique_json_fields)
+    try:
+        return response.json(parse_float=Decimal, object_pairs_hook=_unique_json_fields)
+    except InvalidOperation as error:
+        raise ValueError("provider accounting number exceeds decimal range") from error
 
 
 def native_provider_id(
