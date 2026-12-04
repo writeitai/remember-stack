@@ -5,6 +5,7 @@ import json
 from pathlib import Path
 import stat
 from typing import Annotated
+from unittest.mock import Mock
 
 import httpx
 from pydantic import BaseModel
@@ -3446,8 +3447,23 @@ def test_d162_hosted_embedding_requires_one_integer_index_per_input(
 @pytest.mark.parametrize(
     ("status", "usage_fields", "unbilled"),
     [
-        (429, {}, True),
-        (200, {}, True),
+        (429, {}, False),
+        (200, {}, False),
+        (429, {"error": {"message": "unknown failure"}}, False),
+        (
+            429,
+            {"error": {"metadata": {"limit_source": "upstream_provider_shared_pool"}}},
+            False,
+        ),
+        (
+            429,
+            {
+                "error": {
+                    "metadata": {"limit_source": "openrouter_free_tier_per_minute"}
+                }
+            },
+            True,
+        ),
         (503, {}, False),
         (429, {"usage": None}, False),
         (429, {"usage": {"cost": 0.01}}, False),
@@ -3488,3 +3504,33 @@ def test_managed_capacity_rejection_requires_agreeing_supplied_native_ids(
         503, json=body, headers=[("x-generation-id", item) for item in headers]
     )
     assert explicit_unbilled_rejection(response=response, body=body) is unbilled
+
+
+@pytest.mark.parametrize(
+    "wire",
+    [
+        '{"id":null,"id":"generation","error":{"code":503,"metadata":{"error_type":"provider_unavailable"}}}',
+        '{"id":"generation","usage":{"cost":0.2,"cost":0.001}}',
+    ],
+)
+def test_managed_openrouter_duplicate_json_cannot_resolve_a_call(
+    monkeypatch: pytest.MonkeyPatch, wire: str
+) -> None:
+    call = Mock()
+    monkeypatch.setattr(
+        "rememberstack.adapters.openrouter.issue_provider_call", Mock(return_value=call)
+    )
+    provider = OpenRouterModelProvider(settings=OpenRouterSettings(api_key="offline"))
+    provider._client.close()
+    with httpx.Client(
+        base_url="https://openrouter.ai/api/v1",
+        transport=httpx.MockTransport(
+            lambda _: httpx.Response(
+                503, content=wire, headers={"x-generation-id": "generation"}
+            )
+        ),
+    ) as client:
+        provider._client = client
+        provider._post_once(path="/chat/completions", payload={"model": "test/model"})
+    call.unbilled.assert_not_called()
+    call.record.assert_not_called()

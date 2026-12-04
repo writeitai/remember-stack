@@ -16,6 +16,7 @@ from pydantic_settings import SettingsConfigDict
 from rememberstack.adapters.openrouter import explicit_unbilled_rejection
 from rememberstack.adapters.openrouter import OpenRouterSettings
 from rememberstack.adapters.provider_identity import native_provider_id
+from rememberstack.adapters.provider_identity import provider_accounting_json
 from rememberstack.model import ProviderAccountingError
 from rememberstack.model import ProviderCallError
 from rememberstack.model import ProviderCallUsage
@@ -221,10 +222,10 @@ class TypeSafeSystemOneClient(SystemOnePort):
 
             transient_status = response.status_code in (429, 500, 502, 503, 504, 529)
             accounting_body: object = None
-            if transient_status or (call is not None and reported_cost):
+            if transient_status or call is not None:
                 try:
                     accounting_body = (
-                        response.json(parse_float=Decimal) if call else response.json()
+                        provider_accounting_json(response) if call else response.json()
                     )
                 except ValueError:
                     accounting_body = None
@@ -277,15 +278,39 @@ class TypeSafeSystemOneClient(SystemOnePort):
                 raise last_error
 
             if response.status_code >= 400:
+                error_usage = None
+                if (
+                    call is not None
+                    and reported_cost
+                    and isinstance(accounting_body, dict)
+                ):
+                    try:
+                        error_usage = _typesafe_usage(
+                            body=accounting_body,
+                            target_model=target_model,
+                            elapsed_s=time.monotonic() - started_at,
+                            reported_cost=reported_cost,
+                        )
+                    except ProviderAccountingError:
+                        pass
+                    else:
+                        _record_cost(
+                            call=call,
+                            response=response,
+                            body=accounting_body,
+                            usage=error_usage,
+                            reported_cost=reported_cost,
+                        )
                 raise TypeSafeProviderError(
                     f"TypeSafe returned {response.status_code}: {response.text}",
+                    usage=error_usage,
                     status_code=response.status_code,
                 )
 
             elapsed_s = time.monotonic() - started_at
             try:
                 data = response.json()
-                accounting = accounting_body if call and reported_cost else data
+                accounting = accounting_body if call else data
             except Exception as error:
                 raise ProviderAccountingError(
                     f"TypeSafe returned malformed JSON: {error}"

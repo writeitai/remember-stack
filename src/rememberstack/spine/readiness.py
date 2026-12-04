@@ -265,6 +265,13 @@ class PipelineReadinessCatalog:
                 if ProcessingLayer.FACTS in expected_layers
                 else {}
             )
+            awaiting_admission = {
+                (row["version_id"], ProcessingLayer(row["layer"]))
+                for row in connection.execute(
+                    _GAPS_AWAITING_ADMISSION,
+                    {"deployment_id": deployment_id, "version_ids": lookup_ids},
+                ).mappings()
+            }
             discharged = {
                 (UUID(str(row["version_id"])), ProcessingLayer(str(row["layer"])))
                 for row in connection.execute(
@@ -395,6 +402,13 @@ class PipelineReadinessCatalog:
                         component_version = RECONCILE_CLAIMS_VERSION
                 status = "missing" if row is None else str(row["status"])
                 finished_at = None if row is None else row["finished_at"]
+                defer_reason = None if row is None else row["defer_reason"]
+                if (
+                    status in {"missing", "pending"}
+                    and (version_id, layer) in awaiting_admission
+                ):
+                    status = "pending"
+                    defer_reason = "admission"
                 if stage is PipelineStage.LABEL_RELATION:
                     projection = projection_statuses.get(version_id)
                     if projection is not None and status in {"succeeded", "skipped"}:
@@ -423,9 +437,7 @@ class PipelineReadinessCatalog:
                             "component_version": component_version,
                             "status": status,
                             "finished_at": finished_at,
-                            "defer_reason": None
-                            if row is None
-                            else row["defer_reason"],
+                            "defer_reason": defer_reason,
                         }
                     )
                 )
@@ -562,6 +574,16 @@ _VERSION_WORK = text(
       AND target_id IN :version_ids
     """
 ).bindparams(bindparam("version_ids", expanding=True, type_=Uuid()))
+
+_GAPS_AWAITING_ADMISSION = text("""
+    SELECT gap.version_id, gap.layer FROM processing_layer_gaps gap
+    JOIN managed_ingest_measurements measurement USING (deployment_id, version_id)
+    WHERE gap.deployment_id=:deployment_id AND gap.version_id IN :version_ids
+      AND gap.entered_at IS NULL AND gap.discharged_at IS NULL
+      AND measurement.provider_cost_tariffs IS NOT NULL
+      AND (measurement.processing_profile_id LIKE '%-sources-v1'
+           OR (gap.layer='facts' AND measurement.processing_profile_id LIKE '%-claims-v1'))
+""").bindparams(bindparam("version_ids", expanding=True, type_=Uuid()))
 
 _DISCHARGED_GAPS = text(
     """

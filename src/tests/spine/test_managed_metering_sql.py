@@ -1692,6 +1692,28 @@ def test_claim_backfill_respects_the_original_sources_only_admission(
             == proof_before
         )
     if not historical:
+        waiting = (
+            PipelineReadinessCatalog(
+                engine=database_engine,
+                expected_components={
+                    PipelineStage.EMBED_CLAIM: "pending-claims",
+                    PipelineStage.LABEL_RELATION: "pending-facts",
+                },
+            )
+            .inspect(
+                deployment_id=_DEPLOYMENT_ID,
+                version_ids=(version_id,),
+                require=ReadinessRequirements(
+                    pipeline=True, p1=False, live_graph=False, p3=False
+                ),
+            )
+            .versions[0]
+        )
+        assert not waiting.ready
+        assert [(stage.status, stage.defer_reason) for stage in waiting.stages] == [
+            ("pending", "admission"),
+            ("pending", "admission"),
+        ]
         rig.readiness.ready.add(version_id)
         _due(engine=database_engine)
         assert rig.meter.drain_once().outcomes_accepted == 1

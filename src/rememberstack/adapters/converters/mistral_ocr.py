@@ -38,6 +38,7 @@ from rememberstack.adapters.converters.pdf import pdf_source_page_count
 from rememberstack.adapters.converters.pdf import pdf_source_size
 from rememberstack.adapters.converters.pdf import PdfSource
 from rememberstack.adapters.provider_identity import native_provider_id
+from rememberstack.adapters.provider_identity import provider_accounting_json
 from rememberstack.core.content_detection import has_pdf_body
 from rememberstack.model import ConversionCoverage
 from rememberstack.model import ConversionError
@@ -457,13 +458,19 @@ class MistralOcrConverter:
             if allow_empty_pages:
                 return {"pages": None}
             raise MistralOcrProviderError("mistral ocr returned a non-object JSON body")
+        accounting = None
         if call is not None:
-            usage = decoded.get("usage_info")
+            try:
+                accounting = provider_accounting_json(response)
+            except ValueError:
+                pass
+        if call is not None and isinstance(accounting, dict):
+            usage = accounting.get("usage_info")
             units = usage.get("pages_processed") if isinstance(usage, dict) else None
             native_id = native_provider_id(
-                body=decoded, response=response, header_name="x-request-id"
+                body=accounting, response=response, header_name="x-request-id"
             )
-            model = decoded.get("model")
+            model = accounting.get("model")
             if type(units) is int and units >= 0 and native_id is not None:
                 call.record(
                     native_id=native_id,

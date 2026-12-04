@@ -168,6 +168,39 @@ def test_openrouter_jev_accounts_explicit_budget_rejection_without_retry(
     call.record.assert_not_called()
 
 
+def test_openrouter_jev_keeps_exact_cost_on_a_nonretryable_error(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    call = Mock()
+    issue = Mock(return_value=call)
+    monkeypatch.setattr("rememberstack.adapters.typesafe.issue_provider_call", issue)
+
+    def rejected(_: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            422,
+            json={**_OPENROUTER_BODY, "error": {"code": 422}},
+            headers={"x-generation-id": str(_OPENROUTER_BODY["id"])},
+        )
+
+    client = _routed_client(
+        openrouter=OpenRouterSettings(api_key="project-key"),
+        transport=httpx.MockTransport(rejected),
+    )
+    try:
+        with pytest.raises(TypeSafeProviderError, match="422"):
+            client.evaluate(state={}, questions={})
+    finally:
+        client.close()
+    assert issue.call_count == 1
+    call.unbilled.assert_not_called()
+    call.record.assert_called_once_with(
+        native_id=_OPENROUTER_BODY["id"],
+        cost_usd=Decimal("0.0000731"),
+        billable_units=None,
+        serving_model="typesafe/jev-1.13-20260917",
+    )
+
+
 def test_openrouter_route_without_zdr_sends_no_provider_preferences() -> None:
     """ZDR is opt-in per deployment, mirroring OpenRouter chat and embeddings."""
     seen: list[httpx.Request] = []

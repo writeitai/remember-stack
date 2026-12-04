@@ -31,6 +31,7 @@ from rememberstack.adapters.generation_recorder import GenerationOutcome
 from rememberstack.adapters.generation_recorder import GenerationRecord
 from rememberstack.adapters.generation_recorder import GenerationRecorder
 from rememberstack.adapters.provider_identity import native_provider_id
+from rememberstack.adapters.provider_identity import provider_accounting_json
 from rememberstack.core.hosted_embedding_ceiling import HOSTED_EMBEDDING_MODEL
 from rememberstack.core.hosted_embedding_ceiling import HOSTED_EMBEDDING_PROVIDER
 from rememberstack.model import EmbeddingRequest
@@ -1231,7 +1232,7 @@ class OpenRouterModelProvider:
         if call is None:
             return response
         try:
-            body = response.json(parse_float=Decimal)
+            body = provider_accounting_json(response)
         except ValueError:
             return response
         if not isinstance(body, dict):
@@ -1540,13 +1541,17 @@ def explicit_unbilled_rejection(
         and metadata.get("reason") == "in_flight_budget_exhausted"
     ):
         return True
-    error_code = str(error.get("code", ""))
     if (
-        (response.status_code == 429 or (response.is_success and error_code == "429"))
-        and error_code in {"", "429"}
-        and not body.get("id")
-        and not response.headers.get("x-generation-id")
+        (
+            response.status_code == 429
+            or (response.is_success and str(error.get("code")) == "429")
+        )
+        and isinstance(metadata, dict)
+        and metadata.get("limit_source") == "openrouter_free_tier_per_minute"
+        and "id" not in body
+        and not response.headers.get_list("x-generation-id")
     ):
+        # The gateway identifies its own limiter before provider routing.
         return True
     explicit_capacity = (
         isinstance(metadata, dict)
@@ -1940,7 +1945,7 @@ def read_generation_metadata(
             status_code=response.status_code,
         )
     try:
-        body = response.json(parse_float=Decimal)
+        body = provider_accounting_json(response)
     except ValueError as error:
         raise OpenRouterProviderError(
             "OpenRouter /generation returned non-JSON metadata"

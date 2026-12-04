@@ -1,8 +1,21 @@
-"""Validate one native supplier identity from a paid response."""
+"""Decode provider accounting and validate its native request identity."""
 
 from collections.abc import Mapping
+from decimal import Decimal
 
 import httpx
+
+
+def _unique_json_fields(fields: list[tuple[str, object]]) -> dict[str, object]:
+    result = dict(fields)
+    if len(result) != len(fields):
+        raise ValueError("provider accounting response has a duplicate JSON field")
+    return result
+
+
+def provider_accounting_json(response: httpx.Response) -> object:
+    """Preserve decimal charges and reject JSON with ambiguous fields."""
+    return response.json(parse_float=Decimal, object_pairs_hook=_unique_json_fields)
 
 
 def native_provider_id(
