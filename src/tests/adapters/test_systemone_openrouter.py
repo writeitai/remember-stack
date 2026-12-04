@@ -87,9 +87,9 @@ def test_openrouter_route_uses_deployment_key_and_zdr_routing() -> None:
     assert usage.cost_usd == Decimal("0.0000731")
 
 
-@pytest.mark.parametrize("conflicting", [False, True])
+@pytest.mark.parametrize("conflict", ["none", "body", "headers"])
 def test_openrouter_jev_requires_agreeing_native_identity(
-    monkeypatch: pytest.MonkeyPatch, conflicting: bool
+    monkeypatch: pytest.MonkeyPatch, conflict: str
 ) -> None:
     call = Mock()
     monkeypatch.setattr(
@@ -98,10 +98,19 @@ def test_openrouter_jev_requires_agreeing_native_identity(
     native_id = str(_OPENROUTER_BODY["id"])
 
     def response(request: httpx.Request) -> httpx.Response:
+        body = dict(_OPENROUTER_BODY)
+        # With no body ID, repeated disagreeing headers still cannot certify.
+        if conflict == "headers":
+            del body["id"]
+        header_ids = [native_id]
+        if conflict == "body":
+            header_ids = ["different"]
+        if conflict == "headers":
+            header_ids.append("different")
         return httpx.Response(
             200,
-            json=_OPENROUTER_BODY,
-            headers={"x-generation-id": "different" if conflicting else native_id},
+            json=body,
+            headers=[("x-generation-id", identity) for identity in header_ids],
         )
 
     client = _routed_client(
@@ -112,7 +121,7 @@ def test_openrouter_jev_requires_agreeing_native_identity(
         client.evaluate(state={}, questions={})
     finally:
         client.close()
-    if conflicting:
+    if conflict != "none":
         call.record.assert_not_called()
         call.unbilled.assert_not_called()
     else:

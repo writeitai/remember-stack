@@ -400,9 +400,9 @@ EMPTY_AT_HEAD: Final = ("deployments", "entity_types", "predicates")
 # pg_constraint. The catalog contract pins them with the other structural
 # constraint kinds instead of pretending the database still exposes PG16's shape.
 EXPECTED_CONSTRAINT_COUNTS: Final = {
-    "c": 132,
+    "c": 133,
     "f": 160,
-    "n": 705,
+    "n": 706,
     "p": 95,
     "t": 7,
     "u": 40,

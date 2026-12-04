@@ -36,6 +36,7 @@ from rememberstack.ports.profile_refresher import ProfileRefresherPort
 from rememberstack.spine.chunk_catalog import ChunkCatalog
 from rememberstack.spine.claim_catalog import ClaimCatalog
 from rememberstack.spine.fact_catalog import FactCatalog
+from rememberstack.spine.provider_cost import has_chargeable_projection
 from rememberstack.spine.provider_cost import operator_provider_work
 from rememberstack.workers.base import HandlerOutcome
 
@@ -173,7 +174,7 @@ class LabelFactsHandler:
 
     def handle(self, *, work: ClaimedWork, meter: CostMeterPort) -> HandlerOutcome:
         """Label (checkpointed) then embed facts still lacking this generation."""
-        paid_application = (
+        managed_application = (
             work.target_kind is ProcessingTarget.FACT_APPLICATION
             and has_provider_dispatch_scope()
         )
@@ -255,13 +256,15 @@ class LabelFactsHandler:
                     application_id=work.target_id
                     if work.target_kind is ProcessingTarget.FACT_APPLICATION
                     else None,
-                    owned_only=paid_application,
+                    owned_only=managed_application,
                     relation_ids=batch_relations,
                     observation_ids=batch_observations,
                 )
                 if batch_relations or batch_observations:
                     custody = (
-                        nullcontext() if paid_application else operator_provider_work()
+                        nullcontext()
+                        if managed_application and has_chargeable_projection()
+                        else operator_provider_work()
                     )
                     with custody:
                         self._project_batch(

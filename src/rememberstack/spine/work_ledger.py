@@ -652,10 +652,40 @@ class WorkLedger:
         for work in follow_up:
             _require_valid_lane(stage=work.stage, lane=work.lane)
         with self._engine.begin() as connection:
-            connection.execute(
-                _ADVISORY_LOCK_NORMALIZE_BARRIER,
-                {"representation_id": barrier.representation_id},
+            related = (
+                connection.execute(
+                    _RELATED_MANAGED_FLUSH_BARRIERS,
+                    {
+                        "deployment_id": barrier.deployment_id,
+                        "version_id": barrier.version_id,
+                        "normalizer_version": barrier.normalizer_version,
+                        "component_version": barrier.obs_flush_component_version,
+                    },
+                )
+                .mappings()
+                .all()
             )
+            # A historical unit may have completed before a funded worker
+            # published their shared application. Revisit that exact barrier.
+            barriers = (
+                barrier,
+                *(
+                    barrier.model_copy(
+                        update={
+                            **row,
+                            "lane": ProcessingLane(row["lane"])
+                            if row["lane"]
+                            else None,
+                        }
+                    )
+                    for row in related
+                ),
+            )
+            for representation in sorted({item.representation_id for item in barriers}):
+                connection.execute(
+                    _ADVISORY_LOCK_NORMALIZE_BARRIER,
+                    {"representation_id": representation},
+                )
             updated = connection.execute(
                 _COMPLETE, {"processing_id": processing_id, "attempt": attempt}
             ).rowcount
@@ -666,81 +696,82 @@ class WorkLedger:
             outcomes = [
                 enqueue_on(connection=connection, work=work) for work in follow_up
             ]
-            if not _entity_obs_flush_barrier_ready(
-                connection=connection,
-                deployment_id=barrier.deployment_id,
-                version_id=barrier.version_id,
-                normalizer_version=barrier.normalizer_version,
-                obs_flush_version=barrier.obs_flush_component_version,
-            ):
-                return tuple(outcomes)
-            # Durable expected-set marker must already exist from fan-out.
-            # Do not invent barrier_complete from handler-supplied coordinates.
-            existing_status = connection.execute(
-                _SELECT_OBS_FLUSH_VERSION_STATE,
-                {
-                    "deployment_id": barrier.deployment_id,
-                    "version_id": barrier.version_id,
-                    "normalizer_version": barrier.normalizer_version,
-                },
-            ).scalar_one_or_none()
-            if existing_status is None:
-                return tuple(outcomes)
-            if existing_status not in ("materialized", "barrier_complete"):
-                return tuple(outcomes)
-            connection.execute(
-                _UPSERT_OBS_FLUSH_VERSION_STATE,
-                {
-                    "deployment_id": barrier.deployment_id,
-                    "version_id": barrier.version_id,
-                    "normalizer_version": barrier.normalizer_version,
-                    "representation_id": barrier.representation_id,
-                    "chunker_version": barrier.chunker_version,
-                    "extractor_version": barrier.extractor_version,
-                    "content_hash": barrier.content_hash,
-                    "fanout_status": "barrier_complete",
-                },
-            )
-            doc_id = barrier.doc_id
-            outcomes.append(
-                enqueue_on(
+            for barrier in barriers:
+                if not _entity_obs_flush_barrier_ready(
                     connection=connection,
-                    work=EnqueueWork(
-                        deployment_id=barrier.deployment_id,
-                        target_kind=ProcessingTarget.DOCUMENT_VERSION,
-                        target_id=barrier.version_id,
-                        stage=PipelineStage.ADJUDICATE_SUPERSESSION,
-                        component_version=ADJUDICATOR_VERSION,
-                        content_hash=barrier.content_hash,
-                        lane=barrier.lane,
-                        payload={
-                            "version_id": str(barrier.version_id),
-                            "representation_id": str(barrier.representation_id),
-                            "doc_id": str(doc_id) if doc_id is not None else None,
-                            "normalizer_version": barrier.normalizer_version,
-                            "chunker_version": barrier.chunker_version,
-                        },
-                    ),
+                    deployment_id=barrier.deployment_id,
+                    version_id=barrier.version_id,
+                    normalizer_version=barrier.normalizer_version,
+                    obs_flush_version=barrier.obs_flush_component_version,
+                ):
+                    continue
+                # Durable expected-set marker must already exist from fan-out.
+                # Do not invent barrier_complete from handler-supplied coordinates.
+                existing_status = connection.execute(
+                    _SELECT_OBS_FLUSH_VERSION_STATE,
+                    {
+                        "deployment_id": barrier.deployment_id,
+                        "version_id": barrier.version_id,
+                        "normalizer_version": barrier.normalizer_version,
+                    },
+                ).scalar_one_or_none()
+                if existing_status is None:
+                    continue
+                if existing_status not in ("materialized", "barrier_complete"):
+                    continue
+                connection.execute(
+                    _UPSERT_OBS_FLUSH_VERSION_STATE,
+                    {
+                        "deployment_id": barrier.deployment_id,
+                        "version_id": barrier.version_id,
+                        "normalizer_version": barrier.normalizer_version,
+                        "representation_id": barrier.representation_id,
+                        "chunker_version": barrier.chunker_version,
+                        "extractor_version": barrier.extractor_version,
+                        "content_hash": barrier.content_hash,
+                        "fanout_status": "barrier_complete",
+                    },
                 )
-            )
-            outcomes.append(
-                enqueue_on(
-                    connection=connection,
-                    work=EnqueueWork(
-                        deployment_id=barrier.deployment_id,
-                        target_kind=ProcessingTarget.DOCUMENT_VERSION,
-                        target_id=barrier.version_id,
-                        stage=PipelineStage.EMBED_CLAIM,
-                        component_version=P1_EMBED_CLAIMS_VERSION,
-                        content_hash=barrier.content_hash,
-                        lane=barrier.lane,
-                        payload={
-                            "version_id": str(barrier.version_id),
-                            "representation_id": str(barrier.representation_id),
-                        },
-                    ),
+                doc_id = barrier.doc_id
+                outcomes.append(
+                    enqueue_on(
+                        connection=connection,
+                        work=EnqueueWork(
+                            deployment_id=barrier.deployment_id,
+                            target_kind=ProcessingTarget.DOCUMENT_VERSION,
+                            target_id=barrier.version_id,
+                            stage=PipelineStage.ADJUDICATE_SUPERSESSION,
+                            component_version=ADJUDICATOR_VERSION,
+                            content_hash=barrier.content_hash,
+                            lane=barrier.lane,
+                            payload={
+                                "version_id": str(barrier.version_id),
+                                "representation_id": str(barrier.representation_id),
+                                "doc_id": str(doc_id) if doc_id is not None else None,
+                                "normalizer_version": barrier.normalizer_version,
+                                "chunker_version": barrier.chunker_version,
+                            },
+                        ),
+                    )
                 )
-            )
+                outcomes.append(
+                    enqueue_on(
+                        connection=connection,
+                        work=EnqueueWork(
+                            deployment_id=barrier.deployment_id,
+                            target_kind=ProcessingTarget.DOCUMENT_VERSION,
+                            target_id=barrier.version_id,
+                            stage=PipelineStage.EMBED_CLAIM,
+                            component_version=P1_EMBED_CLAIMS_VERSION,
+                            content_hash=barrier.content_hash,
+                            lane=barrier.lane,
+                            payload={
+                                "version_id": str(barrier.version_id),
+                                "representation_id": str(barrier.representation_id),
+                            },
+                        ),
+                    )
+                )
             return tuple(outcomes)
 
     def complete_empty_obs_flush(
@@ -1710,6 +1741,31 @@ def _enqueue_entity_obs_flush_fanout(
             )
         )
     return outcomes
+
+
+_RELATED_MANAGED_FLUSH_BARRIERS = text("""
+    SELECT DISTINCT ON (state.version_id) state.version_id, state.representation_id,
+           state.chunker_version, state.extractor_version, state.content_hash,
+           version.doc_id, work.lane::text AS lane
+    FROM managed_ingest_measurements current
+    JOIN managed_provider_projection_sources own USING (measurement_id)
+    JOIN managed_provider_projection_sources related USING (application_id)
+    JOIN managed_ingest_measurements legacy ON legacy.measurement_id=related.measurement_id
+    JOIN obs_flush_version_state state
+      ON state.deployment_id=legacy.deployment_id AND state.version_id=legacy.version_id
+    JOIN document_versions version
+      ON version.deployment_id=state.deployment_id AND version.version_id=state.version_id
+    JOIN obs_flush_entity_units unit ON unit.deployment_id=state.deployment_id
+      AND unit.version_id=state.version_id AND unit.normalizer_version=state.normalizer_version
+    JOIN processing_state work ON work.deployment_id=state.deployment_id
+      AND work.target_kind='entity' AND work.target_id=unit.unit_id
+      AND work.stage='adjudicate_observations' AND work.component_version=:component_version
+    WHERE current.deployment_id=:deployment_id AND current.version_id=:version_id
+      AND current.provider_cost_tariffs IS NOT NULL AND legacy.provider_cost_tariffs IS NULL
+      AND own.original_member AND related.original_member
+      AND state.normalizer_version=:normalizer_version AND state.fanout_status='materialized'
+    ORDER BY state.version_id, work.processing_id
+""")
 
 
 def _entity_obs_flush_barrier_ready(

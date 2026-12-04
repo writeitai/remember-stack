@@ -25,6 +25,7 @@ from rememberstack.model.fact_application import AssertionKind
 from rememberstack.model.fact_application import FactApplicationDecision
 from rememberstack.model.provider_cost import has_provider_dispatch_scope
 from rememberstack.model.relations import NormalizationResponse
+from rememberstack.spine.provider_cost import register_reused_projection_dependencies_on
 
 _MANAGED_APPLICATION_ELIGIBLE = """
     (EXISTS (
@@ -44,8 +45,9 @@ _MANAGED_APPLICATION_ELIGIBLE = """
              OR measurement.provider_cost_closed_at IS NOT NULL
              OR outcome.measurement_id IS NOT NULL
              OR version.status IS NULL OR version.status IN ('failed', 'deleted')
-             OR COALESCE(CAST(measurement.v4_dispatch_authorization->>'dispatch_expires_at'
-                              AS timestamptz), '-infinity') <= clock_timestamp())
+             OR (measurement.v4_measurement IS NOT NULL
+                 AND COALESCE(CAST(measurement.v4_dispatch_authorization->>'dispatch_expires_at'
+                                  AS timestamptz), '-infinity') <= clock_timestamp()))
     ))
 """
 
@@ -605,24 +607,8 @@ def register_version_applications_on(
         ),
         parameters,
     )
-    # A later reuse may attach after the original application has already
-    # published. Join its existing projection as a prerequisite only.
-    connection.execute(
-        text("""
-          INSERT INTO managed_provider_projection_sources (application_id, measurement_id, chargeable)
-          SELECT staged.application_id, m.measurement_id, false
-          FROM normalize_observation_staging staged
-          JOIN managed_ingest_measurements m USING (deployment_id, version_id)
-          WHERE staged.deployment_id=:deployment_id AND staged.version_id=:version_id
-            AND staged.normalizer_version=:normalizer_version
-            AND m.provider_cost_tariffs IS NOT NULL AND m.provider_cost_closed_at IS NULL
-            AND EXISTS (
-              SELECT 1 FROM managed_provider_projection_sources existing
-              WHERE existing.application_id=staged.application_id
-            )
-          ON CONFLICT (application_id, measurement_id) DO NOTHING
-        """),
-        parameters,
+    register_reused_projection_dependencies_on(
+        connection=connection, parameters=parameters
     )
 
 

@@ -91,6 +91,8 @@ def upgrade() -> None:
         application_id uuid NOT NULL,
         measurement_id uuid NOT NULL REFERENCES managed_ingest_measurements,
         chargeable boolean NOT NULL,
+        original_member boolean NOT NULL,
+        CHECK (NOT chargeable OR original_member),
         PRIMARY KEY (application_id, measurement_id)
       );
       CREATE UNIQUE INDEX uq_managed_provider_projection_owner

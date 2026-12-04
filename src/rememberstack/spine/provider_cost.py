@@ -167,8 +167,11 @@ class ManagedProviderDispatch:
     authorization: ManagedDispatchAuthorization | None
     tariffs: tuple[SupplierTariff, ...]
     dispatch_profile: str | None
+    chargeable: bool = True
 
     def issue(self, *, provider: str, model: str, unit: str | None) -> _ProviderCall:
+        if not self.chargeable:
+            raise ProviderDispatchDenied("shared projection requires operator custody")
         call = self._issue(
             provider=provider, model=model, unit=unit, application_id=None
         )
@@ -232,8 +235,10 @@ class ManagedProviderDispatch:
             _require_current_quotes(
                 scope=self, application_versions=application_versions, now=now
             )
-            if operator or (
-                application_id is not None and len(application_versions) != 1
+            if (
+                operator
+                or not self.chargeable
+                or (application_id is not None and len(application_versions) != 1)
             ):
                 return None
             admission = application_versions[0] if application_versions else row
@@ -314,6 +319,12 @@ class _OperatorDispatch:
         )
 
 
+def has_chargeable_projection() -> bool:
+    """A managed projection may be protected by a quote at operator expense."""
+    scope = current_provider_dispatch()
+    return isinstance(scope, ManagedProviderDispatch) and scope.chargeable
+
+
 @contextmanager
 def operator_provider_work() -> Iterator[None]:
     """Record shared work on the existing operator ledger under an active quote."""
@@ -350,9 +361,10 @@ def _require_current_quotes(
     if scope.authorization is None or scope.authorization.dispatch_expires_at <= now:
         raise ProviderDispatchDenied("managed provider dispatch quote expired")
     for version in application_versions:
-        authorization = ManagedDispatchAuthorization.model_validate(
-            version["v4_dispatch_authorization"]
-        )
+        raw = version["v4_dispatch_authorization"]
+        if raw is None:  # Legacy v3 membership was accepted without a v4 quote.
+            continue
+        authorization = ManagedDispatchAuthorization.model_validate(raw)
         if authorization.dispatch_expires_at <= now:
             if version["version_id"] == scope.version_id:
                 raise ProviderDispatchDenied("managed provider dispatch quote expired")
@@ -434,8 +446,8 @@ def _require_application_on(
         )
         if (
             row["delivery_state"] != "accepted"
-            or authorization is None
-            or authorization.dispatch_expires_at <= now
+            or (authorization is None and row["v4_measurement"] is not None)
+            or (authorization is not None and authorization.dispatch_expires_at <= now)
             or row["provider_cost_closed_at"] is not None
             or row["version_status"] in {"deleted", "failed"}
             or _has_outcome(connection=connection, measurement_id=row["measurement_id"])
@@ -447,6 +459,8 @@ def _require_application_on(
             raise ProviderDispatchDenied(
                 "managed application is outside an admitted quote"
             )
+        if authorization is None:
+            continue
         measurement = ManagedIngestMeasurementV4.model_validate(row["v4_measurement"])
         if authorization.measurement_digest != v4_receipt_digest(
             receipt=measurement
@@ -538,6 +552,7 @@ def dispatch_for_work(
         authorization=authorization,
         tariffs=tuple(SupplierTariff.model_validate(item) for item in (tariffs or ())),
         dispatch_profile=dispatch_profile,
+        chargeable=source["chargeable"],
     )
 
 
@@ -677,6 +692,29 @@ def bind_projection_facts_on(
             "managed": isinstance(current_provider_dispatch(), ManagedProviderDispatch),
         },
     )
+
+
+def register_reused_projection_dependencies_on(
+    *, connection: Connection, parameters: dict[str, Any]
+) -> None:
+    """Follow both the reused receipt and the current revisions it changed."""
+    coordinates = (
+        connection.execute(_REUSED_PROJECTION_FACTS, parameters).mappings().all()
+    )
+    if not coordinates:
+        return
+    deployment_id = parameters["deployment_id"]
+    for key in fact_projection_lock_keys(
+        deployment_id=deployment_id,
+        relation_ids=tuple(
+            row["fact_id"] for row in coordinates if row["output_kind"] == "relation"
+        ),
+        observation_ids=tuple(
+            row["fact_id"] for row in coordinates if row["output_kind"] == "observation"
+        ),
+    ):
+        connection.execute(_LOCK_FACT_PROJECTION, {"key": key})
+    connection.execute(_BIND_REUSED_PROJECTIONS, parameters)
 
 
 def managed_projection_statuses_on(
@@ -966,11 +1004,12 @@ _APPLICATION_VERSIONS = text("""
     ORDER BY version_id
 """)
 _BIND_PROJECTION = text("""
-    INSERT INTO managed_provider_projection_sources (application_id, measurement_id, chargeable)
-    SELECT :application_id, m.measurement_id, :chargeable
+    INSERT INTO managed_provider_projection_sources
+        (application_id, measurement_id, chargeable, original_member)
+    SELECT :application_id, m.measurement_id, :chargeable AND m.provider_cost_tariffs IS NOT NULL, true
     FROM managed_ingest_measurements m
     WHERE m.deployment_id=:deployment_id AND m.version_id=ANY(:version_ids)
-      AND m.delivery_state='accepted' AND m.provider_cost_tariffs IS NOT NULL
+      AND m.delivery_state='accepted'
       AND NOT EXISTS (
           SELECT 1 FROM managed_ingest_outcomes outcome WHERE outcome.measurement_id=m.measurement_id
       )
@@ -985,8 +1024,9 @@ _HAS_PROJECTION_CUSTODY = text("""
 """)
 _LOCK_FACT_PROJECTION = text("SELECT pg_advisory_xact_lock(hashtextextended(:key, 0))")
 _INHERIT_PROJECTION_PREREQUISITES = text("""
-    INSERT INTO managed_provider_projection_sources (application_id, measurement_id, chargeable)
-    SELECT DISTINCT :application_id, previous.measurement_id, false
+    INSERT INTO managed_provider_projection_sources
+        (application_id, measurement_id, chargeable, original_member)
+    SELECT DISTINCT :application_id, previous.measurement_id, false, false
     FROM managed_provider_projection_facts revision
     JOIN managed_provider_projection_sources previous USING (application_id)
     JOIN processing_state work
@@ -995,6 +1035,37 @@ _INHERIT_PROJECTION_PREREQUISITES = text("""
     WHERE revision.deployment_id=:deployment_id AND revision.kind=:kind
       AND revision.fact_id=ANY(:fact_ids)
       AND work.status NOT IN ('succeeded','skipped','dead_letter')
+    ON CONFLICT (application_id, measurement_id) DO NOTHING
+""")
+_REUSED_PROJECTION_FACTS_SQL = """
+    SELECT app.application_id, app.output_kind, CAST(changed.fact_id AS uuid) AS fact_id,
+           m.measurement_id
+    FROM normalize_observation_staging staged
+    JOIN fact_applications app USING (deployment_id, application_id)
+    JOIN managed_ingest_measurements m USING (deployment_id, version_id)
+    CROSS JOIN LATERAL jsonb_array_elements_text(app.result->'changed_fact_ids') changed(fact_id)
+    WHERE staged.deployment_id=:deployment_id AND staged.version_id=:version_id
+      AND staged.normalizer_version=:normalizer_version AND app.applied_at IS NOT NULL
+      AND m.provider_cost_tariffs IS NOT NULL AND m.provider_cost_closed_at IS NULL
+"""
+_REUSED_PROJECTION_FACTS = text(_REUSED_PROJECTION_FACTS_SQL)
+_BIND_REUSED_PROJECTIONS = text(f"""
+    WITH reused AS ({_REUSED_PROJECTION_FACTS_SQL}),
+    dependencies AS (
+        SELECT reused.application_id, reused.measurement_id
+        FROM reused WHERE EXISTS (
+            SELECT 1 FROM managed_provider_projection_sources source
+            WHERE source.application_id=reused.application_id
+        )
+        UNION
+        SELECT current.application_id, reused.measurement_id
+        FROM reused
+        JOIN managed_provider_projection_facts current ON current.deployment_id=:deployment_id
+          AND current.kind=reused.output_kind AND current.fact_id=reused.fact_id
+    )
+    INSERT INTO managed_provider_projection_sources
+        (application_id, measurement_id, chargeable, original_member)
+    SELECT application_id, measurement_id, false, false FROM dependencies
     ON CONFLICT (application_id, measurement_id) DO NOTHING
 """)
 _VERSION_PROJECTION_STATES = text("""
@@ -1074,16 +1145,32 @@ _SOURCE = text("""
         WHERE :target_kind = 'entity' AND :stage = 'adjudicate_observations'
           AND u.deployment_id = :deployment_id AND u.unit_id = :target_id
         UNION
-        SELECT m.version_id
-        FROM managed_provider_projection_sources projected
-        JOIN managed_ingest_measurements m USING (measurement_id)
-        WHERE :target_kind = 'fact_application' AND :stage = 'label_relation'
-          AND m.deployment_id = :deployment_id AND projected.application_id = :target_id
-          AND projected.chargeable
+        SELECT projection.version_id FROM LATERAL (
+          SELECT m.version_id
+          FROM managed_provider_projection_sources projected
+          JOIN managed_ingest_measurements m USING (measurement_id)
+          JOIN document_versions v USING (deployment_id, version_id)
+          LEFT JOIN managed_ingest_outcomes outcome USING (measurement_id)
+          WHERE :target_kind = 'fact_application' AND :stage = 'label_relation'
+            AND m.deployment_id = :deployment_id AND projected.application_id = :target_id
+            AND m.provider_cost_tariffs IS NOT NULL
+          ORDER BY (m.delivery_state='accepted' AND m.provider_cost_closed_at IS NULL
+                    AND v.status NOT IN ('failed','deleted')
+                    AND outcome.outcome IS DISTINCT FROM 'failed'
+                    AND COALESCE(CAST(m.v4_dispatch_authorization->>'dispatch_expires_at' AS timestamptz),
+                                 '-infinity') > clock_timestamp()) DESC,
+                   projected.chargeable DESC, m.version_id
+          LIMIT 1
+        ) projection
     )
     SELECT owned.version_id, m.measurement_id, m.v4_measurement, m.v4_dispatch_authorization,
            m.provider_cost_tariffs, m.delivery_state, m.provider_cost_closed_at,
            m.provider_dispatch_profile,
+           CASE WHEN :target_kind='fact_application' THEN EXISTS (
+               SELECT 1 FROM managed_provider_projection_sources projected
+               WHERE projected.measurement_id=m.measurement_id
+                 AND projected.application_id=:target_id AND projected.chargeable
+           ) ELSE true END AS chargeable,
            o.outcome, clock_timestamp() AS checked_at,
            v.status::text AS version_status,
            representation.route AS representation_route,
