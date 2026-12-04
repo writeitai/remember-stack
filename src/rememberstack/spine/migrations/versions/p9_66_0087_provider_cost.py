@@ -107,6 +107,8 @@ def upgrade() -> None:
         FOREIGN KEY (deployment_id, application_id)
           REFERENCES fact_applications (deployment_id, application_id) ON DELETE CASCADE
       );
+      CREATE INDEX ix_managed_provider_projection_facts_application
+        ON managed_provider_projection_facts (deployment_id, application_id);
       CREATE TABLE managed_provider_projection_reuse (
         deployment_id uuid NOT NULL,
         kind text NOT NULL CHECK (kind IN ('relation', 'observation')),
