@@ -4,9 +4,9 @@
 `93b08b8d`.** The November ledger already attributes the largest line
 item. Relation normalization consumed USD 0.695 of USD 1.738 on the 16
 versions with successful billing outcomes. Extraction and grounding used
-USD 0.518. The model-level total hid both because they use the same
-generation model. This historical split identifies where to look for
-savings while the December comparison is being measured.
+USD 0.518. Both use the same generation model. The same two stages led in
+December's first-attempt sample of two short Markdown files, at 46% and
+35% of their version-attributed provider cost.
 [November cohort and billing outcomes][november].
 
 ## How to attribute a call
@@ -61,20 +61,62 @@ terminal billing failure. The November worker and connection-pool incident
 makes it unsuitable for estimating normal unbilled work.
 [Incident and billing reconciliation][november].
 
-## December 4 sandbox cohort
+## December 4 sandbox method
 
 The shared runtime reported RememberStack `v0.22.14` at commit
-`a14889fa5af96f3b3b7cf7962108c9b4459325ed`. The shipped runtime code matches
-RememberStack main at `0b8de4c84` under `src/rememberstack`. Main added
-calibration, release automation and their tests after the tag. The live
-adjudication binding was Jev, text generation GPT-6 Luna, and embeddings
-Qwen3 Embedding 8B. [Release][release], [shared-runtime deploy][deploy].
+`a14889fa5af96f3b3b7cf7962108c9b4459325ed`. Its engine source under
+`src/rememberstack` matches RememberStack main at `0b8de4c84`. That main
+revision adds calibration, release automation and their tests after the
+tag. The live bindings were Jev for adjudication, GPT-6 Luna for text
+generation and Qwen3 Embedding 8B for embeddings. Claims and facts were
+enabled. [Release][release], [shared-runtime deploy][deploy].
 
-The first synthetic fixture, a 660-byte Markdown terminal handover, was
-accepted by the public upload API at 11:30:52 UTC. Its meter delivery
-subsequently parked with `control_plane_unavailable` before conversion.
-The initial checkpoint found zero provider calls for this fixture. The
-remaining uploads are held while the original receipt is checked.
+The existing WriteIt.ai sandbox Project received four synthetic Markdown
+documents and one edit through the normal upload API. The edit changed
+one inspection day in a six-section register. It used the same lineage,
+file name and title after the original completed its processing and
+billing outcome. The 124-token handover used two admission deliveries
+after a transient control-plane error, before any provider work. Two
+fact-label jobs for the original register retried after contention
+refreshing an entity profile. The two compact fixtures give the
+first-attempt baseline. The handover and the register lineage also show
+the costs of a broader input and an edit.
+
+Count source tokens by reading each full UTF-8 fixture, normalizing Unicode
+whitespace and applying the bundled D123 `o200k_base` tokenizer. Use
+the original length of each version, including the complete revised
+register, as the denominator. The live sandbox posts legacy v3
+character-based rated usage. Verify its actual charge separately on the
+control plane by joining the outcome and rated usage on measurement ID.
+The source-token ratios can inform a D127 cost-based quote. That path
+requires a closed per-source attestation, with shared processing handled
+as operator cost. [Tokenizer][tokens], [D127 cost evidence][cost-evidence].
+
+### First-attempt sample
+
+The atelier equipment record (84 source tokens) and the observatory signal
+log (76) passed admission on the first delivery. Both reached full
+pipeline readiness and have accepted successful outcomes and positive
+control-plane processing charges. No provider call on either version has
+a non-success outcome or a metered retry. Across 160 normalized source
+tokens, their version-attributed provider cost is USD 0.008355.
+
+| Stage | Calls | Native input | Native output | Provider USD | USD / million source tokens |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Relation normalization | 12 | 21,930 | 2,271 | 0.003876 | 24.225 |
+| Extraction and grounding | 4 | 12,921 | 2,638 | 0.002933 | 18.331 |
+| Entity recognition | 11 | 5,925 | 926 | 0.001056 | 6.600 |
+| Conversion and structure | 4 | 1,568 | 298 | 0.000306 | 1.913 |
+| Adjudication and supersession | 2 | 3,913 | 232 | 0.000165 | 1.031 |
+| Profile refresh | 16 | 1,377 | 0 | 0.000015 | 0.094 |
+| Embeddings outside profile refresh | 17 | 556 | 0 | 0.000004 | 0.025 |
+| Relation labelling | 0 | 0 | 0 | 0 | 0 |
+| **Total attributed to the two versions** | **66** | **48,190** | **6,365** | **0.008355** | **52.219** |
+
+Failed or uncharged versions account for 0% of the two documents'
+recorded spend. Periodic identity convergence ran at deployment scope,
+where a pair can span existing and newly created entities. The
+whole-window readback below accounts for this operator spend.
 
 [november]: https://github.com/writeitai/ultimate-memory-cloud/blob/d904017a2/design/analysis/paid-processing-margin-qualification-2026-12-03.markdown
 [ledger]: ../../src/rememberstack/spine/migrations/versions/p0_02_0002_infrastructure_registries.py
@@ -83,3 +125,5 @@ remaining uploads are held while the original receipt is checked.
 [convergence]: ../../src/rememberstack/workers/identity_convergence.py
 [release]: https://github.com/writeitai/remember-stack/releases/tag/v0.22.14
 [deploy]: https://github.com/writeitai/ultimate-memory-cloud/actions/runs/47321269321/job/145007438785
+[tokens]: ../../src/rememberstack/core/managed_tokens.py
+[cost-evidence]: https://github.com/writeitai/ultimate-memory-cloud/blob/d904017a2/design/designs/project-metered-billing.md#provider-cost-evidence
