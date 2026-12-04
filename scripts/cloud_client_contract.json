@@ -29,5 +29,5 @@
     "POST /v1/orgs/{org_id}/projects/{project_id}/processing-quotes/{quote_id}/continue": "4acfb535e2c02dbe1bce4581fc65203a150ea520b669f985f9027c0134f9e1c8",
     "PUT /v1/orgs/{org_id}/projects/{project_id}/spend-cap": "3a4ba92ef730b1ce7c8ae07093d444a8422502e9d2442aecaf89b9d24c7ea279"
   },
-  "umc_revision": "1ca17e17fc84de8987b411da59a80ac2bfeeade9"
+  "umc_revision": "a465760c54d035cc11c28541182303b6ec34523b"
 }
