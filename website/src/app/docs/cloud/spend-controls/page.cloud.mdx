@@ -7,9 +7,9 @@ export const metadata = {
 
 <AppliesTo products={["remember.dev"]} />
 
-remember.dev cannot spend more than you have paid for. On top of that you
-can set how much it may spend in a month, for the whole organisation and
-for each project. When a limit is reached, chargeable work and reads stop
+Spending is limited to the organisation’s available Credits, which can
+include promotional start Credits. You can also set a monthly cap for the
+organisation and for each Project. When a limit is reached, chargeable work and reads stop
 before they start; nothing is billed beyond your balance or a cap.
 
 ## The organisation's monthly cap
@@ -117,7 +117,10 @@ raise the limit, processing continues.
 
 **Storage coverage.** Setup and continued service require funding for the
 Project's maximum chargeable storage for the covered part of each UTC day.
-If the balance or a cap cannot cover the required hold, the Project is parked:
+The first verified paid purchase ends the pre-purchase storage allowance.
+remember.dev checks the wallet and caps again for the remaining part of that
+UTC day at the full storage rate. If the balance or a cap cannot cover the
+required hold, the Project is parked:
 
 - no new work starts: new documents wait unprocessed, and nothing fails;
 - every memory read stops too, including the document list, with `423`;
