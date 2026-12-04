@@ -1398,9 +1398,9 @@ def test_read_totals_include_a_billed_attempt_with_unusable_output() -> None:
 
 @pytest.mark.parametrize("status", [402, 503])
 @pytest.mark.parametrize("fallback", [False, True])
-@pytest.mark.parametrize("wrapped", [False, True])
+@pytest.mark.parametrize("usage_location", ["inline", "wrapped", "conflicting"])
 def test_billed_embedding_error_with_large_unused_integer_is_never_retried(
-    status: int, fallback: bool, wrapped: bool, monkeypatch: pytest.MonkeyPatch
+    status: int, fallback: bool, usage_location: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setattr("rememberstack.adapters.openrouter.time.sleep", lambda _: None)
     models: list[str] = []
@@ -1418,10 +1418,12 @@ def test_billed_embedding_error_with_large_unused_integer_is_never_retried(
                 "model": model,
                 "error": {"code": status, "metadata": metadata},
             }
-            if wrapped:
-                metadata["raw"] = {"usage": usage}
-            else:
+            if usage_location != "inline":
+                metadata["raw"] = {"error": {"usage": usage}}
+            if usage_location == "inline":
                 envelope["usage"] = usage
+            if usage_location == "conflicting":
+                envelope["usage"] = {"prompt_tokens": 5, "cost": "0"}
             body = json.dumps(envelope).encode()
             return httpx.Response(
                 status, content=body[:-1] + b', "ignored": ' + b"9" * 5000 + b"}"
@@ -1452,9 +1454,9 @@ def test_billed_embedding_error_with_large_unused_integer_is_never_retried(
         assert models == ["first", "backup"]
         _assert_read_wire(
             requests[-1],
-            embedding="0.002" if wrapped else "0.003",
-            tokens=7 if wrapped else 12,
-            aggregate=None if wrapped else "0.003",
+            embedding="0.003" if usage_location == "inline" else "0.002",
+            tokens=7 if usage_location == "wrapped" else 12,
+            aggregate="0.003" if usage_location == "inline" else None,
         )
     else:
         assert response.status_code == 503

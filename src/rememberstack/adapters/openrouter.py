@@ -1252,6 +1252,7 @@ class OpenRouterModelProvider:
         ambiguous_identity = isinstance(body, ProviderJsonFields) and body.ambiguous(
             "id"
         )
+        wrapped_charge = read_call is not None and _wrapped_provider_charge(body)
         if (
             not ambiguous_identity
             and not _ambiguous_unbilled_evidence(body)
@@ -1259,7 +1260,7 @@ class OpenRouterModelProvider:
         ):
             if call is not None:
                 call.unbilled()
-            if read_call is not None and not _wrapped_provider_charge(body):
+            if read_call is not None and not wrapped_charge:
                 read_call.unbilled()
             return response
         native_id = (
@@ -1305,7 +1306,7 @@ class OpenRouterModelProvider:
             return response
         if call is not None and native_id is not None:
             call.record(native_id=native_id, cost_usd=usage.cost_usd)
-        if read_call is not None and attestable:
+        if read_call is not None and attestable and not wrapped_charge:
             read_call.record(cost_usd=usage.cost_usd)
         if read_embedding:
             # Paid attempts count even if the response's vector is unusable
@@ -1434,9 +1435,13 @@ def _wrapped_provider_error(metadata: dict[str, Any]) -> dict[str, Any] | None:
 
 def _wrapped_provider_charge(body: dict[str, Any]) -> bool:
     """Keep contradictory upstream evidence out of no-charge and retry decisions."""
+    if isinstance(body, ProviderJsonFields) and body.ambiguous("error"):
+        return True
     error = body.get("error")
     if not isinstance(error, dict):
         return False
+    if isinstance(error, ProviderJsonFields) and error.ambiguous("metadata"):
+        return True
     metadata = error.get("metadata")
     if isinstance(metadata, ProviderJsonFields) and metadata.ambiguous("raw"):
         return True
@@ -1564,7 +1569,7 @@ def _in_flight_budget_retry_after(
         or body.ambiguous("usage", "choices", "data")
         or body.get("usage") is not None
         or "choices" in body
-        or ("data" in body and body["data"] != [])
+        or body.get("data") not in (None, [])
         or _ambiguous_unbilled_evidence(body)
         or _wrapped_provider_charge(body)
     ):
@@ -1640,7 +1645,7 @@ def _is_unbilled_capacity_response(
         _ambiguous_unbilled_evidence(body)
         or "usage" in body
         or "choices" in body
-        or ("data" in body and body["data"] != [])
+        or body.get("data") not in (None, [])
     ):
         return False
     error = body.get("error")
@@ -1750,7 +1755,7 @@ def _retryable_upstream_error(
     if body is not None and (
         body.ambiguous("usage", "choices", "data")
         or "choices" in body
-        or ("data" in body and body["data"] != [])
+        or body.get("data") not in (None, [])
         or ("usage" in body and (not hosted_error_only or body["usage"] is not None))
         or ("id" in body and not hosted_error_only)
     ):

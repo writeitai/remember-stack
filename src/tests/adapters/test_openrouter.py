@@ -3202,6 +3202,7 @@ def test_d162_upstream_size_rejection_takes_precedence(
         "upstream_output",
         "upstream_usage_503",
         "upstream_output_503",
+        "upstream_duplicate_metadata_503",
     ],
 )
 def test_d162_large_unused_integer_preserves_typed_input_rejection(
@@ -3227,6 +3228,14 @@ def test_d162_large_unused_integer_preserves_typed_input_rejection(
     if evidence == "invalid_cost":
         envelope["usage"] = {"prompt_tokens": 4, "cost": "fixture_cost"}
     body = json.dumps(envelope)
+    if evidence == "upstream_duplicate_metadata_503":
+        body = (
+            '{"error":{"code":503,'
+            '"metadata":{"raw":{"usage":{"cost":"0.01"}}},'
+            '"metadata":{"error_type":"provider_unavailable","raw":'
+            + json.dumps(upstream)
+            + "}}}"
+        )
     if evidence == "invalid_cost":
         body = body.replace('"fixture_cost"', oversize)
     if evidence == "invalid_tokens":
@@ -3275,17 +3284,24 @@ def test_d162_large_unused_integer_preserves_typed_input_rejection(
 
 
 @pytest.mark.parametrize(
-    ("status", "error", "empty_usage"),
+    ("status", "error", "empty_usage", "vectors"),
     [
-        (200, {"code": 503}, {"usage": None}),
-        (503, {"metadata": {"error_type": "provider_unavailable"}}, {}),
-        (402, {"metadata": {"reason": "in_flight_budget_exhausted"}}, {"usage": None}),
+        (200, {"code": 503}, {"usage": None}, []),
+        (503, {"metadata": {"error_type": "provider_unavailable"}}, {}, []),
+        (503, {"metadata": {"error_type": "provider_unavailable"}}, {}, None),
+        (
+            402,
+            {"metadata": {"reason": "in_flight_budget_exhausted"}},
+            {"usage": None},
+            [],
+        ),
     ],
 )
 def test_hosted_embedding_retries_empty_transient_response(
     status: int,
     error: dict[str, object],
     empty_usage: dict[str, object],
+    vectors: list[object] | None,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     waits: list[float] = []
@@ -3302,7 +3318,7 @@ def test_hosted_embedding_retries_empty_transient_response(
         side_effect=[
             httpx.Response(
                 status,
-                json={"id": "fixture", "error": error, "data": [], **empty_usage},
+                json={"id": "fixture", "error": error, "data": vectors, **empty_usage},
                 headers={"Retry-After": "1"},
             ),
             httpx.Response(
