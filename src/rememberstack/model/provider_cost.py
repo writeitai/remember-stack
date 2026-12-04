@@ -76,7 +76,7 @@ class ProviderDispatchScope(Protocol):
 
     def issue(
         self, *, provider: str, model: str, unit: str | None
-    ) -> IssuedProviderCall:
+    ) -> IssuedProviderCall | None:
         """Refuse dispatch if source, tariff, attempt or quote cannot be bound."""
         ...
 
@@ -111,6 +111,11 @@ def issue_provider_call(
 def has_provider_dispatch_scope() -> bool:
     """Whether the current worker attempt has commercial dispatch custody."""
     return _dispatch_scope.get() is not None
+
+
+def current_provider_dispatch() -> ProviderDispatchScope | None:
+    """Return the guard bound to this worker attempt."""
+    return _dispatch_scope.get()
 
 
 @contextmanager

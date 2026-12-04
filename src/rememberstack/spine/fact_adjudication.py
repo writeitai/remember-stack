@@ -32,8 +32,6 @@ from rememberstack.model.fact_application import FactApplicationDecision
 from rememberstack.model.fact_application import FactReference
 from rememberstack.model.fact_application import NewFact
 from rememberstack.model.fact_windows import FactWindow
-from rememberstack.model.provider_cost import attribute_provider_source
-from rememberstack.model.provider_cost import has_provider_dispatch_scope
 from rememberstack.ports.cost_meter import CostMeterPort
 from rememberstack.ports.model_provider import ModelProviderPort
 from rememberstack.ports.systemone import SystemOnePort
@@ -49,7 +47,8 @@ from rememberstack.spine.period_adjudication import share_period_fence_on
 from rememberstack.spine.period_adjudication import store_period_bases_on
 from rememberstack.spine.period_adjudication import verified_period_bases_on
 from rememberstack.spine.period_adjudication import watch_periods_on
-from rememberstack.spine.provider_cost import application_source_on
+from rememberstack.spine.provider_cost import attribute_application
+from rememberstack.spine.provider_cost import require_application_authority_on
 
 _logger = logging.getLogger(__name__)
 
@@ -316,7 +315,7 @@ class FactAdjudicator:
                     if self._settings.engine == "jev"
                     else self._adjudicate_prompt
                 )
-                with attribute_provider_source(version_id=prepared.billable_version_id):
+                with attribute_application(application_id=prepared.application_id):
                     decision = adjudicate(
                         prepared=prepared,
                         presentation=presentation,
@@ -720,15 +719,6 @@ class FactAdjudicator:
                 .mappings()
                 .one()
             )
-            billable_version_id = (
-                application_source_on(
-                    connection=connection,
-                    deployment_id=deployment_id,
-                    application_id=app["application_id"],
-                )
-                if has_provider_dispatch_scope()
-                else None
-            )
             if current["attempt_id"] is not None and current["input_hash"] == digest:
                 return PreparedApplication(
                     application_id=app["application_id"],
@@ -738,7 +728,6 @@ class FactAdjudicator:
                     decision=FactApplicationDecision.model_validate(current["decision"])
                     if current["decision"]
                     else None,
-                    billable_version_id=billable_version_id,
                 )
             attempt_id = uuid4()
             # With no candidate facts there is nothing to compare: the only valid
@@ -772,7 +761,6 @@ class FactAdjudicator:
                 input_hash=digest,
                 inputs=json.loads(canonical_json(snapshot)),
                 decision=decision,
-                billable_version_id=billable_version_id,
             )
 
     def apply(
@@ -836,6 +824,9 @@ class FactAdjudicator:
                 return None
             if app["decision"] is None:
                 return None
+            require_application_authority_on(
+                connection=connection, application_id=application_id
+            )
             # D140 §8.2: from the final input validation through commit, no
             # lineage fan-out can read stored period bases (they would be stale)
             share_period_fence_on(connection=connection, deployment_id=deployment_id)

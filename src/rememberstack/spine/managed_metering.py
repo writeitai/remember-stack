@@ -10,6 +10,7 @@ acknowledged.
 from __future__ import annotations
 
 import base64
+from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import datetime
 from datetime import timedelta
@@ -46,9 +47,8 @@ from rememberstack.model.metering import OutcomeReceipt
 from rememberstack.model.metering import ProviderCostAttestation
 from rememberstack.model.processing_layers import profile_layers
 from rememberstack.ports.metering import MeterReceiptPort
-from rememberstack.ports.metering import ProviderCostReceiptPort
 from rememberstack.spine.processing_layers import layer_configuration_on
-from rememberstack.spine.provider_cost import provider_projections_on
+from rememberstack.spine.provider_cost import close_ready_provider_costs
 from rememberstack.spine.provider_cost import seal_provider_cost_on
 from rememberstack.spine.readiness import PipelineReadinessCatalog
 from rememberstack.spine.work_ledger import release_admission_on
@@ -108,6 +108,7 @@ def record_managed_measurement_on(
         "measurement_algorithm_version": draft.measurement_algorithm_version,
         "processing_profile_id": draft.processing_profile_id,
         "measured_at": draft.measured_at,
+        "provider_dispatch_profile": draft.provider_dispatch_profile,
         "provider_cost_tariffs": (
             json.dumps(
                 [
@@ -184,13 +185,13 @@ class ManagedMeterCatalog:
         engine: Engine,
         receipts: MeterReceiptPort,
         readiness: PipelineReadinessCatalog,
-        cost_receipts: ProviderCostReceiptPort | None = None,
+        deliver_provider_cost: Callable[[ProviderCostAttestation], None] | None = None,
     ) -> None:
         """Bind the spine, control-plane adapter, and exact profile readiness."""
         self._engine = engine
         self._receipts = receipts
         self._readiness = readiness
-        self._cost_receipts = cost_receipts
+        self._deliver_cost = deliver_provider_cost
 
     def drain_once(self, *, limit: int = 100) -> MeterDrainResult:
         """Run one bounded measurement, terminalization, and outcome replay pass."""
@@ -199,6 +200,8 @@ class ManagedMeterCatalog:
         accepted, parked = self._deliver_measurements(limit=limit)
         created = self._materialize_outcomes(limit=limit)
         outcomes = self._deliver_outcomes(limit=limit)
+        if self._deliver_cost is not None:
+            close_ready_provider_costs(engine=self._engine, limit=limit)
         return MeterDrainResult(
             measurements_accepted=accepted,
             measurements_parked=parked,
@@ -411,18 +414,6 @@ class ManagedMeterCatalog:
                     reason_code = "pipeline_terminal_failure"
                     sequence = None
                 elif version.ready:
-                    if row["provider_cost_enabled"]:
-                        with self._engine.connect() as connection:
-                            projections = provider_projections_on(
-                                connection=connection,
-                                deployment_id=deployment_id,
-                                measurement_id=row["measurement_id"],
-                            )
-                        if projections == "pending":
-                            self._record_outcome_check_retry(
-                                measurement_id=row["measurement_id"]
-                            )
-                            continue
                     outcome = "succeeded"
                     completed_at = max(
                         stage.finished_at
@@ -563,8 +554,8 @@ class ManagedMeterCatalog:
 
     def _deliver_provider_costs(self, *, limit: int) -> int:
         """Only send proofs whose ordinary v4 outcomes are already acknowledged."""
-        receipts = self._cost_receipts
-        if receipts is None:
+        deliver = self._deliver_cost
+        if deliver is None:
             return 0
         with self._engine.connect() as connection:
             rows = (
@@ -577,10 +568,15 @@ class ManagedMeterCatalog:
             measurement_id = row["measurement_id"]
             state = "accepted"
             try:
-                receipts.acknowledge_provider_cost(
-                    evidence=ProviderCostAttestation.model_validate_json(
-                        bytes(row["body"])
-                    )
+                deliver(ProviderCostAttestation.model_validate_json(bytes(row["body"])))
+            except MeterReceiptUnauthorized:
+                state = "retry"
+                _logger.error(
+                    "managed provider cost proof credential refused",
+                    extra={
+                        "measurement_id": str(measurement_id),
+                        "error_code": "meter_receipt_unauthorized",
+                    },
                 )
             except MeterReceiptConflict:
                 state = "rejected"
@@ -591,7 +587,7 @@ class ManagedMeterCatalog:
                         "error_code": "provider_cost_proof_rejected",
                     },
                 )
-            except MeterReceiptUnavailable:
+            except MeterReceiptUnavailable:  # error-contract: expected retry
                 state = "retry"
                 _logger.warning(
                     "managed provider cost proof deferred",
@@ -782,7 +778,8 @@ _INSERT_MEASUREMENT = text(
       org_id, project_id, opaque_lineage_id, opaque_source_version_id,
       format_family, cost_class, native_quantity, unit, canonical_source_bytes,
       classifier_version, measurement_algorithm_version, processing_profile_id,
-      measured_at, convert_component_version, lane, v4_measurement, provider_cost_tariffs
+      measured_at, convert_component_version, lane, v4_measurement, provider_cost_tariffs,
+      provider_dispatch_profile
     ) VALUES (
       :measurement_id, :deployment_id, :doc_id, :version_id, :ingest_attempt_id,
       :org_id, :project_id, :opaque_lineage_id, :opaque_source_version_id,
@@ -790,7 +787,7 @@ _INSERT_MEASUREMENT = text(
       :canonical_source_bytes, :classifier_version,
       :measurement_algorithm_version, :processing_profile_id, :measured_at,
       :convert_component_version, CAST(:lane AS processing_lane), CAST(:v4_measurement AS jsonb),
-      CAST(:provider_cost_tariffs AS jsonb)
+      CAST(:provider_cost_tariffs AS jsonb), :provider_dispatch_profile
     )
     ON CONFLICT (deployment_id, version_id) DO NOTHING
     """
@@ -907,7 +904,7 @@ _QUARANTINE_MEASUREMENT = text(
 _AWAITING_OUTCOMES = text(
     """
     SELECT m.measurement_id, m.deployment_id, m.version_id,
-           m.processing_profile_id, m.provider_cost_tariffs IS NOT NULL AS provider_cost_enabled,
+           m.processing_profile_id,
            COALESCE(v.status::text, 'deleted') AS version_status
     FROM managed_ingest_measurements m
     LEFT JOIN document_versions v ON v.version_id = m.version_id

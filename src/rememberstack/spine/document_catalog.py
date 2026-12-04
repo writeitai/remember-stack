@@ -99,6 +99,32 @@ class DocumentCatalog:
                 connection=connection, version_id=version_id
             )
 
+    def has_v4_conversion(
+        self, *, measurement: ManagedIngestMeasurementV4, version_id: UUID
+    ) -> bool:
+        """Check committed token/page completeness before re-chaining a reading."""
+        with self._engine.connect() as connection:
+            row = (
+                connection.execute(
+                    text("""
+                    SELECT v4_final_tokens, v4_completed_pages
+                    FROM managed_ingest_measurements
+                    WHERE measurement_id = :measurement_id AND version_id = :version_id
+                      AND delivery_state = 'accepted'
+                """),
+                    {
+                        "measurement_id": measurement.measurement_id,
+                        "version_id": version_id,
+                    },
+                )
+                .mappings()
+                .one_or_none()
+            )
+        return row is not None and measurement.matches_conversion(
+            final_tokens=row["v4_final_tokens"],
+            completed_pages=row["v4_completed_pages"],
+        )
+
     def record_measurement(
         self,
         *,

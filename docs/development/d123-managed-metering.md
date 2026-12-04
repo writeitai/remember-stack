@@ -121,6 +121,13 @@ local measurement retains the full tariff operands. Record the qualified
 profile and tariffs with the control-plane catalog before admitting paid
 sources. Drain prior producers before changing the fleet settings.
 
+The processing profile also pins the workers' model, routing, request limits,
+retry and component settings. A worker with different settings cannot issue
+provider work for the earlier profile. The ordinary v4 outcome keeps its own
+readiness boundary. The cost ledger remains open for fact projection work
+already bound to that source, and the cost receipt is emitted after those
+attempts finish.
+
 A database slot is committed before each paid transport attempt. The slot
 retains the owning admission and lease attempt without the request content.
 A provider response can resolve it using reported USD or exact returned

@@ -10,7 +10,9 @@ from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from dataclasses import field
 from dataclasses import replace
+from decimal import Decimal
 from functools import partial
+import hashlib
 import json
 import logging
 from pathlib import Path
@@ -503,7 +505,7 @@ class SelfHostSettings(BaseSettings):
     def _parse_meter_pdf_token_profile(cls, value: object) -> object:
         """Decode only a supplied operator profile, including Compose env values."""
         if isinstance(value, str):
-            return json.loads(value) if value.strip() else None
+            return json.loads(value, parse_float=Decimal) if value.strip() else None
         return value
 
     @field_validator("meter_org_id", "meter_project_id", mode="before")
@@ -1688,7 +1690,54 @@ class SelfHostProfile:
             identity_key=self._settings.meter_identity_key,
             pdf_token_profile=self._settings.meter_pdf_token_profile,
             provider_cost_tariffs=self._settings.meter_supplier_tariffs,
+            provider_dispatch_profile=self._provider_dispatch_profile(),
         )
+
+    def _provider_dispatch_profile(self) -> str | None:
+        """Pin the non-secret paid request settings used by the composed workers."""
+        if self._settings.meter_supplier_tariffs is None:
+            return None
+        from rememberstack.adapters.converters.mistral_ocr import MistralOcrSettings
+        from rememberstack.spine import ObservationSettings
+        from rememberstack.workers import E1Settings
+        from rememberstack.workers import E2Settings
+        from rememberstack.workers import E3Settings
+        from rememberstack.workers import P1Settings
+        from rememberstack.workers import RoleSettings
+        from rememberstack.workers import SkeletonCheckSettings
+        from rememberstack.workers import StructurerSettings
+        from rememberstack.workers import SummarySettings
+
+        assert isinstance(self._model_provider, OpenRouterModelProvider)
+        settings = (
+            self._model_provider._settings,  # noqa: SLF001 - use the actual adapter binding
+            MistralOcrSettings(api_key=SecretStr("profile-fingerprint")),
+            self._systemone_settings,
+            self._fact_settings,
+            self._work_ledger_settings,
+            E1Settings(),
+            E2Settings(),
+            E3Settings(),
+            ObservationSettings(),
+            P1Settings(),
+            RoleSettings(),
+            SkeletonCheckSettings(),
+            StructurerSettings(),
+            SummarySettings(),
+        )
+        pins: dict[str, object] = {
+            type(binding).__name__: binding.model_dump(
+                mode="json", exclude={"api_key", "invalid_completion_capture_dir"}
+            )
+            for binding in settings
+            if binding is not None
+        }
+        pins["components"] = _expected_components()
+        return hashlib.sha256(
+            json.dumps(
+                pins, sort_keys=True, separators=(",", ":"), ensure_ascii=True
+            ).encode("ascii")
+        ).hexdigest()
 
     def meter_catalog(self):  # noqa: ANN202
         """Compose the durable local outbox with its authenticated CP adapter."""
@@ -1707,7 +1756,9 @@ class SelfHostProfile:
         return ManagedMeterCatalog(
             engine=self._engine,
             receipts=receipts,
-            cost_receipts=receipts,
+            deliver_provider_cost=lambda evidence: receipts.acknowledge_provider_cost(
+                evidence=evidence
+            ),
             readiness=PipelineReadinessCatalog(
                 engine=self._engine,
                 expected_components=_expected_components(),
@@ -1840,6 +1891,7 @@ class SelfHostProfile:
             if self._error_telemetry is None
             else FanoutTelemetry(sinks=(local_telemetry, self._error_telemetry))
         )
+        dispatch_profile = self._provider_dispatch_profile()
         return Worker(
             ledger=ledger,
             registry=registry,
@@ -1851,9 +1903,10 @@ class SelfHostProfile:
                         engine=self._engine,
                         work=work,
                         enabled=self._settings.meter_supplier_tariffs is not None,
+                        dispatch_profile=dispatch_profile,
                     )
                 )
-                if self._settings.meter_ingest_url is not None
+                if self._settings.meter_receipt_version == "v4"
                 else None
             ),
         )

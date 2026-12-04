@@ -411,6 +411,14 @@ class OpenRouterInvalidResponseError(
     """OpenRouter completed a generation without a schema-valid output."""
 
 
+class _AccountedCompletion(dict[str, Any]):
+    """Keep the original response fields and an already verified usage result."""
+
+    def __init__(self, *, body: dict[str, Any], usage: ProviderCallUsage) -> None:
+        super().__init__(body)
+        self.usage = usage
+
+
 class OpenRouterModelProvider:
     """Structured generations and embeddings over the OpenRouter HTTP API."""
 
@@ -945,6 +953,8 @@ class OpenRouterModelProvider:
         self, *, body: dict[str, Any], started_ns: int
     ) -> ProviderCallUsage:
         """Use inline accounting, or recover it by the existing generation id."""
+        if isinstance(body, _AccountedCompletion):
+            return body.usage
         try:
             return recover_completion_usage(
                 body=body, started_ns=started_ns, fetch_generation=self._get_generation
@@ -1225,7 +1235,7 @@ class OpenRouterModelProvider:
             return response
         if not isinstance(body, dict):
             return response
-        if _explicit_unbilled_rejection(response=response, body=body):
+        if explicit_unbilled_rejection(response=response, body=body):
             call.unbilled()
             return response
         native_id = body.get("id")
@@ -1240,6 +1250,8 @@ class OpenRouterModelProvider:
         else:
             return response
         call.record(native_id=native_id, cost_usd=usage.cost_usd)
+        if path == "/chat/completions" and response.is_success:
+            response.extensions["rememberstack.accounted_completion"] = usage
         return response
 
     def _get_generation(self, *, generation_id: str) -> dict[str, Any]:
@@ -1405,7 +1417,12 @@ def _success_body(
             provider_host=provider_host,
             status_code=response.status_code,
         )
-    return body
+    usage = response.extensions.get("rememberstack.accounted_completion")
+    return (
+        _AccountedCompletion(body=body, usage=usage)
+        if isinstance(usage, ProviderCallUsage)
+        else body
+    )
 
 
 def _in_flight_budget_retry_after(
@@ -1500,18 +1517,18 @@ def unbilled_capacity_rejection(*, response: httpx.Response) -> bool:
     return "id" not in body and response.status_code in (429, 503)
 
 
-def _explicit_unbilled_rejection(
+def explicit_unbilled_rejection(
     *, response: httpx.Response, body: dict[str, Any]
 ) -> bool:
     """A status alone cannot establish that an issued request incurred no cost."""
-    if any(key in body for key in ("usage", "choices", "data")):
+    if any(key in body for key in ("usage", "choices", "data", "answers")):
         return False
     error = body.get("error")
     if not isinstance(error, dict):
         return False
     metadata = error.get("metadata")
     if (
-        response.status_code == 402
+        (response.status_code == 402 or str(error.get("code")) == "402")
         and isinstance(metadata, dict)
         and metadata.get("reason") == "in_flight_budget_exhausted"
     ):

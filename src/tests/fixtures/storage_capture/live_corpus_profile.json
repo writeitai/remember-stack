@@ -543,13 +543,13 @@
           "purpose": "truth_provenance"
         }
       ],
-      "schema_profile_digest": "4bbb23f1a9fd25717ac074cfaa382b6d74c5f1b301ffc6cb6fbe2d16308be589",
-      "source_digest": "a4524e053d4d7166dcc8b7f95fff1318ec459f2a66dd594da635023f829c9518"
+      "schema_profile_digest": "178a18d3d4df2a4ae41fb95f6105ac0acf109a8417e6945c7e722006bb996233",
+      "source_digest": "e6d8ae479ff0da61f6a743242c37a0838c2e13fb2246236842ae7a90cddd8b20"
     },
     "contract": "rememberstack.managed_storage_profile.v1",
     "managed_runtime_source_digest": "6666666666666666666666666666666666666666666666666666666666666666",
     "mapping": {
-      "classification_digest": "653b87b7bd93da6429238880dd842a6b7eed16497efcc21bea96159aaed32a4d",
+      "classification_digest": "0e017054b5af440cf787698d58e9c3b1571020df4d65c01c1ed65d39221385bb",
       "contract": "rememberstack.storage_mapping.v1",
       "rules": [
         {
@@ -1213,33 +1213,33 @@
     "native": {
       "clock_error_us": "1000",
       "clock_profile_digest": "5555555555555555555555555555555555555555555555555555555555555555",
-      "profile_digest": "3d135cda1542d10eb1484dc63513b571de2373df6b8e23e99dd8218bcd536b9c",
+      "profile_digest": "cd350f109211cfcbae6f4bdad302aedd0e28e6abeea63f0809dc7dba369ecd2a",
       "release_margin_us": 500000,
-      "schema_digest": "3d810c8c50c93da4a966fd724f8c2e950a2a93659003637be32f8f28a5ce15cf",
-      "schema_profile_digest": "4bbb23f1a9fd25717ac074cfaa382b6d74c5f1b301ffc6cb6fbe2d16308be589",
-      "source_digest": "a4524e053d4d7166dcc8b7f95fff1318ec459f2a66dd594da635023f829c9518",
+      "schema_digest": "b59d87c0382f1916be2a170d2b8ce0469a018b67de226ea5716dcdf019172cc6",
+      "schema_profile_digest": "178a18d3d4df2a4ae41fb95f6105ac0acf109a8417e6945c7e722006bb996233",
+      "source_digest": "e6d8ae479ff0da61f6a743242c37a0838c2e13fb2246236842ae7a90cddd8b20",
       "view_lifetime_ms": 30000
     },
     "provider_clock_profile_digest": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
     "provider_profile_digest": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
   },
   "request": {
-    "classification_digest": "653b87b7bd93da6429238880dd842a6b7eed16497efcc21bea96159aaed32a4d",
+    "classification_digest": "0e017054b5af440cf787698d58e9c3b1571020df4d65c01c1ed65d39221385bb",
     "contract": "rememberstack.storage_capture_request.v1",
     "cut_at_unix_us": "1800000000000000",
     "deployment_id": "00000000000000000000000000000001",
-    "native_capture_profile_digest": "3d135cda1542d10eb1484dc63513b571de2373df6b8e23e99dd8218bcd536b9c",
-    "operator_mapping_digest": "bd04dc3ee91b7ca44638c3ccc99b3f53df488a46b9346854db06e2807e6b0561",
-    "schema_profile_digest": "4bbb23f1a9fd25717ac074cfaa382b6d74c5f1b301ffc6cb6fbe2d16308be589",
+    "native_capture_profile_digest": "cd350f109211cfcbae6f4bdad302aedd0e28e6abeea63f0809dc7dba369ecd2a",
+    "operator_mapping_digest": "658d9fd60d54b3c6413f979b01dfca889d72a25005fe03e098dc24ad42192754",
+    "schema_profile_digest": "178a18d3d4df2a4ae41fb95f6105ac0acf109a8417e6945c7e722006bb996233",
     "store_binding_digest": "50fe01daa1cae64852cf6628bcccaac1e966d1c7d7a190f425e05577bcde3fc7"
   },
   "schema": {
     "catalog": {
       "EXPECTED_CONSTRAINT_COUNTS": {
-        "c": 125,
-        "f": 155,
-        "n": 684,
-        "p": 90,
+        "c": 131,
+        "f": 159,
+        "n": 699,
+        "p": 94,
         "t": 7,
         "u": 40
       },
@@ -1783,7 +1783,7 @@
       "p9_63_0084_identity_convergence.py": "34379a69ea78345b05e79db2b747accafcc58b635a5e114aac9b2be0ffd2139b",
       "p9_64_0085_document_bindings_entity_index.py": "3aa5fb1914854d015e7ed94528cb58dfe30b916c2182ec409a69765a15202bdb",
       "p9_65_0086_key_mention_survivor.py": "a34cfdc548f4d64b88a3fd4d3a7b0788c44f74111c2e5c2c1333087a2d4c9851",
-      "p9_66_0087_provider_cost.py": "575e0c76b97ef3d50314f1fe91b9d2adee309156c3f4a8a7f932a6fb3b907ea4"
+      "p9_66_0087_provider_cost.py": "8a3a7f3ca5263dc347d9bc85b9056893c11f80e9aacd65902fe727f99aa5d59b"
     },
     "records": {
       "NativeCatalogAcquisition": {

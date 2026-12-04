@@ -39,7 +39,6 @@ class PreparedApplication:
     input_hash: str
     inputs: dict[str, Any]
     decision: FactApplicationDecision | None
-    billable_version_id: UUID | None = None
 
 
 def canonical_json(value: object) -> str:

@@ -1,5 +1,6 @@
 """The stock self-host profile exposes the complete implemented runtime shape."""
 
+from decimal import Decimal
 import json
 from pathlib import Path
 import re
@@ -276,6 +277,10 @@ def test_v4_composes_bounded_pdf_and_unread_media(
     monkeypatch.setenv(
         "REMEMBERSTACK_SELFHOST_METER_PDF_TOKEN_PROFILE", json.dumps(profile_limits)
     )
+    monkeypatch.setenv(
+        "REMEMBERSTACK_SELFHOST_METER_SUPPLIER_TARIFFS",
+        '[{"provider":"mistral_ocr","model":"test-ocr","unit":"page","usd_per_unit":0.123456789012345678}]',
+    )
     settings = SelfHostSettings.model_validate(
         {
             "deployment_id": uuid4(),
@@ -289,6 +294,10 @@ def test_v4_composes_bounded_pdf_and_unread_media(
                 "video/mp4": "card",
             },
         }
+    )
+    assert settings.meter_supplier_tariffs is not None
+    assert settings.meter_supplier_tariffs[0].usd_per_unit == Decimal(
+        "0.123456789012345678"
     )
     profile = object.__new__(SelfHostProfile)
     profile._settings = settings  # pyright: ignore[reportPrivateUsage]

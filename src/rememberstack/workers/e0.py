@@ -939,6 +939,33 @@ class ConvertHandler:
             self._catalog.mark_version_failed(version_id=source.version_id, error=error)
             raise NonRetryableHandlerError(error)
         cost_class = self._admission(work=work, source=source, converter=converter)
+        token_approval = (
+            self._catalog.accepted_token_measurement(version_id=source.version_id)
+            if self._meter_scope is not None
+            and converter.name not in FREE_ROUTES
+            and cost_class is None
+            else None
+        )
+        try:
+            if token_approval is not None:
+                self._require_v4_approval(
+                    source=source, converter=converter, approval=token_approval
+                )
+            elif self._token_profile is not None and cost_class is None:
+                if converter.name not in FREE_ROUTES:
+                    raise ConversionError("d123_legacy_admission_requires_drain")
+                if (
+                    self._catalog.measurement_state(version_id=source.version_id)
+                    is not None
+                ):
+                    raise ConversionError(
+                        "d123_paid_measurement_cannot_dispatch_as_card"
+                    )
+        except ConversionError as err:
+            self._catalog.mark_version_failed(
+                version_id=source.version_id, error=str(err)
+            )
+            raise NonRetryableHandlerError(str(err)) from err
         # A pre-upgrade attempt may have committed conversion before handoff.
         # Admission parking can refund the attempt, so replay by toolchain.
         existing = self._catalog.existing_representation(
@@ -951,6 +978,14 @@ class ConvertHandler:
             else (),
         )
         if existing is not None:
+            if token_approval is not None and not self._catalog.has_v4_conversion(
+                measurement=token_approval[0], version_id=source.version_id
+            ):
+                error = "d123_prior_conversion_unmeasured"
+                self._catalog.mark_version_failed(
+                    version_id=source.version_id, error=error
+                )
+                raise NonRetryableHandlerError(error)
             if cost_class == "doc-text":
                 if self._token_profile is not None:
                     error = "d123_prior_conversion_unmeasured"
@@ -971,13 +1006,6 @@ class ConvertHandler:
                 work=work, version_id=source.version_id, representation_id=existing
             )
         lane_meter = _ConvertLaneMeter(meter=meter, converter_name=converter.name)
-        token_approval = (
-            self._catalog.accepted_token_measurement(version_id=source.version_id)
-            if self._meter_scope is not None
-            and converter.name not in FREE_ROUTES
-            and cost_class is None
-            else None
-        )
         hints = FileHints(file_name=source.file_name, source_path=source.source_path)
         # D138/D147: an oversized file's card is metadata only, so its bytes
         # are never read, whatever the store.
@@ -996,24 +1024,6 @@ class ConvertHandler:
         )
         metering_evidence = None
         try:
-            if token_approval is not None:
-                self._require_v4_approval(
-                    source=source, converter=converter, approval=token_approval
-                )
-            if (
-                self._token_profile is not None
-                and converter.name not in FREE_ROUTES
-                and cost_class is None
-                and token_approval is None
-            ):
-                raise ConversionError("d123_legacy_admission_requires_drain")
-            if (
-                self._token_profile is not None
-                and converter.name in FREE_ROUTES
-                and self._catalog.measurement_state(version_id=source.version_id)
-                is not None
-            ):
-                raise ConversionError("d123_paid_measurement_cannot_dispatch_as_card")
             if unread:
                 assert isinstance(converter, CardConverter)
                 assert source.byte_size is not None
@@ -1443,6 +1453,9 @@ class ConvertHandler:
                 provider_cost_tariffs=scope.provider_cost_tariffs
                 if token_operands is not None
                 else None,
+                provider_dispatch_profile=scope.provider_dispatch_profile
+                if token_operands is not None
+                else None,
                 token_operands=token_operands,
             ),
             deployment_id=source.deployment_id,
@@ -1485,6 +1498,7 @@ class ConvertHandler:
             pins["supplier_tariff_digests"] = sorted(
                 tariff.digest for tariff in scope.provider_cost_tariffs
             )
+            pins["provider_dispatch_profile"] = scope.provider_dispatch_profile
         digest = hashlib.sha256(
             json.dumps(
                 pins, ensure_ascii=True, sort_keys=True, separators=(",", ":")

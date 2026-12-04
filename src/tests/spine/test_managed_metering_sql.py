@@ -47,10 +47,12 @@ from rememberstack.model import ConversionResult
 from rememberstack.model import DeploymentBootstrapInput
 from rememberstack.model import DocumentUpload
 from rememberstack.model import EmbeddingRequest
+from rememberstack.model import EnqueueWork
 from rememberstack.model import FileHints
 from rememberstack.model import ObjectKey
 from rememberstack.model import PipelineStage
 from rememberstack.model import ProcessingLane
+from rememberstack.model import ProcessingTarget
 from rememberstack.model import RunResultOutcome
 from rememberstack.model.metering import ManagedDispatchAuthorization
 from rememberstack.model.metering import ManagedDocumentVersionOutcome
@@ -67,6 +69,7 @@ from rememberstack.model.metering import MeterReceiptUnavailable
 from rememberstack.model.metering import OutcomeReceipt
 from rememberstack.model.metering import ProviderCostAttestation
 from rememberstack.model.provider_cost import bind_provider_dispatch
+from rememberstack.model.provider_cost import issue_provider_call
 from rememberstack.model.provider_cost import ProviderDispatchDenied
 from rememberstack.model.provider_cost import SupplierTariff
 from rememberstack.ports.metering import MeterReceiptPort
@@ -76,7 +79,10 @@ from rememberstack.spine import WorkLedger
 from rememberstack.spine import WorkLedgerSettings
 from rememberstack.spine.managed_metering import ManagedMeterCatalog
 from rememberstack.spine.managed_metering import MeterDrainResult
+from rememberstack.spine.provider_cost import attribute_application
+from rememberstack.spine.provider_cost import bind_projection_source_on
 from rememberstack.spine.provider_cost import dispatch_for_work
+from rememberstack.spine.provider_cost import require_application_authority_on
 from rememberstack.spine.readiness import PipelineReadinessCatalog
 from rememberstack.spine.settings import load_database_settings
 from rememberstack.workers import ConvertHandler
@@ -87,6 +93,7 @@ from rememberstack.workers import Worker
 from tests.adapters.test_document_family_converters import _pdf
 from tests.adapters.test_mistral_ocr import _converter as _ocr_converter
 from tests.database_reset import reset_database
+from tests.fact_application_support import WriterCase
 
 _ROOT = Path(__file__).resolve().parents[3]
 _DEPLOYMENT_ID = UUID("90000000-0000-0000-0000-000000000045")
@@ -565,7 +572,9 @@ def _rig(
         meter=ManagedMeterCatalog(
             engine=engine,
             receipts=receipts,
-            cost_receipts=receipts,
+            deliver_provider_cost=lambda evidence: receipts.acknowledge_provider_cost(
+                evidence=evidence
+            ),
             readiness=cast(PipelineReadinessCatalog, readiness),
         ),
         worker=Worker(
@@ -1467,6 +1476,8 @@ def test_refuse_wrong_source_quote_and_attempt(
         )
     scope = dispatch_for_work(engine=database_engine, work=work)
     assert scope is not None and scope.authorization is not None
+    with pytest.raises(ProviderDispatchDenied, match="outside its admitted quote"):
+        dispatch_for_work(engine=database_engine, work=work, dispatch_profile="f" * 64)
     wrong_quote = scope.authorization.model_copy(update={"quote_id": uuid4()})
     for invalid in (
         replace(scope, version_id=uuid4()),
@@ -1669,3 +1680,226 @@ def test_provider_read_timeout_and_successful_retry_keep_both_attempts(
             (work.attempt, None, None),
             (retry.attempt, "cost", Decimal("0.001234567890123456")),
         ]
+
+
+@pytest.mark.parametrize(
+    "expired", [True, False], ids=["expired", "missing-conversion-proof"]
+)
+def test_v4_conversion_replay_checks_authority_before_followup(
+    database_engine: Engine, tmp_path: Path, expired: bool
+) -> None:
+    rig = _rig(
+        engine=database_engine,
+        tmp_path=tmp_path,
+        scope=_V4_SCOPE,
+        routes={"text/plain": MarkdownPassthroughConverter()},
+    )
+    version_id = rig.upload(
+        name="replayed.txt", mime="text/plain", content=b"original reading"
+    )
+    assert rig.convert() is RunResultOutcome.ADMISSION_PARKED
+    assert rig.meter.drain_once().measurements_accepted == 1
+    assert rig.convert() is RunResultOutcome.SUCCEEDED
+    before = _structure_count(engine=database_engine, version_id=version_id)
+    with database_engine.begin() as connection:
+        connection.execute(
+            text("""
+            UPDATE processing_state SET status = 'pending', finished_at = NULL
+            WHERE target_id = :version_id AND stage = 'convert'
+        """),
+            {"version_id": version_id},
+        )
+        if expired:
+            connection.execute(
+                text("""
+                UPDATE managed_ingest_measurements SET v4_dispatch_authorization = jsonb_set(
+                    v4_dispatch_authorization, '{dispatch_expires_at}',
+                    to_jsonb(CAST(:expired_at AS text)))
+                WHERE version_id = :version_id
+            """),
+                {
+                    "version_id": version_id,
+                    "expired_at": (
+                        datetime.now(timezone.utc) - timedelta(minutes=1)
+                    ).isoformat(),
+                },
+            )
+        else:
+            connection.execute(
+                text("""
+                UPDATE managed_ingest_measurements SET v4_final_tokens = NULL
+                WHERE version_id = :version_id
+            """),
+                {"version_id": version_id},
+            )
+    assert rig.convert() is RunResultOutcome.DEAD_LETTERED
+    assert _structure_count(engine=database_engine, version_id=version_id) == before
+
+
+@pytest.mark.parametrize("late", [False, True], ids=["already-rated", "late-exposure"])
+def test_cross_source_native_identity_stays_exposure(
+    database_engine: Engine, tmp_path: Path, late: bool
+) -> None:
+    rig, first_version, first_work = _funded_cost_source(
+        engine=database_engine, tmp_path=tmp_path
+    )
+    first = dispatch_for_work(engine=database_engine, work=first_work)
+    assert first is not None
+    original = first.issue(provider="openrouter", model="model", unit=None)
+    if not late:
+        original.record(native_id="shared-native", cost_usd=Decimal("0.001"))
+    rig.ledger.complete(
+        processing_id=first_work.processing_id, attempt=first_work.attempt
+    )
+    rig.readiness.ready.add(first_version)
+    _due(engine=database_engine)
+    assert rig.meter.drain_once().costs_accepted == int(not late)
+    if late:
+        original.record(native_id="shared-native", cost_usd=Decimal("0.001"))
+
+    second_version = rig.upload(
+        name="other.txt", mime="text/plain", content=b"a different source"
+    )
+    assert rig.convert() is RunResultOutcome.ADMISSION_PARKED
+    assert rig.meter.drain_once().measurements_accepted == 1
+    assert rig.convert() is RunResultOutcome.SUCCEEDED
+    second_work = rig.ledger.claim_one(
+        deployment_id=_DEPLOYMENT_ID,
+        stage=PipelineStage.STRUCTURE,
+        lane=ProcessingLane.STEADY,
+    )
+    assert isinstance(second_work, ClaimedWork)
+    second = dispatch_for_work(engine=database_engine, work=second_work)
+    assert second is not None and second.version_id == second_version
+    with pytest.raises(ProviderDispatchDenied, match="admission is unavailable"):
+        replace(second, work=first_work).issue(
+            provider="openrouter", model="model", unit=None
+        )
+
+    bad = second.issue(provider="openrouter", model="model", unit=None)
+    bad.record(native_id="shared-native", cost_usd=Decimal("0.001"))
+    rig.ledger.complete(
+        processing_id=second_work.processing_id, attempt=second_work.attempt
+    )
+    rig.readiness.ready.add(second_version)
+    _due(engine=database_engine)
+    assert rig.meter.drain_once().costs_accepted == 0
+    assert [
+        proof.document_version_id for proof in rig.receipts.provider_cost_attempts
+    ] == ([] if late else [str(first_version)])
+    with database_engine.connect() as connection:
+        assert (
+            connection.execute(
+                text(
+                    "SELECT disposition FROM managed_provider_calls WHERE measurement_id = :id"
+                ),
+                {"id": second.measurement_id},
+            ).scalar_one()
+            == "conflict"
+        )
+
+
+def test_cross_source_fact_dispatch_and_publication_require_all_quotes(
+    database_engine: Engine, tmp_path: Path
+) -> None:
+    rig, _, first_work = _funded_cost_source(engine=database_engine, tmp_path=tmp_path)
+    second_version = rig.upload(
+        name="other.txt", mime="text/plain", content=b"a different source"
+    )
+    assert rig.convert() is RunResultOutcome.ADMISSION_PARKED
+    assert rig.meter.drain_once().measurements_accepted == 1
+    assert rig.convert() is RunResultOutcome.SUCCEEDED
+
+    writer = WriterCase(engine=database_engine, deployment_id=_DEPLOYMENT_ID)
+    writer.version = second_version
+    _, application_id = writer.stage(day=1)
+    scope = dispatch_for_work(engine=database_engine, work=first_work)
+    assert scope is not None
+    with (
+        bind_provider_dispatch(scope=scope),
+        attribute_application(application_id=application_id),
+    ):
+        # The operator's shared call has source authority but no billable slot.
+        assert issue_provider_call(provider="openrouter", model="model") is None
+    with database_engine.begin() as connection:
+        connection.execute(
+            text("""
+            UPDATE managed_ingest_measurements SET v4_dispatch_authorization = jsonb_set(
+                v4_dispatch_authorization, '{dispatch_expires_at}', to_jsonb(CAST(:expired AS text)))
+            WHERE version_id = :version
+        """),
+            {
+                "version": second_version,
+                "expired": (
+                    datetime.now(timezone.utc) - timedelta(minutes=1)
+                ).isoformat(),
+            },
+        )
+    with bind_provider_dispatch(scope=scope):
+        with (
+            attribute_application(application_id=application_id),
+            pytest.raises(ProviderDispatchDenied, match="outside an admitted quote"),
+        ):
+            issue_provider_call(provider="openrouter", model="model")
+        with (
+            database_engine.begin() as connection,
+            pytest.raises(ProviderDispatchDenied, match="outside an admitted quote"),
+        ):
+            require_application_authority_on(
+                connection=connection, application_id=application_id
+            )
+
+
+def test_ordinary_outcome_precedes_source_projection_and_cost_seal(
+    database_engine: Engine, tmp_path: Path
+) -> None:
+    rig, version_id, work = _funded_cost_source(
+        engine=database_engine, tmp_path=tmp_path
+    )
+    writer = WriterCase(engine=database_engine, deployment_id=_DEPLOYMENT_ID)
+    writer.version = version_id
+    _, application_id = writer.stage(day=1)
+    with database_engine.begin() as connection:
+        bind_projection_source_on(
+            connection=connection,
+            deployment_id=_DEPLOYMENT_ID,
+            application_id=application_id,
+        )
+    rig.ledger.enqueue(
+        work=EnqueueWork(
+            deployment_id=_DEPLOYMENT_ID,
+            stage=PipelineStage.LABEL_RELATION,
+            target_kind=ProcessingTarget.FACT_APPLICATION,
+            target_id=application_id,
+            component_version="test-projection",
+            content_hash=application_id.hex,
+            lane=ProcessingLane.STEADY,
+        )
+    )
+    rig.ledger.complete(processing_id=work.processing_id, attempt=work.attempt)
+    rig.readiness.ready.add(version_id)
+    _due(engine=database_engine)
+    result = rig.meter.drain_once()
+    assert (result.outcomes_accepted, result.costs_accepted) == (1, 0)
+    (outcome,) = rig.receipts.v4_outcome_attempts
+    with pytest.raises(ProviderDispatchDenied, match="outside its admitted quote"):
+        dispatch_for_work(engine=database_engine, work=work)
+    projection = rig.ledger.claim_one(
+        deployment_id=_DEPLOYMENT_ID,
+        stage=PipelineStage.LABEL_RELATION,
+        lane=ProcessingLane.STEADY,
+    )
+    assert isinstance(projection, ClaimedWork)
+    scope = dispatch_for_work(engine=database_engine, work=projection)
+    assert scope is not None and scope.version_id == version_id
+    scope.issue(provider="openrouter", model="embed", unit=None).record(
+        native_id="projection", cost_usd=Decimal("0.001")
+    )
+    rig.ledger.complete(
+        processing_id=projection.processing_id, attempt=projection.attempt
+    )
+    assert rig.meter.drain_once().costs_accepted == 1
+    (proof,) = rig.receipts.provider_cost_attempts
+    assert proof.provider_cost_usd == "0.001"
+    assert proof.outcome_digest == v4_receipt_digest(receipt=outcome)
+    assert rig.receipts.v4_outcome_attempts == [outcome]

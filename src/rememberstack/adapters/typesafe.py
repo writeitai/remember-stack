@@ -13,6 +13,7 @@ from pydantic import Field
 from pydantic_settings import BaseSettings
 from pydantic_settings import SettingsConfigDict
 
+from rememberstack.adapters.openrouter import explicit_unbilled_rejection
 from rememberstack.adapters.openrouter import OpenRouterSettings
 from rememberstack.model import ProviderAccountingError
 from rememberstack.model import ProviderCallError
@@ -224,6 +225,13 @@ class TypeSafeSystemOneClient(SystemOnePort):
                     )
                 except ValueError:
                     rejected = None
+                if (
+                    call is not None
+                    and reported_cost
+                    and isinstance(rejected, dict)
+                    and explicit_unbilled_rejection(response=response, body=rejected)
+                ):
+                    call.unbilled()
                 if isinstance(rejected, dict) and any(
                     key in rejected for key in ("answers", "usage")
                 ):
@@ -270,14 +278,19 @@ class TypeSafeSystemOneClient(SystemOnePort):
 
             elapsed_s = time.monotonic() - started_at
             try:
-                data = response.json(parse_float=Decimal) if call else response.json()
+                data = response.json()
+                accounting = (
+                    response.json(parse_float=Decimal)
+                    if call and reported_cost
+                    else data
+                )
             except Exception as error:
                 raise ProviderAccountingError(
                     f"TypeSafe returned malformed JSON: {error}"
                 ) from error
 
             call_usage = _typesafe_usage(
-                body=data,
+                body=accounting,
                 target_model=target_model,
                 elapsed_s=elapsed_s,
                 reported_cost=reported_cost,

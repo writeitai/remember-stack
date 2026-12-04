@@ -34,6 +34,7 @@ from rememberstack.model import ProviderCallError
 from rememberstack.model import ProviderInvalidResponseError
 from rememberstack.model import RelationCandidate
 from rememberstack.model.fact_application import AssertionKind
+from rememberstack.model.provider_cost import attribute_provider_source
 from rememberstack.ports.cost_meter import CostMeterPort
 from rememberstack.ports.model_provider import ModelProviderPort
 from rememberstack.ports.profile_refresher import ProfileRefreshContendedError
@@ -641,15 +642,16 @@ class AdjudicateObservationsHandler:
             lane=work.lane or ProcessingLane.STEADY,
         )
         profile_call_key = f"profile:observation_flush:{entity_id}"
-        _run_profile_refresh(
-            action=lambda: self._profile_refresher.refresh_many(
-                deployment_id=work.deployment_id,
-                entity_ids=(entity_id,),
-                meter=meter,
+        with attribute_provider_source(version_id=None):
+            _run_profile_refresh(
+                action=lambda: self._profile_refresher.refresh_many(
+                    deployment_id=work.deployment_id,
+                    entity_ids=(entity_id,),
+                    meter=meter,
+                    call_key=profile_call_key,
+                ),
                 call_key=profile_call_key,
-            ),
-            call_key=profile_call_key,
-        )
+            )
         raw_doc_id = unit.get("doc_id")
         doc_id = UUID(str(raw_doc_id)) if raw_doc_id is not None else None
         membership_hash = unit.get("content_hash")

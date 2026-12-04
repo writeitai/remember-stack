@@ -290,6 +290,7 @@ class ManagedMeasurementDraft(BaseModel):
     identity_key: SecretStr = Field(exclude=True)
     token_operands: ManagedTokenOperands | None = None
     provider_cost_tariffs: tuple[SupplierTariff, ...] | None = None
+    provider_dispatch_profile: Digest | None = None
 
 
 class ManagedPdfMeterProfile(BaseModel):
@@ -313,6 +314,7 @@ class ManagedMeterScope(BaseModel):
     identity_key: SecretStr
     pdf_token_profile: ManagedPdfMeterProfile | None = None
     provider_cost_tariffs: tuple[SupplierTariff, ...] | None = None
+    provider_dispatch_profile: Digest | None = None
 
 
 class ManagedDispatchAuthorization(BaseModel):
