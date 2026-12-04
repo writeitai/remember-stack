@@ -24,15 +24,17 @@ job. Keep any such spend separate from the version-attributed denominator.
 [normalizer][normalize], [periodic convergence handler][convergence].
 
 Join the ledger to `processing_state` on deployment and processing ID.
-Resolve the source version from the job's `payload.version_id`. For
-`fact_application` targets, join through the first input claim, falling
-back to the application's claim, and take its originating chunk's version.
-Join the durable `managed_ingest_outcomes` on that version and reconcile the
-attributed call count and USD against the raw ledger. Record null usage,
-unmapped calls, worker retries and late costs separately before computing
-rates. Divide by the normalized source tokens before the former catalog
-minimum. Native tokens are the provider's recorded usage across calls,
-including repeated prompt material.
+Resolve the version from the job's `payload.version_id`. For
+`fact_application` targets, join `fact_applications.claim_id`, the incoming
+claim, to its originating chunk and version. The first entry in
+`input_claim_ids` comes from UUID-ordered evidence and can be an older
+supporting claim. A reused incoming claim can itself have an earlier
+origin. This is retrospective attribution by claim origin. A source
+charge under D127 requires a dispatch-time binding and a closed attestation.
+Join durable `managed_ingest_outcomes` by version and reconcile the call
+count and USD against the raw ledger. Use normalized source tokens before
+any minimum for the denominator. Native input can include repeated prompt
+material. [Application snapshot][application-inputs], [D127 cost evidence][cost-evidence].
 
 ## November 26–28 reference cohort
 
@@ -49,16 +51,19 @@ relation-label text or for periodic identity convergence.
 | Entity recognition | 1,377 | 1,455,780 | 168,300 | 0.251253 | 3.26 | 0.838249 |
 | Adjudication and supersession | 1,210 | 5,536,708 | 195,185 | 0.232534 | 3.02 | 1.103177 |
 | Conversion and structure | 209 | 200,364 | 21,946 | 0.033928 | 0.44 | 0.084867 |
-| Profile refresh | 2,434 | 523,283 | 0 | 0.005234 | 0.07 | 0.016917 |
-| Embeddings outside profile refresh | 2,776 | 214,578 | 0 | 0.001756 | 0.02 | 0.007043 |
+| Profile refresh | 2,406 | 517,763 | 0 | 0.005175 | 0.07 | 0.016917 |
+| Embeddings outside profile refresh | 2,752 | 215,067 | 0 | 0.001763 | 0.02 | 0.007043 |
 | Relation labelling | 0 | 0 | 0 | 0 | 0 | 0 |
 | Periodic identity convergence | 0 | 0 | 0 | 0 | 0 | 0 |
-| **Total** | **10,417** | **13,906,582** | **1,317,901** | **1.737573** | **22.58** | **5.766767** |
+| **Total** | **10,365** | **13,901,551** | **1,317,901** | **1.737521** | **22.58** | **5.766767** |
 
-The 26 failed billing outcomes account for USD 4.029194, or 69.87% of
-recorded provider cost. That figure includes spend during recovery after
-terminal billing failure. The November worker and connection-pool incident
-makes it unsuitable for estimating normal unbilled work.
+The incoming-claim join changed the attributed origin on 2,875 rows
+relative to the first-supporting-claim join in the original readback.
+Net spend attributed to failed versions rose by USD 0.000052. The 26
+failed billing outcomes account for USD 4.029246, or 69.87% of recorded
+provider cost, including recovery after terminal billing failure. The
+November worker and connection-pool incident limits inference about
+ordinary unbilled work.
 [Incident and billing reconciliation][november].
 
 ## December 4 sandbox method
@@ -97,7 +102,7 @@ log (76) passed admission on the first delivery. Both reached full
 pipeline readiness and have accepted successful outcomes and positive
 control-plane processing charges. No provider call on either version has
 a non-success outcome or a metered retry. Across 160 normalized source
-tokens, their version-attributed provider cost is USD 0.008355.
+tokens, their version-attributed provider cost is USD 0.008359.
 
 | Stage | Calls | Native input | Native output | Provider USD | USD / million source tokens |
 | --- | ---: | ---: | ---: | ---: | ---: |
@@ -106,10 +111,10 @@ tokens, their version-attributed provider cost is USD 0.008355.
 | Entity recognition | 11 | 5,925 | 926 | 0.001056 | 6.600 |
 | Conversion and structure | 4 | 1,568 | 298 | 0.000306 | 1.913 |
 | Adjudication and supersession | 2 | 3,913 | 232 | 0.000165 | 1.031 |
-| Profile refresh | 16 | 1,377 | 0 | 0.000015 | 0.094 |
-| Embeddings outside profile refresh | 17 | 556 | 0 | 0.000004 | 0.025 |
+| Profile refresh | 18 | 1,795 | 0 | 0.000019 | 0.119 |
+| Embeddings outside profile refresh | 19 | 574 | 0 | 0.000004 | 0.025 |
 | Relation labelling | 0 | 0 | 0 | 0 | 0 |
-| **Total attributed to the two versions** | **66** | **48,190** | **6,365** | **0.008355** | **52.219** |
+| **Total attributed to the two versions** | **70** | **48,626** | **6,365** | **0.008359** | **52.244** |
 
 Failed or uncharged versions account for 0% of the two documents'
 recorded spend. Periodic identity convergence ran at deployment scope,
@@ -120,11 +125,24 @@ whole-window readback below accounts for this operator spend.
 
 The read-only ledger snapshot covers 11:30:52–11:48:30 UTC on December 4.
 The Project's five source versions use the source reference prefix
-`cost-by-stage-20261204:`. Their full source lengths were 124 tokens for
-the handover, 766 for the register, 766 for its edit, 84 for the atelier
-and 76 for the signal log. The 1,816 source tokens give the denominator
-for this table. The periodic identity row uses the same denominator to
-show the effect of allocating the window's shared cost to this workload.
+`cost-by-stage-20261204:`. All had a successful, complete, accepted legacy
+outcome. Worker counts below show successful attempts and attempts that
+scheduled a retry, matched by processing ID and attempt. The four first
+ingests use the December 2 08:00 UTC source date. The register edit uses
+December 3 08:00 UTC.
+
+| Fixture | Source SHA-256 | Source tokens | Admission deliveries | Worker attempts succeeded / retry scheduled | Calls | Provider USD | Legacy charge (Credits) |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Handover | `b5a1fa05927e369480518091ad50653a01d9cb36e8c6d5cb266280750489a84e` | 124 | 2 | 37 / 0 | 62 | 0.008862 | 0.020000 |
+| Register | `fb0c59783524a58466d7a8bfb558dcfac17814e80069e7d3409709bff76d14ec` | 766 | 1 | 138 / 2 | 304 | 0.040588 | 0.081840 |
+| Atelier | `b0baa97baf09ba1a8cabfb56414c32e68fe1a1e5816dfc6f6bfc28643b214e33` | 84 | 1 | 25 / 0 | 33 | 0.004252 | 0.020000 |
+| Signal log | `ca31b26a0f01717d60407df1e2e09b04a89435f9cb7044a2f14d24f0f6724c89` | 76 | 1 | 25 / 0 | 37 | 0.004107 | 0.020000 |
+| Register edit | `8c7087c7b47df06f754236c70e87fbcb35fbb83cd49f8e93ea4b03aae3f5581b` | 766 | 1 | 111 / 2 | 182 | 0.022590 | 0.081780 |
+| **Total** | | **1,816** | **6** | **336 / 4** | **618** | **0.080399** | **0.223620** |
+
+The 1,816 source tokens give the denominator for the stage rates. The
+periodic identity row uses the same denominator to show the effect of
+allocating the window's shared cost to this workload.
 
 | Stage | Calls | Native input | Native output | Provider USD | USD / million source tokens |
 | --- | ---: | ---: | ---: | ---: | ---: |
@@ -133,50 +151,55 @@ show the effect of allocating the window's shared cost to this workload.
 | Entity recognition | 76 | 57,776 | 8,132 | 0.010412 | 5.733 |
 | Adjudication and supersession | 61 | 174,857 | 7,866 | 0.007342 | 4.043 |
 | Conversion and structure | 25 | 8,424 | 1,943 | 0.001816 | 1.000 |
-| Profile refresh | 170 | 26,763 | 0 | 0.000276 | 0.152 |
-| Embeddings outside profile refresh | 143 | 5,206 | 0 | 0.000030 | 0.017 |
+| Profile refresh | 172 | 27,181 | 0 | 0.000280 | 0.154 |
+| Embeddings outside profile refresh | 145 | 5,224 | 0 | 0.000030 | 0.017 |
 | Relation labelling | 0 | 0 | 0 | 0 | 0 |
-| **Attributed to the five versions** | **614** | **578,046** | **66,509** | **0.080395** | **44.270** |
+| **Attributed to the five versions** | **618** | **578,482** | **66,509** | **0.080399** | **44.273** |
 | Periodic identity convergence (deployment scope) | 80 | 99,323 | 3,198 | 0.004169 | 2.296 |
 
-The raw ledger had 698 rows and USD 0.084568, including four rows and
-USD 0.000004 linked to earlier documents outside the cohort. There were
-zero null cost or token fields. All rows matched Cloud Logging
+The raw ledger had 698 rows and USD 0.084568, with zero null cost or
+token fields. The incoming-claim join moved 50 rows and USD 0.000066
+from the original register to the edit, and four rows and USD 0.000004
+from historical sources to the signal log. All rows matched Cloud Logging
 `worker.run` on processing ID and attempt at `umc-llm-00106-sfw`.
 The 80 convergence rows include 78 Jev pair calls and two profile-vector
 calls. Fifty-eight pair calls touched an entity created during the
-window. The remaining 20 compared two older entities. Charge the
-deployment-level work to operator cost under D127's source-attribution
-rule. Attributing the entire convergence window to this measurement's
-operator spend gives **4.93%** of raw provider USD.
+window. The remaining 20 compared two older entities. The
+deployment-level work belongs to operator cost under D127's
+source-attribution rule. USD 0.004169 of USD 0.084568 gives **4.93%** of
+recorded provider spend in the full window.
 [D127 cost evidence][cost-evidence].
 
-The control plane recorded five successful, complete outcomes and five
-legacy processing charges totaling 0.223620 sandbox Credits. Failed
-or uncharged source versions account for **0%** of version-attributed
-provider cost. Four failed first attempts in fact labelling posted 16
-embedding/profile calls totaling USD 0.000025. The jobs later succeeded.
-These costs are inside the successful-version totals. Admission and
-worker retries used the normal scheduler, and the total observed
-provider spend stayed below the USD 5 ceiling with existing accounts.
-The window measures recorded usage at the ledger's six-decimal USD
-precision. Supplier invoices would be needed to qualify true costs and
-any spend missing from the ledger.
+Failed or uncharged source versions under legacy settlement account for
+**0%** of the USD 0.080399 attributed to versions. Four first attempts in
+fact labelling scheduled retries after posting 16 embedding and profile
+calls totaling USD 0.000025. The four second attempts succeeded and
+posted zero calls and USD 0. Each version-attributed row posted by its
+version's terminal outcome. D127 collectability requires dispatch-time
+attribution and closed evidence. Total observed provider spend stayed
+below the USD 5 ceiling with existing accounts. The ledger records USD
+to six decimal places. Supplier invoices are needed to qualify true
+costs and any spend missing from the ledger.
 
 The original register made seven Selection calls and seven Claimify
-calls. The one-day edit made one Selection and four Claimify calls, and
-cost USD 0.022524 by version attribution. Fifty later fact embedding
-and profile rows costing USD 0.000066 map to the original register's
-claim origins. The cost of the edit is therefore a source-attribution
-subtotal. The known eight-chunk Claimify reference window can extend
-grounding work beyond the changed section. An edit benchmark must count
-Selection and Claimify independently. [D56 reuse contract][reuse-rule].
+calls. The edited register had seven corresponding chunks, numbered
+0–6. Only chunk 3 changed content, embedding-input hash, Selection-input
+hash and text-origin date. It made the edit's only chunk embedding and
+Selection calls. Chunks 0–2 retained their Claimify input hashes and
+made zero Claimify calls. Chunks 3–6 had new Claimify hashes and reran
+that stage. The unchanged chunks 4–6 were within the preceding-eight
+reference window for the changed chunk. They kept their text-origin
+dates and caused zero chunk embedding or Selection calls. The edit
+cost USD 0.022590 by version attribution. [D56 reuse contract][reuse-rule].
 
 ## Ranked savings experiments
 
 Use the four first ingests for the scenarios below. They contain 1,050
-normalized source tokens and USD 0.057805 in recorded version-attributed
-provider cost through their initial completions. The normalization
+normalized source tokens, 436 calls and USD 0.057809 in recorded
+version-attributed provider cost through their initial completions.
+That includes eight calls costing USD 0.000013 across the original
+register's two failed first attempts. There is zero spend on higher
+attempt numbers or late rows in this baseline. The normalization
 experiment can run independently, and the recognition estimate depends
 on D167 qualification. The ranges are targets for measurement. The Luna
 scenarios price only removed
@@ -187,13 +210,14 @@ change the savings. [Dated provider rates][november].
 | Rank and experiment | Estimated provider savings per million source tokens | Quality risk and effort | Autoboard |
 | --- | ---: | --- | --- |
 | 1. Share or shorten the relation-normalization instructions. Test a compact prompt before batching independently keyed claims. | **USD 3.26–5.21** if this removes 25–40% of the 136,812 input tokens across 75 calls. | Medium effort. Check omissions, attribution, predicates, temporal scope and context references per claim. A batch must keep per-claim provenance and retry behavior. | `c38e05ee` |
-| 2. Measure the Jev recognition cut in the existing D167 plan. Account for D166 identity settlement and consequent reprocessing. | **USD 4.95–7.09 gross** versus the 71 Luna T4 calls at USD 0.009698, assuming one Jev pass with 1–2× their 53,614 input tokens at USD 0.042 per million native input. Deduct additional convergence and repair. | Low incremental measurement effort within the D167 rollout. Recognition errors can fragment entities or merge unrelated ones. Use D167's precision, reuse and retrieval gates and report the net provider delta after settlement. | `403fe164` |
-| 3. Render a source interval once when Claimify repeats it in the chunk bundle, focus or passage catalog. Keep the labels required for grounding. | **USD 0.82–1.37** at a 15–25% reduction in the 57,721 input tokens across 11 Claimify calls. | Low to medium effort. Check exact evidence spans, omitted claims, cross-section and conversational references, and reuse on single-section edits. | `f4e439c0` |
+| 2. Measure the Jev recognition cut in the existing D167 plan. Account for D166 identity settlement and consequent reprocessing. | **USD 4.95–7.09 gross** versus the 71 Luna T4 calls at USD 0.009698, assuming one Jev pass with 1–2× their 53,614 input tokens at the direct TypeSafe tariff of USD 0.042 per million native input. Deduct added convergence and repair. Use provider-reported USD for an OpenRouter qualification. | Low incremental measurement effort within the D167 rollout. Recognition errors can fragment entities or merge unrelated ones. Use D167's precision, reuse and retrieval gates and report the net provider delta after settlement. | `403fe164` |
+| 3. Render a source interval once when Claimify repeats it in the chunk bundle, focus or passage catalog. Keep the labels required for grounding. | **USD 0.82–1.37** at a 15–25% reduction in the 57,721 input tokens across 11 Claimify calls. | Low to medium effort. Check exact evidence spans, omitted claims, cross-section and conversational references, and reuse on single-section edits. Declare any extractor-generation change and measure its one-time effect on reuse and inherited text dates. | `f4e439c0` |
 
 Use the version-reuse and text-origin tests to check that each candidate
 preserves paid-work reuse outside its declared change boundary. Under
-Option C, each dollar of successfully billed provider work removed lowers
-the corresponding USD processing charge by USD 1.30 before tax. Shared
+Option C, while cost plus markup remains above any applicable minimum,
+each dollar of successfully billed provider work removed lowers the
+corresponding USD processing charge by USD 1.30 before tax. Shared
 operator spend affects contribution separately. Representative document
 mix, format expansion, supplier invoices, worker compute and payment fees
 remain qualification inputs. [D56 reuse tests][reuse],
@@ -211,3 +235,4 @@ remain qualification inputs. [D56 reuse tests][reuse],
 [reuse]: ../../src/tests/workers/test_reuse_lifecycle.py
 [reuse-rule]: ../../CLAUDE.md#rule-4--a-new-version-costs-only-its-edit-d56
 [recognition]: ../plans/conservative_recognition.md#work-packages
+[application-inputs]: ../../src/rememberstack/spine/fact_application_inputs.py
