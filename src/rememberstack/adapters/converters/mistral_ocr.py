@@ -37,6 +37,7 @@ from rememberstack.adapters.converters.pdf import pdf_source_has_body
 from rememberstack.adapters.converters.pdf import pdf_source_page_count
 from rememberstack.adapters.converters.pdf import pdf_source_size
 from rememberstack.adapters.converters.pdf import PdfSource
+from rememberstack.adapters.provider_identity import native_provider_id
 from rememberstack.core.content_detection import has_pdf_body
 from rememberstack.model import ConversionCoverage
 from rememberstack.model import ConversionError
@@ -459,9 +460,11 @@ class MistralOcrConverter:
         if call is not None:
             usage = decoded.get("usage_info")
             units = usage.get("pages_processed") if isinstance(usage, dict) else None
-            native_id = decoded.get("id") or response.headers.get("x-request-id")
+            native_id = native_provider_id(
+                body=decoded, response=response, header_name="x-request-id"
+            )
             model = decoded.get("model")
-            if type(units) is int and units >= 0 and isinstance(native_id, str):
+            if type(units) is int and units >= 0 and native_id is not None:
                 call.record(
                     native_id=native_id,
                     cost_usd=Decimal(0),
@@ -509,13 +512,13 @@ class MistralOcrConverter:
                         break
                     buffered.extend(chunk)
             if reason is None:
-                native_id = response.headers.get("x-request-id")
                 return httpx.Response(
                     200,
                     content=bytes(buffered),
-                    headers={"x-request-id": native_id}
-                    if native_id is not None
-                    else None,
+                    headers=[
+                        ("x-request-id", identity)
+                        for identity in response.headers.get_list("x-request-id")
+                    ],
                 )
         elapsed_ms = int((time.monotonic() - started) * 1000)
         raise ConverterLaneError(

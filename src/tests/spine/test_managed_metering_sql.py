@@ -93,6 +93,7 @@ from rememberstack.spine.provider_cost import attribute_application
 from rememberstack.spine.provider_cost import bind_projection_source_on
 from rememberstack.spine.provider_cost import dispatch_for_work
 from rememberstack.spine.provider_cost import operator_provider_work
+from rememberstack.spine.provider_cost import ProjectionAuthorityChanged
 from rememberstack.spine.provider_cost import register_reused_projection_dependencies_on
 from rememberstack.spine.provider_cost import require_application_authority_on
 from rememberstack.spine.readiness import PipelineReadinessCatalog
@@ -887,13 +888,15 @@ def test_v4_conflicting_conversion_proof_fails_without_a_retry(
 
 
 @pytest.mark.parametrize(
-    ("markdown", "expected"),
+    ("markdown", "expected", "identity"),
     [
-        pytest.param(("", ""), 0, id="blank"),
-        pytest.param(("", "invoice"), 1, id="sparse"),
-        pytest.param(("alpha " * 20, "beta " * 30), 50, id="dense"),
-        pytest.param(("", "alpha " * 65), None, id="over-ceiling"),
-        pytest.param(("", None), None, id="missing-markdown"),
+        pytest.param(("", ""), 0, "valid", id="blank"),
+        pytest.param(("", "invoice"), 1, "valid", id="sparse"),
+        pytest.param(("alpha " * 20, "beta " * 30), 50, "valid", id="dense"),
+        pytest.param(("", "alpha " * 65), None, "valid", id="over-ceiling"),
+        pytest.param(("", None), None, "valid", id="missing-markdown"),
+        pytest.param(("", ""), 0, "headers", id="conflicting-headers"),
+        pytest.param(("", ""), 0, "body", id="conflicting-body-id"),
     ],
 )
 def test_v4_pdf_reads_every_accepted_page_including_text_layers(
@@ -901,6 +904,7 @@ def test_v4_pdf_reads_every_accepted_page_including_text_layers(
     tmp_path: Path,
     markdown: tuple[str, str | None],
     expected: int | None,
+    identity: str,
 ) -> None:
     source = _pdf(pages=["Text layer must still go to OCR", None])
     calls = []
@@ -911,10 +915,14 @@ def test_v4_pdf_reads_every_accepted_page_including_text_layers(
             base64.b64decode(wire["document"]["document_url"].split(",", 1)[1])
         )
         # Reverse provider order. The billing reading uses ascending page index.
+        ids = [("x-request-id", "ocr-pdf-test")]
+        if identity == "headers":
+            ids.append(("x-request-id", "another-request"))
         return httpx.Response(
             200,
-            headers={"x-request-id": "ocr-pdf-test"},
+            headers=ids,
             json={
+                **({"id": "another-request"} if identity == "body" else {}),
                 "model": "mistral-ocr-fixture",
                 "usage_info": {"pages_processed": 3},
                 "pages": [
@@ -976,7 +984,7 @@ def test_v4_pdf_reads_every_accepted_page_including_text_layers(
     assert terminal.final_tokens == expected
     assert terminal.outcome == ("failed" if expected is None else "succeeded")
     assert terminal.completed_pages == (None if expected is None else 2)
-    if expected is None:
+    if expected is None or identity != "valid":
         assert rig.receipts.provider_cost_attempts == []
     else:
         (cost,) = rig.receipts.provider_cost_attempts
@@ -1935,10 +1943,11 @@ def test_cross_source_fact_dispatch_and_publication_require_all_quotes(
         )
 
 
-@pytest.mark.parametrize("legacy_member", [False, True])
+@pytest.mark.parametrize("members", ["funded", "mixed", "expired"])
 def test_shared_fact_projection_requires_a_live_quote_at_operator_cost(
-    database_engine: Engine, tmp_path: Path, legacy_member: bool
+    database_engine: Engine, tmp_path: Path, members: str
 ) -> None:
+    legacy_member = members != "funded"
     rig, first_version, first_work = _funded_cost_source(
         engine=database_engine, tmp_path=tmp_path
     )
@@ -1981,16 +1990,6 @@ def test_shared_fact_projection_requires_a_live_quote_at_operator_cost(
                 """),
                 {"id": other_version},
             )
-    with bind_provider_dispatch(scope=scope):
-        with attribute_application(application_id=application):
-            assert issue_provider_call(provider="openrouter", model="model") is None
-        (fact_id,) = writer.writer.drain(
-            deployment_id=_DEPLOYMENT_ID,
-            subject_entity_id=writer.subject,
-            meter=NoopCostMeter(),
-            call_key="shared-projection",
-        )
-    assert fact_id
     if legacy_member:
         flush_version = active_flush_version(FactAdjudicationSettings().engine)
         barriers = []
@@ -2059,12 +2058,101 @@ def test_shared_fact_projection_requires_a_live_quote_at_operator_cost(
             lane=ProcessingLane.STEADY,
         )
         assert isinstance(entity_work, ClaimedWork)
+        if members == "expired":
+            with database_engine.begin() as connection:
+                connection.execute(
+                    text("""
+                    UPDATE managed_ingest_measurements SET v4_dispatch_authorization=jsonb_set(
+                        v4_dispatch_authorization, '{dispatch_expires_at}', to_jsonb(CAST(:expired AS text)))
+                    WHERE version_id=:version
+                    """),
+                    {
+                        "expired": (
+                            datetime.now(timezone.utc) - timedelta(minutes=1)
+                        ).isoformat(),
+                        "version": first_version,
+                    },
+                )
+            with pytest.raises(
+                ProviderDispatchDenied, match="outside its admitted quote"
+            ):
+                dispatch_for_work(engine=database_engine, work=entity_work)
+            assert (
+                rig.ledger.fail(
+                    processing_id=entity_work.processing_id,
+                    attempt=entity_work.attempt,
+                    error="test expired dispatch",
+                    retryable=False,
+                )
+                is None
+            )
+            with database_engine.connect() as connection:
+                assert (
+                    connection.execute(
+                        text(
+                            "SELECT version_id FROM normalize_observation_staging WHERE application_id=:id"
+                        ),
+                        {"id": application},
+                    ).scalar_one()
+                    == other_version
+                )
+            historical = rig.ledger.claim_one(
+                deployment_id=_DEPLOYMENT_ID,
+                stage=PipelineStage.ADJUDICATE_OBSERVATIONS,
+                lane=ProcessingLane.STEADY,
+            )
+            assert isinstance(historical, ClaimedWork)
+            assert historical.target_id == barriers[1].unit_id
+            assert dispatch_for_work(engine=database_engine, work=historical) is None
+            assert (
+                len(
+                    writer.writer.drain(
+                        deployment_id=_DEPLOYMENT_ID,
+                        subject_entity_id=writer.subject,
+                        meter=NoopCostMeter(),
+                        call_key="historical-recheck",
+                    )
+                )
+                == 1
+            )
+            assert (
+                len(
+                    rig.ledger.complete_entity_obs_flush(
+                        processing_id=historical.processing_id,
+                        attempt=historical.attempt,
+                        barrier=barriers[1],
+                    )
+                )
+                == 2
+            )
+            return
+        with bind_provider_dispatch(scope=scope):
+            with attribute_application(application_id=application):
+                assert issue_provider_call(provider="openrouter", model="model") is None
+            (fact_id,) = writer.writer.drain(
+                deployment_id=_DEPLOYMENT_ID,
+                subject_entity_id=writer.subject,
+                meter=NoopCostMeter(),
+                call_key="shared-projection",
+            )
+        assert fact_id
         outcomes = rig.ledger.complete_entity_obs_flush(
             processing_id=entity_work.processing_id,
             attempt=entity_work.attempt,
             barrier=barriers[0],
         )
         assert len(outcomes) == 4
+    else:
+        with bind_provider_dispatch(scope=scope):
+            with attribute_application(application_id=application):
+                assert issue_provider_call(provider="openrouter", model="model") is None
+            (fact_id,) = writer.writer.drain(
+                deployment_id=_DEPLOYMENT_ID,
+                subject_entity_id=writer.subject,
+                meter=NoopCostMeter(),
+                call_key="shared-projection",
+            )
+        assert fact_id
     projection = rig.ledger.claim_one(
         deployment_id=_DEPLOYMENT_ID,
         stage=PipelineStage.LABEL_RELATION,
@@ -2076,6 +2164,30 @@ def test_shared_fact_projection_requires_a_live_quote_at_operator_cost(
     assert projected_scope is not None and not projected_scope.chargeable
     with bind_provider_dispatch(scope=projected_scope), operator_provider_work():
         assert issue_provider_call(provider="openrouter", model="embed") is None
+    if not legacy_member:
+        with database_engine.begin() as connection:
+            connection.execute(
+                text("""
+                UPDATE managed_ingest_measurements SET v4_dispatch_authorization=jsonb_set(
+                    v4_dispatch_authorization, '{dispatch_expires_at}', to_jsonb(CAST(:expired AS text)))
+                WHERE version_id=:version
+                """),
+                {
+                    "expired": (
+                        datetime.now(timezone.utc) - timedelta(minutes=1)
+                    ).isoformat(),
+                    "version": projected_scope.version_id,
+                },
+            )
+        with bind_provider_dispatch(scope=projected_scope), operator_provider_work():
+            with pytest.raises(ProjectionAuthorityChanged, match="authority changed"):
+                issue_provider_call(provider="openrouter", model="embed")
+        replacement = dispatch_for_work(engine=database_engine, work=projection)
+        assert (
+            replacement is not None
+            and replacement.version_id != projected_scope.version_id
+        )
+        projected_scope = replacement
     with database_engine.begin() as connection:
         connection.execute(
             text("""
@@ -2195,8 +2307,9 @@ def test_expired_worker_drain_cannot_succeed_with_pending_fact_application(
         )
 
 
+@pytest.mark.parametrize("reuse_before_replacement", [False, True])
 def test_projection_revision_and_readiness_follow_the_latest_application(
-    database_engine: Engine, tmp_path: Path
+    database_engine: Engine, tmp_path: Path, reuse_before_replacement: bool
 ) -> None:
     rig, first_version, first_work = _funded_cost_source(
         engine=database_engine, tmp_path=tmp_path
@@ -2244,6 +2357,47 @@ def test_projection_revision_and_readiness_follow_the_latest_application(
             ),
             {"id": newer},
         )
+
+    def attach_reused_source() -> UUID:
+        version_id = rig.upload(
+            name="reused.txt", mime="text/plain", content=b"a later reusable source"
+        )
+        assert rig.convert() is RunResultOutcome.ADMISSION_PARKED
+        assert rig.meter.drain_once().measurements_accepted == 1
+        assert rig.convert() is RunResultOutcome.SUCCEEDED
+        with database_engine.begin() as connection:
+            connection.execute(
+                text("""
+                INSERT INTO normalize_observation_staging
+                    (deployment_id,version_id,application_id,claim_id,subject_entity_id,
+                     doc_id,normalizer_version)
+                SELECT app.deployment_id,:version,app.application_id,app.claim_id,
+                       app.subject_entity_id,claim.doc_id,app.normalizer_version
+                FROM fact_applications app JOIN claims claim USING (deployment_id,claim_id)
+                WHERE app.application_id=:app
+                """),
+                {"version": version_id, "app": older},
+            )
+            register_reused_projection_dependencies_on(
+                connection=connection,
+                parameters={
+                    "deployment_id": _DEPLOYMENT_ID,
+                    "version_id": version_id,
+                    "normalizer_version": FACT_NORMALIZER_VERSION,
+                },
+            )
+        return version_id
+
+    if reuse_before_replacement:
+        with database_engine.begin() as connection:
+            connection.execute(
+                text("""
+                UPDATE processing_state SET status='succeeded', finished_at=clock_timestamp()
+                WHERE stage='label_relation' AND target_id=:id
+                """),
+                {"id": older},
+            )
+        reused_version = attach_reused_source()
     with bind_provider_dispatch(scope=second):
         assert (
             writer.decide(
@@ -2279,33 +2433,8 @@ def test_projection_revision_and_readiness_follow_the_latest_application(
                 observation_ids=(fact_id,),
             ) == ((), expected)
 
-    reused_version = rig.upload(
-        name="reused.txt", mime="text/plain", content=b"a later reusable source"
-    )
-    assert rig.convert() is RunResultOutcome.ADMISSION_PARKED
-    assert rig.meter.drain_once().measurements_accepted == 1
-    assert rig.convert() is RunResultOutcome.SUCCEEDED
-    with database_engine.begin() as connection:
-        connection.execute(
-            text("""
-            INSERT INTO normalize_observation_staging
-                (deployment_id,version_id,application_id,claim_id,subject_entity_id,
-                 doc_id,normalizer_version)
-            SELECT app.deployment_id,:version,app.application_id,app.claim_id,
-                   app.subject_entity_id,claim.doc_id,app.normalizer_version
-            FROM fact_applications app JOIN claims claim USING (deployment_id,claim_id)
-            WHERE app.application_id=:app
-            """),
-            {"version": reused_version, "app": older},
-        )
-        register_reused_projection_dependencies_on(
-            connection=connection,
-            parameters={
-                "deployment_id": _DEPLOYMENT_ID,
-                "version_id": reused_version,
-                "normalizer_version": FACT_NORMALIZER_VERSION,
-            },
-        )
+    if not reuse_before_replacement:
+        reused_version = attach_reused_source()
     version_stage = "test-version-label"
     for version_id in (first_version, reused_version):
         rig.ledger.enqueue(

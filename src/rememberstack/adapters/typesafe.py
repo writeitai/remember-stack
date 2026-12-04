@@ -14,8 +14,8 @@ from pydantic_settings import BaseSettings
 from pydantic_settings import SettingsConfigDict
 
 from rememberstack.adapters.openrouter import explicit_unbilled_rejection
-from rememberstack.adapters.openrouter import native_provider_id
 from rememberstack.adapters.openrouter import OpenRouterSettings
+from rememberstack.adapters.provider_identity import native_provider_id
 from rememberstack.model import ProviderAccountingError
 from rememberstack.model import ProviderCallError
 from rememberstack.model import ProviderCallUsage

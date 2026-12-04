@@ -205,7 +205,20 @@ class ManagedProviderDispatch:
             row = _lock_measurement(
                 connection=connection, measurement_id=measurement_id
             )
+            now = _require_running_on(connection=connection, work=self.work)
             source = _work_source_on(connection=connection, work=self.work)
+            if (
+                source is not None
+                and self.work.target_kind.value == "fact_application"
+                and source["measurement_id"] != measurement_id
+                and source["dispatch_expires_at"] is not None
+                and source["dispatch_expires_at"] > source["checked_at"]
+                and source["delivery_state"] == "accepted"
+                and source["version_status"] not in {"failed", "deleted"}
+                and source["provider_dispatch_profile"] == self.dispatch_profile
+                and _allows_dispatch(source=source, work=self.work)
+            ):
+                raise ProjectionAuthorityChanged("shared projection authority changed")
             if (
                 source is None
                 or source["target_mismatch"]
@@ -231,9 +244,10 @@ class ManagedProviderDispatch:
                 raise ProviderDispatchDenied(
                     "managed provider admission is unavailable"
                 )
-            now = _require_running_on(connection=connection, work=self.work)
             _require_current_quotes(
-                scope=self, application_versions=application_versions, now=now
+                scope=self,
+                application_versions=application_versions,
+                now=max(now, source["checked_at"]),
             )
             if (
                 operator
@@ -334,6 +348,10 @@ def operator_provider_work() -> Iterator[None]:
             yield
     else:
         yield
+
+
+class ProjectionAuthorityChanged(RuntimeError):
+    """Retry a projection against its newly selected source admission."""
 
 
 class ApplicationQuoteEnded(ProviderDispatchDenied):
@@ -1029,12 +1047,12 @@ _INHERIT_PROJECTION_PREREQUISITES = text("""
     SELECT DISTINCT :application_id, previous.measurement_id, false, false
     FROM managed_provider_projection_facts revision
     JOIN managed_provider_projection_sources previous USING (application_id)
-    JOIN processing_state work
-      ON work.deployment_id=revision.deployment_id AND work.target_kind='fact_application'
-      AND work.target_id=revision.application_id AND work.stage='label_relation'
+    JOIN managed_ingest_measurements measurement USING (measurement_id)
+    LEFT JOIN managed_ingest_outcomes outcome USING (measurement_id)
     WHERE revision.deployment_id=:deployment_id AND revision.kind=:kind
       AND revision.fact_id=ANY(:fact_ids)
-      AND work.status NOT IN ('succeeded','skipped','dead_letter')
+      AND measurement.delivery_state='accepted'
+      AND measurement.provider_cost_closed_at IS NULL AND outcome.measurement_id IS NULL
     ON CONFLICT (application_id, measurement_id) DO NOTHING
 """)
 _REUSED_PROJECTION_FACTS_SQL = """
@@ -1172,6 +1190,7 @@ _SOURCE = text("""
                  AND projected.application_id=:target_id AND projected.chargeable
            ) ELSE true END AS chargeable,
            o.outcome, clock_timestamp() AS checked_at,
+           CAST(m.v4_dispatch_authorization->>'dispatch_expires_at' AS timestamptz) AS dispatch_expires_at,
            v.status::text AS version_status,
            representation.route AS representation_route,
            ((CAST(:claimed_version AS uuid) IS NOT NULL AND
