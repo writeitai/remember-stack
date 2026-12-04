@@ -24,6 +24,19 @@ release. What it serves is on
 
 </Cloud>
 
+## 0.22.17 (December 2026)
+
+**Find the pending quote for an upload.** Managed deployments can return an
+exact version's pending quote ID, digest, and expiry in document and readiness
+polls. The Python and TypeScript CLIs can retrieve that quote with
+`remember projects quotes PROJECT_ID --quote-id QUOTE_ID`. Continuing processing
+still requires the explicit quote continuation step.
+
+**Action needed (native storage capture operators).** Pause new captures and
+drain in-flight captures before migration `p9_67_0088`. Install the matching
+guard and catalog helpers and register the regenerated capture profile before
+resuming.
+
 ## 0.22.16 (December 2026)
 
 **Managed read cost evidence.** The opt-in spend lease producer sends the
