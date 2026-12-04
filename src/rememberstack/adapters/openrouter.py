@@ -1,6 +1,5 @@
 """The OpenRouter model-provider adapter (D63/D70): the shipped default binding."""
 
-from decimal import Decimal
 from decimal import InvalidOperation
 import hashlib
 import json
@@ -32,6 +31,7 @@ from rememberstack.adapters.generation_recorder import GenerationRecord
 from rememberstack.adapters.generation_recorder import GenerationRecorder
 from rememberstack.adapters.provider_identity import native_provider_id
 from rememberstack.adapters.provider_identity import provider_accounting_json
+from rememberstack.adapters.provider_identity import provider_decimal
 from rememberstack.core.hosted_embedding_ceiling import HOSTED_EMBEDDING_MODEL
 from rememberstack.core.hosted_embedding_ceiling import HOSTED_EMBEDDING_PROVIDER
 from rememberstack.model import EmbeddingRequest
@@ -2008,7 +2008,7 @@ def _usage(
             model_name=model_name,
             tokens_in=raw["prompt_tokens"],
             tokens_out=raw.get("completion_tokens", 0),
-            cost_usd=Decimal(str(raw["cost"])),
+            cost_usd=provider_decimal(str(raw["cost"])),
             latency_ms=latency_ms,
         )
     except (InvalidOperation, KeyError, TypeError, ValueError) as err:

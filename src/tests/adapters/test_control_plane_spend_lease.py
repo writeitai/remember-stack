@@ -1101,6 +1101,40 @@ def test_embedding_only_wire_preserves_raw_decimal_and_replays_lost_commit() -> 
     assert len(committed) == 1
 
 
+def test_read_commit_retains_time_to_replay_after_ack_timeout(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    now = 100.0
+    requested: list[httpx.Request] = []
+    monkeypatch.setattr(
+        "rememberstack.adapters.selfhost.control_plane_spend_lease.monotonic",
+        lambda: now,
+    )
+
+    def handle(request: httpx.Request) -> httpx.Response:
+        nonlocal now
+        requested.append(request)
+        if len(requested) == 1:
+            now += request.extensions["timeout"]["read"]
+            raise httpx.ReadTimeout("fixture lost acknowledgement", request=request)
+        return httpx.Response(200, json={})
+
+    lease = ControlPlaneSpendLease(
+        base_url="https://control.test/spend",
+        read_meter_token=SecretStr(_METER_TOKEN),
+        transport=httpx.MockTransport(handle),
+    )
+    lease.commit(
+        authorization=f"Bearer {_SECRET}",
+        reservation_id=uuid4(),
+        read_cost=ReadEmbeddingCost(),
+    )
+    first, replay = requested
+    assert first.extensions["timeout"]["read"] == 2.5
+    assert replay.extensions["timeout"]["read"] == 2.5
+    assert (first.headers, first.content) == (replay.headers, replay.content)
+
+
 def test_multi_model_reads_keep_exact_and_separate_request_totals() -> None:
     lease, _, committed = _read_wire()
     barrier = threading.Barrier(2, timeout=10)
@@ -1298,9 +1332,18 @@ def test_extreme_unused_json_number_does_not_hide_exact_accounting() -> None:
     _assert_read_wire(requests[-1], embedding="0.001", tokens=7, aggregate="0.001")
 
 
-def test_read_completion_lookup_keeps_exact_usage_with_unrelated_extreme_number() -> (
-    None
-):
+@pytest.mark.parametrize(
+    ("unused", "raw_cost", "expected"),
+    [
+        (b"1e" + b"9" * 24, b"0.01", "0.01"),
+        (b"9" * 4301, b"0.01", "0.01"),
+        (b"0", b"0e-" + b"9" * 24, "0"),
+        (b"0", b'"0e-' + b"9" * 24 + b'"', "0"),
+    ],
+)
+def test_read_completion_lookup_keeps_exact_usage_with_extreme_numbers(
+    unused: bytes, raw_cost: bytes, expected: str
+) -> None:
     def handle(request: httpx.Request) -> httpx.Response:
         if request.url.path == "/chat/completions":
             return httpx.Response(
@@ -1317,10 +1360,12 @@ def test_read_completion_lookup_keeps_exact_usage_with_unrelated_extreme_number(
             "model": "chat",
             "tokens_prompt": 3,
             "tokens_completion": 1,
-            "total_cost": "0.01",
+            "total_cost": "fixture_cost",
         }
-        content = json.dumps({"data": data}).encode()
-        content = content[:-1] + b', "ignored": 1e' + b"9" * 24 + b"}"
+        content = (
+            json.dumps({"data": data}).encode().replace(b'"fixture_cost"', raw_cost)
+        )
+        content = content[:-1] + b', "ignored": ' + unused + b"}"
         return httpx.Response(200, content=content)
 
     provider = _read_openrouter(handle)
@@ -1329,13 +1374,14 @@ def test_read_completion_lookup_keeps_exact_usage_with_unrelated_extreme_number(
             request=ModelRequest(model="chat", prompt="private"), response_type=_Answer
         )
     assert result.output.answer == "ok"
-    assert read.provider_cost_usd == "0.01"
+    assert read.provider_cost_usd == expected
 
 
 @pytest.mark.parametrize(
     ("raw", "embedding"),
     [
         ("0e-1000000", "0"),
+        ("0e-999999999999999999999999", "0"),
         ("1e-16383", "1e-16383"),
         ("1e-16384", None),
         ("1e-1000127", None),
@@ -1343,10 +1389,11 @@ def test_read_completion_lookup_keeps_exact_usage_with_unrelated_extreme_number(
         ("1e1000000", None),
     ],
 )
+@pytest.mark.parametrize("enabled", [False, True])
 def test_extreme_embedding_exponents_do_not_expand_legacy_commits(
-    raw: str, embedding: str | None, caplog: pytest.LogCaptureFixture
+    raw: str, embedding: str | None, enabled: bool, caplog: pytest.LogCaptureFixture
 ) -> None:
-    lease, requests, _ = _read_wire(meter_token=None)
+    lease, requests, _ = _read_wire(meter_token=_METER_TOKEN if enabled else None)
     provider = _read_openrouter(
         lambda req: _provider_response(path=req.url.path, cost=raw, model="embed")
     )
@@ -1371,7 +1418,8 @@ def test_extreme_embedding_exponents_do_not_expand_legacy_commits(
     else:
         reserve, commit = requests
         assert reserve.url.path.endswith("/reserve")
-        _assert_read_wire(commit, embedding=embedding, tokens=7, aggregate=None)
+        aggregate = "0" if enabled and embedding == "0" else None
+        _assert_read_wire(commit, embedding=embedding, tokens=7, aggregate=aggregate)
         assert len(commit.content) < 200
 
 

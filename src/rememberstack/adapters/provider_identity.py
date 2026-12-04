@@ -3,6 +3,7 @@
 from collections.abc import Mapping
 from decimal import Decimal
 from decimal import InvalidOperation
+import re
 
 import httpx
 
@@ -14,18 +15,41 @@ def _unique_json_fields(fields: list[tuple[str, object]]) -> dict[str, object]:
     return result
 
 
-def _accounting_number(raw: str) -> Decimal | None:
-    """Keep exact numbers and let the caller validate the accounting fields."""
+_ZERO_WITH_EXPONENT = re.compile(r"[+-]?(?:0+(?:\.0*)?|\.0+)[eE][+-]?[0-9]+")
+
+
+def provider_decimal(raw: str) -> Decimal:
+    """Keep a reported number exact, including zero with an oversized exponent."""
     try:
         return Decimal(raw)
     except InvalidOperation:
+        if _ZERO_WITH_EXPONENT.fullmatch(raw.strip()):
+            return Decimal(0)
+        raise
+
+
+def _accounting_number(raw: str) -> Decimal | None:
+    """Keep exact numbers and let the caller validate the accounting fields."""
+    try:
+        return provider_decimal(raw)
+    except InvalidOperation:
+        return None
+
+
+def _accounting_integer(raw: str) -> int | None:
+    """Keep normal integers without losing the response to an unrelated large one."""
+    try:
+        return int(raw)
+    except ValueError:
         return None
 
 
 def provider_accounting_json(response: httpx.Response) -> object:
     """Preserve decimal charges and reject JSON with ambiguous fields."""
     return response.json(
-        parse_float=_accounting_number, object_pairs_hook=_unique_json_fields
+        parse_float=_accounting_number,
+        parse_int=_accounting_integer,
+        object_pairs_hook=_unique_json_fields,
     )
 
 

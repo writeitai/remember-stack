@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import logging
 import re
-import time
+from time import monotonic
 from typing import Any
 from uuid import UUID
 
@@ -132,21 +132,24 @@ class ControlPlaneSpendLease:
             headers["X-Remember-Meter-Authorization"] = (
                 f"Bearer {meter_token.get_secret_value()}"
             )
-        deadline = time.monotonic() + self._timeout_s
         attempts = 2 if retry_transport else 1
+        deadline = monotonic() + self._timeout_s
         for attempt in range(attempts):
+            # Reserve part of the commit deadline for a replay after a read
+            # timeout, including when the receiver already settled the lease.
+            timeout = max(0.0, deadline - monotonic()) / (attempts - attempt)
             try:
                 response = self._client.post(
                     f"{self._base_url}{path}",
                     headers=headers,
                     json=json,
-                    timeout=max(0.0, deadline - time.monotonic()),
+                    timeout=timeout,
                 )
                 break
             except httpx.TransportError as error:
                 # Read commits retry. A lost acknowledgement can be replayed
                 # against the same reservation, with the exact same evidence.
-                if attempt + 1 < attempts and time.monotonic() < deadline:
+                if attempt + 1 < attempts and monotonic() < deadline:
                     continue
                 detail = (
                     "spend lease timed out"
