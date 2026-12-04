@@ -15,7 +15,7 @@ storage and qualifying reads.
 - You buy credits through Stripe Checkout under **Billing**, choosing the
   amount and whether the purchase is for personal or business use. The
   minimum purchase is USD 5 or EUR 5 in the wallet's currency. The separate
-  top-up fee is 5% of the purchase amount, rounded to the nearest cent,
+  top-up fee is 5% of the purchase amount, rounded to the nearest cent with halves rounded up,
   plus 0.30 in that currency, before tax. The purchase amount funds the
   wallet. Check the fee and applicable tax before confirming payment.
 - Credits belong to the organisation. Every project in it draws on the same
@@ -49,8 +49,9 @@ original terms.
 Once a day each deployment measures what it holds, and remember.dev charges
 for that day: gibibytes held multiplied by the part of the day the project
 was active. The console shows the rate per GiB-month. Before the first verified paid
-Credits purchase, the organisation has up to 1 GiB of retained storage
-across all its Projects.
+Credits purchase, the first 1 GiB of verified retained storage across all
+Projects in the organisation is waived. Standard storage rates apply to
+bytes above that allowance.
 
 The measurement includes:
 
@@ -66,8 +67,9 @@ never estimates a storage charge.
 
 ### Reads
 
-A successful read that uses an embedding is charged the reported provider
-cost plus 30%, converted using the rate card. A read that requires no
+A successful read with provider work is charged the total reported
+provider cost plus 30%, converted using the rate card. That includes
+embedding calls and any other model calls reported for the read. A read that requires no
 provider work, such as a SQL query, has zero charge.
 
 Every memory read counts: searches, the assured operations, graph queries,
@@ -125,8 +127,8 @@ it is written. A correction is added as a new entry.
 
 ## Refunds
 
-Unused credits can be refunded. remember.dev refunds them when you ask;
-they are never forfeited, including when you close your account. Write to
+You can request a refund for unused paid Credits, including when you close
+your account. Promotional Credits cannot be refunded in cash. Write to
 [support](/docs/cloud/support).
 
 ## See the current rates
@@ -138,11 +140,12 @@ The public rates endpoint is a raw HTTP read. The CLI and SDKs have no
 public pricing command or method.
 
 ```bash
-curl -s https://remember.dev/app/api/v1/pricing/rates
+curl -s 'https://remember.dev/app/api/v1/pricing/rates?currency=usd'
 ```
 
-The response lists each charge with its unit and rate in credits,
-including the `read` line. Until prices are published it
+The response includes the selected currency, effective rate, unit charges,
+provider markup and currency conversion, and the published purchase and
+storage offer. Omit `currency` for EUR or use `eur` or `usd` explicitly. Until prices are published it
 answers `404` with `pricing_not_published`. A new rate applies from the
 time it takes effect; it never changes a charge already made.
 

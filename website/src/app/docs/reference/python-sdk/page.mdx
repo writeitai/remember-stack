@@ -316,14 +316,20 @@ Project creation and provisioning generate a UUID for `Idempotency-Key`
 unless you provide `idempotency_key`. Reuse it to retry the same request.
 `ProjectCreateResult` contains `project`. Use its ID to request setup after
 the wallet has enough Credits and the applicable spending caps allow it.
+Generate and keep separate `CREATE_KEY` and `PROVISION_KEY` values before
+running the example.
 
 ```python
+import os
 from remember import Client
 
 with Client() as client:
-    created = client.account.create_project(name="Billing migration")
+    created = client.account.create_project(
+        name="Billing migration", idempotency_key=os.environ["CREATE_KEY"]
+    )
     project = client.account.request_project_provisioning(
-        project_id=str(created["project"]["id"])
+        project_id=str(created["project"]["id"]),
+        idempotency_key=os.environ["PROVISION_KEY"],
     )
     print(project)
 ```

@@ -61,7 +61,7 @@ remember projects create --name "Billing migration" --monthly-cap 25.00 \
 result = client.account.create_project(
     name="Billing migration", monthly_subcap_credits="25.00", idempotency_key=create_key
 )
-project_id = result["project"]["id"]
+project_id = str(result["project"]["id"])
 print(project_id)
 ```
 
@@ -70,12 +70,12 @@ print(project_id)
 <ClientTab client="typescript">
 
 ```typescript
-const result = await client.account.createProject({
+const created = await client.account.createProject({
   name: 'Billing migration',
   monthlySubcapCredits: '25.00',
   idempotencyKey: createKey,
 });
-const projectId = result.project.id;
+const projectId = String(created.project.id);
 console.log(projectId);
 ```
 
@@ -127,11 +127,11 @@ print(result)
 <ClientTab client="typescript">
 
 ```typescript
-const result = await client.account.requestProjectProvisioning({
+const setup = await client.account.requestProjectProvisioning({
   projectId,
   idempotencyKey: provisionKey,
 });
-console.log(result);
+console.log(setup);
 ```
 
 </ClientTab>

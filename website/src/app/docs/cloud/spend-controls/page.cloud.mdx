@@ -27,8 +27,7 @@ You can set a first cap and lower it at any time. **Raising or removing a
 cap needs remember.dev's approval**: the request is refused with `403`, and
 you ask [support](/docs/cloud/support) to make the change.
 
-If you set a cap below what your active projects need for the rest of the
-day, they stop at the next daily funding point.
+A Project can park when its cap cannot cover its next storage funding check.
 
 ## Project sub-caps
 
@@ -116,14 +115,13 @@ its processing before the expensive work starts. If the hold is refused,
 the document waits unprocessed; it has not failed. When you add credit or
 raise the limit, processing continues.
 
-**The project itself.** An active project needs a hold for the rest of the
-current UTC day, placed at the start of each day. If the balance or a cap
-cannot cover it, the project is parked:
+**Storage coverage.** Setup and continued service require funding for the
+Project's maximum chargeable storage for the covered part of each UTC day.
+If the balance or a cap cannot cover the required hold, the Project is parked:
 
 - no new work starts: new documents wait unprocessed, and nothing fails;
 - every memory read stops too, including the document list, with `423`;
   only readiness, deployment information and `/healthz` still answer;
-- the active-project charge stops at the same moment;
 - your data, keys and hostname are kept.
 
 When a purchase or a higher limit makes the next hold possible, the project
@@ -132,10 +130,9 @@ keys, and reads and processing resume together. That can take a few minutes
 after the purchase; until then reads get `dispatch_parked:PROJECT_PARKED`.
 
 **Storage growth.** Each new document version also places a small hold for
-the storage it will add. If a project's daily storage measurement is
-missing for 48 hours, the project stops accepting data that would grow its
-storage until measurement resumes; reads continue while the balance and
-caps allow. You are not charged for that period.
+the storage it will add. If a storage measurement is missing, the gap is
+shown as unbilled and operators are alerted. The usual funding checks
+still apply.
 
 ### Provider-cost safeguard
 
@@ -170,9 +167,10 @@ it on.
       bought (default 5);
     - **Amount:** how many credits each top-up buys, within the same minimum
       and maximum as a manual purchase (default 25);
-    - **Monthly ceiling:** the most auto top-up may charge in a calendar
-      month, in euros (default 200). It must be at least the amount.
-3. Enable it.
+    - **Monthly ceiling:** the most auto top-up may charge in total in a
+      UTC calendar month, including fees and tax, in the wallet's currency.
+3. Review the fee, tax and total before you authorise it. If auto top-up was
+   paused when the offer changed, authorise it again on the current terms.
 
 If the card cannot be saved or billing is not active yet, the card says so
 and cannot be enabled. If it says auto top-up is unavailable, it cannot be

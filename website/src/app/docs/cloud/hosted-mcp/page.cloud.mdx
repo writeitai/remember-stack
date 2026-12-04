@@ -247,7 +247,7 @@ the ones that only read.
 |---|---|---|---|
 | `whoami` | `account:read` | none | Who the credential acts for: the person, the organisation, the role, and the credential's kind, permissions, projects, default project and expiry |
 | `list_projects` | `account:read` | none | Projects you can see, with state, hostname, whether this credential covers each, and which is the default |
-| `project_status` | `account:read` | `project` (optional) | Activation state (`awaiting_payment`, `provisioning`, `active`, `parked`, `failed`, `archived`), the deployment, and the next step when there is one. It does not touch the memory |
+| `project_status` | `account:read` | `project` (optional) | Setup state (`metadata_only`, `funding_required`, `provisioning`, `active`, `parked`, `failed`, `archived`), the deployment, and the next step when there is one. It does not touch the memory |
 | `balance_and_usage` | `account:read` | `period` (optional: `current` or `previous` UTC month) | Owners: balance, monthly cap, spend this period, and spend and usage per project. Members: usage of their projects only, with `balance: null` and `reason: "owner_only"` |
 | `get_billing_links` | `account:read` | none | Console links for buying credits, setting the monthly cap, auto top-up and statements |
 | `create_project` | `account:manage`, owners only | `name` | Creates Project metadata. Repeating the call with the same name through the same connection or key returns the same project. An owner requests setup through the account API |

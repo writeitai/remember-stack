@@ -2006,7 +2006,11 @@ def account_method_fixtures() -> list[dict[str, Any]]:
             },
         ),
         ("get_project", {"project_id": OTHER_ID}, project),
-        ("create_project", {"name": "Research"}, created),
+        (
+            "create_project",
+            {"name": "Research"},
+            {"project": {**project, "monthly_subcap_credits": None}},
+        ),
         (
             "create_project",
             {
