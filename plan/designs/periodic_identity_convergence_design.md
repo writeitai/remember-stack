@@ -2295,12 +2295,25 @@ Thresholds are measured, not assumed:
    pairs — the setting stays unset and every guard refusal holds (§8.2 rule 5); it is
    never set on less evidence.
 5. **Record** in `benchmarks/d166.md` with the release and served model id. The
-   thresholds' defaults are the values of the latest passing record for the current
-   question version and release; a new question version or release needs a new
-   record. **Residual, owned by the operator:** the thresholds are settings, not tied
-   to the release they were calibrated on. An operator who overrides `jev_release`
-   keeps the configured thresholds, which no record then covers, until they calibrate
-   that release and set its record's values; nothing refuses the combination.
+   thresholds' defaults are chosen by the project owner from the latest passing record
+   for the current question version and release, never below the record's passing
+   cutoff (the value items 3 and 4 select). `guarded_merge_accept` is set only when
+   that record's guarded stratum passed, and is unset otherwise, whatever an earlier
+   record set (item 4). `ask_both_orders` is set when that record requires it
+   (item 6). The record states the choice, its reason, and the precision and recall at
+   the chosen values. A default above the cutoff accepts a subset of the pairs the
+   cutoff accepted, so it adds no error the cutoff did not make; its own Wilson bound,
+   over fewer pairs, can fall below item 3's bound, which selects the cutoff and is not
+   applied again to the choice. The margin above the cutoff allows for live data being harder than the
+   fixture: the fixture is built from LoCoMo conversations and constructed pairs, so
+   its precision is optimistic, and real-world data holds more entities that sound
+   alike but are different. The current choice, from the 2026-12-03 record (passing
+   cutoffs 0.34 and 0.39), is `merge_threshold` 0.80 and `different_threshold` 0.90.
+   A new question version or release needs a new record. **Residual, owned by the
+   operator:** the thresholds are settings, not tied to the release they were
+   calibrated on. An operator who overrides `jev_release` keeps the configured
+   thresholds, which no record then covers, until they calibrate that release and set
+   values chosen from its record; nothing refuses the combination.
 6. **Order rule.** Report the share of labelled pairs whose outcome changes when A and
    B are swapped. Above the 2 % tolerance (starting point), the release sets
    `ask_both_orders` (§7.2) and re-measures precision with both orders required to
