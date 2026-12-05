@@ -1268,8 +1268,6 @@
         "project_id": "10000000-0000-0000-0000-000000000002",
         "provider_cost_terms": {
           "cnb_fixing_date": "2026-10-01",
-          "minimum_credits_per_source_unit": "0.004",
-          "minimum_unit": "page",
           "processing_profile_id": "doc-scan-fixture",
           "provider_cost_multiplier": "1.30",
           "usd_to_credit": "0.91"
@@ -1295,8 +1293,6 @@
         "project_id": "10000000-0000-0000-0000-000000000002",
         "provider_cost_terms": {
           "cnb_fixing_date": "2026-10-01",
-          "minimum_credits_per_source_unit": "0.004",
-          "minimum_unit": "page",
           "processing_profile_id": "doc-scan-fixture",
           "provider_cost_multiplier": "1.30",
           "usd_to_credit": "0.91"
