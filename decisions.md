@@ -9657,14 +9657,29 @@ sources, `VerifiedUrlPageCounter` in `rememberstack.core`).
    the durable slots from that evidence, including when the conversion fails
    after a billed request. A slot with no evidence (a timeout, a crash, a lost
    answer) stays unresolved, so the source's cost proof never closes on it: a
-   lost answer is missing evidence, never zero.
+   lost answer is missing evidence, never zero. Each handle is good for one
+   request: the capture refuses a second request for it and every request
+   after the capture block ends. A retry therefore happens only as a new
+   worker attempt with new slots, never by sending the same handles to the
+   service again, because a second request would overwrite the first one's
+   cost.
 3. *Bounds.* A text or card conversion may declare no paid request
-   (`d123_unadmitted_provider_calls`), and an admitted PDF at most one, the one
-   OCR request the managed profile allows.
+   (`d123_unadmitted_provider_calls`), and an admitted PDF exactly one, the
+   one OCR request the managed profile allows
+   (`d123_pdf_requires_one_ocr_request`). A PDF conversion that succeeds while
+   its OCR handle comes back `unused` fails with
+   `d123_paid_request_reported_unused`: `unused` is the service's own claim,
+   and a success without OCR would mean the request went out where the
+   capture could not see it, which would otherwise seal a zero-cost proof for
+   real spend.
 4. *Guard.* Under provider-cost evidence every injected route must be the
    engine's card or implement the verified protocol; the guard inspects only
    the route's type. The instrumented OpenRouter model binding and the Jev
-   backup checks are unchanged.
+   backup checks are unchanged. A verified route is only ever driven by URL
+   under a v4 profile: if the deployment's raw store cannot pre-sign, or the
+   version has no recorded size, the worker fails the version with
+   `d123_verified_route_requires_url_reading` rather than handing the route
+   bytes outside custody.
 5. *Cards stay out of the worker.* A v4 profile still cards every image,
    audio and video file. If the deployment's route for that type is a verified
    by-URL card, the card is made there instead of by reading the bytes in the

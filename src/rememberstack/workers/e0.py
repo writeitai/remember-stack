@@ -945,6 +945,16 @@ class ConvertHandler:
             )
             self._catalog.mark_version_failed(version_id=source.version_id, error=error)
             raise NonRetryableHandlerError(error)
+        if (
+            self._token_profile is not None
+            and isinstance(converter, VerifiedUrlConverter)
+            and not (self._reads_by_url(converter) and source.byte_size is not None)
+        ):
+            # D170: such a route's paid requests are custodied only by URL;
+            # its bytes path would run them with no committed slot.
+            error = "d123_verified_route_requires_url_reading"
+            self._catalog.mark_version_failed(version_id=source.version_id, error=error)
+            raise NonRetryableHandlerError(error)
         cost_class = self._admission(work=work, source=source, converter=converter)
         token_approval = (
             self._catalog.accepted_token_measurement(version_id=source.version_id)
@@ -1052,24 +1062,31 @@ class ConvertHandler:
                 assert isinstance(self._raw_store, PresignedReadPort)
                 assert source.byte_size is not None
                 specs = converter.provider_calls(mime=source.mime)
-                if specs and (
-                    cost_class == "doc-text"
-                    or token_approval is None
-                    or token_approval.measurement.cost_class != "doc-scan"
-                ):
+                paid_scan = (
+                    token_approval is not None
+                    and token_approval.measurement.cost_class == "doc-scan"
+                )
+                if paid_scan and len(specs) != 1:
+                    # The managed PDF profile admits exactly one OCR request.
+                    raise ConversionError("d123_pdf_requires_one_ocr_request")
+                if not paid_scan and specs:
                     raise ConversionError("d123_unadmitted_provider_calls")
-                if len(specs) > 1:
-                    raise ConversionError("d123_ocr_source_exceeds_request_profile")
+                url = self._raw_store.presign_get(
+                    key=ObjectKey(source.raw_uri), ttl_s=converter.url_ttl_s
+                )
+                custody = issue_route_custody(specs=specs)
                 verified = converter.convert_verified(
-                    url=self._raw_store.presign_get(
-                        key=ObjectKey(source.raw_uri), ttl_s=converter.url_ttl_s
-                    ),
+                    url=url,
                     size=source.byte_size,
                     sha256=source.content_hash,
                     mime=source.mime,
                     hints=hints,
-                    custody=issue_route_custody(specs=specs),
+                    custody=custody,
                 )
+                if custody is not None and custody.reported_unused():
+                    # A reading came back, yet its paid request was "never
+                    # sent": it ran outside custody. Never seal that as zero.
+                    raise ConversionError("d123_paid_request_reported_unused")
                 result = verified.result
                 verified_read = verified.read
             elif by_url:

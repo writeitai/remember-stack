@@ -54,6 +54,7 @@ from tests.spine.test_managed_metering_sql import _due
 from tests.spine.test_managed_metering_sql import _measurement
 from tests.spine.test_managed_metering_sql import _PNG
 from tests.spine.test_managed_metering_sql import _rig
+from tests.spine.test_managed_metering_sql import _structure_count
 from tests.spine.test_managed_metering_sql import _V4_SCOPE
 from tests.spine.test_managed_metering_sql import bootstrapped as bootstrapped
 from tests.spine.test_managed_metering_sql import database_engine as database_engine
@@ -99,6 +100,7 @@ class FakeConvertService:
         self.declare: tuple[ProviderCallSpec, ...] | None = None
         self.misread = False
         self.lose_answer = False
+        self.outside_capture = False
         self.counted = 0
         self.converted = 0
         self.grants_seen: list[tuple[ProviderCallGrant, ...] | None] = []
@@ -161,10 +163,18 @@ class FakeConvertService:
         )
         self.grants_seen.append(grants)
         capture = None
+        result: ConversionResult | None = None
         try:
             with capture_provider_calls(grants=grants) as capture:
                 VerifiedRead.of_bytes(content).require(byte_size=size, sha256=sha256)
-                result = self.route.convert(content=content, mime=mime)
+                if not self.outside_capture:
+                    result = self.route.convert(content=content, mime=mime)
+            if self.outside_capture:
+                # A broken service runs the converter after its capture closed;
+                # in its own process no worker dispatch scope exists either.
+                with capture_provider_calls(grants=None):
+                    result = self.route.convert(content=content, mime=mime)
+            assert result is not None
         finally:
             if custody is not None and capture is not None and not self.lose_answer:
                 custody.report(
@@ -547,6 +557,37 @@ def test_v4_billed_ocr_error_resolves_its_slot(
 def test_v4_route_refuses_a_provider_request_without_a_slot(
     database_engine: Engine, tmp_path: Path
 ) -> None:
+    """The service's adapter asks for another model than the one granted."""
+    other = SupplierTariff(
+        provider="mistral_ocr", model="other-ocr", unit="page", usd_per_unit=Decimal(1)
+    )
+    sent: list[httpx.Request] = []
+    rig, service = _remote(
+        engine=database_engine,
+        tmp_path=tmp_path,
+        mime="application/pdf",
+        route=_pdf_route(sent=sent, answer=_ocr()),
+        scope=_SCOPE.model_copy(
+            update={"provider_cost_tariffs": (_QUALIFIED_OCR, other)}
+        ),
+    )
+    rig.upload(name="scan.pdf", mime="application/pdf", content=_pdf(pages=["a"]))
+    assert rig.convert() is RunResultOutcome.ADMISSION_PARKED
+    assert rig.meter.drain_once().measurements_accepted == 1
+    service.declare = (
+        ProviderCallSpec(provider="mistral_ocr", model="other-ocr", unit="page"),
+    )
+    assert rig.convert() is RunResultOutcome.DEAD_LETTERED
+    (grants,) = service.grants_seen
+    assert grants is not None and grants[0].model == "other-ocr"
+    assert sent == []
+    assert _slots(engine=database_engine) == [("unbilled", None)]
+
+
+@pytest.mark.parametrize("declared", [0, 2])
+def test_v4_pdf_route_must_declare_exactly_one_ocr_request(
+    database_engine: Engine, tmp_path: Path, declared: int
+) -> None:
     sent: list[httpx.Request] = []
     rig, service = _remote(
         engine=database_engine,
@@ -554,14 +595,73 @@ def test_v4_route_refuses_a_provider_request_without_a_slot(
         mime="application/pdf",
         route=_pdf_route(sent=sent, answer=_ocr()),
     )
-    rig.upload(name="scan.pdf", mime="application/pdf", content=_pdf(pages=["a"]))
+    version_id = rig.upload(
+        name="scan.pdf", mime="application/pdf", content=_pdf(pages=["a"])
+    )
     assert rig.convert() is RunResultOutcome.ADMISSION_PARKED
     assert rig.meter.drain_once().measurements_accepted == 1
-    service.declare = ()
+    service.declare = (
+        ProviderCallSpec(
+            provider="mistral_ocr", model="mistral-ocr-latest", unit="page"
+        ),
+    ) * declared
     assert rig.convert() is RunResultOutcome.DEAD_LETTERED
-    assert service.grants_seen == [()]
-    assert sent == []
+    assert (service.converted, sent) == (0, [])
     assert _slots(engine=database_engine) == []
+    assert _failure(engine=database_engine, version_id=version_id) == (
+        "failed",
+        "d123_pdf_requires_one_ocr_request",
+    )
+
+
+def test_v4_success_whose_ocr_grant_came_back_unused_is_refused(
+    database_engine: Engine, tmp_path: Path
+) -> None:
+    """A service that ran OCR outside its capture cannot seal a zero cost."""
+    sent: list[httpx.Request] = []
+    rig, service = _remote(
+        engine=database_engine,
+        tmp_path=tmp_path,
+        mime="application/pdf",
+        route=_pdf_route(sent=sent, answer=_ocr()),
+    )
+    version_id = rig.upload(
+        name="scan.pdf", mime="application/pdf", content=_pdf(pages=["alpha", None])
+    )
+    assert rig.convert() is RunResultOutcome.ADMISSION_PARKED
+    assert rig.meter.drain_once().measurements_accepted == 1
+    service.outside_capture = True
+    assert rig.convert() is RunResultOutcome.DEAD_LETTERED
+    assert len(sent) == 1
+    assert _slots(engine=database_engine) == [("unbilled", None)]
+    assert _failure(engine=database_engine, version_id=version_id) == (
+        "failed",
+        "d123_paid_request_reported_unused",
+    )
+    assert _structure_count(engine=database_engine, version_id=version_id) == 0
+
+
+def test_v4_verified_route_without_url_reading_is_refused(
+    database_engine: Engine, tmp_path: Path
+) -> None:
+    """A store that cannot presign would drive the route through uncustodied bytes."""
+    service = FakeConvertService(
+        store=LocalFSObjectStore(root=tmp_path / "raw"),
+        route=MarkdownPassthroughConverter(),
+    )
+    rig = _rig(
+        engine=database_engine,
+        tmp_path=tmp_path,
+        scope=_SCOPE,
+        routes={"text/plain": service},
+    )
+    version_id = rig.upload(name="a.txt", mime="text/plain", content=b"text")
+    assert rig.convert() is RunResultOutcome.DEAD_LETTERED
+    assert service.converted == 0
+    assert _failure(engine=database_engine, version_id=version_id) == (
+        "failed",
+        "d123_verified_route_requires_url_reading",
+    )
 
 
 def test_v4_text_route_declaring_paid_requests_is_refused(

@@ -176,6 +176,21 @@ def test_a_route_that_never_sends_reports_its_grant_unused() -> None:
     assert evidence.model_dump(mode="json") == _vectors()["evidence"]["unused"]
 
 
+def test_a_closed_capture_refuses_every_later_request() -> None:
+    with capture_provider_calls(grants=(_GRANT,)) as capture:
+        assert capture is not None
+    with pytest.raises(ProviderDispatchDenied, match="closed"):
+        capture.issue(provider="mistral_ocr", model="mistral-ocr-latest", unit="page")
+    with capture_provider_calls(grants=(_GRANT,)) as reading:
+        assert reading is not None
+        (unused,) = reading.evidence()
+        assert unused.disposition == "unused"
+        with pytest.raises(ProviderDispatchDenied, match="closed"):
+            issue_provider_call(
+                provider="mistral_ocr", model="mistral-ocr-latest", unit="page"
+            )
+
+
 def test_without_custody_no_scope_is_bound() -> None:
     outer = Mock()
     with bind_provider_dispatch(scope=outer), capture_provider_calls(grants=None) as c:
@@ -265,6 +280,10 @@ def test_worker_custody_resolves_every_slot_then_refuses_a_stranger() -> None:
         serving_model="mistral-ocr-latest",
     )
     unused.unbilled.assert_called_once_with()
+    assert custody.reported_unused()
+    spent = RouteProviderCustody(calls=((_GRANT, Mock()),))
+    spent.report(evidence=(ProviderCallEvidence.model_validate(vectors["ocr_page"]),))
+    assert not spent.reported_unused()
 
 
 def test_worker_issues_one_slot_per_declared_request() -> None:

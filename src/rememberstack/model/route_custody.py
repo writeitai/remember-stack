@@ -221,6 +221,7 @@ class RouteProviderCustody:
         """Bind each grant's handle to its committed slot."""
         self._calls = {grant.call_id: (grant, call) for grant, call in calls}
         self._grants = tuple(grant for grant, _ in calls)
+        self._unused: set[UUID] = set()
 
     @property
     def grants(self) -> tuple[ProviderCallGrant, ...]:
@@ -255,11 +256,22 @@ class RouteProviderCustody:
                     )
                 else:
                     # "unused": no request left the route, so nothing was billed.
+                    if item.disposition == "unused":
+                        self._unused.add(item.call_id)
                     call.unbilled()
             except ProviderCostEvidenceRejected as error:
                 refused = refused or error
         if refused is not None:
             raise refused
+
+    def reported_unused(self) -> bool:
+        """Whether the route reported a granted request as never sent.
+
+        A successful paid conversion cannot have skipped its declared request.
+        Such a report means a request ran outside the capture scope, so the
+        worker refuses the result rather than seal a zero cost.
+        """
+        return bool(self._unused)
 
 
 def issue_route_custody(
@@ -309,7 +321,12 @@ class ProviderCallCapture:
 
     Bound by :func:`capture_provider_calls`. Each ``issue`` takes the first
     unused grant with the same provider, model and unit, or refuses with
-    ``ProviderDispatchDenied`` before the adapter sends anything.
+    ``ProviderDispatchDenied`` before the adapter sends anything. Once the
+    scope exits or its evidence is read, it refuses every further request, so
+    a grant reported ``unused`` can never be taken afterwards. A grant is
+    single-use: a route that sends the same conversion again (for example an
+    HTTP retry to its service) must not reuse the grants; only a new worker
+    attempt, with new slots, may retry.
     """
 
     def __init__(self, *, grants: Sequence[ProviderCallGrant]) -> None:
@@ -319,6 +336,7 @@ class ProviderCallCapture:
             raise ValueError("provider call grants must have distinct ids")
         self._issued: set[UUID] = set()
         self._evidence: dict[UUID, ProviderCallEvidence] = {}
+        self._closed = False
         self._lock = threading.Lock()
 
     @property
@@ -329,6 +347,8 @@ class ProviderCallCapture:
     def issue(self, *, provider: str, model: str, unit: str | None) -> _CapturedCall:
         """Hand out one pre-issued request, or refuse an unslotted one."""
         with self._lock:
+            if self._closed:
+                raise ProviderDispatchDenied("the provider call capture is closed")
             for grant in self._grants:
                 if grant.call_id not in self._issued and (
                     grant.provider,
@@ -343,9 +363,11 @@ class ProviderCallCapture:
         """Recorded evidence, plus ``unused`` for every grant never taken.
 
         A grant that was taken but never recorded (the request was sent and
-        its answer lost) is omitted, so its slot stays unresolved.
+        its answer lost) is omitted, so its slot stays unresolved. Reading the
+        evidence closes the capture.
         """
         with self._lock:
+            self._closed = True
             answer: list[ProviderCallEvidence] = []
             for grant in self._grants:
                 recorded = self._evidence.get(grant.call_id)
@@ -358,6 +380,11 @@ class ProviderCallCapture:
                         )
                     )
             return tuple(answer)
+
+    def close(self) -> None:
+        """Refuse every further request."""
+        with self._lock:
+            self._closed = True
 
     def _resolve(self, *, evidence: ProviderCallEvidence) -> None:
         with self._lock:
@@ -423,5 +450,8 @@ def capture_provider_calls(
             yield None
         return
     capture = ProviderCallCapture(grants=grants)
-    with bind_provider_dispatch(scope=capture):
-        yield capture
+    try:
+        with bind_provider_dispatch(scope=capture):
+            yield capture
+    finally:
+        capture.close()

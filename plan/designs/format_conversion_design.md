@@ -121,10 +121,18 @@ bytes and exact provider requests, so such a route must prove both:
   never sent). The worker resolves the slots from that evidence, also when the
   conversion fails after a billed request. A slot with no returned evidence
   stays unresolved, so a lost answer leaves the source's cost proof open
-  rather than recording zero.
+  rather than recording zero. Each handle covers one request and the capture
+  refuses everything once its block ends, so a retry is a new worker attempt
+  with new slots. An admitted PDF must declare exactly one OCR request, and a
+  PDF conversion that succeeds while reporting its OCR handle `unused` is
+  refused (`d123_paid_request_reported_unused`), because a success without OCR
+  means the request escaped the capture.
 
 Under provider-cost evidence every injected route must be the engine's card or
-implement this protocol. Images, audio and video stay cards under a v4 profile;
+implement this protocol, and under a v4 profile such a route is only ever
+driven by URL: a raw store that cannot pre-sign fails the version
+(`d123_verified_route_requires_url_reading`) instead of handing the route
+bytes. Images, audio and video stay cards under a v4 profile;
 a verified by-URL card route makes the card in the service.
 
 ### 2.2 Detection and precedence
