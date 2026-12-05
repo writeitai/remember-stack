@@ -102,10 +102,13 @@ Every memory read counts: searches, the assured operations, graph queries,
 SQL queries, the document list and the other read routes, whether they come
 from the SDK, the CLI, plain HTTP or [hosted MCP](/docs/cloud/hosted-mcp). The
 amounts are fractions of a cent, so a read places no hold. It is admitted
-while the balance is above zero and the caps have room, and charged when it
-completes, rounded down to 0.000001 credit. The charge never takes the
-balance below zero or a cap over its limit: whatever would exceed them is
-not charged. Each charged read is one read-charge entry in the ledger.
+while the balance is above zero and the caps have room, and charged exactly
+when it completes. The ledger counts in steps of 0.000001 credit; the part
+of a read's charge below one step carries over to the project's next read
+until it adds up to a whole step, so no read is rounded down to zero. The
+charge never takes the balance below zero or a cap over its limit: whatever
+would exceed them is not charged. Each read that debits credits is one
+read-charge entry in the ledger.
 
 When the balance reaches zero or a cap is reached, reads stop; see
 [Spend caps and auto top-up](/docs/cloud/spend-controls#what-stops-when-money-or-a-cap-runs-out).
