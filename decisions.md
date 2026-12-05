@@ -7838,6 +7838,12 @@ fact child).
 
 ## D147. A deployment's engine is built from explicit settings and can run beside others in one process
 
+> **Amended by [D170](#d170-metered-conversion-by-url-proves-what-it-read-and-runs-paid-requests-only-against-pre-issued-slots) (2026-12-05).**
+> Under a v4 PDF token profile a by-URL route is used only if it implements the
+> verified protocol: it returns the size and SHA-256 of what it read and runs paid
+> requests only against slots the worker commits first. Other by-URL routes keep
+> this entry's behavior in unmetered and v3 deployments.
+
 > **Extended by [D155](#d155-the-corpus-filesystem-is-a-mutable-tree-of-document-folders).** Corpus publication is engine-owned work
 > invoked through the same explicit context, `run_task` and delivery collector.
 > D74's per-document corpus erasure/replay uses the separately durable manifest store.
@@ -8187,6 +8193,11 @@ and [D142 §8.2](plan/designs/postgres_p1_search_projection_design.md#8-query-an
 
 
 ## D150. A metered deployment measures each new version in the convert stage
+
+> **Amended by [D170](#d170-metered-conversion-by-url-proves-what-it-read-and-runs-paid-requests-only-against-pre-issued-slots) (2026-12-05).**
+> Under a v4 PDF token profile a by-URL PDF is counted through
+> `count_pages_verified`, which also returns the size and SHA-256 of the object
+> counted; `count_pages_from_url` below remains the v3 path.
 
 **Status:** accepted. **Date:** 2026-11-07. **Amends:** the managed text metering of
 D139, D143 §4.5 and D147 (in-entry notes).
@@ -9598,3 +9609,86 @@ against shared HTTP fixtures.
 No ingestion identity, engine behavior or provider protocol changes. Registry
 availability depends on a verified publication. See the [analysis](plan/analysis/typescript_cli_distribution.md)
 and [binding client design](plan/designs/typescript_client_design.md#11-command-credentials-and-process-contracts).
+
+## D170. Metered conversion by URL proves what it read and runs paid requests only against pre-issued slots
+
+**Date.** 2026-12-05. **Status:** accepted. **Authority.** Engine owner for the
+prod-ready push, Autoboard d1a436e1-c9f7-4249-bbe5-a60af30e0ba4. **Amends:**
+D147 (by-URL routes) and D150 (convert-stage measurement), marked in both entries.
+
+**Context.** A hosted deployment can convert every customer file in a separate,
+credential-free convert service: the worker that holds the deployment's keys and
+database hands the service a short-lived pre-signed URL (a D147 by-URL route)
+and never reads or parses the customer's bytes itself. Metered v4 processing
+(the token-priced receipts and sealed provider-cost proofs of
+[the managed metering contract](docs/development/d123-managed-metering.md))
+was built for local conversion only. It verified the bytes it was about to
+count or convert against the version's recorded size and SHA-256, and each
+paid request was recorded through a durable database slot that the provider
+adapter opened in the worker's own process. Neither works when the reading
+happens elsewhere, so the engine refused every injected route under
+provider-cost evidence, and under a v4 PDF profile it turned by-URL reading
+off. A hosted deployment could then either convert nothing or process without
+cost proofs, which would make processing free.
+
+**Decision.** A route may convert by URL under a v4 profile only if it
+implements two engine protocols (`VerifiedUrlConverter` and, for paged
+sources, `VerifiedUrlPageCounter` in `rememberstack.core`).
+
+1. *Verified reads.* With every page count and every conversion the route
+   returns the byte length and SHA-256 of the object it actually read. The
+   worker compares them with the version's recorded size and content hash and
+   fails the version with `d123_canonical_source_changed` on any difference,
+   exactly as its own local verification does. The worker passes the expected
+   hash, so the route can also refuse a different object before spending
+   anything. The PDF profile's byte limit is applied before the route is asked
+   to count, the page limit after, and the receipt's converter pin is the
+   route's version. Text is still measured over the returned Markdown.
+2. *Pre-issued provider-call slots.* The route declares every paid request one
+   conversion may make (provider, model, billing unit). Before calling it, the
+   worker commits one durable slot per declared request inside its ordinary
+   dispatch custody, so admission, quote, tariff and lease checks run exactly
+   as for a local request, and hands the route one random handle per slot. The
+   service runs the engine's own adapters inside `capture_provider_calls`: the
+   ordinary `issue_provider_call` hands out a matching handle or refuses the
+   request before it is sent. The route reports what each adapter recorded —
+   native identity, billable units and serving model, an explicit unbilled
+   decision, or `unused` for a handle it never sent — and the worker resolves
+   the durable slots from that evidence, including when the conversion fails
+   after a billed request. A slot with no evidence (a timeout, a crash, a lost
+   answer) stays unresolved, so the source's cost proof never closes on it: a
+   lost answer is missing evidence, never zero.
+3. *Bounds.* A text or card conversion may declare no paid request
+   (`d123_unadmitted_provider_calls`), and an admitted PDF at most one, the one
+   OCR request the managed profile allows.
+4. *Guard.* Under provider-cost evidence every injected route must be the
+   engine's card or implement the verified protocol; the guard inspects only
+   the route's type. The instrumented OpenRouter model binding and the Jev
+   backup checks are unchanged.
+5. *Cards stay out of the worker.* A v4 profile still cards every image,
+   audio and video file. If the deployment's route for that type is a verified
+   by-URL card, the card is made there instead of by reading the bytes in the
+   worker.
+
+**Alternatives.** *The route opens its own slots in the worker before sending.*
+Rejected: the engine could not tell whether a third-party route opened them,
+so the guard could not admit any injected route. *The service reports costs
+after the fact with no prior slot.* Rejected: a request whose answer is lost
+would leave no record at all, and nothing would stop an unbudgeted second
+request. *The worker downloads the object to verify it.* Rejected: it puts
+customer bytes back into the process that holds the keys, which the separate
+service exists to prevent. *Trust the route's page count.* Rejected: a stale
+or mistaken object would be admitted and billed.
+
+**Consequences.** No reuse key, converter version or component version changes
+(CLAUDE.md Rule 4): local deployments behave as before, and a by-URL route's
+representations record the route's own version as they always did. A slot the
+route reports `unused` is resolved as unbilled, because no request left the
+service. A route that rebuilds `ConversionResult` from a wire format must carry
+`ocr_page_text`, which `model_dump` excludes, or every v4 PDF fails
+`d123_incomplete_ocr_page_coverage`. The wire shapes are pinned by
+[synthetic vectors](docs/development/d170-route-custody-vectors.json); the
+operator contract is in the
+[managed metering guide](docs/development/d123-managed-metering.md#by-url-routes-verified-reads-and-provider-call-custody)
+and the binding rule in
+[format conversion §2.1](plan/designs/format_conversion_design.md#21-configuration-is-an-overlay).

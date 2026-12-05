@@ -94,6 +94,39 @@ charging `doc-text`; implementing that receipt mapping belongs to the cloud.
 The `image_ocr_description` route records one `image` unit per image
 before its OCR and description calls (D150 amendment of 2026-11-24).
 
+**Metered conversion in another process (D170).** A deployment can convert
+in a separate service that fetches each file from a short-lived pre-signed URL,
+so the worker holding the deployment's keys never reads customer bytes (a D147
+by-URL route). A metered deployment with a v4 PDF token profile bills exact
+bytes and exact provider requests, so such a route must prove both:
+
+- *What it read.* Every page count and conversion returns the byte length and
+  SHA-256 of the object the service read. The worker compares them with the
+  version's recorded size and hash, and any difference fails the version
+  (`d123_canonical_source_changed`). The profile's byte limit is checked before
+  the service is asked to count, the page limit after. For example, a two-page
+  PDF of 40,000 bytes under a 100,000-byte, three-page profile is counted
+  remotely, its returned size and hash are matched, and it is admitted for
+  2 pages and at most 64 tokens at 32 tokens per page.
+- *Which paid requests it made.* The route declares the paid requests one
+  conversion may make: the managed PDF route declares one Mistral OCR request
+  billed by page, and text and card routes declare none. Before calling the
+  service, the worker commits one durable provider-call slot per declared
+  request under the same admission, quote, tariff and lease checks a local
+  request gets, and sends one random handle per slot. The service runs the
+  engine's own adapters inside a capture scope that hands out those handles and
+  refuses any request without one before it is sent. The service returns what
+  each adapter recorded (the provider's request identity, billable units and
+  serving model; an explicit unbilled decision; or `unused` for a handle it
+  never sent). The worker resolves the slots from that evidence, also when the
+  conversion fails after a billed request. A slot with no returned evidence
+  stays unresolved, so a lost answer leaves the source's cost proof open
+  rather than recording zero.
+
+Under provider-cost evidence every injected route must be the engine's card or
+implement this protocol. Images, audio and video stay cards under a v4 profile;
+a verified by-URL card route makes the card in the service.
+
 ### 2.2 Detection and precedence
 
 > **Replaced by D138 §3** for the shipped registry: D132 establishes the byte class first;

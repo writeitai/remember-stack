@@ -1055,13 +1055,18 @@ class SelfHostProfile:
         self._model_provider_settings = model_provider_settings
         self._work_ledger_settings = work_ledger_settings or WorkLedgerSettings()
         self._conversion_routes = conversion_routes
-        if settings.meter_supplier_tariffs is not None and (
-            not isinstance(model_provider, OpenRouterModelProvider)
-            or conversion_routes is not None
-        ):
-            raise ConfigurationError(
-                "provider cost evidence requires instrumented model and converter bindings"
-            )
+        if settings.meter_supplier_tariffs is not None:
+            if not isinstance(model_provider, OpenRouterModelProvider):
+                raise ConfigurationError(
+                    "provider cost evidence requires an instrumented model binding"
+                )
+            uncustodied = _uncustodied_routes(routes=conversion_routes or {})
+            if uncustodied:
+                raise ConfigurationError(
+                    "provider cost evidence requires every injected conversion"
+                    " route to prove its reads and carry provider-call custody"
+                    f" (D170); uncustodied: {', '.join(uncustodied)}"
+                )
         self._corpus_caches = corpus_caches
         self._k_git = k_git
         self._systemone_settings: TypeSafeSettings | None = None
@@ -2540,6 +2545,25 @@ def _build_revision() -> str:
     need provenance treat empty as unknown rather than as agreement.
     """
     return BuildProvenanceSettings().build_revision
+
+
+def _uncustodied_routes(*, routes: Mapping[str, Converter]) -> list[str]:
+    """The injected routes that could spend on providers outside custody.
+
+    Under provider-cost evidence an injected route must either read nothing
+    (the engine's card) or be a D170 verified by-URL route, whose paid
+    requests run only against slots the worker commits first. The check reads
+    no route property, so a placeholder route that refuses to report its name
+    is judged by its type alone.
+    """
+    from rememberstack.core import VerifiedUrlConverter
+    from rememberstack.core.file_card import CardConverter
+
+    return sorted(
+        mime
+        for mime, route in routes.items()
+        if not isinstance(route, (CardConverter, VerifiedUrlConverter))
+    )
 
 
 def _jev_openrouter_settings(

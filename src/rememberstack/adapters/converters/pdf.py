@@ -27,6 +27,7 @@ from rememberstack.model import ConversionResult
 from rememberstack.model import PageLocator
 from rememberstack.model.document_metadata import DocumentMetadata
 from rememberstack.model.document_metadata import DocumentPerson
+from rememberstack.model.route_custody import ProviderCallSpec
 
 _logger = logging.getLogger(__name__)
 
@@ -76,6 +77,13 @@ class PdfConverter:
     def provider_limit_bytes(self) -> int | None:
         """The configured OCR input ceiling for pre-converter admission."""
         return self._provider_limit_bytes
+
+    def provider_calls(self, *, mime: str) -> tuple[ProviderCallSpec, ...]:
+        """The OCR route's declared paid requests for one conversion (D170)."""
+        plan = getattr(self._ocr, "provider_calls", None)
+        if plan is None:
+            raise ValueError("the OCR route declares no bounded request plan")
+        return plan(mime=mime)
 
     def count_pages(self, *, content: bytes) -> int:
         """Count the PDF's pages from its page tree, before any OCR call."""

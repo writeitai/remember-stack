@@ -1,0 +1,42 @@
+{
+  "kind": "synthetic_d170_route_custody_vectors",
+  "grant": {
+    "call_id": "7c0c6f1e-5d4b-4c3a-9a8b-1e2f3a4b5c6d",
+    "model": "mistral-ocr-latest",
+    "provider": "mistral_ocr",
+    "unit": "page"
+  },
+  "evidence": {
+    "ocr_page": {
+      "billable_units": 1,
+      "call_id": "7c0c6f1e-5d4b-4c3a-9a8b-1e2f3a4b5c6d",
+      "cost_usd": "0",
+      "disposition": "cost",
+      "native_id": "6f1d3c2a-9b7e-4c1d-8a2f-0e5b7c9d1a34",
+      "serving_model": "mistral-ocr-latest"
+    },
+    "unbilled": {
+      "billable_units": null,
+      "call_id": "7c0c6f1e-5d4b-4c3a-9a8b-1e2f3a4b5c6d",
+      "cost_usd": null,
+      "disposition": "unbilled",
+      "native_id": null,
+      "serving_model": null
+    },
+    "unused": {
+      "billable_units": null,
+      "call_id": "7c0c6f1e-5d4b-4c3a-9a8b-1e2f3a4b5c6d",
+      "cost_usd": null,
+      "disposition": "unused",
+      "native_id": null,
+      "serving_model": null
+    }
+  },
+  "page_count": {
+    "pages": 2,
+    "read": {
+      "byte_size": 1234,
+      "sha256": "9f2c6c1a54d0d3f1f1e9b1b6b1e3f7f0e6c2d1a0b9c8d7e6f5a4b3c2d1e0f9a8"
+    }
+  }
+}
