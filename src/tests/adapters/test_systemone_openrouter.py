@@ -2,6 +2,8 @@
 
 from decimal import Decimal
 import json
+from typing import Literal
+from unittest.mock import Mock
 
 import httpx
 import pytest
@@ -9,10 +11,12 @@ import pytest
 from rememberstack.adapters.openrouter import OpenRouterSettings
 from rememberstack.adapters.systemone import build_systemone_provider
 from rememberstack.adapters.typesafe import ConfigurationError
+from rememberstack.adapters.typesafe import TypeSafeProviderError
 from rememberstack.adapters.typesafe import TypeSafeSettings
 from rememberstack.adapters.typesafe import TypeSafeSystemOneClient
 from rememberstack.adapters.typesafe import TypeSafeUnavailableError
 from rememberstack.model import ProviderAccountingError
+from rememberstack.model.provider_cost import ProviderCostEvidenceRejected
 
 _OPENROUTER_BODY: dict[str, object] = {
     "id": "gen-dec-1789738314-X5e5eKGQdvR9rblyX250",
@@ -84,6 +88,238 @@ def test_openrouter_route_uses_deployment_key_and_zdr_routing() -> None:
     assert usage.tokens_in == 476
     assert usage.tokens_out == 70
     assert usage.cost_usd == Decimal("0.0000731")
+
+
+@pytest.mark.parametrize("conflict", ["none", "body", "headers", "null"])
+def test_openrouter_jev_requires_agreeing_native_identity(
+    monkeypatch: pytest.MonkeyPatch, conflict: str
+) -> None:
+    call = Mock()
+    monkeypatch.setattr(
+        "rememberstack.adapters.typesafe.issue_provider_call", Mock(return_value=call)
+    )
+    native_id = str(_OPENROUTER_BODY["id"])
+
+    def response(request: httpx.Request) -> httpx.Response:
+        body = dict(_OPENROUTER_BODY)
+        # With no body ID, repeated disagreeing headers still cannot certify.
+        if conflict == "headers":
+            del body["id"]
+        if conflict == "null":
+            body["id"] = None
+        header_ids = [native_id]
+        if conflict == "body":
+            header_ids = ["different"]
+        if conflict == "headers":
+            header_ids.append("different")
+        return httpx.Response(
+            200,
+            json=body,
+            headers=[("x-generation-id", identity) for identity in header_ids],
+        )
+
+    client = _routed_client(
+        openrouter=OpenRouterSettings(api_key="project-key"),
+        transport=httpx.MockTransport(response),
+    )
+    try:
+        client.evaluate(state={}, questions={})
+    finally:
+        client.close()
+    if conflict != "none":
+        call.record.assert_not_called()
+        call.unbilled.assert_not_called()
+    else:
+        call.record.assert_called_once_with(
+            native_id=native_id,
+            cost_usd=Decimal("0.0000731"),
+            billable_units=None,
+            serving_model="typesafe/jev-1.13-20260917",
+        )
+
+
+@pytest.mark.parametrize("null_id", [False, True])
+def test_openrouter_jev_accounts_explicit_budget_rejection_without_retry(
+    monkeypatch: pytest.MonkeyPatch, null_id: bool
+) -> None:
+    call = Mock()
+    issue = Mock(return_value=call)
+    monkeypatch.setattr("rememberstack.adapters.typesafe.issue_provider_call", issue)
+
+    def rejected(_: httpx.Request) -> httpx.Response:
+        body: dict[str, object] = {
+            "error": {"code": 402, "metadata": {"reason": "in_flight_budget_exhausted"}}
+        }
+        if null_id:
+            body["id"] = None
+        return httpx.Response(
+            402, json=body, headers={"x-generation-id": "gen-rejected"}
+        )
+
+    client = _routed_client(
+        openrouter=OpenRouterSettings(api_key="project-key"),
+        transport=httpx.MockTransport(rejected),
+    )
+    try:
+        with pytest.raises(TypeSafeProviderError, match="402"):
+            client.evaluate(state={}, questions={})
+    finally:
+        client.close()
+    assert issue.call_count == 1
+    assert call.unbilled.call_count == int(not null_id)
+    call.record.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    ("status", "oversized_extra"), [(422, False), (503, False), (503, True)]
+)
+def test_openrouter_jev_keeps_exact_cost_on_a_billed_error(
+    monkeypatch: pytest.MonkeyPatch, status: int, oversized_extra: bool
+) -> None:
+    call = Mock()
+    issue = Mock(return_value=call)
+    monkeypatch.setattr("rememberstack.adapters.typesafe.issue_provider_call", issue)
+
+    def rejected(_: httpx.Request) -> httpx.Response:
+        body = json.dumps({**_OPENROUTER_BODY, "error": {"code": status}}).encode()
+        if oversized_extra:
+            body = body[:-1] + b', "ignored": ' + b"9" * 5000 + b"}"
+        return httpx.Response(
+            status,
+            content=body,
+            headers={"x-generation-id": str(_OPENROUTER_BODY["id"])},
+        )
+
+    client = _routed_client(
+        openrouter=OpenRouterSettings(api_key="project-key"),
+        transport=httpx.MockTransport(rejected),
+    )
+    try:
+        with pytest.raises(TypeSafeProviderError) as failure:
+            client.evaluate(state={}, questions={})
+    finally:
+        client.close()
+    assert issue.call_count == 1
+    assert failure.value.status_code == status
+    call.unbilled.assert_not_called()
+    call.record.assert_called_once_with(
+        native_id=_OPENROUTER_BODY["id"],
+        cost_usd=Decimal("0.0000731"),
+        billable_units=None,
+        serving_model="typesafe/jev-1.13-20260917",
+    )
+
+
+@pytest.mark.parametrize("rejected_tariff", [False, True])
+def test_direct_jev_keeps_tariff_usage_on_a_nonretryable_error(
+    monkeypatch: pytest.MonkeyPatch, rejected_tariff: bool
+) -> None:
+    call = Mock()
+    rejected = ProviderCostEvidenceRejected("wrong serving model")
+    if rejected_tariff:
+        call.record.side_effect = rejected
+    issue = Mock(return_value=call)
+    monkeypatch.setattr("rememberstack.adapters.typesafe.issue_provider_call", issue)
+    body = {"model": "jev-1.13-20260917", "usage": {"input_tokens": 476}}
+    provider = TypeSafeSystemOneClient(
+        settings=TypeSafeSettings(route="typesafe", api_key="test-key")
+    )
+    provider.close()
+    with httpx.Client(
+        transport=httpx.MockTransport(
+            lambda _: httpx.Response(
+                422, json=body, headers={"x-request-id": "direct-1"}
+            )
+        )
+    ) as client:
+        provider._client = client
+        with pytest.raises(TypeSafeProviderError, match="422") as failure:
+            provider.evaluate(state={}, questions={})
+    assert failure.value.status_code == 422
+    assert failure.value.__cause__ is (rejected if rejected_tariff else None)
+    issue.assert_called_once_with(
+        provider="typesafe", model="jev-latest", unit="input_token"
+    )
+    call.record.assert_called_once_with(
+        native_id="direct-1",
+        cost_usd=Decimal("0.000019992"),
+        billable_units=476,
+        serving_model="jev-1.13-20260917",
+    )
+
+
+@pytest.mark.parametrize("route", ["openrouter", "typesafe"])
+def test_managed_jev_ambiguous_completion_does_not_retry(
+    monkeypatch: pytest.MonkeyPatch, route: Literal["openrouter", "typesafe"]
+) -> None:
+    call = Mock()
+    issue = Mock(return_value=call)
+    monkeypatch.setattr("rememberstack.adapters.typesafe.issue_provider_call", issue)
+    duplicate = (
+        b'{"usage":{"cost":0.01,"cost":0.001}}'
+        if route == "openrouter"
+        else b'{"usage":{"input_tokens":30,"input_tokens":3}}'
+    )
+    respond = Mock(return_value=httpx.Response(503, content=duplicate))
+    provider = TypeSafeSystemOneClient(
+        settings=TypeSafeSettings(route=route, api_key="test-key"),
+        openrouter=OpenRouterSettings(api_key="test-key", zdr=False),
+    )
+    provider.close()
+    with httpx.Client(transport=httpx.MockTransport(respond)) as client:
+        provider._client = client
+        with pytest.raises(TypeSafeProviderError) as failure:
+            provider.evaluate(state={}, questions={})
+    respond.assert_called_once()
+    issue.assert_called_once()
+    assert failure.value.status_code == 503
+    assert isinstance(failure.value.__cause__, ProviderAccountingError)
+    call.unbilled.assert_not_called()
+    call.record.assert_not_called()
+
+
+@pytest.mark.parametrize("status", [402, 503])
+def test_managed_jev_wrapped_charge_cannot_close_a_capacity_rejection(
+    status: int, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from rememberstack.model.provider_cost import bind_provider_dispatch
+    from rememberstack.model.provider_cost import ProviderDispatchScope
+
+    scope = Mock(spec=ProviderDispatchScope)
+    call = scope.issue.return_value
+    body = (
+        json.dumps(
+            {
+                "id": "native",
+                "error": {
+                    "code": status,
+                    "metadata": {
+                        "reason": "in_flight_budget_exhausted",
+                        "error_type": "provider_unavailable",
+                        "raw": {"usage": {"cost": "0.01"}},
+                    },
+                },
+            }
+        )[:-1]
+        + ', "ignored": '
+        + "9" * 5000
+        + "}"
+    )
+    respond = Mock(return_value=httpx.Response(status, content=body))
+    monkeypatch.setattr("rememberstack.adapters.typesafe.time.sleep", lambda _: None)
+    provider = _routed_client(
+        openrouter=OpenRouterSettings(api_key="test-key"),
+        transport=httpx.MockTransport(respond),
+    )
+    try:
+        with bind_provider_dispatch(scope=scope), pytest.raises(TypeSafeProviderError):
+            provider.evaluate(state={}, questions={})
+    finally:
+        provider.close()
+    respond.assert_called_once()
+    scope.issue.assert_called_once()
+    call.unbilled.assert_not_called()
+    call.record.assert_not_called()
 
 
 def test_openrouter_route_without_zdr_sends_no_provider_preferences() -> None:

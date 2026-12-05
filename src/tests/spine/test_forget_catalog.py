@@ -362,6 +362,7 @@ _SWEPT_COLUMNS = frozenset(
         "grounding_audits.claim_id",
         "knowledge_artifact_evidence.claim_lineage_id",
         "knowledge_artifact_evidence.doc_id",
+        "managed_provider_projection_facts.application_id",
         "mentions.chunk_id",
         "mentions.claim_id",
         "mentions.doc_id",
@@ -414,6 +415,11 @@ _OTHER_TABLES: dict[str, str] = {
     "forgets": "kept: the forget record (IDs and hashes)",
     "managed_ingest_measurements": "kept: metering receipt, counts and UUIDs",
     "managed_ingest_outcomes": "kept: metering outcome, counts and UUIDs",
+    "managed_provider_calls": "kept: provider cost evidence, UUIDs and hashes",
+    "managed_provider_cost_attestations": "kept: content-free billing proofs",
+    "managed_provider_cost_conflicts": "kept: conflicting costs, units and hashes",
+    "managed_provider_projection_reuse": "kept: opaque projection and measurement IDs",
+    "managed_provider_projection_sources": "kept: opaque application and measurement IDs",
     "testimony_currency_events": "kept: content-free currency history",
     "processing_state": "kept: work-ledger rows, error text cleared",
     "cost_ledger": "kept: costs and UUIDs",
@@ -2172,6 +2178,18 @@ def test_mutable_fact_payloads_and_date_witnesses_are_erased(
                 },
             )
         connection.execute(
+            text("""INSERT INTO managed_provider_projection_facts
+                (deployment_id,kind,fact_id,application_id,revision_digest)
+                VALUES (:dep,'observation',:fact,:app,:revision)
+            """),
+            {
+                "dep": _DEPLOYMENT_ID,
+                "fact": _SHARED_OBSERVATION_ID,
+                "app": own,
+                "revision": bytes(32),
+            },
+        )
+        connection.execute(
             text("""UPDATE observations SET valid_from='2022-01-01Z',
             valid_until='2023-01-01Z',valid_precision='year',window_claim_ids=CAST(:claims AS uuid[]),
             period_basis='basis-over-forgotten-claims'
@@ -2202,6 +2220,12 @@ def test_mutable_fact_payloads_and_date_witnesses_are_erased(
             text("SELECT chunk_id FROM selection_results WHERE deployment_id=:dep"),
             {"dep": _DEPLOYMENT_ID},
         ).scalars().all() == [_CONTROL_CHUNK_ID]
+        assert (
+            _count(
+                connection, "managed_provider_projection_facts", "application_id", own
+            )
+            == 0
+        )
         assert connection.execute(
             text(
                 "SELECT application_id FROM application_context_bindings WHERE deployment_id=:dep"

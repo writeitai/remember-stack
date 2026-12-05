@@ -17,7 +17,7 @@ agents<Cloud>. It also signs you in to remember.dev</Cloud>.
   before publication, use the [SDK tarball instructions](/docs/reference/typescript-sdk#build-and-install)
   and run `npx @rememberdev/client --help` in the project where you installed it.
 - **Python 3.12 or later.** Run `uvx remember --help` to use the published
-  `remember` CLI (v0.22.14). To keep a `remember` executable on PATH, use
+  `remember` CLI (v0.22.18). To keep a `remember` executable on PATH, use
   `uv tool install remember` or `pip install remember`.
 
 The examples use the executable name `remember`. Substitute
@@ -972,10 +972,11 @@ does not cover the project.
 |---|---|
 | `remember projects list` | Covered projects you can access, with project slot usage and the `is_owner` flag. |
 | `remember projects show PROJECT_ID` | One project's details, including its monthly cap, activation state and deployment. |
-| `remember projects create --name NAME [--monthly-cap CREDITS] [--idempotency-key KEY]` | The new project ID and its activation payment outcome. Omit the cap for no project limit. |
+| `remember projects create --name NAME [--monthly-cap CREDITS] [--idempotency-key KEY]` | The new project ID and any activation payment outcome returned by the issuer. Omit the cap for no project limit. |
 | `remember projects set-cap PROJECT_ID (--monthly-cap CREDITS \| --clear)` | The project with its new cap or with the cap cleared. |
 | `remember projects activate PROJECT_ID [--idempotency-key KEY]` | The activation payment outcome for an unpaid project. |
-| `remember projects quotes PROJECT_ID` | Processing quotes awaiting a decision, with their maximum charges and digests. |
+| `remember projects quotes PROJECT_ID` | Open processing quotes with their maximum charges, digests and frozen cost-plus terms when available. |
+| `remember projects quotes PROJECT_ID --quote-id QUOTE_ID` | Fetch the frozen terms for the pending quote named by one upload's polling response. |
 | `remember projects continue-quote PROJECT_ID QUOTE_ID --quote-digest DIGEST` | Accept the quoted terms. Processing starts when Credits and caps allow. |
 
 Use `account:read` for `list` and `show`. Writes require an organisation
@@ -989,8 +990,9 @@ and remember.dev starts provisioning immediately. If the organisation has
 neither enough credits nor a saved card, the command prints a Checkout URL
 for a person to complete payment. Both outcomes exit 0.
 
-With `--json`, both print the issuer's response. It includes `project`,
-`payment` (`credits`, `saved_card` or `checkout`), and
+When the issuer returns only a `project`, `create` prints its name and ID.
+With `--json`, both commands print the issuer's response. An activation
+payment response includes `project`, `payment` (`credits`, `saved_card` or `checkout`), and
 `requires_human_action`. Only `checkout` payments set that flag to `true`
 and provide a payment URL in `checkout.url`. The `checkout` field may be
 null or omitted for automatic payments.
@@ -1011,6 +1013,10 @@ the list after reviewing the quoted charge. If the result is uncertain, read
 the quote list or retry the same quote ID and digest. An already accepted
 quote returns its current state. A changed, superseded or expired quote
 can return a conflict. Review fresh terms before accepting a new quote.
+
+In quote output, `provider_cost_terms` gives the pinned multiplier and
+currency conversion when the quote uses cost-plus pricing. The maximum processing charge and storage estimate
+are separate fields.
 
 ### `remember keys`
 

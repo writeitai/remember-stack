@@ -92,6 +92,7 @@ class _Inventory:
         cursor: str | None = None,
         status: str | None = None,
         include_archived: bool = False,
+        include_pending_quote: bool = False,
     ) -> DocumentPage:
         assert deployment_id == _DEPLOYMENT_ID
         self.calls.append(

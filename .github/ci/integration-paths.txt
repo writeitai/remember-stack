@@ -34,6 +34,7 @@ src/tests/spine/test_profile_refresher.py
 src/tests/spine/test_query_space_batch_a.py
 src/tests/spine/test_resolver.py
 src/tests/spine/test_review_queue.py
+src/tests/spine/test_route_custody_sql.py
 src/tests/spine/test_supersession.py
 src/tests/spine/test_profile_refresher_batch_pg.py
 src/tests/spine/test_work_ledger.py

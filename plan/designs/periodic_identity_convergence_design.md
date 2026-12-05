@@ -1156,7 +1156,7 @@ revision waiting for its lock holds no other hot-table lock and cannot close a c
 with the live writers, which take `resolution_exclusions`, `merge_events` and
 `identity_pair_verdicts` in differing orders at table grain:
 
-1. `p9_66_0087` — the outcome log: `identity_pair_verdicts` gains `outcome`,
+1. `p9_68_0089` — the outcome log: `identity_pair_verdicts` gains `outcome`,
    `guard_kind`, `guard_bar` and `outcome_at` (nullable, no default: no row rewritten),
    their checks and `ck_identity_pair_verdicts_outcome_guard`, all `NOT VALID` and never
    validated (existing rows hold NULL, which every check accepts); and
@@ -1167,13 +1167,13 @@ with the live writers, which take `resolution_exclusions`, `merge_events` and
    cycle. The downgrade locks the generations table, then the verdicts table, deletes
    the generation rows (a NULL `seeded_at` means nothing to the previous release), restores
    `seeded_at NOT NULL` and drops the outcome log.
-2. `p9_67_0088` — `identity_check_requests.outage_backoffs smallint NOT NULL DEFAULT 0`
+2. `p9_69_0090` — `identity_check_requests.outage_backoffs smallint NOT NULL DEFAULT 0`
    (metadata only). A previous-release upsert does not reset it.
-3. `p9_68_0089` — comments only, on `resolution_exclusions`, `merge_events`,
+3. `p9_70_0091` — comments only, on `resolution_exclusions`, `merge_events`,
    `resolution_decisions`, `resolver_versions` and `review_queue`, exactly the schema
    design's inline texts; `COMMENT ON` takes `SHARE UPDATE EXCLUSIVE`, which blocks no
    row writer, so five tables close no cycle. The downgrade restores the old texts.
-4. `p9_69_0090` — `ix_identity_pair_verdicts_guard_refused` and
+4. `p9_71_0092` — `ix_identity_pair_verdicts_guard_refused` and
    `ix_merge_events_reversed_by` built `CONCURRENTLY` in an autocommit block, resuming an
    interrupted build (an invalid leftover is rebuilt). A concurrent build cannot run in
    a transaction, so the revision refuses offline `--sql` mode both ways; the downgrade
@@ -1372,10 +1372,25 @@ Thresholds are measured, not assumed:
    like them, so a value resting mostly on them is not accepted. Without such a record
    the setting stays unset and every guard refusal holds (§8.2 rule 5).
 5. **Record** in `benchmarks/d166.md` with the release and served model id. The
-   thresholds' defaults are the latest passing record's values for the current question
-   version and release; a new question version or release needs a new record.
-   **Residual, owned by the operator:** an operator who overrides `jev_release` keeps
-   thresholds no record covers until they calibrate that release; nothing refuses it.
+   thresholds' defaults are chosen by the project owner from the latest passing record
+   for the current question version and release, never below the record's passing
+   cutoff (the value items 3 and 4 select). `guarded_merge_accept` is set only when
+   that record's guarded stratum passed, and is unset otherwise, whatever an earlier
+   record set (item 4). `ask_both_orders` is set when that record requires it
+   (item 6). The record states the choice, its reason, and the precision and recall at
+   the chosen values. A default above the cutoff accepts a subset of the pairs the
+   cutoff accepted, so it adds no error the cutoff did not make; its own Wilson bound,
+   over fewer pairs, can fall below item 3's bound, which selects the cutoff and is not
+   applied again to the choice. The margin above the cutoff allows for live data being harder than the
+   fixture: the fixture is built from LoCoMo conversations and constructed pairs, so
+   its precision is optimistic, and real-world data holds more entities that sound
+   alike but are different. The current choice, from the 2026-12-03 record (passing
+   cutoffs 0.34 and 0.39), is `merge_threshold` 0.80 and `different_threshold` 0.90.
+   A new question version or release needs a new record. **Residual, owned by the
+   operator:** the thresholds are settings, not tied to the release they were
+   calibrated on. An operator who overrides `jev_release` keeps the configured
+   thresholds, which no record then covers, until they calibrate that release and set
+   values chosen from its record; nothing refuses the combination.
 6. **Order rule.** Report the share of labelled pairs whose outcome changes when A and
    B are swapped. Above the 2 % tolerance, the release sets `ask_both_orders` (§7.2)
    and re-measures precision with both orders required to agree.
@@ -1411,7 +1426,7 @@ kind, including `guard_merged` and current `guard_refused` pairs by guard.
   two serialize on the epoch alone. At table grain every identity transaction that
   reads both reads `identity_convergence_generations` before `identity_pair_verdicts`
   (inspect, the merge transaction, the dry run, the apply statement), the order
-  `p9_66_0087` locks them in both directions. This is a **row**-grain order; at table grain the
+  `p9_68_0089` locks them in both directions. This is a **row**-grain order; at table grain the
   writers differ (a merge reads exclusions before inserting its merge event, unmerge
   and forget take merge events first), which is safe because their table modes do not
   conflict, but is why each identity revision alters one hot table (§8.4). Forget's

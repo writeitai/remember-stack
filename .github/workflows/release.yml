@@ -35,6 +35,7 @@ jobs:
         name: Bind the version to this main commit
         shell: bash
         env:
+          GH_TOKEN: ${{ github.token }}
           PUSH_BASE_SHA: ${{ github.event.before }}
         run: |
           set -euo pipefail
@@ -456,8 +457,6 @@ jobs:
           IMAGE: ghcr.io/writeitai/remember-stack-postgres:18-${{ needs.prepare.outputs.version }}
         run: |
           if docker manifest inspect "$IMAGE" >/dev/null 2>&1; then
-            docker pull --platform linux/amd64 "$IMAGE" >/dev/null
-            test "$(docker image inspect --format '{{ index .Config.Labels "org.opencontainers.image.revision" }}' "$IMAGE")" = "${{ needs.prepare.outputs.source_sha }}"
             echo 'present=true' >> "$GITHUB_OUTPUT"
           else
             echo 'present=false' >> "$GITHUB_OUTPUT"
@@ -486,9 +485,11 @@ jobs:
       - name: Record manifest and per-architecture digests
         env:
           POSTGRES_IMAGE_TAG: ${{ steps.metadata.outputs.tags }}
+          SOURCE_REVISION: ${{ needs.prepare.outputs.source_sha }}
         run: |
+          set -euo pipefail
           mkdir -p release-evidence
-          POSTGRES_MANIFEST_DIGEST="$(docker buildx imagetools inspect "${POSTGRES_IMAGE_TAG}" | awk '/^Digest:/ {print $2; exit}')"
+          POSTGRES_MANIFEST_DIGEST="$(docker buildx imagetools inspect "${POSTGRES_IMAGE_TAG}" | awk '/^Digest:/ && !found {print $2; found=1}')"
           test -n "${POSTGRES_MANIFEST_DIGEST}"
           docker buildx imagetools inspect --raw "${POSTGRES_IMAGE_TAG}@${POSTGRES_MANIFEST_DIGEST}" \
             | jq --arg image "${POSTGRES_IMAGE_TAG}" \
@@ -499,8 +500,18 @@ jobs:
             [.platforms[] | select(.os == "linux") | .architecture]
             | sort == ["amd64", "arm64"]
           ' release-evidence/postgres-image-digests.json
+          # Check the immutable platform configs even when reusing an existing tag.
+          repository="${POSTGRES_IMAGE_TAG%:*}"
+          jq -r '.platforms[] | [.architecture, .digest] | @tsv' release-evidence/postgres-image-digests.json \
+            | while IFS=$'\t' read -r arch digest; do
+                docker buildx imagetools inspect "${repository}@${digest}" --format '{{json .Image}}' \
+                  | jq -e --arg arch "$arch" --arg revision "$SOURCE_REVISION" '
+                      .os == "linux" and .architecture == $arch
+                      and .config.Labels["org.opencontainers.image.revision"] == $revision
+                    ' >/dev/null
+              done
           tmp="$(mktemp)"
-          jq --arg revision "${{ needs.prepare.outputs.source_sha }}" --arg tag "${{ needs.prepare.outputs.tag }}" '. + {source_revision:$revision,tag:$tag}' release-evidence/postgres-image-digests.json > "$tmp"
+          jq --arg revision "$SOURCE_REVISION" --arg tag "${{ needs.prepare.outputs.tag }}" '. + {source_revision:$revision,tag:$tag}' release-evidence/postgres-image-digests.json > "$tmp"
           mv "$tmp" release-evidence/postgres-image-digests.json
 
       - name: Upload immutable PostgreSQL image evidence
@@ -584,6 +595,12 @@ jobs:
             Self-hosted engine: [`ghcr.io/writeitai/remember-stack:${{ needs.prepare.outputs.version }}`](https://github.com/writeitai/remember-stack/pkgs/container/remember-stack) (linux/amd64 and linux/arm64)
 
             The repository remains `writeitai/remember-stack`; `remember` is its sole current Python distribution.
+
+            ${{ (needs.prepare.outputs.tag == 'v0.22.15' || needs.prepare.outputs.tag == 'v0.22.16') && '**Storage capture upgrade.** Pause new captures and drain in-flight captures before migrating to `p9_66_0087`. Install both matching capture helpers and register the regenerated capture profile before resuming. For an existing cluster, review the [PostgreSQL 18.7 migration notes](https://www.postgresql.org/docs/release/18.7/#RELEASE-18-7-MIGRATION) for affected indexes and incremental backups.' || '' }}
+
+            ${{ needs.prepare.outputs.tag == 'v0.22.17' && '**Storage capture upgrade.** Pause new captures and drain in-flight captures before migrating to `p9_67_0088`. Install both matching capture helpers and register the regenerated capture profile before resuming. If upgrading from a database image older than PostgreSQL 18.7, review the [PostgreSQL 18.7 migration notes](https://www.postgresql.org/docs/release/18.7/#RELEASE-18-7-MIGRATION) for affected indexes and incremental backups.' || '' }}
+
+            ${{ needs.prepare.outputs.tag == 'v0.22.18' && '**Metered conversion by URL (D170).** No migration. A deployment with supplier tariffs may inject only conversion routes that are the engine card or implement `VerifiedUrlConverter` (and `VerifiedUrlPageCounter` for PDF). Mistral OCR cost evidence now uses the `mistral-correlation-id` response header instead of `x-request-id`; an OCR endpoint or proxy that omits it, or returns a different `x-request-id`, leaves its provider-cost slots unresolved.' || '' }}
           files: |
             dist/remember-*
             release-evidence/postgres-image-digests.json
@@ -603,7 +620,14 @@ jobs:
     name: Notify UMC dependency automation
     needs: [prepare, github-release]
     # Manual resumes of completed releases still have receipts to send.
-    if: always() && github.ref == 'refs/heads/main' && needs.prepare.result == 'success' && needs.prepare.outputs.tag != ''
+    # v0.22.15 through v0.22.17 require a coordinated capture migration and billing rollout;
+    # v0.22.18 pins with the coordinated by-URL metering rollout (D170).
+    # Publish both immutable receipts for the coordinated UMC pin.
+    if: >-
+      always() && github.ref == 'refs/heads/main' && needs.prepare.result == 'success'
+      && needs.prepare.outputs.tag != ''
+      && needs.prepare.outputs.tag != 'v0.22.15' && needs.prepare.outputs.tag != 'v0.22.16'
+      && needs.prepare.outputs.tag != 'v0.22.17' && needs.prepare.outputs.tag != 'v0.22.18'
     runs-on: ubuntu-latest
     environment: production
     permissions:

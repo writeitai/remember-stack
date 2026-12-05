@@ -273,9 +273,33 @@ confident match (`t3_match`, `t4_match`) or a mint (`mint_no_candidates`,
 `anchor_decided_at` partition coordinate on that entity's row. Replays and
 explicit decisions create membership rows but do not anchor. The source pair must
 still identify a current (`superseded_by IS NULL`) `document-t0-v2` decision
-for that entity, and the entity must remain active. Decisions recorded under
+for that entity, the entity must remain active, and the source decision's
+claim must still be carried by a live version of the live lineage (the
+live-lineage rebuild's `LIVE_CARRIAGE_SQL`). The resolver checks the source in
+its first lemma-locked transaction, which already holds the lineage row
+`FOR SHARE` (`_LIVE_SOURCE`); version removal, archive and forget take or
+update that row exclusively, so none of them can commit while the check reads.
+**Residual:** a decision whose transaction reaches the lineage row only after a
+version removal withdrew its claim still writes its binding row. Its anchor
+never authorizes replay (the check above), so the row can only send the
+document's later mentions of the name to the cascade, and its membership
+counts toward D166's hub guard, which can therefore refuse a merge it should
+allow, never cause a wrong one. The row clears on the next live-lineage
+rebuild of that document (the reconcile worker's after the removal, an
+unarchive or a later removal) or the full repair. Decisions recorded under
 `document-t0-v1`, including D100's match-biased T4 matches, never authorize a
 `document-t0-v2` replay.
+
+**Version removal replaces the rows, never only clears them.** Removing a
+version runs the live-lineage rebuild inside the removal's tombstone
+transaction, under the lineage lock that transaction already holds: the
+document's binding prefix is replaced from the decisions its surviving
+versions still carry, in the same commit as the tombstone. Today removal only
+clears the prefix and the reconcile worker rebuilds later; in that window a new
+anchor for one Jan could replay a mention of a second Jan whose conflict row
+had been cleared. The reconcile worker's later rebuild stays and is
+idempotent. Archive and forget still clear the whole prefix, because no live
+version remains for the document.
 
 Why a mint may anchor: a newly minted entity has no profile until its
 document's claims have all been normalized (the claim-normalize barrier,
@@ -291,11 +315,41 @@ and every later same-document mention repeated the error. Under D167 a match
 below the threshold is not a match at all; it is a `t4_unsure` mint.
 
 The primary-key prefix makes the lemma-locked lookup bounded to this document
-and canonical lemma. Replay is allowed only when exactly one active binding
-row with `recorded_contract` `document-t0-v2` or `explicit` exists and that row
-has a valid anchor source (see "Which rows count" below). An explicit decision
-or any v2 decision for a second same-name entity creates another counted row
-and therefore a durable conflict. Supersession never erases a membership row: retaining a known
+and canonical lemma. Replay is allowed only when both hold:
+
+1. exactly one active binding row with `recorded_contract` `document-t0-v2` or
+   `explicit` exists and that row has a valid anchor source (see "Which rows
+   count" below); and
+2. no other entity bound to the same document and lemma, under any contract
+   including `document-t0-v1`, belongs to a different closure (its live root
+   differs from the anchored entity's) that is separated from the anchored
+   entity's closure by an effective explicit cannot-link
+   (`resolution_exclusions` basis `human`) between **any member of one closure
+   and any member of the other**. This is the cross-closure lookup D166 uses
+   when it nominates and merges pairs
+   ([periodic identity convergence §5](periodic_identity_convergence_design.md#5-nomination)),
+   restricted to the explicit arm: an explicit link made before an entity was
+   absorbed still binds its whole closure.
+
+An explicit decision or any v2 decision for a second same-name entity creates
+another counted row and therefore a durable conflict. Rule 2 covers the split
+that leaves no counted row: a document had v1 rows for two people called Jan,
+one was merged into the other, the survivor later earned a v2 anchor, and an
+unmerge then restored the absorbed Jan. Unmerge replays the merge's membership
+snapshot as explicit (`human`) decisions, which raise rows to `explicit`, but
+it writes none for this document when the absorbed Jan's mentions there were
+still decided to him (removing the redirect already restores them) or when
+forget erased the snapshot. The restored Jan's row is then still v1, so rule 1 alone
+would replay later mentions to the survivor; the cannot-link that the unmerge
+or a `keep_apart` decision records between the two entities stops that, and
+those mentions take the ordinary cascade. The same holds when one side was
+later absorbed: an explicit link between A and B still refuses replay to C
+after A merged into C and C earned the anchor. The check runs in the first
+lemma-locked transaction, which also holds the identity epoch shared, so no
+merge or unmerge changes the closures while it reads them. It reads only this
+document's binding rows for the lemma, and does one indexed cross-closure
+lookup per other root it finds there; it adds no work when the document has a
+single entity for the name. Supersession never erases a membership row: retaining a known
 split can only disable the optimization, not cause a false replay.
 Merged/retired entities do not count while inactive; unmerge reactivates their
 conservative conflict.
@@ -326,7 +380,9 @@ membership history. They are still deleted by archive and forget, and D166's
 hub guard counts every row, whatever its contract, as a document in which an
 entity is mentioned
 ([periodic identity convergence §8.2](periodic_identity_convergence_design.md#82-merges-direct-one-step-at-a-time-guarded)),
-but they neither authorize nor block replay.
+but they never authorize replay and never count as a second row; a v1 row
+blocks replay only through replay rule 2, when an explicit cannot-link
+separates its entity's closure from the anchored one.
 
 Why v1 rows must not count: a v1 row records that some entity was used for a
 name in a document, under the match-biased policy. If it counted, the first
@@ -338,18 +394,24 @@ uses that count to recognize hubs.
 
 **One derivation, three writers.** Rows are written by the
 `maintain_document_entity_binding()` trigger after each `resolution_decisions`
-insert, by the live-lineage rebuild that runs when an archived lineage comes
-back or a version is removed (`LifecycleCatalog.rebuild_live_document_bindings`
-through `live_binding_rows`), and by the setup rebuild
-(`DocumentBindingRebuilder`). All three apply the same rule to a decision:
+insert, by the live-lineage rebuild that runs inside a version removal's
+transaction, from the reconcile worker afterwards and when an archived lineage
+comes back (`LifecycleCatalog.rebuild_live_document_bindings` through
+`live_binding_rows`), and by the setup rebuild
+(`DocumentBindingRebuilder`). All three apply the same rule to a decision
+with a `document_t0` coordinate. A coordinate-less (pre-D102) decision has no
+document and lemma for the trigger to write; both rebuilds and the v1 → v2
+explicit pass (step 2 below) expand it conservatively over the entity's
+canonical aliases (the live-lineage rebuild today selects only v1-coordinate
+decisions and passes an empty alias map; it takes the same inputs as setup):
 
 | Decision | `recorded_contract` | Anchors the row? |
 |---|---|---|
-| `decided_by = 'human'`: an explicit decision (the snapshot replay of an unmerge, [D166 §8.4](periodic_identity_convergence_design.md#84-explicit-decisions); `keep_apart` never reverses a merge) with a `document_t0` coordinate of any contract | `explicit`, at that coordinate | no |
-| `decided_by = 'human'` without a coordinate (pre-D102 rows) | not written by the trigger (it has no document/lemma); setup and the v1 → v2 explicit pass expand it conservatively over the entity's canonical aliases in the mention's document, as D102's rebuild does, as `explicit` | no |
+| `decided_by = 'human'`: an explicit decision, such as an unmerge's snapshot replay ([D166 §8.4](periodic_identity_convergence_design.md#84-explicit-decisions); `keep_apart` never reverses a merge), with a `document_t0` coordinate of any contract | `explicit`, at that coordinate | no |
+| `decided_by = 'human'` without a coordinate (pre-D102 rows) | not written by the trigger (it has no document/lemma); the setup rebuild, the live-lineage rebuild and the v1 → v2 explicit pass expand it conservatively over the entity's canonical aliases in the mention's document, as D102's rebuild does, as `explicit` | no |
 | automatic, `document_t0.contract = 'document-t0-v2'` | `document-t0-v2` | yes when `recognition_basis` is `t3_match`, `t4_match`, `mint_no_candidates`, `mint_names_only`, `t4_new` or `t4_unsure`; never for `document_replay` |
-| automatic, `document_t0.contract = 'document-t0-v1'` (written by the previous release during a rolling upgrade, D160, or historical) | `document-t0-v1` | the D102 rule: `T4_small` and not new |
-| automatic, no `document_t0` coordinate (pre-D102) | not written by the trigger; the setup rebuild's conservative alias expansion writes `document-t0-v1` | no |
+| automatic, `document_t0.contract = 'document-t0-v1'` (historical: written before the cutover, so only the two rebuilds meet it) | `document-t0-v1` | the D102 rule: `T4_small` and not new |
+| automatic, no `document_t0` coordinate (pre-D102) | not written by the trigger; the conservative alias expansion of both rebuilds writes `document-t0-v1` | no |
 
 `explicit` is the name of the binding contract; the decision it is derived from keeps
 its stored actor value `decided_by = 'human'`, which D166 defines as an explicit
@@ -362,38 +424,74 @@ explicit`, and is never lowered. Anchors follow the contract:
 
 - an incoming **v2** anchor replaces the stored anchor on a v1 or v2 row and on
   an explicit row (it is the newest D167 decision for that entity in the document);
-- an incoming **v1** anchor (from the previous release during a rolling
-  upgrade) is written only when the stored row is still v1; it never touches a
-  v2 or explicit row's anchor;
+- a **v1** anchor (historical; only the rebuilds, which process decisions
+  oldest first, meet one) is written only when the stored row is still v1; it
+  never touches a v2 or explicit row's anchor;
 - when the contract rises from v1, a v1 anchor is cleared rather than carried
   into a counted row;
-- an explicit write keeps an existing v2 anchor, because a principal re-affirming an
+- an explicit write keeps an existing v2 anchor, because an explicit decision re-affirming an
   entity in the document does not withdraw the document's decision. The live-lineage rebuild selects live
 decisions of all three kinds, not only v1, and inserts each row with its
 derived contract, so unarchive and version removal never erase v2 or explicit
 rows or the v1 history that D166 counts.
 
 `deployments.document_binding_generation` gates the shortcut. New empty
-deployments bootstrap `document-t0-v2`. Upgrading an existing deployment:
+deployments bootstrap `document-t0-v2`.
+
+**Cutover rule.** D167 reaches an existing deployment by a quiescent cutover,
+not a rolling upgrade; this is a deliberate exception to D160, acceptable
+because the engine is pre-launch with one hosted deployment. Before the
+migration runs, every previous-release process that can write identity state
+is stopped, in this order:
+
+1. Every producer stops: the API is stopped, no CLI ingestion or lifecycle
+   command (archive, unarchive, version removal, forget) is run, and no new
+   reconciliation or convergence run is scheduled.
+2. The previous release's workers keep running until the work ledger
+   (`processing_state`) holds no pending, running or retrying item of any
+   kind, so in-flight extraction finishes and the normalize work it enqueues
+   completes on the previous release too.
+3. Every dead-lettered normalize item is replayed on the previous release
+   (the existing dead-letter replay) and drained as in step 2. An item that
+   still fails is repaired at its cause and replayed again; the cutover does
+   not start while a normalize item is dead-lettered. So D167 never resumes a
+   claim that the previous release had partly recognized under random mention
+   ids, which it could not find and would recognize a second time, possibly
+   minting a new entity beside a fact application that already names the old
+   one.
+4. The previous release's processes stop, and `processing_state` is checked
+   once more for pending, running, retrying or dead-lettered normalize items.
+
+Only then do the migration and setup run, and only then do D167 processes
+start. So no previous-release trigger insert, retry or destructive binding
+rebuild can run once the explicit pass has begun, and no compatibility
+release or fencing is needed. Rolling back to the previous release after the
+cutover is not supported; a defect is fixed forward.
+
+Upgrading an existing deployment, inside that cutover:
 
 1. The migration adds `recorded_contract` with the constant default
    `document-t0-v1` (metadata-only in PostgreSQL), replaces the trigger
    function, and adds the partial index `ix_resdec_explicit ON
    resolution_decisions (deployment_id, decided_at, decision_id) WHERE
-   decided_by = 'human'` (D166 defines `human` as an explicit decision recorded by a
-   principal), built per partition concurrently and attached under
+   decided_by = 'human'` (D166 defines `human` as an explicit decision), built per partition concurrently and attached under
    the D160/D161 migration rules.
 2. A deployment at `document-t0-v1` **keeps** that value while setup runs the
-   **explicit pass**: it pages through explicit decisions with `ix_resdec_explicit`,
-   skips those whose document is deleted or archived (archive clears a
-   document's bindings, and re-creating them would add archived documents to
-   D166's hub count), and applies the same derivation upsert as the trigger to
-   each remaining one (a
+   **explicit pass**: it pages through explicit decisions with `ix_resdec_explicit`
+   and keeps only decisions whose mention's claim is still carried by a live
+   version of a live lineage, using the same live-carriage predicate as the
+   live-lineage rebuild (`LIVE_CARRIAGE_SQL` in `spine/lifecycle.py`). That
+   excludes deleted and archived documents (archive clears a document's
+   bindings, and re-creating them would add archived documents to D166's hub
+   count) and also testimony that a removed version took away from a live
+   document. For each document the pass takes the lineage lock, re-checks the
+   predicate under it, and only then applies the same derivation upsert as the
+   trigger to that document's remaining decisions (a
    coordinate-less pre-D102 explicit decision through the conservative alias
    expansion of the table above). The upsert raises the row to `explicit`,
    clears a v1 anchor and keeps a v2 anchor; it is never a bare `UPDATE`.
    The pass then **verifies** by paging `ix_resdec_explicit` again: every explicit
-   decision whose document is live (neither deleted nor archived) must have
+   decision that satisfies the same live-carriage predicate must have
    its binding row (or, for
    a pre-D102 decision, its expanded rows) with `recorded_contract = 'explicit'`
    and either no anchor or an anchor that names a v2 decision. Both pages are
@@ -403,12 +501,20 @@ deployments bootstrap `document-t0-v2`. Upgrading an existing deployment:
    `document-t0-v2`, keeping v1 already disables replay for the new release.
    On successful verification setup sets `document-t0-v2` in one statement.
 3. Only a deployment whose generation is NULL (never built, or cleared for
-   repair) runs the full D102 rebuild over all decisions, now with the
-   derivation table above, and its full-history verifier before setting
-   `document-t0-v2`. Both the rebuild page and the verifier page select only
-   decisions of live documents (`deleted_at IS NULL AND archived_at IS
-   NULL`); today they filter only `deleted_at`. An archived lineage gets its
-   rows back through the live-lineage rebuild when it is unarchived.
+   repair) runs the **full repair**: for every document that has binding rows
+   or live decisions, it runs the live-lineage rebuild, which under the
+   document's lineage lock re-checks the live-carriage predicate, deletes the
+   document's whole binding prefix and reinserts it from that document's
+   live-carried decisions through the derivation table above. Replacing each
+   document's projection, rather than upserting into it, is what removes a
+   stale anchor or a row of removed testimony left by an earlier defect; a
+   document with rows and no live decisions ends with none. The full-history
+   verifier then checks the result before setup sets `document-t0-v2`; both
+   it and the rebuild select only decisions that satisfy the live-carriage
+   predicate (today they filter only `deleted_at`). The explicit pass of step 2
+   stays an upsert scoped to explicit decisions: at v1 no v2 anchor exists for
+   it to leave stale. An archived lineage gets its rows back through the
+   live-lineage rebuild when it is unarchived.
 
 No row is deleted and no provider is called. On the first upgrade no row is
 `v2` yet, so the projection authorizes nothing until new decisions arrive.
@@ -533,12 +639,16 @@ classifies it in this order, the same order D166's identity job uses
    repeated and paid twice.
 2. **Invalid answer** (`ProviderInvalidResponseError`, or an answer that fails
    the validation above): a visible, retryable worker failure.
-3. Any other `ProviderCallError` is classified with D166's `jev_unavailable`
-   rule and its `JEV_REQUEST_REFUSALS` set (400, 413, 422) in
-   `spine/identity_convergence.py`. The adapter attaches the HTTP
-   `status_code` to every error it raises for a response of 400 or above.
-   - **Outage**: no status (a connection failure or timeout after the
-     client's retries) or any status outside 400/413/422, including 408, 429,
+3. Any other `ProviderCallError` is classified with D166's rules in
+   `spine/identity_convergence.py`, in D166's order: `jev_model_unknown`
+   first, then `jev_unavailable` and its `JEV_REQUEST_REFUSALS` set (400, 413,
+   422). The adapter attaches the HTTP `status_code` to every error it raises
+   for a response of 400 or above.
+   - **Outage**: an unknown model (D166's `jev_model_unknown`: a 404 saying
+     the requested model does not exist, or a 400 or 404 saying its id is not
+     valid; the route does not serve the pinned release, which every mention
+     would meet), no status (a connection failure or timeout after the
+     client's retries), or any status outside 400/413/422, including 408, 429,
      5xx, 529 and the deployment-wide 401, 402, 403 and 404. The resolver
      raises a typed System One outage error that subclasses
      `ProviderCallError`, so it keeps the original `usage` (metered by the
@@ -548,14 +658,14 @@ classifies it in this order, the same order D166's identity job uses
      backoff): the attempt is retried later, its claim and normalization output
      are kept, and exhausted attempts reach the DLQ, where they stay
      replayable.
-   - **Refusal** (400, 413 or 422): the provider rejected this request's
-     content. Retrying the same state cannot help, so the resolver raises a
-     typed non-retryable refusal error (also a `ProviderCallError` subclass,
+   - **Refusal** (400, 413 or 422, and not an unknown model): the provider
+     rejected this request's content. Retrying the same state cannot help,
+     so the resolver raises a typed non-retryable refusal error (also a `ProviderCallError` subclass,
      with D158 error code `recognition_jev_refused`). The normalize work item
      fails visibly to the DLQ and is replayable once the cause is fixed. It is
      deliberately not turned into a mint: a refusal that is really
-     deployment-wide (a release ID the route rejects, a question-schema
-     defect) would otherwise degrade every ambiguous mention silently into a
+     deployment-wide (a question-schema defect, say; a release the route
+     does not serve is the unknown-model outage above) would otherwise degrade every ambiguous mention silently into a
      fragment that D166 could not repair either, because its own calls would
      be refused the same way. The state is bounded (candidate, alias and fact
      caps), so a genuine per-mention refusal is not expected.
@@ -871,19 +981,28 @@ passes one for every reference it resolves:
 - the output coordinate, the existing per-reference call key
   (`{kind}:{ordinal}:subject`, `…:object` or `…:context:{n}`);
 - `normalized_at`, the `created_at` of the claim's `normalization_outputs` row
-  for that generation, which the catalog returns with the published output; and
-- whether this attempt itself published that row.
+  for that generation, which the catalog returns with the published output.
 
 With a coordinate, the resolver derives `mention_id` as a UUIDv5 over
-`(deployment_id, claim_id, normalizer generation, output coordinate)`. If this
-attempt published the normalization, no earlier attempt can have recognized
-anything for it (publication precedes recognition), so the lookup is skipped:
-that is the common path. Otherwise, in its first lemma-locked transaction, it
-looks up the live decision for that `mention_id` with `decided_at >=
-normalized_at` through `ix_resdec_live`. Every such decision was made after
+`(deployment_id, claim_id, normalizer generation, output coordinate)` and, in
+its first lemma-locked transaction, always looks up the live decision for that
+`mention_id` with `decided_at >= normalized_at` through `ix_resdec_live`,
+before it commits any provider-free decision. There is no shortcut for the
+attempt that published the normalization: that attempt can stall past its
+lease while a requeued attempt resolves the same reference, so only a lookup
+under the lemma lock is safe. Both lemma-locked transactions run at
+`READ COMMITTED` (the engine default that `_resolution_transaction` uses
+today) and issue the lookup as a statement after the lemma lock is granted,
+so it sees every decision committed before the lock was granted. Under
+`REPEATABLE READ` the transaction's snapshot would be taken by its first
+statement, the source check, before the lock wait, and a retry could miss the
+winner's decision; D166's lock-then-read checks use `READ COMMITTED` for the
+same reason. Every such decision was made after
 the normalization was published, so the bound loses nothing, and it lets
-PostgreSQL prune the monthly `resolution_decisions` partitions to the one or
-two that can hold it instead of probing every partition under the lemma lock.
+PostgreSQL prune every monthly `resolution_decisions` partition older than the
+publication, so even a late replay of a dead-lettered item probes only the
+partitions from its normalization onward (including the empty ones pg_partman
+creates in advance, `p_premake = 4`, and the default partition).
 If a decision exists, the resolver returns it with no provider call and no
 write. Because T3/T4 run outside the lock, two overlapping attempts on the same
 reference (for example after a lease expired and the reaper requeued the item)
@@ -939,22 +1058,32 @@ cannot exercise it.
 
 Calibration set and rule (starting values, recorded with the served Jev model):
 
-- at least 300 labelled cases, of which at least 150 are `same` (a pair, or a
-  multi-candidate snapshot whose correct entity is among the candidates) and
-  at least 100 are hard `different` (same or similar name, different
-  referent), and at least 50 are multi-candidate snapshots; private
-  deployments may add their own labels. The sizing follows from the bound: the
-  95% Wilson lower bound on precision for *n* committed matches with no false
-  match is *n* / (*n* + 1.96²), which reaches 0.97 only at *n* ≥ 125 (with one
-  false match, *n* ≥ 185). Precision is measured over committed matches, and a
-  threshold of 0.90 or more leaves some true `same` cases below it, so 150
-  `same` cases is the smallest set that can qualify, with headroom only when
-  no committed match is false. These sizes match D166's calibration set;
-- `t4_match_accept` is the smallest threshold at which the Wilson 95% lower
-  bound on recognition match precision (committed matches that are correct)
-  is at least 0.97 and no hard canary (§8) is falsely matched. If no threshold
-  qualifies, D167's implementation does not ship; the threshold is never set by
-  hand;
+- at least 300 labelled cases that **reach T4** under the production routing
+  (blocking keeps at least one candidate that carries profile evidence, and T3
+  does not accept): at least 150 `same` (a pair, or a multi-candidate snapshot
+  whose correct entity is among the candidates), at least 100 hard `different`
+  (a plausible wrong candidate of the same or a similar name), and at least 50
+  multi-candidate snapshots, some with the correct entity among the candidates
+  and some without. Names-only and T3-accepted cases stay in the suite for the
+  pooled checks but count toward none of these quotas, so the threshold is
+  always tested against plausible wrong candidates. A committed choice in a
+  multi-candidate case is correct only when it names the labelled candidate
+  id; private deployments may add their own labels. The sizing
+  follows from the bound: the 95% Wilson lower bound on precision for *n*
+  committed matches with no false match is *n* / (*n* + 1.96²), which reaches
+  0.97 only at *n* ≥ 125 (with one false match, *n* ≥ 185). A threshold of
+  0.90 or more leaves some true `same` cases below it, so with 150
+  T4-reaching `same` cases qualification needs no false committed T4 match;
+  if fewer than 125 correct T4 matches are attainable, the set is enlarged,
+  never the bar lowered. These sizes match D166's calibration set;
+- `t4_match_accept` is chosen **from the cases that reach T4 only**: the
+  smallest threshold at which the Wilson 95% lower bound on the precision of
+  committed T4 matches is at least 0.97 and no hard canary (§8) is falsely
+  matched. T3 matches never count toward that bound, so many correct T3
+  accepts cannot approve a T4 threshold that got its own matches wrong. The
+  whole cascade (T3 and T4 together) must separately keep the suite's pooled
+  precision floor and zero canary false merges. If no threshold qualifies,
+  D167's implementation does not ship; the threshold is never set by hand;
 - recognition recall (share of `same` labels matched at recognition) is
   reported, not gated: a recognition split is repaired by D166, and end-to-end
   recall after convergence is gated by the LoCoMo qualification instead.
@@ -1266,14 +1395,14 @@ Minimum rows:
 | names-only rule | when no candidate has a non-empty profile description or salient fact, mint with `mint_names_only`; no T3 embedding and no System One call |
 | composition | profile build validates the primary System One route (route, ZDR, OpenRouter settings; no backup) whichever fact engine is selected and refuses to build on failure; the `normalize_relations` handler constructs a primary `TypeSafeSystemOneClient` from the checked settings, never the backup wrapper; the API key is checked at client construction |
 | T4 model | route-independent `t4_release` (starting `jev-1.14`, the same pinned release as D166's identity job) in `resolver_versions.tier_config`; the resolver passes it through `SystemOnePort`; the adapter maps it with `TypeSafeSystemOneClient.wire_model_id` (shared with D166) to `jev-X.Y.0` (direct) or `typesafe/jev-X.Y` (OpenRouter); never an alias; the served model ID is recorded in every T4 decision; readiness `entity_resolution` reports the release, with `resolver_version` and `t4_match_accept`, and `systemone_route` (when not `typesafe`) is emitted whichever fact engine is selected, while `systemone_backup*` describes fact adjudication only |
-| T4 failures | the resolver uses the primary `TypeSafeSystemOneClient` only, never the `openai_decisions` backup; `ProviderAccountingError` is non-retryable; `ProviderInvalidResponseError` is a retryable invalid answer; any other `ProviderCallError` is classified by D166's `jev_unavailable`: an outage raises a typed `ProviderCallError` subclass that `_dependency_unavailable` recognizes (dependency backoff), a 400/413/422 refusal raises a typed non-retryable `ProviderCallError` subclass with code `recognition_jev_refused` (DLQ, replayable); no failure mints, matches or falls back to a generative call |
-| retry idempotency | `resolve` takes an optional recognition coordinate (normalizer generation, output coordinate, `normalized_at`, published-in-this-attempt); with it, `mention_id` = UUIDv5 over deployment, claim, generation and coordinate, and unless this attempt published the normalization the first lemma-locked transaction looks up a live decision for that id with `decided_at >= normalized_at` (partition-pruned) and returns it with no provider call; the second, post-T3/T4 transaction repeats that lookup under the lemma lock before writing and returns a decision that committed meanwhile; without it, `uuid4` and no lookup (§3.3.4) |
+| T4 failures | the resolver uses the primary `TypeSafeSystemOneClient` only, never the `openai_decisions` backup; `ProviderAccountingError` is non-retryable; `ProviderInvalidResponseError` is a retryable invalid answer; any other `ProviderCallError` is classified in D166's order, `jev_model_unknown` then `jev_unavailable`: an unknown model or any other outage raises a typed `ProviderCallError` subclass that `_dependency_unavailable` recognizes (dependency backoff), a 400/413/422 refusal that is not an unknown model raises a typed non-retryable `ProviderCallError` subclass with code `recognition_jev_refused` (DLQ, replayable); no failure mints, matches or falls back to a generative call |
+| retry idempotency | `resolve` takes an optional recognition coordinate (normalizer generation, output coordinate, `normalized_at`); with it, `mention_id` = UUIDv5 over deployment, claim, generation and coordinate, and every attempt looks up a live decision for that id with `decided_at >= normalized_at` (partition-pruned) in its first lemma-locked transaction, before any provider-free commit, returning it with no provider call; a paid path repeats the lookup in its commit transaction; both transactions run at `READ COMMITTED` and look up only after the lemma lock is granted; without a coordinate, `uuid4` and no lookup (§3.3.4) |
 | provider-free decisions | `document_replay`, `mint_no_candidates` and `mint_names_only` commit in the first lemma-locked transaction; only T3/T4 use the unlocked two-transaction path |
-| document-local binding | primary key `(deployment_id, doc_id, canonical_lemma, entity_id)` plus `recorded_contract`; the trigger, live-lineage rebuild and setup rebuild share the §3.1.2 derivation table; the contract only rises v1 < v2 < explicit; only v2/explicit rows replay or conflict; one active counted row with a current v2 anchor authorizes, zero/conflict fails to the global cascade |
+| document-local binding | primary key `(deployment_id, doc_id, canonical_lemma, entity_id)` plus `recorded_contract`; the trigger (for decisions with a coordinate), the live-lineage rebuild and the setup rebuild share the §3.1.2 derivation table, and both rebuilds and the explicit pass expand coordinate-less explicit decisions over aliases; the contract only rises v1 < v2 < explicit; replay needs both §3.1.2 rules: exactly one active v2/explicit row, whose anchor names a current v2 decision of an active entity with a live-carried claim, and no other entity bound to the document and lemma, under any contract, whose closure an effective explicit cannot-link separates from the anchored one; a v1 row for another entity without such a link does not stop replay; otherwise (no counted row, two counted rows, an invalid anchor or such a link) the mention takes the global cascade |
 | decision snapshot | retain candidate evidence/completeness and input digest; D151 matches follow an active canonical target, while creation rechecks candidate/local identity sets under the lemma lock |
 | resolution decision features | every decision stamps `document-t0-v2`, `doc_id`, canonical lemma and one `recognition_basis`; T4 also retains candidate completeness/order, every T3 score/gate, selectability, chosen option, full probability distribution, threshold and serving Jev model, plus one bounded T3 outcome reason; no provisional authority |
 | document-local T0 decision | normal mention plus method `T0`, `is_new_entity=false`, the source decision's confidence, `recognition_basis=document_replay`, document contract/coordinate and source decision id; no T1/T2, embedding, or System One call |
-| unmerge restore (including one a `keep_apart` pair decision triggers) | use the same binding writer for the decision's document/canonical lemma/entity; an explicit split creates its conflict row before commit; merge status filtering and unmerge reactivation remain fail-closed |
+| explicit resolution decisions (`decided_by = 'human'`) | use the same binding writer for the decision's document/canonical lemma/entity; an explicit split creates its conflict row before commit; merge status filtering and unmerge reactivation remain fail-closed |
 | resolution decision method | `T4_small` remains the method value for the T4 tier; features name the engine (`jev`) and serving model, and `resolver_version` distinguishes D99 pairwise, D100 generative and D167 Jev rows; provider-free mints record `T0`; retain `T4_frontier` only for historical readability |
 | `resolution_exclusions` | recognition writes none; D166 writes `pair_different` rows from Jev `different` verdicts; explicit pair decisions (`decide_pair(keep_apart)`) and unmerge write `human` rows (explicit decisions); historical D99/D100 automatic rows keep their existing basis/effectiveness |
 | T3 upsert | embed name+profile (+ salient facts) when they exist |
@@ -1282,7 +1411,7 @@ Minimum rows:
 | `_INSERT_MENTION` | no `emitted_type` |
 | `_INSERT_ENTITY` | no `type` column |
 | `_signature_allows` | removed |
-| version removal / lineage archive | clear every binding for the affected `doc_id` in the archive transaction; a surviving or reingested version earns a new anchor rather than reusing archived evidence |
+| version removal / lineage archive | version removal replaces the `doc_id`'s bindings from the surviving versions' live-carried decisions (the live-lineage rebuild) in its tombstone transaction, under the lineage lock it holds; lineage archive and forget clear every binding for the `doc_id` in their transaction; a surviving or reingested version earns a new anchor rather than reusing archived or withdrawn evidence |
 | `GraphQueries.neighborhood` | empty predicates = all `RELATES` (keep) |
 | `judge_pair` | lemma equality is not automatic match |
 | E3 prompt | names + governed predicates; no REGISTRY TYPES; bare-noun refusal |
@@ -1360,12 +1489,18 @@ generations are abandoned, not dual-run. Sequencing:
   per mention.
 - Same exact name in another document, and similar/phonetic/possessive names in
   the anchored document, do not use document-local T0. An invalid or
-  `document-t0-v1` source, inactive entity, unset or v1 binding generation, and
-  a second active binding row fail to the ordinary cascade.
+  `document-t0-v1` source, an anchor whose claim no live version carries any
+  more (the version removed after the decision committed), inactive entity,
+  unset or v1 binding generation, and a second active `document-t0-v2` or
+  `explicit` row fail to the ordinary cascade. With a v2 anchor for A and only
+  a `document-t0-v1` row for B in the document, a later exact mention replays
+  to A when no explicit cannot-link separates their closures, and takes the
+  cascade when one does.
 - The v2 upgrade deletes no binding row: existing rows keep
   `recorded_contract=document-t0-v1`, explicit-decision rows are relabelled
   `explicit`, no provider is called, and `document-t0-v2` is set only after
-  verification. v1 rows neither authorize nor block replay, and D166's
+  verification. v1 rows never authorize replay and block it only through an
+  explicit cannot-link (replay rule 2), and D166's
   document count still sees them. A later version of an existing lineage then pays one
   recognition per name in its changed content and replays afterwards.
 - A peer anchor/profile update does not repeat a completed match. Changed
@@ -1377,9 +1512,13 @@ generations are abandoned, not dual-run. Sequencing:
   root; retirement, source archive and forget remain checked.
 - Archive and forget remove document bindings; clearing readiness disables replay; rebuild
   restores rows with their recorded contract and keeps explicit memberships.
-- An unmerge restore (including one a `keep_apart` pair decision triggers) writes binding membership before it can
-  expose a split; version removal or lineage archive clears the document's
-  bindings so reingest cannot reuse archived evidence.
+- An explicit resolution decision writes binding membership before it can
+  expose a split; lineage archive clears the document's bindings and version
+  removal replaces them from surviving testimony in the same transaction, so
+  reingest cannot reuse archived or withdrawn evidence. A document whose
+  surviving versions carry two Jans keeps both conflict rows through the
+  removal of an unrelated version: a mention after the removal and before the
+  reconcile worker's rebuild does not replay to either.
 - T4 sees every candidate jointly; candidates without profile evidence are
   shown but not selectable.
 - Compatible same-name evidence with only different topics yields `UNSURE` or
@@ -1395,11 +1534,13 @@ generations are abandoned, not dual-run. Sequencing:
   away from one, or a chosen option that is not the argmax is an invalid
   provider response and retries visibly; a provider failure never becomes a
   mint or a match. The committed confidence equals `probabilities[choice]`.
-- A System One connection failure, timeout, or HTTP 401/402/403/404/408/429/5xx/529
-  rejection fails the normalize attempt as dependency-unavailable (dependency
-  backoff), keeps the claim's normalization output and meters any usage the
-  error carries. An HTTP 400, 413 or 422 refusal fails the item non-retryably
-  with code `recognition_jev_refused` and creates no entity. An accounting
+- A System One connection failure, timeout, unknown model (D166's
+  `jev_model_unknown`: an HTTP 404 saying the model does not exist, or an HTTP
+  400 or 404 saying its id is not valid), or HTTP 401/402/403/404/408/429/5xx/529 rejection fails
+  the normalize attempt as dependency-unavailable (dependency backoff), keeps
+  the claim's normalization output and meters any usage the error carries. Any
+  other HTTP 400, 413 or 422 refusal fails the item non-retryably with code
+  `recognition_jev_refused` and creates no entity. An accounting
   failure is non-retryable; an invalid answer is a retryable worker failure. When the claim's third
   reference fails after two committed, the retry returns the two committed
   decisions without provider calls or new rows and recognizes only the third:
@@ -1419,21 +1560,47 @@ generations are abandoned, not dual-run. Sequencing:
 - The D166 hub guard's distinct-document count is unchanged by the
   `recorded_contract` column: it reads every binding row.
 - The binding trigger, live-lineage rebuild and setup rebuild produce the same
-  rows and `recorded_contract` for the same decisions; an explicit decision raises
+  rows and `recorded_contract` for the same decisions with a `document_t0`
+  coordinate; for a coordinate-less explicit decision the trigger writes no row
+  and both rebuilds and the explicit pass write the same alias-expanded rows; an
+  explicit decision raises
   a v1 or v2 row to `explicit` and never lowers it; unarchive keeps v2, explicit and
   v1 rows.
 - A v1 deployment keeps `document-t0-v1` until the explicit pass and its
   explicit-scoped verifier, both paging `ix_resdec_explicit`, complete; a crash
   mid-pass resumes without a full rebuild; a NULL generation runs the full
   rebuild and full verifier. A pre-D102 explicit decision is expanded as `explicit`
-  rows. A v1 decision written by the previous release during a rolling upgrade
-  never replaces the anchor of a v2 or explicit row.
+  rows. In a rebuild, a historical v1 decision never replaces the anchor of a
+  v2 or explicit row.
+- The explicit pass, its verifier and the full rebuild select only decisions
+  carried by live testimony (`LIVE_CARRIAGE_SQL`): an explicit decision whose
+  claim only a removed version carried, in a document that is still live, gets
+  no binding row; a document archived while the pass runs gets none either,
+  because each document's rows are written under its lineage lock after the
+  predicate is re-checked.
 - With the `openai_decisions` backup configured and TypeSafe unavailable, T4
   makes no backup call and the attempt takes dependency backoff.
-- With a recognition coordinate, a first attempt that publishes the
-  normalization performs no committed-decision lookup; a retry's lookup is
+- With a recognition coordinate, every attempt's committed-decision lookup is
   bounded by `decided_at >= normalized_at` and its plan touches only the
-  matching partitions. Two overlapping attempts on one reference that both
+  partitions from publication onward (none older). An attempt that published
+  the normalization, stalled
+  past its lease and resumed after a requeued attempt resolved the same
+  reference returns that decision and writes nothing, also on a provider-free
+  path, including when it began its transaction before the winner committed
+  and waited on the lemma lock.
+- After an unmerge restores an entity whose binding row in a document is
+  still v1, a later exact mention of that name in the document does not
+  replay to the survivor while an explicit cannot-link separates the two; it
+  takes the ordinary cascade.
+- With an explicit cannot-link between A and B, A merged into C and C the
+  document's sole v2 anchor, a later exact mention does not replay to C while
+  B's v1 row is in the document.
+- A pre-D102 explicit conflict survives archive and unarchive: the live-lineage
+  rebuild expands it over the aliases exactly as setup does.
+- A NULL-generation repair removes a stale v2 anchor and rows of removed
+  testimony, including in a document with rows but no live decisions.
+- Calibration rejects a set whose hard `different` or multi-candidate quota is
+  met only by cases that end at blocking, names-only minting or T3. Two overlapping attempts on one reference that both
   pass the first check leave exactly one live decision and one mention: the
   second commit finds the first under the lemma lock. The explicit pass, its
   verifier and the full rebuild ignore archived documents. Without a

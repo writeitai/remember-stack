@@ -78,6 +78,7 @@ src/tests/model/test_component_version.py
 src/tests/model/test_deployment.py
 src/tests/model/test_fallback_structure_schema.py
 src/tests/model/test_resolution.py
+src/tests/model/test_route_custody.py
 src/tests/packaging/test_client_wheel.py
 src/tests/packaging/test_typescript_provider_export.py
 src/tests/packaging/test_release_contract.py

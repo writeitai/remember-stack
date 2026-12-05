@@ -274,6 +274,7 @@ class IssuerProbe(WireProbe):
 
     origin: str
     revoked: list[str]
+    project_create_response: dict[str, Any] | None = None
     fixtures = {
         "/account/v1/orgs/example-org/projects": {"projects": []},
         f"/account/v1/orgs/example-org/projects/{ID}": {"id": ID, "name": "fixture"},
@@ -402,6 +403,11 @@ class IssuerProbe(WireProbe):
                     "payment": "credits",
                     "requires_human_action": False,
                 }
+                if (
+                    path.endswith("/projects")
+                    and self.project_create_response is not None
+                ):
+                    response = self.project_create_response
             elif request.method == "POST" and path.endswith("/keys"):
                 response = {"key": "new-key-returned-once", "id": ID}
             elif request.method == "DELETE":
@@ -444,6 +450,42 @@ def account_cases(commands: tuple[list[str], list[str]], directory: Path) -> Non
                     account_origin=origin,
                     key=key,
                 )
+        probe.refuses = False
+        create = shlex.split(cases[2])
+        heading = f"Project: fixture ({ID})\n"
+        checkout_url = "https://checkout.example.test/project"
+        for payment_details, message in (
+            ({}, ""),
+            (
+                {"payment": "credits", "requires_human_action": False},
+                "Project activated. Paid from the organisation's credit balance.\n",
+            ),
+            (
+                {
+                    "payment": "checkout",
+                    "requires_human_action": True,
+                    "checkout": {"url": checkout_url},
+                },
+                f"Checkout: {checkout_url}\nA human must complete payment at this URL.\n",
+            ),
+        ):
+            probe.project_create_response = {
+                "project": {"id": ID, "name": "fixture"},
+                **payment_details,
+            }
+            for command in commands:
+                process = invoke(command, create, env)
+                assert process.returncode == 0, process.stderr
+                assert process.stdout == heading + message, process.stdout
+                assert not process.stderr, process.stderr
+        probe.project_create_response = {
+            "project": {"id": ID, "name": "fixture", "slug": "fixture"}
+        }
+        for command in commands:
+            process = invoke(command, [*create, "--json"], env)
+            assert process.returncode == 0, process.stderr
+            assert json.loads(process.stdout) == probe.project_create_response
+            assert not process.stderr, process.stderr
     print(
         f"Account CLI parity passed for {len(cases)} commands (success and HTTP 401)."
     )

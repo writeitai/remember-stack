@@ -2521,6 +2521,18 @@ export default {
           "title": "Ingested At",
           "type": "string"
         },
+        "pending_processing_quote": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PendingProcessingQuote"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "x-exclude-if-none": true
+        },
         "status": {
           "enum": [
             "ingesting",
@@ -4680,6 +4692,35 @@ export default {
         "status"
       ],
       "title": "PageRef",
+      "type": "object",
+      "x-extra": "forbid"
+    },
+    "PendingProcessingQuote": {
+      "additionalProperties": false,
+      "description": "Reference to the frozen processing quote for the enclosing version.",
+      "properties": {
+        "expires_at": {
+          "format": "date-time",
+          "title": "Expires At",
+          "type": "string"
+        },
+        "quote_digest": {
+          "pattern": "^[0-9a-f]{64}$",
+          "title": "Quote Digest",
+          "type": "string"
+        },
+        "quote_id": {
+          "format": "uuid",
+          "title": "Quote Id",
+          "type": "string"
+        }
+      },
+      "required": [
+        "quote_id",
+        "quote_digest",
+        "expires_at"
+      ],
+      "title": "PendingProcessingQuote",
       "type": "object",
       "x-extra": "forbid"
     },
@@ -7224,6 +7265,18 @@ export default {
     "VersionPipelineReadiness": {
       "additionalProperties": false,
       "properties": {
+        "pending_processing_quote": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PendingProcessingQuote"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "x-exclude-if-none": true
+        },
         "ready": {
           "title": "Ready",
           "type": "boolean"

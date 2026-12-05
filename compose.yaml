@@ -9,7 +9,7 @@ x-app: &app
       # Empty when the caller does not supply it; released images get the tag's
       # commit from CI.
       REMEMBERSTACK_BUILD_REVISION: ${REMEMBERSTACK_BUILD_REVISION:-}
-  image: ghcr.io/writeitai/remember-stack:0.22.14
+  image: ghcr.io/writeitai/remember-stack:0.22.18
   # Every variable in .env reaches the engine, so any engine setting can be
   # set there. The environment list below adds defaults and the values
   # Compose fixes itself (database URL, object-store endpoint, container port);
@@ -69,6 +69,7 @@ x-app: &app
     # CORS at all, which is the right default for a deployment no app points at.
     REMEMBERSTACK_SELFHOST_BROWSER_ORIGINS: ${REMEMBERSTACK_SELFHOST_BROWSER_ORIGINS:-}
     REMEMBERSTACK_SELFHOST_SPEND_LEASE_URL: ${REMEMBERSTACK_SELFHOST_SPEND_LEASE_URL:-}
+    REMEMBERSTACK_SELFHOST_READ_PROVIDER_COST_ENABLED: ${REMEMBERSTACK_SELFHOST_READ_PROVIDER_COST_ENABLED:-false}
     REMEMBERSTACK_SELFHOST_METER_INGEST_URL: ${REMEMBERSTACK_SELFHOST_METER_INGEST_URL:-}
     REMEMBERSTACK_SELFHOST_METER_INGEST_TOKEN: ${REMEMBERSTACK_SELFHOST_METER_INGEST_TOKEN:-}
     REMEMBERSTACK_SELFHOST_METER_IDENTITY_KEY: ${REMEMBERSTACK_SELFHOST_METER_IDENTITY_KEY:-}
@@ -145,7 +146,7 @@ services:
     build:
       context: .
       dockerfile: Dockerfile.postgres
-    image: ghcr.io/writeitai/remember-stack-postgres:18-0.22.14
+    image: ghcr.io/writeitai/remember-stack-postgres:18-0.22.18
     command:
       - postgres
       - -c

@@ -6,6 +6,7 @@ ORG_ID = "10000000-0000-0000-0000-000000000001"
 PROJECT_ID = "10000000-0000-0000-0000-000000000002"
 RECORD_ID = "10000000-0000-0000-0000-000000000003"
 DEPLOYMENT_ID = "10000000-0000-0000-0000-000000000004"
+COST_QUOTE_ID = "10000000-0000-0000-0000-000000000005"
 STAMP = "2026-10-02T12:00:00Z"
 EXPIRES = "2026-10-03T12:00:00Z"
 DIGEST = "a" * 64
@@ -28,6 +29,24 @@ def cloud_account_cases() -> list[tuple[str, dict[str, Any], Any, int, str]]:
         "issued_at": STAMP,
         "expires_at": EXPIRES,
         "state": "awaiting_continuation",
+    }
+    cost_quote = {
+        **quote,
+        "quote_id": COST_QUOTE_ID,
+        "cost_class": "doc-scan",
+        "currency": "eur",
+        "measured_tokens": None,
+        "source_unit": "page",
+        "source_quantity": 2,
+        "max_tokens": 64,
+        "max_processing_credits": "0.03549",
+        "state": "continued",
+        "provider_cost_terms": {
+            "processing_profile_id": "doc-scan-fixture",
+            "provider_cost_multiplier": "1.30",
+            "usd_to_credit": "0.91",
+            "cnb_fixing_date": "2026-10-01",
+        },
     }
     receipt = {"session_id": RECORD_ID, "expires_at": EXPIRES}
     session = {
@@ -201,11 +220,29 @@ def cloud_account_cases() -> list[tuple[str, dict[str, Any], Any, int, str]]:
             f"projects quotes {PROJECT_ID}",
         ),
         (
-            "continue_processing_quote",
-            {"project_id": PROJECT_ID, "quote_id": RECORD_ID, "quote_digest": DIGEST},
-            {**quote, "state": "continued"},
+            "list_processing_quotes",
+            {"project_id": PROJECT_ID, "quote_id": RECORD_ID.replace("-", "")},
+            {"quotes": [{**quote, "quote_id": DEPLOYMENT_ID}, quote]},
             200,
-            f"projects continue-quote {PROJECT_ID} {RECORD_ID} --quote-digest {DIGEST}",
+            f"projects quotes {PROJECT_ID} --quote-id {RECORD_ID.replace('-', '')}",
+        ),
+        (
+            "list_processing_quotes",
+            {"project_id": PROJECT_ID, "quote_id": COST_QUOTE_ID},
+            {"quotes": [quote]},
+            200,
+            f"projects quotes {PROJECT_ID} --quote-id {COST_QUOTE_ID}",
+        ),
+        (
+            "continue_processing_quote",
+            {
+                "project_id": PROJECT_ID,
+                "quote_id": COST_QUOTE_ID,
+                "quote_digest": DIGEST,
+            },
+            cost_quote,
+            200,
+            f"projects continue-quote {PROJECT_ID} {COST_QUOTE_ID} --quote-digest {DIGEST}",
         ),
         (
             "create_mount_session",

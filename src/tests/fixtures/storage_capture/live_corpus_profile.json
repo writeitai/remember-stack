@@ -59,6 +59,10 @@
           "purpose": "truth_provenance"
         },
         {
+          "native_class_id": "0fa1a54a69575cdf73e8cb2ce484e80f7fe2d0cddcd2b365d192b5f597efcee8",
+          "purpose": "audit_operations"
+        },
+        {
           "native_class_id": "0fb3ae827a975bf9278f3bed7066b4e976999cf6e92d9362e56dd351d8bc7039",
           "purpose": "truth_provenance"
         },
@@ -127,6 +131,10 @@
           "purpose": "truth_provenance"
         },
         {
+          "native_class_id": "2f07919f244b2975110c884650405663a69bd52b1fbcca5e9db90086d4f24eb5",
+          "purpose": "audit_operations"
+        },
+        {
           "native_class_id": "2f87062786cf1ebfe2cfd968ffa5d917890ffaa53a51160da0e3447400e522b9",
           "purpose": "projection_origin"
         },
@@ -173,6 +181,10 @@
         {
           "native_class_id": "41bd895213e7ee727253199ebc3e4c8a4c31bda89862bc8b6013ecc719d205db",
           "purpose": "truth_provenance"
+        },
+        {
+          "native_class_id": "4798cda3fb18c8212b7142e0e85a90d5c87045a83fe2721547e486b770d2cb85",
+          "purpose": "audit_operations"
         },
         {
           "native_class_id": "4adc529939ddf48377baf0d6d28c1cbf52be8c1df205f2af1ec8351aef489a87",
@@ -295,6 +307,10 @@
           "purpose": "truth_provenance"
         },
         {
+          "native_class_id": "838941ab4e1b63684552f74914b570343bb68834bcfeeee80e0ea519636fb5d6",
+          "purpose": "audit_operations"
+        },
+        {
           "native_class_id": "85241cbfb2089c18a02f465a423444433a6e78e047db07cbb53af57f7cb73674",
           "purpose": "referenced_artifact"
         },
@@ -387,12 +403,20 @@
           "purpose": "truth_provenance"
         },
         {
+          "native_class_id": "c257adffb5f7db1f8590317c566529fddb5b2c8d482dfed69c7b6446f6a4679d",
+          "purpose": "audit_operations"
+        },
+        {
           "native_class_id": "c3a16d749378891eb43acf0f599be95a33a3d7b4e0c617e7a77c4cb80bfdb29f",
           "purpose": "truth_provenance"
         },
         {
           "native_class_id": "c3d9a531e7c23233549a319a6be47eb9e5a18a35eecdcfa9e352498a09a8e2c3",
           "purpose": "adapter_metadata"
+        },
+        {
+          "native_class_id": "c40d8dcb251ad724a5443773816aae33754bb2a77c0d09a5d9692cbaaaa029c9",
+          "purpose": "audit_operations"
         },
         {
           "native_class_id": "c47416508fe973f327d5927f300362bcb7341e1c08a7fa337c64dd1d6d948785",
@@ -527,13 +551,13 @@
           "purpose": "truth_provenance"
         }
       ],
-      "schema_profile_digest": "6e8bfc0a5d73b78ce54efcda8973ec828b7cefca7d105bb41db2513f1bb448a9",
-      "source_digest": "c0534bdc6a2060f0f5b18bfb87ece34ac47f211784998361266f6d9105a33b8b"
+      "schema_profile_digest": "a873a407533aa05b2893371d7ecc808ef5216a1216a77eff68f54fbf89df7124",
+      "source_digest": "60d77bd5801660225f3f47ef2c2d85e3bf867b4afeaa29c24a21a05f253a4ceb"
     },
     "contract": "rememberstack.managed_storage_profile.v1",
     "managed_runtime_source_digest": "6666666666666666666666666666666666666666666666666666666666666666",
     "mapping": {
-      "classification_digest": "e45d8d729bcd007ea2d253bbf54941e47bb81b20a7af52208a6e35e160edc1b6",
+      "classification_digest": "3f92d6569c76717620d59afa7316009df8c1b5c2e9960ef41f80c576a25a1dfb",
       "contract": "rememberstack.storage_mapping.v1",
       "rules": [
         {
@@ -574,6 +598,11 @@
         {
           "component": "postgres_allocated",
           "native_class_id": "0f84fea08613372902cf3a55121793c23ac6134945b2f7e92343fcbe9fa545bd",
+          "store_binding_id": "postgres"
+        },
+        {
+          "component": null,
+          "native_class_id": "0fa1a54a69575cdf73e8cb2ce484e80f7fe2d0cddcd2b365d192b5f597efcee8",
           "store_binding_id": "postgres"
         },
         {
@@ -662,6 +691,11 @@
           "store_binding_id": "postgres"
         },
         {
+          "component": null,
+          "native_class_id": "2f07919f244b2975110c884650405663a69bd52b1fbcca5e9db90086d4f24eb5",
+          "store_binding_id": "postgres"
+        },
+        {
           "component": "p3_origin",
           "native_class_id": "2f87062786cf1ebfe2cfd968ffa5d917890ffaa53a51160da0e3447400e522b9",
           "store_binding_id": "corpus"
@@ -719,6 +753,11 @@
         {
           "component": "postgres_allocated",
           "native_class_id": "41bd895213e7ee727253199ebc3e4c8a4c31bda89862bc8b6013ecc719d205db",
+          "store_binding_id": "postgres"
+        },
+        {
+          "component": null,
+          "native_class_id": "4798cda3fb18c8212b7142e0e85a90d5c87045a83fe2721547e486b770d2cb85",
           "store_binding_id": "postgres"
         },
         {
@@ -872,6 +911,11 @@
           "store_binding_id": "postgres"
         },
         {
+          "component": null,
+          "native_class_id": "838941ab4e1b63684552f74914b570343bb68834bcfeeee80e0ea519636fb5d6",
+          "store_binding_id": "postgres"
+        },
+        {
           "component": "canonical_object",
           "native_class_id": "85241cbfb2089c18a02f465a423444433a6e78e047db07cbb53af57f7cb73674",
           "store_binding_id": "artifacts"
@@ -997,6 +1041,11 @@
           "store_binding_id": "postgres"
         },
         {
+          "component": null,
+          "native_class_id": "c257adffb5f7db1f8590317c566529fddb5b2c8d482dfed69c7b6446f6a4679d",
+          "store_binding_id": "postgres"
+        },
+        {
           "component": "postgres_allocated",
           "native_class_id": "c3a16d749378891eb43acf0f599be95a33a3d7b4e0c617e7a77c4cb80bfdb29f",
           "store_binding_id": "postgres"
@@ -1004,6 +1053,11 @@
         {
           "component": null,
           "native_class_id": "c3d9a531e7c23233549a319a6be47eb9e5a18a35eecdcfa9e352498a09a8e2c3",
+          "store_binding_id": "postgres"
+        },
+        {
+          "component": null,
+          "native_class_id": "c40d8dcb251ad724a5443773816aae33754bb2a77c0d09a5d9692cbaaaa029c9",
           "store_binding_id": "postgres"
         },
         {
@@ -1177,33 +1231,33 @@
     "native": {
       "clock_error_us": "1000",
       "clock_profile_digest": "5555555555555555555555555555555555555555555555555555555555555555",
-      "profile_digest": "f67ba77c2b67acf5f3550102ccb7366e4207699e6169243a8438ebebf8241686",
+      "profile_digest": "c468c2c39075f74d7e076691fe05aeca9f8258da6d655b0d1dbe3e34edeb2395",
       "release_margin_us": 500000,
-      "schema_digest": "cd50aaec7adf5ac44c9850ad2996c9f608636257cfda729f0c076301ceccad24",
-      "schema_profile_digest": "6e8bfc0a5d73b78ce54efcda8973ec828b7cefca7d105bb41db2513f1bb448a9",
-      "source_digest": "c0534bdc6a2060f0f5b18bfb87ece34ac47f211784998361266f6d9105a33b8b",
+      "schema_digest": "d09876b9256a5d9071797c3a6ac39afb62b6ba41e1728539f6ab0660e03178f2",
+      "schema_profile_digest": "a873a407533aa05b2893371d7ecc808ef5216a1216a77eff68f54fbf89df7124",
+      "source_digest": "60d77bd5801660225f3f47ef2c2d85e3bf867b4afeaa29c24a21a05f253a4ceb",
       "view_lifetime_ms": 30000
     },
     "provider_clock_profile_digest": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
     "provider_profile_digest": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
   },
   "request": {
-    "classification_digest": "e45d8d729bcd007ea2d253bbf54941e47bb81b20a7af52208a6e35e160edc1b6",
+    "classification_digest": "3f92d6569c76717620d59afa7316009df8c1b5c2e9960ef41f80c576a25a1dfb",
     "contract": "rememberstack.storage_capture_request.v1",
     "cut_at_unix_us": "1800000000000000",
     "deployment_id": "00000000000000000000000000000001",
-    "native_capture_profile_digest": "f67ba77c2b67acf5f3550102ccb7366e4207699e6169243a8438ebebf8241686",
-    "operator_mapping_digest": "d4b061598d8e5d1cad4ecd406c535723fc834adf7dd4d64e8f02a11ac2dfbe1f",
-    "schema_profile_digest": "6e8bfc0a5d73b78ce54efcda8973ec828b7cefca7d105bb41db2513f1bb448a9",
+    "native_capture_profile_digest": "c468c2c39075f74d7e076691fe05aeca9f8258da6d655b0d1dbe3e34edeb2395",
+    "operator_mapping_digest": "f2ff01487e8ca4cbc80d35323bc786d056bdb67368b1e5c6488416324f31b5bf",
+    "schema_profile_digest": "a873a407533aa05b2893371d7ecc808ef5216a1216a77eff68f54fbf89df7124",
     "store_binding_digest": "50fe01daa1cae64852cf6628bcccaac1e966d1c7d7a190f425e05577bcde3fc7"
   },
   "schema": {
     "catalog": {
       "EXPECTED_CONSTRAINT_COUNTS": {
-        "c": 128,
-        "f": 155,
-        "n": 684,
-        "p": 90,
+        "c": 136,
+        "f": 161,
+        "n": 710,
+        "p": 96,
         "t": 7,
         "u": 40
       },
@@ -1487,6 +1541,12 @@
         "knowledge_refresh_queue",
         "knowledge_rule_keys",
         "knowledge_subscriptions",
+        "managed_provider_calls",
+        "managed_provider_cost_attestations",
+        "managed_provider_cost_conflicts",
+        "managed_provider_projection_sources",
+        "managed_provider_projection_facts",
+        "managed_provider_projection_reuse",
         "mentions",
         "normalize_observation_staging",
         "merge_events",
@@ -1608,6 +1668,12 @@
       "knowledge_subscriptions",
       "managed_ingest_measurements",
       "managed_ingest_outcomes",
+      "managed_provider_calls",
+      "managed_provider_cost_attestations",
+      "managed_provider_cost_conflicts",
+      "managed_provider_projection_facts",
+      "managed_provider_projection_reuse",
+      "managed_provider_projection_sources",
       "mentions",
       "merge_events",
       "normalization_outputs",
@@ -1652,7 +1718,7 @@
       "template_public_testimony_currency_events",
       "testimony_currency_events"
     ],
-    "head": "p9_69_0090",
+    "head": "p9_71_0092",
     "migrations": {
       "__init__.py": "6c0a82ef11830b8d5cb49eac5ac1f0d2e967699377fab1cb34d751585c97366c",
       "p0_02_0001_extensions_enums.py": "d52a438d07c205fe7645249f286f1d7a8edde1215b0298cadc69d34eb999747d",
@@ -1741,10 +1807,12 @@
       "p9_63_0084_identity_convergence.py": "dd961c7400c49ae5ce1730b8aa90c6a958f8ee6d4e42ae48f2af535e8e1f26d5",
       "p9_64_0085_document_bindings_entity_index.py": "3aa5fb1914854d015e7ed94528cb58dfe30b916c2182ec409a69765a15202bdb",
       "p9_65_0086_key_mention_survivor.py": "a34cfdc548f4d64b88a3fd4d3a7b0788c44f74111c2e5c2c1333087a2d4c9851",
-      "p9_66_0087_identity_verdict_outcomes.py": "13b0abfc01ba4dbdc96640aedcc068dcb7a2c3c043d13bc8c68fac7985589ad7",
-      "p9_67_0088_identity_outage_backoffs.py": "afd191fc7b7584839e7a85b108c6bafa4f63a01752557f1d8b82ef6b6477991c",
-      "p9_68_0089_identity_review_comments.py": "9786572c1cea427f49fda3fd3f186b8e2d8739147c1bd7400833cad543029dc3",
-      "p9_69_0090_identity_outcome_indexes.py": "168ba69c3ace4336e2c28875cefb9a49962d22dc78d562b9f2ad2b9b7c035f26"
+      "p9_66_0087_provider_cost.py": "a07c8b121ed65f4aa697ea31a10b983bb91fd18604e3e1f9a62385cbadafe3b7",
+      "p9_67_0088_pending_processing_quote.py": "7313b5464f6aa08a0671a9e28ace8e82cb5f96b79fac7221f22911d44253e06d",
+      "p9_68_0089_identity_verdict_outcomes.py": "a27b4ea9cd104d8c611cf4a2ae203deed5d851531eda88d7ff80bd289a3e8c2a",
+      "p9_69_0090_identity_outage_backoffs.py": "1c18f6e0191a3966eed550bbc7a7771eb85b222306e73652dc318f200265a78b",
+      "p9_70_0091_identity_review_comments.py": "17d82651a66063b2894271946c7fc670fa5be7b25a1185dd7cc11e0c448f20d0",
+      "p9_71_0092_identity_outcome_indexes.py": "4a965bac6000b383636c8e895d536fedcc79546b46ee22364fc3a20851b6d0b5"
     },
     "records": {
       "NativeCatalogAcquisition": {
@@ -2480,7 +2548,7 @@
             "type": "string"
           },
           "schema_head": {
-            "const": "p9_69_0090",
+            "const": "p9_71_0092",
             "title": "Schema Head",
             "type": "string"
           },
@@ -3258,6 +3326,42 @@
     ],
     [
       "postgres.public.managed_ingest_outcomes",
+      "postgres",
+      "audit_operations",
+      null
+    ],
+    [
+      "postgres.public.managed_provider_calls",
+      "postgres",
+      "audit_operations",
+      null
+    ],
+    [
+      "postgres.public.managed_provider_cost_attestations",
+      "postgres",
+      "audit_operations",
+      null
+    ],
+    [
+      "postgres.public.managed_provider_cost_conflicts",
+      "postgres",
+      "audit_operations",
+      null
+    ],
+    [
+      "postgres.public.managed_provider_projection_sources",
+      "postgres",
+      "audit_operations",
+      null
+    ],
+    [
+      "postgres.public.managed_provider_projection_facts",
+      "postgres",
+      "audit_operations",
+      null
+    ],
+    [
+      "postgres.public.managed_provider_projection_reuse",
       "postgres",
       "audit_operations",
       null

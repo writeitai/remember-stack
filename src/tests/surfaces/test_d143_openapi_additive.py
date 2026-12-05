@@ -15,6 +15,8 @@ D159 adds the forget routes, their record schemas and the optional
 ``allow_forgotten`` query parameter on ``POST /ingest``.
 Readiness adds the optional ``include_blockers`` query parameter and
 ``blocked_by`` stage property.
+The managed quote projection adds ``include_pending_quote`` to readiness
+and document inventory and an optional reference on each version.
 Those are stripped too, along with the additive operation audience tags.
 """
 
@@ -78,6 +80,7 @@ _ADDED_SCHEMAS: Final = frozenset(
         # D159
         "Forget",
         "ForgetList",
+        "PendingProcessingQuote",
     }
 )
 _D156_TAGGED_SCHEMAS: Final = (
@@ -113,7 +116,12 @@ def without_d143_additions(document: dict[str, Any]) -> dict[str, Any]:
                 p
                 for p in operation["parameters"]
                 if p.get("name")
-                not in {"layers", "allow_forgotten", "include_blockers"}
+                not in {
+                    "layers",
+                    "allow_forgotten",
+                    "include_blockers",
+                    "include_pending_quote",
+                }
                 and not (p.get("name") == "tags" and p.get("in") == "query")
             ]
             if kept:
@@ -136,6 +144,8 @@ def without_d143_additions(document: dict[str, Any]) -> dict[str, Any]:
             )
     stage_properties = schemas["PipelineStageReadiness"]["properties"]
     stage_properties.pop("blocked_by")
+    for name in ("DocumentVersionSummary", "VersionPipelineReadiness"):
+        schemas[name]["properties"].pop("pending_processing_quote")
     reasons = stage_properties["defer_reason"]["anyOf"]
     reasons[0]["enum"] = [value for value in reasons[0]["enum"] if value != "admission"]
     return stripped
