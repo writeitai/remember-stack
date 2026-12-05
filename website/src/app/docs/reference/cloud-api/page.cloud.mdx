@@ -145,16 +145,14 @@ The processing quote list returns up to 200 open quotes the caller can
 act on. A quote states the maximum processing charge and a separate
 storage estimate. When a quote includes `provider_cost_terms`, use
 `processing_profile_id`, `provider_cost_multiplier`, `usd_to_credit` and
-`minimum_credits_per_source_unit` from that object. The `minimum_unit` is
-`source` for text or `page` for each accepted PDF page. The `cnb_fixing_date`
-is the Czech National Bank fixing date for EUR. For USD it is null and
+`cnb_fixing_date` from that object. The `cnb_fixing_date` is the Czech
+National Bank fixing date for EUR. For USD it is null and
 `usd_to_credit` has a numeric value of 1. Price operands are decimal strings.
 The quote digest binds these terms and the quoted maximum.
 
-For a successful source, the unrounded charge is the larger of the provider
-cost in USD times the multiplier and conversion, or the minimum times the
-source-unit count. The unit count is one for text and the number of accepted
-pages for a PDF. The separate quoted processing maximum bounds the charge.
+For a successful source, the unrounded charge is the provider cost in USD
+times the multiplier and the conversion. There is no minimum per source or
+page. The separate quoted processing maximum bounds the charge.
 
 After acceptance, check the quote's state. `continued` records
 acceptance, and `funded` means the service admitted the work. Funding still
