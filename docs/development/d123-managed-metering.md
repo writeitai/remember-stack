@@ -210,8 +210,9 @@ refuses to build.
    `convert_verified(url, size, sha256, mime, hints, custody)`. `custody` is
    None when the attempt has no provider-cost custody. A verified route is
    never handed bytes under a v4 profile: without a pre-signing raw store or a
-   recorded size the version fails with
-   `d123_verified_route_requires_url_reading`.
+   recorded size, a text or PDF version fails with
+   `d123_verified_route_requires_url_reading` (media is carded instead; see
+   below).
 3. The service downloads the object and should refuse a different size or hash
    before any provider request (`VerifiedRead.require`). It runs the engine
    converter inside `capture_provider_calls(grants=custody.grants)` in the
@@ -244,8 +245,8 @@ cannot name the provider call, so it records nothing for its slot.
 `d123_incomplete_ocr_page_coverage`. The grant and evidence wire shapes are in
 the [route custody vectors](d170-route-custody-vectors.json). Under a v4
 profile images, audio and video are carded; a verified card route for their
-MIME type makes the card in the service, except for a version with no
-recorded size, which the worker cards itself.
+MIME type makes the card in the service when the raw store can pre-sign and
+the version has a recorded size; otherwise the worker cards it itself.
 
 ## Pending processing quote references
 

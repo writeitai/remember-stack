@@ -598,6 +598,8 @@ jobs:
 
             ${{ (needs.prepare.outputs.tag == 'v0.22.15' || needs.prepare.outputs.tag == 'v0.22.16') && '**Storage capture upgrade.** Pause new captures and drain in-flight captures before migrating to `p9_66_0087`. Install both matching capture helpers and register the regenerated capture profile before resuming. For an existing cluster, review the [PostgreSQL 18.7 migration notes](https://www.postgresql.org/docs/release/18.7/#RELEASE-18-7-MIGRATION) for affected indexes and incremental backups.' || '' }}
 
+            ${{ needs.prepare.outputs.tag == 'v0.22.18' && '**Metered conversion by URL (D170).** No migration. A deployment with supplier tariffs may inject only conversion routes that are the engine card or implement `VerifiedUrlConverter` (and `VerifiedUrlPageCounter` for PDF). Mistral OCR cost evidence now uses the `mistral-correlation-id` response header.' || '' }}
+
             ${{ needs.prepare.outputs.tag == 'v0.22.17' && '**Storage capture upgrade.** Pause new captures and drain in-flight captures before migrating to `p9_67_0088`. Install both matching capture helpers and register the regenerated capture profile before resuming. If upgrading from a database image older than PostgreSQL 18.7, review the [PostgreSQL 18.7 migration notes](https://www.postgresql.org/docs/release/18.7/#RELEASE-18-7-MIGRATION) for affected indexes and incremental backups.' || '' }}
           files: |
             dist/remember-*
@@ -618,13 +620,14 @@ jobs:
     name: Notify UMC dependency automation
     needs: [prepare, github-release]
     # Manual resumes of completed releases still have receipts to send.
-    # v0.22.15 through v0.22.17 require a coordinated capture migration and billing rollout.
+    # v0.22.15 through v0.22.17 require a coordinated capture migration and billing rollout;
+    # v0.22.18 pins with the coordinated by-URL metering rollout (D170).
     # Publish both immutable receipts for the coordinated UMC pin.
     if: >-
       always() && github.ref == 'refs/heads/main' && needs.prepare.result == 'success'
       && needs.prepare.outputs.tag != ''
       && needs.prepare.outputs.tag != 'v0.22.15' && needs.prepare.outputs.tag != 'v0.22.16'
-      && needs.prepare.outputs.tag != 'v0.22.17'
+      && needs.prepare.outputs.tag != 'v0.22.17' && needs.prepare.outputs.tag != 'v0.22.18'
     runs-on: ubuntu-latest
     environment: production
     permissions:

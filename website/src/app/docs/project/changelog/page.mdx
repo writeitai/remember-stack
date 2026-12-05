@@ -24,6 +24,24 @@ release. What it serves is on
 
 </Cloud>
 
+## 0.22.18 (December 2026)
+
+**Metered conversion by URL.** A managed deployment that converts in a
+separate service from pre-signed URLs can now produce v4 token measurements and
+provider-cost proofs (D170). The service returns the size and SHA-256 of every
+object it reads, and the worker fails the version if they differ from the
+upload. Each paid request (one Mistral OCR request per PDF) runs only against a
+durable slot the worker issued before calling the service. A request whose
+answer is lost stays unresolved, so the source gets no cost proof rather than a
+zero one. Custom conversion routes in a deployment with supplier tariffs must
+implement `rememberstack.core.VerifiedUrlConverter` (and
+`VerifiedUrlPageCounter` for PDF) or be the built-in card route; see the
+[managed metering guide](https://github.com/writeitai/remember-stack/blob/main/docs/development/d123-managed-metering.md#by-url-routes-verified-reads-and-provider-call-custody).
+
+**Mistral OCR cost evidence.** The OCR adapter now identifies each request by
+Mistral's `mistral-correlation-id` response header, which real answers carry,
+so managed PDF OCR slots resolve and their cost proofs close. No migration.
+
 ## 0.22.17 (December 2026)
 
 **Find the pending quote for an upload.** Managed deployments can return an
