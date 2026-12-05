@@ -223,8 +223,10 @@ refuses to build.
    must not resend the same grants after a timeout or a 5xx. A retry is a new
    worker attempt, which issues new slots.
 4. The route calls `custody.report(evidence=...)` as soon as the answer arrives
-   and before it returns or raises. If the service refuses before running, the
-   route reports every grant as `unused`. The worker resolves each slot from
+   and before it returns or raises. If the service answers that it refused
+   before running any adapter, the route reports every grant as `unused`. A
+   timeout, a 5xx, or a transport error without an evidence body is not a
+   refusal: the route reports nothing, so those slots stay unresolved. The worker resolves each slot from
    its evidence: `cost` through the pinned tariff, `unbilled` and `unused` as
    unbilled. It then compares the returned read with the version and fails a
    mismatch after the spend is recorded. A PDF conversion that succeeds while
@@ -232,16 +234,18 @@ refuses to build.
    `d123_paid_request_reported_unused`.
 
 A sent request whose answer is lost has no evidence. Its slot stays
-unresolved, and the measurement closes with `unresolved_or_conflicting_call`
-and no cost proof. So does an OCR answer without a single
-`mistral-correlation-id` (for example from a gateway that returns only
-`x-request-id`): the adapter cannot name the provider call, so it records
-nothing and the source gets no proof. `ConversionResult.ocr_page_text` is excluded from
-`model_dump`; a wire format must carry it explicitly, or every v4 PDF fails
+unresolved, so the source never gets a cost proof: if a later attempt
+succeeds, the measurement closes with `unresolved_or_conflicting_call`; if the
+source fails, it closes with `source_failed`, which never carries a proof. An
+OCR answer without a single `mistral-correlation-id` (for example from a
+gateway that returns only `x-request-id`) has the same effect: the adapter
+cannot name the provider call, so it records nothing for its slot.
+`ConversionResult.ocr_page_text` is excluded from `model_dump`; a wire format must carry it explicitly, or every v4 PDF fails
 `d123_incomplete_ocr_page_coverage`. The grant and evidence wire shapes are in
 the [route custody vectors](d170-route-custody-vectors.json). Under a v4
 profile images, audio and video are carded; a verified card route for their
-MIME type makes the card in the service.
+MIME type makes the card in the service, except for a version with no
+recorded size, which the worker cards itself.
 
 ## Pending processing quote references
 

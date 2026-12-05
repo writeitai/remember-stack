@@ -1699,12 +1699,17 @@ class ConvertHandler:
             ("image/", "audio/", "video/")
         ):
             # v4 meters no image or media processing: card it. A verified
-            # by-URL card route keeps the bytes out of this process (D170).
+            # by-URL card route keeps the bytes out of this process (D170);
+            # a legacy version with no recorded size cannot be read by URL.
             try:
                 routed = self._router.converter_for(mime=source.mime)
             except UnroutableMimeError:
                 return CardConverter()
-            if self._reads_by_url(routed) and routed.name in FREE_ROUTES:
+            if (
+                source.byte_size is not None
+                and self._reads_by_url(routed)
+                and routed.name in FREE_ROUTES
+            ):
                 return routed
             return CardConverter()
         if (

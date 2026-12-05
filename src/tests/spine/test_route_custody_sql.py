@@ -31,6 +31,7 @@ from rememberstack.core.file_card import CardConverter
 from rememberstack.model import ClaimedWork
 from rememberstack.model import ConversionResult
 from rememberstack.model import ConverterLaneError
+from rememberstack.model import ConvertSource
 from rememberstack.model import FileHints
 from rememberstack.model import ObjectKey
 from rememberstack.model import PipelineStage
@@ -47,6 +48,7 @@ from rememberstack.model.route_custody import ProviderCallSpec
 from rememberstack.model.route_custody import VerifiedConversion
 from rememberstack.model.route_custody import VerifiedPageCount
 from rememberstack.model.route_custody import VerifiedRead
+from rememberstack.spine.document_catalog import DocumentCatalog
 from tests.adapters.test_document_family_converters import _pdf
 from tests.adapters.test_mistral_ocr import _converter as _ocr_converter
 from tests.spine.test_managed_metering_sql import _DEPLOYMENT_ID
@@ -85,6 +87,14 @@ class _UrlOnlyStore(LocalFSObjectStore):
     def iter_bytes(self, *, key: ObjectKey, chunk_size: int) -> Any:
         """Never: the worker must not stream a customer's bytes."""
         raise AssertionError(f"the worker streamed {key.root}")
+
+
+class _PresigningStore(LocalFSObjectStore):
+    """A raw store that can lend objects by URL and still read them locally."""
+
+    def presign_get(self, *, key: ObjectKey, ttl_s: int) -> str:
+        """A URL naming the key."""
+        return f"https://raw.invalid/{key.root}?ttl={ttl_s}"
 
 
 class FakeConvertService:
@@ -700,6 +710,33 @@ def test_v4_image_is_carded_by_a_verified_url_card_route(
     assert rig.convert() is RunResultOutcome.SUCCEEDED
     assert (service.converted, service.grants_seen) == (1, [()])
     assert _measurement(engine=database_engine, version_id=version_id) is None
+
+
+def test_v4_image_without_a_recorded_size_is_carded_in_the_worker(
+    database_engine: Engine, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A legacy version has no size to verify by URL, so it never reaches the route."""
+    service = FakeConvertService(
+        store=LocalFSObjectStore(root=tmp_path / "raw"), route=CardConverter()
+    )
+    rig = _rig(
+        engine=database_engine,
+        tmp_path=tmp_path,
+        scope=_SCOPE,
+        routes={"image/png": service},
+        raw_store=_PresigningStore(root=tmp_path / "raw"),
+    )
+    loaded = DocumentCatalog.convert_source
+
+    def legacy(self: DocumentCatalog, *, version_id: UUID) -> ConvertSource:
+        return loaded(self, version_id=version_id).model_copy(
+            update={"byte_size": None}
+        )
+
+    monkeypatch.setattr(DocumentCatalog, "convert_source", legacy)
+    rig.upload(name="photo.png", mime="image/png", content=_PNG)
+    assert rig.convert() is RunResultOutcome.SUCCEEDED
+    assert (service.converted, service.grants_seen) == (0, [])
 
 
 def test_v4_without_tariffs_converts_by_verified_url_without_custody(
