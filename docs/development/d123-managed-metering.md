@@ -166,6 +166,14 @@ failed accounting write leaves the slot unresolved. An unbilled slot needs
 an explicit supplier rejection. OCR page completeness and supplier-billed
 pages are checked independently, including for blank PDFs.
 
+Mistral OCR's native identity is the `mistral-correlation-id` response
+header: real OCR answers carry neither `x-request-id` nor a body `id`. The
+header must hold one non-empty value without a comma. An `x-request-id` header
+or a body `id`, if present, must agree with it, or the slot stays unresolved.
+`usage_info.pages_processed` supplies the billable pages, including blank
+pages, and the response's `model` must match the tariff's `serving_model`, or
+its `model` when no serving model is pinned.
+
 To investigate exposure, join `managed_provider_calls` to
 `managed_ingest_measurements` and `managed_ingest_outcomes` by measurement.
 Inspect unresolved slots, late and conflicting resolutions, failed outcomes,
@@ -175,6 +183,69 @@ proof. Deployment-wide work and work shared across sources remain in
 `cost_ledger`. The cost-attestation outbox records the custody acknowledgement
 or permanent rejection. The included storage capture rules classify the
 provider evidence tables as operational records.
+
+## By-URL routes: verified reads and provider-call custody
+
+A hosted fleet can convert in a credential-free service that fetches each
+source from a pre-signed URL ([D170](../../decisions.md#d170-metered-conversion-by-url-proves-what-it-read-and-runs-paid-requests-only-against-pre-issued-slots)).
+Under a v4 profile the worker uses such a route only if it implements
+`rememberstack.core.VerifiedUrlConverter`, plus `VerifiedUrlPageCounter` for
+PDF. Every other injected route must be the engine's `CardConverter`;
+otherwise a profile with `REMEMBERSTACK_SELFHOST_METER_SUPPLIER_TARIFFS`
+refuses to build.
+
+1. Counting: the worker refuses a PDF over `max_source_bytes`, then calls
+   `count_pages_verified(url, size, sha256)`. The answer is a
+   `VerifiedPageCount`: the page count and the `VerifiedRead` (byte length and
+   SHA-256) of the object counted. A different size or hash fails the version
+   with `d123_canonical_source_changed`; a count outside `1..max_pages` fails
+   it with `d123_pdf_page_limit`. The receipt pins the route's `version`.
+2. Conversion: the worker asks `provider_calls(mime)` for the paid requests one
+   conversion may make. The managed PDF route (`PdfConverter.provider_calls`)
+   declares one `mistral_ocr` request for the configured model, billed by
+   `page`; text and card routes declare none. An admitted PDF must declare
+   exactly one request (`d123_pdf_requires_one_ocr_request`) and any other
+   source none (`d123_unadmitted_provider_calls`). Inside provider-cost
+   custody the worker commits one durable slot per request, then calls
+   `convert_verified(url, size, sha256, mime, hints, custody)`. `custody` is
+   None when the attempt has no provider-cost custody. A verified route is
+   never handed bytes under a v4 profile: without a pre-signing raw store or a
+   recorded size the version fails with
+   `d123_verified_route_requires_url_reading`.
+3. The service downloads the object and should refuse a different size or hash
+   before any provider request (`VerifiedRead.require`). It runs the engine
+   converter inside `capture_provider_calls(grants=custody.grants)` in the
+   converter's own thread. An adapter request without a matching grant raises
+   `ProviderDispatchDenied` before it is sent, and so does any request after
+   the `with` block ends or after `evidence()` is read. The service answers
+   with `capture.evidence()` whether the conversion succeeded or failed, and
+   with the `VerifiedRead` of what it read. Grants are single-use: the route
+   must not resend the same grants after a timeout or a 5xx. A retry is a new
+   worker attempt, which issues new slots.
+4. The route calls `custody.report(evidence=...)` as soon as the answer arrives
+   and before it returns or raises. If the service answers that it refused
+   before running any adapter, the route reports every grant as `unused`. A
+   timeout, a 5xx, or a transport error without an evidence body is not a
+   refusal: the route reports nothing, so those slots stay unresolved. The worker resolves each slot from
+   its evidence: `cost` through the pinned tariff, `unbilled` and `unused` as
+   unbilled. It then compares the returned read with the version and fails a
+   mismatch after the spend is recorded. A PDF conversion that succeeds while
+   its OCR grant is reported `unused` fails with
+   `d123_paid_request_reported_unused`.
+
+A sent request whose answer is lost has no evidence. Its slot stays
+unresolved, so the source never gets a cost proof: if a later attempt
+succeeds, the measurement closes with `unresolved_or_conflicting_call`; if the
+source fails, it closes with `source_failed`, which never carries a proof. An
+OCR answer without a single `mistral-correlation-id` (for example from a
+gateway that returns only `x-request-id`) has the same effect: the adapter
+cannot name the provider call, so it records nothing for its slot.
+`ConversionResult.ocr_page_text` is excluded from `model_dump`; a wire format must carry it explicitly, or every v4 PDF fails
+`d123_incomplete_ocr_page_coverage`. The grant and evidence wire shapes are in
+the [route custody vectors](d170-route-custody-vectors.json). Under a v4
+profile images, audio and video are carded; a verified card route for their
+MIME type makes the card in the service, except for a version with no
+recorded size, which the worker cards itself.
 
 ## Pending processing quote references
 

@@ -15,6 +15,7 @@ convert worker meters into the cost ledger (D67).
 """
 
 import base64
+from collections.abc import Mapping
 from decimal import Decimal
 import json
 from pathlib import Path
@@ -60,6 +61,7 @@ from rememberstack.model import SourceMapEntry
 from rememberstack.model.metering import ManagedPdfMeterProfile
 from rememberstack.model.provider_cost import issue_provider_call
 from rememberstack.model.provider_cost import ProviderCostEvidenceRejected
+from rememberstack.model.route_custody import ProviderCallSpec
 
 MISTRAL_OCR_CONVERTER_VERSION: Final = "mistral-ocr-2026.08"
 """Pins this route's normalization behavior. The full converter version is
@@ -172,6 +174,22 @@ class MistralOcrConverter:
         if self._managed_pdf_profile is not None:
             return f"{version}:managed-page-order-v1"
         return version
+
+    def provider_calls(self, *, mime: str) -> tuple[ProviderCallSpec, ...]:
+        """The one OCR request a managed PDF conversion makes (D170).
+
+        A convert service declares this to the worker, which commits the
+        request's durable slot before the service runs this converter under
+        ``capture_provider_calls``. Only the managed PDF profile bounds the
+        conversion to one request; an unmanaged route may batch.
+        """
+        if self._managed_pdf_profile is None or mime != "application/pdf":
+            raise ValueError("only a managed PDF OCR route has one bounded request")
+        return (
+            ProviderCallSpec(
+                provider="mistral_ocr", model=self._settings.model, unit="page"
+            ),
+        )
 
     def convert_path(self, *, path: Path, mime: str) -> ConversionResult:
         """:meth:`convert` for a document on local disk (D147).
@@ -453,9 +471,7 @@ class MistralOcrConverter:
         if call is not None and isinstance(accounting, dict):
             usage = accounting.get("usage_info")
             units = usage.get("pages_processed") if isinstance(usage, dict) else None
-            native_id = native_provider_id(
-                body=accounting, response=response, header_name="x-request-id"
-            )
+            native_id = ocr_native_id(body=accounting, response=response)
             model = accounting.get("model")
             if type(units) is int and units >= 0 and native_id is not None:
                 try:
@@ -539,8 +555,9 @@ class MistralOcrConverter:
                     response.status_code,
                     content=bytes(buffered),
                     headers=[
-                        ("x-request-id", identity)
-                        for identity in response.headers.get_list("x-request-id")
+                        (name, identity)
+                        for name in _IDENTITY_HEADERS
+                        for identity in response.headers.get_list(name)
                     ],
                 )
             if response.status_code != 200:
@@ -564,6 +581,34 @@ class MistralOcrConverter:
             failed_call_keys=("ocr",),
             retryable=False,
         )
+
+
+_CORRELATION_HEADER = "mistral-correlation-id"
+_IDENTITY_HEADERS = (_CORRELATION_HEADER, "x-request-id")
+
+
+def ocr_native_id(
+    *, body: Mapping[str, object], response: httpx.Response
+) -> str | None:
+    """The OCR request's native identity: its ``mistral-correlation-id`` header.
+
+    Mistral OCR answers carry no ``x-request-id`` header and no body ``id``
+    (probed 2026-12-05 with ``mistral-ocr-latest``); they carry
+    ``mistral-correlation-id``. That header must hold exactly one non-empty
+    value without a comma. An ``x-request-id`` header or a body ``id``, if a
+    response carries one, must agree with it, or the identity is ambiguous and
+    the provider-call slot stays unresolved.
+    """
+    identity = native_provider_id(
+        body={}, response=response, header_name=_CORRELATION_HEADER
+    )
+    if identity is None:
+        return None
+    if any(value != identity for value in response.headers.get_list("x-request-id")):
+        return None
+    if "id" in body and body["id"] != identity:
+        return None
+    return identity
 
 
 def _usage(
