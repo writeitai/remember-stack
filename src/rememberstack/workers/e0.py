@@ -61,6 +61,8 @@ from rememberstack.core import SkeletonAnalysis
 from rememberstack.core import storage_class_for
 from rememberstack.core import UrlConverter
 from rememberstack.core import UrlPageCountingConverter
+from rememberstack.core import VerifiedUrlConverter
+from rememberstack.core import VerifiedUrlPageCounter
 from rememberstack.core import with_content_hashes
 from rememberstack.core.blockizer import BLOCKIZER_VERSION_07C
 from rememberstack.core.blockizer import LEGACY_LINE_GRID_VERSIONS
@@ -142,6 +144,8 @@ from rememberstack.model.occurrence_provenance import (
 )
 from rememberstack.model.provider_cost import current_provider_dispatch
 from rememberstack.model.provider_cost import ProviderDispatchDenied
+from rememberstack.model.route_custody import issue_route_custody
+from rememberstack.model.route_custody import VerifiedRead
 from rememberstack.ports.cost_meter import CostMeterPort
 from rememberstack.ports.model_provider import ModelProviderPort
 from rememberstack.ports.object_store import ObjectStorePort
@@ -941,6 +945,16 @@ class ConvertHandler:
             )
             self._catalog.mark_version_failed(version_id=source.version_id, error=error)
             raise NonRetryableHandlerError(error)
+        if (
+            self._token_profile is not None
+            and isinstance(converter, VerifiedUrlConverter)
+            and not (self._reads_by_url(converter) and source.byte_size is not None)
+        ):
+            # D170: such a route's paid requests are custodied only by URL;
+            # its bytes path would run them with no committed slot.
+            error = "d123_verified_route_requires_url_reading"
+            self._catalog.mark_version_failed(version_id=source.version_id, error=error)
+            raise NonRetryableHandlerError(error)
         cost_class = self._admission(work=work, source=source, converter=converter)
         token_approval = (
             self._catalog.accepted_token_measurement(version_id=source.version_id)
@@ -1032,6 +1046,7 @@ class ConvertHandler:
             not by_url and not unread and isinstance(converter, LaneCheckpointConverter)
         )
         metering_evidence = None
+        verified_read: VerifiedRead | None = None
         try:
             if unread:
                 assert isinstance(converter, CardConverter)
@@ -1039,6 +1054,41 @@ class ConvertHandler:
                 result = converter.convert_unread(
                     size=source.byte_size, mime=source.mime, hints=hints
                 )
+            elif by_url and self._token_profile is not None:
+                # D170: the route reads the object itself and proves which
+                # object it read. Its paid requests run against slots
+                # committed here first.
+                assert isinstance(converter, VerifiedUrlConverter)
+                assert isinstance(self._raw_store, PresignedReadPort)
+                assert source.byte_size is not None
+                specs = converter.provider_calls(mime=source.mime)
+                paid_scan = (
+                    token_approval is not None
+                    and token_approval.measurement.cost_class == "doc-scan"
+                )
+                if paid_scan and len(specs) != 1:
+                    # The managed PDF profile admits exactly one OCR request.
+                    raise ConversionError("d123_pdf_requires_one_ocr_request")
+                if not paid_scan and specs:
+                    raise ConversionError("d123_unadmitted_provider_calls")
+                url = self._raw_store.presign_get(
+                    key=ObjectKey(source.raw_uri), ttl_s=converter.url_ttl_s
+                )
+                custody = issue_route_custody(specs=specs)
+                verified = converter.convert_verified(
+                    url=url,
+                    size=source.byte_size,
+                    sha256=source.content_hash,
+                    mime=source.mime,
+                    hints=hints,
+                    custody=custody,
+                )
+                if custody is not None and custody.reported_unused():
+                    # A reading came back, yet its paid request was "never
+                    # sent": it ran outside custody. Never seal that as zero.
+                    raise ConversionError("d123_paid_request_reported_unused")
+                result = verified.result
+                verified_read = verified.read
             elif by_url:
                 # D147: the route reads the object itself; the bytes never
                 # pass through this worker.
@@ -1094,6 +1144,11 @@ class ConvertHandler:
                         tier=converter.name,
                         usage=event.usage,
                     )
+            if verified_read is not None:
+                # After the spend is recorded: it is real even for a wrong object.
+                verified_read.require(
+                    byte_size=source.byte_size, sha256=source.content_hash
+                )
             _require_coherent_envelope(result=result)
             if token_approval is not None:
                 metering_evidence = _v4_conversion_evidence(
@@ -1331,9 +1386,38 @@ class ConvertHandler:
             )
             raise AdmissionPendingError("measured one image before provider calls")
         by_url = self._reads_by_url(converter) and source.byte_size is not None
+        profile = self._token_profile
         token_operands = None
         try:
-            if by_url and isinstance(converter, UrlPageCountingConverter):
+            if profile is not None and (
+                source.byte_size is None or source.byte_size > profile.max_source_bytes
+            ):
+                raise ConversionError("d123_pdf_source_byte_limit")
+            if (
+                by_url
+                and profile is not None
+                and isinstance(converter, VerifiedUrlPageCounter)
+            ):
+                # D170: count by URL and prove the counted object is this version.
+                assert isinstance(converter, VerifiedUrlConverter)
+                assert isinstance(self._raw_store, PresignedReadPort)
+                assert source.byte_size is not None
+                counted = converter.count_pages_verified(
+                    url=self._raw_store.presign_get(
+                        key=ObjectKey(source.raw_uri), ttl_s=converter.url_ttl_s
+                    ),
+                    size=source.byte_size,
+                    sha256=source.content_hash,
+                )
+                counted.read.require(
+                    byte_size=source.byte_size, sha256=source.content_hash
+                )
+                pages = counted.pages
+            elif (
+                by_url
+                and profile is None
+                and isinstance(converter, UrlPageCountingConverter)
+            ):
                 assert isinstance(converter, UrlConverter)
                 assert isinstance(self._raw_store, PresignedReadPort)
                 assert source.byte_size is not None
@@ -1344,36 +1428,30 @@ class ConvertHandler:
                     size=source.byte_size,
                 )
             elif not by_url and isinstance(converter, PageCountingConverter):
-                profile = self._token_profile
-                if profile is not None and (
-                    source.byte_size is None
-                    or source.byte_size > profile.max_source_bytes
-                ):
-                    raise ConversionError("d123_pdf_source_byte_limit")
                 content = (
                     self._verified_source_bytes(source=source)
                     if profile is not None
                     else self._raw_store.read_bytes(key=ObjectKey(source.raw_uri))
                 )
                 pages = converter.count_pages(content=content)
-                if profile is not None:
-                    if not 1 <= pages <= profile.max_pages:
-                        raise ConversionError("d123_pdf_page_limit")
-                    token_operands = ManagedTokenOperands(
-                        converter_version=converter.version,
-                        tokenizer_version=TOKENIZER_VERSION,
-                        normalizer_version=NORMALIZER_VERSION,
-                        encoder_sha256=ENCODER_SHA256,
-                        source_unit="page",
-                        source_quantity=pages,
-                        max_tokens=pages * profile.max_tokens_per_page,
-                    )
             else:
                 error = f"route {converter.name!r} cannot count pages before OCR"
                 self._catalog.mark_version_failed(
                     version_id=source.version_id, error=error
                 )
                 raise NonRetryableHandlerError(error)
+            if profile is not None:
+                if not 1 <= pages <= profile.max_pages:
+                    raise ConversionError("d123_pdf_page_limit")
+                token_operands = ManagedTokenOperands(
+                    converter_version=converter.version,
+                    tokenizer_version=TOKENIZER_VERSION,
+                    normalizer_version=NORMALIZER_VERSION,
+                    encoder_sha256=ENCODER_SHA256,
+                    source_unit="page",
+                    source_quantity=pages,
+                    max_tokens=pages * profile.max_tokens_per_page,
+                )
         except ConversionError as err:
             self._catalog.mark_version_failed(
                 version_id=source.version_id, error=str(err)
@@ -1620,6 +1698,19 @@ class ConvertHandler:
         if self._token_profile is not None and source.mime.startswith(
             ("image/", "audio/", "video/")
         ):
+            # v4 meters no image or media processing: card it. A verified
+            # by-URL card route keeps the bytes out of this process (D170);
+            # a legacy version with no recorded size cannot be read by URL.
+            try:
+                routed = self._router.converter_for(mime=source.mime)
+            except UnroutableMimeError:
+                return CardConverter()
+            if (
+                source.byte_size is not None
+                and self._reads_by_url(routed)
+                and routed.name in FREE_ROUTES
+            ):
+                return routed
             return CardConverter()
         if (
             source.mime != "application/pdf"
@@ -1634,12 +1725,17 @@ class ConvertHandler:
         return self._router.converter_for(mime=source.mime)
 
     def _reads_by_url(self, converter: Converter) -> bool:
-        """Whether this route would fetch its input by URL instead of bytes."""
-        return (
-            self._token_profile is None
-            and isinstance(converter, UrlConverter)
-            and isinstance(self._raw_store, PresignedReadPort)
-        )
+        """Whether this route would fetch its input by URL instead of bytes.
+
+        Under a PDF token profile only a route that proves which object it
+        read and carries provider-cost custody qualifies (D170); every other
+        route is read and verified locally.
+        """
+        if not isinstance(self._raw_store, PresignedReadPort):
+            return False
+        if self._token_profile is not None:
+            return isinstance(converter, VerifiedUrlConverter)
+        return isinstance(converter, UrlConverter)
 
     def _fail_oversized_pdf(self, *, source: ConvertSource) -> NoReturn:
         """Refuse a PDF this process would have to read beyond its limit."""

@@ -1593,7 +1593,10 @@ def test_v4_pdf_reads_every_accepted_page_including_text_layers(
             base64.b64decode(wire["document"]["document_url"].split(",", 1)[1])
         )
         # Reverse provider order. The billing reading uses ascending page index.
-        ids = [("x-request-id", "ocr-pdf-test")]
+        ids = [
+            ("mistral-correlation-id", "ocr-pdf-test"),
+            ("x-kong-request-id", "kong-ocr-pdf-test"),
+        ]
         if identity == "headers":
             ids.append(("x-request-id", "another-request"))
         return httpx.Response(
@@ -1682,7 +1685,7 @@ def test_pdf_approval_after_claim_refreshes_scope_before_ocr(
         calls.append(request)
         return httpx.Response(
             200,
-            headers={"x-request-id": "ocr-after-admission"},
+            headers={"mistral-correlation-id": "ocr-after-admission"},
             json={
                 "model": "mistral-ocr-fixture",
                 "usage_info": {"pages_processed": 1},
