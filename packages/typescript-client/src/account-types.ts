@@ -115,8 +115,6 @@ export interface QuotedProviderCostTerms {
   provider_cost_multiplier: string;
   usd_to_credit: string;
   cnb_fixing_date: string | null;
-  minimum_credits_per_source_unit: string;
-  minimum_unit: "source" | "page";
 }
 
 export interface ProcessingQuote {

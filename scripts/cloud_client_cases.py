@@ -46,8 +46,6 @@ def cloud_account_cases() -> list[tuple[str, dict[str, Any], Any, int, str]]:
             "provider_cost_multiplier": "1.30",
             "usd_to_credit": "0.91",
             "cnb_fixing_date": "2026-10-01",
-            "minimum_credits_per_source_unit": "0.004",
-            "minimum_unit": "page",
         },
     }
     receipt = {"session_id": RECORD_ID, "expires_at": EXPIRES}
