@@ -2297,7 +2297,7 @@ wheels = [
 
 [[package]]
 name = "remember"
-version = "0.22.17"
+version = "0.22.18"
 source = { editable = "." }
 dependencies = [
     { name = "httpx" },
