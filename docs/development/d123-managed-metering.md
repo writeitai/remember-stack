@@ -210,7 +210,8 @@ refuses to build.
    `convert_verified(url, size, sha256, mime, hints, custody)`. `custody` is
    None when the attempt has no provider-cost custody. A verified route is
    never handed bytes under a v4 profile: without a pre-signing raw store or a
-   recorded size, a text or PDF version fails with
+   recorded size, a text or PDF version that passes the reading and provider
+   limits (and is not carded for size under D138) fails with
    `d123_verified_route_requires_url_reading` (media is carded instead; see
    below).
 3. The service downloads the object and should refuse a different size or hash

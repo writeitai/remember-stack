@@ -40,7 +40,10 @@ implement `rememberstack.core.VerifiedUrlConverter` (and
 
 **Mistral OCR cost evidence.** The OCR adapter now identifies each request by
 Mistral's `mistral-correlation-id` response header, which real answers carry,
-so managed PDF OCR slots resolve and their cost proofs close. No migration.
+so managed PDF OCR slots resolve and their cost proofs close. It replaces
+`x-request-id`: an OCR endpoint or proxy that omits the correlation header, or
+returns a different `x-request-id`, leaves its cost slots unresolved and its
+sources without a cost proof. No migration.
 
 ## 0.22.17 (December 2026)
 
