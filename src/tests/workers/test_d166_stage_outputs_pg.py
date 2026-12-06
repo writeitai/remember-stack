@@ -208,7 +208,7 @@ def _run_fixture(engine: Engine, root: Path) -> tuple[dict[str, Any], list[str]]
         model_provider_settings=OpenRouterSettings(api_key="unused"),
         work_ledger_settings=settings,
         conversion_routes={"text/markdown": MarkdownPassthroughConverter()},
-        recognition_systemone=matching_systemone(),
+        recognition_transport=matching_systemone().transport(),
     )
     registry = HandlerRegistry()
     for stage in _ORDER:

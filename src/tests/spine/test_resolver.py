@@ -1099,6 +1099,65 @@ def test_a_peer_commit_of_the_same_reference_wins_the_second_transaction(
     assert _count(database_engine, "resolution_decisions") == 1
 
 
+def test_a_waiter_sees_the_commit_it_waited_for_under_repeatable_read(
+    database_engine: Engine,
+) -> None:
+    """The resolver pins READ COMMITTED: an attempt whose source check ran
+    before a peer committed the same reference, and that then waited for the
+    lemma lock, still finds the peer's decision, even on a REPEATABLE READ
+    engine, so it never mints a second entity for it."""
+    import time
+
+    claim = _claim(database_engine, claim_text="Caroline moved to Lisbon.")
+    coordinate = RecognitionCoordinate(
+        normalizer_version="e3-test",
+        output_coordinate="observation:0:subject",
+        normalized_at=datetime.now(UTC),
+    )
+    repeatable = create_engine(database_engine.url, isolation_level="REPEATABLE READ")
+
+    def resolve(engine: Engine) -> Any:
+        return _resolver(engine=engine).resolve(
+            deployment_id=_DEPLOYMENT_ID,
+            reference=EntityRef(name="Caroline"),
+            claim=claim,
+            coordinate=coordinate,
+        )
+
+    def waiting(count: int) -> None:
+        for _ in range(500):
+            with database_engine.connect() as probe:
+                waiters = probe.execute(
+                    text(
+                        "SELECT count(*) FROM pg_stat_activity"
+                        " WHERE wait_event_type = 'Lock' AND wait_event = 'advisory'"
+                    )
+                ).scalar_one()
+            if waiters >= count:
+                return
+            time.sleep(0.01)
+        raise AssertionError(f"{count} resolutions never waited for the lemma")
+
+    try:
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            with database_engine.begin() as gate:
+                gate.execute(
+                    text("SELECT pg_advisory_xact_lock(hashtextextended(:key, 0))"),
+                    {"key": f"{_DEPLOYMENT_ID}:lemma:caroline"},
+                )
+                winner = pool.submit(resolve, database_engine)
+                waiting(1)
+                # its source check (and a REPEATABLE READ snapshot) precede
+                # the winner's commit
+                waiter = pool.submit(resolve, repeatable)
+                waiting(2)
+            assert waiter.result(timeout=30) == winner.result(timeout=30)
+    finally:
+        repeatable.dispose()
+    assert _count(database_engine, "resolution_decisions") == 1
+    assert _count(database_engine, "entities") == 1
+
+
 # ── D151 contention (unlocked provider work) ─────────────────────────────
 
 
@@ -1911,6 +1970,126 @@ def test_v1_cutover_records_explicit_rows_and_leaves_history_alone(
     before = _count(database_engine, "entities")
     again = _resolve(_resolver(engine=database_engine), database_engine, "Caroline")
     assert again.created and _count(database_engine, "entities") == before + 1
+
+
+def test_unarchive_restores_a_coordinate_less_explicit_conflict(
+    database_engine: Engine,
+) -> None:
+    """A pre-D102 explicit decision has no coordinate, so the trigger writes no
+    row for it; the unarchive rebuild expands it over its entity's aliases, so
+    the conflict it records still refuses replay."""
+    from rememberstack.spine import LifecycleCatalog
+
+    resolver = _resolver(engine=database_engine)
+    petra = _resolve(resolver, database_engine, "Petra").entity_id
+    assert _resolve(resolver, database_engine, "Petra").entity_id == petra  # replay
+    with database_engine.begin() as connection:
+        other = _seed_entity(
+            connection=connection, name="Petra Other", alias_text="Petra"
+        )
+    replaced = _redecide(  # the replayed mention; the mint's anchor stays current
+        database_engine,
+        decision_id=_decisions(database_engine)[-1]["decision_id"],
+        entity_id=other,
+    )
+    with database_engine.begin() as connection:
+        connection.execute(  # a pre-D102 decision: no document_t0 coordinate
+            text(
+                "UPDATE resolution_decisions SET features = '{}'::jsonb"
+                " WHERE decision_id = :id"
+            ),
+            {"id": replaced},
+        )
+    lifecycle = LifecycleCatalog(engine=database_engine)
+    lifecycle.set_archived(doc_id=_DOC_ID, archived_by="caller")
+    assert _binding_rows(database_engine) == set()
+    lifecycle.clear_archived(deployment_id=_DEPLOYMENT_ID, doc_id=_DOC_ID)
+    lifecycle.rebuild_live_document_bindings(
+        deployment_id=_DEPLOYMENT_ID, doc_id=_DOC_ID
+    )
+    rows = {(row[1], row[2]): row[3] for row in _binding_rows(database_engine)}
+    assert rows == {("petra", petra): "document-t0-v2", ("petra", other): "explicit"}
+    assert _resolve(resolver, database_engine, "Petra").entity_id not in (
+        petra,
+        other,
+    )  # two counted rows: recognized again (names only, so a mint), no replay
+
+
+def test_a_sole_binding_walks_no_closure(database_engine: Engine) -> None:
+    """Replay's rule 2 seeds the anchored closure only when another root is bound
+    for the name, so an ordinary repeat walks none of a large merged closure."""
+    from rememberstack.spine.resolver import _EXPLICITLY_SEPARATED
+
+    resolver = _resolver(engine=database_engine)
+    petra = _resolve(resolver, database_engine, "Petra").entity_id
+    with database_engine.begin() as connection:
+        for index in range(5):
+            absorbed = _seed_entity(connection=connection, name=f"Petra {index}")
+            connection.execute(
+                text(
+                    "UPDATE entities SET status = 'merged', merged_into = :survivor"
+                    " WHERE entity_id = :absorbed"
+                ),
+                {"survivor": petra, "absorbed": absorbed},
+            )
+    parameters = {
+        "deployment_id": _DEPLOYMENT_ID,
+        "doc_id": _DOC_ID,
+        "lemma": "petra",
+        "anchored": petra,
+    }
+
+    def members_rows(connection: Connection) -> int:
+        plan = connection.execute(
+            text("EXPLAIN (ANALYZE, FORMAT JSON) " + _EXPLICITLY_SEPARATED.text),
+            parameters,
+        ).scalar_one()[0]["Plan"]
+        stack = [plan]
+        while stack:
+            node = stack.pop()
+            if node.get("Subplan Name") == "CTE members":
+                return int(node["Actual Rows"])
+            stack.extend(node.get("Plans", ()))
+        raise AssertionError("no members CTE in the plan")
+
+    with database_engine.connect() as connection:
+        assert (
+            connection.execute(_EXPLICITLY_SEPARATED, parameters).scalar_one() is False
+        )
+        assert members_rows(connection) == 0
+    with database_engine.begin() as connection:
+        other = _seed_entity(
+            connection=connection, name="Petra Other", alias_text="Petra"
+        )
+        connection.execute(
+            text(
+                "INSERT INTO document_entity_bindings (deployment_id, doc_id,"
+                " canonical_lemma, entity_id, recorded_contract)"
+                " VALUES (:d, :doc, 'petra', :other, 'document-t0-v1')"
+            ),
+            {"d": _DEPLOYMENT_ID, "doc": _DOC_ID, "other": other},
+        )
+    with database_engine.connect() as connection:
+        assert members_rows(connection) == 7  # Petra, its 5 absorbed, the other
+
+
+def test_verifiers_refuse_a_row_under_another_lemma(database_engine: Engine) -> None:
+    """Both cutover verifiers check each derived key: the same document and
+    entity under a different lemma never stands in for a missing row."""
+    _, jan, _ = _bindings_history(database_engine)
+    rebuilder = DocumentBindingRebuilder(engine=database_engine)
+    assert rebuilder._verify_explicit(deployment_id=_DEPLOYMENT_ID)  # noqa: SLF001
+    assert rebuilder._verify_complete(deployment_id=_DEPLOYMENT_ID)  # noqa: SLF001
+    with database_engine.begin() as connection:
+        connection.execute(
+            text(
+                "UPDATE document_entity_bindings SET canonical_lemma = 'someone else'"
+                " WHERE canonical_lemma = 'alex' AND entity_id = :jan"
+            ),
+            {"jan": jan},
+        )
+    assert not rebuilder._verify_explicit(deployment_id=_DEPLOYMENT_ID)  # noqa: SLF001
+    assert not rebuilder._verify_complete(deployment_id=_DEPLOYMENT_ID)  # noqa: SLF001
 
 
 def test_version_removal_rebuilds_bindings_and_keeps_the_conflict(

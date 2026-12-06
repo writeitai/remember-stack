@@ -104,6 +104,7 @@ def test_valid_answer_returns_choice_and_distribution() -> None:
         ("C1", {"C1": math.nan, "NEW": 0.5, "UNSURE": 0.5}),
         ("C1", {"C1": 1.2, "NEW": -0.1, "UNSURE": -0.1}),
         ("C1", {"C1": True, "NEW": 0.0, "UNSURE": 0.0}),
+        ("C1", {"C1": 10**400, "NEW": 0, "UNSURE": 0}),  # too large for a float
         ("C1", {"C1": 0.5, "NEW": 0.4, "UNSURE": 0.2}),
         ("NEW", {"C1": 0.6, "NEW": 0.3, "UNSURE": 0.1}),
     ),

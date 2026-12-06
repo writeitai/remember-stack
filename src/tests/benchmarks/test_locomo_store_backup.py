@@ -1126,6 +1126,41 @@ def test_prefeature_backup_restores_with_optional_provider_disabled(
     assert state_path.read_bytes() == original
 
 
+@pytest.mark.parametrize("d167", [False, True])
+def test_pre_d167_backup_restores_its_small_model_seat(
+    tmp_path: Path, d167: bool
+) -> None:
+    """A pre-D167 image reads T4's model from REMEMBERSTACK_OBS_SMALL_MODEL.
+
+    Its readiness has no ``resolver_version``, so the saved ``entity_resolution``
+    model is replayed; D167 readiness pins recognition in code instead.
+    """
+    run_dir = tmp_path / "run"
+    _run_json(run_dir)
+    bindings = {
+        name: store_backup.UNSET_MODEL_BINDINGS.get(name, f"value-{name}")
+        for name in store_backup.MODEL_BINDING_ENVIRONMENT
+    }
+    bindings["entity_resolution"] = "google/gemini-4-neon-lite"
+    if d167:
+        bindings["resolver_version"] = "resolver-2026.12a"
+    (run_dir / "state.json").write_text(
+        json.dumps({"readiness": {"conv-1": {"model_bindings": bindings}}})
+    )
+
+    environment = store_backup._runtime_environment(run_dir=run_dir, sample_id="conv-1")
+    command = store_backup._compose_runtime_command(
+        compose_project="exact-project",
+        compose_base_env=tmp_path / "base.env",
+        runtime_environment=tmp_path / "runtime.env",
+        arguments=("up", "api"),
+    )
+
+    restored = environment.get("REMEMBERSTACK_OBS_SMALL_MODEL")
+    assert restored == (None if d167 else "google/gemini-4-neon-lite")
+    assert "REMEMBERSTACK_OBS_SMALL_MODEL" in command  # parent exports never leak
+
+
 @pytest.mark.parametrize(
     ("saved", "restored"), [(None, "typesafe"), ("openrouter", "openrouter")]
 )

@@ -93,6 +93,7 @@ _logger = logging.getLogger("rememberstack.profiles.selfhost")
 
 if TYPE_CHECKING:
     from fastapi import FastAPI
+    import httpx
 
     from rememberstack.adapters.managed.perimeter_trust import PerimeterStateStore
     from rememberstack.adapters.managed.perimeter_trust import PerimeterTrust
@@ -1018,7 +1019,7 @@ class SelfHostProfile:
         conversion_routes: Mapping[str, Converter] | None = None,
         corpus_caches: CorpusCachePurgePort | None = None,
         k_git: KGitPurgePort | None = None,
-        recognition_systemone: SystemOnePort | None = None,
+        recognition_transport: "httpx.BaseTransport | None" = None,
     ) -> None:
         """Retain one dependency graph for an API, setup, or worker process.
 
@@ -1030,10 +1031,10 @@ class SelfHostProfile:
         ``work_ledger_settings`` (retry backoff, spend budgets) default to the
         environment's. ``conversion_routes`` (MIME type to converter) replace
         the routes named by ``settings.conversion_routes``, for a host that
-        runs conversion elsewhere. ``recognition_systemone`` replaces the
-        primary Jev client recognition's T4 asks (D167 §3.2), for a host or
-        test that brings its own; it is asked under the checked route's wire
-        id for the pinned release.
+        runs conversion elsewhere. ``recognition_transport`` carries the
+        HTTP requests of the primary Jev client recognition's T4 asks (D167
+        §3.2), for tests that answer them; the client itself, its checked
+        route, key, ZDR preferences, wire id and metering stay the profile's.
 
         The System One settings are read and checked here, whatever the fact
         engine, because identity convergence and recognition ask Jev on every
@@ -1078,7 +1079,7 @@ class SelfHostProfile:
                 )
         self._corpus_caches = corpus_caches
         self._k_git = k_git
-        self._recognition_systemone = recognition_systemone
+        self._recognition_transport = recognition_transport
         fact_settings = FactAdjudicationSettings.model_validate({})
         self._fact_settings = fact_settings
         openrouter = _jev_openrouter_settings(
@@ -2135,14 +2136,23 @@ class SelfHostProfile:
                 chunker_version=chunk_generation,
             )
         if stage is PipelineStage.NORMALIZE_RELATIONS:
+            import httpx
+
             from rememberstack.adapters.typesafe import TypeSafeSystemOneClient
 
             fact_settings = self._checked_fact_settings()
             resolver_config = ResolverConfig(resolver_version=RESOLVER_VERSION)
             # D167 §3.2: recognition asks the primary Jev route only; the
             # availability backup is never composed for it.
-            recognition = self._recognition_systemone or TypeSafeSystemOneClient(
-                settings=self._systemone_settings, openrouter=self._systemone_openrouter
+            recognition = TypeSafeSystemOneClient(
+                settings=self._systemone_settings,
+                openrouter=self._systemone_openrouter,
+                client=None
+                if self._recognition_transport is None
+                else httpx.Client(
+                    transport=self._recognition_transport,
+                    timeout=self._systemone_settings.timeout_s,
+                ),
             )
             return NormalizeRelationsHandler(
                 claim_catalog=claims,

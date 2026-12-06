@@ -424,8 +424,12 @@ On conflict for the same `(deployment_id, doc_id, canonical_lemma,
 entity_id)` the contract only rises, `document-t0-v1 < document-t0-v2 <
 explicit`, and is never lowered. Anchors follow the contract:
 
-- an incoming **v2** anchor replaces the stored anchor on a v1 or v2 row and on
-  an explicit row (it is the newest D167 decision for that entity in the document);
+- an incoming **v2** anchor replaces a v1 anchor, a missing anchor, or a v2
+  anchor older by `(decided_at, decision_id)`, on a v1, v2 or explicit row, so
+  the newest D167 decision for that entity in the document wins whatever order
+  the decisions commit in (`decided_at` is a transaction's start time, so a
+  transaction that started earlier can take the lemma lock later) and the
+  trigger and the oldest-first rebuilds keep the same anchor;
 - a **v1** anchor (historical; only the rebuilds, which process decisions
   oldest first, meet one) is written only when the stored row is still v1; it
   never touches a v2 or explicit row's anchor;
@@ -472,12 +476,15 @@ cutover is not supported; a defect is fixed forward.
 
 Upgrading an existing deployment, inside that cutover:
 
-1. The migration adds `recorded_contract` with the constant default
-   `document-t0-v1` (metadata-only in PostgreSQL), replaces the trigger
-   function, and adds the partial index `ix_resdec_explicit ON
+1. The migration first adds the partial index `ix_resdec_explicit ON
    resolution_decisions (deployment_id, decided_at, decision_id) WHERE
    decided_by = 'human'` (D166 defines `human` as an explicit decision), built per partition concurrently and attached under
-   the D160/D161 migration rules.
+   the D160/D161 migration rules; the concurrent build commits as it goes, so
+   an interrupted build leaves the revision unrecorded with nothing else
+   applied, and a rerun resumes it. Then, in the transaction that records the
+   revision, it adds `recorded_contract` with the constant default
+   `document-t0-v1` (metadata-only in PostgreSQL) and replaces the trigger
+   function.
 2. A deployment at `document-t0-v1` **keeps** that value while setup runs the
    **explicit pass**: it pages through explicit decisions with `ix_resdec_explicit`
    and keeps only decisions whose mention's claim is still carried by a live
@@ -621,10 +628,10 @@ for the `jev` fact engine, because only fact adjudication uses them. The
 `normalize_relations` handler constructs its own primary
 `TypeSafeSystemOneClient` from those checked settings (never the backup
 wrapper), as the identity job does; the route's API key is checked when the
-client is constructed. `SelfHostProfile` takes one optional
-`recognition_systemone` port that replaces that client when given; it exists
-so composed-profile tests and hosts can supply a recorded Jev, and production
-composition never passes it. The generative small-model seat
+client is constructed. No other `SystemOnePort` can take that client's place:
+composed-profile tests pass only an HTTP transport (`recognition_transport`)
+that answers the client's requests, so the checked route, key, ZDR preferences,
+wire id and metering are exercised as in production, which never passes one. The generative small-model seat
 (`REMEMBERSTACK_OBS_SMALL_MODEL`, `ObservationSettings`) is removed with T4's
 prompt: recognition no longer has a configurable model.
 
@@ -1010,8 +1017,8 @@ before it commits any provider-free decision. There is no shortcut for the
 attempt that published the normalization: that attempt can stall past its
 lease while a requeued attempt resolves the same reference, so only a lookup
 under the lemma lock is safe. Both lemma-locked transactions run at
-`READ COMMITTED` (the engine default that `_resolution_transaction` uses
-today) and issue the lookup as a statement after the lemma lock is granted,
+`READ COMMITTED`, which `_resolution_transaction` sets on its connection
+whatever the engine's default, and issue the lookup as a statement after the lemma lock is granted,
 so it sees every decision committed before the lock was granted. Under
 `REPEATABLE READ` the transaction's snapshot would be taken by its first
 statement, the source check, before the lock wait, and a retry could miss the

@@ -77,6 +77,9 @@ MODEL_BINDING_ENVIRONMENT = {
 CODE_PINNED_BINDINGS = frozenset(
     {"entity_resolution", "resolver_version", "t4_match_accept"}
 )
+#: Pre-D167 readiness has no ``resolver_version`` and records T4's small-model
+#: seat as ``entity_resolution``; images of that era still read this variable.
+LEGACY_ENTITY_RESOLUTION_VARIABLE = "REMEMBERSTACK_OBS_SMALL_MODEL"
 #: Restored from the optional ``systemone_route`` binding (absent = ``typesafe``).
 SYSTEMONE_ROUTE_VARIABLE = "REMEMBERSTACK_TYPESAFE_ROUTE"
 UNSET_MODEL_BINDINGS = {
@@ -531,6 +534,15 @@ def _runtime_environment(*, run_dir: Path, sample_id: str) -> dict[str, str]:
         if "\n" in normalized or "\r" in normalized or "\x00" in normalized:
             raise StoreBackupError(f"saved readiness has an unsafe {binding} binding")
         environment[variable] = normalized
+    legacy_model = bindings.get("entity_resolution")
+    if "resolver_version" not in bindings and legacy_model is not None:
+        if (
+            not isinstance(legacy_model, str)
+            or not legacy_model
+            or any(c in legacy_model for c in "\r\n\x00")
+        ):
+            raise StoreBackupError("saved readiness has an unsafe entity_resolution")
+        environment[LEGACY_ENTITY_RESOLUTION_VARIABLE] = legacy_model
     return environment
 
 
@@ -608,6 +620,7 @@ def _compose_runtime_command(
         item
         for variable in (
             *MODEL_BINDING_ENVIRONMENT.values(),
+            LEGACY_ENTITY_RESOLUTION_VARIABLE,
             "REMEMBERSTACK_OPENROUTER_CHAT_PROVIDER_ONLY",
             "REMEMBERSTACK_OPENROUTER_CHAT_PROVIDER_ORDER",
             "REMEMBERSTACK_FACT_ADJUDICATION_ENGINE",

@@ -471,11 +471,17 @@ class CascadeResolver:
     ) -> Iterator[Connection]:
         """Fence source deletion/forget and identity changes in global lock order.
 
-        READ COMMITTED (the engine default): every statement after the lemma
-        lock sees each decision committed before the lock was granted, which
-        the committed-decision lookup relies on (§3.3.4).
+        Always READ COMMITTED, whatever the engine's default: every statement
+        after the lemma lock then sees each decision committed before the lock
+        was granted, which replay and the committed-decision lookup rely on
+        (§3.3.4). A snapshot taken before the lock wait would miss them.
         """
-        with self._engine.begin() as connection:
+        with (
+            self._engine.connect().execution_options(
+                isolation_level="READ COMMITTED"
+            ) as connection,
+            connection.begin(),
+        ):
             present = connection.execute(
                 _LIVE_SOURCE, {"deployment_id": deployment_id, "doc_id": doc_id}
             ).scalar_one_or_none()
@@ -1333,6 +1339,9 @@ def validate_t4_answer(
         value = raw[option]
         if isinstance(value, bool) or not isinstance(value, (int, float)):
             raise invalid(f"probability of {option} is not a number")
+        if isinstance(value, int) and value not in (0, 1):
+            # An integer probability is 0 or 1; larger ones may not fit a float.
+            raise invalid(f"probability of {option} is outside [0, 1]")
         number = float(value)
         if not math.isfinite(number) or not 0.0 <= number <= 1.0:
             raise invalid(f"probability of {option} is outside [0, 1]")
@@ -1663,7 +1672,11 @@ _EXPLICITLY_SEPARATED = text(
         AND entity_id <> :anchored
     ),"""
     + CLOSURE_MEMBERS_SQL.format(
-        roots="SELECT CAST(:anchored AS uuid) UNION SELECT root_id FROM other_roots"
+        # No other bound root: nothing to separate, so no closure is walked.
+        roots=(
+            "SELECT CAST(:anchored AS uuid) WHERE EXISTS (SELECT 1 FROM other_roots)"
+            " UNION SELECT root_id FROM other_roots"
+        )
     )
     + """
     SELECT EXISTS (

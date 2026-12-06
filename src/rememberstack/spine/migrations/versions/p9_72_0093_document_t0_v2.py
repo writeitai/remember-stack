@@ -88,7 +88,11 @@ BEGIN
     END,
     anchor_decision_id = CASE
       WHEN p_anchor_decision_id IS NOT NULL
-       AND (p_contract = 'document-t0-v2'
+       AND ((p_contract = 'document-t0-v2'
+             AND (stored.recorded_contract = 'document-t0-v1'
+                  OR stored.anchor_decision_id IS NULL
+                  OR (p_anchor_decided_at, p_anchor_decision_id)
+                     > (stored.anchor_decided_at, stored.anchor_decision_id)))
             OR (p_contract = 'document-t0-v1'
                 AND stored.recorded_contract = 'document-t0-v1'))
       THEN p_anchor_decision_id
@@ -99,7 +103,11 @@ BEGIN
     END,
     anchor_decided_at = CASE
       WHEN p_anchor_decision_id IS NOT NULL
-       AND (p_contract = 'document-t0-v2'
+       AND ((p_contract = 'document-t0-v2'
+             AND (stored.recorded_contract = 'document-t0-v1'
+                  OR stored.anchor_decision_id IS NULL
+                  OR (p_anchor_decided_at, p_anchor_decision_id)
+                     > (stored.anchor_decided_at, stored.anchor_decision_id)))
             OR (p_contract = 'document-t0-v1'
                 AND stored.recorded_contract = 'document-t0-v1'))
       THEN p_anchor_decided_at
@@ -113,9 +121,10 @@ $$;
 COMMENT ON FUNCTION upsert_document_entity_binding(
   uuid, uuid, text, uuid, text, uuid, timestamptz
 ) IS
-  'D167 §3.1.2 shared upsert: the contract only rises; a v2 anchor replaces any
-   anchor; a v1 anchor is written only onto a v1 row; a rise from v1 clears a
-   v1 anchor; an explicit write keeps a v2 anchor.';
+  'D167 §3.1.2 shared upsert: the contract only rises; a v2 anchor replaces a
+   v1 anchor, no anchor, or an older v2 anchor by (decided_at, decision_id), so
+   commit order never matters; a v1 anchor is written only onto a v1 row; a
+   rise from v1 clears a v1 anchor; an explicit write keeps a v2 anchor.';
 """
 
 _TRIGGER_FUNCTION = """
@@ -392,17 +401,23 @@ def _build_explicit_index(*, connection: Connection) -> None:
 
 
 def upgrade() -> None:
-    """Add the contract column and derivation, then build the explicit index."""
+    """Build the explicit index, then add the contract column and derivation.
+
+    The concurrent index build commits as it goes, so it runs first: an
+    interrupted build leaves the revision unrecorded and nothing else applied,
+    and a rerun resumes it. The column, function and trigger then commit with
+    the revision stamp.
+    """
     if op.get_context().as_sql:
         raise RuntimeError(
             "D167 p9_72_0093 builds ix_resdec_explicit concurrently per partition"
             " and cannot run in offline --sql mode; run `upgrade` against the"
             " database instead"
         )
+    _build_explicit_index(connection=op.get_bind())
     op.execute(_ADD_CONTRACT)
     op.execute(_UPSERT_FUNCTION)
     op.execute(_TRIGGER_FUNCTION)
-    _build_explicit_index(connection=op.get_bind())
 
 
 def downgrade() -> None:

@@ -108,7 +108,9 @@ documents again. Keep your source files for this reason. See
     slug and name as they are.
 
 4. **Stop the old processes**, so no old worker runs against a database
-   that is being migrated. When moving to blockizer `07c`, follow the
+   that is being migrated. When moving to conservative recognition, first
+   follow the [recognition cutover](#conservative-recognition-cutover).
+   When moving to blockizer `07c`, follow the
    [blockizer cutover](#blockizer-07c-cutover). When enabling
    hosted chunk splitting, also follow the
    [splitting cutover](#hosted-chunk-splitting-cutover).
@@ -224,6 +226,45 @@ pairs without review. Two things change on the upgrade:
   are reused and the re-check makes no Jev call. See
   `REMEMBERSTACK_IDENTITY_JEV_RELEASE` in the
   [configuration reference](/docs/reference/configuration#identity-convergence).
+
+### Conservative recognition cutover
+
+The release that brings conservative recognition (resolver
+`resolver-2026.12a`, document bindings `document-t0-v2`) cannot run beside
+the previous release, and you cannot roll back to the previous release
+afterwards. It identifies each name it recognizes in a way the previous release
+did not, so it cannot find a recognition the previous release made halfway
+through a claim, and would recognize that name again, possibly as a second
+entity. Let the previous release finish all its work first:
+
+1. **Stop every producer.** Stop the API (`docker compose stop api`), run
+   no ingestion or lifecycle command (archive, unarchive, version removal,
+   forget), and start no reconciliation or identity convergence run.
+2. **Drain the work.** Keep the previous release's workers running until
+   `remember ops inspect` shows no `pending`, `running` or `failed` item in
+   any stage. With the API stopped, run the `remember ops` commands in a
+   worker container:
+
+    ```bash
+    docker compose exec -T worker-llm \
+      remember ops inspect --deployment "$DEPLOYMENT_ID" | python3 -m json.tool
+    ```
+
+3. **Replay dead-lettered `normalize_relations` items** with
+   `remember ops replay PROCESSING_ID --deployment "$DEPLOYMENT_ID"` and drain
+   again. Fix the cause of an item that dead-letters again and replay it. Do
+   not continue while any `normalize_relations` item is dead-lettered.
+4. **Check once more**, then go on with step 4 of the upgrade: no
+   `normalize_relations` item may be `pending`, `running`, `failed` or
+   `dead_letter`.
+
+The new release's `setup` then carries the reviewer-confirmed bindings over
+and switches the deployment to `document-t0-v2`. Until that succeeds, which
+`docker compose logs setup` shows unless it logs
+`document_binding_rebuild_failed`, the new release reuses no recognition
+within a document: it recognizes each name again, which costs Jev calls but
+merges nothing wrongly. Fix the cause and run
+`docker compose run --rm setup` again.
 
 ## Several deployments on one PostgreSQL server
 

@@ -11,6 +11,7 @@ document-t0-v2 < explicit`` through one SQL upsert all three share.
 
 from collections.abc import Iterable
 from collections.abc import Mapping
+from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Final
@@ -37,6 +38,13 @@ EXPLICIT_CONTRACT: Final = "explicit"
 
 COUNTED_CONTRACTS: Final = (DOCUMENT_BINDING_GENERATION, EXPLICIT_CONTRACT)
 """Contracts whose rows authorize replay or count as a conflict."""
+
+_CONTRACT_RANK: Final = {
+    DOCUMENT_BINDING_V1: 1,
+    DOCUMENT_BINDING_GENERATION: 2,
+    EXPLICIT_CONTRACT: 3,
+}
+"""The order ``upsert_document_entity_binding()`` raises a row's contract in."""
 
 ANCHOR_BASES: Final = frozenset(
     {
@@ -314,34 +322,51 @@ class DocumentBindingRebuilder:
 
     def _verify_explicit(self, *, deployment_id: UUID) -> bool:
         """Every live explicit decision has ``explicit`` rows with no v1 anchor."""
-        for page in self._explicit_pages(deployment_id=deployment_id):
-            with self._engine.connect() as connection:
-                aliases = canonical_alias_lemmas(
-                    connection=connection, deployment_id=deployment_id, decisions=page
-                )
-                keys = [
-                    (decision.doc_id, lemma, decision.entity_id)
-                    for decision in page
-                    for lemma in _derive(decision=decision, aliases=aliases)[1]
-                ]
-                if not keys:
-                    continue
-                rows = connection.execute(
-                    _EXPLICIT_ROWS,
-                    {
-                        "deployment_id": deployment_id,
-                        "doc_ids": [key[0] for key in keys],
-                        "lemmas": [key[1] for key in keys],
-                        "entity_ids": [key[2] for key in keys],
-                        "contract": DOCUMENT_BINDING_GENERATION,
-                    },
-                ).mappings()
-                if not all(
-                    row["recorded_contract"] == EXPLICIT_CONTRACT and row["anchor_ok"]
-                    for row in rows
-                ):
-                    return False
-        return True
+        return all(
+            self._rows_cover(deployment_id=deployment_id, decisions=page)
+            for page in self._explicit_pages(deployment_id=deployment_id)
+        )
+
+    def _rows_cover(
+        self, *, deployment_id: UUID, decisions: Sequence[BindingDecision]
+    ) -> bool:
+        """Each row the decisions derive exists at its contract or above.
+
+        Keys are the derived ones, alias-expanded for coordinate-less
+        decisions, so a row under another lemma never stands in for a missing
+        one; a row above ``document-t0-v1`` must hold no v1 anchor. Anchors are
+        not compared with a recomputed winner: replay re-validates its anchor
+        before use (rule 1), so a wrong one can only refuse replay.
+        """
+        with self._engine.connect() as connection:
+            expected = binding_rows(
+                deployment_id=deployment_id,
+                decisions=decisions,
+                aliases=canonical_alias_lemmas(
+                    connection=connection,
+                    deployment_id=deployment_id,
+                    decisions=decisions,
+                ),
+            )
+            if not expected:
+                return True
+            stored = connection.execute(
+                _EXPECTED_ROWS,
+                {
+                    "deployment_id": deployment_id,
+                    "doc_ids": [row["doc_id"] for row in expected],
+                    "lemmas": [row["canonical_lemma"] for row in expected],
+                    "entity_ids": [row["entity_id"] for row in expected],
+                    "contract": DOCUMENT_BINDING_GENERATION,
+                },
+            ).mappings()
+            return all(
+                found["recorded_contract"] is not None
+                and _CONTRACT_RANK[str(found["recorded_contract"])]
+                >= _CONTRACT_RANK[str(row["recorded_contract"])]
+                and found["anchor_ok"]
+                for row, found in zip(expected, stored, strict=True)
+            )
 
     def _explicit_pages(
         self, *, deployment_id: UUID
@@ -401,7 +426,7 @@ class DocumentBindingRebuilder:
             cursor = doc_ids[-1]
 
     def _verify_complete(self, *, deployment_id: UUID) -> bool:
-        """Every live-carried decision has a row for its document and entity."""
+        """Every live-carried decision's derived rows exist (``_rows_cover``)."""
         cursor_decided_at: datetime | None = None
         cursor_decision_id: UUID | None = None
         while True:
@@ -419,10 +444,11 @@ class DocumentBindingRebuilder:
                 )
             if not rows:
                 return True
-            if any(bool(row["missing"]) for row in rows):
+            page = [BindingDecision.from_row(row) for row in rows]
+            if not self._rows_cover(deployment_id=deployment_id, decisions=page):
                 return False
-            cursor_decided_at = rows[-1]["decided_at"]
-            cursor_decision_id = rows[-1]["decision_id"]
+            cursor_decided_at = page[-1].decided_at
+            cursor_decision_id = page[-1].decision_id
 
 
 _DECISION_COLUMNS = """
@@ -549,14 +575,16 @@ _RECHECK_EXPLICIT = text(
 """A document's explicit decisions of one page that live testimony still carries,
 re-read under the lineage lock."""
 
-_EXPLICIT_ROWS = text(
+_EXPECTED_ROWS = text(
     """
     SELECT binding.recorded_contract,
-           binding.anchor_decision_id IS NULL
+           binding.recorded_contract IS NULL
+           OR binding.recorded_contract = 'document-t0-v1'
+           OR binding.anchor_decision_id IS NULL
            OR anchor.features -> 'document_t0' ->> 'contract' = :contract AS anchor_ok
     FROM unnest(
       CAST(:doc_ids AS uuid[]), CAST(:lemmas AS text[]), CAST(:entity_ids AS uuid[])
-    ) AS expected(doc_id, canonical_lemma, entity_id)
+    ) WITH ORDINALITY AS expected(doc_id, canonical_lemma, entity_id, position)
     LEFT JOIN document_entity_bindings binding
       ON binding.deployment_id = :deployment_id
      AND binding.doc_id = expected.doc_id
@@ -566,10 +594,11 @@ _EXPLICIT_ROWS = text(
       ON anchor.deployment_id = binding.deployment_id
      AND anchor.decision_id = binding.anchor_decision_id
      AND anchor.decided_at = binding.anchor_decided_at
+    ORDER BY expected.position
     """
 )
-"""Each expected explicit row: its contract (NULL when missing) and whether its
-anchor, if any, names a v2 decision."""
+"""Each expected row in order: its stored contract (NULL when missing) and
+whether a row above v1 is free of a v1 anchor."""
 
 _DOCUMENT_PAGE = text(
     """
@@ -584,14 +613,7 @@ _DOCUMENT_PAGE = text(
 
 _VERIFICATION_PAGE = text(
     f"""
-    SELECT decision.decision_id, decision.decided_at,
-           NOT EXISTS (
-             SELECT 1
-             FROM document_entity_bindings binding
-             WHERE binding.deployment_id = decision.deployment_id
-               AND binding.doc_id = mention.doc_id
-               AND binding.entity_id = decision.entity_id
-           ) AS missing
+    SELECT {_DECISION_COLUMNS}
     FROM resolution_decisions decision
     {_LIVE_DECISION_JOINS}
     WHERE decision.deployment_id = :deployment_id

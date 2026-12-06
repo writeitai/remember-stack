@@ -2,6 +2,7 @@
 
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
+from datetime import timedelta
 from datetime import timezone
 import logging
 from pathlib import Path
@@ -3505,8 +3506,11 @@ def test_d166_a_previous_release_worker_keeps_working_on_the_head_schema() -> No
 
 def test_d167_contract_column_shared_upsert_and_explicit_index() -> None:
     """Existing rows read as v1; the trigger and the shared upsert apply the
-    §3.1.2 derivation; ``ix_resdec_explicit`` is valid on every partition;
-    offline ``--sql`` is refused; the downgrade restores the v1 trigger."""
+    §3.1.2 derivation; ``ix_resdec_explicit`` is valid on every partition, also
+    after an interrupted first build; offline ``--sql`` is refused; the
+    downgrade restores the v1 trigger."""
+    from sqlalchemy.exc import DBAPIError
+
     database_url = _database_url()
     config = _alembic_config(database_url=database_url)
     reset_database(config=config)
@@ -3549,7 +3553,47 @@ def test_d167_contract_column_shared_upsert_and_explicit_index() -> None:
                 ),
                 {"d": deployment, "doc": doc, "e": entities[0]},
             )
-        command.upgrade(config=config, revision="head")
+        # An interrupted first run: the ON ONLY parent exists and one leaf's
+        # concurrent build died invalid. Nothing else of the revision applied.
+        with engine.connect() as connection:
+            leaf_oid, leaf_name = connection.execute(
+                text(
+                    "SELECT inhrelid::oid AS leaf_oid, inhrelid::regclass::text"
+                    " AS leaf_name FROM pg_inherits"
+                    " WHERE inhparent = 'public.resolution_decisions'::regclass"
+                    " ORDER BY leaf_oid LIMIT 1"
+                )
+            ).one()
+        with engine.connect().execution_options(
+            isolation_level="AUTOCOMMIT"
+        ) as builder:
+            builder.exec_driver_sql(
+                "CREATE INDEX ix_resdec_explicit ON ONLY public.resolution_decisions"
+                " (deployment_id, decided_at, decision_id) WHERE decided_by = 'human'"
+            )
+            with engine.begin() as writer:
+                writer.exec_driver_sql(f"LOCK TABLE {leaf_name} IN ROW EXCLUSIVE MODE")
+                builder.exec_driver_sql("SET lock_timeout = '100ms'")
+                with pytest.raises(DBAPIError):
+                    builder.exec_driver_sql(
+                        f"CREATE INDEX CONCURRENTLY ix_resdec_explicit_{leaf_oid}"
+                        f" ON {leaf_name} (deployment_id, decided_at, decision_id)"
+                        " WHERE decided_by = 'human'"
+                    )
+                builder.exec_driver_sql("RESET lock_timeout")
+        with engine.connect() as connection:
+            assert (
+                connection.execute(
+                    text(
+                        "SELECT indisvalid FROM pg_index"
+                        " WHERE indexrelid = to_regclass(:name)"
+                    ),
+                    {"name": f"public.ix_resdec_explicit_{leaf_oid}"},
+                ).scalar_one()
+                is False
+            )
+        assert _head_revision(database_url=database_url) == "p9_71_0092"
+        command.upgrade(config=config, revision="head")  # resumes the build
         command.upgrade(config=config, revision="head")  # a rerun is a no-op
         upsert = text(
             "SELECT upsert_document_entity_binding(:d, :doc, 'jan', :e, :contract,"
@@ -3562,7 +3606,9 @@ def test_d167_contract_column_shared_upsert_and_explicit_index() -> None:
         now = datetime.now(timezone.utc)
         v1_anchor, v2_anchor = uuid4(), uuid4()
 
-        def apply(entity: UUID, contract: str, anchor: UUID | None) -> tuple[str, UUID]:
+        def apply(
+            entity: UUID, contract: str, anchor: UUID | None, at: datetime | None = None
+        ) -> tuple[str, UUID]:
             with engine.begin() as connection:
                 connection.execute(
                     upsert,
@@ -3572,7 +3618,7 @@ def test_d167_contract_column_shared_upsert_and_explicit_index() -> None:
                         "e": entity,
                         "contract": contract,
                         "anchor": anchor,
-                        "at": now if anchor else None,
+                        "at": (at or now) if anchor else None,
                     },
                 )
                 result = connection.execute(row, {"e": entity}).one()
@@ -3598,6 +3644,11 @@ def test_d167_contract_column_shared_upsert_and_explicit_index() -> None:
             "document-t0-v2",
             v2_anchor,
         )
+        # an older v2 anchor committing later never displaces a newer one
+        older = uuid4()
+        assert apply(
+            entities[1], "document-t0-v2", older, now - timedelta(seconds=1)
+        ) == ("document-t0-v2", v2_anchor)
         with pytest.raises(Exception, match="unknown document binding contract"):
             apply(entities[2], "document-t0-v3", None)
 

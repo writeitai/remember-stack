@@ -273,7 +273,7 @@ class _Stack:
             model_provider=FakeModelProvider(generate_router=_route),
             model_provider_settings=OpenRouterSettings(api_key="unused"),
             conversion_routes=_ROUTES,
-            recognition_systemone=matching_systemone(),
+            recognition_transport=matching_systemone().transport(),
         )
         catalog = DocumentCatalog(engine=engine)
         self.ingestor = UploadIngestor(
