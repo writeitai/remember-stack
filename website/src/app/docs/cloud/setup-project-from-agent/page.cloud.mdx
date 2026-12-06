@@ -138,8 +138,8 @@ console.log(await client.account.getProject({ projectId: 'PROJECT_ID' }));
 <ClientTab client="curl">
 
 ```bash
-curl -fsS -X POST "https://remember.dev/app/api/v1/orgs/$ORG_ID/projects/$PROJECT_ID/provision" \\
-  -H "Authorization: Bearer $REMEMBER_API_KEY" \\
+curl -fsS -X POST "https://remember.dev/app/api/v1/orgs/$ORG_ID/projects/$PROJECT_ID/provision" \
+  -H "Authorization: Bearer $REMEMBER_API_KEY" \
   -H "Idempotency-Key: $SETUP_KEY"
 curl -fsS "https://remember.dev/app/api/v1/orgs/$ORG_ID/projects/$PROJECT_ID" \
   -H "Authorization: Bearer $REMEMBER_API_KEY"
