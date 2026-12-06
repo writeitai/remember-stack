@@ -12,6 +12,8 @@ from uuid import uuid4
 
 from alembic import command
 from alembic.config import Config
+from benchmarks.d166_calibration.fixture import read_jsonl
+from benchmarks.d166_calibration.recognition_cases import TRIGRAM_FLOOR
 from pydantic import ValidationError
 import pytest
 from sqlalchemy import create_engine
@@ -45,6 +47,7 @@ from rememberstack.spine.entity_registry import normalized_lemma
 from rememberstack.spine.identity_merges import apply_merge
 from rememberstack.spine.resolver import _CandidateSnapshot
 from rememberstack.spine.resolver import _DecisionOutcome
+from rememberstack.spine.resolver import _PAIR_REACHABLE
 from rememberstack.spine.settings import load_database_settings
 from rememberstack.workers.e3 import NormalizeRelationsHandler
 from tests.database_reset import reset_database
@@ -2485,3 +2488,43 @@ def test_e3_mints_fifa_23_and_app_application_on_shipped_resolver(
     assert ("llm_canonical", "Application") in provenances
     assert ("source", "App") in provenances
     assert ("source", "game") not in provenances
+
+
+def test_d167_calibration_snapshots_are_what_production_blocking_shows(
+    database_engine: Engine,
+) -> None:
+    """Every candidate of the D167 calibration fixture reaches its mention as
+    the resolver's blocking does: an exact one shares the mention's lemma, and
+    a loose one passes ``_PAIR_REACHABLE`` with the trigram score the fixture
+    computed in Python (``benchmarks/d167.md``)."""
+    fixture = read_jsonl(
+        path=_ROOT / "benchmarks/d166_calibration/recognition.jsonl.gz"
+    )
+    loose = 0
+    with database_engine.connect() as connection:
+        for record in fixture:
+            lemma = normalized_lemma(surface=record["mention"]["name"])
+            for item in record["candidates"]:
+                lemmas = {
+                    normalized_lemma(surface=name)
+                    for name in (item["canonical_name"], *item["aliases"])
+                }
+                if item["blocking_tier"] == "T0":
+                    assert lemma in lemmas, record["pair_id"]
+                    continue
+                loose += 1
+                assert lemma not in lemmas, record["pair_id"]
+                scores = {
+                    other: connection.execute(
+                        text("SELECT similarity(:a, :b)"), {"a": other, "b": lemma}
+                    ).scalar_one()
+                    for other in lemmas
+                }
+                best = max(scores, key=lambda other: scores[other])
+                assert scores[best] == pytest.approx(item["trigram_score"], abs=1e-4), (
+                    record["pair_id"]
+                )
+                assert connection.execute(
+                    _PAIR_REACHABLE, {"a": best, "b": lemma, "floor": TRIGRAM_FLOOR}
+                ).scalar_one(), record["pair_id"]
+    assert loose > 100

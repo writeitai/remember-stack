@@ -1,0 +1,752 @@
+"""D167 recognition T4 calibration on the D166 harness (identity design §3.2, §3.4).
+
+The fixture (``recognition.jsonl.gz``) holds recognition cases in the
+labelled-fixture format of D166 slice 5 (``recognition_cases``). This module
+adds what recognition needs on top of the D166 harness, whose JSONL I/O,
+vote merging, endpoint and served-model checks and Wilson bound it reuses:
+
+- ``score``: production's T3 for every case (the deployment's embedding
+  model; mention input against each candidate's profile input), which fixes
+  the routing (names-only, T3 accept, T4) and the rendered T4 state;
+- ``run``: the paid T4 run, one Jev call per T4-reaching case through the
+  shared recognition question (``spine/recognition_question.py``);
+- ``analyze``: the smallest ``t4_match_accept`` whose Wilson 95 % lower bound
+  on committed T4 match precision is at least 0.97 with no hard-canary false
+  match, chosen from the cases that reach T4 only, plus the whole cascade's
+  pooled precision and canary check, recognition recall and the curve.
+"""
+
+from collections import Counter
+from collections.abc import Callable
+from collections.abc import Mapping
+from collections.abc import Sequence
+from dataclasses import dataclass
+from datetime import date
+from decimal import Decimal
+import json
+import math
+from pathlib import Path
+from typing import Any
+
+from benchmarks.d166_calibration.analyze import wilson_lower_bound
+from benchmarks.d166_calibration.fixture import ATTEMPTS_PER_CALL
+from benchmarks.d166_calibration.fixture import BYTES_PER_TOKEN
+from benchmarks.d166_calibration.fixture import duplicate_pair_ids
+from benchmarks.d166_calibration.fixture import labelling_state_sha256
+from benchmarks.d166_calibration.fixture import OVERHEAD_TOKENS
+from benchmarks.d166_calibration.fixture import TYPESAFE_USD_PER_INPUT_TOKEN
+from benchmarks.d166_calibration.run import PAID_ROUTE
+from benchmarks.d166_calibration.run import Route
+from benchmarks.d166_calibration.run import RunRefusedError
+from benchmarks.d166_calibration.run import served_by_release
+from benchmarks.d166_calibration.run import state_sha256
+from benchmarks.d166_calibration.run import wire_model
+from rememberstack.core.entity_profile_input import entity_profile_embedding_input
+from rememberstack.core.entity_profile_input import mention_profile_embedding_input
+from rememberstack.eval.resolution import PRECISION_FLOOR
+from rememberstack.model import ProviderCallError
+from rememberstack.model import ProviderCallUsage
+from rememberstack.model import ProviderInvalidResponseError
+from rememberstack.model import ResolutionThresholds
+from rememberstack.ports.systemone import SystemOnePort
+from rememberstack.spine.recognition_question import NEW
+from rememberstack.spine.recognition_question import recognition_question
+from rememberstack.spine.recognition_question import RECOGNITION_QUESTION_VERSION
+from rememberstack.spine.recognition_question import recognition_request
+from rememberstack.spine.recognition_question import RecognitionAnswer
+from rememberstack.spine.recognition_question import RecognitionCandidate
+from rememberstack.spine.recognition_question import RecognitionRequest
+from rememberstack.spine.recognition_question import UNSURE
+from rememberstack.spine.recognition_question import validate_recognition_answer
+
+FIXTURE = Path(__file__).with_name("recognition.jsonl.gz")
+
+T3_ACCEPT = float(ResolutionThresholds.model_fields["t3_accept"].default)
+"""Production's shipped T3 accept band: a sole candidate at or above it is T3's."""
+
+MATCH_PRECISION_FLOOR = 0.97
+QUOTAS = {"cases": 300, "same": 150, "different": 100, "multi": 50}
+"""Labelled T4-reaching cases §3.4 requires: in all, ``same``, hard
+``different`` and multi-candidate snapshots."""
+
+CURVE_POINTS = (0.5, 0.6, 0.7, 0.8, 0.9, 0.95)
+"""Thresholds the published precision/recall curve always shows."""
+
+
+class RecognitionRefusedError(ValueError):
+    """The fixture or answers cannot be scored, run or analysed as asked."""
+
+
+# --- T3 and the rendered state ---------------------------------------------------
+
+
+Embed = Callable[[Sequence[str]], Sequence[Sequence[float]]]
+
+
+def score(
+    *, records: Sequence[Mapping[str, Any]], embed: Embed, model: str
+) -> list[dict[str, Any]]:
+    """Production's T3 for every case, then its routing and T4 state.
+
+    As ``CascadeResolver._t3_scores`` does: when no candidate has a profile,
+    nothing is embedded and every gate is ``profile_missing``; otherwise the
+    mention input (name and claim) is scored against each profiled
+    candidate's profile input by cosine. Texts are embedded once each, in
+    batches, with the deployment's embedding model.
+    """
+    texts: dict[str, None] = {}
+    for record in records:
+        if any(c["facts"] for c in record["candidates"]):
+            texts[_mention_input(record)] = None
+            for c in record["candidates"]:
+                if c["facts"]:
+                    texts[_profile_input(c)] = None
+    ordered = list(texts)
+    vectors: dict[str, Sequence[float]] = {}
+    for start in range(0, len(ordered), 64):
+        batch = ordered[start : start + 64]
+        vectors.update(zip(batch, embed(batch), strict=True))
+    scored = []
+    for record in records:
+        scores: dict[str, float] = {}
+        if any(c["facts"] for c in record["candidates"]):
+            mention = vectors[_mention_input(record)]
+            for c in record["candidates"]:
+                if c["facts"]:
+                    scores[c["key"]] = round(
+                        _cosine(vectors[_profile_input(c)], mention), 6
+                    )
+        updated = {**record, "t3": {"model": model, "scores": scores}}
+        request = render(updated)
+        updated["routing"] = routing(record=updated)
+        updated["state"] = request.state
+        updated["options"] = list(request.options)
+        updated["handles"] = request.handles
+        scored.append(updated)
+    return scored
+
+
+def _mention_input(record: Mapping[str, Any]) -> str:
+    return mention_profile_embedding_input(
+        name=record["mention"]["name"], claim_context=record["mention"]["claim"]
+    )
+
+
+def _profile_input(c: Mapping[str, Any]) -> str:
+    return entity_profile_embedding_input(
+        canonical_name=c["canonical_name"],
+        profile_summary=c["profile"],
+        salient_facts=tuple(c["facts"]),
+    )
+
+
+def _cosine(a: Sequence[float], b: Sequence[float]) -> float:
+    dot = math.fsum(x * y for x, y in zip(a, b, strict=True))
+    return dot / math.sqrt(math.fsum(x * x for x in a) * math.fsum(y * y for y in b))
+
+
+def render(record: Mapping[str, Any]) -> RecognitionRequest:
+    """The exact T4 request production would send for this case."""
+    if record.get("t3") is None:
+        raise RecognitionRefusedError(f"{record['pair_id']} has no T3 scores yet")
+    scores: Mapping[str, float] = record["t3"]["scores"]
+    return recognition_request(
+        mention=record["mention"]["name"],
+        claim=record["mention"]["claim"],
+        candidates=[
+            RecognitionCandidate(
+                key=c["key"],
+                canonical_name=c["canonical_name"],
+                aliases=tuple(c["aliases"]),
+                profile=c["profile"],
+                facts=tuple(c["facts"]),
+                t3_score=scores.get(c["key"]),
+                t3_gate="scored" if c["key"] in scores else "profile_missing",
+            )
+            for c in record["candidates"]
+        ],
+    )
+
+
+def routing(*, record: Mapping[str, Any]) -> str:
+    """Where production decides the case: ``names_only``, ``T3`` or ``T4``."""
+    scores: Mapping[str, float] = record["t3"]["scores"]
+    if not scores:
+        return "names_only"
+    if len(record["candidates"]) == 1 and next(iter(scores.values())) >= T3_ACCEPT:
+        return "T3"
+    return "T4"
+
+
+def stale_cases(*, records: Sequence[Mapping[str, Any]]) -> list[str]:
+    """Cases whose stored state is not what the shared question renders now."""
+    return [
+        str(record["pair_id"])
+        for record in records
+        if record.get("question_version") != RECOGNITION_QUESTION_VERSION
+        or record.get("state") is None
+        or json.dumps(render(record).state) != json.dumps(record["state"])
+        or record.get("routing") != routing(record=record)
+    ]
+
+
+# --- labelling -------------------------------------------------------------------
+
+
+def labelling_view(record: Mapping[str, Any]) -> dict[str, Any]:
+    """What a labeller is shown: the mention and the candidates' evidence."""
+    return {
+        "mention": record["mention"],
+        "candidates": [
+            {
+                "key": c["key"],
+                "name": c["canonical_name"],
+                "aliases": c["aliases"],
+                "facts": c["facts"],
+            }
+            for c in record["candidates"]
+        ],
+    }
+
+
+def labelling_states(*, record: Mapping[str, Any]) -> set[str]:
+    """The labelling state a vote on this case must carry (``merge-labels``)."""
+    return {labelling_state_sha256(labelling_view(record))}
+
+
+def packets(*, records: Sequence[Mapping[str, Any]]) -> list[dict[str, Any]]:
+    """One labelling packet per real case: view, sources and the view's hash."""
+    return [
+        {
+            "pair_id": record["pair_id"],
+            "store": record["source"]["store"],
+            **labelling_view(record),
+            "claim_source": record["context"]["claim_source"],
+            "candidate_sources": record["context"]["candidate_sources"],
+            "state_sha256": labelling_state_sha256(labelling_view(record)),
+        }
+        for record in records
+        if record["source"]["kind"] == "store"
+    ]
+
+
+def correct_key(record: Mapping[str, Any]) -> str | None:
+    """The labelled candidate: the case's ``correct`` one when labelled ``same``.
+
+    A real case is built with one candidate, so a real case labelled ``same``
+    names that candidate whatever its construction expected.
+    """
+    if record.get("label") != "same":
+        return None
+    if record.get("correct") is not None:
+        return str(record["correct"])
+    return str(record["candidates"][0]["key"])
+
+
+# --- the paid run ---------------------------------------------------------------
+
+
+def check_run(
+    *,
+    records: Sequence[Mapping[str, Any]],
+    route: Route,
+    release: str,
+    max_calls: int | None,
+) -> str:
+    """Every refusal of a paid run; returns the wire model to ask."""
+    if route != PAID_ROUTE:
+        raise RunRefusedError(
+            "the paid run supports only REMEMBERSTACK_TYPESAFE_ROUTE=typesafe: on "
+            f"{route!r} the charge is known only after the call"
+        )
+    if max_calls is None or max_calls <= 0:
+        raise RunRefusedError("the paid run needs a positive --max-calls")
+    duplicates = duplicate_pair_ids(records=records)
+    if duplicates:
+        raise RunRefusedError(f"duplicate case ids, first {duplicates[0]}")
+    stale = stale_cases(records=records)
+    if stale:
+        raise RunRefusedError(
+            f"{len(stale)} case(s), first {stale[0]}, are not rendered by the "
+            "current recognition question: score the fixture again"
+        )
+    return wire_model(release=release, route=route)
+
+
+def run(
+    *,
+    records: Sequence[Mapping[str, Any]],
+    client: SystemOnePort,
+    route: Route,
+    release: str,
+    max_calls: int | None,
+    answers_path: Path,
+) -> dict[str, Any]:
+    """Ask Jev once for every T4-reaching case, at most ``max_calls``, from scratch.
+
+    An invalid answer is recorded and the run goes on; any other failure is
+    raised after the answers already received are written, with the failed
+    call's receipt when the provider billed it.
+    """
+    model = check_run(
+        records=records, route=route, release=release, max_calls=max_calls
+    )
+    limit = max_calls or 0
+    calls = 0
+    spent = Decimal(0)
+    answers_path.parent.mkdir(parents=True, exist_ok=True)
+    with answers_path.open("w", encoding="utf-8") as handle:
+        for record in records:
+            if record["routing"] != "T4":
+                continue
+            if calls >= limit:
+                return {"calls": calls, "spent_usd": str(spent), "stopped": "max_calls"}
+            calls += 1
+            request = render(record)
+            key = {
+                "pair_id": record["pair_id"],
+                "state_sha256": state_sha256(request.state),
+                "release": release,
+                "question_version": RECOGNITION_QUESTION_VERSION,
+            }
+            try:
+                answers, usage = client.evaluate(
+                    model=model,
+                    state=request.state,
+                    questions=recognition_question(options=request.options),
+                )
+            except ProviderCallError as error:
+                if error.usage is not None:
+                    spent += error.usage.cost_usd
+                    _write(
+                        handle,
+                        {
+                            **key,
+                            "error": str(error),
+                            "status_code": error.status_code,
+                            **_usage(usage=error.usage),
+                        },
+                    )
+                    if isinstance(error, ProviderInvalidResponseError):
+                        continue
+                raise
+            spent += usage.cost_usd
+            _write(
+                handle,
+                {
+                    **key,
+                    **_answer(answers=answers, options=request.options),
+                    **_usage(usage=usage),
+                },
+            )
+    return {"calls": calls, "spent_usd": str(spent), "stopped": None}
+
+
+def _write(handle: Any, row: Mapping[str, Any]) -> None:
+    handle.write(json.dumps(row) + "\n")
+    handle.flush()
+
+
+def _answer(*, answers: Mapping[str, Any], options: Sequence[str]) -> dict[str, Any]:
+    """The validated answer, or the validation error with the raw answer."""
+    try:
+        answer = validate_recognition_answer(answers=answers, options=options)
+    except ProviderInvalidResponseError as error:
+        return {"error": str(error), "raw": answers.get("recognition")}
+    return {"choice": answer.choice, "probabilities": answer.probabilities}
+
+
+def _usage(*, usage: ProviderCallUsage) -> dict[str, Any]:
+    return {
+        "served_model": usage.model_name,
+        "tokens_in": usage.tokens_in,
+        "tokens_out": usage.tokens_out,
+        "cost_usd": str(usage.cost_usd),
+    }
+
+
+def estimate(*, records: Sequence[Mapping[str, Any]], model: str) -> dict[str, Any]:
+    """Jev calls and spend for one call per T4-reaching case; no calls.
+
+    The bound is the D166 harness's: every call at most four HTTP attempts,
+    each billing at most the largest request's bytes plus 512 tokens.
+    """
+    sizes = []
+    for record in records:
+        if record["routing"] != "T4":
+            continue
+        request = render(record)
+        sizes.append(
+            len(
+                json.dumps(
+                    {
+                        "model": model,
+                        "state": request.state,
+                        "questions": recognition_question(options=request.options),
+                    },
+                    ensure_ascii=False,
+                    separators=(",", ":"),
+                ).encode("utf-8")
+            )
+        )
+    expected = sum(math.ceil(size / BYTES_PER_TOKEN) for size in sizes)
+    per_attempt = (
+        max(sizes, default=0) + OVERHEAD_TOKENS
+    ) * TYPESAFE_USD_PER_INPUT_TOKEN
+    return {
+        "cases": len(records),
+        "calls": len(sizes),
+        "routing": dict(Counter(record["routing"] for record in records)),
+        "model": model,
+        "expected_input_tokens": expected,
+        "expected_usd": f"{expected * TYPESAFE_USD_PER_INPUT_TOKEN:.4f}",
+        "largest_request_bytes": max(sizes, default=0),
+        "bound_usd_at_max_calls": f"{len(sizes) * ATTEMPTS_PER_CALL * per_attempt:.4f}",
+    }
+
+
+# --- analysis --------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class Asked:
+    """One labelled T4-reaching case and its validated answer."""
+
+    record: Mapping[str, Any]
+    answer: RecognitionAnswer
+    handles: Mapping[str, str]
+
+    @property
+    def committed(self) -> str | None:
+        """The candidate key Jev chose, or ``None`` for NEW and UNSURE."""
+        if self.answer.choice in (NEW, UNSURE):
+            return None
+        return self.handles[self.answer.choice]
+
+    @property
+    def correct(self) -> bool:
+        return self.committed is not None and self.committed == correct_key(self.record)
+
+
+@dataclass(frozen=True)
+class AtThreshold:
+    """The T4 decisions one threshold makes, and the cascade around them."""
+
+    threshold: float
+    committed: int
+    correct: int
+    canary_false: int
+    lower_bound: float
+    t4_recall: float
+    pooled_committed: int
+    pooled_correct: int
+    pooled_canary_false: int
+    recognition_recall: float
+
+    @property
+    def qualifies(self) -> bool:
+        """§3.4: Wilson lower bound at least 0.97 and no hard-canary false match."""
+        return self.lower_bound >= MATCH_PRECISION_FLOOR and self.canary_false == 0
+
+    @property
+    def pooled_precision(self) -> float | None:
+        if not self.pooled_committed:
+            return None
+        return self.pooled_correct / self.pooled_committed
+
+
+def at_threshold(
+    *,
+    asked: Sequence[Asked],
+    t3: Sequence[Mapping[str, Any]],
+    same_total: int,
+    threshold: float,
+) -> AtThreshold:
+    """T4 matches at ``threshold`` and, pooled with T3's accepts, the cascade.
+
+    ``t3`` are the labelled cases T3 accepts (each matches its sole
+    candidate); ``same_total`` is every labelled ``same`` case, names-only
+    included, the denominator of recognition recall.
+    """
+    chosen = [
+        item
+        for item in asked
+        if item.committed is not None and item.answer.probability >= threshold
+    ]
+    correct = sum(item.correct for item in chosen)
+    canary_false = sum(
+        bool(item.record["canary"]) and not item.correct for item in chosen
+    )
+    t4_same = sum(correct_key(item.record) is not None for item in asked)
+    t3_correct = sum(correct_key(record) is not None for record in t3)
+    t3_canary_false = sum(
+        bool(record["canary"]) and correct_key(record) is None for record in t3
+    )
+    return AtThreshold(
+        threshold=threshold,
+        committed=len(chosen),
+        correct=correct,
+        canary_false=canary_false,
+        lower_bound=wilson_lower_bound(successes=correct, n=len(chosen)),
+        t4_recall=correct / t4_same if t4_same else 0.0,
+        pooled_committed=len(chosen) + len(t3),
+        pooled_correct=correct + t3_correct,
+        pooled_canary_false=canary_false + t3_canary_false,
+        recognition_recall=(correct + t3_correct) / same_total if same_total else 0.0,
+    )
+
+
+def select_t4_match_accept(
+    *, asked: Sequence[Asked], t3: Sequence[Mapping[str, Any]], same_total: int
+) -> AtThreshold | None:
+    """The smallest qualifying ``t4_match_accept``, or ``None``.
+
+    Each distinct set of committed matches is evaluated at its lowest cutoff:
+    the lowest probability of any committed choice, then the next float above
+    each probability. The first that qualifies is the smallest threshold.
+    """
+    scores = sorted(
+        {item.answer.probability for item in asked if item.committed is not None}
+    )
+    cutoffs = scores[:1] + [math.nextafter(score, math.inf) for score in scores]
+    for cutoff in cutoffs:
+        found = at_threshold(
+            asked=asked, t3=t3, same_total=same_total, threshold=cutoff
+        )
+        if found.committed and found.qualifies:
+            return found
+    return None
+
+
+def analyze(
+    *, fixture: Sequence[Mapping[str, Any]], rows: Sequence[Mapping[str, Any]]
+) -> dict[str, Any]:
+    """Apply §3.4 to the labelled fixture and the run's answers."""
+    duplicates = duplicate_pair_ids(records=fixture)
+    if duplicates:
+        raise RecognitionRefusedError(f"duplicate case ids, first {duplicates[0]}")
+    stale = stale_cases(records=fixture)
+    if stale:
+        raise RecognitionRefusedError(
+            f"{len(stale)} case(s), first {stale[0]}, are not rendered by the "
+            "current recognition question"
+        )
+    answered = Counter(str(row["pair_id"]) for row in rows)
+    repeated = sorted(key for key, count in answered.items() if count > 1)
+    if repeated:
+        raise RecognitionRefusedError(f"{repeated[0]} was answered more than once")
+    by_id = {str(record["pair_id"]): record for record in fixture}
+    for row in rows:
+        record = by_id.get(str(row["pair_id"]))
+        if record is None or record["routing"] != "T4":
+            raise RecognitionRefusedError(f"{row['pair_id']} is not a T4 case")
+        if row["state_sha256"] != state_sha256(record["state"]):
+            raise RecognitionRefusedError(
+                f"{row['pair_id']} was asked on another state"
+            )
+        if row["question_version"] != RECOGNITION_QUESTION_VERSION:
+            raise RecognitionRefusedError(
+                f"{row['pair_id']} was asked with question {row['question_version']!r}"
+            )
+    for field in ("release", "served_model"):
+        found = sorted({str(row[field]) for row in rows})
+        if len(found) > 1:
+            raise RecognitionRefusedError(
+                f"answers come from several {field}s: {found}"
+            )
+    for row in rows:
+        if not served_by_release(
+            served_model=str(row["served_model"]), release=str(row["release"])
+        ):
+            raise RecognitionRefusedError(
+                f"{row['served_model']!r} did not serve the pinned release {row['release']!r}"
+            )
+    answers: dict[str, RecognitionAnswer] = {}
+    invalid = 0
+    for row in rows:
+        record = by_id[str(row["pair_id"])]
+        if "choice" not in row:
+            invalid += 1
+            continue
+        try:
+            answers[str(row["pair_id"])] = validate_recognition_answer(
+                answers={
+                    "recognition": {
+                        "choice": row["choice"],
+                        "probabilities": row["probabilities"],
+                    }
+                },
+                options=record["options"],
+            )
+        except ProviderInvalidResponseError:
+            invalid += 1
+    labelled = [r for r in fixture if r.get("label") in ("same", "different")]
+    t4_cases = [r for r in labelled if r["routing"] == "T4"]
+    asked = [
+        Asked(record=r, answer=answers[str(r["pair_id"])], handles=r["handles"])
+        for r in t4_cases
+        if str(r["pair_id"]) in answers
+    ]
+    t3 = [r for r in labelled if r["routing"] == "T3"]
+    same_total = sum(r["label"] == "same" for r in labelled)
+    counts = {
+        "cases": len(t4_cases),
+        "same": sum(r["label"] == "same" for r in t4_cases),
+        "different": sum(r["label"] == "different" for r in t4_cases),
+        "multi": sum(bool(r["multi"]) for r in t4_cases),
+    }
+    reasons = []
+    pending = sum(r.get("label") is None for r in fixture)
+    if pending:
+        reasons.append(f"{pending} case(s) are unlabelled or await adjudication")
+    for quota, minimum in QUOTAS.items():
+        if counts[quota] < minimum:
+            reasons.append(
+                f"{counts[quota]} labelled T4-reaching {quota} case(s); {minimum} needed"
+            )
+    if len(asked) < len(t4_cases):
+        reasons.append(
+            f"{len(t4_cases) - len(asked)} labelled T4 case(s) lack a valid answer"
+        )
+    report: dict[str, Any] = {
+        "release": rows[0]["release"] if rows else None,
+        "served_model": rows[0]["served_model"] if rows else None,
+        "rows": len(rows),
+        "invalid": invalid,
+        "served_as_requested": sum(
+            str(row["served_model"]) == f"typesafe/{row['release']}.0" for row in rows
+        ),
+        "routing": dict(
+            sorted(Counter(f"{r['routing']}|{r['label']}" for r in labelled).items())
+        ),
+        "labels": dict(sorted(Counter(str(r.get("label")) for r in fixture).items())),
+        "quotas": counts,
+        "provisional": bool(reasons),
+        "reasons": reasons,
+        "same_total": same_total,
+    }
+    if reasons:
+        return report
+    selected = select_t4_match_accept(asked=asked, t3=t3, same_total=same_total)
+    points: list[float] = sorted(
+        {*CURVE_POINTS, *([selected.threshold] if selected is not None else [])}
+    )
+    report.update(
+        {
+            "selected": selected,
+            "curve": [
+                at_threshold(asked=asked, t3=t3, same_total=same_total, threshold=p)
+                for p in points
+            ],
+            "by_class": _by_class(asked=asked, selected=selected),
+            "choices": dict(Counter(_choice_kind(item) for item in asked)),
+            "false_matches": [
+                {
+                    "pair_id": item.record["pair_id"],
+                    "label": item.record["label"],
+                    "canary": bool(item.record["canary"]),
+                    "probability": item.answer.probability,
+                }
+                for item in sorted(asked, key=lambda i: -i.answer.probability)
+                if item.committed is not None and not item.correct
+            ],
+        }
+    )
+    return report
+
+
+def _choice_kind(item: Asked) -> str:
+    kind = "candidate" if item.committed is not None else item.answer.choice
+    return f"{item.record['label']}|{kind}"
+
+
+def _by_class(
+    *, asked: Sequence[Asked], selected: AtThreshold | None
+) -> dict[str, dict[str, int]]:
+    """Per class and label: cases, committed and correct matches at the selection."""
+    threshold = selected.threshold if selected is not None else math.inf
+    table: dict[str, dict[str, int]] = {}
+    for item in asked:
+        key = f"{item.record['source']['class']}|{item.record['label']}"
+        row = table.setdefault(key, {"cases": 0, "committed": 0, "correct": 0})
+        row["cases"] += 1
+        if item.committed is not None and item.answer.probability >= threshold:
+            row["committed"] += 1
+            row["correct"] += item.correct
+    return dict(sorted(table.items()))
+
+
+def markdown(
+    *, report: Mapping[str, Any], fixture_sha256: str, answers_sha256: str
+) -> str:
+    """The ``benchmarks/d167.md`` results section for one calibration run."""
+    lines = [
+        f"### Calibration run, {date.today().isoformat()}",
+        "",
+        f"- Question version `{RECOGNITION_QUESTION_VERSION}`; TypeSafe direct "
+        f"route, release `{report['release']}`; served model: `{report['served_model']}` "
+        f"({report['served_as_requested']} of {report['rows']} rows name exactly the "
+        "requested wire id).",
+        f"- Fixture SHA-256 `{fixture_sha256}`; answers SHA-256 `{answers_sha256}`.",
+        f"- Labels: {report['labels']}. Routing of labelled cases: {report['routing']}.",
+        f"- Labelled T4-reaching cases: {report['quotas']} (quotas {QUOTAS}); "
+        f"invalid answers: {report['invalid']}.",
+    ]
+    if report["provisional"]:
+        lines += ["", "**Provisional.** No threshold is published:", ""]
+        lines += [f"- {reason}" for reason in report["reasons"]]
+        return "\n".join(lines) + "\n"
+    selected: AtThreshold | None = report["selected"]
+    lines += [""]
+    if selected is None:
+        lines.append(
+            "**No threshold qualifies**: no `t4_match_accept` reaches a Wilson 95 % "
+            "lower bound of 0.97 on committed T4 match precision with no hard-canary "
+            "false match. D167 does not ship on this record."
+        )
+    else:
+        lines.append(
+            f"**`t4_match_accept` = `{selected.threshold!r}`**: {selected.correct} of "
+            f"{selected.committed} committed T4 matches correct, Wilson 95 % lower "
+            f"bound {selected.lower_bound:.4f}, {selected.canary_false} hard-canary "
+            f"false matches; T4 recall {selected.t4_recall:.2%}. Whole cascade (T3 "
+            f"accepts and T4 matches): {selected.pooled_correct} of "
+            f"{selected.pooled_committed} correct "
+            f"(precision {_pct(selected.pooled_precision)}, floor {PRECISION_FLOOR:.0%}), "
+            f"{selected.pooled_canary_false} canary false merges; recognition recall "
+            f"{selected.recognition_recall:.2%} of {report['same_total']} `same` cases."
+        )
+    lines += [
+        "",
+        "| `t4_match_accept` | T4 committed | Correct | Wilson 95 % LB | Canary false "
+        "| T4 recall | Cascade precision | Recognition recall |",
+        "| ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |",
+    ]
+    for point in report["curve"]:
+        lines.append(
+            f"| `{point.threshold!r}` | {point.committed} | {point.correct} "
+            f"| {point.lower_bound:.4f} | {point.canary_false} | {point.t4_recall:.2%} "
+            f"| {_pct(point.pooled_precision)} | {point.recognition_recall:.2%} |"
+        )
+    lines += [
+        "",
+        "| Class and label | T4 cases | Committed | Correct |",
+        "| --- | ---: | ---: | ---: |",
+    ]
+    for key, row in report["by_class"].items():
+        lines.append(
+            f"| {key} | {row['cases']} | {row['committed']} | {row['correct']} |"
+        )
+    lines += ["", f"Choices by label: {report['choices']}."]
+    if report["false_matches"]:
+        lines += ["", "Wrong committed choices (any probability):", ""]
+        lines += [
+            f"- `{item['pair_id']}` ({item['label']}, canary {item['canary']}): "
+            f"p = {item['probability']}"
+            for item in report["false_matches"]
+        ]
+    return "\n".join(lines) + "\n"
+
+
+def _pct(value: float | None) -> str:
+    return "n/a" if value is None else f"{value:.2%}"

@@ -5,15 +5,24 @@ Subcommands: ``extract`` (one restored store), ``synthesize``, ``sample``,
 ``estimate``, ``run`` (paid; TypeSafe direct route only; needs
 ``--max-calls``),
 ``merge-labels`` and ``analyze``. Only ``run`` calls a provider.
+
+D167's recognition T4 calibration (``benchmarks/d167.md``) uses the same
+harness through the ``recognition-*`` subcommands: ``recognition-build``,
+``recognition-score`` (paid embeddings: production's T3), ``recognition-packets``,
+``recognition-merge-labels``, ``recognition-estimate``, ``recognition-run``
+(paid; TypeSafe direct route only; needs ``--max-calls``) and
+``recognition-analyze``.
 """
 
 import argparse
+from decimal import Decimal
 import hashlib
 import json
 from pathlib import Path
 from typing import Any
 from uuid import UUID
 
+from benchmarks.d166_calibration import recognition
 from benchmarks.d166_calibration.analyze import AnalysisRefusedError
 from benchmarks.d166_calibration.analyze import analyze
 from benchmarks.d166_calibration.analyze import markdown
@@ -24,6 +33,8 @@ from benchmarks.d166_calibration.fixture import read_jsonl
 from benchmarks.d166_calibration.fixture import sample
 from benchmarks.d166_calibration.fixture import sample_report
 from benchmarks.d166_calibration.fixture import write_jsonl
+from benchmarks.d166_calibration.recognition_cases import real_cases
+from benchmarks.d166_calibration.recognition_cases import synthetic_cases
 from benchmarks.d166_calibration.run import check_endpoint
 from benchmarks.d166_calibration.run import check_run
 from benchmarks.d166_calibration.run import PAID_ROUTE
@@ -84,7 +95,45 @@ def main() -> None:
     command.add_argument("--fixture", type=Path, default=FIXTURE)
     command.add_argument("--answers", required=True, type=Path)
 
+    command = commands.add_parser("recognition-build", help="D167 cases; no calls")
+    command.add_argument("--d166-fixture", type=Path, default=FIXTURE)
+    command.add_argument("--out", type=Path, required=True)
+
+    command = commands.add_parser(
+        "recognition-score", help="paid embeddings: production's T3 and routing"
+    )
+    command.add_argument("--fixture", type=Path, required=True)
+    command.add_argument("--out", type=Path, required=True)
+
+    command = commands.add_parser("recognition-packets", help="real-case packets")
+    command.add_argument("--fixture", type=Path, default=recognition.FIXTURE)
+    command.add_argument("--out", type=Path, required=True)
+
+    command = commands.add_parser("recognition-merge-labels", help="fold votes in")
+    command.add_argument("--fixture", type=Path, default=recognition.FIXTURE)
+    command.add_argument("--labels", required=True, nargs=2, type=Path)
+    command.add_argument("--adjudication", type=Path)
+    command.add_argument("--cross-check", type=Path)
+    command.add_argument("--out", type=Path, default=recognition.FIXTURE)
+
+    command = commands.add_parser("recognition-estimate", help="T4 calls; no calls")
+    command.add_argument("--fixture", type=Path, default=recognition.FIXTURE)
+    command.add_argument("--release", default="jev-1.14")
+
+    command = commands.add_parser("recognition-run", help="paid: one Jev T4 per case")
+    command.add_argument("--fixture", type=Path, default=recognition.FIXTURE)
+    command.add_argument("--answers", required=True, type=Path)
+    command.add_argument("--release", default="jev-1.14")
+    command.add_argument("--max-calls", type=int)
+
+    command = commands.add_parser("recognition-analyze", help="t4_match_accept")
+    command.add_argument("--fixture", type=Path, default=recognition.FIXTURE)
+    command.add_argument("--answers", required=True, type=Path)
+
     args = parser.parse_args()
+    if args.command.startswith("recognition-"):
+        _recognition(args)
+        return
     report: Any
     if args.command == "extract":
         report = _extract(args)
@@ -176,6 +225,140 @@ def _run(args: argparse.Namespace) -> dict[str, Any]:
         client = TypeSafeSystemOneClient(settings=settings)
         try:
             return run(
+                records=records,
+                client=client,
+                route=settings.route,
+                release=args.release,
+                max_calls=args.max_calls,
+                answers_path=args.answers,
+            )
+        finally:
+            client.close()
+    except RunRefusedError as error:
+        raise SystemExit(f"refusing the paid run: {error}") from error
+
+
+def _recognition(args: argparse.Namespace) -> None:
+    """The D167 subcommands; each prints a JSON report or the markdown."""
+    report: Any
+    if args.command == "recognition-build":
+        d166 = read_jsonl(path=args.d166_fixture)
+        records = [*real_cases(d166=d166), *synthetic_cases()]
+        write_jsonl(path=args.out, records=records)
+        report = {"cases": len(records), "by_class": _classes(records)}
+    elif args.command == "recognition-score":
+        report = _recognition_score(args)
+    elif args.command == "recognition-packets":
+        rows = recognition.packets(records=read_jsonl(path=args.fixture))
+        write_jsonl(path=args.out, records=rows)
+        report = {"packets": len(rows)}
+    elif args.command == "recognition-merge-labels":
+        merged, report = merge_labels(
+            fixture=read_jsonl(path=args.fixture),
+            labellers=[read_jsonl(path=path) for path in args.labels],
+            adjudication=read_jsonl(path=args.adjudication)
+            if args.adjudication
+            else [],
+            cross_check=read_jsonl(path=args.cross_check) if args.cross_check else [],
+            allowed_states=recognition.labelling_states,
+        )
+        write_jsonl(path=args.out, records=merged)
+    elif args.command == "recognition-estimate":
+        report = recognition.estimate(
+            records=read_jsonl(path=args.fixture),
+            model=wire_model(release=args.release, route=PAID_ROUTE),
+        )
+    elif args.command == "recognition-run":
+        report = _recognition_run(args)
+    else:
+        try:
+            result = recognition.analyze(
+                fixture=read_jsonl(path=args.fixture),
+                rows=read_jsonl(path=args.answers),
+            )
+        except recognition.RecognitionRefusedError as error:
+            raise SystemExit(f"refusing the analysis: {error}") from error
+        print(
+            recognition.markdown(
+                report=result,
+                fixture_sha256=_sha256(args.fixture),
+                answers_sha256=_sha256(args.answers),
+            )
+        )
+        return
+    print(json.dumps(report, indent=2, sort_keys=True))
+
+
+def _classes(records: list[dict[str, Any]]) -> dict[str, int]:
+    found: dict[str, int] = {}
+    for record in records:
+        key = f"{record['source']['class']}|{record['expected']}"
+        found[key] = found.get(key, 0) + 1
+    return dict(sorted(found.items()))
+
+
+def _recognition_score(args: argparse.Namespace) -> dict[str, Any]:
+    """Embed with the deployment's embedding model over OpenRouter (T3)."""
+    from rememberstack.adapters.openrouter import (
+        OpenRouterModelProvider,  # noqa: PLC0415
+    )
+    from rememberstack.adapters.openrouter import OpenRouterSettings  # noqa: PLC0415
+    from rememberstack.model import EmbeddingRequest  # noqa: PLC0415
+    from rememberstack.ports.p1_index import P1_VECTOR_DIMENSIONS  # noqa: PLC0415
+    from rememberstack.workers.p1 import P1Settings  # noqa: PLC0415
+
+    model = P1Settings.model_validate({}).embedding_model
+    provider = OpenRouterModelProvider(settings=OpenRouterSettings())  # pyright: ignore[reportCallIssue]
+    spent: list[str] = []
+
+    def embed(texts: Any) -> Any:
+        response = provider.embed(
+            request=EmbeddingRequest(
+                model=model, texts=tuple(texts), dimensions=P1_VECTOR_DIMENSIONS
+            )
+        )
+        spent.append(str(response.usage.cost_usd))
+        return response.vectors
+
+    records = recognition.score(
+        records=read_jsonl(path=args.fixture), embed=embed, model=model
+    )
+    write_jsonl(path=args.out, records=records)
+    return {
+        "cases": len(records),
+        "embedding_model": model,
+        "embedding_calls": len(spent),
+        "embedding_usd": str(sum((Decimal(value) for value in spent), Decimal(0))),
+        "routing": _routing(records),
+    }
+
+
+def _routing(records: list[dict[str, Any]]) -> dict[str, int]:
+    found: dict[str, int] = {}
+    for record in records:
+        key = f"{record['routing']}|{record['expected']}"
+        found[key] = found.get(key, 0) + 1
+    return dict(sorted(found.items()))
+
+
+def _recognition_run(args: argparse.Namespace) -> dict[str, Any]:
+    """Ask through the deployment's primary Jev client on the direct route."""
+    from rememberstack.adapters.typesafe import TypeSafeSettings  # noqa: PLC0415
+    from rememberstack.adapters.typesafe import TypeSafeSystemOneClient  # noqa: PLC0415
+
+    settings = TypeSafeSettings()
+    records = read_jsonl(path=args.fixture)
+    try:
+        check_endpoint(base_url=settings.base_url)
+        recognition.check_run(
+            records=records,
+            route=settings.route,
+            release=args.release,
+            max_calls=args.max_calls,
+        )
+        client = TypeSafeSystemOneClient(settings=settings)
+        try:
+            return recognition.run(
                 records=records,
                 client=client,
                 route=settings.route,
