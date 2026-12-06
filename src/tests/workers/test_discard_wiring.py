@@ -16,6 +16,8 @@ import pytest
 
 from rememberstack.model import ClaimedWork
 from rememberstack.model import ExpiredLease
+from rememberstack.model import NonRetryableHandlerError
+from rememberstack.model import ObjectStoreUnavailableError
 from rememberstack.model import PipelineStage
 from rememberstack.model import ProcessingTarget
 from rememberstack.model import QueueRoute
@@ -27,6 +29,7 @@ from rememberstack.spine.work_ledger import WorkLedger
 from rememberstack.workers.base import HandlerRegistry
 from rememberstack.workers.base import Worker
 from rememberstack.workers.discard import DiscardObjectHandler
+from rememberstack.workers.discard import PERMANENT_FAILURE_ATTEMPTS
 
 _OWNER = "6a3f0c2e-0000-4000-8000-000000000001"
 _HASH = "ab" * 32
@@ -105,10 +108,13 @@ class _Ledger:
 
     def __init__(self) -> None:
         self.error: str | None = None
+        self.failed: dict[str, object] = {}
 
     def fail(self, **kwargs: object) -> datetime | None:
         self.error = cast(str, kwargs["error"])
-        return datetime(2026, 12, 1, tzinfo=UTC)
+        self.failed = kwargs
+        # The real ledger dead-letters a non-retryable failure (returns None).
+        return datetime(2026, 12, 1, tzinfo=UTC) if kwargs["retryable"] else None
 
     def reap_expired_leases(self, **_: object) -> tuple[ExpiredLease, ...]:
         return ()
@@ -185,3 +191,124 @@ def test_a_kept_key_is_never_deleted_and_is_reported_without_the_key(
     assert record.__dict__["error_code"] == "discard_object_key_kept"
     assert record.__dict__["processing_id"] == str(work.processing_id)
     assert "privateextension" not in caplog.text
+
+
+class _UnkeptCatalog:
+    def __init__(self) -> None:
+        self.cleared: list[UUID] = []
+
+    def raw_object_registered(self, *, deployment_id: UUID, key: str) -> bool:
+        return False
+
+    def clear_discard_key(self, *, processing_id: UUID) -> None:
+        self.cleared.append(processing_id)
+
+
+class _RefusingStore:
+    """A raw store whose delete fails the same way on every attempt."""
+
+    def __init__(self, error: Exception) -> None:
+        self.error = error
+        self.calls = 0
+
+    def purge_objects(self, **_: object) -> int:
+        self.calls += 1
+        raise self.error
+
+
+def _discard_work(*, attempt: int) -> ClaimedWork:
+    return ClaimedWork(
+        processing_id=uuid4(),
+        deployment_id=UUID(int=1),
+        target_kind=ProcessingTarget.RAW_OBJECT,
+        target_id=uuid4(),
+        stage=PipelineStage.DISCARD_OBJECT,
+        component_version="discard-v1/x",
+        content_hash="",
+        lane=None,
+        attempt=attempt,
+        payload={"key": f"{_OWNER}/{_HASH}/original.privateextension"},
+    )
+
+
+def _denied() -> PermissionError:
+    return PermissionError("DeleteObjectVersion denied for original.privateextension")
+
+
+def _outage() -> ObjectStoreUnavailableError:
+    return ObjectStoreUnavailableError(
+        operation="DeleteObjects",
+        cause_type="ClientError",
+        provider_code="SlowDown",
+        provider_status_code=503,
+    )
+
+
+def test_a_permanent_discard_failure_is_retried_before_its_third_attempt() -> None:
+    """The first attempts keep the ordinary retry; the key stays on the item."""
+    assert PERMANENT_FAILURE_ATTEMPTS == 3
+    catalog = _UnkeptCatalog()
+    for attempt in range(1, PERMANENT_FAILURE_ATTEMPTS):
+        handler = DiscardObjectHandler(
+            catalog=cast(Any, catalog), raw_store=cast(Any, _RefusingStore(_denied()))
+        )
+        with pytest.raises(PermissionError):
+            handler.handle(work=_discard_work(attempt=attempt), meter=MagicMock())
+    assert catalog.cleared == []
+
+
+@pytest.mark.parametrize("attempt", [PERMANENT_FAILURE_ATTEMPTS, 40])
+def test_a_permanent_discard_failure_dead_letters_from_its_third_attempt(
+    attempt: int, caplog: pytest.LogCaptureFixture
+) -> None:
+    """The owner's rule: no weeks of once-a-minute retries for a refused delete.
+
+    The worker dead-letters it and records only exception classes; the key
+    stays on the item for a forget or an operator replay.
+    """
+    catalog = _UnkeptCatalog()
+    handler = DiscardObjectHandler(
+        catalog=cast(Any, catalog), raw_store=cast(Any, _RefusingStore(_denied()))
+    )
+    with pytest.raises(NonRetryableHandlerError) as caught:
+        handler.handle(work=_discard_work(attempt=attempt), meter=MagicMock())
+    assert isinstance(caught.value.__cause__, PermissionError)
+    assert catalog.cleared == []
+
+    registry = HandlerRegistry()
+    registry.register(stage=PipelineStage.DISCARD_OBJECT, handler=handler)
+    ledger = _Ledger()
+    worker = Worker(ledger=cast(WorkLedger, ledger), registry=registry)
+    with caplog.at_level("WARNING", logger="rememberstack"):
+        result = worker.run_claimed(
+            claimed=_discard_work(attempt=attempt), started_ns=0
+        )
+    assert result.outcome is RunResultOutcome.DEAD_LETTERED
+    assert ledger.failed["retryable"] is False
+    assert ledger.error == (
+        'NonRetryableHandlerError: {"cause_type": "PermissionError"}'
+    )
+    assert "privateextension" not in caplog.text
+    (record,) = caplog.records
+    assert record.levelname == "ERROR"
+    assert record.__dict__["error_code"] == "worker_item_failed"
+
+
+@pytest.mark.parametrize("attempt", [1, PERMANENT_FAILURE_ATTEMPTS, 400])
+def test_an_outage_keeps_its_dependency_backoff_on_every_attempt(attempt: int) -> None:
+    """An outage never dead-letters a discard: it only delays the delete."""
+    handler = DiscardObjectHandler(
+        catalog=cast(Any, _UnkeptCatalog()),
+        raw_store=cast(Any, _RefusingStore(_outage())),
+    )
+    with pytest.raises(ObjectStoreUnavailableError):
+        handler.handle(work=_discard_work(attempt=attempt), meter=MagicMock())
+
+    registry = HandlerRegistry()
+    registry.register(stage=PipelineStage.DISCARD_OBJECT, handler=handler)
+    ledger = _Ledger()
+    worker = Worker(ledger=cast(WorkLedger, ledger), registry=registry)
+    result = worker.run_claimed(claimed=_discard_work(attempt=attempt), started_ns=0)
+    assert result.outcome is RunResultOutcome.RETRY_SCHEDULED
+    assert ledger.failed["retryable"] is True
+    assert ledger.failed["dependency_unavailable"] is True

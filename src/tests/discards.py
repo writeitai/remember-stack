@@ -65,3 +65,14 @@ def defer_discards(*, engine: Engine) -> None:
                 " WHERE stage = 'discard_object' AND status = 'pending'"
             )
         )
+
+
+def wake_discards(*, engine: Engine) -> None:
+    """Make every retrying item due now, as its backoff running out would."""
+    with engine.begin() as connection:
+        connection.execute(
+            text(
+                "UPDATE processing_state SET not_before = now()"
+                " WHERE stage = 'discard_object' AND status = 'failed'"
+            )
+        )

@@ -58,6 +58,8 @@ from rememberstack.workers import UploadIngestor
 from tests.database_reset import reset_database
 from tests.discards import defer_discards
 from tests.discards import discard_items
+from tests.discards import run_discards
+from tests.discards import wake_discards
 
 _ROOT = Path(__file__).resolve().parents[3]
 _DEPLOYMENT_ID = UUID("59300000-0000-0000-0000-000000000001")
@@ -615,6 +617,63 @@ def test_a_forget_purges_abandoned_uploads_and_refused_drafts(rig: _Rig) -> None
         with pytest.raises(FileNotFoundError):
             rig.raw.read_bytes(key=key)
     assert [key for _, _, key in discard_items(engine=rig.engine)] == [None, None]
+
+
+def test_a_refused_discard_dead_letters_and_a_forget_still_purges_it(
+    rig: _Rig, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """D165: a permanent delete failure dead-letters on the third attempt.
+
+    It is not retried for weeks. The dead-lettered item keeps its key and
+    records only exception classes, and a forget still purges its bytes.
+    """
+    seeded = rig.watched(_A)
+    abandoned = ObjectKey("uploads/abandoned-plan-0000000002")
+    rig.raw.write_bytes(key=abandoned, content=_B, storage_class="hot")
+    assert rig.ingestor.discard_unregistered(
+        deployment_id=_DEPLOYMENT_ID, key=abandoned
+    )
+
+    def denied(**_: object) -> int:
+        raise ClientError(
+            {
+                "Error": {
+                    "Code": "AccessDenied",
+                    "Message": f"cannot delete {abandoned.root}",
+                },
+                "ResponseMetadata": {"HTTPStatusCode": 403},
+            },
+            "DeleteObjects",
+        )
+
+    outcomes: list[RunResultOutcome] = []
+    with monkeypatch.context() as patch:
+        patch.setattr(rig.raw, "purge_objects", denied)
+        for _ in range(4):
+            outcomes += run_discards(
+                engine=rig.engine, raw_store=rig.raw, deployment_id=_DEPLOYMENT_ID
+            )
+            wake_discards(engine=rig.engine)
+    assert outcomes == [
+        RunResultOutcome.RETRY_SCHEDULED,
+        RunResultOutcome.RETRY_SCHEDULED,
+        RunResultOutcome.DEAD_LETTERED,
+    ]
+    assert discard_items(engine=rig.engine) == [("dead_letter", "", abandoned.root)]
+    with rig.engine.connect() as connection:
+        last_error = connection.execute(
+            text(
+                "SELECT last_error FROM processing_state WHERE stage = 'discard_object'"
+            )
+        ).scalar_one()
+    assert last_error == 'NonRetryableHandlerError: {"cause_type": "ClientError"}'
+    assert rig.raw.read_bytes(key=abandoned) == _B
+
+    rig.forget(seeded.doc_id)
+    rig.settle()
+    with pytest.raises(FileNotFoundError):
+        rig.raw.read_bytes(key=abandoned)
+    assert discard_items(engine=rig.engine) == [("succeeded", "", None)]
 
 
 @pytest.mark.parametrize("transient", [False, True], ids=["permanent", "transient"])

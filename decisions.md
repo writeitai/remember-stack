@@ -9170,7 +9170,10 @@ amendment.
 > the content. An object that registration finds redundant, or that a refusal leaves behind (at
 > registration, or an `ingest_stored` refusal before it), gets a new `discard_object` work-ledger
 > item committed in the transaction that decided it; the worker purges the key with dependency
-> backoff and no practical attempt cap, then clears the key from the item. Under a
+> backoff and no practical attempt cap, then clears the key from the item. A failure that is not a
+> dependency outage (a refused permission, say) is permanent: from the item's third attempt it
+> dead-letters the item, which keeps its key for forget sweeps and an operator replay (owner
+> decision, 2026-12-06). Under a
 > transaction-scoped advisory lock on the key, an item is recorded only for a key no content keeps,
 > and a key with an item is never made a kept object: a byte ingest then writes a fresh key, and
 > `ingest_stored` of such a key is refused unless its content is kept elsewhere. Forget sweeps purge

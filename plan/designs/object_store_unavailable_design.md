@@ -235,7 +235,12 @@ is keyed by a forget record. The ledger does the rest: the item commits with the
 decided it, is woken on commit (a host that delivers work by push announces the request's new work
 even when the route then raises a refusal), claimed under a lease and retried; an object-store
 outage takes §5's dependency backoff, and there is no practical attempt cap (as for forget), so an
-outage delays the delete but never drops it. Every recording inserts a new item (its component
+outage delays the delete but never drops it. Any other failure (one the worker does not classify
+as a dependency outage, such as a refused `DeleteObjectVersion` permission) is permanent: it takes
+the ordinary retry backoff and, from the item's third attempt (attempts during an outage count
+too), dead-letters the item with the item's one ERROR, instead of a WARNING a minute for weeks
+(owner decision, 2026-12-06). A dead-lettered item keeps its key: §6.4's forget sweeps purge it as
+they do every unfinished item, and an operator can replay it once the store is fixed. Every recording inserts a new item (its component
 version carries a fresh ID, so a key discarded again after an earlier item finished is deleted
 again) and supersedes an item for the same key still waiting to run (marks it succeeded with its key
 cleared), so at most one item waits per key, and a forget that read the old item cannot finish the
@@ -291,7 +296,7 @@ Consequences:
 
 ### 6.4 Forget
 
-Each forget sweep (D159 §3.3) reads the unfinished (not yet succeeded) discard items whose content
+Each forget sweep (D159 §3.3) reads the unfinished (not yet succeeded, so dead-lettered too) discard items whose content
 hash is one of the record's or unknown, or whose key is under the forgotten document's prefix, and
 purges those exact keys with the document's objects. Because a key with an item is never kept,
 purging it needs no check, and the keys are never written to the record. After the purge the sweep

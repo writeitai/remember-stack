@@ -33,7 +33,9 @@ DISCARD_COMPONENT_VERSION: Final = "discard-v1"
 """Every item's component version starts with this, followed by a fresh ID."""
 
 DISCARD_MAX_ATTEMPTS: Final = 32_767
-"""No practical attempt cap: an outage delays a discard but never drops it."""
+"""No practical attempt cap: an outage delays a discard but never drops it.
+
+A permanent failure dead-letters the item sooner (``workers.discard``)."""
 
 UNKNOWN_CONTENT_HASH: Final = ""
 """The content hash of an item recorded without reading the object."""
