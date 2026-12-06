@@ -21,9 +21,9 @@ behavior. The public provider contract contains only issuer metadata,
 ResolvedProject and an object-shaped whoami response. The named remember.dev
 account methods cover organisation, billing, spend, quote, mount, Project and
 key operations. They use the signed-key issuer's endpoint and preserve its
-JSON fields. Project creation and
-activation expose the issuer's payment fields through `ProjectActivationResult`,
-with optional `checkout` and support for issuer-specific fields in the JSON.
+JSON fields. Project creation returns `ProjectCreateResult` with the
+issuer's Project metadata. `requestProjectProvisioning` requests setup for
+an existing Project against its organisation's funded wallet.
 
 The package includes the `remember` executable. The CLI entry point uses
 the same memory and account SDK, with interactive login and credential writes

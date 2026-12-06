@@ -83,18 +83,17 @@ def test_only_the_gated_e0_methods_create_document_versions() -> None:
     Checking the enclosing scope, not just the file, is the point: a second
     call inside `e0.py` but outside `ingest`/`ingest_observed`/`ingest_stored` would skip
     the D159 re-ingest guard and route configuration wiring. ``ingest`` and
-    ``ingest_observed`` register through ``_register``, which removes the
-    original a forget refused at registration; ``_register`` itself is called
-    only from those two. If this fails, route the new caller through the
+    ``ingest_observed`` register through ``_store_and_register``, which writes
+    the original only when needed (D165); it is called only from those two. If this fails, route the new caller through the
     ingestor rather than widening this audit.
     """
     assert _record_upload_callers() == Counter(
         {
-            ("e0", ("UploadIngestor", "_register")): 1,
+            ("e0", ("UploadIngestor", "_store_and_register")): 1,
             ("e0", ("UploadIngestor", "ingest_stored")): 1,
         }
     )
-    assert _method_callers(name="_register") == Counter(
+    assert _method_callers(name="_store_and_register") == Counter(
         {
             ("e0", ("UploadIngestor", method)): 1
             for method in _GATED_METHODS - {"ingest_stored"}

@@ -229,6 +229,7 @@ EXPECTED_INDEXES: Final = (
     "ix_claims_doc",
     "ix_claims_flagged",
     "ix_claims_valid_window",
+    "ix_content_objects_raw_uri",
     "ix_cost_budget_window",
     "ix_cost_export",
     "ix_crossrefs_from",
@@ -294,6 +295,7 @@ EXPECTED_INDEXES: Final = (
     "ix_observations_profile_salience_v2",
     "ix_obsevidence_claim",
     "ix_predicates_other",
+    "ix_procstate_discard_pending",
     "ix_procstate_dlq",
     "ix_procstate_due",
     "ix_procstate_running_lease",
@@ -358,6 +360,7 @@ UNLANED_STAGES: Final = frozenset(
         "publish_corpus",
         "reconcile_corpus",
         "converge_identities",
+        "discard_object",
     }
 )
 """Scheduled aggregate and deployment-orchestration stages whose route is unlaned.
@@ -439,6 +442,7 @@ DECISION_OBJECTS: Final = {
         "ix_relations_profile_subject_salience_v2",
         "ix_relations_profile_object_salience_v2",
     ),
+    "D165": ("ix_content_objects_raw_uri", "ix_procstate_discard_pending"),
     "D79": ("document_structure_generations", "document_skeleton_checks"),
     "D91": (
         "surface_cost_ledger",

@@ -87,9 +87,36 @@ def cloud_account_cases() -> list[tuple[str, dict[str, Any], Any, int, str]]:
         "recommended_credits": 50,
         "suggested_credits": [10, 50, 100],
     }
+    project = {
+        "id": PROJECT_ID,
+        "org_id": ORG_ID,
+        "kind": "STANDARD",
+        "slug": "research",
+        "name": "Research",
+        "created_at": STAMP,
+        "monthly_subcap_credits": "25.00",
+    }
     mount_args = {"project_id": PROJECT_ID, "idempotency_key": "mount-attempt"}
 
     return [
+        (
+            "create_project",
+            {
+                "name": "Research",
+                "monthly_subcap_credits": "25.00",
+                "idempotency_key": "metadata-attempt",
+            },
+            {"project": project},
+            200,
+            "projects create --name Research --monthly-cap 25.00 --idempotency-key metadata-attempt",
+        ),
+        (
+            "request_project_provisioning",
+            {"project_id": PROJECT_ID, "idempotency_key": "setup-attempt"},
+            {"deployment_id": DEPLOYMENT_ID, "request_id": RECORD_ID},
+            202,
+            f"projects provision {PROJECT_ID} --idempotency-key setup-attempt",
+        ),
         (
             "get_organisation",
             {},
