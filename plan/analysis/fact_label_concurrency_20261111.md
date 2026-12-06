@@ -53,10 +53,10 @@ the current pass only processes the IDs it reserved. Retain profile refresh
 for the original work scope even when no fact vector remains to embed, so a
 retry can finish a failed profile projection without re-embedding facts.
 
-*Superseded in part, 2026-12-06.* Profile contention no longer fails the stage,
-so it no longer causes that retry. Under sustained contention the retries
-dead-lettered label rows on 0.22.18. The stage now leaves the profile
-fail-closed and completes, as E3 does
+*Superseded in part, 2026-12-06.* Under sustained contention these retries
+dead-lettered label rows on 0.22.18. Profile contention now fails the stage
+only for a busy lock on a single-fact repair, which kept its stored profile.
+Otherwise the stage leaves the profile fail-closed and completes, as E3 does
 ([P1 §7.1](../designs/postgres_p1_search_projection_design.md#71-concurrent-fact-labeling-and-embedding)).
 
 Release all attempted keys on failure, including partial acquisition; a

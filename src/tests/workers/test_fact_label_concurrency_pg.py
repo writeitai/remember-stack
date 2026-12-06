@@ -36,6 +36,7 @@ from rememberstack.model import ProcessingLane
 from rememberstack.model import ProcessingTarget
 from rememberstack.model import RunResultOutcome
 from rememberstack.ports.cost_meter import CostMeterPort
+from rememberstack.ports.profile_refresher import ProfileLockBusyError
 from rememberstack.ports.profile_refresher import ProfileRefreshContendedError
 from rememberstack.spine import DeploymentBootstrapper
 from rememberstack.spine import EntityProfileRefresher
@@ -497,6 +498,11 @@ def test_contended_profile_refresh_completes_the_label_row(
             text("SELECT subject_entity_id FROM observations WHERE observation_id=:id"),
             {"id": seeded.observation},
         ).scalar_one()
+        connection.execute(  # an earlier, now stale profile of the subject
+            text("""UPDATE entities SET profile_summary='Aster: stale',
+                embedding_text_hash='stale' WHERE entity_id=:id"""),
+            {"id": subject},
+        )
     edits = count(1)
 
     def concurrent_writer(request: EmbeddingRequest) -> None:
@@ -534,6 +540,7 @@ def test_contended_profile_refresh_completes_the_label_row(
         settings=WorkLedgerSettings(retry_backoff_base_s=0.0, retry_backoff_max_s=0.0),
     )
     document = seeded.documents[0]
+    max_attempts = 3
     ledger.enqueue(
         work=EnqueueWork(
             deployment_id=_DEPLOYMENT,
@@ -548,11 +555,12 @@ def test_contended_profile_refresh_completes_the_label_row(
                 "representation_id": str(document.representation_id),
                 "doc_id": str(document.doc_id),
             },
+            max_attempts=max_attempts,
         )
     )
     worker = Worker(ledger=ledger, registry=registry)
     outcomes: list[RunResultOutcome] = []
-    for _ in range(PROFILE_REFRESH_MAX_ATTEMPTS + 1):  # enough to dead-letter
+    for _ in range(max_attempts + 1):  # enough to dead-letter a failing row
         result = worker.run_one(
             deployment_id=_DEPLOYMENT,
             stage=PipelineStage.LABEL_RELATION,
@@ -581,14 +589,88 @@ def test_contended_profile_refresh_completes_the_label_row(
         published = {
             UUID(str(entity_id)): bool(has_profile)
             for entity_id, has_profile in connection.execute(
-                text("""SELECT entity_id, embedding IS NOT NULL FROM entities
-                    WHERE deployment_id=:dep"""),
+                text("""SELECT entity_id,
+                    num_nonnulls(profile_summary, embedding, embedding_text_hash) = 3
+                    FROM entities WHERE deployment_id=:dep"""),
                 {"dep": _DEPLOYMENT},
             ).all()
         }
+        subject_cleared = connection.execute(
+            text("""SELECT num_nonnulls(profile_summary, embedding,
+                embedding_text_hash) = 0 FROM entities WHERE entity_id=:id"""),
+            {"id": subject},
+        ).scalar_one()
     assert (row["status"], row["attempts"]) == ("succeeded", 1)
-    assert published.pop(UUID(str(subject))) is False
+    assert subject_cleared is True  # the stale profile is fail-closed
+    del published[UUID(str(subject))]
     assert set(published.values()) == {True}
+
+
+@pytest.mark.parametrize(
+    ("kind", "error", "retries"),
+    [
+        (ProcessingTarget.DOCUMENT, ProfileLockBusyError, False),
+        (ProcessingTarget.RELATION, ProfileRefreshContendedError, False),
+        (ProcessingTarget.RELATION, ProfileLockBusyError, True),
+    ],
+)
+def test_only_a_single_fact_repair_retries_a_busy_profile_lock(
+    database_engine: Engine,
+    seeded: _Seed,
+    kind: ProcessingTarget,
+    error: type[ProfileRefreshContendedError],
+    retries: bool,
+) -> None:
+    """A kept profile must not stay stale behind a busy lock.
+
+    A single-fact repair (the D140 window-review form) kept the stored
+    profiles, so a busy lock fails the attempt and the row retries. Exhaustion
+    has cleared every stale profile, and a document's fact applications
+    cleared theirs when written, so those complete. Fact vectors are durable
+    either way.
+    """
+
+    class Contended(RecordingProfileRefresher):
+        """Record the refresh, then report the contention under test."""
+
+        def refresh_for_facts(
+            self,
+            *,
+            deployment_id: UUID,
+            relation_ids: tuple[UUID, ...],
+            observation_ids: tuple[UUID, ...],
+            meter: CostMeterPort | None = None,
+            call_key: str = "refresh_profile",
+        ) -> None:
+            """Contend on every refresh."""
+            super().refresh_for_facts(
+                deployment_id=deployment_id,
+                relation_ids=relation_ids,
+                observation_ids=observation_ids,
+                meter=meter,
+                call_key=call_key,
+            )
+            raise error("entity profile lock remained busy: test")
+
+    refresher = Contended()
+    handler = _handler(
+        engine=database_engine, provider=_Provider(), refresher=refresher
+    )
+    target = (
+        seeded.documents[0].doc_id
+        if kind is ProcessingTarget.DOCUMENT
+        else seeded.relations[0]
+    )
+    job = _work(kind=kind, target_id=target)
+    if retries:
+        with pytest.raises(ProfileLockBusyError):
+            handler.handle(work=job, meter=NoopCostMeter())
+    else:
+        handler.handle(work=job, meter=NoopCostMeter())
+    assert len(refresher.fact_refreshes) == 1
+    assert _embedded_count(engine=database_engine) == (
+        3 if kind is ProcessingTarget.DOCUMENT else 1
+    )
 
 
 def _wait_for_advisory_wait(*, engine: Engine, application_name: str) -> None:

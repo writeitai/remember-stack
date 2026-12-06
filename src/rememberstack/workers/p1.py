@@ -157,7 +157,8 @@ class LabelFactsHandler:
     attestation is the durable checkpoint written by the index adapter. The
     entity-profile refresh that follows treats contention as E3 does
     (:func:`run_profile_refresh`): the profile stays fail-closed and the stage
-    completes.
+    completes. A single-fact repair kept its stored profiles, so it retries a
+    busy profile lock instead.
     """
 
     def __init__(
@@ -295,6 +296,10 @@ class LabelFactsHandler:
                         call_key=profile_call_key,
                     ),
                     call_key=profile_call_key,
+                    # A single-fact repair (the D140 window-review form) kept
+                    # the stored profiles.
+                    profiles_kept=work.target_kind
+                    in (ProcessingTarget.RELATION, ProcessingTarget.OBSERVATION),
                 )
         return HandlerOutcome()
 

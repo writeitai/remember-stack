@@ -6,12 +6,15 @@ import inspect
 from uuid import UUID
 from uuid import uuid4
 
+import pytest
+
 from rememberstack.adapters.testing import NoopCostMeter
 from rememberstack.adapters.testing import RecordingProfileRefresher
 from rememberstack.model import ClaimedWork
 from rememberstack.model import PipelineStage
 from rememberstack.model import ProcessingLane
 from rememberstack.model import ProcessingTarget
+from rememberstack.ports.profile_refresher import ProfileLockBusyError
 from rememberstack.ports.profile_refresher import ProfileRefreshContendedError
 from rememberstack.spine import work_ledger
 from rememberstack.workers import AdjudicateSupersessionHandler
@@ -112,6 +115,21 @@ def test_profile_contention_does_not_fail_paid_e3_work() -> None:
     run_profile_refresh(action=contend, call_key="profile:test")
 
     assert calls == 1
+
+
+def test_only_a_kept_profile_retries_a_busy_lock() -> None:
+    """Exhaustion always completes; a busy lock re-raises only for kept profiles."""
+
+    def busy() -> None:
+        raise ProfileLockBusyError("entity profile lock remained busy: key")
+
+    def exhausted() -> None:
+        raise ProfileRefreshContendedError("changed during 3 refresh attempts")
+
+    run_profile_refresh(action=busy, call_key="profile:test")
+    run_profile_refresh(action=exhausted, call_key="profile:test", profiles_kept=True)
+    with pytest.raises(ProfileLockBusyError):
+        run_profile_refresh(action=busy, call_key="profile:test", profiles_kept=True)
 
 
 def test_entity_obs_flush_barrier_fields() -> None:

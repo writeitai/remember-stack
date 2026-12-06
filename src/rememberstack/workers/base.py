@@ -52,6 +52,7 @@ from rememberstack.model.object_store import object_store_outage_metadata
 from rememberstack.model.provider_cost import bind_provider_dispatch
 from rememberstack.model.provider_cost import ProviderDispatchScope
 from rememberstack.ports.cost_meter import CostMeterPort
+from rememberstack.ports.profile_refresher import ProfileLockBusyError
 from rememberstack.ports.profile_refresher import ProfileRefreshContendedError
 from rememberstack.ports.queue import TaskQueuePort
 from rememberstack.ports.telemetry import TelemetryPort
@@ -265,19 +266,30 @@ class HandlerOutcome(BaseModel):
     claims_boundary: ClaimsBoundary | None = None
 
 
-def run_profile_refresh(*, action: Callable[[], object], call_key: str) -> None:
+def run_profile_refresh(
+    *, action: Callable[[], object], call_key: str, profiles_kept: bool = False
+) -> None:
     """Run an evidence worker's profile refresh; contention completes the work.
 
     Evidence workers (E3, the P1 fact-label stage) refresh entity profiles
-    after the authoritative fact change has committed. A busy initial evidence
-    lock has not snapshotted provider input; a later evidence mutation owns
-    another refresh attempt. Optimistic exhaustion after a snapshot has already
-    cleared stale input. Both remain fail-closed and may safely under-recall,
-    so the work completes instead of replaying paid work or dead-lettering.
+    after the authoritative fact change has committed. Optimistic exhaustion
+    cleared every stale profile before its first provider call. A busy lock
+    (:class:`ProfileLockBusyError`) may have stopped the refresh before it
+    cleared anything; that is fail-closed only because the fact change itself
+    cleared the affected profiles, and a later evidence mutation owns another
+    refresh attempt. Either way the work completes instead of replaying paid
+    work or dead-lettering.
+
+    A fact change that kept the stored profiles (``profiles_kept``: the
+    single-fact repair form of D140 window reviews, which D166 merge
+    consolidation also uses by design) re-raises a busy lock, because its
+    stale profile would otherwise stay readable. The work then retries.
     """
     try:
         action()
-    except ProfileRefreshContendedError:
+    except ProfileRefreshContendedError as error:
+        if profiles_kept and isinstance(error, ProfileLockBusyError):
+            raise
         _logger.warning(
             "profile.refresh_contended call_key=%s; profile remains fail-closed",
             call_key,

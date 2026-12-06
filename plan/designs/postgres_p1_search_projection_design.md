@@ -270,20 +270,38 @@ the original work scope even if no fact vector remains to embed. It keeps
 its own optimistic input/identity checks. This change does not remove that
 separate source of contention or guarantee linear speedup with worker count.
 
-Profile contention does not fail the stage. Contention means
-`ProfileRefreshContendedError`: either an identity/evidence lock stayed busy
-past its wait bound, or the profile input kept changing through the refresher's
-bounded attempts. The stage handles it as the E3 evidence workers do
+Profile contention normally does not fail the stage. Contention
+(`ProfileRefreshContendedError`) takes two forms:
+- The profile input kept changing through the refresher's bounded optimistic
+  attempts. The refresher cleared every stale profile before its first provider
+  call.
+- An identity or evidence lock stayed busy past its wait bound
+  (`ProfileLockBusyError`). The refresher may have stopped before clearing
+  anything.
+
+For a document or fact-application scope, the stage handles both forms as the
+E3 evidence workers do
 ([entity identity §3.3.1](entity_identity_and_retrieval_design.md#331-profile-publication-queues-identity-convergence-d166)).
 It logs `profile.refresh_contended`, leaves the profile fail-closed and
-completes. An exhausted refresh has already cleared the stale profile, and a
-later evidence mutation owns the next refresh.
+completes. A fact application clears the affected profiles when it is
+written, so a busy lock leaves nothing stale readable for it. A later
+evidence mutation owns the next refresh. One gap remains: reconcile's recounts
+and closures do not clear profiles when they write. If reconcile's own
+refresh and this one both meet a busy lock, the old profile stays readable
+until the entity's next evidence mutation; closing it means clearing profiles
+in those writes. Failing the row here would be worse: each retry pays for
+the profile embeddings again, and under sustained contention the row
+dead-letters after its last attempt, although its labels and vectors are
+already durable. Version 0.22.18 showed this: 52 of 921 label
+rows dead-lettered on one conversation ingest, and 228 of 2,667 on a batch of
+notes.
 
-Failing the row would be worse. Each retry pays for the profile embeddings
-again, and under sustained contention the row dead-letters after its last
-attempt, although its labels and vectors are already durable. Version 0.22.18
-showed this: 52 of 921 label rows dead-lettered on one conversation ingest,
-and 228 of 2,667 on a batch of notes.
+A single-fact repair (a `relation` or `observation` target, the D140 window
+review form) is different. Its fact change kept the stored profiles, because
+the refresh re-embeds a profile only if its input changed. Exhaustion is still
+fail-closed and completes the stage. A busy lock, though, would leave the old
+profile readable with no later refresh owed, so the stage lets
+`ProfileLockBusyError` fail the attempt and the row retries.
 
 Real PostgreSQL acceptance covers concurrent provider entry for disjoint facts
 in one project, one paid embedding for an overlap, stable lock ordering,
@@ -926,7 +944,8 @@ Expected failures are:
 - stale/missing derived row: recall decreases and repair is scheduled;
 - entity-profile refresh contention after fact projection: the profile stays
   fail-closed, so entity recall decreases until a later evidence mutation
-  refreshes it. The label stage still completes (§7.1);
+  refreshes it, and the label stage completes. A single-fact repair retries a
+  busy profile lock instead, because it kept the stored profile (§7.1);
 - stale extra derived row: authority confirmation in the ranked-read context rejects it;
 - PostgreSQL unavailable: P1 and authority are unavailable together and recover
   through one database procedure.

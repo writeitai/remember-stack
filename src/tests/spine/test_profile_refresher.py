@@ -22,7 +22,7 @@ from rememberstack.model import DeploymentBootstrapInput
 from rememberstack.model import EmbeddingRequest
 from rememberstack.model import EmbeddingResponse
 from rememberstack.ports.p1_index import ENTITY_INPUT_POLICY
-from rememberstack.ports.profile_refresher import ProfileRefreshContendedError
+from rememberstack.ports.profile_refresher import ProfileLockBusyError
 from rememberstack.spine import DeploymentBootstrapper
 from rememberstack.spine import EntityProfileRefresher
 from rememberstack.spine.profile_refresher import _acquire_profile_lock
@@ -661,9 +661,7 @@ def test_busy_profile_lock_is_typed_contention(
             text("SELECT pg_advisory_xact_lock(hashtextextended(:key, 0))"),
             {"key": lock_key},
         )
-        with pytest.raises(
-            ProfileRefreshContendedError, match="profile lock remained busy"
-        ):
+        with pytest.raises(ProfileLockBusyError, match="profile lock remained busy"):
             with database_engine.begin() as contender:
                 contender.execute(text("SET LOCAL statement_timeout = '100ms'"))
                 _locked_profile_state(
