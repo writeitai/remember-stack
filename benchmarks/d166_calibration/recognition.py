@@ -65,11 +65,15 @@ from rememberstack.spine.recognition_question import RecognitionRequest
 from rememberstack.spine.recognition_question import t3_accepts
 from rememberstack.spine.recognition_question import UNSURE
 from rememberstack.spine.recognition_question import validate_recognition_answer
+from rememberstack.workers.p1 import P1Settings
 
 FIXTURE = Path(__file__).with_name("recognition.jsonl.gz")
 
 T3_ACCEPT = float(ResolutionThresholds.model_fields["t3_accept"].default)
 """Production's shipped T3 accept band: a sole candidate at or above it is T3's."""
+
+EMBEDDING_MODEL = str(P1Settings.model_fields["embedding_model"].default)
+"""The deployment's embedding model, whose cosines are production's T3."""
 
 MATCH_PRECISION_FLOOR = 0.97
 QUOTAS = {"cases": 300, "same": 150, "different": 100, "multi": 50}
@@ -195,9 +199,10 @@ def is_multi(record: Mapping[str, Any]) -> bool:
 def stale_cases(*, records: Sequence[Mapping[str, Any]]) -> list[str]:
     """Cases whose stored fields are not what the case itself gives now.
 
-    The state must be what the shared question renders, and the routing,
-    blocking tiers, canary and multi-candidate flags what production's rules
-    derive from the mention and candidates; the analysis relies on them.
+    The state must be what the shared question renders, the T3 scores the
+    deployment's embedding model's, and the routing, blocking tiers, canary
+    and multi-candidate flags what production's rules derive from the
+    mention and candidates; the analysis relies on them.
     """
     stale = []
     for record in records:
@@ -207,6 +212,7 @@ def stale_cases(*, records: Sequence[Mapping[str, Any]]) -> list[str]:
         if (
             record.get("question_version") != RECOGNITION_QUESTION_VERSION
             or record.get("state") is None
+            or record["t3"]["model"] != EMBEDDING_MODEL
             or tiers is None
             or [c["blocking_tier"] for c in record["candidates"]]
             != [tier for tier, _ in tiers]
@@ -220,6 +226,23 @@ def stale_cases(*, records: Sequence[Mapping[str, Any]]) -> list[str]:
         ):
             stale.append(str(record["pair_id"]))
     return stale
+
+
+def duplicate_requests(*, records: Sequence[Mapping[str, Any]]) -> list[str]:
+    """T4 cases rendering a request another T4 case already renders.
+
+    Jev would answer one request twice, and the bound would count it twice.
+    """
+    seen: set[str] = set()
+    found = []
+    for record in records:
+        if record["routing"] != "T4":
+            continue
+        request = json.dumps(record["state"], sort_keys=True)
+        if request in seen:
+            found.append(str(record["pair_id"]))
+        seen.add(request)
+    return found
 
 
 # --- labelling -------------------------------------------------------------------
@@ -366,6 +389,9 @@ def check_run(
             f"{len(stale)} case(s), first {stale[0]}, are not rendered by the "
             "current recognition question: score the fixture again"
         )
+    repeated = duplicate_requests(records=records)
+    if repeated:
+        raise RunRefusedError(f"{repeated[0]} repeats another case's T4 request")
     return model
 
 
@@ -435,6 +461,7 @@ def run(
                             "error": str(error),
                             "status_code": error.status_code,
                             **_usage(usage=error.usage),
+                            "provider_model": provider_model(),
                         },
                     )
                     if isinstance(error, ProviderInvalidResponseError):
@@ -672,6 +699,11 @@ def analyze(
             f"{len(stale)} case(s), first {stale[0]}, are not rendered by the "
             "current recognition question"
         )
+    repeated = duplicate_requests(records=fixture)
+    if repeated:
+        raise RecognitionRefusedError(
+            f"{repeated[0]} repeats another case's T4 request"
+        )
     check_labels(fixture=fixture)
     answered = Counter(str(row["pair_id"]) for row in rows)
     repeated = sorted(key for key, count in answered.items() if count > 1)
@@ -785,6 +817,7 @@ def analyze(
         )
     report: dict[str, Any] = {
         "release": release,
+        "embedding_model": EMBEDDING_MODEL,
         "requested_model": requested,
         "provider_model": builds[0] if builds else None,
         "rows": len(rows),
@@ -862,7 +895,8 @@ def markdown(
         f"- Question version `{RECOGNITION_QUESTION_VERSION}`; TypeSafe direct "
         f"route, release `{report['release']}` asked as `{report['requested_model']}`; "
         f"every one of the {report['rows']} answers came from the provider-reported "
-        f"build `{report['provider_model']}`.",
+        f"build `{report['provider_model']}`; T3 scores from "
+        f"`{report['embedding_model']}`.",
         f"- Fixture SHA-256 `{fixture_sha256}`; answers SHA-256 `{answers_sha256}`.",
         f"- Labels: {report['labels']}. Routing of labelled cases: {report['routing']}.",
         f"- Labelled T4-reaching cases: {report['quotas']} (quotas {QUOTAS}); "

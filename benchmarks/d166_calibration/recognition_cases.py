@@ -18,6 +18,8 @@ Real cases reuse the real LoCoMo entity records already in the D166 fixture
   the other record's facts sourced from earlier documents as the one
   candidate.
 
+A candidate is named only by what its earlier sources call it.
+
 Their labels come from the labelling procedure (two Claude labellers, an
 adjudicator for disagreements, and GPT-6.2 sol as cross-check), because a
 store's records were built by match-biased recognition and one root's claims
@@ -237,6 +239,26 @@ def _evidence(
     return [fact for fact, _ in kept], [source for _, source in kept]
 
 
+def _dated_names(
+    *, record: Mapping[str, Any], sources: Sequence[Mapping[str, Any]]
+) -> list[str]:
+    """The record's names that its earlier sources themselves use, in order.
+
+    The completed store's names include ones first seen in the mention's own
+    document or a later one; a candidate in production holds only names its
+    earlier documents gave it. A name counts when one of the kept source
+    claims (``_evidence``) uses it; the first is the candidate's name.
+    """
+    return [
+        name
+        for name in record["names"]
+        if any(
+            surface_appears_in_claim(surface=name, claim_text=source["claim"])
+            for source in sources
+        )
+    ]
+
+
 def _mention_from(*, record: Mapping[str, Any]) -> tuple[str, Mapping[str, Any]] | None:
     """The record's latest source claim naming it, and the name it uses.
 
@@ -272,9 +294,11 @@ def real_cases(*, d166: Sequence[Mapping[str, Any]]) -> list[dict[str, Any]]:
     against the root's facts sourced from earlier documents. ``real_pair``:
     every real pair D166 labelled ``different`` gives one case, the latest
     claim naming one record (the side chosen deterministically) against the
-    other record's facts sourced from earlier documents. A candidate keeps only facts whose known
-    source is a document dated before the claim's (``_evidence``). Cases with
-    no such fact, or that blocking would not show, are dropped.
+    other record's facts sourced from earlier documents. A candidate keeps
+    only facts whose known source is a document dated before the claim's
+    (``_evidence``), and only the names those earlier sources use
+    (``_dated_names``). Cases with no such fact or name, or that blocking
+    would not show, are dropped.
     """
     records: list[dict[str, Any]] = []
     roots: dict[str, tuple[str, Mapping[str, Any]]] = {}
@@ -299,6 +323,9 @@ def real_cases(*, d166: Sequence[Mapping[str, Any]]) -> list[dict[str, Any]]:
             evidence = _evidence(record=other, claim_source=source)
             if evidence is None or not evidence[0]:
                 continue
+            names = _dated_names(record=other, sources=evidence[1])
+            if not names:
+                continue
             other_id = high if root_id == low else low
             derived = f"real_pair:{store}:{root_id}:{other_id}"
             built = case(
@@ -314,10 +341,7 @@ def real_cases(*, d166: Sequence[Mapping[str, Any]]) -> list[dict[str, Any]]:
                 claim=source["claim"],
                 candidates=[
                     candidate(
-                        key="candidate",
-                        name=other["names"][0],
-                        aliases=other["names"],
-                        facts=evidence[0],
+                        key="candidate", name=names[0], aliases=names, facts=evidence[0]
                     )
                 ],
                 correct=None,
@@ -337,6 +361,9 @@ def real_cases(*, d166: Sequence[Mapping[str, Any]]) -> list[dict[str, Any]]:
         evidence = _evidence(record=root, claim_source=source)
         if evidence is None or not evidence[0]:
             continue
+        names = _dated_names(record=root, sources=evidence[1])
+        if not names:
+            continue
         derived = f"real_root:{root_key}"
         built = case(
             pair_id=_opaque(derived, store=store),
@@ -351,10 +378,7 @@ def real_cases(*, d166: Sequence[Mapping[str, Any]]) -> list[dict[str, Any]]:
             claim=source["claim"],
             candidates=[
                 candidate(
-                    key="candidate",
-                    name=root["names"][0],
-                    aliases=root["names"],
-                    facts=evidence[0],
+                    key="candidate", name=names[0], aliases=names, facts=evidence[0]
                 )
             ],
             correct="candidate",

@@ -3,6 +3,7 @@
 from collections import Counter
 from collections.abc import Mapping
 from collections.abc import Sequence
+from decimal import Decimal
 import hashlib
 import json
 import math
@@ -29,6 +30,9 @@ from rememberstack.adapters.testing.systemone import recognition_answer
 from rememberstack.adapters.testing.systemone import RecordingSystemOne
 from rememberstack.eval.resolution import _gate_guards
 from rememberstack.eval.resolution import numbered_variants
+from rememberstack.model import ProviderCallUsage
+from rememberstack.model import ProviderInvalidResponseError
+from rememberstack.spine.entity_eligibility import surface_appears_in_claim
 from rememberstack.spine.recognition_question import NEW
 from rememberstack.spine.recognition_question import recognition_question
 from rememberstack.spine.recognition_question import RECOGNITION_QUESTION_VERSION
@@ -180,7 +184,9 @@ def _leeds_embed(texts: Sequence[str]) -> list[list[float]]:
 
 
 def _scored(records: Sequence[Mapping[str, Any]]) -> list[dict[str, Any]]:
-    return recognition.score(records=records, embed=_leeds_embed, model="m")
+    return recognition.score(
+        records=records, embed=_leeds_embed, model=recognition.EMBEDDING_MODEL
+    )
 
 
 def test_score_routes_as_production_decides() -> None:
@@ -217,6 +223,7 @@ def test_any_stored_field_the_case_does_not_give_is_stale() -> None:
         {**record, "canary": False},
         {**record, "multi": True},
         {**record, "candidates": [{**record["candidates"][0], "blocking_tier": "T1"}]},
+        {**record, "t3": {**record["t3"], "model": "another/embedding-model"}},
     ]
     assert recognition.stale_cases(records=[record]) == []
     assert recognition.stale_cases(records=tampered) == ["low"] * len(tampered)
@@ -241,6 +248,10 @@ def test_a_candidate_with_evidence_but_no_score_still_reaches_t4() -> None:
     assert recognition.routing(record=record) == "T4"
 
 
+_OTHER_CLAIM = "Jan, the Leeds nurse, sold a house."
+"""A second claim, so that two cases with one snapshot are distinct requests."""
+
+
 def _york() -> list[dict[str, Any]]:
     return [
         candidate(
@@ -260,7 +271,13 @@ def _t4_records() -> list[dict[str, Any]]:
         [
             _case(pair_id="a", candidates=_york(), correct=None, expected="different"),
             _case(pair_id="t3"),
-            _case(pair_id="b", candidates=_york(), correct=None, expected="different"),
+            _case(
+                pair_id="b",
+                candidates=_york(),
+                correct=None,
+                expected="different",
+                claim=_OTHER_CLAIM,
+            ),
         ]
     )
 
@@ -324,6 +341,46 @@ def test_run_records_an_invalid_answer_without_stopping(tmp_path: Path) -> None:
     rows = read_jsonl(path=tmp_path / "answers.jsonl")
     assert all("largest probability" in row["error"] for row in rows)
     assert all("choice" not in row for row in rows)
+
+
+class _BilledInvalid:
+    """Bills each call and names its build, but returns no valid answer."""
+
+    def evaluate(self, **_: Any) -> Any:
+        raise ProviderInvalidResponseError(
+            "no recognition answer",
+            usage=ProviderCallUsage(
+                model_name="typesafe/jev-1.14.0",
+                tokens_in=10,
+                tokens_out=1,
+                cost_usd=Decimal("0.00000042"),
+                latency_ms=1,
+            ),
+        )
+
+
+def test_a_billed_invalid_response_keeps_its_build_and_counts_invalid(
+    tmp_path: Path,
+) -> None:
+    path = tmp_path / "answers.jsonl"
+    assert _run(path, _BilledInvalid())["calls"] == 2
+    rows = read_jsonl(path=path)
+    assert all("error" in row and row["provider_model"] == "jev-1.14.0" for row in rows)
+    fixture = [{**record, "label": record["expected"]} for record in _t4_records()]
+    assert _analyze(fixture, rows)["invalid"] == 2
+
+
+def test_a_repeated_t4_request_is_refused(tmp_path: Path) -> None:
+    records = _t4_records()
+    with pytest.raises(RunRefusedError, match="repeats"):
+        _run(
+            tmp_path / "answers.jsonl",
+            _double(),
+            records=[*records, {**records[0], "pair_id": "a2"}],
+        )
+    fixture = _fixture()
+    with pytest.raises(RecognitionRefusedError, match="repeats"):
+        _analyze([*fixture, {**fixture[0], "pair_id": "a2"}], _rows(fixture, NEW, 0.8))
 
 
 @pytest.mark.parametrize(
@@ -528,11 +585,19 @@ def _fixture() -> list[dict[str, Any]]:
                     pair_id="a", candidates=_york(), correct=None, expected="different"
                 ),
                 _case(
-                    pair_id="b", candidates=_york(), correct=None, expected="different"
+                    pair_id="b",
+                    candidates=_york(),
+                    correct=None,
+                    expected="different",
+                    claim=_OTHER_CLAIM,
                 ),
                 _case(pair_id="m1", candidates=both, correct="leeds"),
                 _case(
-                    pair_id="m2", candidates=both, correct=None, expected="different"
+                    pair_id="m2",
+                    candidates=both,
+                    correct=None,
+                    expected="different",
+                    claim=_OTHER_CLAIM,
                 ),
             ]
         )
@@ -776,15 +841,22 @@ RECORD = FIXTURE.parents[1] / "d167.md"
 
 
 def test_checked_in_real_cases_hold_only_evidence_from_earlier_documents() -> None:
+    """Facts, names and aliases alike: production could hold nothing else."""
     real = [r for r in read_jsonl(path=FIXTURE) if r["source"]["kind"] == "store"]
     assert real
     for record in real:
         claim = record["context"]["claim_source"]
-        for sources in record["context"]["candidate_sources"].values():
+        for c in record["candidates"]:
+            sources = record["context"]["candidate_sources"][c["key"]]
             assert sources
             for source in sources:
                 assert source["document"] != claim["document"]
                 assert source["date"] < claim["date"]
+            for name in (c["canonical_name"], *c["aliases"]):
+                assert any(
+                    surface_appears_in_claim(surface=name, claim_text=s["claim"])
+                    for s in sources
+                ), (record["pair_id"], name)
 
 
 def test_checked_in_answers_reproduce_the_recorded_threshold() -> None:
@@ -799,16 +871,16 @@ def test_checked_in_answers_reproduce_the_recorded_threshold() -> None:
     assert report["provisional"] is False and report["invalid"] == 0
     assert report["provider_model"] == "jev-1.14.0"
     selected = report["selected"]
-    assert selected is not None and selected.threshold == 0.52
+    assert selected is not None and selected.threshold == 0.5
     assert (selected.committed, selected.correct, selected.canary_false) == (
-        148,
-        148,
+        151,
+        151,
         0,
     )
     assert selected.lower_bound >= recognition.MATCH_PRECISION_FLOOR
     assert selected.qualifies and selected.cascade_holds and report["published"]
-    assert (selected.pooled_committed, selected.pooled_correct) == (173, 172)
-    assert "`t4_match_accept` = `0.52`" in record
+    assert (selected.pooled_committed, selected.pooled_correct) == (175, 174)
+    assert "`t4_match_accept` = `0.5`" in record
 
 
 def test_without_a_same_lemma_negative_canary_nothing_is_published() -> None:
