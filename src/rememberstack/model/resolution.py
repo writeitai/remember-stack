@@ -22,11 +22,12 @@ _NonEmpty = Annotated[str, Field(min_length=1)]
 _Unit = Annotated[float, Field(ge=-1.0, le=1.0)]
 _Probability = Annotated[float, Field(ge=0.0, le=1.0)]
 
-T4_MATCH_ACCEPT_PLACEHOLDER: Final = 0.90
-"""PLACEHOLDER until the WP-R.1 calibration record: the design's starting value.
+T4_MATCH_ACCEPT: Final = 0.50
+"""The calibrated T4 match bar (§3.4, ``benchmarks/d167.md``).
 
-D167 forbids setting the threshold by hand; the calibrated value replaces this
-constant (and the resolver generation) before the recognition cut merges.
+Measured for Jev ``jev-1.14`` on recognition question
+``recognition-t4-2026.12a`` (``spine/recognition_question.py``); a change to
+either needs a new calibration record and resolver generation.
 """
 
 T4_RELEASE: Final = "jev-1.14"
@@ -55,7 +56,9 @@ class ResolutionCandidate(BaseModel):
     @property
     def has_profile_evidence(self) -> bool:
         """A non-empty profile description or at least one salient fact (§3.1)."""
-        return bool((self.profile_summary or "").strip()) or bool(self.salient_facts)
+        return bool((self.profile_summary or "").strip()) or any(
+            fact.strip() for fact in self.salient_facts
+        )
 
 
 class ResolutionThresholds(BaseModel):
@@ -73,7 +76,7 @@ class ResolutionThresholds(BaseModel):
 
     t3_accept: _Unit = 0.88
     t3_reject: _Unit = 0.60
-    t4_match_accept: _Probability = T4_MATCH_ACCEPT_PLACEHOLDER
+    t4_match_accept: _Probability = T4_MATCH_ACCEPT
 
 
 class ResolverConfig(BaseModel):

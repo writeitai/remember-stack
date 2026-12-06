@@ -697,7 +697,7 @@ def test_recognition_asks_the_primary_jev_route_whatever_the_fact_engine(
     release's wire id, and readiness reports the recognition bindings."""
     from rememberstack.adapters.typesafe import TypeSafeSystemOneClient
     from rememberstack.model import PipelineStage
-    from rememberstack.model import T4_MATCH_ACCEPT_PLACEHOLDER
+    from rememberstack.model import T4_MATCH_ACCEPT
     from rememberstack.spine import RESOLVER_VERSION
 
     monkeypatch.setenv("REMEMBERSTACK_FACT_ADJUDICATION_ENGINE", engine)
@@ -714,7 +714,7 @@ def test_recognition_asks_the_primary_jev_route_whatever_the_fact_engine(
     bindings = profile._model_bindings()  # noqa: SLF001
     assert bindings["entity_resolution"] == "jev-1.14"
     assert bindings["resolver_version"] == RESOLVER_VERSION
-    assert bindings["t4_match_accept"] == str(T4_MATCH_ACCEPT_PLACEHOLDER)
+    assert bindings["t4_match_accept"] == str(T4_MATCH_ACCEPT)
     assert bindings.get("systemone_route") == (None if route == "typesafe" else route)
 
 

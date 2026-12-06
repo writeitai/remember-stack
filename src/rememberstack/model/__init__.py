@@ -363,7 +363,7 @@ from rememberstack.model.resolution import RecognitionJevUnavailableError
 from rememberstack.model.resolution import ResolutionCandidate
 from rememberstack.model.resolution import ResolutionThresholds
 from rememberstack.model.resolution import ResolverConfig
-from rememberstack.model.resolution import T4_MATCH_ACCEPT_PLACEHOLDER
+from rememberstack.model.resolution import T4_MATCH_ACCEPT
 from rememberstack.model.resolution import T4_RELEASE
 from rememberstack.model.retrieval_spikes import RETRIEVAL_SPIKE_NAMES
 from rememberstack.model.retrieval_spikes import RetrievalSpikeMeasurement
@@ -625,7 +625,7 @@ __all__ = (
     "RecognitionJevRefusedError",
     "RecognitionJevUnavailableError",
     "ResolutionThresholds",
-    "T4_MATCH_ACCEPT_PLACEHOLDER",
+    "T4_MATCH_ACCEPT",
     "T4_RELEASE",
     "ResolvedEntity",
     "ResolverConfig",

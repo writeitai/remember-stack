@@ -18,6 +18,8 @@ from uuid import uuid4
 
 from alembic import command
 from alembic.config import Config
+from benchmarks.d166_calibration.fixture import read_jsonl
+from benchmarks.d166_calibration.recognition_cases import TRIGRAM_FLOOR
 import httpx
 from pydantic import ValidationError
 import pytest
@@ -28,9 +30,15 @@ from sqlalchemy.engine import Engine
 
 from rememberstack.adapters.testing import FakeModelProvider
 from rememberstack.adapters.testing import NoopCostMeter
+from rememberstack.adapters.testing.systemone import recognition_answer
 from rememberstack.adapters.testing.systemone import recognition_choice
 from rememberstack.adapters.testing.systemone import RecordingSystemOne
 from rememberstack.adapters.testing.systemone import ScriptedAnswer
+from rememberstack.eval import PRECISION_FLOOR
+from rememberstack.eval import ResolutionSuiteRecordError
+from rememberstack.eval import run_resolution_suite
+from rememberstack.eval import seed_synthetic_golden_pairs
+from rememberstack.eval.resolution import ResolutionSuiteReport
 from rememberstack.model import ClaimForNormalization
 from rememberstack.model import DeploymentBootstrapInput
 from rememberstack.model import EntityRef
@@ -43,7 +51,7 @@ from rememberstack.model import RecognitionJevRefusedError
 from rememberstack.model import RecognitionJevUnavailableError
 from rememberstack.model import ResolutionThresholds
 from rememberstack.model import ResolverConfig
-from rememberstack.model import T4_MATCH_ACCEPT_PLACEHOLDER
+from rememberstack.model import T4_MATCH_ACCEPT
 from rememberstack.model.processing import NonRetryableHandlerError
 from rememberstack.model.provider_cost import ProviderCostEvidenceRejected
 from rememberstack.ports.systemone import SystemOnePort
@@ -57,6 +65,7 @@ from rememberstack.spine.document_bindings import DocumentBindingRebuilder
 from rememberstack.spine.entity_registry import normalized_lemma
 from rememberstack.spine.identity_merges import apply_merge
 from rememberstack.spine.identity_merges import upsert_explicit_cannot_link_on
+from rememberstack.spine.resolver import _PAIR_REACHABLE
 from rememberstack.spine.resolver import recognition_mention_id
 from rememberstack.spine.settings import load_database_settings
 from rememberstack.workers.e3 import NormalizeRelationsHandler
@@ -727,7 +736,7 @@ def test_t4_is_one_jev_choice_over_candidates_with_evidence(
     assert tuple(call.questions["recognition"]["criteria"]) == ("C1", "NEW", "UNSURE")
     candidates = call.state["candidates"]
     assert [c["handle"] for c in candidates] == ["C1", "C2"]
-    assert candidates[0]["profile_description"] == (
+    assert candidates[0]["profile"] == (
         "Jan Novak leads the Prague engineering office."
     )
     assert candidates[0]["selectable"] and not candidates[1]["selectable"]
@@ -747,7 +756,7 @@ def test_t4_is_one_jev_choice_over_candidates_with_evidence(
     assert features["t4"]["served_model"] == "typesafe/jev-test"
     assert features["t4"]["choice"] == "C1"
     assert features["t4"]["handles"] == {"C1": str(profiled), "C2": str(bare)}
-    assert features["t4"]["threshold"] == T4_MATCH_ACCEPT_PLACEHOLDER
+    assert features["t4"]["threshold"] == T4_MATCH_ACCEPT
     assert features["selected_entity_id"] == str(profiled)
     assert ("resolve:test:optimistic:1:t4:jev", "T4_small", "ok") in meter.records
 
@@ -885,8 +894,9 @@ def test_t4_state_carries_current_and_stale_profile_evidence(
         "ENTITY: KB Banc\nCLAIM CONTEXT: KB Banc is a bank serving Prague."
     )
     candidate = jev.calls[-1].state["candidates"][0]
-    assert candidate["aliases"] == ["KB Bank"]
-    assert candidate["salient_facts"] == ["KB Bank is a bank licensed by CNB"]
+    assert candidate["name"] == "KB Bank"
+    assert candidate["aliases"] == []  # the canonical name is not repeated
+    assert candidate["facts"] == ["KB Bank is a bank licensed by CNB"]
     assert candidate["t3_gate"] == "scored"
 
     with database_engine.begin() as connection:
@@ -907,14 +917,14 @@ def test_t4_state_carries_current_and_stale_profile_evidence(
     )
     stale = jev.calls[-1].state["candidates"][0]
     assert len(provider.embedded_texts) == embedded_before
-    assert stale["profile_description"] is None
-    assert stale["salient_facts"] == ["KB Bank is based in Prague"]
+    assert stale["profile"] == ""
+    assert stale["facts"] == ["KB Bank is based in Prague"]
     assert stale["t3_gate"] == "profile_stale"
     assert stale["selectable"]
 
 
 def test_t4_state_caps_distinct_aliases(database_engine: Engine) -> None:
-    """At most twenty distinct alias strings per candidate reach Jev."""
+    """At most twenty distinct aliases besides the canonical name reach Jev."""
     provider = FakeModelProvider()
     entity = _seed_profiled_entity(
         engine=database_engine,
@@ -946,7 +956,7 @@ def test_t4_state_caps_distinct_aliases(database_engine: Engine) -> None:
     _resolve(resolver, database_engine, "Application")
     aliases = jev.calls[-1].state["candidates"][0]["aliases"]
     assert len(aliases) == 20 == len(set(aliases))
-    assert {"App", "Application"} <= set(aliases)
+    assert "App" in aliases and "Application" not in aliases
 
 
 # ── failures and retries ─────────────────────────────────────────────────
@@ -1009,6 +1019,9 @@ def test_jev_failures_are_classified_and_never_mint(
             error.value, (RecognitionJevUnavailableError, RecognitionJevRefusedError)
         )
         assert error.value.code == code
+    if isinstance(failure, dict):  # an answered call: the worker meters its usage
+        assert isinstance(error.value, ProviderInvalidResponseError)
+        assert error.value.usage is not None
     assert _count(database_engine, "entities") == entities_before
     assert _count(database_engine, "mentions") == 0
     assert _count(database_engine, "resolution_decisions") == 0
@@ -1547,6 +1560,309 @@ def test_a_source_removed_during_inference_publishes_nothing(
 # ── registration, aliases and blocking ───────────────────────────────────
 
 
+def _first_token_jev(state: Mapping[str, Any]) -> dict[str, Any]:
+    """A deterministic Jev T4 stand-in for the golden pairs: choose ``C1`` iff
+    the unaccented first tokens of mention and candidate agree and the names
+    differ (enough to grade the synthetic golden set), else ``NEW``."""
+    import unicodedata
+
+    def first_token(surface: str) -> str:
+        folded = unicodedata.normalize("NFKD", surface)
+        stripped = "".join(c for c in folded if not unicodedata.combining(c))
+        return stripped.lower().split()[0]
+
+    mention = str(state["mention"]["name"])
+    candidate = str(state["candidates"][0]["name"])
+    if mention != candidate and first_token(mention) == first_token(candidate):
+        return recognition_answer(
+            choice="C1", probabilities={"C1": 0.95, "NEW": 0.03, "UNSURE": 0.02}
+        )
+    return recognition_answer(
+        choice="NEW", probabilities={"C1": 0.05, "NEW": 0.9, "UNSURE": 0.05}
+    )
+
+
+def _always_match_jev(state: Mapping[str, Any]) -> dict[str, Any]:
+    """Regress T4 to match every candidate, same-name non-matches included."""
+    del state
+    return recognition_answer(
+        choice="C1", probabilities={"C1": 0.95, "NEW": 0.03, "UNSURE": 0.02}
+    )
+
+
+def _suite(
+    *,
+    engine: Engine,
+    resolver: CascadeResolver,
+    jev: RecordingSystemOne | None = None,
+    component_version: str = RESOLVER_VERSION,
+) -> ResolutionSuiteReport:
+    """Run the golden-pair suite with a scripted Jev at a 0.90 T4 bar."""
+    return run_resolution_suite(
+        engine=engine,
+        resolver=resolver,
+        system_one=jev or RecordingSystemOne(script=_first_token_jev),
+        t4_model="jev-1.14.0",
+        t4_match_accept=0.9,
+        deployment_id=_DEPLOYMENT_ID,
+        component_version=component_version,
+    )
+
+
+def test_resolution_suite_records_curves_and_blocks_on_regression(
+    database_engine: Engine,
+) -> None:
+    """Precision and the canary gate, recall is reported, tiers retain blame."""
+    provider = FakeModelProvider()
+    resolver = _resolver(engine=database_engine, provider=provider)
+    # the judge's own config registers itself (immutable per version):
+    seed_resolver_version(
+        engine=database_engine,
+        deployment_id=_DEPLOYMENT_ID,
+        config=ResolverConfig(
+            resolver_version=RESOLVER_VERSION, thresholds=_ALWAYS_ESCALATE
+        ),
+    )
+    seed_synthetic_golden_pairs(engine=database_engine, deployment_id=_DEPLOYMENT_ID)
+    jev = RecordingSystemOne(script=_first_token_jev)
+    report = _suite(engine=database_engine, resolver=resolver, jev=jev)
+    assert report["passed"], report["curve"]
+    assert report["t4_match_accept"] == 0.9
+    assert report["curve"] == {
+        "precision": 1.0,
+        "recall": 1.0,
+        "pairs": 8,
+        "false_merges": 0,
+        "false_splits": 0,
+    }
+    diagnostics = report["tier_diagnostics"]
+    assert diagnostics["blocking"]["T0"] == {
+        "pairs": 3,
+        "correct": 3,
+        "false_merges": 0,
+        "false_splits": 0,
+    }
+    # names-only pairs mint with no provider call; every other pair is one T4
+    assert diagnostics["deciding"]["T4_small"]["pairs"] == 6
+    assert diagnostics["deciding"]["names_only"]["pairs"] >= 1
+    assert len(jev.calls) == 6
+    assert {call.model for call in jev.calls} == {"jev-1.14.0"}
+    assert report["gate_guards"] == {
+        "positive_labels_measured": True,
+        "negative_labels_measured": True,
+        "t0_negative_canary_measured": True,
+        "t0_false_merge_free": True,
+        "numbered_false_merge_free": True,
+    }
+    assert report["served_models"] == ["typesafe/jev-test"]
+
+    # Recall is reported, never gated: with only one of three positives
+    # clearing the bar, recall is a third and the run still passes.
+    def partial_jev(state: Mapping[str, Any]) -> dict[str, Any]:
+        answer = _first_token_jev(state)
+        if answer["recognition"]["choice"] == "C1" and not str(
+            state["mention"]["name"]
+        ).startswith("Acme"):
+            return recognition_answer(
+                choice="C1", probabilities={"C1": 0.6, "NEW": 0.2, "UNSURE": 0.2}
+            )
+        return answer
+
+    partial = _suite(
+        engine=database_engine,
+        resolver=resolver,
+        jev=RecordingSystemOne(script=partial_jev),
+    )
+    assert partial["curve"]["recall"] == pytest.approx(1 / 3)
+    assert partial["curve"]["precision"] == 1.0
+    assert partial["passed"]
+
+    # No t3_reject shortcut: a pair whose cosine is far below any reject band
+    # still reaches T4 (with T3 accept unreachable, every scored pair does).
+    one_sided_provider = FakeModelProvider()
+    one_sided = _resolver(
+        engine=database_engine,
+        provider=one_sided_provider,
+        thresholds=ResolutionThresholds(t3_accept=1.0, t3_reject=1.0),
+    )
+    judged = one_sided.judge_pair(
+        surface_a="John Smith",
+        surface_b="John Smith",
+        context_a="John Smith lives in Bristol.",
+        context_b="John Smith lives in Prague.",
+        system_one=RecordingSystemOne(script=_first_token_jev),
+        t4_model="jev-1.14.0",
+    )
+    assert judged.tier == "T4_small"
+    assert judged.answer is not None and judged.answer.choice == "NEW"
+    assert not judged.matched(t4_match_accept=0.0)
+    assert one_sided_provider.embedded_texts[:2] == [
+        "ENTITY: John Smith\nPROFILE: John Smith lives in Bristol.\n"
+        "SALIENT FACTS:\n- John Smith lives in Bristol.",
+        "ENTITY: John Smith\nCLAIM CONTEXT: John Smith lives in Prague.",
+    ]
+    # A mention without claim context skips T3 and still takes one T4 call.
+    no_claim_provider = FakeModelProvider()
+    no_claim_jev = RecordingSystemOne(script=_first_token_jev)
+    no_claim = _resolver(engine=database_engine, provider=no_claim_provider)
+    assert (
+        no_claim.judge_pair(
+            surface_a="John Smith",
+            surface_b="John Smith",
+            context_a="John Smith lives in Bristol.",
+            context_b=None,
+            system_one=no_claim_jev,
+            t4_model="jev-1.14.0",
+        ).tier
+        == "T4_small"
+    )
+    assert no_claim_provider.embedded_texts == []
+    assert no_claim_jev.calls[0].state["candidates"][0]["t3_gate"] == (
+        "mention_context_missing"
+    )
+    # Names only: a candidate without profile evidence mints with no call.
+    names_only_jev = RecordingSystemOne(script=_always_match_jev)
+    names_only = no_claim.judge_pair(
+        surface_a="John",
+        surface_b="John",
+        context_a=None,
+        context_b="John called.",
+        system_one=names_only_jev,
+        t4_model="jev-1.14.0",
+    )
+    assert names_only.tier == "names_only"
+    assert not names_only.matched(t4_match_accept=0.0)
+    assert names_only_jev.calls == []
+    # The T4 answer is kept as probabilities; the bar decides the match.
+    scored = no_claim.judge_pair(
+        surface_a="Acme Corporation",
+        surface_b="Acme Corp",
+        context_a="Acme Corporation, the industrial supplier.",
+        context_b="Acme Corp announced quarterly results.",
+        system_one=RecordingSystemOne(script=_first_token_jev),
+        t4_model="jev-1.14.0",
+    )
+    assert scored.answer is not None and scored.answer.probability == 0.95
+    assert scored.matched(t4_match_accept=0.95)
+    assert not scored.matched(t4_match_accept=0.96)
+
+    with database_engine.connect() as connection:
+        notes = connection.execute(
+            text(
+                "SELECT notes FROM resolver_versions"
+                " WHERE resolver_version = :v AND deployment_id = :d"
+            ),
+            {"v": RESOLVER_VERSION, "d": _DEPLOYMENT_ID},
+        ).scalar_one()
+        recorded = connection.execute(
+            text(
+                "SELECT passed, metrics FROM eval_runs WHERE suite = 'resolution'"
+                " ORDER BY ran_at DESC LIMIT 1"
+            )
+        ).one()
+    assert "tier_diagnostics" in str(notes)
+    assert recorded.passed is True  # the partial-recall run above
+    assert recorded.metrics["floors"] == {"precision": PRECISION_FLOOR}
+
+    broken = _resolver(engine=database_engine, provider=FakeModelProvider())
+    regression = _suite(
+        engine=database_engine,
+        resolver=broken,
+        jev=RecordingSystemOne(script=_always_match_jev),
+    )
+    assert not regression["passed"]
+    regression_diagnostics = regression["tier_diagnostics"]
+    # John Smith father/son; the name-only "John" pair mints without a call
+    assert regression_diagnostics["blocking"]["T0"]["false_merges"] == 1
+    assert regression_diagnostics["deciding"]["T4_small"]["false_merges"] >= 2
+    assert regression["gate_guards"]["t0_false_merge_free"] is False
+
+    # Once profile-like context exists, the same-name pair must be able to
+    # expose a loose T3 band rather than being structurally hidden from it.
+    # Add enough easy positives that the global 0.90 floor alone would dilute
+    # the false merge; the zero-tolerance T0 canary must still block the run.
+    with database_engine.begin() as connection:
+        connection.execute(
+            text(
+                "INSERT INTO golden_pairs (pair_id, deployment_id, surface_a,"
+                " surface_b, context_a, context_b, label, hardness,"
+                " expected_blocking_tier, is_synthetic, adjudicated_by) VALUES"
+                " (:pair, :deployment, 'Known Entity', 'Known Co',"
+                " 'Known Entity, the industrial supplier.',"
+                " 'Known Co shipped the parts.', 'match',"
+                " 'easy', 'T1', true, 'dilution-proof')"
+            ),
+            [{"pair": uuid4(), "deployment": _DEPLOYMENT_ID} for _ in range(100)],
+        )
+    loose_t3 = _resolver(
+        engine=database_engine,
+        provider=FakeModelProvider(),
+        thresholds=ResolutionThresholds(t3_accept=0.7, t3_reject=0.0),
+    )
+    t3_regression = _suite(engine=database_engine, resolver=loose_t3)
+    assert not t3_regression["passed"]
+    assert t3_regression["curve"]["precision"] is not None
+    assert t3_regression["curve"]["precision"] >= PRECISION_FLOOR
+    t3_diagnostics = t3_regression["tier_diagnostics"]
+    assert t3_diagnostics["blocking"]["T0"]["false_merges"] >= 1
+    assert t3_diagnostics["deciding"]["T3"]["false_merges"] >= 1
+    assert t3_regression["gate_guards"]["t0_false_merge_free"] is False
+
+    # The safety canary is measured from the actual lemmas, not from nullable
+    # human-entered blocking metadata that can be stale or misclassified.
+    with database_engine.begin() as connection:
+        connection.execute(
+            text(
+                "UPDATE golden_pairs SET expected_blocking_tier = NULL"
+                " WHERE deployment_id = :deployment"
+                " AND surface_a = 'John Smith' AND surface_b = 'John Smith'"
+            ),
+            {"deployment": _DEPLOYMENT_ID},
+        )
+    misclassified_t3 = _suite(engine=database_engine, resolver=loose_t3)
+    assert misclassified_t3["curve"]["precision"] is not None
+    assert misclassified_t3["curve"]["precision"] >= PRECISION_FLOOR
+    assert misclassified_t3["tier_diagnostics"]["deciding"]["T3"]["false_merges"] >= 1
+    assert misclassified_t3["gate_guards"]["t0_false_merge_free"] is False
+    assert not misclassified_t3["passed"]
+
+    # A one-class golden set cannot manufacture perfect precision: both match
+    # and no-match labels, including a T0 negative canary, are mandatory.
+    with database_engine.begin() as connection:
+        connection.execute(
+            text(
+                "DELETE FROM golden_pairs"
+                " WHERE deployment_id = :deployment AND label = 'no_match'"
+            ),
+            {"deployment": _DEPLOYMENT_ID},
+        )
+    positive_only = _suite(engine=database_engine, resolver=resolver)
+    assert positive_only["curve"]["precision"] == 1.0
+    assert positive_only["curve"]["recall"] == 1.0
+    assert positive_only["gate_guards"]["negative_labels_measured"] is False
+    assert positive_only["gate_guards"]["t0_negative_canary_measured"] is False
+    assert not positive_only["passed"]
+
+    with pytest.raises(
+        ResolutionSuiteRecordError, match="resolver version 'resolver-missing'"
+    ):
+        _suite(
+            engine=database_engine,
+            resolver=resolver,
+            component_version="resolver-missing",
+        )
+    with database_engine.connect() as connection:
+        missing_runs = connection.execute(
+            text(
+                "SELECT count(*) FROM eval_runs"
+                " WHERE deployment_id = :deployment"
+                " AND component_version = 'resolver-missing'"
+            ),
+            {"deployment": _DEPLOYMENT_ID},
+        ).scalar_one()
+    assert missing_runs == 0
+
+
 def test_resolver_version_definitions_are_immutable(database_engine: Engine) -> None:
     """D22: one version string names one definition, including the T4 release."""
     from rememberstack.spine.resolver import ResolverVersionConflictError
@@ -1567,7 +1883,7 @@ def test_resolver_version_definitions_are_immutable(database_engine: Engine) -> 
         ).one()
     assert tier_config["t4_engine"] == "jev"
     assert tier_config["t4_release"] == "jev-1.14"
-    assert thresholds["t4_match_accept"] == T4_MATCH_ACCEPT_PLACEHOLDER
+    assert thresholds["t4_match_accept"] == T4_MATCH_ACCEPT
     for changed in (
         config.model_copy(
             update={"thresholds": ResolutionThresholds(t4_match_accept=0.5)}
@@ -2297,3 +2613,43 @@ def test_version_removal_rebuilds_bindings_and_keeps_the_conflict(
     }
     refused = _resolve(resolver, database_engine, "Alex")
     assert refused.created
+
+
+def test_d167_calibration_snapshots_are_what_production_blocking_shows(
+    database_engine: Engine,
+) -> None:
+    """Every candidate of the D167 calibration fixture reaches its mention as
+    the resolver's blocking does: an exact one shares the mention's lemma, and
+    a loose one passes ``_PAIR_REACHABLE`` with the trigram score the fixture
+    computed in Python (``benchmarks/d167.md``)."""
+    fixture = read_jsonl(
+        path=_ROOT / "benchmarks/d166_calibration/recognition.jsonl.gz"
+    )
+    loose = 0
+    with database_engine.connect() as connection:
+        for record in fixture:
+            lemma = normalized_lemma(surface=record["mention"]["name"])
+            for item in record["candidates"]:
+                lemmas = {
+                    normalized_lemma(surface=name)
+                    for name in (item["canonical_name"], *item["aliases"])
+                }
+                if item["blocking_tier"] == "T0":
+                    assert lemma in lemmas, record["pair_id"]
+                    continue
+                loose += 1
+                assert lemma not in lemmas, record["pair_id"]
+                scores = {
+                    other: connection.execute(
+                        text("SELECT similarity(:a, :b)"), {"a": other, "b": lemma}
+                    ).scalar_one()
+                    for other in lemmas
+                }
+                best = max(scores, key=lambda other: scores[other])
+                assert scores[best] == pytest.approx(item["trigram_score"], abs=1e-4), (
+                    record["pair_id"]
+                )
+                assert connection.execute(
+                    _PAIR_REACHABLE, {"a": best, "b": lemma, "floor": TRIGRAM_FLOOR}
+                ).scalar_one(), record["pair_id"]
+    assert loose > 100
