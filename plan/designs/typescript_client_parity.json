@@ -54,8 +54,8 @@
     "PipelineStageReadiness",
     "ProcessingLayer",
     "ProcessingLayerStates",
-    "ProjectActivationCheckout",
-    "ProjectActivationResult",
+    "ProjectCreateResult",
+    "ProjectProvisionResult",
     "ProjectResolutionError",
     "QueryResultDict",
     "RateLimited",
@@ -429,7 +429,7 @@
       },
       "create_project": {
         "arguments": "self, *, name: str, monthly_subcap_credits: str | None=None, idempotency_key: str | None=None",
-        "returns": "ProjectActivationResult",
+        "returns": "ProjectCreateResult",
         "property": false
       },
       "set_project_spend_cap": {
@@ -437,9 +437,9 @@
         "returns": "dict[str, object]",
         "property": false
       },
-      "start_activation_checkout": {
+      "request_project_provisioning": {
         "arguments": "self, *, project_id: str, idempotency_key: str | None=None",
-        "returns": "ProjectActivationResult",
+        "returns": "ProjectProvisionResult",
         "property": false
       },
       "list_keys": {

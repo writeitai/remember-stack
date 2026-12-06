@@ -57,6 +57,8 @@ from rememberstack.surfaces.mcp import OperationMcpServer
 from rememberstack.workers import DocumentArchiver
 from rememberstack.workers import UploadIngestor
 from tests.database_reset import reset_database
+from tests.discards import discard_items
+from tests.discards import run_discards
 
 _ROOT = Path(__file__).resolve().parents[3]
 _DEPLOYMENT_ID = UUID("61000000-0000-0000-0000-0000000d0156")
@@ -567,11 +569,11 @@ def test_a_tag_deleted_after_the_precheck_records_nothing_and_retries_cleanly(
                 source_version_ref=None,
                 sync_cycle_id=None,
             )
-    # The refusal records nothing. The written original is left unreferenced,
-    # like any attempt refused after storage, and the same bytes ingested
-    # again register that same object.
+    # The refusal records nothing but a discard item for the written original
+    # (D165); a discarded key is never kept, so the retry writes a fresh key.
     assert rig.count("SELECT count(*) FROM documents") == 0
     assert rig.count("SELECT count(*) FROM content_objects") == 0
+    assert [status for status, _, _ in discard_items(engine=rig.engine)] == ["pending"]
     retry = upload.model_copy(update={"tags": ()})
     if path == "upload":
         again = rig.ingestor.ingest(deployment_id=_DEPLOYMENT_ID, upload=retry)
@@ -587,6 +589,11 @@ def test_a_tag_deleted_after_the_precheck_records_nothing_and_retries_cleanly(
             sync_cycle_id=None,
         )
     assert again.created
+    run_discards(
+        engine=rig.engine,
+        raw_store=LocalFSObjectStore(root=rig.raw_root),
+        deployment_id=_DEPLOYMENT_ID,
+    )
     stored = _raw_objects(rig) - before
     assert len(stored) == 1
     with rig.engine.connect() as connection:

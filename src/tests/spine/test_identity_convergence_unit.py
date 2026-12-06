@@ -3,6 +3,7 @@
 from datetime import datetime
 from datetime import timedelta
 from datetime import UTC
+import hashlib
 import json
 import math
 from uuid import UUID
@@ -72,8 +73,10 @@ def test_state_rendering_is_deterministic_and_hash_ignores_key_order() -> None:
 
 def test_decision_state_is_exactly_the_published_tuple() -> None:
     """§6: the decision state hashes the two roots, their published profile
-    hashes and alias digests, the settings fingerprint and the question
-    version, nothing else; the alias digest ignores order and repeats."""
+    hashes and alias digests, the settings fingerprint, the question version
+    and the rendered linking facts, nothing else; a pair without linking
+    facts hashes as it did before they were covered, and the alias digest
+    ignores order and repeats."""
     low, high = canonical_pair(UUID(int=7), UUID(int=3))
     base = {
         "low": low,
@@ -96,8 +99,27 @@ def test_decision_state_is_exactly_the_published_tuple() -> None:
         ("high_alias_digest", "a-high-2"),
         ("state_fingerprint", "f2"),
         ("question_version", "q2"),
+        ("linking", ["Caroline works with Carolina"]),
     ):
         assert decision_state_hash(**{**base, field_name: other}) != reference  # type: ignore[arg-type]
+    assert decision_state_hash(**{**base, "linking": []}) == reference  # type: ignore[arg-type]
+    assert decision_state_hash(
+        **{**base, "linking": ["x", "y"]}
+    ) != decision_state_hash(  # type: ignore[arg-type]
+        **{**base, "linking": ["y", "x"]}  # type: ignore[arg-type]
+    )
+    # pinned: the hash of the eight fields alone, as stored before (§6)
+    assert (
+        reference
+        == hashlib.sha256(
+            json.dumps(
+                [str(low), "h-low", "a-low", str(high), "h-high", "a-high", "f", "q"],
+                sort_keys=True,
+                separators=(",", ":"),
+                ensure_ascii=False,
+            ).encode("utf-8")
+        ).hexdigest()
+    )
     assert alias_digest(spellings=["Carrie", "Caroline", "Carrie"]) == alias_digest(
         spellings=["Caroline", "Carrie"]
     )
@@ -379,7 +401,10 @@ def test_one_failure_code_per_request_and_run() -> None:
     from rememberstack.spine.identity_convergence import IdentityRunReport
 
     state = _RunState(
-        report=IdentityRunReport(), meter=NoopCostMeter(), deadline=math.inf
+        report=IdentityRunReport(),
+        meter=NoopCostMeter(),
+        deadline=math.inf,
+        intake_deadline=math.inf,
     )
     first, second, third = uuid4(), uuid4(), uuid4()
     state.fail(entity_id=first, code="identity_jev_unavailable")
@@ -578,6 +603,9 @@ def test_identity_readiness_bindings_are_reported(
     assert bindings.items() <= _model_bindings().items()
 
 
+_SEEDED_AT = datetime(2026, 12, 6, tzinfo=UTC)
+
+
 class _StubConvergence:
     """Scripted runs and statuses for the settle loop."""
 
@@ -587,10 +615,12 @@ class _StubConvergence:
         runs: list[dict[str, int]],
         remaining: list[tuple[int, int]],
         target: str | None = "g",
+        seeded_at: datetime | None = _SEEDED_AT,
     ):
         self._runs = runs
         self._remaining = remaining
         self._target = target
+        self._seeded_at = seeded_at
         self.released = 0
         self.runs = 0
 
@@ -627,7 +657,7 @@ class _StubConvergence:
             remaining={"unparked": unparked, "parked": parked},
             error_codes={"identity_jev_model_unknown": unparked} if unparked else {},
             generation=IdentityGenerationStatus(
-                target=self._target, seeded_at=None, this_process="g"
+                target=self._target, seeded_at=self._seeded_at, this_process="g"
             ),
             current_guard_refusals={"hub": 1, "closure": 0},
             outcomes=dict.fromkeys(OUTCOMES, 0),
@@ -673,7 +703,7 @@ def test_settle_repeats_until_nothing_remains() -> None:
     assert report["stopped_because"] is None
     assert report["generation"] == {
         "target": "g",
-        "seeded_at": None,
+        "seeded_at": _SEEDED_AT.isoformat(),
         "this_process": "g",
     }
     assert report["current_guard_refusals"] == {"hub": 1, "closure": 0}
@@ -713,6 +743,29 @@ def test_settle_stops_on_parked_rows_and_on_no_progress() -> None:
     assert single.exit_code == 0 and not single.settled
 
 
+def test_a_run_that_only_records_fresh_verdicts_is_progress() -> None:
+    """§10: a run whose intake share ended before any taken request finished
+    still made progress when it committed fresh verdicts: the next run answers
+    those pairs from the cache. A run that asked but recorded nothing (an
+    outage) is no progress."""
+    recorded = _settle(
+        _StubConvergence(
+            runs=[{"pairs_asked": 3, "pairs_recorded": 3}, {"completed": 2}],
+            remaining=[(2, 0), (2, 0), (0, 0)],
+        ),
+        until_settled=True,
+        retry_parked=False,
+    )
+    assert recorded.settled and recorded.report.runs == 2
+    assert recorded.as_dict()["pairs"]["recorded"] == 3  # type: ignore[index]
+    asked_only = _settle(
+        _StubConvergence(runs=[{"pairs_asked": 3, "failed": 2}], remaining=[(2, 0)]),
+        until_settled=True,
+        retry_parked=False,
+    )
+    assert asked_only.stopped_because == "no_progress"
+
+
 def test_settle_stops_after_the_run_in_progress_once_max_wait_is_spent() -> None:
     """§10: continued progress past ``--max-wait-s`` stops with
     ``max_wait_exceeded`` after the run in progress; with time left the same
@@ -744,9 +797,28 @@ def test_settle_refuses_on_a_generation_mismatch(target: str | None) -> None:
     assert stub.released == 0 and stub.runs == 0
     assert result.as_dict()["generation"] == {
         "target": target,
-        "seeded_at": None,
+        "seeded_at": _SEEDED_AT.isoformat(),
         "this_process": "g",
     }
+
+
+def test_an_interrupted_seed_is_never_settled() -> None:
+    """§9, §10: zero counts under a target whose seed has not completed are
+    not settled (the seed may not have queued its first page): the settle
+    stops with ``seed_incomplete`` and a non-zero exit, and once the seed is
+    marked complete the same counts settle."""
+    stub = _StubConvergence(runs=[{"completed": 0}], remaining=[(0, 0)], seeded_at=None)
+    result = _settle(stub, until_settled=True, retry_parked=False)
+    assert not result.settled
+    assert result.stopped_because == "seed_incomplete"
+    assert result.exit_code == 1
+    assert result.as_dict()["settled"] is False
+    seeded = _settle(
+        _StubConvergence(runs=[{"completed": 0}], remaining=[(0, 0)]),
+        until_settled=True,
+        retry_parked=False,
+    )
+    assert seeded.settled and seeded.exit_code == 0
 
 
 @pytest.mark.parametrize("concurrency", [1, 8])
@@ -817,7 +889,10 @@ def test_the_reverse_order_is_not_asked_after_the_forward_order_failed(
     ]
     name_of = {value: name for name, value in ids.items()}
     state = _RunState(
-        report=IdentityRunReport(), meter=NoopCostMeter(), deadline=math.inf
+        report=IdentityRunReport(),
+        meter=NoopCostMeter(),
+        deadline=math.inf,
+        intake_deadline=math.inf,
     )
     verdicts, failures, stop, accounting = job._ask(  # pyright: ignore[reportPrivateUsage]
         keys=keys,
@@ -847,9 +922,16 @@ def test_the_reverse_order_is_not_asked_after_the_forward_order_failed(
     assert failures == {keys[0]: "identity_jev_invalid_response"}
 
 
-def test_the_post_merge_refresh_raises_an_accounting_error_and_logs_others() -> None:
+def test_the_post_merge_refresh_raises_accounting_stops_on_an_outage_and_logs_others() -> (
+    None
+):
     """§7.3/§8.2 step 5: a ProviderAccountingError in the post-merge refresh
-    reaches the worker boundary; any other failure is logged for the heal."""
+    parks the survivor's new request and reaches the worker boundary; an
+    embedder outage is an outage of the run (no further merge or refresh
+    starts) that backs off the survivor's new request; any other failure, a
+    rejected input included, is only logged for the heal."""
+    from collections.abc import Iterator
+    from contextlib import contextmanager
     from typing import Any
     from typing import cast
     from uuid import uuid4
@@ -859,7 +941,29 @@ def test_the_post_merge_refresh_raises_an_accounting_error_and_logs_others() -> 
     from rememberstack.adapters.testing import NoopCostMeter
     from rememberstack.adapters.testing import RecordingSystemOne
     from rememberstack.model import ProviderAccountingError
+    from rememberstack.model import ProviderCallError
+    from rememberstack.model.model_provider import ProviderEmbeddingInputRejected
+    from rememberstack.spine.identity_convergence import (
+        _RunState,  # pyright: ignore[reportPrivateUsage]
+    )
+    from rememberstack.spine.identity_convergence import HEAL_UNAVAILABLE
     from rememberstack.spine.identity_convergence import IdentityConvergence
+    from rememberstack.spine.identity_convergence import IdentityRunReport
+    from rememberstack.spine.identity_convergence import REFRESH_UNMETERED
+
+    parks: list[dict[str, Any]] = []
+
+    class _Connection:
+        def execute(self, statement: object, parameters: dict[str, Any]) -> None:
+            del statement
+            parks.append(parameters)
+
+    @contextmanager
+    def generation_write(*, deployment_id: UUID) -> Iterator[_Connection]:
+        del deployment_id
+        yield _Connection()
+
+    survivor = (uuid4(), 41)
 
     class _Failing:
         def __init__(self, error: Exception) -> None:
@@ -872,7 +976,7 @@ def test_the_post_merge_refresh_raises_an_accounting_error_and_logs_others() -> 
             raise self.error
 
     def job(refresher: _Failing) -> IdentityConvergence:
-        return IdentityConvergence(
+        convergence = IdentityConvergence(
             engine=cast(Engine, None),
             systemone=RecordingSystemOne(script=lambda state: None),  # type: ignore[arg-type,return-value]
             wire_model="typesafe/jev-1.14",
@@ -880,23 +984,44 @@ def test_the_post_merge_refresh_raises_an_accounting_error_and_logs_others() -> 
             embedding_model="embed",
             settings=IdentityConvergenceSettings(),
         )
+        convergence._generation_write = generation_write  # type: ignore[method-assign]  # pyright: ignore[reportPrivateUsage,reportAttributeAccessIssue]
+        return convergence
+
+    def refresh(refresher: _Failing) -> _RunState:
+        state = _RunState(
+            report=IdentityRunReport(),
+            meter=NoopCostMeter(),
+            deadline=math.inf,
+            intake_deadline=math.inf,
+        )
+        job(refresher)._refresh_after_merge(  # pyright: ignore[reportPrivateUsage]
+            deployment_id=uuid4(),
+            targets=(survivor[0],),
+            merge_id=uuid4(),
+            survivor=survivor,
+            state=state,
+        )
+        return state
 
     accounting = _Failing(ProviderAccountingError("usage missing"))
     with pytest.raises(ProviderAccountingError):
-        job(accounting)._refresh_after_merge(  # pyright: ignore[reportPrivateUsage]
-            deployment_id=uuid4(),
-            targets=(uuid4(),),
-            merge_id=uuid4(),
-            meter=NoopCostMeter(),
-        )
-    other = _Failing(RuntimeError("embedder down"))
-    job(other)._refresh_after_merge(  # pyright: ignore[reportPrivateUsage]
-        deployment_id=uuid4(),
-        targets=(uuid4(),),
-        merge_id=uuid4(),
-        meter=NoopCostMeter(),
+        refresh(accounting)
+    assert [(p["entity_id"], p["seq"], p["code"]) for p in parks] == [
+        (survivor[0], survivor[1], REFRESH_UNMETERED)
+    ]
+    outage = _Failing(ProviderCallError("embedder down", status_code=503))
+    out = refresh(outage)
+    assert out.outage == HEAL_UNAVAILABLE
+    assert out.failed == {survivor[0]: HEAL_UNAVAILABLE}
+    assert out.seqs == {survivor[0]: survivor[1]}
+    rejected = _Failing(
+        ProviderEmbeddingInputRejected(code="embedding.input_rejected", status_code=400)
     )
-    assert accounting.calls == 1 and other.calls == 1
+    assert refresh(rejected).outage is None
+    other = _Failing(RuntimeError("unexpected"))
+    assert refresh(other).outage is None
+    assert accounting.calls == outage.calls == rejected.calls == other.calls == 1
+    assert len(parks) == 1
 
 
 def test_the_refresh_after_an_explicit_change_logs_failures_and_raises_accounting(
@@ -1017,7 +1142,10 @@ def test_a_rejected_embedding_input_backs_off_only_its_entity() -> None:
         settings=IdentityConvergenceSettings(),
     )
     state = _RunState(
-        report=IdentityRunReport(), meter=NoopCostMeter(), deadline=math.inf
+        report=IdentityRunReport(),
+        meter=NoopCostMeter(),
+        deadline=math.inf,
+        intake_deadline=math.inf,
     )
     state.taken.update({good, bad, other})
     job._heal(  # pyright: ignore[reportPrivateUsage]
@@ -1086,7 +1214,10 @@ def test_the_heal_refreshes_one_embedding_batch_at_a_time() -> None:
         settings=IdentityConvergenceSettings(),
     )
     state = _RunState(
-        report=IdentityRunReport(), meter=NoopCostMeter(), deadline=math.inf
+        report=IdentityRunReport(),
+        meter=NoopCostMeter(),
+        deadline=math.inf,
+        intake_deadline=math.inf,
     )
     state.taken.update(entity_ids)
     job._heal(  # pyright: ignore[reportPrivateUsage]
@@ -1141,7 +1272,10 @@ def test_a_rejected_lone_heal_is_not_asked_twice() -> None:
         settings=IdentityConvergenceSettings(),
     )
     state = _RunState(
-        report=IdentityRunReport(), meter=NoopCostMeter(), deadline=math.inf
+        report=IdentityRunReport(),
+        meter=NoopCostMeter(),
+        deadline=math.inf,
+        intake_deadline=math.inf,
     )
     lone = uuid4()
     job._heal(  # pyright: ignore[reportPrivateUsage]
@@ -1321,7 +1455,10 @@ def test_a_refused_jev_call_fails_only_its_pair(
         return {"names": [name], "profile": "p", "facts": [], "sources": []}
 
     state = _RunState(
-        report=IdentityRunReport(), meter=NoopCostMeter(), deadline=math.inf
+        report=IdentityRunReport(),
+        meter=NoopCostMeter(),
+        deadline=math.inf,
+        intake_deadline=math.inf,
     )
     verdicts, failures, stop, accounting = job._ask(  # pyright: ignore[reportPrivateUsage]
         keys=keys,
@@ -1433,7 +1570,10 @@ def test_an_unexpected_call_error_is_raised_after_every_call_in_flight_is_metere
 
     meter = _Meter()
     state = _RunState(
-        report=IdentityRunReport(), meter=NoopCostMeter(), deadline=math.inf
+        report=IdentityRunReport(),
+        meter=NoopCostMeter(),
+        deadline=math.inf,
+        intake_deadline=math.inf,
     )
     verdicts, failures, stop, raise_after = job._ask(  # pyright: ignore[reportPrivateUsage]
         keys=keys,
@@ -1491,7 +1631,10 @@ def test_an_embedder_outage_backs_off_uncounted_and_opens_no_further_heal() -> N
         settings=IdentityConvergenceSettings(),
     )
     state = _RunState(
-        report=IdentityRunReport(), meter=NoopCostMeter(), deadline=math.inf
+        report=IdentityRunReport(),
+        meter=NoopCostMeter(),
+        deadline=math.inf,
+        intake_deadline=math.inf,
     )
     entity_ids = tuple(uuid4() for _ in range(PROFILE_EMBED_BATCH_SIZE + 1))
     state.taken.update(entity_ids)

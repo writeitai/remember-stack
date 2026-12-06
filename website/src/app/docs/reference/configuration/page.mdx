@@ -320,7 +320,7 @@ other than OpenRouter must pass `model_provider_settings`. See
 | `REMEMBERSTACK_IDENTITY_MAX_CHARS_PER_TEXT` | `400` | int ≥ 1 | Longest text shown to Jev; longer text is cut. |
 | `REMEMBERSTACK_IDENTITY_INTERVAL_S` | `60` | float > 0 | Seconds between runs while work is queued. |
 | `REMEMBERSTACK_IDENTITY_BATCH_ENTITIES` | `256` | int ≥ 1 | Queued entities checked per batch. |
-| `REMEMBERSTACK_IDENTITY_RUN_BUDGET_S` | `900` | float > 0 | A run opens no new batch and starts no new Jev call after this many seconds; pairs it did not ask wait for the next run. |
+| `REMEMBERSTACK_IDENTITY_RUN_BUDGET_S` | `900` | float > 0 | A run's time budget. It opens no new batch and starts no new Jev call after half of it, so the rest is left to record the outcomes of the pairs it collected, and starts no merge after all of it; pairs it did not ask wait for the next run. |
 | `REMEMBERSTACK_IDENTITY_JEV_CONCURRENCY` | `8` | int ≥ 1 | Jev calls in flight per run. |
 | `REMEMBERSTACK_IDENTITY_MAX_ATTEMPTS` | `8` | int ≥ 1 | Failed checks before a queued entity is parked. Outages do not count. |
 | `REMEMBERSTACK_IDENTITY_MAX_BACKOFF_S` | `21600` | float > 0 | Longest wait before retrying a failed check, and between tries during an outage; the wait starts at the interval and doubles. |

@@ -400,6 +400,20 @@ def belief_watermark(*, connection: Connection, deployment_id: UUID) -> datetime
     return instant
 
 
+def period_holder_on(
+    *,
+    connection: Connection,
+    deployment_id: UUID,
+    doc_id: UUID,
+    effective_from: datetime,
+) -> UUID | None:
+    """The version whose live declaration starts at ``effective_from``, if any."""
+    holder = _live_declarations(
+        connection=connection, deployment_id=deployment_id, doc_id=doc_id
+    ).get(effective_from)
+    return None if holder is None else holder["version_id"]
+
+
 def _live_declarations(
     *, connection: Connection, deployment_id: UUID, doc_id: UUID
 ) -> dict[datetime, RowMapping]:

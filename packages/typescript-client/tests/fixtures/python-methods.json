@@ -9,9 +9,13 @@
         "project_limit": 4,
         "projects": [
           {
+            "created_at": "2026-10-02T12:00:00Z",
             "id": "10000000-0000-0000-0000-000000000002",
+            "kind": "STANDARD",
             "monthly_subcap_credits": "25.00",
-            "name": "Research"
+            "name": "Research",
+            "org_id": "10000000-0000-0000-0000-000000000001",
+            "slug": "research"
           }
         ],
         "slots_used": 2
@@ -21,9 +25,13 @@
         "project_limit": 4,
         "projects": [
           {
+            "created_at": "2026-10-02T12:00:00Z",
             "id": "10000000-0000-0000-0000-000000000002",
+            "kind": "STANDARD",
             "monthly_subcap_credits": "25.00",
-            "name": "Research"
+            "name": "Research",
+            "org_id": "10000000-0000-0000-0000-000000000001",
+            "slug": "research"
           }
         ],
         "slots_used": 2
@@ -44,14 +52,22 @@
       "key": "rmb_eyJhbGciOiJFUzI1NiJ9.eyJpc3MiOiAiaHR0cHM6Ly9hY2NvdW50LW1ldGhvZHMuaW52YWxpZCIsICJvcmciOiAiMTAwMDAwMDAtMDAwMC0wMDAwLTAwMDAtMDAwMDAwMDAwMDAxIn0.fixture",
       "method": "get_project",
       "reply": {
+        "created_at": "2026-10-02T12:00:00Z",
         "id": "10000000-0000-0000-0000-000000000002",
+        "kind": "STANDARD",
         "monthly_subcap_credits": "25.00",
-        "name": "Research"
+        "name": "Research",
+        "org_id": "10000000-0000-0000-0000-000000000001",
+        "slug": "research"
       },
       "result": {
+        "created_at": "2026-10-02T12:00:00Z",
         "id": "10000000-0000-0000-0000-000000000002",
+        "kind": "STANDARD",
         "monthly_subcap_credits": "25.00",
-        "name": "Research"
+        "name": "Research",
+        "org_id": "10000000-0000-0000-0000-000000000001",
+        "slug": "research"
       },
       "status": 200,
       "typescriptMethod": "getProject",
@@ -71,34 +87,26 @@
       "key": "rmb_eyJhbGciOiJFUzI1NiJ9.eyJpc3MiOiAiaHR0cHM6Ly9hY2NvdW50LW1ldGhvZHMuaW52YWxpZCIsICJvcmciOiAiMTAwMDAwMDAtMDAwMC0wMDAwLTAwMDAtMDAwMDAwMDAwMDAxIn0.fixture",
       "method": "create_project",
       "reply": {
-        "checkout": {
-          "amount_credits": "10.00",
-          "checkout_session_id": "checkout-fixture",
-          "client_secret": null,
-          "url": "https://payments.invalid/checkout"
-        },
-        "payment": "checkout",
         "project": {
+          "created_at": "2026-10-02T12:00:00Z",
           "id": "10000000-0000-0000-0000-000000000002",
-          "monthly_subcap_credits": "25.00",
-          "name": "Research"
-        },
-        "requires_human_action": true
+          "kind": "STANDARD",
+          "monthly_subcap_credits": null,
+          "name": "Research",
+          "org_id": "10000000-0000-0000-0000-000000000001",
+          "slug": "research"
+        }
       },
       "result": {
-        "checkout": {
-          "amount_credits": "10.00",
-          "checkout_session_id": "checkout-fixture",
-          "client_secret": null,
-          "url": "https://payments.invalid/checkout"
-        },
-        "payment": "checkout",
         "project": {
+          "created_at": "2026-10-02T12:00:00Z",
           "id": "10000000-0000-0000-0000-000000000002",
-          "monthly_subcap_credits": "25.00",
-          "name": "Research"
-        },
-        "requires_human_action": true
+          "kind": "STANDARD",
+          "monthly_subcap_credits": null,
+          "name": "Research",
+          "org_id": "10000000-0000-0000-0000-000000000001",
+          "slug": "research"
+        }
       },
       "status": 200,
       "typescriptMethod": "createProject",
@@ -121,26 +129,26 @@
       "key": "rmb_eyJhbGciOiJFUzI1NiJ9.eyJpc3MiOiAiaHR0cHM6Ly9hY2NvdW50LW1ldGhvZHMuaW52YWxpZCIsICJvcmciOiAiMTAwMDAwMDAtMDAwMC0wMDAwLTAwMDAtMDAwMDAwMDAwMDAxIn0.fixture",
       "method": "create_project",
       "reply": {
-        "checkout": null,
-        "payment": "credits",
         "project": {
-          "activation_state": "requested",
+          "created_at": "2026-10-02T12:00:00Z",
           "id": "10000000-0000-0000-0000-000000000002",
+          "kind": "STANDARD",
           "monthly_subcap_credits": "25.00",
-          "name": "Research"
-        },
-        "requires_human_action": false
+          "name": "Research",
+          "org_id": "10000000-0000-0000-0000-000000000001",
+          "slug": "research"
+        }
       },
       "result": {
-        "checkout": null,
-        "payment": "credits",
         "project": {
-          "activation_state": "requested",
+          "created_at": "2026-10-02T12:00:00Z",
           "id": "10000000-0000-0000-0000-000000000002",
+          "kind": "STANDARD",
           "monthly_subcap_credits": "25.00",
-          "name": "Research"
-        },
-        "requires_human_action": false
+          "name": "Research",
+          "org_id": "10000000-0000-0000-0000-000000000001",
+          "slug": "research"
+        }
       },
       "status": 200,
       "typescriptMethod": "createProject",
@@ -163,56 +171,24 @@
     {
       "issuer": "https://account-methods.invalid",
       "key": "rmb_eyJhbGciOiJFUzI1NiJ9.eyJpc3MiOiAiaHR0cHM6Ly9hY2NvdW50LW1ldGhvZHMuaW52YWxpZCIsICJvcmciOiAiMTAwMDAwMDAtMDAwMC0wMDAwLTAwMDAtMDAwMDAwMDAwMDAxIn0.fixture",
-      "method": "create_project",
-      "reply": {
-        "payment": "saved_card",
-        "project": {
-          "activation_state": "requested",
-          "id": "10000000-0000-0000-0000-000000000002",
-          "monthly_subcap_credits": "25.00",
-          "name": "Research"
-        },
-        "requires_human_action": false
-      },
-      "result": {
-        "payment": "saved_card",
-        "project": {
-          "activation_state": "requested",
-          "id": "10000000-0000-0000-0000-000000000002",
-          "monthly_subcap_credits": "25.00",
-          "name": "Research"
-        },
-        "requires_human_action": false
-      },
-      "status": 200,
-      "typescriptMethod": "createProject",
-      "typescriptOptions": {
-        "name": "Research"
-      },
-      "wire": {
-        "body": {
-          "monthly_subcap_credits": null,
-          "name": "Research"
-        },
-        "contentType": "application/json",
-        "idempotencyKey": "<uuid4>",
-        "method": "POST",
-        "url": "https://account-methods.invalid/app/api/v1/orgs/10000000-0000-0000-0000-000000000001/projects"
-      }
-    },
-    {
-      "issuer": "https://account-methods.invalid",
-      "key": "rmb_eyJhbGciOiJFUzI1NiJ9.eyJpc3MiOiAiaHR0cHM6Ly9hY2NvdW50LW1ldGhvZHMuaW52YWxpZCIsICJvcmciOiAiMTAwMDAwMDAtMDAwMC0wMDAwLTAwMDAtMDAwMDAwMDAwMDAxIn0.fixture",
       "method": "set_project_spend_cap",
       "reply": {
+        "created_at": "2026-10-02T12:00:00Z",
         "id": "10000000-0000-0000-0000-000000000002",
+        "kind": "STANDARD",
         "monthly_subcap_credits": "25.00",
-        "name": "Research"
+        "name": "Research",
+        "org_id": "10000000-0000-0000-0000-000000000001",
+        "slug": "research"
       },
       "result": {
+        "created_at": "2026-10-02T12:00:00Z",
         "id": "10000000-0000-0000-0000-000000000002",
+        "kind": "STANDARD",
         "monthly_subcap_credits": "25.00",
-        "name": "Research"
+        "name": "Research",
+        "org_id": "10000000-0000-0000-0000-000000000001",
+        "slug": "research"
       },
       "status": 200,
       "typescriptMethod": "setProjectSpendCap",
@@ -235,14 +211,22 @@
       "key": "rmb_eyJhbGciOiJFUzI1NiJ9.eyJpc3MiOiAiaHR0cHM6Ly9hY2NvdW50LW1ldGhvZHMuaW52YWxpZCIsICJvcmciOiAiMTAwMDAwMDAtMDAwMC0wMDAwLTAwMDAtMDAwMDAwMDAwMDAxIn0.fixture",
       "method": "set_project_spend_cap",
       "reply": {
+        "created_at": "2026-10-02T12:00:00Z",
         "id": "10000000-0000-0000-0000-000000000002",
+        "kind": "STANDARD",
         "monthly_subcap_credits": null,
-        "name": "Research"
+        "name": "Research",
+        "org_id": "10000000-0000-0000-0000-000000000001",
+        "slug": "research"
       },
       "result": {
+        "created_at": "2026-10-02T12:00:00Z",
         "id": "10000000-0000-0000-0000-000000000002",
+        "kind": "STANDARD",
         "monthly_subcap_credits": null,
-        "name": "Research"
+        "name": "Research",
+        "org_id": "10000000-0000-0000-0000-000000000001",
+        "slug": "research"
       },
       "status": 200,
       "typescriptMethod": "setProjectSpendCap",
@@ -263,39 +247,17 @@
     {
       "issuer": "https://account-methods.invalid",
       "key": "rmb_eyJhbGciOiJFUzI1NiJ9.eyJpc3MiOiAiaHR0cHM6Ly9hY2NvdW50LW1ldGhvZHMuaW52YWxpZCIsICJvcmciOiAiMTAwMDAwMDAtMDAwMC0wMDAwLTAwMDAtMDAwMDAwMDAwMDAxIn0.fixture",
-      "method": "start_activation_checkout",
+      "method": "request_project_provisioning",
       "reply": {
-        "checkout": {
-          "amount_credits": "10.00",
-          "checkout_session_id": "checkout-fixture",
-          "client_secret": null,
-          "url": "https://payments.invalid/checkout"
-        },
-        "payment": "checkout",
-        "project": {
-          "id": "10000000-0000-0000-0000-000000000002",
-          "monthly_subcap_credits": "25.00",
-          "name": "Research"
-        },
-        "requires_human_action": true
+        "deployment_id": "10000000-0000-0000-0000-000000000002",
+        "request_id": "10000000-0000-0000-0000-000000000001"
       },
       "result": {
-        "checkout": {
-          "amount_credits": "10.00",
-          "checkout_session_id": "checkout-fixture",
-          "client_secret": null,
-          "url": "https://payments.invalid/checkout"
-        },
-        "payment": "checkout",
-        "project": {
-          "id": "10000000-0000-0000-0000-000000000002",
-          "monthly_subcap_credits": "25.00",
-          "name": "Research"
-        },
-        "requires_human_action": true
+        "deployment_id": "10000000-0000-0000-0000-000000000002",
+        "request_id": "10000000-0000-0000-0000-000000000001"
       },
-      "status": 200,
-      "typescriptMethod": "startActivationCheckout",
+      "status": 202,
+      "typescriptMethod": "requestProjectProvisioning",
       "typescriptOptions": {
         "projectId": "10000000-0000-0000-0000-000000000002"
       },
@@ -304,37 +266,23 @@
         "contentType": null,
         "idempotencyKey": "<uuid4>",
         "method": "POST",
-        "url": "https://account-methods.invalid/app/api/v1/orgs/10000000-0000-0000-0000-000000000001/projects/10000000-0000-0000-0000-000000000002/activation-checkout"
+        "url": "https://account-methods.invalid/app/api/v1/orgs/10000000-0000-0000-0000-000000000001/projects/10000000-0000-0000-0000-000000000002/provision"
       }
     },
     {
       "issuer": "https://account-methods.invalid",
       "key": "rmb_eyJhbGciOiJFUzI1NiJ9.eyJpc3MiOiAiaHR0cHM6Ly9hY2NvdW50LW1ldGhvZHMuaW52YWxpZCIsICJvcmciOiAiMTAwMDAwMDAtMDAwMC0wMDAwLTAwMDAtMDAwMDAwMDAwMDAxIn0.fixture",
-      "method": "start_activation_checkout",
+      "method": "request_project_provisioning",
       "reply": {
-        "checkout": null,
-        "payment": "credits",
-        "project": {
-          "activation_state": "requested",
-          "id": "10000000-0000-0000-0000-000000000002",
-          "monthly_subcap_credits": "25.00",
-          "name": "Research"
-        },
-        "requires_human_action": false
+        "deployment_id": "10000000-0000-0000-0000-000000000002",
+        "request_id": "10000000-0000-0000-0000-000000000001"
       },
       "result": {
-        "checkout": null,
-        "payment": "credits",
-        "project": {
-          "activation_state": "requested",
-          "id": "10000000-0000-0000-0000-000000000002",
-          "monthly_subcap_credits": "25.00",
-          "name": "Research"
-        },
-        "requires_human_action": false
+        "deployment_id": "10000000-0000-0000-0000-000000000002",
+        "request_id": "10000000-0000-0000-0000-000000000001"
       },
-      "status": 200,
-      "typescriptMethod": "startActivationCheckout",
+      "status": 202,
+      "typescriptMethod": "requestProjectProvisioning",
       "typescriptOptions": {
         "idempotencyKey": "attempt",
         "projectId": "10000000-0000-0000-0000-000000000002"
@@ -344,44 +292,7 @@
         "contentType": null,
         "idempotencyKey": "attempt",
         "method": "POST",
-        "url": "https://account-methods.invalid/app/api/v1/orgs/10000000-0000-0000-0000-000000000001/projects/10000000-0000-0000-0000-000000000002/activation-checkout"
-      }
-    },
-    {
-      "issuer": "https://account-methods.invalid",
-      "key": "rmb_eyJhbGciOiJFUzI1NiJ9.eyJpc3MiOiAiaHR0cHM6Ly9hY2NvdW50LW1ldGhvZHMuaW52YWxpZCIsICJvcmciOiAiMTAwMDAwMDAtMDAwMC0wMDAwLTAwMDAtMDAwMDAwMDAwMDAxIn0.fixture",
-      "method": "start_activation_checkout",
-      "reply": {
-        "payment": "saved_card",
-        "project": {
-          "activation_state": "requested",
-          "id": "10000000-0000-0000-0000-000000000002",
-          "monthly_subcap_credits": "25.00",
-          "name": "Research"
-        },
-        "requires_human_action": false
-      },
-      "result": {
-        "payment": "saved_card",
-        "project": {
-          "activation_state": "requested",
-          "id": "10000000-0000-0000-0000-000000000002",
-          "monthly_subcap_credits": "25.00",
-          "name": "Research"
-        },
-        "requires_human_action": false
-      },
-      "status": 200,
-      "typescriptMethod": "startActivationCheckout",
-      "typescriptOptions": {
-        "projectId": "10000000-0000-0000-0000-000000000002"
-      },
-      "wire": {
-        "body": null,
-        "contentType": null,
-        "idempotencyKey": "<uuid4>",
-        "method": "POST",
-        "url": "https://account-methods.invalid/app/api/v1/orgs/10000000-0000-0000-0000-000000000001/projects/10000000-0000-0000-0000-000000000002/activation-checkout"
+        "url": "https://account-methods.invalid/app/api/v1/orgs/10000000-0000-0000-0000-000000000001/projects/10000000-0000-0000-0000-000000000002/provision"
       }
     },
     {
@@ -518,6 +429,93 @@
         "idempotencyKey": null,
         "method": "DELETE",
         "url": "https://account-methods.invalid/app/api/v1/orgs/10000000-0000-0000-0000-000000000001/keys/key-fixture"
+      }
+    },
+    {
+      "argv": [
+        "projects",
+        "create",
+        "--name",
+        "Research",
+        "--monthly-cap",
+        "25.00",
+        "--idempotency-key",
+        "metadata-attempt"
+      ],
+      "issuer": "https://account-methods.invalid",
+      "key": "rmb_eyJhbGciOiJFUzI1NiJ9.eyJpc3MiOiAiaHR0cHM6Ly9hY2NvdW50LW1ldGhvZHMuaW52YWxpZCIsICJvcmciOiAiMTAwMDAwMDAtMDAwMC0wMDAwLTAwMDAtMDAwMDAwMDAwMDAxIn0.fixture",
+      "method": "create_project",
+      "reply": {
+        "project": {
+          "created_at": "2026-10-02T12:00:00Z",
+          "id": "10000000-0000-0000-0000-000000000002",
+          "kind": "STANDARD",
+          "monthly_subcap_credits": "25.00",
+          "name": "Research",
+          "org_id": "10000000-0000-0000-0000-000000000001",
+          "slug": "research"
+        }
+      },
+      "result": {
+        "project": {
+          "created_at": "2026-10-02T12:00:00Z",
+          "id": "10000000-0000-0000-0000-000000000002",
+          "kind": "STANDARD",
+          "monthly_subcap_credits": "25.00",
+          "name": "Research",
+          "org_id": "10000000-0000-0000-0000-000000000001",
+          "slug": "research"
+        }
+      },
+      "status": 200,
+      "typescriptMethod": "createProject",
+      "typescriptOptions": {
+        "idempotencyKey": "metadata-attempt",
+        "monthlySubcapCredits": "25.00",
+        "name": "Research"
+      },
+      "wire": {
+        "body": {
+          "monthly_subcap_credits": "25.00",
+          "name": "Research"
+        },
+        "contentType": "application/json",
+        "idempotencyKey": "metadata-attempt",
+        "method": "POST",
+        "url": "https://account-methods.invalid/app/api/v1/orgs/10000000-0000-0000-0000-000000000001/projects"
+      }
+    },
+    {
+      "argv": [
+        "projects",
+        "provision",
+        "10000000-0000-0000-0000-000000000002",
+        "--idempotency-key",
+        "setup-attempt"
+      ],
+      "issuer": "https://account-methods.invalid",
+      "key": "rmb_eyJhbGciOiJFUzI1NiJ9.eyJpc3MiOiAiaHR0cHM6Ly9hY2NvdW50LW1ldGhvZHMuaW52YWxpZCIsICJvcmciOiAiMTAwMDAwMDAtMDAwMC0wMDAwLTAwMDAtMDAwMDAwMDAwMDAxIn0.fixture",
+      "method": "request_project_provisioning",
+      "reply": {
+        "deployment_id": "10000000-0000-0000-0000-000000000004",
+        "request_id": "10000000-0000-0000-0000-000000000003"
+      },
+      "result": {
+        "deployment_id": "10000000-0000-0000-0000-000000000004",
+        "request_id": "10000000-0000-0000-0000-000000000003"
+      },
+      "status": 202,
+      "typescriptMethod": "requestProjectProvisioning",
+      "typescriptOptions": {
+        "idempotencyKey": "setup-attempt",
+        "projectId": "10000000-0000-0000-0000-000000000002"
+      },
+      "wire": {
+        "body": null,
+        "contentType": null,
+        "idempotencyKey": "setup-attempt",
+        "method": "POST",
+        "url": "https://account-methods.invalid/app/api/v1/orgs/10000000-0000-0000-0000-000000000001/projects/10000000-0000-0000-0000-000000000002/provision"
       }
     },
     {

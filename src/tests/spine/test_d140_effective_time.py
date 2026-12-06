@@ -94,6 +94,7 @@ def _ingest(
     version_key: str | None = None,
     effective_from: datetime | None = None,
     effective_until: datetime | None = None,
+    name: str = "original.md",
 ) -> IngestedVersion:
     """Observe one snapshot of a lineage through the real catalog."""
     content_hash = hashlib.sha256(content).hexdigest()
@@ -109,7 +110,7 @@ def _ingest(
             content_hash=content_hash,
             mime="text/markdown",
             byte_size=len(content),
-            raw_uri=f"{doc_id}/{content_hash}/original.md",
+            raw_uri=f"{doc_id}/{content_hash}/{name}",
             versioning_mode=mode,
             version_key=version_key,
             effective_from=effective_from,
@@ -445,7 +446,15 @@ def test_a_start_held_by_another_version_is_refused_and_nothing_is_written(
 def test_a_living_lineage_refuses_periods(engine: Engine) -> None:
     """``living`` means the newest version is current; a period would compete."""
     with pytest.raises(EffectiveTimeNotSupportedError):
-        _ingest(engine, content=b"wiki", mode="living", effective_from=_Y2026)
+        # The refused key gets a discard item and is never kept (D165), so
+        # the accepted ingest below uses another key, as E0's fresh key would.
+        _ingest(
+            engine,
+            content=b"wiki",
+            mode="living",
+            effective_from=_Y2026,
+            name="refused/original.md",
+        )
     wiki = _ingest(engine, content=b"wiki", mode="living", version_key="rev-1")
 
     with pytest.raises(EffectiveTimeNotSupportedError):

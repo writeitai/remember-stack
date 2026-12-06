@@ -23,13 +23,19 @@ from sqlalchemy.engine import RowMapping
 
 from rememberstack.model import ConvertSource
 from rememberstack.model import DeferReason
+from rememberstack.model import DocumentForgottenError
 from rememberstack.model import DocumentVersionNotFoundError
+from rememberstack.model import EffectivePeriodConflictError
+from rememberstack.model import EffectiveTimeNotSupportedError
 from rememberstack.model import EnqueueWork
+from rememberstack.model import ForgetNotCompleteError
 from rememberstack.model import IngestedVersion
+from rememberstack.model import OriginalNotWrittenError
 from rememberstack.model import PersistedSectionTree
 from rememberstack.model import PipelineStage
 from rememberstack.model import ProcessingLane
 from rememberstack.model import ProcessingTarget
+from rememberstack.model import RawKeyDiscardedError
 from rememberstack.model import RepresentationNotFoundError
 from rememberstack.model import RepresentationRecord
 from rememberstack.model import SectionTreeRecord
@@ -39,18 +45,26 @@ from rememberstack.model import SnappedSection
 from rememberstack.model import StructureRouteTag
 from rememberstack.model import StructureSource
 from rememberstack.model import SyntheticRootRecord
+from rememberstack.model import TagLimitError
+from rememberstack.model import UnknownTagError
 from rememberstack.model import UploadRecord
+from rememberstack.model import VersionKeyConflictError
 from rememberstack.model.document_metadata import DocumentMetadata
 from rememberstack.model.documents import IngestPrincipal
 from rememberstack.model.documents import IngestPrincipalKind
 from rememberstack.model.metering import ManagedConversionEvidence
 from rememberstack.model.metering import ManagedIngestMeasurementV4
 from rememberstack.model.metering import ManagedMeasurementDraft
+from rememberstack.spine.discards import clear_discard_key_on
+from rememberstack.spine.discards import key_discarded_on
+from rememberstack.spine.discards import lock_raw_key_on
+from rememberstack.spine.discards import record_discard_on
 from rememberstack.spine.document_metadata import merge_converter_metadata_on
 from rememberstack.spine.document_metadata import observe_names_on
 from rememberstack.spine.document_metadata import record_ingest_metadata_on
 from rememberstack.spine.document_metadata import refresh_family_on
 from rememberstack.spine.effective_time import declare_at_ingest_on
+from rememberstack.spine.effective_time import period_holder_on
 from rememberstack.spine.effective_time import resolve_version_key_on
 from rememberstack.spine.forget import guard_forgotten_on
 from rememberstack.spine.forget import release_forgotten_on
@@ -67,6 +81,17 @@ from rememberstack.spine.tags import add_document_tags_on
 from rememberstack.spine.tags import check_document_tags_on
 from rememberstack.spine.tags import resolve_tags_on
 from rememberstack.spine.work_ledger import enqueue_on
+
+_REGISTRATION_REFUSALS = (
+    DocumentForgottenError,
+    ForgetNotCompleteError,
+    UnknownTagError,
+    TagLimitError,
+    VersionKeyConflictError,
+    EffectivePeriodConflictError,
+    EffectiveTimeNotSupportedError,
+)
+"""Refusals decided inside registration, after the request's object may exist."""
 
 
 class DocumentCatalog:
@@ -155,8 +180,20 @@ class DocumentCatalog:
         lane: ProcessingLane = ProcessingLane.STEADY,
         metered: bool = False,
         routable_mimes: Collection[str] | None = None,
+        original_written: bool = True,
     ) -> IngestedVersion:
         """Land one upload's rows and enqueue its convert work in one transaction.
+
+        D165: ``original_written`` says whether an object exists at
+        ``record.raw_uri`` for this request (a byte ingest skips the write
+        when its content already keeps an object). When another key is kept
+        for the content, a written object is redundant and the same
+        transaction records its discard item. A refusal rolls the catalog
+        changes back, commits a discard item for a written object, and is
+        then raised, as are :class:`RawKeyDiscardedError` (the key has a
+        discard item and cannot become the kept object) and
+        :class:`OriginalNotWrittenError` (the content must keep this key but
+        nothing was written). No object call follows the commit.
 
         Bytes identical to the lineage's LATEST version are the D55
         content-hash no-op: that version is returned with ``created=False``,
@@ -183,28 +220,88 @@ class DocumentCatalog:
         file first sent as ``application/octet-stream`` could never be fixed
         by re-sending it with its real type.
         """
+        refusal: Exception | None = None
+        ingested: IngestedVersion | None = None
         with self._engine.begin() as connection:
-            lineage = _lineage_locked(connection=connection, record=record)
-            # D159 §3.6: the re-ingest guard again, under the lineage row lock,
-            # so a forget that committed while the bytes were written wins. A
-            # deliberate re-add releases what it matched in this transaction.
-            released = guard_forgotten_on(
+            attempt = connection.begin_nested()
+            try:
+                ingested = self._record_upload_on(
+                    connection=connection,
+                    record=record,
+                    convert_component_version=convert_component_version,
+                    lane=lane,
+                    metered=metered,
+                    routable_mimes=routable_mimes,
+                    original_written=original_written,
+                )
+            except (*_REGISTRATION_REFUSALS, RawKeyDiscardedError) as refused:
+                attempt.rollback()
+                if original_written:
+                    # The refused object exists, so it gets a discard item
+                    # (unless a content keeps the key), committed below.
+                    record_discard_on(
+                        connection=connection,
+                        deployment_id=record.deployment_id,
+                        key=record.raw_uri,
+                        content_hash=record.content_hash,
+                    )
+                refusal = refused
+            else:
+                attempt.commit()
+        if refusal is not None:
+            raise refusal
+        assert ingested is not None
+        return ingested
+
+    def _record_upload_on(
+        self,
+        *,
+        connection: Connection,
+        record: UploadRecord,
+        convert_component_version: str,
+        lane: ProcessingLane,
+        metered: bool,
+        routable_mimes: Collection[str] | None,
+        original_written: bool,
+    ) -> IngestedVersion:
+        """One registration inside the caller's transaction (see :meth:`record_upload`)."""
+        lineage = _lineage_locked(connection=connection, record=record)
+        # D159 §3.6: the re-ingest guard again, under the lineage row lock,
+        # so a forget that committed while the bytes were written wins. A
+        # deliberate re-add releases what it matched in this transaction.
+        released = guard_forgotten_on(
+            connection=connection,
+            deployment_id=record.deployment_id,
+            source_kind=record.source_kind,
+            source_ref=record.source_ref,
+            content_hash=record.content_hash,
+            allow_forgotten=record.allow_forgotten,
+        )
+        release_forgotten_on(
+            connection=connection,
+            deployment_id=record.deployment_id,
+            forget_ids=released,
+            source_kind=record.source_kind,
+            source_ref=record.source_ref,
+            content_hash=record.content_hash,
+        )
+        doc_id: UUID = lineage["doc_id"]
+        # D165: a key with a discard item never becomes a kept object; the
+        # key lock orders this check against recording a discard. With
+        # nothing written the key is never kept (see below), so no check.
+        discarded = False
+        if original_written:
+            lock_raw_key_on(
                 connection=connection,
                 deployment_id=record.deployment_id,
-                source_kind=record.source_kind,
-                source_ref=record.source_ref,
-                content_hash=record.content_hash,
-                allow_forgotten=record.allow_forgotten,
+                key=record.raw_uri,
             )
-            release_forgotten_on(
+            discarded = key_discarded_on(
                 connection=connection,
                 deployment_id=record.deployment_id,
-                forget_ids=released,
-                source_kind=record.source_kind,
-                source_ref=record.source_ref,
-                content_hash=record.content_hash,
+                key=record.raw_uri,
             )
-            doc_id: UUID = lineage["doc_id"]
+        took_key = (
             connection.execute(
                 _INSERT_CONTENT_OBJECT,
                 {
@@ -214,69 +311,297 @@ class DocumentCatalog:
                     "byte_size": record.byte_size,
                     "raw_uri": record.raw_uri,
                 },
+            ).first()
+            is not None
+        )
+        if took_key and not original_written:
+            raise OriginalNotWrittenError
+        if took_key and discarded:
+            raise RawKeyDiscardedError(key=record.raw_uri)
+        if original_written and not took_key:
+            # Another key, or this one, is kept: a redundant copy gets a
+            # discard item in this transaction (none if this key is kept).
+            record_discard_on(
+                connection=connection,
+                deployment_id=record.deployment_id,
+                key=record.raw_uri,
+                content_hash=record.content_hash,
             )
-            if (
-                routable_mimes is not None
-                and record.mime in routable_mimes
-                and connection.execute(
-                    _ADOPT_ROUTABLE_MIME,
-                    {
-                        "deployment_id": record.deployment_id,
-                        "content_hash": record.content_hash,
-                        "mime": record.mime,
-                        "routable_mimes": list(routable_mimes),
-                    },
-                ).rowcount
-                == 1
-            ):
-                refresh_family_on(
-                    connection=connection,
-                    deployment_id=record.deployment_id,
-                    content_hash=record.content_hash,
-                    mime=record.mime,
-                )
-                # The wake is a NOTIFY, delivered only when this commits.
-                connection.execute(
-                    _RELEASE_PARKED_CONVERSIONS,
-                    {
-                        "deployment_id": record.deployment_id,
-                        "content_hash": record.content_hash,
-                    },
-                )
-            # Otherwise content identity is first-write-wins. A later
-            # declaration must not schedule against a different MIME than
-            # convert_source uses.
-            effective_mime = connection.execute(
-                _SELECT_CONTENT_MIME,
+        if (
+            routable_mimes is not None
+            and record.mime in routable_mimes
+            and connection.execute(
+                _ADOPT_ROUTABLE_MIME,
+                {
+                    "deployment_id": record.deployment_id,
+                    "content_hash": record.content_hash,
+                    "mime": record.mime,
+                    "routable_mimes": list(routable_mimes),
+                },
+            ).rowcount
+            == 1
+        ):
+            refresh_family_on(
+                connection=connection,
+                deployment_id=record.deployment_id,
+                content_hash=record.content_hash,
+                mime=record.mime,
+            )
+            # The wake is a NOTIFY, delivered only when this commits.
+            connection.execute(
+                _RELEASE_PARKED_CONVERSIONS,
                 {
                     "deployment_id": record.deployment_id,
                     "content_hash": record.content_hash,
                 },
-            ).scalar_one()
-            convert_defer_reason = (
-                DeferReason.NO_ROUTE
-                if routable_mimes is not None and effective_mime not in routable_mimes
-                else None
             )
-            latest = (
+        # Otherwise content identity is first-write-wins. A later
+        # declaration must not schedule against a different MIME than
+        # convert_source uses.
+        effective_mime = connection.execute(
+            _SELECT_CONTENT_MIME,
+            {
+                "deployment_id": record.deployment_id,
+                "content_hash": record.content_hash,
+            },
+        ).scalar_one()
+        convert_defer_reason = (
+            DeferReason.NO_ROUTE
+            if routable_mimes is not None and effective_mime not in routable_mimes
+            else None
+        )
+        latest = (
+            connection.execute(
+                _SELECT_LATEST_VERSION,
+                {"deployment_id": record.deployment_id, "doc_id": doc_id},
+            )
+            .mappings()
+            .one_or_none()
+        )
+        # A removed latest version is never the no-op target: bytes
+        # returning after a removal are a new observation and must be
+        # processed again, or the document would come back live while
+        # contributing nothing.
+        if record.version_key is not None:
+            # D140: a key new to the lineage always creates a version; an
+            # existing one is only an idempotent retry of the latest
+            created = resolve_version_key_on(
+                connection=connection,
+                deployment_id=record.deployment_id,
+                doc_id=doc_id,
+                version_key=record.version_key,
+                content_hash=record.content_hash,
+                latest=latest,
+            )
+        else:
+            created = (
+                latest is None
+                or latest["content_hash"] != record.content_hash
+                or latest["deleted_at"] is not None
+            )
+        version_id = uuid4() if created or latest is None else latest["version_id"]
+        if created and lineage["archived_at"] is not None:
+            # D159 §2.3: a changed version of an archived document is
+            # ordinary ingest — the lineage is live again, and D56 reuse
+            # may draw on its archived versions. Identical bytes (the no-op
+            # above) leave it archived.
+            connection.execute(_UNARCHIVE_LINEAGE, {"doc_id": doc_id})
+        principal_id: UUID | None = None
+        if created and record.ingested_by is not None:
+            # Attribution is creation-scoped: only a NEW version records a
+            # principal. Under D55 identical bytes return the existing
+            # version, and re-submission by a different actor must not
+            # rewrite immutable attribution.
+            principal_id = connection.execute(
+                _UPSERT_PRINCIPAL,
+                {
+                    "principal_id": uuid4(),
+                    "deployment_id": record.deployment_id,
+                    "kind": record.ingested_by.kind.value,
+                    "external_ref": record.ingested_by.external_ref,
+                },
+            ).scalar_one()
+        if created:
+            connection.execute(
+                _INSERT_VERSION,
+                {
+                    "version_id": version_id,
+                    "deployment_id": record.deployment_id,
+                    "doc_id": doc_id,
+                    "content_hash": record.content_hash,
+                    "source_modified_at": record.source_modified_at,
+                    "source_version_ref": record.source_version_ref,
+                    "sync_cycle_id": record.sync_cycle_id,
+                    "ingested_by_principal_id": principal_id,
+                    "status": "converting",
+                    "version_key": record.version_key,
+                },
+            )
+            record_ingest_metadata_on(
+                connection=connection,
+                record=record,
+                doc_id=doc_id,
+                version_id=version_id,
+                mime=effective_mime,
+            )
+        else:
+            # Lock order (D134): the document_versions row, then its
+            # document_metadata row — the order conversion takes them in
+            # (version status update, then the metadata merge). The
+            # cursor update comes first; observe_names_on locks the
+            # version row itself when there is no cursor to advance.
+            if record.source_version_ref is not None:
                 connection.execute(
-                    _SELECT_LATEST_VERSION,
-                    {"deployment_id": record.deployment_id, "doc_id": doc_id},
+                    _ADVANCE_VERSION_CURSOR,
+                    {
+                        "version_id": version_id,
+                        "source_version_ref": record.source_version_ref,
+                    },
+                )
+            # D134 metadata observation: identical bytes under a new
+            # file name, title or path create no version but are a name
+            # the document must be findable by.
+            observe_names_on(
+                connection=connection,
+                deployment_id=record.deployment_id,
+                version_id=version_id,
+                file_name=record.file_name,
+                title=record.declared_title,
+                source_path=record.source_path,
+            )
+        if record.effective_from is not None:
+            # D140: a period is neither snapshot metadata nor extraction
+            # input, so declaring it on a D55 no-op version rewrites
+            # nothing derived text depends on
+            declared = declare_at_ingest_on(
+                connection=connection,
+                deployment_id=record.deployment_id,
+                doc_id=doc_id,
+                version_id=version_id,
+                versioning_mode=lineage["versioning_mode"],
+                effective_from=record.effective_from,
+                effective_until=record.effective_until,
+            )
+            if declared and not created:
+                # D140 §8.2: a period declared or corrected on an existing
+                # (D55 no-op) version changes facts' periods with no
+                # processing to follow, so review now. A new version is
+                # reviewed when its processing completes (reconcile): its
+                # claims' occurrences do not exist yet.
+                request_window_review_on(
+                    connection=connection,
+                    deployment_id=record.deployment_id,
+                    doc_id=doc_id,
+                    reason="ingest_period_declared",
+                )
+        if record.tags:
+            # D156: tags are added to the lineage and never decide whether
+            # a version is created; they enter no processing input.
+            add_document_tags_on(
+                connection=connection,
+                deployment_id=record.deployment_id,
+                doc_id=doc_id,
+                tag_ids=tuple(
+                    resolve_tags_on(
+                        connection=connection,
+                        deployment_id=record.deployment_id,
+                        tags=record.tags,
+                    ).values()
+                ),
+            )
+        convert = enqueue_on(
+            connection=connection,
+            work=EnqueueWork(
+                deployment_id=record.deployment_id,
+                # the idempotency key names the VERSION (D12/D55): a
+                # lineage's second version must never collide with the
+                # first version's completed work row
+                target_kind=ProcessingTarget.DOCUMENT_VERSION,
+                target_id=version_id,
+                stage=PipelineStage.CONVERT,
+                component_version=convert_component_version,
+                content_hash=record.content_hash,
+                lane=lane,
+                payload={"version_id": str(version_id)},
+                defer_reason=convert_defer_reason,
+            ),
+        )
+        # Read the work row, not today's route table: an identical
+        # re-ingest must report what its existing convert row does.
+        parked = connection.execute(
+            _CONVERT_PARKED_NO_ROUTE, {"processing_id": convert.processing_id}
+        ).scalar_one()
+        return IngestedVersion(
+            deployment_id=record.deployment_id,
+            doc_id=doc_id,
+            version_id=version_id,
+            content_hash=record.content_hash,
+            created=created,
+            mime=effective_mime,
+            title=lineage["title"],
+            versioning_mode=lineage["versioning_mode"],
+            parked="no_route" if parked else None,
+            processing_admission="pending" if metered else "not_required",
+            version_key=(
+                record.version_key
+                if created or latest is None
+                else latest["version_key"]
+            ),
+        )
+
+    def check_registration(self, *, record: UploadRecord) -> None:
+        """Refuse before any write what registration would refuse (D165 §6.2).
+
+        Reads only: the D140 version-key ownership and, for a declared period,
+        the lineage's versioning mode and whether another version holds that
+        start. A request refused here writes nothing, so resending it writes
+        nothing either; registration checks again.
+        """
+        if record.version_key is None and record.effective_from is None:
+            return
+        with self._engine.connect() as connection:
+            lineage = (
+                connection.execute(
+                    _SELECT_DOCUMENT,
+                    {
+                        "deployment_id": record.deployment_id,
+                        "source_kind": record.source_kind,
+                        "source_ref": record.source_ref,
+                    },
                 )
                 .mappings()
                 .one_or_none()
             )
-            # A removed latest version is never the no-op target: bytes
-            # returning after a removal are a new observation and must be
-            # processed again, or the document would come back live while
-            # contributing nothing.
+            # A new lineage takes the request's mode (first write wins).
+            mode = (
+                record.versioning_mode
+                if lineage is None
+                else lineage["versioning_mode"]
+            )
+            if record.effective_from is not None and mode != "snapshot":
+                raise EffectiveTimeNotSupportedError(
+                    "effective periods require a snapshot lineage;"
+                    f" {record.doc_id if lineage is None else lineage['doc_id']}"
+                    f" is {mode}"
+                )
+            if lineage is None:
+                return
+            latest = (
+                connection.execute(
+                    _SELECT_LATEST_VERSION,
+                    {
+                        "deployment_id": record.deployment_id,
+                        "doc_id": lineage["doc_id"],
+                    },
+                )
+                .mappings()
+                .one_or_none()
+            )
             if record.version_key is not None:
-                # D140: a key new to the lineage always creates a version; an
-                # existing one is only an idempotent retry of the latest
                 created = resolve_version_key_on(
                     connection=connection,
                     deployment_id=record.deployment_id,
-                    doc_id=doc_id,
+                    doc_id=lineage["doc_id"],
                     version_key=record.version_key,
                     content_hash=record.content_hash,
                     latest=latest,
@@ -287,155 +612,20 @@ class DocumentCatalog:
                     or latest["content_hash"] != record.content_hash
                     or latest["deleted_at"] is not None
                 )
-            version_id = uuid4() if created or latest is None else latest["version_id"]
-            if created and lineage["archived_at"] is not None:
-                # D159 §2.3: a changed version of an archived document is
-                # ordinary ingest — the lineage is live again, and D56 reuse
-                # may draw on its archived versions. Identical bytes (the no-op
-                # above) leave it archived.
-                connection.execute(_UNARCHIVE_LINEAGE, {"doc_id": doc_id})
-            principal_id: UUID | None = None
-            if created and record.ingested_by is not None:
-                # Attribution is creation-scoped: only a NEW version records a
-                # principal. Under D55 identical bytes return the existing
-                # version, and re-submission by a different actor must not
-                # rewrite immutable attribution.
-                principal_id = connection.execute(
-                    _UPSERT_PRINCIPAL,
-                    {
-                        "principal_id": uuid4(),
-                        "deployment_id": record.deployment_id,
-                        "kind": record.ingested_by.kind.value,
-                        "external_ref": record.ingested_by.external_ref,
-                    },
-                ).scalar_one()
-            if created:
-                connection.execute(
-                    _INSERT_VERSION,
-                    {
-                        "version_id": version_id,
-                        "deployment_id": record.deployment_id,
-                        "doc_id": doc_id,
-                        "content_hash": record.content_hash,
-                        "source_modified_at": record.source_modified_at,
-                        "source_version_ref": record.source_version_ref,
-                        "sync_cycle_id": record.sync_cycle_id,
-                        "ingested_by_principal_id": principal_id,
-                        "status": "converting",
-                        "version_key": record.version_key,
-                    },
-                )
-                record_ingest_metadata_on(
-                    connection=connection,
-                    record=record,
-                    doc_id=doc_id,
-                    version_id=version_id,
-                    mime=effective_mime,
-                )
-            else:
-                # Lock order (D134): the document_versions row, then its
-                # document_metadata row — the order conversion takes them in
-                # (version status update, then the metadata merge). The
-                # cursor update comes first; observe_names_on locks the
-                # version row itself when there is no cursor to advance.
-                if record.source_version_ref is not None:
-                    connection.execute(
-                        _ADVANCE_VERSION_CURSOR,
-                        {
-                            "version_id": version_id,
-                            "source_version_ref": record.source_version_ref,
-                        },
-                    )
-                # D134 metadata observation: identical bytes under a new
-                # file name, title or path create no version but are a name
-                # the document must be findable by.
-                observe_names_on(
-                    connection=connection,
-                    deployment_id=record.deployment_id,
-                    version_id=version_id,
-                    file_name=record.file_name,
-                    title=record.declared_title,
-                    source_path=record.source_path,
-                )
             if record.effective_from is not None:
-                # D140: a period is neither snapshot metadata nor extraction
-                # input, so declaring it on a D55 no-op version rewrites
-                # nothing derived text depends on
-                declared = declare_at_ingest_on(
+                holder = period_holder_on(
                     connection=connection,
                     deployment_id=record.deployment_id,
-                    doc_id=doc_id,
-                    version_id=version_id,
-                    versioning_mode=lineage["versioning_mode"],
+                    doc_id=lineage["doc_id"],
                     effective_from=record.effective_from,
-                    effective_until=record.effective_until,
                 )
-                if declared and not created:
-                    # D140 §8.2: a period declared or corrected on an existing
-                    # (D55 no-op) version changes facts' periods with no
-                    # processing to follow, so review now. A new version is
-                    # reviewed when its processing completes (reconcile): its
-                    # claims' occurrences do not exist yet.
-                    request_window_review_on(
-                        connection=connection,
-                        deployment_id=record.deployment_id,
-                        doc_id=doc_id,
-                        reason="ingest_period_declared",
+                # Only the version this request lands on may hold the start.
+                if holder is not None and (
+                    created or latest is None or holder != latest["version_id"]
+                ):
+                    raise EffectivePeriodConflictError(
+                        effective_from=record.effective_from, version_id=holder
                     )
-            if record.tags:
-                # D156: tags are added to the lineage and never decide whether
-                # a version is created; they enter no processing input.
-                add_document_tags_on(
-                    connection=connection,
-                    deployment_id=record.deployment_id,
-                    doc_id=doc_id,
-                    tag_ids=tuple(
-                        resolve_tags_on(
-                            connection=connection,
-                            deployment_id=record.deployment_id,
-                            tags=record.tags,
-                        ).values()
-                    ),
-                )
-            convert = enqueue_on(
-                connection=connection,
-                work=EnqueueWork(
-                    deployment_id=record.deployment_id,
-                    # the idempotency key names the VERSION (D12/D55): a
-                    # lineage's second version must never collide with the
-                    # first version's completed work row
-                    target_kind=ProcessingTarget.DOCUMENT_VERSION,
-                    target_id=version_id,
-                    stage=PipelineStage.CONVERT,
-                    component_version=convert_component_version,
-                    content_hash=record.content_hash,
-                    lane=lane,
-                    payload={"version_id": str(version_id)},
-                    defer_reason=convert_defer_reason,
-                ),
-            )
-            # Read the work row, not today's route table: an identical
-            # re-ingest must report what its existing convert row does.
-            parked = connection.execute(
-                _CONVERT_PARKED_NO_ROUTE, {"processing_id": convert.processing_id}
-            ).scalar_one()
-            return IngestedVersion(
-                deployment_id=record.deployment_id,
-                doc_id=doc_id,
-                version_id=version_id,
-                content_hash=record.content_hash,
-                created=created,
-                mime=effective_mime,
-                title=lineage["title"],
-                versioning_mode=lineage["versioning_mode"],
-                parked="no_route" if parked else None,
-                processing_admission="pending" if metered else "not_required",
-                version_key=(
-                    record.version_key
-                    if created or latest is None
-                    else latest["version_key"]
-                ),
-            )
 
     def check_tags(
         self, *, deployment_id: UUID, doc_id: UUID, tags: Sequence[str]
@@ -485,20 +675,50 @@ class DocumentCatalog:
         )
 
     def raw_object_key(self, *, deployment_id: UUID, content_hash: str) -> str | None:
-        """The raw object one content hash keeps, or None before it is recorded.
+        """The raw object one content keeps, or None when none is kept.
 
-        Each content is stored once per deployment; this is the key hard
-        forget purges for it.
+        Each content is stored once per deployment; this is the key a forget
+        purges for it. A content a forget retired keeps none.
         """
         with self._engine.connect() as connection:
             return connection.execute(
                 text(
                     "SELECT raw_uri FROM content_objects"
                     " WHERE deployment_id = :deployment_id"
-                    " AND content_hash = :content_hash"
+                    " AND content_hash = :content_hash AND purged_at IS NULL"
                 ),
                 {"deployment_id": deployment_id, "content_hash": content_hash},
             ).scalar_one_or_none()
+
+    def discarded_keys(
+        self, *, deployment_id: UUID, keys: Sequence[str]
+    ) -> frozenset[str]:
+        """Those of ``keys`` that have a D165 discard item, in any status."""
+        with self._engine.connect() as connection:
+            return frozenset(
+                key
+                for key in keys
+                if key_discarded_on(
+                    connection=connection, deployment_id=deployment_id, key=key
+                )
+            )
+
+    def clear_discard_key(self, *, processing_id: UUID) -> None:
+        """Drop the key from a finished D165 discard item (no file extension stays)."""
+        with self._engine.begin() as connection:
+            clear_discard_key_on(connection=connection, processing_id=processing_id)
+
+    def record_discard(
+        self, *, deployment_id: UUID, key: str, content_hash: str
+    ) -> bool:
+        """Commit a D165 discard item for ``key`` unless a content keeps it."""
+        with self._engine.begin() as connection:
+            return record_discard_on(
+                connection=connection,
+                deployment_id=deployment_id,
+                key=key,
+                content_hash=content_hash,
+            )
 
     def raw_object_registered(self, *, deployment_id: UUID, key: str) -> bool:
         """Whether any content keeps ``key`` as its raw object."""
@@ -1015,6 +1235,16 @@ _INSERT_DOCUMENT = text(
     """
 )
 
+_SELECT_DOCUMENT = text(
+    """
+    SELECT doc_id, versioning_mode::text AS versioning_mode
+    FROM documents
+    WHERE deployment_id = :deployment_id
+      AND source_kind = :source_kind
+      AND source_ref = :source_ref
+    """
+)
+
 _SELECT_DOCUMENT_LOCKED = text(
     """
     SELECT doc_id, title, versioning_mode::text AS versioning_mode, archived_at
@@ -1040,6 +1270,7 @@ _INSERT_CONTENT_OBJECT = text(
     SET mime = EXCLUDED.mime, byte_size = EXCLUDED.byte_size,
         raw_uri = EXCLUDED.raw_uri, purged_at = NULL
     WHERE content_objects.purged_at IS NOT NULL
+    RETURNING raw_uri
     """
 )
 

@@ -22,6 +22,7 @@ from rememberstack.ports.model_provider import ModelProviderPort
 from rememberstack.ports.p1_index import ENTITY_INPUT_POLICY
 from rememberstack.ports.p1_index import P1_VECTOR_DIMENSIONS
 from rememberstack.ports.p1_index import require_p1_vector
+from rememberstack.ports.profile_refresher import ProfileLockBusyError
 from rememberstack.ports.profile_refresher import ProfileRefreshContendedError
 
 PROFILE_SUMMARY_FACT_LIMIT: Final = 5
@@ -795,7 +796,7 @@ def _acquire_profile_locks_batch(*, connection: Connection, keys: list[str]) -> 
     except OperationalError as exc:
         cause = exc.orig
         if getattr(cause, "sqlstate", None) == "57014":
-            raise ProfileRefreshContendedError(
+            raise ProfileLockBusyError(
                 f"entity profile lock remained busy: {keys[0]}"
             ) from exc
         raise
@@ -882,7 +883,7 @@ def _acquire_profile_lock(
         if getattr(cause, "sqlstate", None) == "57014" and (
             statement is _LOCK_IDENTITY_SHARED or statement is _LOCK_ENTITY
         ):
-            raise ProfileRefreshContendedError(
+            raise ProfileLockBusyError(
                 f"entity profile lock remained busy: {key}"
             ) from exc
         raise
