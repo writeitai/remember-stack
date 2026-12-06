@@ -206,15 +206,6 @@ class _DecisionOutcome:
 
 
 @dataclass(frozen=True)
-class _CommittedDecision:
-    """A live decision an earlier attempt already committed for this reference."""
-
-    decision_id: UUID
-    entity_id: UUID
-    is_new_entity: bool
-
-
-@dataclass(frozen=True)
 class PairJudgement:
     """How the production cascade decides one golden pair (§3.4).
 
@@ -1308,7 +1299,8 @@ def _classified_jev_failure(
     An unknown model, then any other outage, becomes a dependency-unavailable
     error that keeps the call's usage (the worker boundary meters it). A
     400/413/422 refusal is non-retryable; its usage, if any, is metered here
-    because the worker does not meter non-retryable failures.
+    because the worker does not meter non-retryable failures, and the error
+    keeps it only when there is no meter, so nothing meters it twice.
     """
     if jev_model_unknown(error=error):
         return RecognitionJevUnavailableError(
@@ -1334,7 +1326,7 @@ def _classified_jev_failure(
         )
     return RecognitionJevRefusedError(
         f"recognition_jev_refused: Jev refused this request: {error}",
-        usage=None,
+        usage=error.usage if meter is None else None,
         status_code=error.status_code,
     )
 

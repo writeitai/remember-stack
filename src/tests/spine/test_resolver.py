@@ -2549,6 +2549,52 @@ def test_a_changed_upload_to_an_archived_lineage_restores_its_conflict(
     assert _resolve(resolver, database_engine, "Alex").entity_id not in (alex, other)
 
 
+def test_a_committed_decision_lookup_skips_older_partitions(
+    database_engine: Engine,
+) -> None:
+    """§3.3.4: ``decided_at >= normalized_at`` prunes every decision partition
+    that ends before the reference was normalized, so a retry's lookup never
+    probes the older partitions, however late it runs."""
+    from rememberstack.spine.resolver import _COMMITTED_DECISION
+
+    with database_engine.connect() as connection:
+        partitions = connection.execute(
+            text(
+                "SELECT c.relname,"
+                " (regexp_match(pg_get_expr(c.relpartbound, c.oid),"
+                "   'FROM \\(''([^'']+)''\\)'))[1]::timestamptz,"
+                " (regexp_match(pg_get_expr(c.relpartbound, c.oid),"
+                "   'TO \\(''([^'']+)''\\)'))[1]::timestamptz"
+                " FROM pg_inherits i JOIN pg_class c ON c.oid = i.inhrelid"
+                " WHERE i.inhparent = 'public.resolution_decisions'::regclass"
+            )
+        ).all()
+        normalized_at = max(lower for _, lower, _ in partitions if lower is not None)
+        older = {
+            name
+            for name, _, upper in partitions
+            if upper is not None and upper <= normalized_at
+        }
+        newest = {name for name, lower, _ in partitions if lower == normalized_at}
+        plan = connection.execute(
+            text("EXPLAIN (FORMAT JSON) " + _COMMITTED_DECISION.text),
+            {
+                "deployment_id": _DEPLOYMENT_ID,
+                "mention_id": uuid4(),
+                "normalized_at": normalized_at,
+            },
+        ).scalar_one()[0]["Plan"]
+    probed: set[str] = set()
+    stack = [plan]
+    while stack:
+        node = stack.pop()
+        if "Relation Name" in node:
+            probed.add(str(node["Relation Name"]))
+        stack.extend(node.get("Plans", ()))
+    assert older  # the test DB has partitions before the newest one
+    assert newest and newest <= probed and not probed & older
+
+
 def test_a_sole_binding_walks_no_closure(database_engine: Engine) -> None:
     """Replay's rule 2 seeds the anchored closure only when another root is bound
     for the name, so an ordinary repeat walks none of a large merged closure."""

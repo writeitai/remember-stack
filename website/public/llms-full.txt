@@ -11698,7 +11698,7 @@ use the stage's retry budget.
 
 Entity recognition's Jev calls in `normalize_relations` fail in one of two
 ways, and neither creates an entity. A route that is down, rate limited or
-does not serve the pinned release (`last_error` starting with
+does not serve the pinned release (`last_error` containing
 `recognition_jev_unavailable` or `recognition_jev_model_unknown`) is a
 dependency outage: the claim's item uses the longer delay above. Jev refusing
 the request's content (HTTP 400, 413 or 422, `recognition_jev_refused`) sends

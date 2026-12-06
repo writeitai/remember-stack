@@ -153,7 +153,7 @@ BEGIN
     AND mention.mention_id = NEW.mention_id
   ORDER BY mention.created_at DESC
   LIMIT 1;
-  IF mention_doc_id IS NULL OR mention_doc_id <> coordinate_doc_id THEN
+  IF mention_doc_id IS NULL OR mention_doc_id IS DISTINCT FROM coordinate_doc_id THEN
     RAISE EXCEPTION '% decision doc_id disagrees with its mention',
       coordinate_contract;
   END IF;
