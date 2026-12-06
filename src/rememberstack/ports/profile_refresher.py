@@ -7,7 +7,20 @@ from rememberstack.ports.cost_meter import CostMeterPort
 
 
 class ProfileRefreshContendedError(RuntimeError):
-    """Current evidence kept changing through bounded optimistic retries."""
+    """A profile refresh was contended and published nothing.
+
+    Raised as is when the profile input kept changing through the bounded
+    optimistic attempts; every stale target was cleared before the first
+    provider call.
+    """
+
+
+class ProfileLockBusyError(ProfileRefreshContendedError):
+    """An identity or evidence lock stayed busy past its bounded wait.
+
+    The refresh may have stopped before it cleared anything, so a stale stored
+    profile can still be readable.
+    """
 
 
 class ProfileRefresherPort(Protocol):

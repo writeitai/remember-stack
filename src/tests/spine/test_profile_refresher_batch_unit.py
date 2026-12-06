@@ -18,7 +18,7 @@ from rememberstack.adapters.testing import FakeModelProvider
 from rememberstack.core.embedding_input_policy import embedding_text_hash
 from rememberstack.core.entity_profile_input import entity_profile_embedding_input
 from rememberstack.ports.p1_index import ENTITY_INPUT_POLICY
-from rememberstack.ports.profile_refresher import ProfileRefreshContendedError
+from rememberstack.ports.profile_refresher import ProfileLockBusyError
 from rememberstack.spine.profile_refresher import _PreparedProfile
 from rememberstack.spine.profile_refresher import EntityProfileRefresher
 
@@ -304,7 +304,7 @@ def test_commit_batch_skips_already_current_row_with_updated_false() -> None:
 
 
 def test_acquire_profile_locks_batch_translates_57014_only() -> None:
-    """SQLSTATE 57014 becomes ProfileRefreshContendedError; other errors re-raise."""
+    """SQLSTATE 57014 becomes ProfileLockBusyError; other errors re-raise."""
     from rememberstack.spine.profile_refresher import _acquire_profile_locks_batch
 
     class _FakeOrig(Exception):
@@ -319,7 +319,7 @@ def test_acquire_profile_locks_batch_translates_57014_only() -> None:
             del statement, parameters
             raise OperationalError("stmt", {}, _FakeOrig(self._sqlstate))
 
-    with pytest.raises(ProfileRefreshContendedError):
+    with pytest.raises(ProfileLockBusyError):
         _acquire_profile_locks_batch(
             connection=cast(object, _FailingConn("57014")),  # type: ignore[arg-type]
             keys=["k1"],
