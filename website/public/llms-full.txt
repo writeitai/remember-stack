@@ -11533,8 +11533,11 @@ refusing a profile the job tried to repair (`identity_heal_rejected`). The
 check is retried after one interval, doubling up to six hours
 (`REMEMBERSTACK_IDENTITY_MAX_BACKOFF_S`); other checks are not held up behind
 it. After 8 failed attempts (`REMEMBERSTACK_IDENTITY_MAX_ATTEMPTS`) the check
-is **parked** and logged at ERROR with `identity_check_parked`. A parked check
-is released by the entity's next profile change, or by hand:
+is **parked** and logged at ERROR with `identity_check_parked`. A merged
+entity whose profile refresh returned no usage record is parked at once
+(`identity_merge_refresh_unmetered`), so the paid call is never repeated
+automatically. A parked check is released by the entity's next profile change,
+or by hand:
 
 ```bash
 docker compose exec -T api \
@@ -11594,7 +11597,8 @@ it repeats runs until the deployment is settled, and exits 1 when it stops
 unsettled: setup recorded the identity settings but did not finish queuing
 their checks (`seed_incomplete`; run setup again), only parked checks remain
 (`parked_work_remains`), a run makes no
-progress (`no_progress`, for example during an outage), its generation is not
+progress (`no_progress`: it finished, repaired and merged nothing and recorded
+no new verdict, for example during an outage), its generation is not
 the target (`generation_mismatch`), or `--max-wait-s` seconds have passed
 (`max_wait_exceeded`).
 
@@ -11605,7 +11609,7 @@ The command prints one JSON report:
 | Field | Contents |
 |---|---|
 | `runs`, `checks`, `completed`, `healed` | Runs made, checks taken, checks finished, and missing or stale profiles the job published. |
-| `pairs` | `nominated`, `cached` (answered from a stored verdict) and `asked`. |
+| `pairs` | `nominated`, `cached` (answered from a stored verdict), `asked` and `recorded` (new verdicts stored). |
 | `merges`, `cannot_links` | Merges applied and "not the same" links written by these runs. |
 | `failed`, `parked` | Checks that failed in these runs, and those parked. |
 | `jev_calls`, `cost_usd` | Jev calls made and their cost. |
@@ -12955,7 +12959,10 @@ pairs without review. Two things change on the upgrade:
   pinned release, so each nominated pair is asked again: one Jev call per
   pair, two with `REMEMBERSTACK_IDENTITY_ASK_BOTH_ORDERS`. If
   `REMEMBERSTACK_TYPESAFE_MODEL` was already `jev-1.14`, the earlier verdicts
-  are reused and the re-check makes no Jev call. See
+  are reused, except that a pair shown linking facts (relations between the two
+  entities) is asked once more, because those facts are now part of the
+  state a verdict is reused for. Turning on
+  `REMEMBERSTACK_IDENTITY_ASK_BOTH_ORDERS` later re-asks every pair once. See
   `REMEMBERSTACK_IDENTITY_JEV_RELEASE` in the
   [configuration reference](https://remember.dev/docs/reference/configuration#identity-convergence).
 
