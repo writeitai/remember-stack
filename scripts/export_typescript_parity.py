@@ -1806,6 +1806,13 @@ def tool_fixtures() -> list[dict[str, Any]]:
         "update_tag": {"tag": "project:fixture", "description": "Renamed."},
         "delete_tag": {"tag": ID},
         "update_document_tags": {"doc_id": ID.upper(), "add": ["a"], "remove": ["b"]},
+        "list_identity_merges": {"limit": 7, "cursor": "fixture-cursor"},
+        "unmerge_identity": {"merge_id": ID.upper()},
+        "decide_identity_pair": {
+            "entity_a": ID,
+            "entity_b": OTHER_ID,
+            "decision": "keep_apart",
+        },
         "resolve_entity": {"name": "fixture"},
         "claims_and_sources_context": {"query": "fixture"},
         "facts_context": {"query": "fixture"},
@@ -1969,6 +1976,23 @@ def tool_fixtures() -> list[dict[str, Any]]:
                 "variant": "set-clears",
                 "arguments": {"doc_id": ID, "set": []},
             },
+            {"name": "list_identity_merges", "variant": "defaults", "arguments": {}},
+            *(
+                {"name": "list_identity_merges", "variant": "invalid", "arguments": a}
+                for a in ({"limit": 0}, {"limit": 201}, {"limit": True}, {"cursor": 7})
+            ),
+            *(
+                {"name": "unmerge_identity", "variant": "invalid", "arguments": a}
+                for a in ({}, {"merge_id": "nope"}, {"merge_id": 7})
+            ),
+            *(
+                {"name": "decide_identity_pair", "variant": "invalid", "arguments": a}
+                for a in (
+                    {"entity_a": ID, "entity_b": OTHER_ID, "decision": "maybe"},
+                    {"entity_a": ID, "entity_b": "nope", "decision": "merge"},
+                    {"entity_a": ID, "decision": "merge"},
+                )
+            ),
         ]
     )
     cases.extend(

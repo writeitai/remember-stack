@@ -356,8 +356,12 @@ def test_mcp_discovery_launches_stdio_and_binds_allowlist(tmp_path: Path) -> Non
     assert "--token" not in argv
     assert "initialize" in str(seen["stdin"])
     assert "tools/list" in str(seen["stdin"])
-    assert discovery.enabled_tools == tuple(_tool_names())
-    assert {"ingest", "archive_document"}.isdisjoint(discovery.enabled_tools)
+    assert discovery.enabled_tools == tuple(
+        name for name in _tool_names() if name != "list_identity_merges"
+    )
+    assert {"ingest", "archive_document", "list_identity_merges"}.isdisjoint(
+        discovery.enabled_tools
+    )
     assert discovery.write_tools_present is False
     assert discovery.discovered_over_stdio is True
     assert discovery.catalog_sha256
@@ -1185,9 +1189,15 @@ def test_memory_arm_binds_the_discovered_read_only_catalogue() -> None:
         records=records, api_origin="http://127.0.0.1:18000", discovered_over_stdio=True
     )
     expected = tuple(
-        definition.name for definition in memory_tools() if not definition.mutates
+        definition.name
+        for definition in memory_tools()
+        if not definition.mutates and definition.name != "list_identity_merges"
     )
     assert discovery.enabled_tools == expected
+    # D166 §10.1: the identity tools are administrative, never answer tools.
+    assert "list_identity_merges" not in {
+        record.name for record in discovery.listed_tools
+    }
     assert {"search_documents", "adjacent_chunks"} <= set(expected)
     assert discovery.assured_operations == OPERATION_TOOL_NAMES
     assert discovery.open_query_tools == OPEN_QUERY_TOOL_NAMES

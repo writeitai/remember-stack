@@ -23,6 +23,7 @@ from benchmarks.workspacebench.protocol import MCP_READ_ONLY_ARGS
 from benchmarks.workspacebench.supervisor import SupervisedProcessResult
 from remember.mcp_engine import EngineMcpServer
 from remember.mcp_engine import MCP_PROTOCOL_VERSION
+from remember.mcp_tools import IDENTITY_TOOL_NAMES
 from remember.mcp_tools import memory_tools
 from remember.mcp_tools import OPEN_QUERY_TOOL_NAMES
 from remember.mcp_tools import OPERATION_TOOL_NAMES
@@ -225,8 +226,13 @@ def bind_listed_tools(
 
     The discovered catalogue is the pin: every listed tool is enabled and
     fingerprinted. A tool that changes memory, or that main's catalogue does
-    not define, fails closed.
+    not define, fails closed. The identity tools are administrative (D166
+    §10.1) and never part of an answer catalogue, so the read-only
+    ``list_identity_merges`` is dropped before binding.
     """
+    records = tuple(
+        record for record in records if record.name not in IDENTITY_TOOL_NAMES
+    )
     names = tuple(record.name for record in records)
     duplicates = tuple(name for name in dict.fromkeys(names) if names.count(name) > 1)
     if duplicates:

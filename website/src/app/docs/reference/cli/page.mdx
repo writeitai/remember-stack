@@ -780,7 +780,7 @@ command<Cloud>, so after `remember login` it needs no flags</Cloud>.
 `--transport http` serves the same tools over HTTP at
 `http://127.0.0.1:8765/mcp` instead (`--bind` picks another loopback address or port).
 `--read-only` removes the tools that change memory: `ingest`,
-`archive_document`, `unarchive_document`, `forget_document` and the tag tools that change tags. `--layers` narrows every read of the session to those
+`archive_document`, `unarchive_document`, `forget_document`, the tag tools that change tags, `unmerge_identity` and `decide_identity_pair`. `--layers` narrows every read of the session to those
 [processing layers](/docs/concepts/retrieval#narrowing-a-read-to-layers) and
 leaves out the tools that read only other layers.
 

@@ -24,6 +24,7 @@ import pytest
 from remember import cli
 from remember.client import MemoryClient
 from remember.errors import IdentityRefused
+from remember.mcp_engine import EngineMcpServer
 from remember.models import IdentityMerge
 from remember.models import IdentityMergePage
 from remember.models import IdentityPairDecision
@@ -250,6 +251,81 @@ def test_cli_commands_call_the_three_operations(
         ("unmerge", {"merge_id": _MERGE}),
         ("decide", {"entity_a": _A, "entity_b": _B, "decision": "merge"}),
     ]
+
+
+def test_mcp_tools_reach_the_three_operations_and_keep_refusal_codes(
+    identity: _Identity,
+) -> None:
+    server = EngineMcpServer(
+        client=MemoryClient(client=_http(identity)), path_ingest=False
+    )
+    listed = server.call_tool(
+        name="list_identity_merges", arguments={"limit": 3, "cursor": "c"}
+    )
+    assert listed["isError"] is False
+    unmerged = server.call_tool(
+        name="unmerge_identity", arguments={"merge_id": str(_MERGE)}
+    )
+    assert unmerged["isError"] is False
+    decided = server.call_tool(
+        name="decide_identity_pair",
+        arguments={"entity_a": str(_A), "entity_b": str(_B), "decision": "merge"},
+    )
+    assert decided["isError"] is False
+    assert identity.calls == [
+        ("list", {"limit": 3, "cursor": "c"}),
+        ("unmerge", {"merge_id": _MERGE}),
+        ("decide", {"entity_a": _A, "entity_b": _B, "decision": "merge"}),
+    ]
+
+    free_text = server.call_tool(
+        name="decide_identity_pair",
+        arguments={
+            "entity_a": str(_A),
+            "entity_b": str(_B),
+            "decision": "keep_apart",
+            "reason": "they differ",
+        },
+    )
+    assert _tool_error(free_text)["code"] == "invalid_arguments"
+    assert len(identity.calls) == 3
+
+    identity.refusal = PairDecisionError(
+        f"already merged; unmerge one of {_MERGE}",
+        code="already_merged",
+        merge_ids=(_MERGE,),
+    )
+    refused = _tool_error(
+        server.call_tool(
+            name="decide_identity_pair",
+            arguments={
+                "entity_a": str(_A),
+                "entity_b": str(_B),
+                "decision": "keep_apart",
+            },
+        )
+    )
+    assert (refused["code"], refused["status_code"]) == ("already_merged", 409)
+    assert str(_MERGE) in str(refused["detail"])
+    identity.refusal = UnmergeError("no such merge", code="unknown_merge")
+    missing = _tool_error(
+        server.call_tool(name="unmerge_identity", arguments={"merge_id": str(_MERGE)})
+    )
+    assert (missing["code"], missing["status_code"]) == ("unknown_merge", 404)
+
+    read_only = EngineMcpServer(
+        client=MemoryClient(client=_http(identity)), read_only=True, path_ingest=False
+    )
+    for name in ("unmerge_identity", "decide_identity_pair"):
+        assert _tool_error(read_only.call_tool(name=name, arguments={}))["code"] == (
+            "read_only"
+        )
+
+
+def _tool_error(result: dict[str, object]) -> dict[str, object]:
+    assert result["isError"] is True
+    content = cast("list[dict[str, str]]", result["content"])
+    return cast("dict[str, object]", json.loads(content[0]["text"])["error"])
 
 
 def test_cli_decide_needs_exactly_one_decision(identity: _Identity) -> None:

@@ -45,9 +45,10 @@ writes</Cloud>. See [CLI: How the CLI finds your deployment](/docs/reference/cli
 [Over HTTP](#over-http).
 
 `--read-only` leaves out the tools that change memory (`ingest`,
-`archive_document`, `unarchive_document`, `forget_document` and the four tag
-tools that change tags), and refuses calls to them with the error `read_only`.
-`pipeline_readiness` and `search_documents` only read, so they stay.
+`archive_document`, `unarchive_document`, `forget_document`, the four tag
+tools that change tags, `unmerge_identity` and `decide_identity_pair`), and
+refuses calls to them with the error `read_only`. `pipeline_readiness`,
+`search_documents` and `list_identity_merges` only read, so they stay.
 
 ### Protocol
 
@@ -82,9 +83,11 @@ each tool the deployment reports at the same version:
    `forget_document`, `search_documents`,
    `section_history`, `document_references`, and the five tag tools
    `list_tags`, `create_tag`, `update_tag`, `delete_tag` and
-   `update_document_tags` (with `--read-only`, only `pipeline_readiness`,
-   `search_documents`, `section_history`, `document_references` and
-   `list_tags`).
+   `update_document_tags`, and the three identity tools
+   `list_identity_merges`, `unmerge_identity` and `decide_identity_pair`
+   (with `--read-only`, only `pipeline_readiness`, `search_documents`,
+   `section_history`, `document_references`, `list_tags` and
+   `list_identity_merges`).
 2. The four assured operations: `resolve_entity`, `claims_and_sources_context`,
    `facts_context`, `combined_context`.
 3. Context expansion: `adjacent_chunks`.
@@ -94,7 +97,7 @@ A tool the deployment does not serve, or serves at another version, is left
 out: upgrade `remember` or the engine so their versions match. If
 `GET /deployment` fails (unreachable, `401`, `403`), `tools/list` fails with
 `-32603`, so a wrong key never looks like an empty tool list. A full server
-lists 25 tools.
+lists 28 tools.
 
 A deployment that does not process the facts
 [layer](/docs/concepts/pipeline#processing-layers) does not report
@@ -105,8 +108,9 @@ needs a missing layer fails with `layer_unavailable`.
 
 Every tool carries MCP tool annotations:
 `readOnlyHint` is `true` for a tool that only reads and `false` for
-`ingest`, `archive_document`, `unarchive_document`, `forget_document` and the
-four tag tools that change tags, and `destructiveHint` is `true` only for
+`ingest`, `archive_document`, `unarchive_document`, `forget_document`, the
+four tag tools that change tags, `unmerge_identity` and
+`decide_identity_pair`, and `destructiveHint` is `true` only for
 `forget_document` and `delete_tag`. Archiving is not destructive: the document
 stays as history and `unarchive_document` undoes it.
 
@@ -521,6 +525,53 @@ document does not carry is not an error. Changing tags never reprocesses
 the document. An unknown or forgotten document is `document_not_found`. See
 [`POST /documents/{doc_id}/tags`](/docs/reference/http-api/ingest#post-documentsdoc_idtags).
 
+### Identity tools
+
+Review and correct how entities were merged
+([Entity merges and decisions](/docs/reference/http-api/identity)). All three
+are at tool version 1, and unknown keys are refused. They are administrative
+tools for an agent acting on what the user knows: benchmark answer
+catalogues never include them.
+
+#### `list_identity_merges`
+
+| Parameter | Type | Required | Limits |
+|---|---|---|---|
+| `limit` | integer | no | 1–200, default 50. |
+| `cursor` | string | no | The `next_cursor` of the previous page. |
+
+Returns one page of merges, newest first: `merges`, each with `merge_id`,
+`survivor_id`, `survivor_name`, `absorbed_id`, `absorbed_name`,
+`decided_by` (`auto` or `human`), `decided_at`, `p_same`, `guard` and
+`reversal`, and `next_cursor`. See
+[`GET /identity/merges`](/docs/reference/http-api/identity#get-identitymerges).
+
+#### `unmerge_identity`
+
+| Parameter | Type | Required | Limits |
+|---|---|---|---|
+| `merge_id` | string | yes | A merge's UUID from `list_identity_merges`. |
+
+Undoes the merge and returns `reversal_id`, `already_reversed`,
+`snapshot_erased` and `kept_supersessions`; a retry returns the same
+reversal with `already_reversed: true`. Refusals: `unknown_merge`,
+`is_reversal`, `absorbed_not_merged_into_survivor`, `survivor_unrooted`.
+
+#### `decide_identity_pair`
+
+| Parameter | Type | Required | Limits |
+|---|---|---|---|
+| `entity_a` | string | yes | An entity UUID. |
+| `entity_b` | string | yes | An entity UUID. |
+| `decision` | string | yes | `merge` or `keep_apart`. |
+
+Records the user's verdict and returns `decision`, `roots` and `merge_id`;
+repeating it returns the same state. There is no free-text argument. Refusals:
+`same_entity`, `unknown_entity`, `retired_entity`, `unrooted_entity`,
+`merge_failed`, and `already_merged` when `keep_apart` names two merged
+entities: its `detail` lists the merge ids, one of which to undo with
+`unmerge_identity` first.
+
 ### Assured operations
 
 These four tools are the deployment's assured operations. Their input
@@ -695,6 +746,10 @@ them. Every tool returns the same JSON:
 | `unknown_tag` | 422, or 404 for `update_tag` and `delete_tag` | no | A tag the call names is not registered. `detail` names every one. |
 | `conflict` | 409 | no | `create_tag` or `update_tag`: a tag with that name, in any letter case, is already registered. |
 | `tag_limit_exceeded` | 409 | no | The deployment would have more than 10,000 tags, or the document more than 64. Nothing changed. |
+| `unknown_merge`, `unknown_entity` | 404 | no | `unmerge_identity` or `decide_identity_pair` named an id the deployment does not hold. Nothing changed. |
+| `is_reversal`, `absorbed_not_merged_into_survivor`, `survivor_unrooted`, `reversed_concurrently` | 409 | no | `unmerge_identity` refused: the id names an unmerge, or the merge can no longer be undone. Nothing changed. |
+| `already_merged`, `retired_entity`, `unrooted_entity`, `merge_failed` | 409 | no | `decide_identity_pair` refused. For `already_merged`, `detail` lists the merges to undo first. Nothing changed. |
+| `same_entity` | 422 | no | `decide_identity_pair` named one entity twice. |
 | `chunk_not_found` | 404 | no | `document_references`: no such passage, or its document is deleted. |
 | `body_too_large` | 413 | no | The deployment refused the body as too large. |
 | `unauthorized` | 401 | no | The key is missing, wrong, expired or revoked. |

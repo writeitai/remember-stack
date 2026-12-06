@@ -50,6 +50,14 @@ TAG_WRITE_TOOL_NAMES: Final[tuple[str, ...]] = (
     UPDATE_DOCUMENT_TAGS_TOOL_NAME,
 )
 TAG_TOOL_NAMES: Final[tuple[str, ...]] = (*TAG_READ_TOOL_NAMES, *TAG_WRITE_TOOL_NAMES)
+LIST_IDENTITY_MERGES_TOOL_NAME: Final = "list_identity_merges"
+UNMERGE_IDENTITY_TOOL_NAME: Final = "unmerge_identity"
+DECIDE_IDENTITY_PAIR_TOOL_NAME: Final = "decide_identity_pair"
+IDENTITY_TOOL_NAMES: Final[tuple[str, ...]] = (
+    LIST_IDENTITY_MERGES_TOOL_NAME,
+    UNMERGE_IDENTITY_TOOL_NAME,
+    DECIDE_IDENTITY_PAIR_TOOL_NAME,
+)
 MEMORY_WRITE_TOOL_NAMES: Final[frozenset[str]] = frozenset(
     {INGEST_TOOL_NAME, PIPELINE_READINESS_TOOL_NAME}
 )
@@ -769,6 +777,44 @@ _DOCUMENT_ID_INPUT_SCHEMA: Final[dict[str, object]] = {
     },
 }
 
+_LIST_IDENTITY_MERGES_DESCRIPTION: Final = (
+    "List entity merges, newest first: survivor and absorbed names,"
+    " decided_by (auto or human), p_same, guard and reversal. Pages with"
+    " limit and next_cursor."
+)
+_UNMERGE_IDENTITY_DESCRIPTION: Final = (
+    "Undo one entity merge by merge_id when the user says two merged"
+    " entities differ. A retry returns the same reversal."
+)
+_DECIDE_IDENTITY_PAIR_DESCRIPTION: Final = (
+    "Record the user's verdict on two entities: merge, or keep_apart."
+    " already_merged lists merge_ids to unmerge first."
+)
+_LIST_IDENTITY_MERGES_INPUT_SCHEMA: Final[dict[str, object]] = {
+    "type": "object",
+    "additionalProperties": False,
+    "properties": {
+        "limit": {"type": "integer", "minimum": 1, "maximum": 200},
+        "cursor": {"type": "string"},
+    },
+}
+_UNMERGE_IDENTITY_INPUT_SCHEMA: Final[dict[str, object]] = {
+    "type": "object",
+    "additionalProperties": False,
+    "required": ["merge_id"],
+    "properties": {"merge_id": {"type": "string"}},
+}
+_DECIDE_IDENTITY_PAIR_INPUT_SCHEMA: Final[dict[str, object]] = {
+    "type": "object",
+    "additionalProperties": False,
+    "required": ["entity_a", "entity_b", "decision"],
+    "properties": {
+        "entity_a": {"type": "string"},
+        "entity_b": {"type": "string"},
+        "decision": {"enum": ["merge", "keep_apart"]},
+    },
+}
+
 _FORGET_DOCUMENT_INPUT_SCHEMA: Final[dict[str, object]] = {
     "type": "object",
     "additionalProperties": False,
@@ -1192,6 +1238,30 @@ _TOOLS: Final[tuple[ToolDefinition, ...]] = (
         permission="memory:write",
         tool_version=1,
         http_route="POST /documents/{doc_id}/tags",
+    ),
+    ToolDefinition(
+        name=LIST_IDENTITY_MERGES_TOOL_NAME,
+        description=_LIST_IDENTITY_MERGES_DESCRIPTION,
+        input_schema=_LIST_IDENTITY_MERGES_INPUT_SCHEMA,
+        permission="memory:read",
+        tool_version=1,
+        http_route="GET /identity/merges",
+    ),
+    ToolDefinition(
+        name=UNMERGE_IDENTITY_TOOL_NAME,
+        description=_UNMERGE_IDENTITY_DESCRIPTION,
+        input_schema=_UNMERGE_IDENTITY_INPUT_SCHEMA,
+        permission="memory:write",
+        tool_version=1,
+        http_route="POST /identity/merges/{merge_id}/unmerge",
+    ),
+    ToolDefinition(
+        name=DECIDE_IDENTITY_PAIR_TOOL_NAME,
+        description=_DECIDE_IDENTITY_PAIR_DESCRIPTION,
+        input_schema=_DECIDE_IDENTITY_PAIR_INPUT_SCHEMA,
+        permission="memory:write",
+        tool_version=1,
+        http_route="POST /identity/pairs/decision",
     ),
     ToolDefinition(
         name="resolve_entity",

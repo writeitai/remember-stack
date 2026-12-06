@@ -1114,6 +1114,91 @@ export default {
         "destructiveHint": false,
         "readOnlyHint": true
       },
+      "description": "List entity merges, newest first: survivor and absorbed names, decided_by (auto or human), p_same, guard and reversal. Pages with limit and next_cursor.",
+      "destructive": false,
+      "http_route": "GET /identity/merges",
+      "input_schema": {
+        "additionalProperties": false,
+        "properties": {
+          "cursor": {
+            "type": "string"
+          },
+          "limit": {
+            "maximum": 200,
+            "minimum": 1,
+            "type": "integer"
+          }
+        },
+        "type": "object"
+      },
+      "name": "list_identity_merges",
+      "permission": "memory:read",
+      "tool_version": 1
+    },
+    {
+      "annotations": {
+        "destructiveHint": false,
+        "readOnlyHint": false
+      },
+      "description": "Undo one entity merge by merge_id when the user says two merged entities differ. A retry returns the same reversal.",
+      "destructive": false,
+      "http_route": "POST /identity/merges/{merge_id}/unmerge",
+      "input_schema": {
+        "additionalProperties": false,
+        "properties": {
+          "merge_id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "merge_id"
+        ],
+        "type": "object"
+      },
+      "name": "unmerge_identity",
+      "permission": "memory:write",
+      "tool_version": 1
+    },
+    {
+      "annotations": {
+        "destructiveHint": false,
+        "readOnlyHint": false
+      },
+      "description": "Record the user's verdict on two entities: merge, or keep_apart. already_merged lists merge_ids to unmerge first.",
+      "destructive": false,
+      "http_route": "POST /identity/pairs/decision",
+      "input_schema": {
+        "additionalProperties": false,
+        "properties": {
+          "decision": {
+            "enum": [
+              "merge",
+              "keep_apart"
+            ]
+          },
+          "entity_a": {
+            "type": "string"
+          },
+          "entity_b": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "entity_a",
+          "entity_b",
+          "decision"
+        ],
+        "type": "object"
+      },
+      "name": "decide_identity_pair",
+      "permission": "memory:write",
+      "tool_version": 1
+    },
+    {
+      "annotations": {
+        "destructiveHint": false,
+        "readOnlyHint": true
+      },
       "description": "Resolve a name to ranked current survivor candidates; never silently guess.",
       "destructive": false,
       "http_route": "POST /operations/resolve_entity",

@@ -18923,6 +18923,116 @@
     },
     {
       "arguments": {
+        "cursor": "fixture-cursor",
+        "limit": 7
+      },
+      "name": "list_identity_merges",
+      "result": {
+        "cursor": "fixture-cursor",
+        "limit": 7
+      },
+      "variant": "valid"
+    },
+    {
+      "arguments": {
+        "cursor": "fixture-cursor",
+        "limit": 7,
+        "unknown": true
+      },
+      "error": {
+        "class": "ToolArgumentError",
+        "code": "invalid_arguments",
+        "retryable": false,
+        "statusCode": null
+      },
+      "mapped": {
+        "error": {
+          "agent_action": "Unexpected internal failure. Do not busy-retry; report the error (and any request_id) to an operator or as a product defect.",
+          "code": "internal_error",
+          "detail": "Unexpected internal failure; the server logged the details.",
+          "retryable": false,
+          "status_code": null
+        }
+      },
+      "name": "list_identity_merges",
+      "variant": "unknown-key"
+    },
+    {
+      "arguments": {
+        "merge_id": "10000000-0000-0000-0000-000000000001"
+      },
+      "name": "unmerge_identity",
+      "result": {
+        "merge_id": "10000000-0000-0000-0000-000000000001"
+      },
+      "variant": "valid"
+    },
+    {
+      "arguments": {
+        "merge_id": "10000000-0000-0000-0000-000000000001",
+        "unknown": true
+      },
+      "error": {
+        "class": "ToolArgumentError",
+        "code": "invalid_arguments",
+        "retryable": false,
+        "statusCode": null
+      },
+      "mapped": {
+        "error": {
+          "agent_action": "Unexpected internal failure. Do not busy-retry; report the error (and any request_id) to an operator or as a product defect.",
+          "code": "internal_error",
+          "detail": "Unexpected internal failure; the server logged the details.",
+          "retryable": false,
+          "status_code": null
+        }
+      },
+      "name": "unmerge_identity",
+      "variant": "unknown-key"
+    },
+    {
+      "arguments": {
+        "decision": "keep_apart",
+        "entity_a": "10000000-0000-0000-0000-000000000001",
+        "entity_b": "10000000-0000-0000-0000-000000000002"
+      },
+      "name": "decide_identity_pair",
+      "result": {
+        "request": {
+          "decision": "keep_apart",
+          "entity_a": "10000000-0000-0000-0000-000000000001",
+          "entity_b": "10000000-0000-0000-0000-000000000002"
+        }
+      },
+      "variant": "valid"
+    },
+    {
+      "arguments": {
+        "decision": "keep_apart",
+        "entity_a": "10000000-0000-0000-0000-000000000001",
+        "entity_b": "10000000-0000-0000-0000-000000000002",
+        "unknown": true
+      },
+      "error": {
+        "class": "ToolArgumentError",
+        "code": "invalid_arguments",
+        "retryable": false,
+        "statusCode": null
+      },
+      "mapped": {
+        "error": {
+          "agent_action": "Unexpected internal failure. Do not busy-retry; report the error (and any request_id) to an operator or as a product defect.",
+          "code": "internal_error",
+          "detail": "Unexpected internal failure; the server logged the details.",
+          "retryable": false,
+          "status_code": null
+        }
+      },
+      "name": "decide_identity_pair",
+      "variant": "unknown-key"
+    },
+    {
+      "arguments": {
         "name": "fixture"
       },
       "name": "resolve_entity",
@@ -20099,6 +20209,238 @@
         }
       },
       "variant": "set-clears"
+    },
+    {
+      "arguments": {},
+      "name": "list_identity_merges",
+      "result": {
+        "cursor": null,
+        "limit": 50
+      },
+      "variant": "defaults"
+    },
+    {
+      "arguments": {
+        "limit": 0
+      },
+      "error": {
+        "class": "ToolArgumentError",
+        "code": "invalid_arguments",
+        "retryable": false,
+        "statusCode": null
+      },
+      "mapped": {
+        "error": {
+          "agent_action": "Unexpected internal failure. Do not busy-retry; report the error (and any request_id) to an operator or as a product defect.",
+          "code": "internal_error",
+          "detail": "Unexpected internal failure; the server logged the details.",
+          "retryable": false,
+          "status_code": null
+        }
+      },
+      "name": "list_identity_merges",
+      "variant": "invalid"
+    },
+    {
+      "arguments": {
+        "limit": 201
+      },
+      "error": {
+        "class": "ToolArgumentError",
+        "code": "invalid_arguments",
+        "retryable": false,
+        "statusCode": null
+      },
+      "mapped": {
+        "error": {
+          "agent_action": "Unexpected internal failure. Do not busy-retry; report the error (and any request_id) to an operator or as a product defect.",
+          "code": "internal_error",
+          "detail": "Unexpected internal failure; the server logged the details.",
+          "retryable": false,
+          "status_code": null
+        }
+      },
+      "name": "list_identity_merges",
+      "variant": "invalid"
+    },
+    {
+      "arguments": {
+        "limit": true
+      },
+      "error": {
+        "class": "ToolArgumentError",
+        "code": "invalid_arguments",
+        "retryable": false,
+        "statusCode": null
+      },
+      "mapped": {
+        "error": {
+          "agent_action": "Unexpected internal failure. Do not busy-retry; report the error (and any request_id) to an operator or as a product defect.",
+          "code": "internal_error",
+          "detail": "Unexpected internal failure; the server logged the details.",
+          "retryable": false,
+          "status_code": null
+        }
+      },
+      "name": "list_identity_merges",
+      "variant": "invalid"
+    },
+    {
+      "arguments": {
+        "cursor": 7
+      },
+      "error": {
+        "class": "ToolArgumentError",
+        "code": "invalid_arguments",
+        "retryable": false,
+        "statusCode": null
+      },
+      "mapped": {
+        "error": {
+          "agent_action": "Unexpected internal failure. Do not busy-retry; report the error (and any request_id) to an operator or as a product defect.",
+          "code": "internal_error",
+          "detail": "Unexpected internal failure; the server logged the details.",
+          "retryable": false,
+          "status_code": null
+        }
+      },
+      "name": "list_identity_merges",
+      "variant": "invalid"
+    },
+    {
+      "arguments": {},
+      "error": {
+        "class": "ToolArgumentError",
+        "code": "invalid_arguments",
+        "retryable": false,
+        "statusCode": null
+      },
+      "mapped": {
+        "error": {
+          "agent_action": "Unexpected internal failure. Do not busy-retry; report the error (and any request_id) to an operator or as a product defect.",
+          "code": "internal_error",
+          "detail": "Unexpected internal failure; the server logged the details.",
+          "retryable": false,
+          "status_code": null
+        }
+      },
+      "name": "unmerge_identity",
+      "variant": "invalid"
+    },
+    {
+      "arguments": {
+        "merge_id": "nope"
+      },
+      "error": {
+        "class": "ToolArgumentError",
+        "code": "invalid_arguments",
+        "retryable": false,
+        "statusCode": null
+      },
+      "mapped": {
+        "error": {
+          "agent_action": "Unexpected internal failure. Do not busy-retry; report the error (and any request_id) to an operator or as a product defect.",
+          "code": "internal_error",
+          "detail": "Unexpected internal failure; the server logged the details.",
+          "retryable": false,
+          "status_code": null
+        }
+      },
+      "name": "unmerge_identity",
+      "variant": "invalid"
+    },
+    {
+      "arguments": {
+        "merge_id": 7
+      },
+      "error": {
+        "class": "ToolArgumentError",
+        "code": "invalid_arguments",
+        "retryable": false,
+        "statusCode": null
+      },
+      "mapped": {
+        "error": {
+          "agent_action": "Unexpected internal failure. Do not busy-retry; report the error (and any request_id) to an operator or as a product defect.",
+          "code": "internal_error",
+          "detail": "Unexpected internal failure; the server logged the details.",
+          "retryable": false,
+          "status_code": null
+        }
+      },
+      "name": "unmerge_identity",
+      "variant": "invalid"
+    },
+    {
+      "arguments": {
+        "decision": "maybe",
+        "entity_a": "10000000-0000-0000-0000-000000000001",
+        "entity_b": "10000000-0000-0000-0000-000000000002"
+      },
+      "error": {
+        "class": "ToolArgumentError",
+        "code": "invalid_arguments",
+        "retryable": false,
+        "statusCode": null
+      },
+      "mapped": {
+        "error": {
+          "agent_action": "Unexpected internal failure. Do not busy-retry; report the error (and any request_id) to an operator or as a product defect.",
+          "code": "internal_error",
+          "detail": "Unexpected internal failure; the server logged the details.",
+          "retryable": false,
+          "status_code": null
+        }
+      },
+      "name": "decide_identity_pair",
+      "variant": "invalid"
+    },
+    {
+      "arguments": {
+        "decision": "merge",
+        "entity_a": "10000000-0000-0000-0000-000000000001",
+        "entity_b": "nope"
+      },
+      "error": {
+        "class": "ToolArgumentError",
+        "code": "invalid_arguments",
+        "retryable": false,
+        "statusCode": null
+      },
+      "mapped": {
+        "error": {
+          "agent_action": "Unexpected internal failure. Do not busy-retry; report the error (and any request_id) to an operator or as a product defect.",
+          "code": "internal_error",
+          "detail": "Unexpected internal failure; the server logged the details.",
+          "retryable": false,
+          "status_code": null
+        }
+      },
+      "name": "decide_identity_pair",
+      "variant": "invalid"
+    },
+    {
+      "arguments": {
+        "decision": "merge",
+        "entity_a": "10000000-0000-0000-0000-000000000001"
+      },
+      "error": {
+        "class": "ToolArgumentError",
+        "code": "invalid_arguments",
+        "retryable": false,
+        "statusCode": null
+      },
+      "mapped": {
+        "error": {
+          "agent_action": "Unexpected internal failure. Do not busy-retry; report the error (and any request_id) to an operator or as a product defect.",
+          "code": "internal_error",
+          "detail": "Unexpected internal failure; the server logged the details.",
+          "retryable": false,
+          "status_code": null
+        }
+      },
+      "name": "decide_identity_pair",
+      "variant": "invalid"
     },
     {
       "arguments": {

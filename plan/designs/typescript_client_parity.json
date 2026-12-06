@@ -1166,6 +1166,28 @@
         },
         "handle_tag_tool": {
           "disposition": "separate MCP library: host/backend execution contract; no base-client export"
+        },
+        "DECIDE_IDENTITY_PAIR_TOOL_NAME": {
+          "typescript": "DECIDE_IDENTITY_PAIR_TOOL_NAME",
+          "disposition": "public client support export"
+        },
+        "IDENTITY_TOOL_NAMES": {
+          "typescript": "IDENTITY_TOOL_NAMES",
+          "disposition": "public client support export"
+        },
+        "LIST_IDENTITY_MERGES_TOOL_NAME": {
+          "typescript": "LIST_IDENTITY_MERGES_TOOL_NAME",
+          "disposition": "public client support export"
+        },
+        "UNMERGE_IDENTITY_TOOL_NAME": {
+          "typescript": "UNMERGE_IDENTITY_TOOL_NAME",
+          "disposition": "public client support export"
+        },
+        "IdentityBackend": {
+          "disposition": "separate MCP library: host/backend execution contract; no base-client export"
+        },
+        "handle_identity_tool": {
+          "disposition": "separate MCP library: host/backend execution contract; no base-client export"
         }
       },
       "definitionFields": "remember.mcp_tools._definitions.ToolDefinition",

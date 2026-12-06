@@ -25,6 +25,10 @@ export const UPDATE_DOCUMENT_TAGS_TOOL_NAME='update_document_tags';
 export const TAG_READ_TOOL_NAMES=Object.freeze([LIST_TAGS_TOOL_NAME]);
 export const TAG_WRITE_TOOL_NAMES=Object.freeze([CREATE_TAG_TOOL_NAME,UPDATE_TAG_TOOL_NAME,DELETE_TAG_TOOL_NAME,UPDATE_DOCUMENT_TAGS_TOOL_NAME]);
 export const TAG_TOOL_NAMES=Object.freeze([...TAG_READ_TOOL_NAMES,...TAG_WRITE_TOOL_NAMES]);
+export const LIST_IDENTITY_MERGES_TOOL_NAME='list_identity_merges';
+export const UNMERGE_IDENTITY_TOOL_NAME='unmerge_identity';
+export const DECIDE_IDENTITY_PAIR_TOOL_NAME='decide_identity_pair';
+export const IDENTITY_TOOL_NAMES=Object.freeze([LIST_IDENTITY_MERGES_TOOL_NAME,UNMERGE_IDENTITY_TOOL_NAME,DECIDE_IDENTITY_PAIR_TOOL_NAME]);
 export const OPEN_QUERY_TOOL_NAMES=Object.freeze(['query_sql','explain_sql','describe_query_space','search_query_space','list_saved_queries','describe_saved_query','run_saved_query']);
 export const OPERATION_TOOL_NAMES=Object.freeze(['resolve_entity','claims_and_sources_context','facts_context','combined_context']);
 export const MEMORY_WRITE_TOOL_NAMES=Object.freeze([INGEST_TOOL_NAME,PIPELINE_READINESS_TOOL_NAME]);
@@ -133,6 +137,7 @@ export async function validateArguments({name,arguments:args,pathResolver,maxBod
     }
     if(name===SECTION_HISTORY_TOOL_NAME||name===DOCUMENT_REFERENCES_TOOL_NAME)return {request:modelDump({name:name===SECTION_HISTORY_TOOL_NAME?'SectionHistoryRequest':'DocumentReferencesRequest',value:args})};
     if(TAG_TOOL_NAMES.includes(name))return parseTagTool({name,args});
+    if(IDENTITY_TOOL_NAMES.includes(name))return parseIdentityTool({name,args});
     if(name==='search_documents') {
       const top=new Set(['query','versions','time','k','limit','cursor']);const payload:Record<string,unknown>={filters:{}};
       for(const [key,value]of Object.entries(args)) if(top.has(key))payload[key]=value;else (payload.filters as Record<string,unknown>)[key]=value;
@@ -173,6 +178,19 @@ function parseTagTool({name,args}:{name:string;args:Record<string,unknown>}):Rec
   let docId:string;try{docId=uuid({value:args.doc_id,field:'doc_id'});}catch{refuse({detail:'doc_id must be a document UUID.'});}
   const payload=Object.fromEntries(['add','remove','set'].filter(key=>key in args).map(key=>[key,tagList({args,key})]));
   return {doc_id:docId,request:modelDump({name:'DocumentTagsUpdate',value:payload})};
+}
+/** Parse the D166 identity tools into the page options, merge id or decision request. */
+function parseIdentityTool({name,args}:{name:string;args:Record<string,unknown>}):Record<string,unknown> {
+  if(name===LIST_IDENTITY_MERGES_TOOL_NAME) {
+    const limit=args.limit??50;if(typeof limit!=='number'||!Number.isInteger(limit)||limit<1||limit>200)refuse({detail:'limit must be an integer from 1 to 200.'});
+    const cursor=args.cursor??null;if(cursor!==null&&typeof cursor!=='string')refuse({detail:'cursor must be a string.'});
+    return {limit,cursor};
+  }
+  if(name===UNMERGE_IDENTITY_TOOL_NAME) {
+    let mergeId:string;try{mergeId=uuid({value:args.merge_id,field:'merge_id'});}catch{refuse({detail:'merge_id must be a merge UUID.'});}
+    return {merge_id:mergeId};
+  }
+  return {request:modelDump({name:'IdentityPairDecisionRequest',value:args})};
 }
 /** Resolve text/base64 or a caller-owned path and apply source lineage/body rules. */
 async function parseIngest({args,pathResolver,maxBodyBytes}:{args:Record<string,unknown>;pathResolver?:PathBodyResolver;maxBodyBytes?:number}):Promise<Record<string,unknown>> {

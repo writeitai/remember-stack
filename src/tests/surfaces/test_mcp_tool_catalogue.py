@@ -83,6 +83,9 @@ def test_catalogue_lists_exactly_the_memory_tools() -> None:
         "update_tag",
         "delete_tag",
         "update_document_tags",
+        "list_identity_merges",
+        "unmerge_identity",
+        "decide_identity_pair",
         *OPERATION_TOOL_NAMES,
         ADJACENT_CHUNKS_TOOL_NAME,
         *OPEN_QUERY_TOOL_NAMES,
@@ -313,6 +316,7 @@ def test_deployment_reports_exactly_the_composed_tools() -> None:
         section_history=MagicMock(),
         document_references=MagicMock(),
         tags=MagicMock(),
+        identity=MagicMock(),
     )
     assert everything == {
         definition.name: definition.tool_version for definition in memory_tools()

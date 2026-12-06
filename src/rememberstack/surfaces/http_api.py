@@ -77,6 +77,7 @@ from remember.mcp_tools import ADJACENT_CHUNKS_TOOL_NAME
 from remember.mcp_tools import ARCHIVE_TOOL_NAMES
 from remember.mcp_tools import DOCUMENT_REFERENCES_TOOL_NAME
 from remember.mcp_tools import FORGET_DOCUMENT_TOOL_NAME
+from remember.mcp_tools import IDENTITY_TOOL_NAMES
 from remember.mcp_tools import INGEST_TOOL_NAME
 from remember.mcp_tools import OPEN_QUERY_TOOL_NAMES
 from remember.mcp_tools import OPERATION_TOOL_NAMES
@@ -1283,6 +1284,7 @@ def _served_tools(
     document_references: bool = False,
     tags: bool = False,
     forget: bool = False,
+    identity: bool = False,
 ) -> dict[str, int]:
     """Catalogue tool name → ``tool_version`` for every tool this API serves.
 
@@ -1307,6 +1309,8 @@ def _served_tools(
         names.append(DOCUMENT_REFERENCES_TOOL_NAME)
     if tags:
         names.extend((*TAG_READ_TOOL_NAMES, *TAG_WRITE_TOOL_NAMES))
+    if identity:
+        names.extend(IDENTITY_TOOL_NAMES)
     if operations:
         names.extend(OPERATION_TOOL_NAMES)
         names.append(ADJACENT_CHUNKS_TOOL_NAME)
@@ -1328,6 +1332,7 @@ def _deployment_tools(deployment: ApiDeployment) -> dict[str, int]:
         document_references=deployment.document_references is not None,
         tags=deployment.tags is not None,
         forget=deployment.forget is not None,
+        identity=deployment.identity is not None,
     )
 
 

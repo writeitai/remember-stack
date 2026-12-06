@@ -32,10 +32,12 @@ from remember.mcp_tools import FORGET_DOCUMENT_TOOL_NAME
 from remember.mcp_tools import handle_archive_tool
 from remember.mcp_tools import handle_document_references_tool
 from remember.mcp_tools import handle_forget_document_tool
+from remember.mcp_tools import handle_identity_tool
 from remember.mcp_tools import handle_memory_write_tool
 from remember.mcp_tools import handle_search_documents_tool
 from remember.mcp_tools import handle_section_history_tool
 from remember.mcp_tools import handle_tag_tool
+from remember.mcp_tools import IDENTITY_TOOL_NAMES
 from remember.mcp_tools import map_error
 from remember.mcp_tools import memory_tools
 from remember.mcp_tools import MEMORY_WRITE_TOOL_NAMES
@@ -57,6 +59,10 @@ from remember.models import DocumentTags
 from remember.models import DocumentTagsUpdate
 from remember.models import DocumentUnarchive
 from remember.models import Forget
+from remember.models import IdentityMergePage
+from remember.models import IdentityPairDecision
+from remember.models import IdentityPairDecisionRequest
+from remember.models import IdentityUnmerge
 from remember.models import IngestedVersion
 from remember.models import PipelineReadinessReport
 from remember.models import ReadinessRequirements
@@ -73,7 +79,7 @@ MCP_PROTOCOL_VERSION = "2025-11-25"
 
 
 class _ClientBackend:
-    """The write, readiness, archive, forget, document-search, section, references and tag backend.
+    """The write, readiness, archive, forget, document-search, section, references, tag and identity backend.
 
     The deployment enforces its body-size limit; the tool maps the refusal.
     """
@@ -152,6 +158,26 @@ class _ClientBackend:
     ) -> DocumentReferencesPage:
         """Read one page of references through the HTTP SDK (D140)."""
         return self._client.document_references_request(request=request)
+
+    def list_identity_merges(
+        self, *, limit: int, cursor: str | None
+    ) -> IdentityMergePage:
+        """One page of entity merges through the HTTP SDK (D166)."""
+        return self._client.list_identity_merges(limit=limit, cursor=cursor)
+
+    def unmerge_identity(self, *, merge_id: UUID) -> IdentityUnmerge:
+        """Undo one merge through the HTTP SDK (D166)."""
+        return self._client.unmerge_identity(merge_id=merge_id)
+
+    def decide_identity_pair(
+        self, *, request: IdentityPairDecisionRequest
+    ) -> IdentityPairDecision:
+        """Record one explicit pair decision through the HTTP SDK (D166)."""
+        return self._client.decide_identity_pair(
+            entity_a=request.entity_a,
+            entity_b=request.entity_b,
+            decision=request.decision,
+        )
 
     def list_tags(self, *, query: str | None) -> TagList:
         """List registered tags through the HTTP SDK (D156)."""
@@ -277,6 +303,10 @@ class EngineMcpServer:
             )
         if name in TAG_TOOL_NAMES:
             return handle_tag_tool(
+                name=name, arguments=arguments, backend=self._backend
+            )
+        if name in IDENTITY_TOOL_NAMES:
+            return handle_identity_tool(
                 name=name, arguments=arguments, backend=self._backend
             )
         if name in MEMORY_WRITE_TOOL_NAMES:

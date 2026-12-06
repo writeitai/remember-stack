@@ -245,6 +245,7 @@ deployment sent its own code — a SQL query code from the tables above, or
 | `document_not_found` | 404 | no | `archive_document`, `unarchive_document`, `forget_document`: Do not retry. Check the doc_id with the user. (`section_history`, `update_document_tags`: Do not retry. Check the doc_id.) |
 | `document_forgotten`, `forget_not_complete` | 409 | no | Read the detail; fix the call. Do not retry it unchanged. (`ingest` of forgotten content; see [Adding forgotten content back](/docs/reference/http-api/ingest#adding-forgotten-content-back).) |
 | `unknown_tag`, `conflict`, `tag_limit_exceeded` | as sent (422 or 404; 409) | no | Read the detail; fix the call. Do not retry it unchanged. |
+| `unknown_merge`, `is_reversal`, `absorbed_not_merged_into_survivor`, `survivor_unrooted`, `reversed_concurrently`, `same_entity`, `unknown_entity`, `retired_entity`, `unrooted_entity`, `already_merged`, `merge_failed` | as sent (404, 409 or 422) | no | Read the detail; fix the call. Do not retry it unchanged. (`unmerge_identity`, `decide_identity_pair`; for `already_merged` the detail lists the merges to undo first.) |
 | `chunk_not_found` | 404 | no | Do not retry. Check the id. (`document_references` with a `chunk_id`.) |
 | `layer_unavailable` | 409 | no | This deployment does not process the `<layer>` layer. Use the tools tools/list offers, such as claims_and_sources_context. |
 | `body_too_large` | 413 | no | Split or shorten the document; do not retry the same payload. |
