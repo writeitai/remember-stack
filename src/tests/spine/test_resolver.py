@@ -160,6 +160,14 @@ def _resolver(
 def _live_version(*, connection: Connection, doc_id: UUID) -> UUID:
     """Make a new live version with one chunk the document's claims use."""
     version_id, representation_id, chunk_id = uuid4(), uuid4(), uuid4()
+    content_hash = f"resolver-{version_id}"
+    connection.execute(
+        text(
+            "INSERT INTO content_objects (deployment_id, content_hash, mime,"
+            " raw_uri) VALUES (:d, :hash, 'text/plain', :uri)"
+        ),
+        {"d": _DEPLOYMENT_ID, "hash": content_hash, "uri": f"mem://{content_hash}"},
+    )
     connection.execute(
         text(
             "INSERT INTO document_versions (version_id, deployment_id, doc_id,"
@@ -167,7 +175,7 @@ def _live_version(*, connection: Connection, doc_id: UUID) -> UUID:
             " (SELECT coalesce(max(version_no), 0) + 1 FROM document_versions"
             "  WHERE doc_id = :doc), 'ready')"
         ),
-        {"v": version_id, "d": _DEPLOYMENT_ID, "doc": doc_id, "hash": uuid4().hex},
+        {"v": version_id, "d": _DEPLOYMENT_ID, "doc": doc_id, "hash": content_hash},
     )
     connection.execute(
         text(
@@ -1763,7 +1771,7 @@ def _redecide(
                 "INSERT INTO resolution_decisions (decision_id, deployment_id,"
                 " mention_id, entity_id, method, confidence, is_new_entity,"
                 " features, resolver_version, decided_by) VALUES (:id, :d, :m, :e,"
-                " CAST(:method AS adjudication_method), 1.0, false,"
+                " CAST(:method AS resolution_tier), 1.0, false,"
                 " CAST(:features AS jsonb), :rv, CAST(:by AS decision_actor))"
             ),
             {

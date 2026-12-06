@@ -21,6 +21,13 @@ between two runs of the same code on ``origin/main``. The baseline is regenerate
 ``origin/main``, setting ``_PRINT_BASELINE = True``, running it with ``-s``
 and saving the JSON it prints between the markers, with ``origin_main_sha``
 set to the commit it ran on.
+
+D167 changes recognition on purpose, so its branch replaced only the
+baseline's ``resolution_decisions`` rows with what these stages persist under
+D167 (the same entities; a second mention in the document is a
+``document_replay`` at ``T0`` instead of a ``T4_small`` match, under
+``resolver-2026.12a``). Every other table, the convergence count and
+``origin_main_sha`` are still main's.
 """
 
 from __future__ import annotations

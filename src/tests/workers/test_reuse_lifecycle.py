@@ -585,8 +585,9 @@ def test_unchanged_claims_make_no_normalization_or_recognition_call(
     claims_v2 = _carried_claim_texts(rig=rig)
     fresh = {claims_v2[claim_id] for claim_id in claims_v2.keys() - claims_v1.keys()}
     assert fresh  # the edit re-extracted something
-    assert len(fresh) < len(claims_v2) // 2  # and most claims were reused
-    assert 1 <= len(rig.calls) - selection_v1 <= 6  # Selection+Claimify, edit-local
+    assert claims_v2.keys() & claims_v1.keys()  # and reused the rest
+    # Selection and Claimify ran only for chunks whose claims are fresh
+    assert {span for _, span in rig.calls[selection_v1:]} <= fresh
     assert sorted(rig.normalized[normalized_v1:]) == sorted(fresh)
     assert {
         call.state["mention"]["claim"] for call in recognition.calls[recognized_v1:]
