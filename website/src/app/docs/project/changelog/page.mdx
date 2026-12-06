@@ -24,6 +24,25 @@ release. What it serves is on
 
 </Cloud>
 
+## 0.22.21 (December 2026)
+
+<Cloud>
+
+**Project setup from the CLI and SDK.** Use `remember projects create --name NAME`
+to create a named Project. Use `remember projects provision PROJECT_ID` to
+start setup from the organisation's wallet. Both SDKs return the Project ID
+from create and the request and deployment IDs from provision. Reuse each
+operation's own idempotency key if its response is lost.
+
+**Action needed for automation.** Replace the old Project activation Checkout
+call with the separate provision call. See [Set up a Project from your
+agent](/docs/cloud/setup-project-from-agent).
+
+</Cloud>
+
+This release uses the same engine schema as 0.22.20. Apply the 0.22.20
+migration instructions below when upgrading from 0.22.19 or earlier.
+
 ## 0.22.20 (December 2026)
 
 **No `503` after an ingest commits (D165).** E0 no longer deletes objects
