@@ -1238,11 +1238,9 @@ class IdentityConvergence:
         repair = tuple(
             root for root in stale if root in state.taken and root not in state.repaired
         )
-        if repair and time.monotonic() >= state.deadline:
-            # the budget is spent: the stale roots keep their requests, due,
-            # for the next run (§4.2)
-            state.report.stopped_early = True
-        elif repair:
+        if repair:
+            # past the budget the heal starts nothing: the stale roots keep
+            # their requests, due, for the next run (§4.2)
             state.repaired.update(repair)
             self._heal(deployment_id=deployment_id, entity_ids=repair, state=state)
         # an outage (Jev or the embedder) stops the run after this batch's
@@ -1316,15 +1314,16 @@ class IdentityConvergence:
         healed alone, so only the rejected one counts an attempt
         (``identity_heal_rejected``).
         Each refresh call of a run has its own call-key ordinal, so two heals
-        of one attempt are two ledger receipts.
+        of one attempt are two ledger receipts. The budget is checked before
+        each call: past it the remaining entities stay due, untouched.
         """
         from rememberstack.spine.profile_refresher import (  # noqa: PLC0415
             PROFILE_EMBED_BATCH_SIZE,
         )
 
         for start in range(0, len(entity_ids), PROFILE_EMBED_BATCH_SIZE):
-            if state.outage is not None:
-                return  # an outage opens no further heal (§4.2 step 2)
+            if not self._may_heal(state=state):
+                return
             chunk = entity_ids[start : start + PROFILE_EMBED_BATCH_SIZE]
             if not self._heal_chunk(
                 deployment_id=deployment_id, entity_ids=chunk, state=state
@@ -1333,12 +1332,26 @@ class IdentityConvergence:
             # one input of this chunk was rejected: heal each of its entities
             # alone, so only the rejected one backs off
             for entity_id in chunk:
-                if state.outage is not None:
+                if not self._may_heal(state=state):
                     return
                 if len(chunk) == 1 or self._heal_chunk(
                     deployment_id=deployment_id, entity_ids=(entity_id,), state=state
                 ):
                     state.fail(entity_id=entity_id, code=HEAL_REJECTED)
+
+    @staticmethod
+    def _may_heal(*, state: _RunState) -> bool:
+        """Whether another refresh call may start (§4.2 step 2).
+
+        An outage opens no further heal; past the run budget none starts
+        either, and the unhealed requests stay due, untouched.
+        """
+        if state.outage is not None:
+            return False
+        if time.monotonic() >= state.deadline:
+            state.report.stopped_early = True
+            return False
+        return True
 
     def _heal_chunk(
         self, *, deployment_id: UUID, entity_ids: tuple[UUID, ...], state: _RunState
@@ -1592,23 +1605,28 @@ class IdentityConvergence:
                     roots=roots,
                     aliases=aliases,
                     salient=salient,
-                    keys=to_ask,
+                    keys=[*to_ask, *usable],
                 )
-                if to_ask
+                if to_ask or usable
                 else _BuiltStates(states={}, pending=frozenset())
             )
         # A pair touching a stale root is left to that root's own request (a
         # taken one is healed by this batch, one this run did not take is
         # queued), which re-nominates it once healed (§4.2), so it does not
         # hold its source. A root with a salient fact awaiting an archive's
-        # withdrawal waits for that: its pairs are not asked and stay
-        # unreached.
+        # withdrawal waits for that: its pairs are neither asked nor decided
+        # from a cached verdict, and stay unreached (§7.1).
         deferred = {key for key in keys if key[0] in unattested or key[1] in unattested}
         to_ask = [
             key
             for key in to_ask
             if key[0] not in built.pending and key[1] not in built.pending
         ]
+        usable = {
+            key: verdict
+            for key, verdict in usable.items()
+            if key[0] not in built.pending and key[1] not in built.pending
+        }
         state.report.pairs_cached += len(usable)
         asked, failures, stop, raise_after = self._ask(
             keys=to_ask,
@@ -1781,6 +1799,7 @@ class IdentityConvergence:
                 "question_version": IDENTITY_PAIR_QUESTION_VERSION,
                 "state_fingerprint": self._fingerprint,
                 "orders_asked": 2 if self._settings.ask_both_orders else 1,
+                "own_generation": self._generation,
             },
         ).all()
         written: dict[
@@ -1998,7 +2017,7 @@ class IdentityConvergence:
         salient: Mapping[UUID, Any],
         keys: list[tuple[UUID, UUID]],
     ) -> "_BuiltStates":
-        """Build the state Jev is asked on, for the pairs about to be asked (§7.1).
+        """Build the state Jev is asked on, for the pairs about to be decided (§7.1).
 
         Everything but ``sources`` comes from the two roots' published
         profiles and the closures' alias sets the decision state covers
@@ -2009,7 +2028,8 @@ class IdentityConvergence:
         read at ask time. ``salient`` are the salient facts the batch loaded
         when it classified its roots; every root here is attested by them.
 
-        Also reports *pending* roots, whose pairs are not asked (§7.1): some
+        Also reports *pending* roots, whose pairs are neither asked nor
+        decided from a cached verdict (§7.1): some
         salient fact has no supporting claim that is current testimony,
         eligible under D153 and in an unarchived, undeleted document, for
         example while an archive's finalizer has not yet withdrawn its
@@ -2107,6 +2127,11 @@ class IdentityConvergence:
 
         def attempt(key: tuple[UUID, UUID]) -> StarStatus:
             # the survivor is the older root, which the anchor always is
+            if state.outage is not None:
+                # an outage opens no merge and no refresh (§4.2): the pair
+                # stays unreached and its sources back off with the run's
+                # other requests
+                return "skipped"
             if time.monotonic() >= state.deadline:
                 # the budget is spent: untried pairs stay queued (§4.2)
                 state.report.stopped_early = True
@@ -2127,9 +2152,9 @@ class IdentityConvergence:
     ) -> StarStatus:
         """One merge transaction (§8.2): re-check, guard, merge, record, queue, refresh.
 
-        Under the identity-epoch exclusive lock it locks the two roots, then
-        the pair's verdict row ``FOR UPDATE`` (the §12 order), and re-reads
-        the target generation: a run that is no longer of the target skips
+        Under the identity-epoch exclusive lock it re-reads the target
+        generation, then locks the two roots and the pair's verdict row ``FOR
+        UPDATE`` (the §12 order): a run that is no longer of the target skips
         the pair and writes nothing, no outcome included. Setup publishes a
         new target under the same epoch, so the target this transaction read
         stays the target until it commits. A verdict row that is no longer the one
@@ -2156,10 +2181,23 @@ class IdentityConvergence:
 
         key = (verdict.low, verdict.high)
         try:
-            with self._engine.begin() as connection:
+            # READ COMMITTED whatever the engine's default: under REPEATABLE
+            # READ the epoch lock's own statement would take the snapshot
+            # before it waits, so the target re-read below would miss a
+            # target setup published while this transaction waited.
+            with self._engine.execution_options(
+                isolation_level="READ COMMITTED"
+            ).begin() as connection:
                 connection.execute(
                     LOCK_IDENTITY_EXCLUSIVE, {"key": f"{deployment_id}:identity-epoch"}
                 )
+                # the target, stable under the epoch; read before the verdict
+                # row, the table order of §12
+                target = connection.execute(
+                    _SELECT_TARGET_GENERATION, {"deployment_id": deployment_id}
+                ).scalar_one_or_none()
+                if target != self._generation:
+                    return "skipped"
                 # the two rows in id order FOR NO KEY UPDATE, the lock
                 # apply_merge takes too, then the verdict row (§8.2 step 2, §12)
                 rows = {
@@ -2177,12 +2215,7 @@ class IdentityConvergence:
                     .mappings()
                     .first()
                 )
-                target = connection.execute(
-                    _SELECT_TARGET_GENERATION, {"deployment_id": deployment_id}
-                ).scalar_one_or_none()
-                if target != self._generation or not _fence_holds(
-                    row=seen, verdict=verdict
-                ):
+                if not _fence_holds(row=seen, verdict=verdict):
                     return "skipped"
                 low_row, high_row = rows.get(key[0]), rows.get(key[1])
                 if (
@@ -2318,16 +2351,31 @@ class IdentityConvergence:
         one fenced ``UPDATE`` of its verdict row in its own short transaction,
         a compare-and-set on the four fields the merge transaction uses whose
         predicate also requires this run's generation to be the target, so a
-        dry run that stopped being of the target writes nothing. A guarded
+        dry run that stopped being of the target writes nothing; the
+        transaction reads the target first (the §12 table order) and skips
+        the pair on a mismatch. A guarded
         evaluation records ``guard_refused`` or ``would_merge`` and reaches
         the pair; a stale root or hash, or a standing cannot-link, records
-        ``no_action`` and leaves it unreached.
+        ``no_action`` and leaves it unreached. The budget is checked before
+        each pair's transaction.
         """
         for key in sorted(
             state.candidates, key=lambda pair: (pair[0].int, pair[1].int)
         ):
+            if time.monotonic() >= state.deadline:
+                # the budget is spent: the remaining pairs stay unreached
+                # and their requests due (§4.2)
+                state.report.stopped_early = True
+                return
             verdict = state.candidates[key]
             with self._engine.begin() as connection:
+                # the target before the verdict row, the table order of §12
+                target = connection.execute(
+                    _SELECT_TARGET_GENERATION, {"deployment_id": deployment_id}
+                ).scalar_one_or_none()
+                if target != self._generation:
+                    state.reached.discard(key)
+                    continue
                 roots = _load_roots(
                     connection=connection,
                     deployment_id=deployment_id,
@@ -2615,6 +2663,7 @@ class IdentityConvergence:
                             max_backoff_s=self._settings.max_backoff_s,
                         ),
                         "max_attempts": self._settings.max_attempts,
+                        "own_generation": self._generation,
                     },
                 ).all()
             for entity_id, code in parked:
@@ -2938,7 +2987,10 @@ def prepare_identity_convergence(
         LOCK_IDENTITY_EXCLUSIVE,
     )
 
-    with engine.begin() as connection:
+    # READ COMMITTED, like the merge transaction it serializes with (§4.1)
+    with engine.execution_options(
+        isolation_level="READ COMMITTED"
+    ).begin() as connection:
         connection.execute(
             LOCK_IDENTITY_EXCLUSIVE, {"key": f"{deployment_id}:identity-epoch"}
         )
@@ -3556,7 +3608,26 @@ _APPLY_VERDICTS = text(
         ON high_root.entity_id = input.high
        AND high_root.status = 'active'
        AND high_root.embedding_text_hash = input.high_hash
-    ), written AS (
+      WHERE EXISTS (              -- only a run of the recorded target generation
+        SELECT 1 FROM identity_convergence_generations g
+        WHERE g.deployment_id = :deployment_id AND g.generation = :own_generation)
+    ), held AS MATERIALIZED (
+      -- the kept pairs' existing verdict rows, locked in pair order first
+      SELECT verdict.entity_id_low AS low, verdict.entity_id_high AS high,
+             verdict.decided_at
+      FROM identity_pair_verdicts verdict
+      JOIN kept
+        ON verdict.deployment_id = :deployment_id
+       AND verdict.entity_id_low = kept.low
+       AND verdict.entity_id_high = kept.high
+      ORDER BY verdict.entity_id_low, verdict.entity_id_high
+      FOR UPDATE OF verdict
+    ), ready AS MATERIALIZED (
+      SELECT kept.*, held.decided_at AS held_at
+      FROM kept
+      LEFT JOIN held ON held.low = kept.low AND held.high = kept.high
+    ), inserted AS (
+      -- a freshly asked verdict: inserted, or replacing the row seen at lookup
       INSERT INTO identity_pair_verdicts (
         deployment_id, entity_id_low, entity_id_high, low_profile_hash,
         high_profile_hash, model, served_model, question_version,
@@ -3564,17 +3635,16 @@ _APPLY_VERDICTS = text(
         p_insufficient, confidence, orders_asked, nominated_by, decided_at,
         outcome, guard_kind, guard_bar, outcome_at
       )
-      SELECT :deployment_id, kept.low, kept.high, kept.low_hash, kept.high_hash,
-             :model, kept.served_model, :question_version, :state_fingerprint,
-             kept.state_hash, kept.choice, kept.p_same, kept.p_different,
-             kept.p_insufficient, kept.confidence, :orders_asked,
-             string_to_array(kept.nominated_by, ','),
-             -- a cached verdict keeps its stamp: only its outcome is corrected
-             CASE WHEN kept.fresh THEN now() ELSE kept.observed END,
-             kept.outcome, NULL, NULL,
-             CASE WHEN kept.outcome IS NOT NULL THEN now() END
-      FROM kept
-      ORDER BY kept.low, kept.high
+      SELECT :deployment_id, ready.low, ready.high, ready.low_hash, ready.high_hash,
+             :model, ready.served_model, :question_version, :state_fingerprint,
+             ready.state_hash, ready.choice, ready.p_same, ready.p_different,
+             ready.p_insufficient, ready.confidence, :orders_asked,
+             string_to_array(ready.nominated_by, ','), now(),
+             ready.outcome, NULL, NULL,
+             CASE WHEN ready.outcome IS NOT NULL THEN now() END
+      FROM ready
+      WHERE ready.fresh
+      ORDER BY ready.low, ready.high
       ON CONFLICT (deployment_id, entity_id_low, entity_id_high) DO UPDATE SET
         low_profile_hash = EXCLUDED.low_profile_hash,
         high_profile_hash = EXCLUDED.high_profile_hash,
@@ -3595,21 +3665,40 @@ _APPLY_VERDICTS = text(
         outcome = EXCLUDED.outcome,
         guard_kind = NULL,
         guard_bar = NULL,
-        outcome_at = CASE
-          WHEN identity_pair_verdicts.decided_at = EXCLUDED.decided_at
-           AND identity_pair_verdicts.outcome IS NOT DISTINCT FROM EXCLUDED.outcome
-           AND identity_pair_verdicts.guard_kind IS NULL
-           AND identity_pair_verdicts.guard_bar IS NULL
-          THEN identity_pair_verdicts.outcome_at  -- a cached outcome unchanged
-          ELSE EXCLUDED.outcome_at
-        END
+        outcome_at = EXCLUDED.outcome_at
       WHERE identity_pair_verdicts.decided_at = (
-        SELECT seen.observed FROM kept seen
+        SELECT seen.observed FROM ready seen
         WHERE seen.low = EXCLUDED.entity_id_low
           AND seen.high = EXCLUDED.entity_id_high
       )
       RETURNING entity_id_low AS low, entity_id_high AS high, decided_at, outcome,
                 outcome_at
+    ), corrected AS (
+      -- a cached verdict: only the outcome of the row seen at lookup, which
+      -- is held; a row erased since is never recreated
+      UPDATE identity_pair_verdicts verdict SET
+        outcome = ready.outcome,
+        guard_kind = NULL,
+        guard_bar = NULL,
+        outcome_at = CASE
+          WHEN verdict.outcome IS NOT DISTINCT FROM ready.outcome
+           AND verdict.guard_kind IS NULL
+           AND verdict.guard_bar IS NULL
+          THEN verdict.outcome_at  -- a cached outcome unchanged
+          ELSE now()
+        END
+      FROM ready
+      WHERE NOT ready.fresh
+        AND ready.held_at = ready.observed
+        AND verdict.deployment_id = :deployment_id
+        AND verdict.entity_id_low = ready.low
+        AND verdict.entity_id_high = ready.high
+      RETURNING verdict.entity_id_low AS low, verdict.entity_id_high AS high,
+                verdict.decided_at, verdict.outcome, verdict.outcome_at
+    ), written AS (
+      SELECT * FROM inserted
+      UNION ALL
+      SELECT * FROM corrected
     ), applied AS MATERIALIZED (
       SELECT kept.*, written.decided_at AS written_at,
              written.outcome AS written_outcome,
@@ -3656,13 +3745,17 @@ _APPLY_VERDICTS = text(
    is read here (its new hash drops the pair); one that comes later waits for
    this commit and then re-queues the entity.
 2. Keep a pair only while both are active roots with the profile hashes it
-   was asked with.
-3. Upsert the kept verdicts, each only while its row is still the one seen at
-   lookup (``decided_at``) or still absent, in pair order, with their outcome
-   (``pair_different``, ``no_action``, or NULL for a fresh merge-worthy
-   verdict) and the guard facts cleared; a cached verdict keeps its stamp and
-   its ``outcome_at`` when its outcome is unchanged. The returned pairs are
-   the ones written; every consequence follows only those.
+   was asked with, and only while the run's generation is the recorded
+   target (§4.1).
+3. Lock the kept pairs' existing verdict rows in pair order. Upsert the
+   freshly asked verdicts, each only while its row is still the one seen at
+   lookup (``decided_at``) or still absent, in pair order; update a cached
+   verdict's outcome only on the row seen at lookup, never inserting it, so a
+   row forget erased is not recreated. Outcomes are ``pair_different``,
+   ``no_action``, or NULL for a fresh merge-worthy verdict, with the guard
+   facts cleared; a cached verdict keeps its ``outcome_at`` when its outcome
+   is unchanged. The returned pairs are the ones written; every consequence
+   follows only those.
 4. For the written pairs that qualify as different: ``pair_different``
    cannot-links in pair order, never rewriting an explicit row or an
    effective row of any basis (an explicit row keeps the pair apart anyway).
@@ -3787,6 +3880,9 @@ _BACK_OFF_REQUESTS = text(
         ON r.entity_id = failed.entity_id AND r.request_seq = failed.seq
       WHERE r.deployment_id = :deployment_id
         AND r.parked_at IS NULL
+        AND EXISTS (              -- only a run of the recorded target generation
+          SELECT 1 FROM identity_convergence_generations g
+          WHERE g.deployment_id = :deployment_id AND g.generation = :own_generation)
       ORDER BY r.entity_id
       FOR UPDATE OF r
     ), updated AS (
@@ -3829,7 +3925,8 @@ outage exponent and parks at ``max_attempts``. An outage (``counted`` false)
 waits ``interval × 2^outage_backoffs`` and increments that exponent without
 counting an attempt, so it never parks. Both exponents are clamped at
 ``max_exponent``, the first one whose delay reaches the cap, before the power
-is taken.
+is taken. A run whose generation stopped being the recorded target backs
+nothing off (§4.1).
 """
 
 _RELEASE_PARKED = text(

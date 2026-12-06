@@ -1,8 +1,8 @@
 """PostgreSQL proofs for the identity agent surface (D166 §10.1, §15 item 19).
 
 The three operations run through the real HTTP API and the Python SDK over a
-migrated spine: the merge list pages newest first with reversals and
-kept-supersession counts, unmerge and pair decisions are idempotent, and every
+migrated spine: the merge list pages newest first with reversals, unmerge
+and pair decisions are idempotent, and every
 refusal keeps its code and changes nothing. No provider is called: profile
 refreshes are recorded, not run. Names are invented examples.
 """
@@ -173,7 +173,7 @@ def test_merge_list_pages_newest_first_with_reversals(
     database_engine: Engine, client: MemoryClient
 ) -> None:
     """Forward merges only, newest first by (decided_at, merge_id), each with its
-    reversal and kept-supersession count, and no evidence or caller identity."""
+    reversal, and no evidence or caller identity."""
     first = _entity(database_engine, "Dana Example")
     second = _entity(database_engine, "D. Example")
     third = _entity(database_engine, "Harbor Cafe")
@@ -203,28 +203,6 @@ def test_merge_list_pages_newest_first_with_reversals(
             ),
             {"m": oldest},
         )
-        connection.execute(
-            text(
-                "UPDATE merge_events SET evidence = jsonb_set(evidence,"
-                " '{kept_supersessions}', CAST(:kept AS jsonb))"
-                " WHERE merge_id = :m"
-            ),
-            {
-                "m": unmerged.reversal_id,
-                "kept": json.dumps(
-                    [
-                        {
-                            "closed_relation_id": str(uuid4()),
-                            "superseding_relation_id": str(uuid4()),
-                        },
-                        {
-                            "closed_relation_id": str(uuid4()),
-                            "superseding_relation_id": str(uuid4()),
-                        },
-                    ]
-                ),
-            },
-        )
 
     pages = []
     cursor: str | None = None
@@ -251,7 +229,6 @@ def test_merge_list_pages_newest_first_with_reversals(
     assert (automatic.guard.kind, automatic.guard.survivor_value) == ("hub", 31)
     assert automatic.reversal is not None
     assert automatic.reversal.reversal_id == unmerged.reversal_id
-    assert automatic.reversal.kept_supersessions == 2
     decided = by_id[explicit]
     assert decided.decided_by == "human"
     assert (decided.p_same, decided.guard, decided.reversal) == (None, None, None)

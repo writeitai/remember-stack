@@ -778,17 +778,11 @@ _DOCUMENT_ID_INPUT_SCHEMA: Final[dict[str, object]] = {
 }
 
 _LIST_IDENTITY_MERGES_DESCRIPTION: Final = (
-    "List entity merges, newest first: survivor and absorbed names,"
-    " decided_by (auto or human), p_same, guard and reversal. Pages with"
-    " limit and next_cursor."
+    "Entity merges, newest first, with reversals."
 )
-_UNMERGE_IDENTITY_DESCRIPTION: Final = (
-    "Undo one entity merge by merge_id when the user says two merged"
-    " entities differ. A retry returns the same reversal."
-)
+_UNMERGE_IDENTITY_DESCRIPTION: Final = "Undo one entity merge. Retries are safe."
 _DECIDE_IDENTITY_PAIR_DESCRIPTION: Final = (
-    "Record the user's verdict on two entities: merge, or keep_apart."
-    " already_merged lists merge_ids to unmerge first."
+    "Merge two entities or keep them apart; already_merged lists merges to undo."
 )
 _LIST_IDENTITY_MERGES_INPUT_SCHEMA: Final[dict[str, object]] = {
     "type": "object",

@@ -117,6 +117,15 @@ class MountSessionCreated(MountSessionReplay):
     ticket: str
 
 
+class QuotedProviderCostTerms(TypedDict):
+    """Cost-plus operands frozen in a hosted processing quote."""
+
+    processing_profile_id: str
+    provider_cost_multiplier: str
+    usd_to_credit: str
+    cnb_fixing_date: str | None
+
+
 class ProcessingQuote(TypedDict):
     cost_class: Literal["doc-text", "doc-scan"]
     currency: str
@@ -134,6 +143,7 @@ class ProcessingQuote(TypedDict):
     admission_reason: NotRequired[str | None]
     max_tokens: NotRequired[int | None]
     measured_tokens: NotRequired[int | None]
+    provider_cost_terms: NotRequired[QuotedProviderCostTerms | None]
     source_quantity: NotRequired[int | None]
     source_unit: NotRequired[Literal["page"] | None]
 

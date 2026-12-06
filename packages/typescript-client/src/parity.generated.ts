@@ -104,7 +104,7 @@ export default {
         "returns": "list[AccountTypes.LedgerEntry]"
       },
       "list_processing_quotes": {
-        "arguments": "self, *, project_id: str",
+        "arguments": "self, *, project_id: str, quote_id: str | None=None",
         "property": false,
         "returns": "AccountTypes.ProcessingQuoteList"
       },

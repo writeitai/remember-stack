@@ -12,7 +12,6 @@
  */
 export type IdentityUnmerge = {
     already_reversed: boolean;
-    kept_supersessions: number;
     reversal_id: string;
     snapshot_erased: boolean;
 };

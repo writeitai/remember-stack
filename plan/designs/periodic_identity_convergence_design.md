@@ -264,12 +264,13 @@ reseed's requests as cache hits under its own rules, and the new generation woul
 apply to entities that do not change again. The recorded target generation (§9) is
 enforced where a run's work takes effect:
 
-- **Completion.** The completion statement (§4.2) deletes rows only while
+- **Completion, backoff and verdicts.** The completion statement (§4.2), the backoff
+  statement (§4.3) and the apply statement (§6) write only while
   `identity_convergence_generations` records the run's own generation as the target
-  (`EXISTS … WHERE generation = :own_generation` in its locking statement); a run whose
-  generation stopped being the target completes nothing.
+  (`EXISTS … WHERE generation = :own_generation` in each); a run whose generation
+  stopped being the target completes, backs off and writes no verdict.
 - **Merges.** Each merge transaction (§8.2) re-reads the target while it holds the
-  identity epoch exclusive, after its entity and verdict-row locks, and on a mismatch
+  identity epoch exclusive, before its entity and verdict-row locks, and on a mismatch
   skips the pair, unreached and writing no outcome. Setup publishes a new target only
   under the same exclusive epoch (§9), so the target a merge transaction read stays the
   target until it commits: an old-generation merge cannot commit after a new target is
@@ -325,8 +326,9 @@ or a provider-availability failure occurs:
      no further heal is opened;
    - **refused input:** counts an attempt (`identity_heal_rejected`); a multi-entity
      chunk with one refused input is retried entity by entity, so only that one counts;
-   - **contention, or the budget spent:** the request stays due, untouched; past the
-     budget the run reports `stopped_early`.
+   - **contention, or the budget spent:** the request stays due, untouched; the budget
+     is checked before each refresh call (a chunk or a per-entity retry), and past it the
+     run reports `stopped_early`.
 
    A taken root **completes only when it was healthy at classification and every pair
    it sourced reached an outcome or was deferred**. A stale candidate the run did not
@@ -362,7 +364,7 @@ or a provider-availability failure occurs:
 After the loop, the **merge phase** applies the candidates under §8.2 — chosen over the
 whole run, so the star rule holds across batches — or, with `auto_merge_enabled` off,
 the §8.3 dry run. Each merge is its own short transaction. The budget is checked before
-each merge and each post-merge refresh; untried pairs stay queued, and a survivor whose
+each merge, each post-merge refresh and each dry-run pair; untried pairs stay queued, and a survivor whose
 refresh did not start is already queued and unprofiled, so the next run heals it. Then
 the run **completes requests** whose checks finished, guarded by the sequence number
 read in step 1:
@@ -405,7 +407,8 @@ again against its richer profile, which is the point of the star rule.
 **Outages and budget.** If a Jev call fails with an availability error after the
 adapter's retries — an outage, including an unknown model (§7.3) — or a heal meets an
 embedder outage, the run submits no further call, finishes the current batch's writes,
-opens no new batch, and backs off **every request it took and did not complete**,
+opens no new batch, starts no merge transaction and no post-merge refresh (its
+merge-worthy pairs stay unreached), and backs off **every request it took and did not complete**,
 uncounted, with the outage's code (§4.3). When the budget runs out instead, untaken and
 unasked requests stay due without backoff for the next slot.
 
@@ -554,10 +557,14 @@ CREATE INDEX ix_identity_pair_verdicts_guard_refused
 - **Write.** One statement per batch, `_APPLY_VERDICTS`, of data-modifying common table
   expressions: (1) lock both roots of every pair `FOR SHARE`, ordered by `entity_id`;
   (2) keep a pair only while both are active roots whose `embedding_text_hash` equals
-  the hash it was asked with; (3) upsert the kept verdicts in pair order with
-  `ON CONFLICT … DO UPDATE … WHERE decided_at` equal to the value seen at lookup —
-  **fenced**: a pair that had no row at lookup is only inserted — returning the pairs
-  written; (4) for those pairs only, `pair_different` cannot-links in pair order.
+  the hash it was asked with and the run's generation is the target (§4.1); (3) lock
+  the kept pairs' existing verdict rows in pair order, then upsert the **freshly asked**
+  verdicts in pair order with `ON CONFLICT … DO UPDATE … WHERE decided_at` equal to the
+  value seen at lookup — **fenced**: a pair that had no row at lookup is only
+  inserted — and update a **cached** verdict's outcome only on its held row with the
+  `decided_at` seen at lookup, never inserting it (a row forget erased is not
+  recreated), returning the pairs written; (4) for those pairs only, `pair_different`
+  cannot-links in pair order.
 
   The upsert writes the outcome in the same row (§8.3): `pair_different` or
   `no_action`, and `NULL` for a fresh merge-worthy verdict until the merge phase
@@ -643,8 +650,8 @@ high one.
 - **Pending archive.** A root is not compared while any salient fact has no supporting
   claim that is current testimony, eligible under D153 (either arm below) and in an
   unarchived, undeleted document. An archive commits its mark before its finalizer
-  withdraws the testimony, so in that window the pair waits, unreached and without
-  backoff; the withdrawal's recount and refresh re-queue the entity. The check reuses
+  withdraws the testimony, so in that window the pair waits, neither asked nor decided
+  from a cached verdict, unreached and without backoff; the withdrawal's recount and refresh re-queue the entity. The check reuses
   the source query, so it costs no extra statement.
 - `sources`: for each of the first `sources_per_entity` (starting 3) salient facts, its
   first current supporting claim by `claim_id` (an index-ordered `LIMIT 1` per fact),
@@ -886,15 +893,18 @@ Each merge is one transaction:
 
 1. Take `{deployment}:identity-epoch` exclusive (as `apply_merge` does). Setup
    publishes a new target generation only under this lock (§9), so the target read in
-   step 2 stays the target until this transaction commits.
-2. Lock both entities `ORDER BY entity_id FOR NO KEY UPDATE` (a merge rewrites `status`
-   and `merged_into`, not a key column, so foreign-key inserts holding `FOR KEY SHARE`
-   are not blocked; see the `entities` row lock in
+   step 2 stays the target until this transaction commits. The transaction runs at
+   `READ COMMITTED` whatever the engine's default: under `REPEATABLE READ` the lock's
+   own statement would take the snapshot before waiting, and step 2 would read the
+   target a publish replaced meanwhile.
+2. Re-read the recorded target generation (§4.1; before the verdict row, the §12 table
+   order), then lock both entities `ORDER BY entity_id FOR NO KEY UPDATE` (a merge
+   rewrites `status` and `merged_into`, not a key column, so foreign-key inserts holding
+   `FOR KEY SHARE` are not blocked; see the `entities` row lock in
    [bounded profile convergence](bounded_profile_convergence_design.md)), then the
-   pair's `identity_pair_verdicts` row `FOR UPDATE`, then re-read the recorded target
-   generation (§4.1). The pair is skipped **writing nothing**, not even `no_action`,
-   when the target is no longer this run's generation (the outcome belongs to a run of
-   the target), or when the verdict row is no longer the one the merge phase read —
+   pair's `identity_pair_verdicts` row `FOR UPDATE`. The pair is skipped **writing
+   nothing**, not even `no_action`, when the target is no longer this run's generation
+   (the outcome belongs to a run of the target), or when the verdict row is no longer the one the merge phase read —
    its `decided_at`, `state_hash`, `outcome` and `outcome_at` (an overlapping run may
    have replaced the verdict or recorded an outcome, even the same one). Otherwise it
    requires both entities to be active roots with the verdict's `embedding_text_hash`
@@ -1072,7 +1082,7 @@ public spine operations; their helpers are private.
 **No free text.** An explicit decision carries no caller-written text: the cannot-link
 `reason` is a fixed string naming the decision (`explicit:keep_apart`, or
 `explicit:unmerge:{merge_id}`), and merge-event `evidence` holds ids and the decision
-kind and, for a reversal, `unmerge_of` and `kept_supersessions`. Nothing a caller wrote
+kind and, for a reversal, `unmerge_of`. Nothing a caller wrote
 needs bounding, reading back or erasing.
 
 **Forward merge events and reversals.** `merge_events` holds merges and their
@@ -1101,7 +1111,7 @@ until the last passes, and every refusal carries a stable error code:
 Under the identity epoch exclusive, with the `merge_events` row locked `FOR UPDATE`,
 it locks the survivor, the absorbed entity and the survivor's live root in ascending id
 order `FOR NO KEY UPDATE`; restores the absorbed entity; replays the membership
-snapshot; records the kept cross-identity supersessions (below); writes the reversal
+snapshot; writes the reversal
 row (`decided_by = human`) and sets the merge's `reversed_by`; writes an effective
 explicit cannot-link between the merge's survivor and absorbed entity (the same
 unconditional upsert); clears the profiles of the live root and of the restored entity
@@ -1110,7 +1120,7 @@ sides, never a merged row. After commit it refreshes them with the base refreshe
 Without the cannot-link the job would re-ask the pair, receive `same` again and
 re-merge what the caller undid. Explicit rows between the two sides need no write:
 they were never retired, so they bind again once separated. The response carries
-`reversal_id`, `already_reversed`, `snapshot_erased` and the kept-supersession count.
+`reversal_id`, `already_reversed` and `snapshot_erased`.
 
 **One rule for every merge shape.** The reversed merge need not be its component's
 newest, nor its survivor a root: a sibling merge (the anchor absorbed B, then C; B is
@@ -1131,14 +1141,10 @@ merge stay there; mentions decided to an entity of D follow its redirect as usua
 
 **Cross-identity supersessions on unmerge.** A validity window streaming adjudication
 closed *across* the two identities (a relation of one side superseded by a relation of
-the other) was decided as one entity's history and may be wrong once they separate. The
-identities are D and the closure of the survivor's live root after detachment (for an
-interior merge, that root's whole closure). There is no re-adjudication entry point,
-and re-opening silently could be wrong too, so unmerge keeps each such closure and
-records it on the reversal event (`evidence.kept_supersessions`: the closed and
-superseding relation ids; forget strips entries naming a fact it erases, §12), which
-the unmerge response and merge list report. No review item is written; an agent acts
-through the ordinary fact surfaces if it needs to.
+the other) was decided as one entity's history and may be wrong once they separate.
+There is no re-adjudication entry point, and re-opening silently could be wrong too, so
+unmerge leaves each such closure as decided, with no record and no review item; an
+agent acts through the ordinary fact surfaces if it needs to.
 
 The review queue has no identity path: `ReviewQueue.decide_merge`, its `merge_cluster`
 handling and unmerge's `split_cluster` ripple items are removed (§13), and setup
@@ -1150,23 +1156,24 @@ revision waiting for its lock holds no other hot-table lock and cannot close a c
 with the live writers, which take `resolution_exclusions`, `merge_events` and
 `identity_pair_verdicts` in differing orders at table grain:
 
-1. `p9_66_0087` — the outcome log: `identity_pair_verdicts` gains `outcome`,
+1. `p9_68_0089` — the outcome log: `identity_pair_verdicts` gains `outcome`,
    `guard_kind`, `guard_bar` and `outcome_at` (nullable, no default: no row rewritten),
    their checks and `ck_identity_pair_verdicts_outcome_guard`, all `NOT VALID` and never
    validated (existing rows hold NULL, which every check accepts); and
    `identity_convergence_generations.seeded_at` becomes nullable (§9). No generation row
    is deleted: the release bumps `IDENTITY_CONVERGENCE_VERSION`, so setup reseeds anyway.
-   Only setup writes the generations table, so this second table closes no cycle. The
-   downgrade locks the verdicts table, then the generations table, deletes the
-   generation rows (a NULL `seeded_at` means nothing to the previous release), restores
+   Both directions take the generations table before the verdicts table, the order
+   every identity transaction reads the two in (§12), so this second table closes no
+   cycle. The downgrade locks the generations table, then the verdicts table, deletes
+   the generation rows (a NULL `seeded_at` means nothing to the previous release), restores
    `seeded_at NOT NULL` and drops the outcome log.
-2. `p9_67_0088` — `identity_check_requests.outage_backoffs smallint NOT NULL DEFAULT 0`
+2. `p9_69_0090` — `identity_check_requests.outage_backoffs smallint NOT NULL DEFAULT 0`
    (metadata only). A previous-release upsert does not reset it.
-3. `p9_68_0089` — comments only, on `resolution_exclusions`, `merge_events`,
+3. `p9_70_0091` — comments only, on `resolution_exclusions`, `merge_events`,
    `resolution_decisions`, `resolver_versions` and `review_queue`, exactly the schema
    design's inline texts; `COMMENT ON` takes `SHARE UPDATE EXCLUSIVE`, which blocks no
    row writer, so five tables close no cycle. The downgrade restores the old texts.
-4. `p9_69_0090` — `ix_identity_pair_verdicts_guard_refused` and
+4. `p9_71_0092` — `ix_identity_pair_verdicts_guard_refused` and
    `ix_merge_events_reversed_by` built `CONCURRENTLY` in an autocommit block, resuming an
    interrupted build (an invalid leftover is rebuilt). A concurrent build cannot run in
    a transaction, so the revision refuses offline `--sql` mode both ways; the downgrade
@@ -1202,7 +1209,7 @@ When the recorded generation differs from the current one, or its seed has not
 completed (`seeded_at IS NULL`), setup:
 
 1. records the current generation as the target, with `seeded_at` NULL, **before** the
-   first seed page, in its own transaction that first takes
+   first seed page, in its own `READ COMMITTED` transaction that first takes
    `{deployment}:identity-epoch` **exclusive**. The publish therefore waits for any
    merge transaction holding the epoch to commit, and no merge transaction reads the
    old target after it: every merge either commits wholly under the old target before
@@ -1311,7 +1318,7 @@ exist for an agent or person who knows better.
 
 | Operation | HTTP | CLI | MCP tool | Authority |
 |---|---|---|---|---|
-| List recent merges (newest first; survivor, absorbed, `decided_by`, `decided_at`, `p_same`, guard facts, its reversal if any, and for a reversed merge its kept-supersession count (§8.4)) | `GET /identity/merges` | `remember identity merges` | `list_identity_merges` | read |
+| List recent merges (newest first; survivor, absorbed, `decided_by`, `decided_at`, `p_same`, guard facts, its reversal if any (§8.4)) | `GET /identity/merges` | `remember identity merges` | `list_identity_merges` | read |
 | Unmerge one merge event | `POST /identity/merges/{merge_id}/unmerge` | `remember identity unmerge MERGE_ID` | `unmerge_identity` | write |
 | Decide a pair (`merge` or `keep_apart`) | `POST /identity/pairs/decision` with `{entity_a, entity_b, decision}` | `remember identity decide ENTITY_A ENTITY_B --merge\|--keep-apart` | `decide_identity_pair` | write |
 
@@ -1337,7 +1344,9 @@ exist for an agent or person who knows better.
 
 Thresholds are measured, not assumed:
 
-1. **Labelled pairs**, human-adjudicated, drawn from the nominator on the retained
+1. **Labelled pairs**, labelled independently by Claude agents and cross-checked by
+   GPT-6.2 sol; pairs where they disagree are excluded; neither family is Jev. They are
+   drawn from the nominator on the retained
    LoCoMo Full-v45 stores (stratified by nomination source and similarity band), plus
    synthetic hard negatives for each known failure class and hard positives (nickname,
    possessive, inflection, abbreviation, thin-profile fragment). Starting size ≥ 300
@@ -1363,10 +1372,25 @@ Thresholds are measured, not assumed:
    like them, so a value resting mostly on them is not accepted. Without such a record
    the setting stays unset and every guard refusal holds (§8.2 rule 5).
 5. **Record** in `benchmarks/d166.md` with the release and served model id. The
-   thresholds' defaults are the latest passing record's values for the current question
-   version and release; a new question version or release needs a new record.
-   **Residual, owned by the operator:** an operator who overrides `jev_release` keeps
-   thresholds no record covers until they calibrate that release; nothing refuses it.
+   thresholds' defaults are chosen by the project owner from the latest passing record
+   for the current question version and release, never below the record's passing
+   cutoff (the value items 3 and 4 select). `guarded_merge_accept` is set only when
+   that record's guarded stratum passed, and is unset otherwise, whatever an earlier
+   record set (item 4). `ask_both_orders` is set when that record requires it
+   (item 6). The record states the choice, its reason, and the precision and recall at
+   the chosen values. A default above the cutoff accepts a subset of the pairs the
+   cutoff accepted, so it adds no error the cutoff did not make; its own Wilson bound,
+   over fewer pairs, can fall below item 3's bound, which selects the cutoff and is not
+   applied again to the choice. The margin above the cutoff allows for live data being harder than the
+   fixture: the fixture is built from LoCoMo conversations and constructed pairs, so
+   its precision is optimistic, and real-world data holds more entities that sound
+   alike but are different. The current choice, from the 2026-12-03 record (passing
+   cutoffs 0.34 and 0.39), is `merge_threshold` 0.80 and `different_threshold` 0.90.
+   A new question version or release needs a new record. **Residual, owned by the
+   operator:** the thresholds are settings, not tied to the release they were
+   calibrated on. An operator who overrides `jev_release` keeps the configured
+   thresholds, which no record then covers, until they calibrate that release and set
+   values chosen from its record; nothing refuses the combination.
 6. **Order rule.** Report the share of labelled pairs whose outcome changes when A and
    B are swapped. Above the 2 % tolerance, the release sets `ask_both_orders` (§7.2)
    and re-measures precision with both orders required to agree.
@@ -1396,10 +1420,13 @@ kind, including `guard_merged` and current `guard_refused` pairs by guard.
   explicit decisions, unmerge and setup's publish); the `merge_events` row being
   reversed (`FOR UPDATE`, unmerge only, under the epoch exclusive, so no other
   merge-event writer runs beside it); entity rows in ascending id order; pair-verdict
-  rows in pair order (the apply statement's upsert, the merge transaction's lock and
-  outcome write); review and exclusion rows in key order. Setup's publish then writes
+  rows in pair order (the apply statement's lock of the existing rows, then its
+  upsert; the merge transaction's lock and outcome write); review and exclusion rows in key order. Setup's publish then writes
   only the generation row, which a merge transaction reads without a row lock, so the
-  two serialize on the epoch alone. This is a **row**-grain order; at table grain the
+  two serialize on the epoch alone. At table grain every identity transaction that
+  reads both reads `identity_convergence_generations` before `identity_pair_verdicts`
+  (inspect, the merge transaction, the dry run, the apply statement), the order
+  `p9_68_0089` locks them in both directions. This is a **row**-grain order; at table grain the
   writers differ (a merge reads exclusions before inserting its merge event, unmerge
   and forget take merge events first), which is safe because their table modes do not
   conflict, but is why each identity revision alters one hot table (§8.4). Forget's
@@ -1465,12 +1492,8 @@ kind, including `guard_merged` and current `guard_refused` pairs by guard.
   - States are sent only through the deployment's System One route, under D126's ZDR
     rules, and are not stored.
   - Forget's existing scrubs (merge-event evidence, exclusion reasons) cover the other
-    rows; they never clear `merge_events.reversed_by` (§8.4). The merge-event scrub
-    also strips, from reversal events, exactly the `kept_supersessions` entries naming
-    a relation the sweep erases, keeping the others, even when the event touches none
-    of the document's entities or mentions; such events are found by a containment
-    probe restricted to the sweep's `_MERGE_COMPONENT` merges and their reversals. Two
-    sweeps hold the epoch shared and can run together, so the scrub and strip lock the
+    rows; they never clear `merge_events.reversed_by` (§8.4). Two sweeps hold the
+    epoch shared and can run together, so the merge-event scrub locks the
     `merge_events` rows `ORDER BY merge_id FOR UPDATE` in a locking CTE first.
 
 ## 13. Removed machinery and reuse boundaries
@@ -1494,8 +1517,8 @@ Removed (no compatibility layer):
   as are `ReviewQueue.decide_merge` and its `merge_cluster` handling; the queue keeps
   its non-identity kinds. No public surface exposed `decide_merge`.
 - **Unmerge's review ripple** (`_flag_ripple` and its `unmerge_supersession_ripple`
-  `split_cluster` items): unmerge records kept cross-identity supersessions on its
-  reversal event instead (§8.4).
+  `split_cluster` items): unmerge leaves cross-identity supersessions as decided, with
+  no record (§8.4).
 
 **Upgrade break, declared.** A deployment whose System One route is missing, unmapped
 or unsafe no longer starts, whether or not its facts layer is enabled: its profile
@@ -1688,8 +1711,8 @@ whole-settle `max_wait_s` cap.
     automatic links, with `decided_by = human`, and queues the survivor; repeating
     either decision changes nothing. Unmerge (newest, sibling and interior merges) locks
     its entities ascending, writes the `(survivor, absorbed)` explicit link and the
-    reversal row, clears both profiles, queues the live roots, records kept
-    supersessions against the live root's whole closure and writes no review row;
+    reversal row, clears both profiles, queues the live roots, keeps cross-identity
+    closures as decided and writes no review row;
     refuses a merge whose absorbed entity was retired, forgotten or redirected
     elsewhere, or whose survivor no longer ends in an active root; returns
     `already_reversed: true` for a reversed merge and refuses a reversal row's id;
@@ -1719,9 +1742,8 @@ whole-settle `max_wait_s` cap.
     rows' profiles are cleared without an embedding call; active roots' profile hashes
     are byte-identical to `main`'s.
 14. **Forget.** Retiring an entity, or clearing a surviving entity's profile, deletes
-    every verdict row naming it, low or high; forgetting a document whose relation is
-    named in a reversal's `kept_supersessions` strips that entry, keeps the others and
-    never clears `reversed_by`.
+    every verdict row naming it, low or high; the merge-event scrub never clears
+    `reversed_by`.
 15. **Settle and scheduling.** `settled: true` with both `remaining` counts zero only
     when no request remains; only parked requests left → `parked_work_remains`; a run
     that completes, heals and merges nothing → `no_progress`; continued progress past
@@ -1746,8 +1768,8 @@ whole-settle `max_wait_s` cap.
 18. **Order rule.** With `ask_both_orders`, disagreeing orders yield `insufficient` and
     a merge needs both orders above threshold.
 19. **Agent surface.** The three operations over HTTP, CLI, MCP and both SDKs; paging
-    newest first by `decided_at`; forward events with their reversals and
-    kept-supersession counts; read/write authority; idempotent unmerge and decision
+    newest first by `decided_at`; forward events with their reversals; read/write
+    authority; idempotent unmerge and decision
     retries; every refusal's code on every surface, `already_merged` with its merge
     ids; no source text or caller identity in responses; a decision request with any
     free-text field refused by the schema.
@@ -1811,6 +1833,9 @@ all four. Removed, each with why:
   keeps its identity effects.
 - **`unmerge_reversal_budget_s`**: it bounded the in-call reversals that no longer
   exist.
+- **`kept_supersessions`** (unmerge's record of cross-identity closures on the
+  reversal event, its count in the unmerge result and forget's strip of erased
+  relations from it): nothing read it.
 - **Forget's erasure of consolidation items** and the per-application provenance the
   review asked for: no item holds forgotten content any more.
 - **`principal_id` on `resolution_exclusions` and `merge_events`**, its foreign key to

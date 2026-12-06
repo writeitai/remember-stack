@@ -926,7 +926,7 @@ class MemoryClient:
             self._json(
                 "POST",
                 "/readiness",
-                params={"include_blockers": True},
+                params={"include_blockers": True, "include_pending_quote": True},
                 json_body={
                     "version_ids": [str(version_id) for version_id in version_ids],
                     "require": require.model_dump(mode="json"),
@@ -1180,6 +1180,7 @@ class MemoryClient:
             params["status"] = status
         if include_archived:
             params["include_archived"] = "true"
+        params["include_pending_quote"] = "true"
         return _validated(
             DocumentPage,
             self._json("GET", "/documents", params=params),
@@ -2314,13 +2315,25 @@ class AccountApi:
         )
 
     def list_processing_quotes(
-        self, *, project_id: str
+        self, *, project_id: str, quote_id: str | None = None
     ) -> AccountTypes.ProcessingQuoteList:
-        """List processing quotes for a project."""
-        return cast(
+        """List pending processing quotes or look up one exact quote."""
+        requested_id = str(UUID(quote_id)) if quote_id is not None else None
+        result = cast(
             AccountTypes.ProcessingQuoteList,
-            self._object("GET", self._project_path(project_id) + "/processing-quotes"),
+            self._object(
+                "GET",
+                self._project_path(project_id) + "/processing-quotes",
+                params={"quote_id": requested_id} if requested_id is not None else None,
+            ),
         )
+        if requested_id is not None:
+            result["quotes"] = [
+                quote
+                for quote in result["quotes"]
+                if quote["quote_id"].lower() == requested_id
+            ]
+        return result
 
     def continue_processing_quote(
         self, *, project_id: str, quote_id: str, quote_digest: str

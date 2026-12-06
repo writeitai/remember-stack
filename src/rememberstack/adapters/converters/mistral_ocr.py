@@ -15,6 +15,7 @@ convert worker meters into the cost ledger (D67).
 """
 
 import base64
+from collections.abc import Mapping
 from decimal import Decimal
 import json
 from pathlib import Path
@@ -37,6 +38,8 @@ from rememberstack.adapters.converters.pdf import pdf_source_has_body
 from rememberstack.adapters.converters.pdf import pdf_source_page_count
 from rememberstack.adapters.converters.pdf import pdf_source_size
 from rememberstack.adapters.converters.pdf import PdfSource
+from rememberstack.adapters.provider_identity import native_provider_id
+from rememberstack.adapters.provider_identity import provider_accounting_json
 from rememberstack.core.content_detection import has_pdf_body
 from rememberstack.model import ConversionCoverage
 from rememberstack.model import ConversionError
@@ -56,6 +59,9 @@ from rememberstack.model import ProviderCallUsage
 from rememberstack.model import SourceLocator
 from rememberstack.model import SourceMapEntry
 from rememberstack.model.metering import ManagedPdfMeterProfile
+from rememberstack.model.provider_cost import issue_provider_call
+from rememberstack.model.provider_cost import ProviderCostEvidenceRejected
+from rememberstack.model.route_custody import ProviderCallSpec
 
 MISTRAL_OCR_CONVERTER_VERSION: Final = "mistral-ocr-2026.08"
 """Pins this route's normalization behavior. The full converter version is
@@ -168,6 +174,22 @@ class MistralOcrConverter:
         if self._managed_pdf_profile is not None:
             return f"{version}:managed-page-order-v1"
         return version
+
+    def provider_calls(self, *, mime: str) -> tuple[ProviderCallSpec, ...]:
+        """The one OCR request a managed PDF conversion makes (D170).
+
+        A convert service declares this to the worker, which commits the
+        request's durable slot before the service runs this converter under
+        ``capture_provider_calls``. Only the managed PDF profile bounds the
+        conversion to one request; an unmanaged route may batch.
+        """
+        if self._managed_pdf_profile is None or mime != "application/pdf":
+            raise ValueError("only a managed PDF OCR route has one bounded request")
+        return (
+            ProviderCallSpec(
+                provider="mistral_ocr", model=self._settings.model, unit="page"
+            ),
+        )
 
     def convert_path(self, *, path: Path, mime: str) -> ConversionResult:
         """:meth:`convert` for a document on local disk (D147).
@@ -422,9 +444,16 @@ class MistralOcrConverter:
             "extract_footer": self._settings.extract_headers_and_footers,
             "confidence_scores_granularity": self._settings.confidence_granularity,
         }
+        call = issue_provider_call(
+            provider="mistral_ocr", model=self._settings.model, unit="page"
+        )
         try:
             response = (
-                self._bounded_pdf_response(payload=payload, pages=bounded_pdf_pages)
+                self._bounded_pdf_response(
+                    payload=payload,
+                    pages=bounded_pdf_pages,
+                    capture_error_accounting=call is not None,
+                )
                 if bounded_pdf_pages is not None
                 else self._client.post("/v1/ocr", json=payload)
             )
@@ -432,16 +461,41 @@ class MistralOcrConverter:
             raise MistralOcrProviderError(
                 f"mistral ocr transport failure: {type(err).__name__}"
             ) from err
-        if response.status_code in (400, 413, 422):
-            raise ConversionError(
-                f"mistral ocr rejected the document deterministically "
-                f"(HTTP {response.status_code}): {response.text[:300]}"
-            )
+        accounting = None
+        rejected_evidence = None
+        if call is not None:
+            try:
+                accounting = provider_accounting_json(response)
+            except ValueError:
+                pass
+        if call is not None and isinstance(accounting, dict):
+            usage = accounting.get("usage_info")
+            units = usage.get("pages_processed") if isinstance(usage, dict) else None
+            native_id = ocr_native_id(body=accounting, response=response)
+            model = accounting.get("model")
+            if type(units) is int and units >= 0 and native_id is not None:
+                try:
+                    call.record(
+                        native_id=native_id,
+                        cost_usd=Decimal(0),
+                        billable_units=units,
+                        serving_model=model if isinstance(model, str) else None,
+                    )
+                except ProviderCostEvidenceRejected as error:
+                    if response.status_code == 200:
+                        raise
+                    rejected_evidence = error
         if response.status_code != 200:
+            # Bounded PDF errors may echo source text. Only report their status.
+            detail = response.text[:300] if bounded_pdf_pages is None else ""
+            if response.status_code in (400, 413, 422):
+                raise ConversionError(
+                    f"mistral ocr rejected the document deterministically "
+                    f"(HTTP {response.status_code}): {detail}"
+                ) from rejected_evidence
             raise MistralOcrProviderError(
-                f"mistral ocr call failed (HTTP {response.status_code}): "
-                f"{response.text[:300]}"
-            )
+                f"mistral ocr call failed (HTTP {response.status_code}): {detail}"
+            ) from rejected_evidence
         try:
             decoded = response.json()
         except ValueError:
@@ -464,7 +518,7 @@ class MistralOcrConverter:
         return decoded
 
     def _bounded_pdf_response(
-        self, *, payload: dict[str, object], pages: int
+        self, *, payload: dict[str, object], pages: int, capture_error_accounting: bool
     ) -> httpx.Response:
         """Keep the v4 response within the accepted work profile before decoding."""
         profile = self._managed_pdf_profile
@@ -474,8 +528,7 @@ class MistralOcrConverter:
         with self._client.stream(
             "POST", "/v1/ocr", json=payload, headers={"Accept-Encoding": "identity"}
         ) as response:
-            if response.status_code != 200:
-                # Provider bodies can echo source text. The status is all the error needs.
+            if response.status_code != 200 and not capture_error_accounting:
                 return httpx.Response(response.status_code, content=b"")
             reason = None
             if (
@@ -484,16 +537,33 @@ class MistralOcrConverter:
             ):
                 reason = "d123_ocr_response_encoding"
             else:
-                for chunk in response.iter_bytes(chunk_size=65_536):
-                    if len(buffered) + len(chunk) > profile.max_ocr_response_bytes:
-                        reason = "d123_ocr_response_byte_limit"
-                        break
-                    if time.monotonic() - started > self._settings.timeout_s:
-                        reason = "d123_ocr_response_time_limit"
-                        break
-                    buffered.extend(chunk)
+                try:
+                    for chunk in response.iter_bytes(chunk_size=65_536):
+                        if len(buffered) + len(chunk) > profile.max_ocr_response_bytes:
+                            reason = "d123_ocr_response_byte_limit"
+                            break
+                        if time.monotonic() - started > self._settings.timeout_s:
+                            reason = "d123_ocr_response_time_limit"
+                            break
+                        buffered.extend(chunk)
+                except httpx.HTTPError:
+                    if response.status_code == 200:
+                        raise
+                    return httpx.Response(response.status_code, content=b"")
             if reason is None:
-                return httpx.Response(200, content=bytes(buffered))
+                return httpx.Response(
+                    response.status_code,
+                    content=bytes(buffered),
+                    headers=[
+                        (name, identity)
+                        for name in _IDENTITY_HEADERS
+                        for identity in response.headers.get_list(name)
+                    ],
+                )
+            if response.status_code != 200:
+                # Preserve the HTTP error and leave accounting unresolved when
+                # a complete error envelope cannot fit within the profile.
+                return httpx.Response(response.status_code, content=b"")
         elapsed_ms = int((time.monotonic() - started) * 1000)
         raise ConverterLaneError(
             reason,
@@ -511,6 +581,34 @@ class MistralOcrConverter:
             failed_call_keys=("ocr",),
             retryable=False,
         )
+
+
+_CORRELATION_HEADER = "mistral-correlation-id"
+_IDENTITY_HEADERS = (_CORRELATION_HEADER, "x-request-id")
+
+
+def ocr_native_id(
+    *, body: Mapping[str, object], response: httpx.Response
+) -> str | None:
+    """The OCR request's native identity: its ``mistral-correlation-id`` header.
+
+    Mistral OCR answers carry no ``x-request-id`` header and no body ``id``
+    (probed 2026-12-05 with ``mistral-ocr-latest``); they carry
+    ``mistral-correlation-id``. That header must hold exactly one non-empty
+    value without a comma. An ``x-request-id`` header or a body ``id``, if a
+    response carries one, must agree with it, or the identity is ambiguous and
+    the provider-call slot stays unresolved.
+    """
+    identity = native_provider_id(
+        body={}, response=response, header_name=_CORRELATION_HEADER
+    )
+    if identity is None:
+        return None
+    if any(value != identity for value in response.headers.get_list("x-request-id")):
+        return None
+    if "id" in body and body["id"] != identity:
+        return None
+    return identity
 
 
 def _usage(

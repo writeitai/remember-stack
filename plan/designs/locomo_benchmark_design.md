@@ -482,8 +482,10 @@ change which entity `resolve_entity` and the graph return, so answers must not s
 while it is still working. The protocol therefore:
 
 1. pins `REMEMBERSTACK_IDENTITY_AUTO_MERGE_ENABLED=true` (the engine default, pinned
-   explicitly) and the calibrated thresholds in **one identity environment shared by
-   setup, the workers and the settle command**, so all three compute the same
+   explicitly), the thresholds the D166 flip ships (chosen by the owner from the
+   latest passing calibration record, never below its passing cutoff; D166 design
+   §11 item 5) and the `ask_both_orders` value it ships in **one identity environment
+   shared by setup, the workers and the settle command**, so all three compute the same
    convergence generation (a mismatch would make the workers and the settle command
    yield, D166 design §4.1), and requires the identity bindings (configured Jev
    release, question version, thresholds, auto-merge) in the readiness report to equal

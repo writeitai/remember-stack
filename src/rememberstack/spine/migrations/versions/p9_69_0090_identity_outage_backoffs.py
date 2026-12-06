@@ -13,8 +13,8 @@ from alembic import op
 
 from rememberstack.spine.migrations._helpers import set_comment
 
-revision: str = "p9_67_0088"
-down_revision: str | None = "p9_66_0087"
+revision: str = "p9_69_0090"
+down_revision: str | None = "p9_68_0089"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 

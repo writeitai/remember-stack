@@ -81,10 +81,7 @@ class _Identity:
         if self.refusal is not None:
             raise self.refusal
         return IdentityUnmerge(
-            reversal_id=_OTHER_MERGE,
-            already_reversed=True,
-            snapshot_erased=False,
-            kept_supersessions=0,
+            reversal_id=_OTHER_MERGE, already_reversed=True, snapshot_erased=False
         )
 
     def decide_pair(
@@ -357,7 +354,6 @@ def test_merge_rows_return_only_well_formed_probabilities_and_guards() -> None:
         },
         "reversal_id": None,
         "reversed_at": None,
-        "reversal_evidence": None,
     }
     merge = _merge(row=row)
     assert merge.p_same == pytest.approx(0.96)
@@ -372,15 +368,10 @@ def test_merge_rows_return_only_well_formed_probabilities_and_guards() -> None:
         bare = _merge(row={**row, "evidence": evidence})
         assert (bare.p_same, bare.guard) == (None, None)
     scrubbed = _merge(
-        row={
-            **row,
-            "evidence": None,
-            "reversal_id": _OTHER_MERGE,
-            "reversed_at": _NOW,
-            "reversal_evidence": {},
-        }
+        row={**row, "evidence": None, "reversal_id": _OTHER_MERGE, "reversed_at": _NOW}
     )
-    assert scrubbed.reversal is not None and scrubbed.reversal.kept_supersessions == 0
+    assert scrubbed.reversal is not None
+    assert scrubbed.reversal.reversal_id == _OTHER_MERGE
 
 
 def _cli(identity: _Identity, *argv: str) -> tuple[int, str, str]:

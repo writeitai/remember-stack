@@ -7,7 +7,12 @@ import { failure, json } from './output';
 
 type AccountCommand = (client: AccountApi, args: Arguments, machine: boolean) => Promise<void>;
 
-function projectActivation(result: Awaited<ReturnType<AccountApi['createProject']>>, machine: boolean): void {
+/** Print the Project and any activation payment returned by its issuer. */
+function projectResult({ result, machine, requirePayment }: {
+  result: Awaited<ReturnType<AccountApi['createProject']>>;
+  machine: boolean;
+  requirePayment: boolean;
+}): void {
   if (machine) {
     json(result);
     return;
@@ -15,6 +20,11 @@ function projectActivation(result: Awaited<ReturnType<AccountApi['createProject'
   const { project, payment, checkout, requires_human_action: action } = result;
   if (!project || typeof project.id !== 'string' || typeof project.name !== 'string') {
     throw new MemoryApiError({ statusCode: 200, detail: 'Account API returned an invalid project' });
+  }
+  const heading = `Project: ${project.name} (${project.id})`;
+  if (!requirePayment && !('payment' in result || 'requires_human_action' in result || 'checkout' in result)) {
+    process.stdout.write(`${heading}\n`);
+    return;
   }
   let message: string;
   if (action === true) {
@@ -28,23 +38,27 @@ function projectActivation(result: Awaited<ReturnType<AccountApi['createProject'
     }
     message = `Project activated. Paid ${payment === 'credits' ? "from the organisation's credit balance" : "with the organisation's saved card"}.`;
   }
-  process.stdout.write(`Project: ${project.name} (${project.id})\n${message}\n`);
+  process.stdout.write(`${heading}\n${message}\n`);
 }
 
 export const accountCommands: Readonly<Record<string, AccountCommand>> = {
   'projects list': async (c, _a, machine) => json(await c.listProjects(), machine ? undefined : 2),
   'projects show': async (c, a, machine) => json(await c.getProject({ projectId: a.get('project_id') }), machine ? undefined : 2),
-  'projects create': async (c, a, machine) => projectActivation(await c.createProject({
-    name: a.get('name'), monthlySubcapCredits: a.get('monthly_cap'), idempotencyKey: a.get('idempotency_key'),
-  }), machine),
+  'projects create': async (c, a, machine) => projectResult({
+    result: await c.createProject({
+      name: a.get('name'), monthlySubcapCredits: a.get('monthly_cap'), idempotencyKey: a.get('idempotency_key'),
+    }), machine, requirePayment: false,
+  }),
   'projects set-cap': async (c, a, machine) => json(await c.setProjectSpendCap({
     projectId: a.get('project_id'), monthlySubcapCredits: a.get('monthly_cap') ?? null,
   }), machine ? undefined : 2),
-  'projects activate': async (c, a, machine) => projectActivation(await c.startActivationCheckout({
-    projectId: a.get('project_id'), idempotencyKey: a.get('idempotency_key'),
-  }), machine),
+  'projects activate': async (c, a, machine) => projectResult({
+    result: await c.startActivationCheckout({
+      projectId: a.get('project_id'), idempotencyKey: a.get('idempotency_key'),
+    }), machine, requirePayment: true,
+  }),
   'projects quotes': async (c, a, machine) => json(await c.listProcessingQuotes({
-    projectId: a.get('project_id'),
+    projectId: a.get('project_id'), quoteId: a.get('quote_id'),
   }), machine ? undefined : 2),
   'projects continue-quote': async (c, a, machine) => json(await c.continueProcessingQuote({
     projectId: a.get('project_id'), quoteId: a.get('quote_id'), quoteDigest: a.get('quote_digest'),

@@ -31,13 +31,16 @@ from rememberstack.model import PipelineStageReadiness
 from rememberstack.model import ReadinessRequirements
 from rememberstack.model import VersionPipelineReadiness
 from rememberstack.model.client import ProcessingLayer
+from rememberstack.model.processing_layers import processing_stage_layer
 from rememberstack.spine.corpus_export import served_corpus_documents_on
 from rememberstack.spine.graph_catalog import graph_catalog_problems
+from rememberstack.spine.pending_processing_quotes import pending_processing_quotes_on
 from rememberstack.spine.postgres_graph_sql import CURRENT_NEIGHBORHOOD_GUARD
 from rememberstack.spine.postgres_graph_sql import CURRENT_NEIGHBORHOOD_ONE_HOP
 from rememberstack.spine.postgres_graph_sql import HISTORY_NEIGHBORHOOD_GUARD
 from rememberstack.spine.postgres_graph_sql import HISTORY_NEIGHBORHOOD_ONE_HOP
 from rememberstack.spine.processing_layers import layer_configuration_on
+from rememberstack.spine.provider_cost import managed_projection_statuses_on
 
 _FACTS_PREREQUISITES = {
     PipelineStage.STRUCTURE: PipelineStage.CONVERT,
@@ -110,6 +113,29 @@ class PipelineReadinessCatalog:
         self._graph_catalog_verified_at: float | None = None
         self._graph_catalog_cache_seconds = 30.0
 
+    def normalization_failed_on(
+        self, *, connection: Connection, deployment_id: UUID, version_id: UUID
+    ) -> bool:
+        """Recheck a normalization failure with the claim attempts locked."""
+        components = dict(self._expected)
+        parameters = {
+            "deployment_id": deployment_id,
+            "version_ids": (version_id,),
+            "normalize_version": components[PipelineStage.NORMALIZE_RELATIONS],
+            "chunker_version": packing_generation(params=ChunkerParams()),
+            "extractor_version": components[PipelineStage.EXTRACT_CLAIMS],
+        }
+        # A concurrent fan-out may already own several attempts. Skip this
+        # readiness pass rather than wait while holding locks it may need.
+        if not connection.execute(_LOCK_NORMALIZE_CLAIMS, parameters).scalar_one():
+            return False
+        row = (
+            connection.execute(_NORMALIZE_CLAIM_STATUS, parameters)
+            .mappings()
+            .one_or_none()
+        )
+        return row is not None and row["status"] == "dead_letter"
+
     def inspect(
         self,
         *,
@@ -119,6 +145,7 @@ class PipelineReadinessCatalog:
         layers: frozenset[ProcessingLayer] | None = None,
         discharged_as_skipped: bool = True,
         include_blockers: bool = False,
+        include_pending_quote: bool = False,
     ) -> PipelineReadinessReport:
         """Return readiness without mutating or waiting for the pipeline.
 
@@ -163,6 +190,15 @@ class PipelineReadinessCatalog:
                 ).scalars()
             )
             lookup_ids = tuple(v for v in version_ids if v not in forgotten)
+            pending_quotes = (
+                pending_processing_quotes_on(
+                    connection=connection,
+                    deployment_id=deployment_id,
+                    version_ids=lookup_ids,
+                )
+                if include_pending_quote
+                else {}
+            )
             rows = (
                 connection.execute(
                     _VERSION_WORK,
@@ -231,6 +267,22 @@ class PipelineReadinessCatalog:
                 connection=connection, deployment_id=deployment_id
             )
             expected_layers = configuration.served if layers is None else layers
+            projection_statuses = (
+                managed_projection_statuses_on(
+                    connection=connection,
+                    deployment_id=deployment_id,
+                    version_ids=lookup_ids,
+                )
+                if ProcessingLayer.FACTS in expected_layers
+                else {}
+            )
+            awaiting_admission = {
+                (row["version_id"], ProcessingLayer(row["layer"]))
+                for row in connection.execute(
+                    _GAPS_AWAITING_ADMISSION,
+                    {"deployment_id": deployment_id, "version_ids": lookup_ids},
+                ).mappings()
+            }
             discharged = {
                 (UUID(str(row["version_id"])), ProcessingLayer(str(row["layer"])))
                 for row in connection.execute(
@@ -327,7 +379,9 @@ class PipelineReadinessCatalog:
         for version_id in version_ids:
             stage_rows: list[PipelineStageReadiness] = []
             for stage, configured_version in self._expected:
-                layer = _stage_layer(stage=stage, facts_expected=facts_expected)
+                layer = processing_stage_layer(
+                    stage=stage, facts_expected=facts_expected
+                )
                 if layer not in expected_layers:
                     continue
                 component_version = configured_version
@@ -359,6 +413,25 @@ class PipelineReadinessCatalog:
                         component_version = RECONCILE_CLAIMS_VERSION
                 status = "missing" if row is None else str(row["status"])
                 finished_at = None if row is None else row["finished_at"]
+                defer_reason = None if row is None else row["defer_reason"]
+                if (
+                    status in {"missing", "pending"}
+                    and (version_id, layer) in awaiting_admission
+                ):
+                    status = "pending"
+                    defer_reason = "admission"
+                if stage is PipelineStage.LABEL_RELATION:
+                    projection = projection_statuses.get(version_id)
+                    if projection is not None and status in {"succeeded", "skipped"}:
+                        status = str(projection["status"])
+                        projection_finished_at = projection["finished_at"]
+                        if status == "pending":
+                            finished_at = None
+                        elif (
+                            finished_at is not None
+                            and projection_finished_at is not None
+                        ):
+                            finished_at = max(finished_at, projection_finished_at)
                 if (
                     discharged_as_skipped
                     and status != "succeeded"
@@ -375,9 +448,7 @@ class PipelineReadinessCatalog:
                             "component_version": component_version,
                             "status": status,
                             "finished_at": finished_at,
-                            "defer_reason": None
-                            if row is None
-                            else row["defer_reason"],
+                            "defer_reason": defer_reason,
                         }
                     )
                 )
@@ -397,6 +468,7 @@ class PipelineReadinessCatalog:
                         for item in stages
                     ),
                     stages=stages,
+                    pending_processing_quote=pending_quotes.get(version_id),
                 )
             )
         versions_ready = all(version.ready for version in versions)
@@ -515,6 +587,16 @@ _VERSION_WORK = text(
     """
 ).bindparams(bindparam("version_ids", expanding=True, type_=Uuid()))
 
+_GAPS_AWAITING_ADMISSION = text("""
+    SELECT gap.version_id, gap.layer FROM processing_layer_gaps gap
+    JOIN managed_ingest_measurements measurement USING (deployment_id, version_id)
+    WHERE gap.deployment_id=:deployment_id AND gap.version_id IN :version_ids
+      AND gap.entered_at IS NULL AND gap.discharged_at IS NULL
+      AND measurement.provider_cost_tariffs IS NOT NULL
+      AND (measurement.processing_profile_id LIKE '%-sources-v1'
+           OR (gap.layer='facts' AND measurement.processing_profile_id LIKE '%-claims-v1'))
+""").bindparams(bindparam("version_ids", expanding=True, type_=Uuid()))
+
 _DISCHARGED_GAPS = text(
     """
     SELECT version_id, layer
@@ -605,39 +687,6 @@ _CITATION_PATH_HEALTH = text(
       :deployment_id, :candidate_id, :candidate_id, 1, 1, 8, 8, 1000
     )
     """
-)
-
-
-def _stage_layer(*, stage: PipelineStage, facts_expected: bool) -> ProcessingLayer:
-    """The processing layer an expected per-version stage belongs to (D143 §2).
-
-    ``reconcile`` belongs to facts when facts are expected (the full
-    reconcile) and to claims otherwise (either reconcile satisfies it).
-    """
-    if stage in _CLAIMS_STAGES:
-        return ProcessingLayer.CLAIMS
-    if stage is PipelineStage.RECONCILE:
-        return ProcessingLayer.FACTS if facts_expected else ProcessingLayer.CLAIMS
-    if stage in _FACTS_STAGES:
-        return ProcessingLayer.FACTS
-    return ProcessingLayer.SOURCES
-
-
-_CLAIMS_STAGES = frozenset(
-    {
-        PipelineStage.EXTRACT_CLAIMS,
-        PipelineStage.GROUND_CLAIMS,
-        PipelineStage.EMBED_CLAIM,
-    }
-)
-_FACTS_STAGES = frozenset(
-    {
-        PipelineStage.NORMALIZE_RELATIONS,
-        PipelineStage.ADJUDICATE_OBSERVATIONS,
-        PipelineStage.ADJUDICATE_SUPERSESSION,
-        PipelineStage.LABEL_RELATION,
-        PipelineStage.REVIEW_FACT_WINDOWS,
-    }
 )
 
 
@@ -886,8 +935,40 @@ _EXTRACT_CHUNK_STATUS = text(
 
 # D88: normalize_relations primary rows target claims; derive version status.
 # dead_letter blocks readiness. Version-level coordinator success is ignored.
+_NORMALIZE_CLAIM_WORK_SQL = """
+    FROM document_versions v
+    LEFT JOIN document_representations r
+      ON r.representation_id = v.current_representation_id
+    LEFT JOIN chunks c
+      ON c.deployment_id = v.deployment_id
+     AND c.representation_id = r.representation_id
+     AND c.chunker_version = :chunker_version
+    -- D56: occurrence map is chunk_claims; claims.chunk_id is origin only.
+    LEFT JOIN chunk_claims cc
+      ON cc.deployment_id = c.deployment_id AND cc.chunk_id = c.chunk_id
+    LEFT JOIN claims cl
+      ON cl.deployment_id = cc.deployment_id AND cl.claim_id = cc.claim_id
+     AND cl.extractor_version = :extractor_version
+    LEFT JOIN processing_state p
+      ON p.deployment_id = v.deployment_id
+     AND p.target_kind = 'claim'
+     AND p.target_id = cl.claim_id
+     AND p.stage = 'normalize_relations'
+     AND p.component_version = :normalize_version
+"""
+_LOCK_NORMALIZE_CLAIMS = text(f"""
+    WITH expected AS MATERIALIZED (
+        SELECT DISTINCT p.processing_id {_NORMALIZE_CLAIM_WORK_SQL}
+        WHERE v.deployment_id=:deployment_id AND v.version_id IN :version_ids
+          AND p.processing_id IS NOT NULL
+    ), locked AS MATERIALIZED (
+        SELECT work.processing_id FROM processing_state work JOIN expected USING (processing_id)
+        ORDER BY work.processing_id FOR SHARE OF work SKIP LOCKED
+    )
+    SELECT (SELECT count(*) FROM locked) = (SELECT count(*) FROM expected)
+""").bindparams(bindparam("version_ids", expanding=True, type_=Uuid()))
 _NORMALIZE_CLAIM_STATUS = text(
-    """
+    f"""
     -- Same terminal gate as the extract block above, for the same reason: the
     -- status is derived by aggregating over claims, so a stage still running
     -- can hold real timestamps from claims that already succeeded. Normalize
@@ -909,47 +990,47 @@ _NORMALIZE_CLAIM_STATUS = text(
            CASE
              WHEN count(cl.claim_id) = 0 THEN 'succeeded'
              WHEN count(cl.claim_id) FILTER (
-                    WHERE p.status = 'succeeded'
+                    WHERE effective.status = 'succeeded'
                   ) = count(cl.claim_id)
                THEN 'succeeded'
-             WHEN bool_or(p.status = 'dead_letter') THEN 'dead_letter'
-             WHEN bool_or(p.status = 'running') THEN 'running'
-             WHEN bool_or(p.status = 'failed') THEN 'failed'
-             WHEN bool_or(p.status = 'pending') THEN 'pending'
+             WHEN bool_or(effective.status = 'dead_letter') THEN 'dead_letter'
+             WHEN bool_or(effective.status = 'running') THEN 'running'
+             WHEN bool_or(effective.status = 'failed') THEN 'failed'
+             WHEN bool_or(effective.status = 'pending') THEN 'pending'
              ELSE 'missing'
            END AS status,
            min(p.defer_reason::text) FILTER (
-             WHERE p.status = 'pending'
+             WHERE effective.status = 'pending'
            ) AS pending_defer_reason,
            COALESCE(
              max(p.finished_at),
              max(embed.finished_at)
            ) AS finished_at
-    FROM document_versions v
-    LEFT JOIN document_representations r
-      ON r.representation_id = v.current_representation_id
-    LEFT JOIN chunks c
-      ON c.representation_id = r.representation_id
-     AND c.chunker_version = :chunker_version
-    -- D56: occurrence map is chunk_claims; claims.chunk_id is origin only.
-    LEFT JOIN chunk_claims cc
-      ON cc.chunk_id = c.chunk_id
-    LEFT JOIN claims cl
-      ON cl.claim_id = cc.claim_id
-     AND cl.extractor_version = :extractor_version
-    LEFT JOIN processing_state p
-      ON p.deployment_id = :deployment_id
-     AND p.target_kind = 'claim'
-     AND p.target_id = cl.claim_id
-     AND p.stage = 'normalize_relations'
-     AND p.component_version = :normalize_version
+    {_NORMALIZE_CLAIM_WORK_SQL}
+    LEFT JOIN managed_ingest_measurements mine
+      ON mine.deployment_id=v.deployment_id AND mine.version_id=v.version_id
+      AND mine.delivery_state='accepted' AND mine.provider_cost_tariffs IS NOT NULL
+      AND mine.provider_cost_closed_at IS NULL
+      AND CAST(mine.v4_dispatch_authorization->>'dispatch_expires_at' AS timestamptz)
+          > statement_timestamp()
+    LEFT JOIN managed_ingest_measurements prior
+      ON prior.deployment_id=v.deployment_id AND prior.version_id<>v.version_id
+      AND prior.version_id=CAST(p.payload->>'version_id' AS uuid)
+      AND prior.provider_cost_tariffs IS NOT NULL
+    -- A funded sibling can take over a terminal job after the earlier quote
+    -- ends. Keep it pending through that boundary, even if fan-out already ran.
+    CROSS JOIN LATERAL (
+        SELECT CASE WHEN p.status='dead_letter' AND mine.measurement_id IS NOT NULL
+                         AND prior.measurement_id IS NOT NULL
+                    THEN 'pending'::processing_status ELSE p.status END AS status
+    ) effective
     LEFT JOIN processing_state embed
       ON embed.deployment_id = :deployment_id
      AND embed.target_kind = 'document_version'
      AND embed.target_id = v.version_id
      AND embed.stage = 'embed_chunk'
      AND embed.status = 'succeeded'
-    WHERE v.version_id IN :version_ids
+    WHERE v.deployment_id=:deployment_id AND v.version_id IN :version_ids
     GROUP BY v.version_id
     ) derived
     """

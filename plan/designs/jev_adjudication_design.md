@@ -16,11 +16,12 @@
 > `model` argument, never `REMEMBERSTACK_TYPESAFE_MODEL`; the adapter maps it to
 > its route's wire ID (`jev-1.14.0` direct, `typesafe/jev-1.14` on OpenRouter)
 > with `TypeSafeSystemOneClient.wire_model_id(release)`, the mapping D166
-> identity convergence and merge fact consolidation use with
+> identity convergence uses with
 > `REMEMBERSTACK_IDENTITY_JEV_RELEASE` (default `jev-1.14`). Accounting failures are
 > non-retryable and invalid answers retry; any other failed call is classified
-> by D166's `jev_unavailable`: an outage retries with dependency backoff, and a
-> 400, 413 or 422 refusal fails the normalize item non-retryably
+> in D166's order, `jev_model_unknown` then `jev_unavailable`: an unknown model
+> or any other outage retries with dependency backoff, and any other 400, 413
+> or 422 refusal fails the normalize item non-retryably
 > (`recognition_jev_refused`). No failure mints or matches. The fact-adjudication contract below is otherwise unchanged;
 > `fallback_to_prompt` and `confidence_floor` apply only to fact adjudication.
 > Recognition calls are metered on tier `T4_small` with a `:jev` call-key
@@ -614,7 +615,9 @@ call has its own receipt. Invalid native answers follow the same ownership rule.
    - Retried up to 3 times with exponential backoff on HTTP 429, 500, 502, 503, 504.
    - Every error raised for a response of 400 or above carries its HTTP
      `status_code` (D166 slice 1). Identity convergence (D166) and recognition
-     (D167) classify it with `jev_unavailable`: 400, 413 and 422 refuse one
+     (D167) classify it with `jev_model_unknown`, then `jev_unavailable`: a
+     404 saying the model does not exist, or a 400 or 404 saying its id is not
+     valid, is an outage of the route (the release is not served); any other 400, 413 or 422 refuses one
      request's content; every other failure is an outage of the route.
    - If retries fail:
      - If `fallback_to_prompt=True`: log warning and delegate attempt to prompt engine (using `self._provider`).

@@ -2,9 +2,11 @@
 /* istanbul ignore file */
 /* tslint:disable */
 /* eslint-disable */
+import type { OutputPendingProcessingQuote } from './OutputPendingProcessingQuote';
 export type OutputDocumentVersionSummary = {
     error: string | null;
     ingested_at: string;
+    pending_processing_quote?: OutputPendingProcessingQuote | null;
     status: 'ingesting' | 'converting' | 'structuring' | 'ready' | 'failed' | 'deleted';
     version_id: string;
     version_no: number;

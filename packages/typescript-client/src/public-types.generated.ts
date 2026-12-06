@@ -82,6 +82,7 @@ export type { OutputNegativeKind as NegativeKind, NegativeKind as NegativeKindIn
 export type { OutputOverlapReadTime as OverlapReadTime, OverlapReadTime as OverlapReadTimeInput } from './generated';
 export type { OutputOverlapTemporalScope as OverlapTemporalScope, OverlapTemporalScope as OverlapTemporalScopeInput } from './generated';
 export type { OutputPageRef as PageRef, PageRef as PageRefInput } from './generated';
+export type { OutputPendingProcessingQuote as PendingProcessingQuote, PendingProcessingQuote as PendingProcessingQuoteInput } from './generated';
 export type { OutputPendingRevocation as PendingRevocation, PendingRevocation as PendingRevocationInput } from './generated';
 export type { OutputPendingRevocations as PendingRevocations, PendingRevocations as PendingRevocationsInput } from './generated';
 export type { OutputPipelineReadinessReport as PipelineReadinessReport, PipelineReadinessReport as PipelineReadinessReportInput } from './generated';

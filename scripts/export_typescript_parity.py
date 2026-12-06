@@ -770,7 +770,7 @@ def responses() -> dict[str, Any]:
             kind="hub", survivor_value=40, absorbed_value=3, cap=25, bar=0.99
         ),
         reversal=models.IdentityMergeReversal(
-            reversal_id=UUID(OTHER_ID), reversed_at=now, kept_supersessions=1
+            reversal_id=UUID(OTHER_ID), reversed_at=now
         ),
     )
     return {
@@ -778,10 +778,7 @@ def responses() -> dict[str, Any]:
             merges=(identity_merge,), next_cursor="fixture-cursor"
         ).model_dump(mode="json"),
         "identity_unmerge": models.IdentityUnmerge(
-            reversal_id=UUID(OTHER_ID),
-            already_reversed=False,
-            snapshot_erased=False,
-            kept_supersessions=1,
+            reversal_id=UUID(OTHER_ID), already_reversed=False, snapshot_erased=False
         ).model_dump(mode="json"),
         "identity_decision": models.IdentityPairDecision(
             decision="merge", roots=(UUID(ID),), merge_id=UUID(OTHER_ID)

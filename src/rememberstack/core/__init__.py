@@ -33,6 +33,8 @@ from rememberstack.core.conversion import PASSTHROUGH_CONVERTER_VERSION
 from rememberstack.core.conversion import STOCK_CONVERSION_ROUTE_NAMES
 from rememberstack.core.conversion import UrlConverter
 from rememberstack.core.conversion import UrlPageCountingConverter
+from rememberstack.core.conversion import VerifiedUrlConverter
+from rememberstack.core.conversion import VerifiedUrlPageCounter
 from rememberstack.core.core_manifest import CORE_MANIFEST
 from rememberstack.core.core_manifest import CoreManifest
 from rememberstack.core.core_manifest import EntityTypeDefinition
@@ -130,6 +132,8 @@ __all__ = (
     "PageCountingConverter",
     "UrlConverter",
     "UrlPageCountingConverter",
+    "VerifiedUrlConverter",
+    "VerifiedUrlPageCounter",
     "LaneCheckpointStore",
     "LaneUsageRecorder",
     "CoreManifest",

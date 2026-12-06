@@ -60,13 +60,7 @@ when the merging transaction started, so the order is for display only.
 | `decided_at` | timestamp | When the merge was made. |
 | `p_same` | number or `null` | The job's probability that the two are the same. `null` for an explicit merge. |
 | `guard` | object or `null` | The guard that fired on an automatic merge: `kind` (`hub` or `closure`), `survivor_value` and `absorbed_value` (each side's document or member count), `cap` and `bar` (the probability a guarded pair needed). |
-| `reversal` | object or `null` | Set once the merge was undone: `reversal_id`, `reversed_at` and `kept_supersessions`. |
-
-`kept_supersessions` counts the validity windows that fact adjudication had
-closed across the two entities while they were one, for example a job title
-of one person that a later statement about the other person had superseded.
-An unmerge keeps those closures as they were decided; if one is wrong, an
-agent corrects it through the ordinary fact routes.
+| `reversal` | object or `null` | Set once the merge was undone: `reversal_id` and `reversed_at`. |
 
 An unmerge is listed only as the `reversal` of the merge it undid.
 
@@ -103,7 +97,11 @@ Undo one merge. The absorbed entity becomes its own entity again: the
 mentions it had before the merge return to it, and a "not the same" link is
 recorded between the two, so the identity job does not merge them again.
 Mentions resolved after the merge stay where they were resolved. Any merge
-can be undone, not only the newest one; every other merge stays.
+can be undone, not only the newest one; every other merge stays. Validity
+windows that fact adjudication closed across the two entities while they
+were one (for example a job title of one person that a later statement
+about the other superseded) stay as they were decided; if one is wrong, an
+agent corrects it through the ordinary fact routes.
 
 ### Parameters
 
@@ -122,7 +120,6 @@ There is no body.
 | `reversal_id` | UUID | The unmerge. |
 | `already_reversed` | boolean | `true` when the merge had been undone before; the answer is then that earlier unmerge, so a retry is safe. |
 | `snapshot_erased` | boolean | `true` when forgetting a document had erased the merge's record of which mentions belonged to which entity. The merge is still undone, but mentions of the absorbed entity resolved elsewhere after the merge stay there. |
-| `kept_supersessions` | integer | The cross-entity validity windows kept as decided (see above). |
 
 The affected entity profiles are refreshed after the change, a best-effort
 model call recorded on the surface cost ledger; a failed refresh is retried

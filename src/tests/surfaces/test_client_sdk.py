@@ -57,6 +57,7 @@ class _OpenBoundary:
         version_ids: tuple[UUID, ...],
         require: ReadinessRequirements,
         include_blockers: bool = False,
+        include_pending_quote: bool = False,
     ) -> PipelineReadinessReport:
         assert deployment_id == _DEPLOYMENT_ID
         assert version_ids == (_VERSION_ID,)

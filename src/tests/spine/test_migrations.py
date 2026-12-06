@@ -182,6 +182,8 @@ def test_revision_graph_is_one_linear_structural_chain() -> None:
         "p9_68_0089",
         "p9_69_0090",
         "p9_70_0091",
+        "p9_71_0092",
+        "p9_72_0093",
     )
     assert len(script.get_heads()) == 1
 
@@ -303,7 +305,7 @@ def test_upgrade_retries_contended_revision_after_autocommit() -> None:
                 reader.rollback()
                 resume.set()
             pending.result(timeout=15)
-        assert _head_revision(database_url=database_url) == "p9_70_0091"
+        assert _head_revision(database_url=database_url) == "p9_72_0093"
     finally:
         logger.removeHandler(notice)
         engine.dispose()
@@ -763,7 +765,7 @@ def test_postgresql_fresh_downgrade_reupgrade_mutation_and_noop_lifecycle() -> N
         "observation_evidence": 64,
         "relation_evidence": 64,
     }
-    assert len(fresh_inventory.tables) == 90
+    assert len(fresh_inventory.tables) == 96
     assert fresh_inventory.empty_tables == ("deployments", "entity_types", "predicates")
 
     engine = create_engine(database_url)
@@ -785,7 +787,7 @@ def test_postgresql_fresh_downgrade_reupgrade_mutation_and_noop_lifecycle() -> N
     head_before_noop = _head_revision(database_url=database_url)
     command.upgrade(config=config, revision="head")
     head_after_noop = _head_revision(database_url=database_url)
-    assert head_before_noop == head_after_noop == "p9_70_0091"
+    assert head_before_noop == head_after_noop == "p9_72_0093"
     assert _inventory(database_url=database_url) == restored_inventory
 
 
@@ -1403,7 +1405,7 @@ def test_fresh_setup_runs_on_a_server_without_sql_pgq() -> None:
             assert graph_catalog_problems(connection=connection) == ()
     finally:
         engine.dispose()
-    assert _head_revision(database_url=database_url) == "p9_70_0091"
+    assert _head_revision(database_url=database_url) == "p9_72_0093"
 
 
 def test_citation_projection_migration_round_trips_graph_metadata() -> None:
@@ -1556,7 +1558,7 @@ def test_d122_refuses_a_populated_store() -> None:
         engine.dispose()
         reset_database(config=config)
         command.upgrade(config=config, revision="head")
-    assert _head_revision(database_url=database_url) == "p9_70_0091"
+    assert _head_revision(database_url=database_url) == "p9_72_0093"
 
 
 def test_d150_refuses_to_drop_staged_originals() -> None:
@@ -1600,7 +1602,7 @@ def test_d150_refuses_to_drop_staged_originals() -> None:
         engine.dispose()
         reset_database(config=config)
         command.upgrade(config=config, revision="head")
-    assert _head_revision(database_url=database_url) == "p9_70_0091"
+    assert _head_revision(database_url=database_url) == "p9_72_0093"
 
 
 _BACKFILL_MIMES = (
@@ -1809,7 +1811,7 @@ def test_d134_backfills_metadata_and_names_for_existing_versions() -> None:
         engine.dispose()
         reset_database(config=config)
         command.upgrade(config=config, revision="head")
-    assert _head_revision(database_url=database_url) == "p9_70_0091"
+    assert _head_revision(database_url=database_url) == "p9_72_0093"
 
 
 def test_d134_own_document_name_span_downgrade_guard() -> None:
@@ -1868,7 +1870,7 @@ def test_d134_own_document_name_span_downgrade_guard() -> None:
         engine.dispose()
         reset_database(config=config)
         command.upgrade(config=config, revision="head")
-    assert _head_revision(database_url=database_url) == "p9_70_0091"
+    assert _head_revision(database_url=database_url) == "p9_72_0093"
 
 
 def test_d138_downgrade_guard_protects_search_only_readings() -> None:
@@ -2003,7 +2005,7 @@ def test_d138_downgrade_guard_protects_search_only_readings() -> None:
         engine.dispose()
         reset_database(config=config)
         command.upgrade(config=config, revision="head")
-    assert _head_revision(database_url=database_url) == "p9_70_0091"
+    assert _head_revision(database_url=database_url) == "p9_72_0093"
 
 
 def test_d159_upgrade_turns_d74_manifests_into_forget_records() -> None:
@@ -2157,7 +2159,7 @@ def test_d159_upgrade_turns_d74_manifests_into_forget_records() -> None:
         engine.dispose()
         reset_database(config=config)
         command.upgrade(config=config, revision="head")
-    assert _head_revision(database_url=database_url) == "p9_70_0091"
+    assert _head_revision(database_url=database_url) == "p9_72_0093"
 
 
 def test_d159_upgrade_guards_a_preparing_named_upload() -> None:
@@ -2242,7 +2244,7 @@ def test_d159_upgrade_guards_a_preparing_named_upload() -> None:
         engine.dispose()
         reset_database(config=config)
         command.upgrade(config=config, revision="head")
-    assert _head_revision(database_url=database_url) == "p9_70_0091"
+    assert _head_revision(database_url=database_url) == "p9_72_0093"
 
 
 _INSERT_D162_SPLIT_CHUNK = text("""
@@ -2519,7 +2521,7 @@ def test_d166_hub_guard_index_builds_online_resumes_and_refuses_offline_sql() ->
         command.upgrade(config=config, revision="head")
     finally:
         engine.dispose()
-    assert _head_revision(database_url=database_url) == "p9_70_0091"
+    assert _head_revision(database_url=database_url) == "p9_72_0093"
 
 
 def test_d166_downgrade_refuses_persisted_identity_work() -> None:
@@ -2625,7 +2627,7 @@ def test_d166_downgrade_refuses_persisted_identity_work() -> None:
         engine.dispose()
         reset_database(config=config)
         command.upgrade(config=config, revision="head")
-    assert _head_revision(database_url=database_url) == "p9_70_0091"
+    assert _head_revision(database_url=database_url) == "p9_72_0093"
 
 
 def test_d166_downgrade_sees_a_request_committed_during_its_lock_wait() -> None:
@@ -2815,8 +2817,8 @@ def test_d166_outcome_log_and_seed_target_downgrade() -> None:
                 ),
                 {"d": deployment_id},
             )
-        command.downgrade(config=config, revision="p9_65_0086")
-        assert _head_revision(database_url=database_url) == "p9_65_0086"
+        command.downgrade(config=config, revision="p9_67_0088")
+        assert _head_revision(database_url=database_url) == "p9_67_0088"
         seeded = _d166_column(
             engine=engine, table="identity_convergence_generations", column="seeded_at"
         )
@@ -2862,12 +2864,12 @@ def test_d166_outcome_indexes_build_online_resume_and_refuse_offline_sql() -> No
     database_url = _database_url()
     config = _alembic_config(database_url=database_url)
     reset_database(config=config)
-    command.upgrade(config=config, revision="p9_68_0089")
+    command.upgrade(config=config, revision="p9_70_0091")
     with pytest.raises(
         RuntimeError,
         match="D166 identity indexes require an online migration.*offline --sql mode",
     ):
-        command.upgrade(config=config, revision="p9_68_0089:p9_69_0090", sql=True)
+        command.upgrade(config=config, revision="p9_70_0091:p9_71_0092", sql=True)
     engine = create_engine(database_url)
     definitions = text(
         "SELECT indexname, indexdef FROM pg_indexes WHERE schemaname = 'public'"
@@ -2932,14 +2934,14 @@ def test_d166_outcome_indexes_build_online_resume_and_refuse_offline_sql() -> No
             RuntimeError,
             match="D166 identity indexes require an online migration.*offline --sql",
         ):
-            command.downgrade(config=config, revision="p9_69_0090:p9_68_0089", sql=True)
-        command.downgrade(config=config, revision="p9_68_0089")
+            command.downgrade(config=config, revision="p9_71_0092:p9_70_0091", sql=True)
+        command.downgrade(config=config, revision="p9_70_0091")
         with engine.connect() as connection:
             assert connection.execute(definitions).all() == []
         command.upgrade(config=config, revision="head")
     finally:
         engine.dispose()
-    assert _head_revision(database_url=database_url) == "p9_70_0091"
+    assert _head_revision(database_url=database_url) == "p9_72_0093"
 
 
 def test_d166_merge_list_index_builds_online_resumes_and_refuses_offline_sql() -> None:
@@ -2950,12 +2952,12 @@ def test_d166_merge_list_index_builds_online_resumes_and_refuses_offline_sql() -
     database_url = _database_url()
     config = _alembic_config(database_url=database_url)
     reset_database(config=config)
-    command.upgrade(config=config, revision="p9_69_0090")
+    command.upgrade(config=config, revision="p9_71_0092")
     with pytest.raises(
         RuntimeError,
         match="D166 merge list index requires an online migration.*offline --sql",
     ):
-        command.upgrade(config=config, revision="p9_69_0090:p9_70_0091", sql=True)
+        command.upgrade(config=config, revision="p9_71_0092:p9_72_0093", sql=True)
     engine = create_engine(database_url)
     definition = text(
         "SELECT indexdef FROM pg_indexes WHERE schemaname = 'public'"
@@ -2995,14 +2997,14 @@ def test_d166_merge_list_index_builds_online_resumes_and_refuses_offline_sql() -
             RuntimeError,
             match="D166 merge list index requires an online migration.*offline --sql",
         ):
-            command.downgrade(config=config, revision="p9_70_0091:p9_69_0090", sql=True)
-        command.downgrade(config=config, revision="p9_69_0090")
+            command.downgrade(config=config, revision="p9_72_0093:p9_71_0092", sql=True)
+        command.downgrade(config=config, revision="p9_71_0092")
         with engine.connect() as connection:
             assert connection.execute(definition).all() == []
         command.upgrade(config=config, revision="head")
     finally:
         engine.dispose()
-    assert _head_revision(database_url=database_url) == "p9_70_0091"
+    assert _head_revision(database_url=database_url) == "p9_72_0093"
 
 
 # --- D166 slice 2: transactional revisions (§8.4 schema and migration) --------
@@ -3010,21 +3012,21 @@ def test_d166_merge_list_index_builds_online_resumes_and_refuses_offline_sql() -
 _D166_SLICE2_REVISIONS = (
     # revision, its down revision, the module, the hot tables it alters
     (
-        "p9_66_0087",
-        "p9_65_0086",
-        "p9_66_0087_identity_verdict_outcomes.py",
+        "p9_68_0089",
+        "p9_67_0088",
+        "p9_68_0089_identity_verdict_outcomes.py",
         ("identity_pair_verdicts", "identity_convergence_generations"),
     ),
     (
-        "p9_67_0088",
-        "p9_66_0087",
-        "p9_67_0088_identity_outage_backoffs.py",
+        "p9_69_0090",
+        "p9_68_0089",
+        "p9_69_0090_identity_outage_backoffs.py",
         ("identity_check_requests",),
     ),
     (
-        "p9_68_0089",
-        "p9_67_0088",
-        "p9_68_0089_identity_review_comments.py",
+        "p9_70_0091",
+        "p9_69_0090",
+        "p9_70_0091_identity_review_comments.py",
         (
             "resolution_exclusions",
             "merge_events",
@@ -3045,7 +3047,7 @@ def _revision_comments(*, module: str) -> dict[str, str | None]:
     """The ``COMMENT ON`` targets a revision sets, with the texts it sets."""
     import importlib.util
 
-    if module.startswith("p9_67_0088"):
+    if module.startswith("p9_69_0090"):
         return {"COLUMN identity_check_requests.outage_backoffs": _D166_OUTAGE_COMMENT}
     spec = importlib.util.spec_from_file_location(
         f"_d166_{module[:-3]}", _VERSIONS / module
@@ -3150,7 +3152,7 @@ def test_d166_slice2_revisions_rewrite_nothing_and_set_their_comments() -> None:
     database_url = _database_url()
     config = _alembic_config(database_url=database_url)
     reset_database(config=config)
-    command.upgrade(config=config, revision="p9_65_0086")
+    command.upgrade(config=config, revision="p9_67_0088")
     engine = create_engine(database_url)
     try:
         _seed_identity_rows(engine=engine, slug="d166-rewrite")
@@ -3194,15 +3196,15 @@ def test_d166_slice2_revisions_rewrite_nothing_and_set_their_comments() -> None:
         engine.dispose()
         reset_database(config=config)
         command.upgrade(config=config, revision="head")
-    assert _head_revision(database_url=database_url) == "p9_70_0091"
+    assert _head_revision(database_url=database_url) == "p9_72_0093"
 
 
 @pytest.mark.parametrize(
     ("revision", "down", "waits_on"),
     [
-        ("p9_66_0087", "p9_65_0086", "identity_pair_verdicts"),
-        ("p9_67_0088", "p9_66_0087", "identity_check_requests"),
-        ("p9_68_0089", "p9_67_0088", None),
+        ("p9_68_0089", "p9_67_0088", "identity_pair_verdicts"),
+        ("p9_69_0090", "p9_68_0089", "identity_check_requests"),
+        ("p9_70_0091", "p9_69_0090", None),
     ],
 )
 def test_d166_slice2_revisions_retry_behind_a_merge_without_deadlock(
@@ -3321,6 +3323,65 @@ def test_d166_slice2_revisions_retry_behind_a_merge_without_deadlock(
     finally:
         resume.set()
         logger.removeHandler(notice)
+        engine.dispose()
+        reset_database(config=_alembic_config(database_url=database_url))
+        command.upgrade(
+            config=_alembic_config(database_url=database_url), revision="head"
+        )
+
+
+@pytest.mark.parametrize(
+    ("start", "target"), [("p9_67_0088", "p9_68_0089"), ("p9_68_0089", "p9_67_0088")]
+)
+def test_p9_68_0089_takes_the_generations_table_before_the_verdicts(
+    start: str, target: str
+) -> None:
+    """§8.4, §12: both directions of ``p9_68_0089`` lock the generations table
+    before the verdicts table, the order inspect reads them in. A reader that
+    read the generations table delays the revision, which then holds no
+    verdicts lock, so the reader reads the verdicts and commits with no
+    ``40P01``, and the revision completes."""
+    database_url = _database_url()
+    config = Config()
+    config.set_main_option("script_location", str(_VERSIONS.parent))
+    config.set_main_option("sqlalchemy.url", database_url)
+    reset_database(config=config)
+    command.upgrade(config=config, revision=start)
+    config.set_main_option("migration_lock_timeout_seconds", "30")
+    engine = create_engine(database_url)
+    waiting = text("""
+        SELECT EXISTS (
+            SELECT 1 FROM pg_locks
+            WHERE relation = CAST('public.identity_convergence_generations' AS regclass)
+              AND mode = 'AccessExclusiveLock' AND NOT granted
+              AND :reader = ANY(pg_blocking_pids(pid))
+        )
+    """)
+    migrate = command.upgrade if target > start else command.downgrade
+    try:
+        with (
+            ThreadPoolExecutor(max_workers=1) as executor,
+            engine.connect() as reader,
+            engine.connect() as observer,
+        ):
+            reader_pid = reader.exec_driver_sql("SELECT pg_backend_pid()").scalar_one()
+            reader.exec_driver_sql("SET lock_timeout = '10s'")
+            # inspect's order: the requests, the generations, then the verdicts
+            reader.execute(text("SELECT count(*) FROM identity_check_requests"))
+            reader.execute(
+                text("SELECT count(*) FROM identity_convergence_generations")
+            )
+            pending = executor.submit(migrate, config=config, revision=target)
+            deadline = monotonic() + 10
+            while not observer.execute(waiting, {"reader": reader_pid}).scalar_one():
+                assert not pending.done(), pending.exception()
+                assert monotonic() < deadline, "the revision never waited"
+                sleep(0.01)
+            reader.execute(text("SELECT count(*) FROM identity_pair_verdicts"))
+            reader.commit()
+            pending.result(timeout=60)
+        assert _head_revision(database_url=database_url) == target
+    finally:
         engine.dispose()
         reset_database(config=_alembic_config(database_url=database_url))
         command.upgrade(

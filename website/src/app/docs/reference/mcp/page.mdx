@@ -552,9 +552,8 @@ Returns one page of merges, newest first: `merges`, each with `merge_id`,
 |---|---|---|---|
 | `merge_id` | string | yes | A merge's UUID from `list_identity_merges`. |
 
-Undoes the merge and returns `reversal_id`, `already_reversed`,
-`snapshot_erased` and `kept_supersessions`; a retry returns the same
-reversal with `already_reversed: true`. Refusals: `unknown_merge`,
+Undoes the merge and returns `reversal_id`, `already_reversed` and
+`snapshot_erased`; a retry returns the same reversal with `already_reversed: true`. Refusals: `unknown_merge`,
 `is_reversal`, `absorbed_not_merged_into_survivor`, `survivor_unrooted`.
 
 #### `decide_identity_pair`

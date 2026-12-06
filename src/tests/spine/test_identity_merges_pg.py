@@ -1,4 +1,4 @@
-"""Reversible merges: snapshot replay and kept supersessions (D21, D166 §8.4).
+"""Reversible merges: snapshot replay and closures across an unmerge (D21, D166 §8.4).
 
 The merge and unmerge machinery moved to ``spine/identity_merges.py`` with D166;
 these proofs keep it covered.
@@ -8,8 +8,7 @@ under the merged identity across what were originally two different
 endpoints; the merge is reversed. The findings these tests lock:
 identity-set blocking makes the merged identity's history one person's
 history; a cross-identity closure survives un-merge as decided — never
-silently reopened — and is recorded on the reversal event
-(``evidence.kept_supersessions``), with no review item (D166 §8.4, §13).
+silently reopened — with no record and no review item (D166 §8.4, §13).
 """
 
 from collections.abc import Iterator
@@ -225,9 +224,7 @@ def test_merged_identity_blocks_across_endpoints_and_unmerge_keeps_the_closure(
 
     # under the MERGED identity, a new employer for the survivor supersedes
     # the absorbed endpoint's spell — identity-set blocking finds it:
-    new_spell = _relation(
-        engine=database_engine, subject=canonical, object_=newco, prior=old_spell
-    )
+    _relation(engine=database_engine, subject=canonical, object_=newco, prior=old_spell)
     with database_engine.connect() as connection:
         closed = connection.execute(
             text("SELECT valid_until FROM relations WHERE relation_id = :r"),
@@ -236,7 +233,7 @@ def test_merged_identity_blocks_across_endpoints_and_unmerge_keeps_the_closure(
     assert closed is not None  # the merged identity closed the old spell
 
     # the un-merge: the closure crossed what are now two different people —
-    # kept as decided and recorded on the reversal, never silently reopened:
+    # kept as decided, never silently reopened:
     result = _unmerge(engine=database_engine, merge_id=merge_id)
     with database_engine.connect() as connection:
         still_closed = connection.execute(
@@ -244,126 +241,19 @@ def test_merged_identity_blocks_across_endpoints_and_unmerge_keeps_the_closure(
             {"r": old_spell},
         ).scalar_one()
     assert still_closed is not None  # no silent reopen
-    assert result.kept_supersessions == 1
     evidence = _reversal_evidence(
         engine=database_engine, reversal_id=result.reversal_id
     )
-    assert evidence["kept_supersessions"] == [
-        {
-            "closed_relation_id": str(old_spell),
-            "superseding_relation_id": str(new_spell),
-        }
-    ]
-    assert evidence["unmerge_of"] == str(merge_id)
+    assert evidence == {"decision": "unmerge", "unmerge_of": str(merge_id)}
     assert _review_rows(engine=database_engine) == 0  # no review item
 
 
-def test_same_identity_closures_are_not_recorded(database_engine: Engine) -> None:
-    """Codex review: a closure whose BOTH endpoints are the survivor survives
-    the un-merge of that survivor's pair unrecorded — only closures that
-    STRADDLE the split identities are kept supersessions."""
-    survivor = _entity(engine=database_engine, name="Alice")
-    variant = _entity(engine=database_engine, name="A. Nova")
-    a_co = _entity(engine=database_engine, name="ACo")
-    b_co = _entity(engine=database_engine, name="BCo")
-
-    # merge FIRST, then a same-endpoint (survivor/survivor) job change:
-    with database_engine.begin() as connection:
-        merge_id = apply_merge(
-            connection=connection,
-            deployment_id=_DEPLOYMENT_ID,
-            survivor_id=survivor,
-            absorbed_id=variant,
-            trigger_lemmas=[],
-            evidence={},
-            blast_radius=1,
-            decided_by="auto",
-        )
-    assert merge_id is not None
-    first = _relation(engine=database_engine, subject=survivor, object_=a_co)
-    _relation(engine=database_engine, subject=survivor, object_=b_co, prior=first)
-
-    result = _unmerge(engine=database_engine, merge_id=merge_id)
-
-    with database_engine.connect() as connection:
-        closure = connection.execute(
-            text(
-                "SELECT count(*) FROM relations"
-                " WHERE valid_until IS NOT NULL AND subject_entity_id = :s"
-            ),
-            {"s": survivor},
-        ).scalar_one()
-    assert closure == 1  # the same-endpoint closure survives, untouched
-    assert result.kept_supersessions == 0  # and is not recorded
-    evidence = _reversal_evidence(
-        engine=database_engine, reversal_id=result.reversal_id
-    )
-    assert evidence["kept_supersessions"] == []
-    assert _review_rows(engine=database_engine) == 0
-
-
-def test_nested_split_members_are_recorded(database_engine: Engine) -> None:
-    """Codex review: unmerging B -> A records a closure whose far side sits on
-    C (merged into B) — the scan walks the FULL post-split closures."""
-    a = _entity(engine=database_engine, name="A Root")
-    b = _entity(engine=database_engine, name="B Mid")
-    c = _entity(engine=database_engine, name="C Leaf")
-    oldco = _entity(engine=database_engine, name="OldCo2")
-    newco = _entity(engine=database_engine, name="NewCo2")
-
-    # C's spell exists; C merges into B, then B merges into A:
-    c_spell = _relation(engine=database_engine, subject=c, object_=oldco)
-    with database_engine.begin() as connection:
-        apply_merge(
-            connection=connection,
-            deployment_id=_DEPLOYMENT_ID,
-            survivor_id=b,
-            absorbed_id=c,
-            trigger_lemmas=[],
-            evidence={},
-            blast_radius=1,
-            decided_by="auto",
-        )
-        ba_merge = apply_merge(
-            connection=connection,
-            deployment_id=_DEPLOYMENT_ID,
-            survivor_id=a,
-            absorbed_id=b,
-            trigger_lemmas=[],
-            evidence={},
-            blast_radius=1,
-            decided_by="auto",
-        )
-    assert ba_merge is not None
-
-    # under the A=B=C identity, A's new employer closes C's spell (the
-    # fully-recursive identity block finds the nested member):
-    _relation(engine=database_engine, subject=a, object_=newco, prior=c_spell)
-    with database_engine.connect() as connection:
-        closed = connection.execute(
-            text("SELECT valid_until FROM relations WHERE relation_id = :r"),
-            {"r": c_spell},
-        ).scalar_one()
-    assert closed is not None  # the nested member WAS visible to the block
-
-    # unmerging B -> A: the A-side closure straddles into the B-subtree
-    # (C included) — recorded even though neither endpoint equals B:
-    result = _unmerge(engine=database_engine, merge_id=ba_merge)
-    evidence = _reversal_evidence(
-        engine=database_engine, reversal_id=result.reversal_id
-    )
-    assert [
-        entry["closed_relation_id"] for entry in evidence["kept_supersessions"]
-    ] == [str(c_spell)]
-    assert _review_rows(engine=database_engine) == 0
-
-
-def test_interior_unmerge_records_against_the_live_roots_whole_closure(
+def test_interior_unmerge_detaches_only_the_absorbed_subtree(
     database_engine: Engine,
 ) -> None:
-    """§8.4: unmerging an interior merge (C into B, then B into A; C is split
-    off) records a closure whose other side is A — the live root's whole
-    closure after detachment, not only the survivor B's own subtree."""
+    """§8.4: unmerging an interior merge (C into B, then B into A) splits C
+    off and keeps B in A; the closure of C's spell by A's survives as
+    decided."""
     a = _entity(engine=database_engine, name="A Top")
     b = _entity(engine=database_engine, name="B Middle")
     c = _entity(engine=database_engine, name="C Bottom")
@@ -392,16 +282,16 @@ def test_interior_unmerge_records_against_the_live_roots_whole_closure(
             decided_by="auto",
         )
     assert cb_merge is not None
-    a_spell = _relation(engine=database_engine, subject=a, object_=newco, prior=c_spell)
+    _relation(engine=database_engine, subject=a, object_=newco, prior=c_spell)
 
-    result = _unmerge(engine=database_engine, merge_id=cb_merge)
+    _unmerge(engine=database_engine, merge_id=cb_merge)
 
-    evidence = _reversal_evidence(
-        engine=database_engine, reversal_id=result.reversal_id
-    )
-    assert evidence["kept_supersessions"] == [
-        {"closed_relation_id": str(c_spell), "superseding_relation_id": str(a_spell)}
-    ]
+    with database_engine.connect() as connection:
+        closed = connection.execute(
+            text("SELECT valid_until FROM relations WHERE relation_id = :r"),
+            {"r": c_spell},
+        ).scalar_one()
+    assert closed is not None  # no silent reopen
     with database_engine.connect() as connection:
         states = {
             UUID(str(entity_id)): str(status)

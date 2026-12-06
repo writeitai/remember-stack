@@ -18,11 +18,11 @@ calibration run follows as soon as they work, and the pull request that flips th
 default to `true` (slice 6) carries the calibration record, or immediately follows the
 one that does, and lands only after slice 4. **The flip never lands without its
 benchmark protocol:** the new LoCoMo protocol identity — its §5.1 settle step,
-`REMEMBERSTACK_IDENTITY_AUTO_MERGE_ENABLED=true` and the calibrated thresholds pinned,
-and the identity bindings in `_model_bindings` — lands together with the flip, with or
-after the calibration record, so no `full-v47` run ever sees timing-dependent merges it
-does not pin or settle, and the protocol never pins uncalibrated thresholds. The paid
-conv-42 run is a separate step after it. Releases keep their normal cadence; nothing
+`REMEMBERSTACK_IDENTITY_AUTO_MERGE_ENABLED=true` and the thresholds the flip ships
+pinned, and the identity bindings in `_model_bindings` — lands together with the flip,
+with or after the calibration record, so no `full-v47` run ever sees timing-dependent
+merges it does not pin or settle, and the protocol never pins uncalibrated thresholds.
+The paid conv-42 run is a separate step after it. Releases keep their normal cadence; nothing
 here holds a release.
 
 **Simplification, 2026-12-03 (owner).** Fact consolidation after a merge is out of
@@ -116,10 +116,9 @@ After this slice no identity outcome waits for review. What it ships:
   the two closures. Unmerge reverses any merge shape (newest, sibling, interior),
   refuses stale redirects, returns `already_reversed: true` for a reversed merge,
   reports `snapshot_erased`, writes the explicit `(survivor, absorbed)` link, clears
-  the live root's and restored entity's profiles, queues the live roots and records
-  kept cross-identity supersessions on its reversal event instead of `_flag_ripple`'s
-  `split_cluster` items. Forget's merge-event scrub strips `kept_supersessions` entries
-  naming an erased fact. The HTTP, CLI and MCP surface is slice 4.
+  the live root's and restored entity's profiles and queues the live roots; it leaves
+  cross-identity supersessions as decided, with no record and no `_flag_ripple`
+  `split_cluster` items. The HTTP, CLI and MCP surface is slice 4.
 - **Remove `ReviewQueue.decide_merge`** and its `merge_cluster` handling; no public
   surface called it.
 - **Setup** (§9): every setup retires pending or deferred `merge_cluster` and ripple
@@ -152,10 +151,10 @@ After this slice no identity outcome waits for review. What it ships:
   requests, replacing slice 1's `{requests, due, parked}`; `stopped_because` is one of
   `generation_mismatch`, `parked_work_remains`, `no_progress`, `max_wait_exceeded`,
   and `--max-wait-s` caps the whole settle.
-- **Migrations** (§8.4), one hot table per transactional revision: `p9_66_0087` the
+- **Migrations** (§8.4), one hot table per transactional revision: `p9_68_0089` the
   outcome log and nullable `seeded_at` (its downgrade deletes the generation rows and
-  restores `NOT NULL`); `p9_67_0088` `outage_backoffs`; `p9_68_0089` comments on five
-  tables; `p9_69_0090` the two partial indexes built `CONCURRENTLY`, refusing offline
+  restores `NOT NULL`); `p9_69_0090` `outage_backoffs`; `p9_70_0091` comments on five
+  tables; `p9_71_0092` the two partial indexes built `CONCURRENTLY`, refusing offline
   `--sql` mode. Downgrades are plain.
 - Tests (§15): the unit items for outcomes, failure precedence, in-flight metering,
   release mapping and the settle loop; PostgreSQL items 7, 8, 9, 11, 12 (including
@@ -218,9 +217,10 @@ auto-merge on changes stored identity without review, so the agent surface that 
 unmerges and decides merges must be reachable before it is the default.
 
 - **Protocol identity, together with the flip (no paid run).** It lands with or after
-  the calibration record, in the flip's pull request, and pins the calibrated
-  thresholds. New protocol identity after `full-v47` with the §5.1 settlement step of
-  the [LoCoMo design](../designs/locomo_benchmark_design.md#51-identity-settlement-d166),
+  the calibration record, in the flip's pull request, and pins the thresholds the
+  flip ships (below). New protocol identity
+  after `full-v47` with the §5.1 settlement step of the
+  [LoCoMo design](../designs/locomo_benchmark_design.md#51-identity-settlement-d166),
   auto-merge pinned on, and the identity settings, configured release and question
   version added to the readiness bindings (`_model_bindings`) from
   `IdentityConvergenceSettings.bindings()`. Slice 1 left them out because adding them
@@ -232,10 +232,16 @@ unmerges and decides merges must be reachable before it is the default.
   mints when unsure and leaves late merges to this job, so its resolver cut needs the
   job running and the settle step with its protocol identity in place), and its
   WP-R.5 bumps the protocol once more to pin them.
-- Set the threshold defaults to the record's values (`guarded_merge_accept` only if the
-  guarded stratum passed) and flip `auto_merge_enabled` to `true`, in the pull request
-  that carries the calibration record or the one right after it, together with the
-  protocol identity above.
+- Set the threshold defaults the owner chose from the latest passing calibration
+  record, never below the record's passing cutoff (design §11 item 5;
+  `guarded_merge_accept` only if the guarded stratum passed). The current choice,
+  from the 2026-12-03 record, is `merge_threshold` 0.80 and `different_threshold`
+  0.90, with `guarded_merge_accept` unset (reason in
+  [the record](../../benchmarks/d166.md)). The flip also sets `ask_both_orders` to
+  `true`: the record's order-swap disagreement, 6.95 %, exceeds the 2 % tolerance
+  (design §11 item 6). Flip `auto_merge_enabled` to `true` in
+  the pull request that carries the calibration record or the one right after it,
+  together with the protocol identity above.
 - Replay qualification on private clones of the retained stores with auto-merge on
   (§15), reported in the record the flip pull request carries: zero
   labelled-`different` merges, and no labelled `same` group left `guard_refused`; it
@@ -253,6 +259,20 @@ unmerges and decides merges must be reachable before it is the default.
   result and the settlement report, including whether duplicate or stale facts on
   merged survivors cost answers (the consolidation trigger, design §14).
 
+## Follow-up after the flip: identity question rework and recalibration
+
+**Delivery state:** not started. It is planned for the release after the flip and is
+not part of slice 6.
+
+- Rework Jev's identity question, under a new question version, so its `same`
+  probabilities spread better. On the 2026-12-03 record, `p_same` reaches 0.90 on
+  only 51 of the 237 true `same` pairs the passing cutoff 0.34 merges, so a high
+  `merge_threshold` misses most duplicates.
+- Recalibrate the new question with harder negatives that resemble real-world data,
+  entities that sound alike but are different, added to the fixture. The paid run
+  needs explicit authorization of call budget and spend. The owner then chooses the
+  defaults from the new record (design §11 item 5).
+
 ## Public documentation
 
 Per D66 the docs ship in the same pull request as the behaviour: slice 1 documents the
@@ -260,6 +280,6 @@ identity settings, `remember ops converge-identities` and `inspect`, the cost mo
 what auto-merge means; slice 2 the outcome log, guarded merges, the dry run, explicit
 decisions (spine), the setup re-seed, the removed proposals and the settle report's
 `remaining` and `stopped_because`; slice 4 the HTTP, CLI and MCP reference pages; slice
-6 the calibrated defaults and auto-merge on. Slice 2's release notes and configuration
+6 the flip's defaults and auto-merge on. Slice 2's release notes and configuration
 docs also declare the build refusal without a routable Jev. Each keeps
 `/docs/project/not-built-yet` truthful.

@@ -231,6 +231,16 @@ export default {
           "title": "Include Archived",
           "type": "boolean"
         }
+      },
+      {
+        "in": "query",
+        "name": "include_pending_quote",
+        "required": false,
+        "schema": {
+          "default": false,
+          "title": "Include Pending Quote",
+          "type": "boolean"
+        }
       }
     ],
     "path": "/documents",
@@ -2602,6 +2612,16 @@ export default {
         "schema": {
           "default": false,
           "title": "Include Blockers",
+          "type": "boolean"
+        }
+      },
+      {
+        "in": "query",
+        "name": "include_pending_quote",
+        "required": false,
+        "schema": {
+          "default": false,
+          "title": "Include Pending Quote",
           "type": "boolean"
         }
       }

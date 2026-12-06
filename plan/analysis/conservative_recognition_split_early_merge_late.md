@@ -204,9 +204,7 @@ a periodic job that:
   stricter threshold `guarded_merge_accept` (unset until its own calibration
   passes, so until then it stays separate) instead of being queued for a
   person, and the outcome is recorded in the pair decision log; a
-  confident `different` writes a cannot-link;
-- consolidates the survivor's facts after each merge through the existing fact
-  adjudication; and
+  confident `different` writes a cannot-link; and
 - gives the LoCoMo protocol a settle step
   (`remember ops converge-identities --until-settled`) that runs the job to
   completion before any question is answered.
@@ -421,11 +419,18 @@ evidence would mint again. Deleting v1 rows would avoid that, but D166's hub
 guard counts the distinct documents per entity from these same rows; deleting
 them would make long-established hubs look small and let two of them
 auto-merge. So rows stay, carry `recorded_contract`, and only `v2` and
-`explicit` rows take part in replay and conflict detection. Rows written by
-explicit decisions (the snapshot replay of an unmerge, including the one a
-`keep_apart` pair decision triggers; their stored actor stays `human`, meaning
-an explicit decision recorded by a principal) are relabelled `explicit`, so an
-explicitly recorded split still blocks replay.
+`explicit` rows can authorize replay or count as a second anchored row (design
+§3.1.2, replay rule 1); a v1 row of another entity stops replay only through
+an explicit cannot-link (rule 2). Rows written by
+explicit decisions (resolution decisions stored with `decided_by = 'human'`,
+which means an explicit decision) are relabelled `explicit`, so an explicitly
+recorded split still blocks replay. A merge only redirects the absorbed
+entity and moves no mention decision, so an unmerge writes such a decision
+only for a snapshot mention whose live decision now names a different entity
+(a later decision moved it); where the mention's decision still names the
+absorbed entity, or forget erased the snapshot, it writes none, and the
+explicit cannot-link between the two entities blocks replay instead (design
+§3.1.2, replay rule 2).
 
 **One-time cost on existing lineages.** After the rebuild, the first mention of
 each name in the changed content of an existing lineage pays a full
@@ -479,12 +484,12 @@ Effects on reads:
   fragment's facts. Two fragments can hold the same proposition twice, or an
   old and a new state without the old one being closed, until they are merged.
   A D166 merge is a redirect: the survivor's reads and profile then include
-  both fragments' facts, which on their own would remain as parallel facts
-  on the survivor. D166 owns the fix: a merge triggers consolidation of the
-  survivor's facts through the existing fact adjudication, so duplicates are
-  joined and an older state is closed by the same rules that apply at ingestion
-  ([D166 §8.5](../designs/periodic_identity_convergence_design.md#85-fact-consolidation-after-a-merge)). Until
-  that consolidation finishes, the duplicates are visible. Match bias had the mirror-image problem:
+  both fragments' facts, and evidence that arrives after the merge is placed
+  against the whole closure. Facts that the two fragments accumulated before
+  the merge are not re-adjudicated against each other, so a duplicate or an
+  unclosed older state stays as a parallel fact on the survivor, each with
+  correct evidence. This is an accepted residual of the simplified D166.
+  Match bias had the mirror-image problem:
   facts about two different things were adjudicated against each other on one
   over-merged entity.
 
@@ -546,8 +551,8 @@ protocol's default answer model is `openai/gpt-6-luna`).
 - The settle step is `remember ops converge-identities --deployment ID
   --until-settled --max-wait-s <pinned>`. Answering starts only when it
   reports `settled = true`, zero parked requests and `stopped_because = null`;
-  "settled" is D166's definition at the pinned protocol, which also covers
-  merge fact consolidation. Answering and both judges
+  "settled" is D166's definition at the pinned protocol. Answering and both
+  judges
   (native semantic and Mem0-style) follow.
 
 ### 9.3 The comparison
@@ -590,8 +595,8 @@ qualification is therefore a defect in the shipped system. It is fixed forward
 by a reviewed change to the design or code (for example the threshold or the
 Jev instructions) and a fresh qualification run, never by a hidden fallback to
 match bias. D167's implementation still cannot merge before D166's auto-merge
-flip and fact consolidation (plan, dependency on D166), because without them
-recognition would only fragment.
+flip (plan, dependency on D166), because without it recognition would only
+fragment.
 
 ## 10. Failure modes
 
@@ -609,13 +614,15 @@ recognition would only fragment.
    its claim and normalization output. Exhausted attempts reach the DLQ and
    remain replayable. Accounting failures stay non-retryable and invalid
    answers retry, as in other stages. Any other failed call is classified with
-   D166's `jev_unavailable` (the adapter attaches the HTTP status to every
-   error for a response of 400 or above): a 400, 413 or 422 refusal fails the
-   item non-retryably with code `recognition_jev_refused`, visible in the DLQ
-   and replayable after a fix; every other status, and no status, is an
-   outage. A refusal is not turned into a mint, because a refusal that is
-   really deployment-wide (a release ID the route rejects, a question-schema
-   defect) would otherwise degrade every ambiguous mention silently. A
+   D166's `jev_model_unknown`, then `jev_unavailable` (the adapter attaches
+   the HTTP status to every error for a response of 400 or above): an unknown
+   model (a 404 saying the pinned release does not exist, or a 400 or 404
+   saying its id is not valid) is an outage; any other 400, 413 or 422 refusal fails the item
+   non-retryably with code `recognition_jev_refused`, visible in the DLQ and
+   replayable after a fix; every other status, and no status, is an outage.
+   A refusal is not turned into a mint, because a refusal that is really
+   deployment-wide (a question-schema defect, say) would otherwise degrade
+   every ambiguous mention silently. A
    retried attempt does not recognize the claim's already-committed references
    again, because their mention ids are deterministic (design §3.3.4); without
    that, a retry in a same-name conflict document could mint a duplicate.
@@ -638,8 +645,9 @@ recognition would only fragment.
 5. **A wrong first decision is replayed.** The D102 trade remains, but it now
    applies only to confident matches and mints. A replayed mint can only
    under-merge across documents.
-6. **Facts split across fragments.** Duplicate or unsuperseded facts exist until
-   the merge and D166's merge-triggered consolidation finish (§8.2).
+6. **Facts split across fragments.** Duplicate or unsuperseded facts exist
+   across fragments, and after their merge they stay as parallel facts on the
+   survivor; only later evidence is placed against the whole closure (§8.2).
 7. **Profile quality of small fragments.** A fragment with one or two claims has
    a thin profile, which makes D166's nomination and Jev decision harder. The
    settle step and the conv-42 identity gate measure whether that matters.
@@ -715,8 +723,10 @@ the owner's direction:
 
 1. **Repairing existing stores:** fresh re-ingestion into a new deployment.
    No re-recognition machinery is designed (§7).
-2. **Facts when fragments merge:** D166 owns merge-triggered consolidation of
-   the survivor's facts through the existing fact adjudication (§8.2).
+2. **Facts when fragments merge:** first resolved as merge-triggered
+   consolidation in D166; the owner's later simplification of D166 removed it,
+   so facts accumulated before a merge stay as parallel facts on the survivor
+   (§8.2).
 3. **Jev as a required dependency:** accepted. Jev is already the default fact
    engine and an OpenRouter key is enough. An outage never mints; it takes the
    work ledger's dependency-unavailable retry path (§10, failure 2).
@@ -732,8 +742,7 @@ autonomous-identity amendment merged, the supervisor aligned D167 with them
 and with the owner's autonomy direction:
 
 1. **Order.** The recognition cut (WP-R.2/R.3) lands after D166's calibration
-   harness and its auto-merge flip with fact consolidation (D166 slices 5 and
-   6).
+   harness and its auto-merge flip.
 2. **Two protocol identities, one paid run.** D166's identity (settle step,
    identity bindings, auto-merge on) lands with its flip and is never scored.
    D167 bumps the protocol once more for its recognition bindings, and the
@@ -746,8 +755,8 @@ and with the owner's autonomy direction:
    so they stay separate) and records the outcome in the pair decision log;
    D167's speaker gate uses D166 §8.3's current-guard-refusals query (§9.3).
 5. **Explicit decisions.** D166 redefines the stored actor and cannot-link
-   basis value `human` as "an explicit decision recorded by a principal" and
-   records the principal; the stored value is not renamed (an in-place enum
+   basis value `human` as "an explicit decision"; the stored value is not
+   renamed (an in-place enum
    rename is unsafe for the previous release, D160). D167 keeps its own binding
    contract value `recorded_contract = 'explicit'` and filters explicit
    decisions with `decided_by = 'human'` (index `ix_resdec_explicit`).
@@ -756,9 +765,10 @@ and with the owner's autonomy direction:
 7. **Profile build.** A missing or unsafe System One route refuses the
    self-host profile at build (D166 defines the refusal; recognition relies on
    it).
-8. **Outage versus refusal.** Recognition uses D166's `jev_unavailable` rule
-   after separating accounting failures (non-retryable) and invalid answers
-   (retryable): an outage takes dependency backoff, and a 400, 413 or 422
+8. **Outage versus refusal.** Recognition uses D166's `jev_model_unknown` and
+   `jev_unavailable` rules, in that order, after separating accounting
+   failures (non-retryable) and invalid answers (retryable): an unknown model
+   or any other outage takes dependency backoff, and any other 400, 413 or 422
    refusal fails the item non-retryably and visibly. No failure mints.
 9. **Calibration reuse.** WP-R.1 reuses D166's labelled fixture format and
    Wilson-bound harness, and sizes its set for a 0.97 bound (at least 150
@@ -767,3 +777,55 @@ and with the owner's autonomy direction:
     intended shape"): D167 has no kill switch or hosted hold, and a failed
     qualification is a defect fixed forward, not a reason to switch back to
     match bias.
+
+**Post-merge review fixes (2026-12-03).** A GPT-6.2 sol review of the merged
+alignment found six majors, fixed in the designs, with the owner's simplicity
+direction (D166 is simplified at the same time: no merge fact consolidation,
+no `principal_id`, `keep_apart` refuses on already-merged entities):
+
+1. **Replay respects explicit splits.** An unmerge that writes no snapshot
+   decision in a document (the mentions there were still decided to the
+   absorbed entity) leaves the restored entity's binding row at v1, so it is not counted; replay
+   now also refuses when an effective explicit cannot-link separates the
+   anchored entity's closure from the closure of another entity bound to the
+   same document and lemma, whatever that row's contract. Closures, not the
+   two ids, are compared, because an explicit link made before one side was
+   absorbed still binds its whole closure (D166's nomination rule).
+2. **No publisher shortcut.** A recognition attempt that published the
+   normalization can stall past its lease while a requeued attempt resolves
+   the same reference, so every attempt looks up the committed decision under
+   the lemma lock before any provider-free commit.
+3. and 4. **Quiescent cutover instead of compatibility machinery.** Producers
+   stop, the previous release drains the whole work ledger, and its
+   dead-lettered normalize items are replayed on it until none remain; only
+   then do its processes stop and the migration run. Replaying an old
+   dead-lettered claim under D167 instead was rejected: D167 cannot see the
+   old attempt's randomly identified decisions, so it could mint a new entity
+   beside a fact application that already names the old one. No rollback
+   after the cutover; no compatibility release or fencing.
+5. **Rebuilds use live testimony.** The explicit pass, its verifier and the
+   full repair use the live-lineage rebuild's carriage predicate and write
+   each document under its lineage lock after re-checking it. The full repair
+   is the live-lineage rebuild run for every document, so it replaces rows
+   (removing stale anchors) and shares the alias expansion of coordinate-less
+   explicit decisions.
+6. **T4 calibrated on T4 alone.** `t4_match_accept` and its Wilson bound use
+   only cases that reach T4 and committed T4 matches; the `same`, hard
+   `different` and multi-candidate quotas count only T4-reaching cases, so
+   the threshold always meets plausible wrong candidates; the whole cascade
+   keeps its pooled precision floor and canary checks.
+
+A second review round tightened four details without new machinery: an anchor
+authorizes replay only while a live version still carries its claim (a
+decision that commits just after a version removal cannot anchor later
+replays); both lemma-locked transactions read at `READ COMMITTED` after the
+lock is granted, so a waiting retry sees the winner's decision; an unknown Jev
+model is an outage, as in D166, not a refusal; and coordinate-less explicit
+decisions are expanded by both rebuilds and the explicit pass, never by the
+trigger. A third round made version removal replace the document's binding
+rows from surviving testimony in its own transaction instead of only clearing
+them, so no window exists in which a cleared conflict row lets a new anchor
+replay a second same-name entity. A decision that commits just after a removal
+withdrew its claim still writes a membership row; it can only make D166's hub
+guard refuse a merge it should allow, never cause a wrong one, and it clears on
+the next rebuild. That is a stated residual.

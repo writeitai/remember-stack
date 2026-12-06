@@ -122,7 +122,6 @@ class IdentityAgentSurface:
             reversal_id=result.reversal_id,
             already_reversed=result.already_reversed,
             snapshot_erased=result.snapshot_erased,
-            kept_supersessions=result.kept_supersessions,
         )
 
     def decide_pair(
@@ -163,15 +162,8 @@ def _merge(*, row: Any) -> IdentityMerge:
     evidence = row["evidence"] if isinstance(row["evidence"], dict) else {}
     reversal = None
     if row["reversal_id"] is not None:
-        kept = (
-            row["reversal_evidence"].get("kept_supersessions")
-            if isinstance(row["reversal_evidence"], dict)
-            else None
-        )
         reversal = IdentityMergeReversal(
-            reversal_id=row["reversal_id"],
-            reversed_at=row["reversed_at"],
-            kept_supersessions=len(kept) if isinstance(kept, list) else 0,
+            reversal_id=row["reversal_id"], reversed_at=row["reversed_at"]
         )
     return IdentityMerge(
         merge_id=row["merge_id"],
@@ -248,8 +240,7 @@ _PAGE = text(
     SELECT event.merge_id, event.survivor_id, survivor.canonical_name AS survivor_name,
            event.absorbed_id, absorbed.canonical_name AS absorbed_name,
            event.decided_by::text AS decided_by, event.decided_at, event.evidence,
-           reversal.merge_id AS reversal_id, reversal.decided_at AS reversed_at,
-           reversal.evidence AS reversal_evidence
+           reversal.merge_id AS reversal_id, reversal.decided_at AS reversed_at
     FROM merge_events event
     JOIN entities survivor
       ON survivor.deployment_id = event.deployment_id

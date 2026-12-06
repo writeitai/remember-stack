@@ -298,7 +298,7 @@ your key and return the issuer's JSON fields. [Account API](/docs/reference/clou
 | `get_statement(statement_id=…)` | One statement with line items and ledger entry IDs. |
 | `get_spend_gate(deployment_id=…)` | Dispatch decision and headroom. |
 | `get_spend_usage(deployment_id=…)` | Provider spend estimates, settlements and adjustments in USD. |
-| `list_processing_quotes(project_id=…)` | The project's pending quotes, including their digests and maximum charges. |
+| `list_processing_quotes(project_id=…)` | The project's pending quotes, with digests, maximum charges and cost terms when included. |
 | `continue_processing_quote(project_id=…, quote_id=…, quote_digest=…)` | Records acceptance of the quoted terms. |
 | `create_mount_session(project_id=…, idempotency_key=…)` | Session ID and expiry. The first receipt includes a one-time `ticket`. |
 | `get_mount_session(session_id=…)` | Session metadata. |
@@ -867,7 +867,7 @@ One page of merges, newest first. Each `IdentityMerge` has `merge_id`, the
 `survivor_id` and `absorbed_id` with their canonical names, `decided_by`
 (`"auto"` or `"human"`), `decided_at`, the job's `p_same` and `guard`
 (`IdentityMergeGuard`, or `None`), and `reversal` (`IdentityMergeReversal`
-with `reversal_id`, `reversed_at` and `kept_supersessions`, once undone).
+with `reversal_id` and `reversed_at`, once undone).
 Pass `next_cursor` back as `cursor`; it is `None` on the last page. Needs a
 `read` credential.
 
@@ -879,8 +879,8 @@ MemoryClient.unmerge_identity(*, merge_id: UUID | str) -> IdentityUnmerge
 
 Undoes one merge: the absorbed entity becomes its own entity again. Returns
 `reversal_id`, `already_reversed` (`True` when it had been undone before; a
-retry returns that earlier unmerge), `snapshot_erased` and
-`kept_supersessions`. Needs a `write` credential.
+retry returns that earlier unmerge) and `snapshot_erased`. Needs a `write`
+credential.
 
 #### `decide_identity_pair`
 
@@ -1853,8 +1853,8 @@ models below are Pydantic models (frozen) unless noted.
 | `DocumentVersionSummary` | `version_id`, `version_no`, `status`, `ingested_at`, `error`. |
 | `DocumentArchive` | The result of `archive_document`: `doc_id`, `archived_at`, `claims_retired`, `relations_closed`, `observations_closed`. |
 | `DocumentUnarchive` | The result of `unarchive_document`: `doc_id`, `claims_restored`, `facts_reopened`. |
-| `IdentityMerge`, `IdentityMergeGuard`, `IdentityMergeReversal`, `IdentityMergePage` | One merge (`merge_id`, `survivor_id`, `survivor_name`, `absorbed_id`, `absorbed_name`, `decided_by`, `decided_at`, `p_same`, `guard`, `reversal`), the guard that fired on it (`kind`, `survivor_value`, `absorbed_value`, `cap`, `bar`), its unmerge (`reversal_id`, `reversed_at`, `kept_supersessions`), and the result of `list_identity_merges` (`merges`, `next_cursor`). |
-| `IdentityUnmerge`, `IdentityPairDecision` | The result of `unmerge_identity` (`reversal_id`, `already_reversed`, `snapshot_erased`, `kept_supersessions`) and of `decide_identity_pair` (`decision`, `roots`, `merge_id`). |
+| `IdentityMerge`, `IdentityMergeGuard`, `IdentityMergeReversal`, `IdentityMergePage` | One merge (`merge_id`, `survivor_id`, `survivor_name`, `absorbed_id`, `absorbed_name`, `decided_by`, `decided_at`, `p_same`, `guard`, `reversal`), the guard that fired on it (`kind`, `survivor_value`, `absorbed_value`, `cap`, `bar`), its unmerge (`reversal_id`, `reversed_at`), and the result of `list_identity_merges` (`merges`, `next_cursor`). |
+| `IdentityUnmerge`, `IdentityPairDecision` | The result of `unmerge_identity` (`reversal_id`, `already_reversed`, `snapshot_erased`) and of `decide_identity_pair` (`decision`, `roots`, `merge_id`). |
 | `Forget`, `ForgetList` | One forget record (`forget_id`, `doc_id`, `status`, `requested_at`, `completed_at`, `blocking_k_paths`, `last_error`), and the result of `list_forgets` (`forgets`). |
 | `Tag`, `TagList`, `DocumentTags` | One registered tag (`tag_id`, `name`, `description`, `created_at`, `updated_at`), the result of `list_tags` (`tags`), and the result of `update_document_tags` (`doc_id`, `tags`). |
 | `ReadinessRequirements` | The capabilities a readiness check must confirm: `pipeline`, `p1`, `live_graph`, `p3`, all required booleans. |

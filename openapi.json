@@ -2199,6 +2199,16 @@
             "title": "Ingested At",
             "type": "string"
           },
+          "pending_processing_quote": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/PendingProcessingQuote"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "status": {
             "enum": [
               "ingesting",
@@ -3929,13 +3939,8 @@
       },
       "IdentityMergeReversal": {
         "additionalProperties": false,
-        "description": "The unmerge that reversed a merge (D166 \u00a78.4).\n\n``kept_supersessions`` counts the validity windows closed across the two\nidentities that the unmerge kept as decided.",
+        "description": "The unmerge that reversed a merge (D166 \u00a78.4).",
         "properties": {
-          "kept_supersessions": {
-            "minimum": 0.0,
-            "title": "Kept Supersessions",
-            "type": "integer"
-          },
           "reversal_id": {
             "format": "uuid",
             "title": "Reversal Id",
@@ -3949,8 +3954,7 @@
         },
         "required": [
           "reversal_id",
-          "reversed_at",
-          "kept_supersessions"
+          "reversed_at"
         ],
         "title": "IdentityMergeReversal",
         "type": "object"
@@ -4043,11 +4047,6 @@
             "title": "Already Reversed",
             "type": "boolean"
           },
-          "kept_supersessions": {
-            "minimum": 0.0,
-            "title": "Kept Supersessions",
-            "type": "integer"
-          },
           "reversal_id": {
             "format": "uuid",
             "title": "Reversal Id",
@@ -4061,8 +4060,7 @@
         "required": [
           "reversal_id",
           "already_reversed",
-          "snapshot_erased",
-          "kept_supersessions"
+          "snapshot_erased"
         ],
         "title": "IdentityUnmerge",
         "type": "object"
@@ -4492,6 +4490,34 @@
           "status"
         ],
         "title": "PageRef",
+        "type": "object"
+      },
+      "PendingProcessingQuote": {
+        "additionalProperties": false,
+        "description": "Reference to the frozen processing quote for the enclosing version.",
+        "properties": {
+          "expires_at": {
+            "format": "date-time",
+            "title": "Expires At",
+            "type": "string"
+          },
+          "quote_digest": {
+            "pattern": "^[0-9a-f]{64}$",
+            "title": "Quote Digest",
+            "type": "string"
+          },
+          "quote_id": {
+            "format": "uuid",
+            "title": "Quote Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "quote_id",
+          "quote_digest",
+          "expires_at"
+        ],
+        "title": "PendingProcessingQuote",
         "type": "object"
       },
       "PipelineReadinessReport": {
@@ -6435,6 +6461,16 @@
       "VersionPipelineReadiness": {
         "additionalProperties": false,
         "properties": {
+          "pending_processing_quote": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/PendingProcessingQuote"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "ready": {
             "title": "Ready",
             "type": "boolean"
@@ -6532,7 +6568,7 @@
   },
   "info": {
     "title": "RememberStack query API",
-    "version": "0.22.14"
+    "version": "0.22.18"
   },
   "openapi": "3.1.0",
   "paths": {
@@ -6735,6 +6771,16 @@
             "schema": {
               "default": false,
               "title": "Include Archived",
+              "type": "boolean"
+            }
+          },
+          {
+            "in": "query",
+            "name": "include_pending_quote",
+            "required": false,
+            "schema": {
+              "default": false,
+              "title": "Include Pending Quote",
               "type": "boolean"
             }
           }
@@ -7775,7 +7821,7 @@
     },
     "/identity/merges": {
       "get": {
-        "description": "One page of entity merges, newest first.\n\nEach row is a merge (never a reversal on its own): the survivor and\nthe absorbed entity with their canonical names, ``decided_by``\n(``auto`` for the identity job, ``human`` for an explicit decision),\n``decided_at``, the job's ``p_same`` and guard facts, and its\n``reversal`` once unmerged, with the kept-supersession count. Pass\n``next_cursor`` back as ``cursor`` for the next page.",
+        "description": "One page of entity merges, newest first.\n\nEach row is a merge (never a reversal on its own): the survivor and\nthe absorbed entity with their canonical names, ``decided_by``\n(``auto`` for the identity job, ``human`` for an explicit decision),\n``decided_at``, the job's ``p_same`` and guard facts, and its\n``reversal`` once unmerged. Pass ``next_cursor`` back as ``cursor``\nfor the next page.",
         "operationId": "list_identity_merges_identity_merges_get",
         "parameters": [
           {
@@ -9177,6 +9223,16 @@
             "schema": {
               "default": false,
               "title": "Include Blockers",
+              "type": "boolean"
+            }
+          },
+          {
+            "in": "query",
+            "name": "include_pending_quote",
+            "required": false,
+            "schema": {
+              "default": false,
+              "title": "Include Pending Quote",
               "type": "boolean"
             }
           }

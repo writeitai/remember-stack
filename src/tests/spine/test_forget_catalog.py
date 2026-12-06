@@ -362,6 +362,7 @@ _SWEPT_COLUMNS = frozenset(
         "grounding_audits.claim_id",
         "knowledge_artifact_evidence.claim_lineage_id",
         "knowledge_artifact_evidence.doc_id",
+        "managed_provider_projection_facts.application_id",
         "mentions.chunk_id",
         "mentions.claim_id",
         "mentions.doc_id",
@@ -414,6 +415,11 @@ _OTHER_TABLES: dict[str, str] = {
     "forgets": "kept: the forget record (IDs and hashes)",
     "managed_ingest_measurements": "kept: metering receipt, counts and UUIDs",
     "managed_ingest_outcomes": "kept: metering outcome, counts and UUIDs",
+    "managed_provider_calls": "kept: provider cost evidence, UUIDs and hashes",
+    "managed_provider_cost_attestations": "kept: content-free billing proofs",
+    "managed_provider_cost_conflicts": "kept: conflicting costs, units and hashes",
+    "managed_provider_projection_reuse": "kept: opaque projection and measurement IDs",
+    "managed_provider_projection_sources": "kept: opaque application and measurement IDs",
     "testimony_currency_events": "kept: content-free currency history",
     "processing_state": "kept: work-ledger rows, error text cleared",
     "cost_ledger": "kept: costs and UUIDs",
@@ -2172,6 +2178,18 @@ def test_mutable_fact_payloads_and_date_witnesses_are_erased(
                 },
             )
         connection.execute(
+            text("""INSERT INTO managed_provider_projection_facts
+                (deployment_id,kind,fact_id,application_id,revision_digest)
+                VALUES (:dep,'observation',:fact,:app,:revision)
+            """),
+            {
+                "dep": _DEPLOYMENT_ID,
+                "fact": _SHARED_OBSERVATION_ID,
+                "app": own,
+                "revision": bytes(32),
+            },
+        )
+        connection.execute(
             text("""UPDATE observations SET valid_from='2022-01-01Z',
             valid_until='2023-01-01Z',valid_precision='year',window_claim_ids=CAST(:claims AS uuid[]),
             period_basis='basis-over-forgotten-claims'
@@ -2202,6 +2220,12 @@ def test_mutable_fact_payloads_and_date_witnesses_are_erased(
             text("SELECT chunk_id FROM selection_results WHERE deployment_id=:dep"),
             {"dep": _DEPLOYMENT_ID},
         ).scalars().all() == [_CONTROL_CHUNK_ID]
+        assert (
+            _count(
+                connection, "managed_provider_projection_facts", "application_id", own
+            )
+            == 0
+        )
         assert connection.execute(
             text(
                 "SELECT application_id FROM application_context_bindings WHERE deployment_id=:dep"
@@ -2983,103 +3007,3 @@ def test_forget_deletes_the_verdicts_of_retired_and_profile_cleared_entities(
         ).scalar_one()
     assert retired == "retired"
     assert remaining == {frozenset(others[:2])}
-
-
-def test_forget_strips_erased_facts_from_kept_supersessions(
-    seeded_engine: Engine,
-) -> None:
-    """D166 §12, §15 item 17: forget strips each ``kept_supersessions`` entry
-    naming a fact it erases from a reversal of the document's merge
-    component — even one touching no forgotten mention — and keeps the other
-    entries, the reversal link and the ids; a reversal outside the component
-    is not examined."""
-    partner = UUID("75000000-0000-0000-0000-0000000000e4")
-    outside_a = UUID("75000000-0000-0000-0000-0000000000e5")
-    outside_b = UUID("75000000-0000-0000-0000-0000000000e6")
-    surviving_fact = UUID("75000000-0000-0000-0000-0000000000e7")
-    erased_entry = {
-        "closed_relation_id": str(_EXCLUSIVE_RELATION_ID),
-        "superseding_relation_id": str(_SHARED_RELATION_ID),
-    }
-    kept_entry = {
-        "closed_relation_id": str(_SHARED_RELATION_ID),
-        "superseding_relation_id": str(surviving_fact),
-    }
-    with seeded_engine.begin() as connection:
-        for entity_id, name in (
-            (partner, "Partner"),
-            (outside_a, "Outside A"),
-            (outside_b, "Outside B"),
-        ):
-            connection.execute(
-                text(
-                    "INSERT INTO entities (entity_id, deployment_id, canonical_name,"
-                    " normalized_name) VALUES (:e, :d, :n, lower(:n))"
-                ),
-                {"e": entity_id, "d": _DEPLOYMENT_ID, "n": name},
-            )
-        reversals = {}
-        for survivor, absorbed in (
-            (partner, _SHARED_ENTITY_ID),
-            (outside_a, outside_b),
-        ):
-            forward = _record_merge(
-                connection=connection, survivor=survivor, absorbed=absorbed
-            )
-            reversal = _record_merge(
-                connection=connection, survivor=absorbed, absorbed=survivor
-            )
-            connection.execute(
-                text(
-                    "UPDATE merge_events SET reversed_by = :r,"
-                    ' evidence = \'{"decision": "merge"}\'::jsonb'
-                    " WHERE merge_id = :m"
-                ),
-                {"r": reversal, "m": forward},
-            )
-            connection.execute(
-                text(
-                    "UPDATE merge_events SET decided_by = 'human',"
-                    " evidence = CAST(:evidence AS jsonb) WHERE merge_id = :m"
-                ),
-                {
-                    "m": reversal,
-                    "evidence": json.dumps(
-                        {
-                            "decision": "unmerge",
-                            "unmerge_of": str(forward),
-                            "kept_supersessions": [erased_entry, kept_entry],
-                        }
-                    ),
-                },
-            )
-            reversals[survivor] = (forward, reversal)
-
-    forget = _hide(engine=seeded_engine)
-    ForgetCatalog(engine=seeded_engine).sweep_postgres(forget=forget)
-
-    with seeded_engine.connect() as connection:
-        rows = {
-            UUID(str(row["merge_id"])): row
-            for row in connection.execute(
-                text(
-                    "SELECT merge_id, evidence, reversed_by FROM merge_events"
-                    " WHERE deployment_id = :d"
-                ),
-                {"d": _DEPLOYMENT_ID},
-            ).mappings()
-        }
-    forward, reversal = reversals[partner]
-    assert rows[reversal]["evidence"] == {
-        "decision": "unmerge",
-        "unmerge_of": str(forward),
-        "kept_supersessions": [kept_entry],
-    }
-    assert rows[forward]["reversed_by"] == reversal
-    assert rows[forward]["evidence"] == {"decision": "merge"}
-    outside_forward, outside_reversal = reversals[outside_a]
-    assert rows[outside_reversal]["evidence"]["kept_supersessions"] == [
-        erased_entry,
-        kept_entry,
-    ]
-    assert rows[outside_forward]["reversed_by"] == outside_reversal

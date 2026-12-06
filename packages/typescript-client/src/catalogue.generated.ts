@@ -1114,7 +1114,7 @@ export default {
         "destructiveHint": false,
         "readOnlyHint": true
       },
-      "description": "List entity merges, newest first: survivor and absorbed names, decided_by (auto or human), p_same, guard and reversal. Pages with limit and next_cursor.",
+      "description": "Entity merges, newest first, with reversals.",
       "destructive": false,
       "http_route": "GET /identity/merges",
       "input_schema": {
@@ -1140,7 +1140,7 @@ export default {
         "destructiveHint": false,
         "readOnlyHint": false
       },
-      "description": "Undo one entity merge by merge_id when the user says two merged entities differ. A retry returns the same reversal.",
+      "description": "Undo one entity merge. Retries are safe.",
       "destructive": false,
       "http_route": "POST /identity/merges/{merge_id}/unmerge",
       "input_schema": {
@@ -1164,7 +1164,7 @@ export default {
         "destructiveHint": false,
         "readOnlyHint": false
       },
-      "description": "Record the user's verdict on two entities: merge, or keep_apart. already_merged lists merge_ids to unmerge first.",
+      "description": "Merge two entities or keep them apart; already_merged lists merges to undo.",
       "destructive": false,
       "http_route": "POST /identity/pairs/decision",
       "input_schema": {
