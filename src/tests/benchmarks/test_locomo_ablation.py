@@ -46,6 +46,7 @@ from remember.mcp_tools import tool as catalogue_tool
 from remember.models import PipelineReadinessReport
 from remember.query_sandbox.errors import QueryErrorCode
 from remember.query_sandbox.errors import SandboxRejection
+from remember.retrieval import ContextRetrievalBudget
 from rememberstack.adapters import CodexSubscriptionAccessError
 from rememberstack.adapters import OpenRouterSettings
 from rememberstack.adapters.openrouter import OpenRouterProviderError
@@ -822,6 +823,47 @@ def test_full_profile_calls_the_native_loop_with_source_settings(
     assert "require_content_before_answer" not in observed
     assert tuple(state.run_state.answers) == (question.item_id,)
     assert context.state.answers == {}
+
+
+def test_qualification_answers_with_the_published_run_settings(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """LoCoMo design §8.2: the D167 qualification answers and judges with the
+    published run's settings through the comparison controls (§8.1):
+    ``openai/gpt-6-luna-pro`` at high reasoning and temperature 0, retrieval
+    ``k=50`` and ``candidate_k=200`` fixed by the source run."""
+    monkeypatch.setattr(runner, "_repository_revision", lambda: "b" * 40)
+    source = _configuration().model_copy(
+        update={"retrieval_budget": ContextRetrievalBudget(k=50, candidate_k=200)}
+    )
+    context = _SyntheticContext(
+        configuration=source,
+        state=RunState(protocol_name=PROTOCOL_NAME, protocol_fingerprint="source"),
+    )
+    configuration, _ = ablation._load_or_create_output(  # noqa: SLF001
+        output=tmp_path / "qualification",
+        context=context,
+        questions=(_question(),),
+        sample_id="conv-test",
+        profile="full",
+        p3_inventory_sha256="p3-v1",
+        mcp_tools=answer_tool_catalog(),
+        prompt_template=protocol_for_key(DEFAULT_PROTOCOL_KEY).answer_prompt_template,
+        answer_model="openai/gpt-6-luna-pro",
+        answer_workers=8,
+        judge_model="openai/gpt-6-luna-pro",
+    )
+    assert (
+        configuration.answer_model,
+        configuration.answer_reasoning_effort,
+        configuration.answer_temperature,
+        configuration.judge_model,
+        configuration.judge_reasoning_effort,
+        configuration.judge_temperature,
+        configuration.answer_workers,
+    ) == ("openai/gpt-6-luna-pro", "high", 0.0, "openai/gpt-6-luna-pro", "high", 0.0, 8)
+    assert (source.retrieval_budget.k, source.retrieval_budget.candidate_k) == (50, 200)
+    assert configuration.source_protocol_name == "RS-LoCoMo-Full-v49"
 
 
 @pytest.mark.parametrize(

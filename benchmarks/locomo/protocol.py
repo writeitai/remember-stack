@@ -35,17 +35,19 @@ from rememberstack.model import ReasoningEffort
 from rememberstack.model import ToolDescriptor
 from rememberstack.spine.identity_convergence import IdentityConvergenceSettings
 
-PROTOCOL_NAME: Final = "RS-LoCoMo-Full-v48"
-DEFAULT_PROTOCOL_KEY: Final = "full-v48"
-ADAPTER_VERSION: Final = "locomo-full-adapter-2026.12-identity-settle-v48"
-"""Current Full-v48: D166 identity settlement before answering, auto-merge on,
-the identity readiness bindings and the current (D163) query surface."""
+PROTOCOL_NAME: Final = "RS-LoCoMo-Full-v49"
+DEFAULT_PROTOCOL_KEY: Final = "full-v49"
+ADAPTER_VERSION: Final = "locomo-full-adapter-2026.12-recognition-v49"
+"""Current Full-v49 (D167's final identity): Full-v48's D166 pins (identity
+settlement before answering, auto-merge on, the identity readiness bindings and
+the current D163 query surface) plus D167's recognition bindings and
+``document-t0-v2`` (LoCoMo design §8.2)."""
 MAX_TOOL_CALLS: Final = 8
 MAX_AGENT_CALLS: Final = 9
 ANSWER_READER_RETRY_BUDGET: Final = 2
 API_TIMEOUT_SECONDS: Final = 300.0
 """Transport budget covering both independently bounded combined-context children."""
-EXPECTED_DOCUMENT_BINDING_GENERATION: Final = "document-t0-v1"
+EXPECTED_DOCUMENT_BINDING_GENERATION: Final = "document-t0-v2"
 EXPECTED_PROMPT_RENDERER_VERSION: Final = "concise-handles-2"
 """Concise adjudication projector/response-adapter generation (D121/D123)."""
 
@@ -75,6 +77,17 @@ IDENTITY_SETTINGS: Final = IdentityConvergenceSettings.model_construct(
     guarded_merge_accept=None,
 )
 """The identity settings the environment above composes, never the ambient one."""
+RECOGNITION_BINDINGS: Final[Mapping[str, str]] = MappingProxyType(
+    {
+        "entity_resolution": "jev-1.14",
+        "resolver_version": "resolver-2026.12a",
+        "t4_match_accept": "0.5",
+    }
+)
+"""D167's recognition identity as readiness reports it (LoCoMo design §8.2): the
+pinned Jev release T4 asks, the resolver version and the calibrated T4
+threshold (``benchmarks/d167.md``). The engine pins all three in code, so a
+change to any of them needs a new protocol."""
 EXPECTED_PIPELINE_STAGES: Final = (
     "convert",
     "structure",
@@ -140,7 +153,6 @@ EXPECTED_INGEST_MODEL_BINDINGS: Final[Mapping[str, str]] = MappingProxyType(
         **dict.fromkeys(
             (
                 "claim_extraction",
-                "entity_resolution",
                 "relation_normalization",
                 "section_role",
                 "section_summary",
@@ -171,6 +183,7 @@ EXPECTED_INGEST_MODEL_BINDINGS: Final[Mapping[str, str]] = MappingProxyType(
             ),
             "unset",
         ),
+        **RECOGNITION_BINDINGS,
         **IDENTITY_SETTINGS.bindings(),
     }
 )
@@ -185,7 +198,6 @@ INGEST_ENVIRONMENT: Final[Mapping[str, str]] = MappingProxyType(
                 "REMEMBERSTACK_SUMMARY_MODEL",
                 "REMEMBERSTACK_E2_EXTRACT_MODEL",
                 "REMEMBERSTACK_E3_NORMALIZE_MODEL",
-                "REMEMBERSTACK_OBS_SMALL_MODEL",
                 "REMEMBERSTACK_FACT_MODEL",
             ),
             ANSWER_AGENT_MODEL,

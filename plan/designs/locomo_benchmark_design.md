@@ -14,6 +14,10 @@ and [superseded protocol history](../analysis/locomo-protocol-history-through-v3
 > identity after `full-v47`, runs with auto-merge on and adds the identity
 > settlement step in [§5.1](#51-identity-settlement-d166). Contract:
 > [periodic identity convergence](periodic_identity_convergence_design.md).
+>
+> **Amended by D167 (2026-12-06); delivered in WP-R.5 ([plan](../plans/conservative_recognition.md)).**
+> `RS-LoCoMo-Full-v49` (`full-v49`) is D167's final protocol identity: Full-v48's
+> pins plus the recognition bindings and `document-t0-v2` of [§8.2](#82-d167-recognition-qualification).
 
 ## 1. Acceptance boundary
 
@@ -745,12 +749,12 @@ uv run --extra benchmark python -m benchmarks.locomo prepare-images \
 uv run --extra benchmark python -m benchmarks.locomo prepare \
   --dataset /absolute/path/locomo10.json \
   --tier smoke \
-  --protocol full-v48 \
+  --protocol full-v49 \
   --images /private/locomo-image-inputs \
   --output .benchmark-runs/locomo-smoke
 ```
 
-`--protocol` exists only on `prepare`. Execution uses `full-v48`; later stages
+`--protocol` exists only on `prepare`. Execution uses `full-v49`; later stages
 read the immutable current choice from the saved run. Historical protocols are
 read-only and cannot be selected as an execution fallback.
 
@@ -765,14 +769,25 @@ uv run --extra benchmark python -m benchmarks.locomo ingest \
   --execute \
   --confirm-isolated-deployment conv-26
 
-# §5.1: settle identity convergence, then record the settled report.
+# §5.1: settle identity convergence, then record the settled report with
+# the §8.2 identity snapshots taken just before and just after it.
+uv run --extra benchmark python -m benchmarks.locomo identity-report-sql \
+  --deployment "$REMEMBERSTACK_SELFHOST_DEPLOYMENT_ID" > identity-report.sql
+docker compose exec -T postgres sh -c 'psql --username "$POSTGRES_USER" \
+  --dbname "$POSTGRES_DB" --no-psqlrc --tuples-only --no-align --quiet \
+  --set ON_ERROR_STOP=1' < identity-report.sql > conv-26-pre-settle.json
 docker compose exec -T api remember ops converge-identities \
   --deployment "$REMEMBERSTACK_SELFHOST_DEPLOYMENT_ID" \
   --until-settled --max-wait-s 1800 > conv-26-settle.json
+docker compose exec -T postgres sh -c 'psql --username "$POSTGRES_USER" \
+  --dbname "$POSTGRES_DB" --no-psqlrc --tuples-only --no-align --quiet \
+  --set ON_ERROR_STOP=1' < identity-report.sql > conv-26-post-settle.json
 uv run --extra benchmark python -m benchmarks.locomo settle \
   --run .benchmark-runs/locomo-smoke \
   --sample conv-26 \
   --report conv-26-settle.json \
+  --pre-settle conv-26-pre-settle.json \
+  --post-settle conv-26-post-settle.json \
   --execute
 
 docker compose --profile operations run --rm projections
@@ -842,8 +857,8 @@ convergence to merge later
 ([analysis](../analysis/conservative_recognition_split_early_merge_late.md#9-locomo-qualification)).
 Full-v47 could not measure it: it pinned the pre-D163 query-surface manifest,
 pinned `document-t0-v1`, and had no convergence settle step. The qualification
-therefore runs under D167's protocol identity: the bump after D166's own
-identity (`full-v48`), which keeps D166's pins (the current D163 surface, the settle step of
+therefore runs under D167's protocol identity, `full-v49`: the bump after
+D166's own identity (`full-v48`), which keeps D166's pins (the current D163 surface, the settle step of
 §5.1 with the convergence job and auto-merge enabled, and the identity
 bindings) and adds D167's recognition identity. D166's identity is never
 scored; its gate is replay qualification. The single paid `conv-42` run for
@@ -900,7 +915,15 @@ It passes when all of these hold:
 The run also reports active entities before and after settle, merges applied,
 guard refusals by kind, the `recognition_basis` distribution, Jev T4 and
 identity call counts, latency and any rate-limit backoff under their combined
-load on one key, and spend by tier. A failure is a defect in the shipped
+load on one key, and spend by tier. The settle report gives the merges, outcomes
+and current guard refusals by kind; two read-only identity snapshots of the
+deployment, taken just before and just after the settle command and
+checkpointed with it, give the entity counts, the `recognition_basis`
+distribution, every merge, the `guard_merged` and current guard refusal pairs
+with both canonical names, and provider calls by ledger, stage and metering
+tier (calls, calls on a retried work attempt, failures, spend, median and 95th
+percentile latency). A provider's own retries within one call show only in its
+latency. A failure is a defect in the shipped
 system: it is fixed by a reviewed design or code change and a fresh run, never
 by a switch back to match-biased recognition. The paid run needs the usual
 explicit authorization of revision, call budget and spend ceiling.

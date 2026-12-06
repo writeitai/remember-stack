@@ -34,7 +34,7 @@ NonEmpty = Annotated[str, Field(min_length=1)]
 Category = Literal[1, 2, 3, 4, 5]
 RetainedCategory = Literal[1, 2, 3, 4]
 Tier = Literal["smoke", "development", "publication"]
-ProtocolKey = Literal["full-v48"]
+ProtocolKey = Literal["full-v49"]
 ProtocolName = NonEmpty
 SourceTimezoneBasis = Literal["assumed_utc"]
 AnswerAgentModel = NonEmpty
@@ -146,7 +146,7 @@ class RetainedIngestionOrigin(FrozenModel):
 class RunConfiguration(FrozenModel):
     """Immutable identity of one prepared benchmark run."""
 
-    protocol_name: ProtocolName = "RS-LoCoMo-Full-v48"
+    protocol_name: ProtocolName = "RS-LoCoMo-Full-v49"
     adapter_version: NonEmpty
     prepared_at: datetime
     repository_revision: NonEmpty
@@ -165,7 +165,10 @@ class RunConfiguration(FrozenModel):
     answer_reader_retry_budget: Literal[2] = 2
     api_timeout_seconds: float = Field(default=300.0, gt=0)
     knowledge_mode: Literal["not_composed"] = "not_composed"
-    document_binding_generation: Literal["document-t0-v1"] = "document-t0-v1"
+    document_binding_generation: Literal["document-t0-v1", "document-t0-v2"] = (
+        "document-t0-v1"
+    )
+    """``document-t0-v1`` through Full-v48; D167's Full-v49 pins ``document-t0-v2``."""
     answer_agent_model: AnswerAgentModel = "openai/gpt-6-luna"
     answer_agent_reasoning_effort: ReasoningEffort | None = "high"
     answer_word_cap: int | None = Field(default=None, ge=1)
@@ -466,15 +469,68 @@ class JudgeRecord(FrozenModel):
         return self
 
 
+class MergedPair(FrozenModel):
+    """One merge event: the survivor and the entity it absorbed."""
+
+    survivor_id: UUID
+    survivor: str
+    absorbed_id: UUID
+    absorbed: str
+    decided_by: str
+    reversed: bool
+
+
+class GuardPair(FrozenModel):
+    """One pair a hub or closure guard tripped on, and Jev's ``p_same``."""
+
+    entity_id_low: UUID
+    low: str
+    entity_id_high: UUID
+    high: str
+    guard_kind: str
+    p_same: float
+
+
+class ProviderCalls(FrozenModel):
+    """Provider calls of one ledger, stage and metering tier."""
+
+    ledger: str
+    stage: str
+    tier: str
+    calls: Annotated[int, Field(ge=0)]
+    retried_attempt_calls: Annotated[int, Field(ge=0)]
+    failed_calls: Annotated[int, Field(ge=0)]
+    cost_usd: Decimal | None
+    latency_ms_p50: float | None
+    latency_ms_p95: float | None
+
+
+class IdentitySnapshot(FrozenModel):
+    """What ``identity_report.identity_report_sql`` prints for one deployment."""
+
+    deployment_id: UUID
+    active_entities: Annotated[int, Field(ge=0)]
+    merged_entities: Annotated[int, Field(ge=0)]
+    recognition_basis: dict[str, Annotated[int, Field(ge=0)]]
+    merges: tuple[MergedPair, ...]
+    guard_merged: tuple[GuardPair, ...]
+    current_guard_refusals: tuple[GuardPair, ...]
+    provider_calls: tuple[ProviderCalls, ...]
+
+
 class IdentitySettlement(FrozenModel):
     """One sample's settled ``remember ops converge-identities`` report (§5.1).
 
     ``report`` is the command's JSON as printed and ``report_sha256`` the
-    SHA-256 of those exact bytes.
+    SHA-256 of those exact bytes. ``pre_settle`` and ``post_settle`` are the
+    deployment's identity snapshots just before and just after the command
+    (LoCoMo design §8.2).
     """
 
     report: dict[str, JsonValue]
     report_sha256: Annotated[str, Field(pattern=r"^[0-9a-f]{64}$")]
+    pre_settle: IdentitySnapshot
+    post_settle: IdentitySnapshot
 
 
 class RunState(BaseModel):
@@ -525,7 +581,7 @@ class SessionDiagnosticSummary(FrozenModel):
 class RunSummary(FrozenModel):
     """Publication-ready local aggregate with no hidden denominator."""
 
-    protocol_name: ProtocolName = "RS-LoCoMo-Full-v48"
+    protocol_name: ProtocolName = "RS-LoCoMo-Full-v49"
     protocol_fingerprint: NonEmpty
     tier: Tier
     questions: int = Field(ge=1)
@@ -551,6 +607,10 @@ class RunSummary(FrozenModel):
     retained_ingestion_origins: tuple[RetainedIngestionOrigin, ...] = Field(
         default=(), exclude_if=lambda value: not value
     )
+    identity_settlements: dict[str, IdentitySettlement] = Field(
+        default_factory=dict, exclude_if=lambda value: not value
+    )
+    """Each settled sample's settle report and identity snapshots (§5.1, §8.2)."""
 
     @model_serializer(mode="wrap")
     def omit_single_run_merge_fields(

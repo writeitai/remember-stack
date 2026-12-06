@@ -127,11 +127,16 @@ publication manifest locally. For every assigned sample the driver:
    sample owns the new volumes;
 3. ingests only that sample with the isolated-deployment confirmation;
 4. polls `processing_state` until no pending, running, or retryable failed rows remain, with a
-   six-hour default budget, and stops immediately on a dead letter;
+   six-hour default budget, and stops immediately on a dead letter; the pending
+   corpus verification is not counted, because each verification books the
+   next;
 5. settles identity convergence with `remember ops converge-identities
    --until-settled` under the protocol's pinned `--max-wait-s`, stops unless it
    settles, and records the settled report with the harness `settle` command
    ([design §5.1](../../../plan/designs/locomo_benchmark_design.md#51-identity-settlement-d166)),
+   together with identity snapshots taken just before and just after it
+   (`identity-report-sql` run with `psql`;
+   [design §8.2](../../../plan/designs/locomo_benchmark_design.md#82-d167-recognition-qualification)),
    then builds projections through the Compose `operations` profile;
 6. publishes the ordinary P3 mount, stops the stack, uploads and verifies a
    complete recovery unit, then re-verifies that receipt as the mandatory
@@ -182,7 +187,7 @@ as source-derived data.
 | --- | ---: | --- |
 | `LOCOMO_PYTHON` | `.venv/bin/python` | repository virtual-environment Python |
 | `LOCOMO_TIER` | `publication` | prepared manifest tier |
-| `LOCOMO_PROTOCOL` | `full-v48` | prepare-time protocol key |
+| `LOCOMO_PROTOCOL` | `full-v49` | prepare-time protocol key |
 | `LOCOMO_IMAGE_INPUTS` | required for fresh preparation | immutable `prepare-images` bundle for the tier's selected samples; copied into the run and included in GCS archives |
 | `LOCOMO_MOUNT_ROOT` | `$RUN_DIR/.mounts` | host/container-identical P3 mount root |
 | `LOCOMO_MAX_DOCUMENTS` | `100` | per-sample ingest authorization |

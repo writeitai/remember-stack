@@ -50,6 +50,7 @@ from benchmarks.locomo.model import BenchmarkFailure
 from benchmarks.locomo.model import CategorySummary
 from benchmarks.locomo.model import FailureKind
 from benchmarks.locomo.model import IdentitySettlement
+from benchmarks.locomo.model import IdentitySnapshot
 from benchmarks.locomo.model import IngestRecord
 from benchmarks.locomo.model import JudgeOutput
 from benchmarks.locomo.model import JudgeRecord
@@ -119,8 +120,11 @@ from rememberstack.model import ProviderCallUsage
 from rememberstack.model import ProviderInvalidResponseError
 from rememberstack.model import ReadinessRequirements
 from rememberstack.model import ReasoningEffort
+from rememberstack.model import ResolutionThresholds
+from rememberstack.model import T4_RELEASE
 from rememberstack.model import ToolDescriptor
 from rememberstack.ports import ModelProviderPort
+from rememberstack.spine import RESOLVER_VERSION
 from rememberstack.surfaces.query_sandbox.errors import SandboxRejection
 from rememberstack.surfaces.query_sandbox.result import QueryResult
 
@@ -189,6 +193,7 @@ def prepare_run(
 ) -> RunConfiguration:
     """Validate, fingerprint, and render a local run without remote calls."""
     selected_protocol = protocol_for_key(protocol)
+    _require_checkout_recognition(protocol=selected_protocol)
     resolved_budget = (retrieval_budget or ContextRetrievalBudget()).resolved()
     dataset = load_dataset(dataset_path)
     manifest = load_manifest(tier)
@@ -291,6 +296,28 @@ def prepare_run(
         ),
     )
     return configuration
+
+
+def _require_checkout_recognition(*, protocol: LoCoMoProtocol) -> None:
+    """Refuse a checkout whose D167 recognition identity is not the protocol's.
+
+    The engine pins its recognition bindings in code, and the run is ingested
+    by a deployment of this revision, so a checkout with another resolver
+    version, T4 release or ``t4_match_accept`` could never pass the protocol's
+    readiness check (LoCoMo design §8.2): it needs a new protocol.
+    """
+    checkout = {
+        "entity_resolution": T4_RELEASE,
+        "resolver_version": RESOLVER_VERSION,
+        "t4_match_accept": str(ResolutionThresholds().t4_match_accept),
+    }
+    pinned = {name: protocol.ingest_model_bindings.get(name) for name in checkout}
+    if pinned != checkout:
+        raise BenchmarkRunError(
+            f"this checkout's recognition identity {checkout} differs from"
+            f" {protocol.name}'s {pinned}; a new resolver identity needs a new"
+            " protocol"
+        )
 
 
 def _readiness_matches_protocol(
@@ -612,10 +639,12 @@ def settle_sample(
     run_dir: Path,
     sample_id: str,
     report_path: Path,
+    pre_settle_path: Path,
+    post_settle_path: Path,
     execute: bool,
     client: MemoryClient,
 ) -> IdentitySettlement:
-    """Record one sample's identity settlement (LoCoMo design §5.1).
+    """Record one sample's identity settlement (LoCoMo design §5.1, §8.2).
 
     Once the sample's processing has drained, the operator runs the settle
     command on the sample's deployment, in the protocol's identity
@@ -624,13 +653,16 @@ def settle_sample(
         remember ops converge-identities --deployment ID --until-settled \
           --max-wait-s <identity_settle_max_wait_s> > report.json
 
+    with an identity snapshot (``identity-report-sql``, run with ``psql``)
+    just before it and one just after it.
+
     This first requires the sample's readiness report to be true, then
     accepts the report only when it is settled: ``settled`` true,
     ``stopped_because`` null, both ``remaining`` counts zero, and the
     recorded target and the command's own convergence generation equal to
-    the protocol's pinned identity generation. The report and the SHA-256 of
-    its exact bytes are checkpointed; answering requires them and repeats the
-    readiness check.
+    the protocol's pinned identity generation. The report, the SHA-256 of
+    its exact bytes and both snapshots, which must be of one deployment, are
+    checkpointed; answering requires them and repeats the readiness check.
     """
     context = _load_run(run_dir=run_dir)
     _guard_remote(
@@ -669,9 +701,19 @@ def settle_sample(
             f" completed {context.configuration.protocol_name} readiness"
         )
     raw = report_path.read_bytes()
+    report = settled_identity_report(raw=raw)
+    pre_settle = _identity_snapshot(path=pre_settle_path)
+    post_settle = _identity_snapshot(path=post_settle_path)
+    if pre_settle.deployment_id != post_settle.deployment_id:
+        raise ExecutionGuardError(
+            "the identity snapshots before and after settle are of different"
+            " deployments"
+        )
     settlement = IdentitySettlement(
-        report=settled_identity_report(raw=raw),
+        report=report,
         report_sha256=hashlib.sha256(raw).hexdigest(),
+        pre_settle=pre_settle,
+        post_settle=post_settle,
     )
     context.state.identity_settlements[sample_id] = settlement
     _save_state(run_dir=run_dir, state=context.state)
@@ -714,6 +756,16 @@ def settled_identity_report(*, raw: bytes) -> dict[str, JsonValue]:
             " pinned identity generation"
         )
     return TypeAdapter(dict[str, JsonValue]).validate_python(report)
+
+
+def _identity_snapshot(*, path: Path) -> IdentitySnapshot:
+    """One ``identity-report-sql`` result, refused unless it has its shape."""
+    try:
+        return IdentitySnapshot.model_validate_json(path.read_bytes())
+    except ValidationError as error:
+        raise ExecutionGuardError(
+            f"{path} is not an identity snapshot printed by identity-report-sql"
+        ) from error
 
 
 def _require_identity_settlement(*, context: _RunContext, sample_id: str) -> None:
@@ -1193,6 +1245,7 @@ def summarize_run(*, run_dir: Path) -> RunSummary:
         tokens_in=sum(usage.tokens_in for usage in usages),
         tokens_out=sum(usage.tokens_out for usage in usages),
         evaluator_cost_usd=context.state.evaluator_cost_usd,
+        identity_settlements=dict(sorted(context.state.identity_settlements.items())),
     )
     if context.configuration.protocol_name == PROTOCOL_NAME:
         _atomic_model(path=run_dir / _SUMMARY_FILE, value=summary)
@@ -1245,6 +1298,12 @@ def summarize_runs(*, run_dirs: tuple[Path, ...]) -> RunSummary:
         evaluator_cost_usd=sum(
             (context.state.evaluator_cost_usd for context in contexts), start=Decimal(0)
         ),
+        identity_settlements={
+            sample_id: settlement
+            for context, owned_samples in zip(contexts, samples_by_run, strict=True)
+            for sample_id, settlement in context.state.identity_settlements.items()
+            if sample_id in owned_samples
+        },
     )
     first_run = run_dirs[0]
     with tempfile.TemporaryDirectory(

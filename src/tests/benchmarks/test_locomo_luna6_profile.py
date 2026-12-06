@@ -17,7 +17,7 @@ def test_luna_profile_matches_composed_models_and_versions(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """The profile must describe executable bindings, including Jev, rather than labels."""
-    protocol = PROTOCOL_REGISTRY["full-v48"]
+    protocol = PROTOCOL_REGISTRY["full-v49"]
     profile = protocol.execution_profile
     assert profile is not None
     # run_shard.sh pins the direct route when the profile names none.
@@ -62,7 +62,7 @@ def test_luna_profile_matches_composed_models_and_versions(
     assert protocol.judge_reasoning_effort == "high"
     assert (
         protocol.judge_prompt_template
-        == PROTOCOL_REGISTRY["full-v48"].judge_prompt_template
+        == PROTOCOL_REGISTRY["full-v49"].judge_prompt_template
     )
 
 
@@ -72,7 +72,7 @@ def test_backup_preserves_jev_engine_and_flex_instead_of_dormant_prompt_slot(
     """A new-profile runtime replay must retain adjudication engine and routing."""
     import json
 
-    profile = PROTOCOL_REGISTRY["full-v48"].execution_profile
+    profile = PROTOCOL_REGISTRY["full-v49"].execution_profile
     assert profile is not None
     (tmp_path / "run.json").write_text(
         json.dumps({"execution_profile": profile.model_dump(mode="json")})

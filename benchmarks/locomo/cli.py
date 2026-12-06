@@ -10,10 +10,12 @@ from pathlib import Path
 import sys
 from typing import cast
 from typing import Literal
+from uuid import UUID
 
 from benchmarks.locomo.ablation import AblationProfile
 from benchmarks.locomo.ablation import review_retrieval_ablation
 from benchmarks.locomo.ablation import run_retrieval_ablation
+from benchmarks.locomo.identity_report import identity_report_sql
 from benchmarks.locomo.image_preparation import prepare_images_command
 from benchmarks.locomo.protocol import DEFAULT_PROTOCOL_KEY
 from benchmarks.locomo.protocol import protocol_for_key
@@ -121,10 +123,15 @@ def main(argv: list[str] | None = None) -> int:
                     run_dir=args.run,
                     sample_id=args.sample,
                     report_path=args.report,
+                    pre_settle_path=args.pre_settle,
+                    post_settle_path=args.post_settle,
                     execute=args.execute,
                     client=client,
                 )
             print(settlement.model_dump_json())
+            return 0
+        if args.command == "identity-report-sql":
+            print(identity_report_sql(deployment_id=args.deployment), end="")
             return 0
         if args.command == "answer":
             provider = _provider(run_dir=args.run, stage="answer", recorder=recorder)
@@ -443,7 +450,25 @@ def _parser() -> argparse.ArgumentParser:
         required=True,
         help="the JSON printed by remember ops converge-identities --until-settled",
     )
+    settle.add_argument(
+        "--pre-settle",
+        type=Path,
+        required=True,
+        help="the identity snapshot taken just before the settle command",
+    )
+    settle.add_argument(
+        "--post-settle",
+        type=Path,
+        required=True,
+        help="the identity snapshot taken just after the settle command",
+    )
     settle.add_argument("--execute", action="store_true")
+
+    identity_report = commands.add_parser(
+        "identity-report-sql",
+        help="print the read-only identity snapshot SQL for psql (design §8.2)",
+    )
+    identity_report.add_argument("--deployment", type=UUID, required=True)
 
     answer = commands.add_parser(
         "answer", help="run the bounded complete-retrieval answer agent for one sample"
