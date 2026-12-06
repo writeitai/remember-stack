@@ -2168,7 +2168,9 @@ def test_cached_verdicts_get_their_computed_outcome_when_reapplied(
 def test_failed_survivor_refresh_is_healed_by_the_next_run(
     database_engine: Engine,
 ) -> None:
-    """The merge queued the survivor; the next run republishes its profile."""
+    """The merge queued the survivor; the post-merge refresh met an embedder
+    outage, so the survivor's new request backed off uncounted (§8.2 step 5);
+    the next run that takes it republishes its profile."""
     world = _World(database_engine)
     a = world.entity("Caroline", facts=("Caroline likes hiking",))
     world.entity("Carolina", facts=("Carolina paints",))
@@ -2185,8 +2187,10 @@ def test_failed_survivor_refresh_is_healed_by_the_next_run(
             {"e": a},
         ).scalar_one()
     assert profiled is False
-    assert a in world.requests()
-    report = world.run()
+    request = world.requests()[a]
+    assert request["last_error_code"] == "identity_heal_unavailable"
+    assert request["failed_attempts"] == 0
+    report = world.run(ignore_retry_after=True)  # past the outage backoff
     assert report.healed == 1
     with database_engine.connect() as connection:
         profiled = connection.execute(
