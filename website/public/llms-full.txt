@@ -26662,11 +26662,13 @@ need action from you are marked **Action needed**.
 writes review items. Each nominated pair's latest outcome is recorded on its
 verdict row. Auto-merge stays off in this release, so the job runs as a dry
 run that records which pairs it would merge and which a guard would refuse.
-`remember ops converge-identities` now reports `remaining` as
-`{unparked, parked}` and adds `error_codes`, `generation`,
-`current_guard_refusals` and `pairs.recorded`. Its stop reason
-`parked_requests_remain` is renamed `parked_work_remains`, and
-`generation_mismatch` and `seed_incomplete` are new. See
+`remember ops inspect` and `remember ops converge-identities` now report
+`remaining` as `{unparked, parked}` in place of `due` and `parked`, and add
+`error_codes`, `generation` and `current_guard_refusals`.
+`converge-identities` also drops `proposals`, reports the outcome log under
+`verdicts` and adds `pairs.recorded`. Its stop reason `parked_requests_remain`
+is renamed `parked_work_remains`, and `generation_mismatch` and
+`seed_incomplete` are new. See
 [Identity convergence](https://remember.dev/docs/self-hosting/operating#identity-convergence).
 
 **Action needed (System One route).** Every process checks at start that
