@@ -2575,6 +2575,7 @@ def test_a_committed_decision_lookup_skips_older_partitions(
             for name, _, upper in partitions
             if upper is not None and upper <= normalized_at
         }
+        newest = {name for name, lower, _ in partitions if lower == normalized_at}
         plan = connection.execute(
             text("EXPLAIN (FORMAT JSON) " + _COMMITTED_DECISION.text),
             {
@@ -2591,7 +2592,7 @@ def test_a_committed_decision_lookup_skips_older_partitions(
             probed.add(str(node["Relation Name"]))
         stack.extend(node.get("Plans", ()))
     assert older  # the test DB has partitions before the newest one
-    assert probed and not probed & older
+    assert newest and newest <= probed and not probed & older
 
 
 def test_a_sole_binding_walks_no_closure(database_engine: Engine) -> None:
