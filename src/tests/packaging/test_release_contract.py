@@ -161,6 +161,7 @@ def test_release_publishes_immutable_image_receipts_to_umc() -> None:
         "v0.22.19",
         "v0.22.20",
         "v0.22.21",
+        "v0.22.22",
     ):
         assert f"&& needs.prepare.outputs.tag != '{tag}'" in notification
         assert f"needs.prepare.outputs.tag == '{tag}'" in publication
@@ -169,6 +170,8 @@ def test_release_publishes_immutable_image_receipts_to_umc() -> None:
     assert "implement `VerifiedUrlConverter`" in publication
     assert "migrating to `p9_68_0089`" in publication
     assert "unlaned `discard_object` stage" in publication
+    assert "migrating to `p9_72_0093`" in publication
+    assert "pinned `jev-1.14` release" in publication
     assert "application-image-digest.json" in workflow
     assert "postgres-image-digests.json" in workflow
     assert "source_revision:$revision" in workflow

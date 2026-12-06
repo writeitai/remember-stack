@@ -24,6 +24,36 @@ release. What it serves is on
 
 </Cloud>
 
+## 0.22.22 (December 2026)
+
+**Identity convergence decides on its own (D166).** The identity job no longer
+writes review items. Each nominated pair's latest outcome is recorded on its
+verdict row. Auto-merge stays off in this release, so the job runs as a dry
+run that records which pairs it would merge and which a guard would refuse.
+`remember ops converge-identities` now reports `remaining` as
+`{unparked, parked}` and adds `error_codes`, `generation`,
+`current_guard_refusals` and `pairs.recorded`. Its stop reason
+`parked_requests_remain` is renamed `parked_work_remains`, and
+`generation_mismatch` and `seed_incomplete` are new. See
+[Identity convergence](/docs/self-hosting/operating#identity-convergence).
+
+**Action needed (System One route).** Every process checks at start that
+identity convergence can reach Jev, and refuses to start on a misconfigured
+route: a `typesafe` route without its API key, zero data retention with a
+route that cannot honour it, a blank OpenRouter key, or a malformed
+`REMEMBERSTACK_IDENTITY_JEV_RELEASE`.
+
+**One-time paid re-check.** Identity verdicts are now keyed by the pinned Jev
+release (`jev-1.14`), so the first start asks each nominated pair once more.
+Keep setup, the workers and the ops command on the same
+`REMEMBERSTACK_IDENTITY_*` settings: a process on other settings does no
+identity work. See [Identity convergence with a pinned Jev release](/docs/self-hosting/upgrades#identity-convergence-with-a-pinned-jev-release).
+
+**Action needed (native storage capture operators).** Pause new captures and
+drain in-flight captures before migration `p9_72_0093`. Install the matching
+guard and catalog helpers and register the regenerated capture profile before
+resuming.
+
 ## 0.22.21 (December 2026)
 
 <Cloud>
