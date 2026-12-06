@@ -92,7 +92,7 @@ from tests.spine.test_managed_metering_sql import _due
 from tests.spine.test_managed_metering_sql import _SCOPE
 from tests.spine.test_managed_metering_sql import ControlledReadiness
 from tests.spine.test_managed_metering_sql import ControlledReceipts
-from tests.t4_test_doubles import match_first_t4_candidate
+from tests.t4_test_doubles import matching_systemone
 from tests.workers.e3_test_doubles import same_fact_application_answer
 
 _ROOT = Path(__file__).resolve().parents[3]
@@ -161,8 +161,6 @@ def _route(prompt: str, type_name: str) -> dict[str, object]:
         return same_fact_application_answer(prompt=prompt)
     if type_name == "PromptFactDecision":
         return same_fact_application_answer(prompt=prompt)
-    if type_name == "T4Selection":
-        return match_first_t4_candidate(prompt, type_name)
     raise AssertionError(f"unexpected response type {type_name}")
 
 
@@ -275,6 +273,7 @@ class _Stack:
             model_provider=FakeModelProvider(generate_router=_route),
             model_provider_settings=OpenRouterSettings(api_key="unused"),
             conversion_routes=_ROUTES,
+            recognition_transport=matching_systemone().transport(),
         )
         catalog = DocumentCatalog(engine=engine)
         self.ingestor = UploadIngestor(

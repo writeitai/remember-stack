@@ -127,6 +127,8 @@ from rememberstack.model.documents import EffectiveTimeNotSupportedError
 from rememberstack.model.documents import IngestedVersion
 from rememberstack.model.documents import IngestPrincipal
 from rememberstack.model.documents import IngestPrincipalKind
+from rememberstack.model.documents import OriginalNotWrittenError
+from rememberstack.model.documents import RawKeyDiscardedError
 from rememberstack.model.documents import ReferenceBodyError
 from rememberstack.model.documents import RepresentationNotFoundError
 from rememberstack.model.documents import RepresentationRecord
@@ -357,10 +359,14 @@ from rememberstack.model.relations import ObservationAssertion
 from rememberstack.model.relations import ObservationCandidate
 from rememberstack.model.relations import RelationCandidate
 from rememberstack.model.relations import ResolvedEntity
+from rememberstack.model.resolution import RecognitionCoordinate
+from rememberstack.model.resolution import RecognitionJevRefusedError
+from rememberstack.model.resolution import RecognitionJevUnavailableError
 from rememberstack.model.resolution import ResolutionCandidate
 from rememberstack.model.resolution import ResolutionThresholds
 from rememberstack.model.resolution import ResolverConfig
-from rememberstack.model.resolution import T4Selection
+from rememberstack.model.resolution import T4_MATCH_ACCEPT
+from rememberstack.model.resolution import T4_RELEASE
 from rememberstack.model.retrieval_spikes import RETRIEVAL_SPIKE_NAMES
 from rememberstack.model.retrieval_spikes import RetrievalSpikeMeasurement
 from rememberstack.model.retrieval_spikes import RetrievalSpikeName
@@ -617,10 +623,14 @@ __all__ = (
     "RepresentationRecord",
     "RenderedConsumptionSkill",
     "ResolutionCandidate",
+    "RecognitionCoordinate",
+    "RecognitionJevRefusedError",
+    "RecognitionJevUnavailableError",
     "ResolutionThresholds",
+    "T4_MATCH_ACCEPT",
+    "T4_RELEASE",
     "ResolvedEntity",
     "ResolverConfig",
-    "T4Selection",
     "RETRIEVAL_SPIKE_NAMES",
     "RetrievalSpikeMeasurement",
     "RetrievalSpikeName",
@@ -765,6 +775,8 @@ __all__ = (
     "VideoRegionLocator",
     "UploadRecord",
     "StoredObjectRefusedError",
+    "OriginalNotWrittenError",
+    "RawKeyDiscardedError",
     "VersionKeyConflictError",
     "TagConflictError",
     "TagLimitError",

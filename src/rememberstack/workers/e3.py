@@ -32,6 +32,7 @@ from rememberstack.model import ProcessingLane
 from rememberstack.model import ProcessingTarget
 from rememberstack.model import ProviderCallError
 from rememberstack.model import ProviderInvalidResponseError
+from rememberstack.model import RecognitionCoordinate
 from rememberstack.model import RelationCandidate
 from rememberstack.model.fact_application import AssertionKind
 from rememberstack.ports.cost_meter import CostMeterPort
@@ -385,8 +386,16 @@ class NormalizeRelationsHandler:
                 output=response,
                 accepted=tuple(accepted),
             )
-        response, accepted_outputs = published
-        for kind, ordinal in accepted_outputs:
+        response = published.response
+
+        def coordinate(output_coordinate: str) -> RecognitionCoordinate:
+            return RecognitionCoordinate(
+                normalizer_version=E3_NORMALIZER_VERSION,
+                output_coordinate=output_coordinate,
+                normalized_at=published.normalized_at,
+            )
+
+        for kind, ordinal in published.accepted:
             output = (
                 response.relations[ordinal]
                 if kind == "relation"
@@ -398,6 +407,7 @@ class NormalizeRelationsHandler:
                 claim=claim,
                 meter=meter,
                 call_key=f"resolve:{claim.claim_id}:{kind}:{ordinal}:subject",
+                coordinate=coordinate(f"{kind}:{ordinal}:subject"),
             )
             object_id = None
             if kind == "relation":
@@ -412,6 +422,7 @@ class NormalizeRelationsHandler:
                     claim=claim,
                     meter=meter,
                     call_key=f"resolve:{claim.claim_id}:relation:{ordinal}:object",
+                    coordinate=coordinate(f"relation:{ordinal}:object"),
                 ).entity_id
             exclude = {subject.entity_id}
             if object_id is not None:
@@ -439,6 +450,7 @@ class NormalizeRelationsHandler:
                     claim=claim,
                     meter=meter,
                     call_key=f"resolve:{claim.claim_id}:{kind}:{ordinal}:context:{bind_ordinal}",
+                    coordinate=coordinate(f"{kind}:{ordinal}:context:{bind_ordinal}"),
                 )
                 if resolved.decision_id is None:
                     raise NonRetryableHandlerError(

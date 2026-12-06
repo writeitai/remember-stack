@@ -273,10 +273,10 @@ your key and return the issuer's JSON fields. [Account API](/docs/reference/clou
 | Method | Result |
 |---|---|
 | `list_projects()` | `projects`, `project_limit`, `slots_used` and `is_owner`. |
-| `get_project(project_id=…)` | A project's details, cap, activation state and deployment. |
-| `create_project(name=…, monthly_subcap_credits=None, idempotency_key=None)` | `ProjectActivationResult` for the new project. |
+| `get_project(project_id=…)` | A project's details, cap and deployment. |
+| `create_project(name=…, monthly_subcap_credits=None, idempotency_key=None)` | The new project under `project`. |
 | `set_project_spend_cap(project_id=…, monthly_subcap_credits=…)` | The updated project. Pass a decimal string to set the cap or `None` to clear it. |
-| `start_activation_checkout(project_id=…, idempotency_key=None)` | `ProjectActivationResult` for an unpaid project. |
+| `request_project_provisioning(project_id=…, idempotency_key=None)` | Wallet-funded setup receipt with `request_id` and `deployment_id`. |
 | `list_keys()` | Visible key metadata. |
 | `create_key(name=…, projects=None, permissions=None, default_project_id=None, lifetime_days=None)` | The new key's metadata and its one-time `key` secret. |
 | `revoke_key(key_id=…)` | Metadata for the revoked key. Its descendants are revoked too. |
@@ -312,17 +312,11 @@ valid bearer key. The CLI reference explains
 [mount ticket handling](/docs/reference/cli#remember-mount-sessions).
 Typed account response dictionaries are available from `remember.account_types`.
 
-Both activation methods generate a UUID for `Idempotency-Key` unless you
-provide `idempotency_key`. Reuse it to retry the same request.
-
-`ProjectActivationResult` is a dictionary with `project`, `payment` and
-`requires_human_action`. With `"credits"` or `"saved_card"`, the issuer
-uses the organisation's credit balance or saved card and starts provisioning
-immediately.
-When `payment` is `"checkout"`, `requires_human_action` is `True`. Give
-`checkout["url"]` to a person to complete payment. The optional `checkout`
-field may be `None` for automatic payments. An owner can control project
-creation and cap changes in **Settings → Agent permissions**.
+The client generates an idempotency key for `create_project` and
+`request_project_provisioning` unless you supply one. Use a distinct key for
+each operation and reuse it on retry. An organisation owner can add Credits
+under **Billing** to cover setup. Call `get_project` to check readiness
+after receiving the setup receipt.
 
 ```python
 from remember import Client
@@ -331,9 +325,7 @@ with Client() as client:
     result = client.account.create_project(
         name="Billing migration", monthly_subcap_credits="25.00"
     )
-    checkout = result.get("checkout")
-    if result["requires_human_action"] and checkout is not None:
-        print(checkout["url"])
+    print(result["project"])
 ```
 
 </Cloud>
@@ -1645,7 +1637,7 @@ Raised by every memory-client method when a request fails.
 
 | Attribute | Meaning |
 |---|---|
-| `retryable`, `request_id` | Optional typed server diagnostics; they do not authorize automatic replay. On HTTP `503` `object_store_unavailable`, `retryable` is decoded from the wire boolean. The SDK does not auto-retry writes, and callers may safely retry `ingest` with back-off on retryable `503` or network errors (a `503` can arrive after commit, in which case the retry converges with `created=False`). |
+| `retryable`, `request_id` | Optional typed server diagnostics; they do not authorize automatic replay. On HTTP `503` `object_store_unavailable`, `retryable` is decoded from the wire boolean. The SDK does not auto-retry writes. After an `object_store_unavailable` `503` nothing was committed, so callers may safely retry `ingest` with back-off; after a network error the outcome is unknown, and a `version_key` makes a retry of a sourced ingest exactly-once. |
 | `status_code` | HTTP status. `0` means the request never got an answer (connection refused, timeout, DNS). `200` means the answer did not match the expected shape. |
 | `detail` | The error text from the deployment. |
 | `code` | A machine code for a valid `object_store_unavailable` envelope, for SQL and saved-query routes (for example `parse_error`, `quota_exceeded`, `saved_query_not_found`), for admission `429` (`rate_limited` or `concurrency_limited`), and for the tag refusals `unknown_tag`, `conflict` and `tag_limit_exceeded`. |

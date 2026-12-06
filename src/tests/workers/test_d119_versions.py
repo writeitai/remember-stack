@@ -68,7 +68,8 @@ from rememberstack.workers import StructureHandler
 from rememberstack.workers import UploadIngestor
 from rememberstack.workers import Worker
 from tests.database_reset import reset_database
-from tests.t4_test_doubles import match_first_t4_candidate
+from tests.t4_test_doubles import matching_systemone
+from tests.t4_test_doubles import T4_WIRE_MODEL
 from tests.workers.e3_test_doubles import same_fact_application_answer
 
 _EXHAUSTED_ACCOUNT = P1SearchAccount(termination=P1Termination.EXHAUSTED)
@@ -191,8 +192,6 @@ def _route(prompt: str, type_name: str) -> dict[str, object]:
         return {"outcome": "new", "confidence": 0.9}
     if type_name == "FactApplicationDecision":
         return same_fact_application_answer(prompt=prompt)
-    if type_name == "T4Selection":
-        return match_first_t4_candidate(prompt, type_name)
     raise AssertionError(f"unexpected response type {type_name}")
 
 
@@ -367,7 +366,8 @@ class _VersionRig:
                     model_provider=self.provider,
                     config=ResolverConfig(resolver_version=RESOLVER_VERSION),
                     embedding_model="qwen/qwen3-embedding-8b",
-                    small_model="openai/gpt-5.6-luna",
+                    systemone=matching_systemone(),
+                    wire_model=T4_WIRE_MODEL,
                 ),
                 facts=FactCatalog(engine=engine),
                 observation_adjudicator=FactAdjudicator(

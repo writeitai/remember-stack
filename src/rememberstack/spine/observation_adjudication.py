@@ -14,9 +14,6 @@ from datetime import timezone
 from typing import Final
 from uuid import UUID
 
-from pydantic import Field
-from pydantic_settings import BaseSettings
-from pydantic_settings import SettingsConfigDict
 from sqlalchemy.engine import Engine
 
 from rememberstack.model import ModelRequest
@@ -86,14 +83,6 @@ day-level one) may well be the same occurrence — judge by the wording. A
 specific dated event is never `evidence` for a vaguer summary ("has won a
 few tournaments"), and a summary never re-asserts a specific event — keep
 both."""
-
-
-class ObservationSettings(BaseSettings):
-    """The entity-resolution model seat (``REMEMBERSTACK_OBS_SMALL_MODEL``)."""
-
-    model_config = SettingsConfigDict(env_prefix="REMEMBERSTACK_OBS_")
-
-    small_model: str = Field(default="openai/gpt-6-luna")
 
 
 class ObservationAdjudicator:

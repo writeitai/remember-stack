@@ -134,7 +134,7 @@ def test_terminal_stages_need_separate_document_publication(
     assert report.capabilities["p3"].ready is False
     assert report.capabilities["p3"].reason == "corpus_publication_incomplete"
     assert report.capabilities["p3"].version is None
-    assert report.document_binding_generation == "document-t0-v1"
+    assert report.document_binding_generation == "document-t0-v2"
     assert report.model_bindings == {"claim_extraction": "model-v1"}
 
 

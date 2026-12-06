@@ -244,7 +244,7 @@ recognition is unsure it mints, and D166's periodic convergence merges later
   name is not identity. Otherwise one Jev T4 call receives every candidate in
   the bounded snapshot in deterministic T3-relevance order; only candidates
   with profile evidence are selectable. A match commits only when the chosen
-  candidate's probability reaches `t4_match_accept` (starting 0.90, calibrated
+  candidate's probability reaches `t4_match_accept` (calibrated
   on D22); `NEW`, `UNSURE` and below-threshold answers mint an ordinary,
   merge-eligible entity. Recognition writes no cannot-link. Every decision
   retains candidate completeness/order, T3 scores/gates, the T4 distribution

@@ -3,7 +3,9 @@ evidence_count = 1 (lineage-distinct, D54). Full chain, deterministic fakes."""
 
 from collections.abc import Iterator
 from pathlib import Path
+from typing import Any
 from uuid import UUID
+from uuid import uuid4
 
 from alembic import command
 from alembic.config import Config
@@ -17,6 +19,7 @@ from rememberstack.adapters import PostgresP1Index
 from rememberstack.adapters.selfhost import LocalFSObjectStore
 from rememberstack.adapters.testing import FakeModelProvider
 from rememberstack.adapters.testing import NoopCostMeter
+from rememberstack.adapters.testing.systemone import RecordingSystemOne
 from rememberstack.core import chunker_version
 from rememberstack.core import ChunkerParams
 from rememberstack.core import ConversionRouter
@@ -28,6 +31,7 @@ from rememberstack.model import ProcessingLane
 from rememberstack.model import ReadinessRequirements
 from rememberstack.model import ResolverConfig
 from rememberstack.model import RunResultOutcome
+from rememberstack.ports.systemone import SystemOnePort
 from rememberstack.spine import CascadeResolver
 from rememberstack.spine import ChunkCatalog
 from rememberstack.spine import ClaimCatalog
@@ -43,6 +47,7 @@ from rememberstack.spine import ReviewQueue
 from rememberstack.spine import SupersessionAdjudicator
 from rememberstack.spine import WorkLedger
 from rememberstack.spine import WorkLedgerSettings
+from rememberstack.spine.entity_registry import normalized_lemma
 from rememberstack.spine.fact_adjudication import FactAdjudicationSettings
 from rememberstack.spine.fact_adjudication import FactAdjudicator
 from rememberstack.spine.settings import load_database_settings
@@ -65,7 +70,8 @@ from rememberstack.workers import StructureHandler
 from rememberstack.workers import UploadIngestor
 from rememberstack.workers import Worker
 from tests.database_reset import reset_database
-from tests.t4_test_doubles import match_first_t4_candidate
+from tests.t4_test_doubles import matching_systemone
+from tests.t4_test_doubles import T4_WIRE_MODEL
 from tests.workers.e3_test_doubles import same_fact_application_answer
 
 _ROOT = Path(__file__).resolve().parents[3]
@@ -186,7 +192,9 @@ def bootstrapped_deployment(database_engine: Engine) -> None:
 class _E3Rig:
     """The composed walking-skeleton chain through normalization."""
 
-    def __init__(self, *, engine: Engine, root: Path) -> None:
+    def __init__(
+        self, *, engine: Engine, root: Path, systemone: SystemOnePort | None = None
+    ) -> None:
         """Compose E0 + E1 + E2 + E3 with canned payloads."""
         self.engine = engine
         raw_store = LocalFSObjectStore(root=root / "raw")
@@ -204,13 +212,11 @@ class _E3Rig:
         self.normalization_payload: dict[str, object] = _NORMALIZATION_PAYLOAD
 
         def route(prompt: str, type_name: str) -> dict[str, object]:
-            """Serve canned chain payloads and a dynamic T4 candidate id."""
+            """Serve canned chain payloads."""
             if type_name == "NormalizationResponse":
                 return self.normalization_payload
             if type_name == "PromptFactDecision":
                 return same_fact_application_answer(prompt=prompt)
-            if type_name == "T4Selection":
-                return match_first_t4_candidate(prompt, type_name)
             return payloads[type_name]
 
         self.provider = FakeModelProvider(generate_router=route)
@@ -247,7 +253,8 @@ class _E3Rig:
                 model_provider=self.provider,
                 config=ResolverConfig(resolver_version=RESOLVER_VERSION),
                 embedding_model="qwen/qwen3-embedding-8b",
-                small_model="openai/gpt-5.6-luna",
+                systemone=systemone or matching_systemone(),
+                wire_model=T4_WIRE_MODEL,
             ),
             facts=FactCatalog(engine=engine),
             observation_adjudicator=FactAdjudicator(
@@ -376,8 +383,11 @@ class _E3Rig:
         )
         self.worker = Worker(ledger=ledger, registry=registry)
 
-    def run_chain(self) -> None:
-        """Drive one document through the D88 chain (drain multi-unit stages)."""
+    def run_chain(self, *, through: PipelineStage | None = None) -> None:
+        """Drive one document through the D88 chain (drain multi-unit stages).
+
+        ``through`` stops after that stage, leaving later work queued.
+        """
         stages = (
             PipelineStage.CONVERT,
             PipelineStage.STRUCTURE,
@@ -392,6 +402,8 @@ class _E3Rig:
             PipelineStage.RECONCILE,
             PipelineStage.LABEL_RELATION,
         )
+        if through is not None:
+            stages = stages[: stages.index(through) + 1]
         # Chunk extract + claim normalize need multiple run_one passes.
         for _ in range(200):
             progressed = False
@@ -408,6 +420,61 @@ class _E3Rig:
             if not progressed:
                 return
         raise AssertionError("chain did not drain within 200 rounds")
+
+
+def _seed_profiled_entity(*, engine: Engine, name: str, statement: str) -> UUID:
+    """One active entity with its alias, a fact and a current profile, so a
+    reference to its name reaches Jev (profile evidence, D167 §3.1)."""
+    entity_id = uuid4()
+    lemma = normalized_lemma(surface=name)
+    with engine.begin() as connection:
+        connection.execute(
+            text(
+                "INSERT INTO entities (entity_id, deployment_id, canonical_name,"
+                " normalized_name) VALUES (:entity, :deployment, :name, :lemma)"
+            ),
+            {
+                "entity": entity_id,
+                "deployment": _DEPLOYMENT_ID,
+                "name": name,
+                "lemma": lemma,
+            },
+        )
+        connection.execute(
+            text(
+                "INSERT INTO aliases (alias_id, deployment_id, entity_id, alias_text,"
+                " normalized_lemma, provenance) VALUES (:alias, :deployment, :entity,"
+                " :name, :lemma, 'llm_canonical')"
+            ),
+            {
+                "alias": uuid4(),
+                "deployment": _DEPLOYMENT_ID,
+                "entity": entity_id,
+                "name": name,
+                "lemma": lemma,
+            },
+        )
+        connection.execute(
+            text(
+                "INSERT INTO observations (observation_id, deployment_id,"
+                " subject_entity_id, statement, evidence_count, normalizer_version)"
+                " VALUES (:observation, :deployment, :entity, :statement, 1,"
+                " 'e3-profile-seed')"
+            ),
+            {
+                "observation": uuid4(),
+                "deployment": _DEPLOYMENT_ID,
+                "entity": entity_id,
+                "statement": statement,
+            },
+        )
+    EntityProfileRefresher(
+        identity_interval_s=60.0,
+        engine=engine,
+        model_provider=FakeModelProvider(),
+        embedding_model=P1Settings().embedding_model,
+    ).refresh(deployment_id=_DEPLOYMENT_ID, entity_id=entity_id)
+    return entity_id
 
 
 @pytest.fixture()
@@ -694,29 +761,201 @@ def test_rerunning_normalization_replays_without_model_calls(rig: _E3Rig) -> Non
     assert relation_count == 1
 
 
+def test_resumed_normalization_keeps_its_committed_recognitions(
+    database_engine: Engine, tmp_path: Path
+) -> None:
+    """D167 §3.3.4: a retry after a later reference fails resumes the published
+    normalization; its earlier references keep their mention and decision ids
+    and are not asked again, with document replay disabled."""
+    from rememberstack.adapters.testing.systemone import recognition_choice
+    from rememberstack.model import ClaimedWork
+    from rememberstack.model import ProcessingTarget
+    from rememberstack.model import ProviderCallError
+    from rememberstack.model import RecognitionJevUnavailableError
+    from rememberstack.workers import E2_EXTRACTOR_VERSION
+    from rememberstack.workers import E3_NORMALIZER_VERSION
+
+    outage = [True]
+
+    def third_reference_fails_once(state: Any) -> Any:
+        if len(jev.calls) == 3 and outage.pop():
+            return ProviderCallError("upstream down", status_code=503)
+        return recognition_choice(state)
+
+    jev = RecordingSystemOne(script=third_reference_fails_once)
+    rig = _E3Rig(engine=database_engine, root=tmp_path, systemone=jev)
+    for name, statement in (
+        ("Alice Novak", "Alice Novak leads the platform team."),
+        ("Acme", "Acme builds industrial sensors."),
+    ):
+        _seed_profiled_entity(engine=database_engine, name=name, statement=statement)
+    with database_engine.begin() as connection:
+        # v1 disables replay: the observation's "Acme" must ask Jev itself
+        connection.execute(
+            text(
+                "UPDATE deployments SET document_binding_generation = 'document-t0-v1'"
+            )
+        )
+    rig.ingestor.ingest(
+        deployment_id=_DEPLOYMENT_ID,
+        upload=DocumentUpload(
+            filename="staffing.md",
+            mime="text/markdown",
+            content=_SOURCE.encode("utf-8"),
+        ),
+    )
+    rig.run_chain(through=PipelineStage.GROUND_CLAIMS)
+    with database_engine.connect() as connection:
+        representation, version = connection.execute(
+            text("SELECT current_representation_id, version_id FROM document_versions")
+        ).one()
+        claim_id, doc_id = connection.execute(
+            text("SELECT claim_id, doc_id FROM claims ORDER BY claim_id LIMIT 1")
+        ).one()
+    work = ClaimedWork(
+        processing_id=version,
+        deployment_id=_DEPLOYMENT_ID,
+        target_kind=ProcessingTarget.CLAIM,
+        target_id=claim_id,
+        stage=PipelineStage.NORMALIZE_RELATIONS,
+        component_version=E3_NORMALIZER_VERSION,
+        content_hash="sha256:resume",
+        lane=ProcessingLane.STEADY,
+        attempt=1,
+        payload={
+            "version_id": str(version),
+            "representation_id": str(representation),
+            "claim_id": str(claim_id),
+            "doc_id": str(doc_id),
+            "chunker_version": chunker_version(params=_PARAMS),
+            "extractor_version": E2_EXTRACTOR_VERSION,
+        },
+    )
+
+    def recognized() -> list[tuple[Any, ...]]:
+        with database_engine.connect() as connection:
+            return [
+                tuple(row)
+                for row in connection.execute(
+                    text(
+                        "SELECT d.mention_id, d.decision_id, d.entity_id"
+                        " FROM resolution_decisions d JOIN mentions m"
+                        " ON m.mention_id = d.mention_id"
+                        " WHERE m.claim_id = :claim ORDER BY d.decided_at, d.decision_id"
+                    ),
+                    {"claim": claim_id},
+                )
+            ]
+
+    normalizations = len(rig.provider.generated_prompts)
+    with pytest.raises(RecognitionJevUnavailableError):
+        rig.normalize_handler.handle(work=work, meter=NoopCostMeter())
+    first = recognized()
+    assert len(first) == 2 and len(jev.calls) == 3
+    normalized_once = len(rig.provider.generated_prompts)
+    assert normalized_once > normalizations
+
+    rig.normalize_handler.handle(
+        work=work.model_copy(update={"attempt": 2}), meter=NoopCostMeter()
+    )
+    assert recognized()[:2] == first  # same mentions, decisions and entities
+    assert len(recognized()) == 3
+    assert len(jev.calls) == 4  # only the failed reference was asked again
+    assert len(rig.provider.generated_prompts) == normalized_once  # no re-normalize
+
+
+@pytest.mark.parametrize("case", ["no_request_id", "rejected", "wrapped"])
+def test_an_unaccountable_recognition_failure_is_dead_lettered(
+    database_engine: Engine, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, case: str
+) -> None:
+    """A managed Jev 503 whose cost cannot be recorded (no native request id,
+    cost evidence the custody slot refuses, or an OpenRouter charge inside the
+    error wrapper) reaches the worker through the primary client as a terminal
+    accounting failure: the item is dead-lettered, never retried, so the
+    possibly billed call is not paid for twice."""
+    from unittest.mock import Mock
+
+    import httpx
+
+    from rememberstack.adapters.openrouter import OpenRouterSettings
+    from rememberstack.adapters.typesafe import TypeSafeSettings
+    from rememberstack.adapters.typesafe import TypeSafeSystemOneClient
+    from rememberstack.model.provider_cost import ProviderCostEvidenceRejected
+
+    call = Mock()
+    headers: dict[str, str] = {}
+    body: dict[str, object] = {"model": "jev-1.14.0", "usage": {"input_tokens": 30}}
+    if case == "rejected":
+        headers = {"x-request-id": "jev-503"}
+        call.record.side_effect = ProviderCostEvidenceRejected("wrong serving model")
+    if case == "wrapped":
+        headers = {"x-generation-id": "gen-503"}
+        body = {
+            "id": "gen-503",
+            "model": "typesafe/jev-1.14",
+            "usage": {"input_tokens": 30, "output_tokens": 5, "cost": 0.0001},
+            "error": {"code": 503, "metadata": {"raw": {"usage": {"cost": "0.01"}}}},
+        }
+    monkeypatch.setattr(
+        "rememberstack.adapters.typesafe.issue_provider_call", Mock(return_value=call)
+    )
+    respond = Mock(return_value=httpx.Response(503, json=body, headers=headers))
+    jev = TypeSafeSystemOneClient(
+        settings=TypeSafeSettings(
+            route="openrouter" if case == "wrapped" else "typesafe", api_key="test-key"
+        ),
+        openrouter=OpenRouterSettings(api_key="test-key", zdr=False),
+        client=httpx.Client(transport=httpx.MockTransport(respond)),
+    )
+    try:
+        rig = _E3Rig(engine=database_engine, root=tmp_path, systemone=jev)
+        _seed_profiled_entity(
+            engine=database_engine,
+            name="Alice Novak",
+            statement="Alice Novak leads the platform team.",
+        )
+        rig.ingestor.ingest(
+            deployment_id=_DEPLOYMENT_ID,
+            upload=DocumentUpload(
+                filename="staffing.md",
+                mime="text/markdown",
+                content=_SOURCE.encode("utf-8"),
+            ),
+        )
+        rig.run_chain(through=PipelineStage.GROUND_CLAIMS)
+        outcome = rig.worker.run_one(
+            deployment_id=_DEPLOYMENT_ID,
+            stage=PipelineStage.NORMALIZE_RELATIONS,
+            lane=ProcessingLane.STEADY,
+        ).outcome
+    finally:
+        jev.close()
+    assert outcome is RunResultOutcome.DEAD_LETTERED
+    respond.assert_called_once()
+    with database_engine.connect() as connection:
+        statuses: dict[str, int] = {
+            str(status): int(count)
+            for status, count in connection.execute(
+                text(
+                    "SELECT status, count(*) FROM processing_state"
+                    " WHERE stage = 'normalize_relations' GROUP BY status"
+                )
+            )
+        }
+    # the claimed item is dead-lettered; none waits to retry
+    assert statuses.get("dead_letter") == 1
+    assert "failed" not in statuses
+
+
 def test_works_for_persists_without_a_type_gate(rig: _E3Rig) -> None:
     """D96: works_for is unconstrained by entity types; a pre-existing Acme
-    still receives the relation instead of being dropped as a D18 miss."""
-    from uuid import uuid4 as _uuid4
+    still receives the relation instead of being dropped as a D18 miss.
 
-    person_acme = _uuid4()
-    with rig.engine.begin() as connection:
-        connection.execute(
-            text(
-                "INSERT INTO entities (entity_id, deployment_id,"
-                " canonical_name, normalized_name)"
-                " VALUES (:e, :d, 'Acme', 'acme')"
-            ),
-            {"e": person_acme, "d": _DEPLOYMENT_ID},
-        )
-        connection.execute(
-            text(
-                "INSERT INTO aliases (alias_id, deployment_id, entity_id,"
-                " alias_text, normalized_lemma, provenance)"
-                " VALUES (:a, :d, :e, 'Acme', 'acme', 'llm_canonical')"
-            ),
-            {"a": _uuid4(), "d": _DEPLOYMENT_ID, "e": person_acme},
-        )
+    Its profile evidence lets recognition match it (D167: a names-only
+    candidate would mint instead)."""
+    person_acme = _seed_profiled_entity(
+        engine=rig.engine, name="Acme", statement="Acme is a person's nickname."
+    )
 
     rig.ingestor.ingest(
         deployment_id=_DEPLOYMENT_ID,
@@ -733,7 +972,10 @@ def test_works_for_persists_without_a_type_gate(rig: _E3Rig) -> None:
             text("SELECT count(*) FROM relations")
         ).scalar_one()
         observation_subject = connection.execute(
-            text("SELECT subject_entity_id FROM observations")
+            text(
+                "SELECT DISTINCT o.subject_entity_id FROM observations o"
+                " JOIN observation_evidence e ON e.observation_id = o.observation_id"
+            )
         ).scalar_one()
     assert relations == 1
     assert observation_subject == person_acme

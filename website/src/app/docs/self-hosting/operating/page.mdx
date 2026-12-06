@@ -107,8 +107,8 @@ the review items an undone merge raised).
 ### The engine checks the route at start
 
 Every engine process (`setup`, the API, the workers and `remember ops
-converge-identities`) checks when it starts that identity convergence could
-ask Jev, whichever fact engine is selected and whether or not the facts layer
+converge-identities`) checks when it starts that entity recognition and
+identity convergence could ask Jev, whichever fact engine is selected and whether or not the facts layer
 is on, because the facts layer can be switched on later. If the check fails,
 the process refuses to start: with Docker Compose, `setup` exits with an
 error that names the setting, and the API and workers do not start. It
@@ -137,8 +137,11 @@ refusing a profile the job tried to repair (`identity_heal_rejected`). The
 check is retried after one interval, doubling up to six hours
 (`REMEMBERSTACK_IDENTITY_MAX_BACKOFF_S`); other checks are not held up behind
 it. After 8 failed attempts (`REMEMBERSTACK_IDENTITY_MAX_ATTEMPTS`) the check
-is **parked** and logged at ERROR with `identity_check_parked`. A parked check
-is released by the entity's next profile change, or by hand:
+is **parked** and logged at ERROR with `identity_check_parked`. A merged
+entity whose profile refresh returned no usage record is parked at once
+(`identity_merge_refresh_unmetered`), so the paid call is never repeated
+automatically. A parked check is released by the entity's next profile change,
+or by hand:
 
 ```bash
 docker compose exec -T api \
@@ -195,8 +198,11 @@ The command runs in the container and refuses to start (exit 1,
 worker follows. It takes checks that are still waiting out a retry, and its
 Jev calls are recorded on the operational cost ledger. With `--until-settled`
 it repeats runs until the deployment is settled, and exits 1 when it stops
-unsettled: only parked checks remain (`parked_work_remains`), a run makes no
-progress (`no_progress`, for example during an outage), its generation is not
+unsettled: setup recorded the identity settings but did not finish queuing
+their checks (`seed_incomplete`; run setup again), only parked checks remain
+(`parked_work_remains`), a run makes no
+progress (`no_progress`: it finished, repaired and merged nothing and recorded
+no new verdict, for example during an outage), its generation is not
 the target (`generation_mismatch`), or `--max-wait-s` seconds have passed
 (`max_wait_exceeded`).
 
@@ -207,7 +213,7 @@ The command prints one JSON report:
 | Field | Contents |
 |---|---|
 | `runs`, `checks`, `completed`, `healed` | Runs made, checks taken, checks finished, and missing or stale profiles the job published. |
-| `pairs` | `nominated`, `cached` (answered from a stored verdict) and `asked`. |
+| `pairs` | `nominated`, `cached` (answered from a stored verdict), `asked` and `recorded` (new verdicts stored). |
 | `merges`, `cannot_links` | Merges applied and "not the same" links written by these runs. |
 | `failed`, `parked` | Checks that failed in these runs, and those parked. |
 | `jev_calls`, `cost_usd` | Jev calls made and their cost. |
@@ -218,7 +224,7 @@ The command prints one JSON report:
 | `error_codes` | Remaining checks per last failure code, for example `{"identity_jev_model_unknown": 412}`. |
 | `generation` | `target` (recorded by `setup`, or `null` before any), `seeded_at` (when its seed finished, or `null` while it runs) and `this_process`. |
 | `remaining` | The queued identity checks that keep the deployment from being settled: `{"unparked": n, "parked": n}`. |
-| `settled` | `true` when both `remaining` counts are zero. |
+| `settled` | `true` when setup finished queuing the identity checks and both `remaining` counts are zero. |
 | `stopped_because` | `null` when the command ended settled or after a single run; otherwise why it stopped (above). |
 
 `remember ops inspect` reports `requests`, `oldest_request_age_s`,
@@ -270,6 +276,14 @@ including an upstream `invalid_embedding_input` wrapped in HTTP 502.
 These checks also cover error-only HTTP 200 responses. Malformed vector batches
 use the stage's retry budget.
 `last_error` includes the chunk ID, the rendered input hash and the binding.
+
+Entity recognition's Jev calls in `normalize_relations` fail in one of two
+ways, and neither creates an entity. A route that is down, rate limited or
+does not serve the pinned release (`last_error` starting with
+`recognition_jev_unavailable` or `recognition_jev_model_unknown`) is a
+dependency outage: the claim's item uses the longer delay above. Jev refusing
+the request's content (HTTP 400, 413 or 422, `recognition_jev_refused`) sends
+the item straight to the dead letters; replay it once the cause is fixed.
 
 A dead-lettered item stays where it is. Its version is not ready, and the
 work after it in the pipeline waits. Nothing retries it on its own.

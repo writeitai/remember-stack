@@ -44,6 +44,7 @@ class PipelineStage(StrEnum):
     PUBLISH_CORPUS = "publish_corpus"
     RECONCILE_CORPUS = "reconcile_corpus"
     CONVERGE_IDENTITIES = "converge_identities"  # appended by D166
+    DISCARD_OBJECT = "discard_object"  # D165 durable discard
 
 
 class ProcessingLane(StrEnum):

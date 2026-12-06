@@ -1,6 +1,7 @@
 """The candidate fixture: JSONL I/O, the stratified sample, labels and the estimate."""
 
 from collections import Counter
+from collections.abc import Callable
 from collections.abc import Iterable
 from collections.abc import Mapping
 from collections.abc import Sequence
@@ -218,8 +219,14 @@ def merge_labels(
     labellers: Sequence[Sequence[Mapping[str, Any]]],
     adjudication: Sequence[Mapping[str, Any]],
     cross_check: Sequence[Mapping[str, Any]],
+    allowed_states: Callable[..., set[str]] | None = None,
 ) -> tuple[list[dict[str, Any]], dict[str, Any]]:
     """Fold the labellers', adjudicator's and cross-family labeller's JSONL in.
+
+    ``allowed_states(record=...)`` gives the labelling-state hashes a vote on
+    a record may carry; it defaults to the identity pairs' plain or blinded
+    state (``labelling_states``), and the D167 recognition fixture passes its
+    own.
 
     Each labeller line is ``{pair_id, labeller, label, rationale}`` with
     ``label`` one of same, different or ambiguous, and ``state_sha256``, the
@@ -274,7 +281,7 @@ def merge_labels(
             ]
             merged.append({**record, "label": record["expected"], "labels": labels})
             continue
-        allowed = labelling_states(record=record)
+        allowed = (allowed_states or labelling_states)(record=record)
         for rows in (first, second, adjudicated, crossed):
             vote = rows.get(pair_id)
             if vote is not None and vote.get("state_sha256") not in allowed:
@@ -339,7 +346,12 @@ def merge_labels(
         "excluded_by_cross_check": stats["excluded"],
         "awaiting_cross_check": stats["awaiting_cross_check"],
         "labels": dict(
-            sorted(Counter(f"{r['stratum']}|{r['label']}" for r in merged).items())
+            sorted(
+                Counter(
+                    f"{r.get('stratum') or r['source']['class']}|{r['label']}"
+                    for r in merged
+                ).items()
+            )
         ),
     }
     return merged, report

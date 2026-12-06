@@ -9,7 +9,7 @@ x-app: &app
       # Empty when the caller does not supply it; released images get the tag's
       # commit from CI.
       REMEMBERSTACK_BUILD_REVISION: ${REMEMBERSTACK_BUILD_REVISION:-}
-  image: ghcr.io/writeitai/remember-stack:0.22.18
+  image: ghcr.io/writeitai/remember-stack:0.22.21
   # Every variable in .env reaches the engine, so any engine setting can be
   # set there. The environment list below adds defaults and the values
   # Compose fixes itself (database URL, object-store endpoint, container port);
@@ -107,7 +107,6 @@ x-app: &app
     REMEMBERSTACK_SUMMARY_MODEL: ${REMEMBERSTACK_SUMMARY_MODEL:-openai/gpt-6-luna}
     REMEMBERSTACK_E2_EXTRACT_MODEL: ${REMEMBERSTACK_E2_EXTRACT_MODEL:-openai/gpt-6-luna}
     REMEMBERSTACK_E3_NORMALIZE_MODEL: ${REMEMBERSTACK_E3_NORMALIZE_MODEL:-openai/gpt-6-luna}
-    REMEMBERSTACK_OBS_SMALL_MODEL: ${REMEMBERSTACK_OBS_SMALL_MODEL:-openai/gpt-6-luna}
     REMEMBERSTACK_P1_EMBEDDING_MODEL: ${REMEMBERSTACK_P1_EMBEDDING_MODEL:-qwen/qwen3-embedding-8b}
     REMEMBERSTACK_FACT_MODEL: ${REMEMBERSTACK_FACT_MODEL:-openai/gpt-6-luna}
     REMEMBERSTACK_FACT_ADJUDICATION_ENGINE: ${REMEMBERSTACK_FACT_ADJUDICATION_ENGINE:-jev}
@@ -146,7 +145,7 @@ services:
     build:
       context: .
       dockerfile: Dockerfile.postgres
-    image: ghcr.io/writeitai/remember-stack-postgres:18-0.22.18
+    image: ghcr.io/writeitai/remember-stack-postgres:18-0.22.21
     command:
       - postgres
       - -c

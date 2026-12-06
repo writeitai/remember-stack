@@ -2,6 +2,7 @@
 
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
+from datetime import timedelta
 from datetime import timezone
 import logging
 from pathlib import Path
@@ -183,6 +184,8 @@ def test_revision_graph_is_one_linear_structural_chain() -> None:
         "p9_69_0090",
         "p9_70_0091",
         "p9_71_0092",
+        "p9_72_0093",
+        "p9_73_0094",
     )
     assert len(script.get_heads()) == 1
 
@@ -211,6 +214,7 @@ def test_revision_graph_is_one_linear_structural_chain() -> None:
         "p9_35_0056_document_metadata.py": 2,
         "p9_38_0059_d140_effective_time.py": 2,
         "p9_54_0075_forget_records.py": 2,
+        "p9_73_0094_document_t0_v2.py": 2,
     }
     assert "bootstrap_deployment" not in migration_source
 
@@ -304,7 +308,7 @@ def test_upgrade_retries_contended_revision_after_autocommit() -> None:
                 reader.rollback()
                 resume.set()
             pending.result(timeout=15)
-        assert _head_revision(database_url=database_url) == "p9_71_0092"
+        assert _head_revision(database_url=database_url) == "p9_73_0094"
     finally:
         logger.removeHandler(notice)
         engine.dispose()
@@ -786,7 +790,7 @@ def test_postgresql_fresh_downgrade_reupgrade_mutation_and_noop_lifecycle() -> N
     head_before_noop = _head_revision(database_url=database_url)
     command.upgrade(config=config, revision="head")
     head_after_noop = _head_revision(database_url=database_url)
-    assert head_before_noop == head_after_noop == "p9_71_0092"
+    assert head_before_noop == head_after_noop == "p9_73_0094"
     assert _inventory(database_url=database_url) == restored_inventory
 
 
@@ -1404,7 +1408,7 @@ def test_fresh_setup_runs_on_a_server_without_sql_pgq() -> None:
             assert graph_catalog_problems(connection=connection) == ()
     finally:
         engine.dispose()
-    assert _head_revision(database_url=database_url) == "p9_71_0092"
+    assert _head_revision(database_url=database_url) == "p9_73_0094"
 
 
 def test_citation_projection_migration_round_trips_graph_metadata() -> None:
@@ -1557,7 +1561,7 @@ def test_d122_refuses_a_populated_store() -> None:
         engine.dispose()
         reset_database(config=config)
         command.upgrade(config=config, revision="head")
-    assert _head_revision(database_url=database_url) == "p9_71_0092"
+    assert _head_revision(database_url=database_url) == "p9_73_0094"
 
 
 def test_d150_refuses_to_drop_staged_originals() -> None:
@@ -1601,7 +1605,7 @@ def test_d150_refuses_to_drop_staged_originals() -> None:
         engine.dispose()
         reset_database(config=config)
         command.upgrade(config=config, revision="head")
-    assert _head_revision(database_url=database_url) == "p9_71_0092"
+    assert _head_revision(database_url=database_url) == "p9_73_0094"
 
 
 _BACKFILL_MIMES = (
@@ -1810,7 +1814,7 @@ def test_d134_backfills_metadata_and_names_for_existing_versions() -> None:
         engine.dispose()
         reset_database(config=config)
         command.upgrade(config=config, revision="head")
-    assert _head_revision(database_url=database_url) == "p9_71_0092"
+    assert _head_revision(database_url=database_url) == "p9_73_0094"
 
 
 def test_d134_own_document_name_span_downgrade_guard() -> None:
@@ -1869,7 +1873,7 @@ def test_d134_own_document_name_span_downgrade_guard() -> None:
         engine.dispose()
         reset_database(config=config)
         command.upgrade(config=config, revision="head")
-    assert _head_revision(database_url=database_url) == "p9_71_0092"
+    assert _head_revision(database_url=database_url) == "p9_73_0094"
 
 
 def test_d138_downgrade_guard_protects_search_only_readings() -> None:
@@ -2004,7 +2008,7 @@ def test_d138_downgrade_guard_protects_search_only_readings() -> None:
         engine.dispose()
         reset_database(config=config)
         command.upgrade(config=config, revision="head")
-    assert _head_revision(database_url=database_url) == "p9_71_0092"
+    assert _head_revision(database_url=database_url) == "p9_73_0094"
 
 
 def test_d159_upgrade_turns_d74_manifests_into_forget_records() -> None:
@@ -2158,7 +2162,7 @@ def test_d159_upgrade_turns_d74_manifests_into_forget_records() -> None:
         engine.dispose()
         reset_database(config=config)
         command.upgrade(config=config, revision="head")
-    assert _head_revision(database_url=database_url) == "p9_71_0092"
+    assert _head_revision(database_url=database_url) == "p9_73_0094"
 
 
 def test_d159_upgrade_guards_a_preparing_named_upload() -> None:
@@ -2243,7 +2247,7 @@ def test_d159_upgrade_guards_a_preparing_named_upload() -> None:
         engine.dispose()
         reset_database(config=config)
         command.upgrade(config=config, revision="head")
-    assert _head_revision(database_url=database_url) == "p9_71_0092"
+    assert _head_revision(database_url=database_url) == "p9_73_0094"
 
 
 _INSERT_D162_SPLIT_CHUNK = text("""
@@ -2520,7 +2524,7 @@ def test_d166_hub_guard_index_builds_online_resumes_and_refuses_offline_sql() ->
         command.upgrade(config=config, revision="head")
     finally:
         engine.dispose()
-    assert _head_revision(database_url=database_url) == "p9_71_0092"
+    assert _head_revision(database_url=database_url) == "p9_73_0094"
 
 
 def test_d166_downgrade_refuses_persisted_identity_work() -> None:
@@ -2626,7 +2630,7 @@ def test_d166_downgrade_refuses_persisted_identity_work() -> None:
         engine.dispose()
         reset_database(config=config)
         command.upgrade(config=config, revision="head")
-    assert _head_revision(database_url=database_url) == "p9_71_0092"
+    assert _head_revision(database_url=database_url) == "p9_73_0094"
 
 
 def test_d166_downgrade_sees_a_request_committed_during_its_lock_wait() -> None:
@@ -2816,8 +2820,8 @@ def test_d166_outcome_log_and_seed_target_downgrade() -> None:
                 ),
                 {"d": deployment_id},
             )
-        command.downgrade(config=config, revision="p9_67_0088")
-        assert _head_revision(database_url=database_url) == "p9_67_0088"
+        command.downgrade(config=config, revision="p9_68_0089")
+        assert _head_revision(database_url=database_url) == "p9_68_0089"
         seeded = _d166_column(
             engine=engine, table="identity_convergence_generations", column="seeded_at"
         )
@@ -2863,12 +2867,12 @@ def test_d166_outcome_indexes_build_online_resume_and_refuse_offline_sql() -> No
     database_url = _database_url()
     config = _alembic_config(database_url=database_url)
     reset_database(config=config)
-    command.upgrade(config=config, revision="p9_70_0091")
+    command.upgrade(config=config, revision="p9_71_0092")
     with pytest.raises(
         RuntimeError,
         match="D166 identity indexes require an online migration.*offline --sql mode",
     ):
-        command.upgrade(config=config, revision="p9_70_0091:p9_71_0092", sql=True)
+        command.upgrade(config=config, revision="p9_71_0092:p9_72_0093", sql=True)
     engine = create_engine(database_url)
     definitions = text(
         "SELECT indexname, indexdef FROM pg_indexes WHERE schemaname = 'public'"
@@ -2933,14 +2937,14 @@ def test_d166_outcome_indexes_build_online_resume_and_refuse_offline_sql() -> No
             RuntimeError,
             match="D166 identity indexes require an online migration.*offline --sql",
         ):
-            command.downgrade(config=config, revision="p9_71_0092:p9_70_0091", sql=True)
-        command.downgrade(config=config, revision="p9_70_0091")
+            command.downgrade(config=config, revision="p9_72_0093:p9_71_0092", sql=True)
+        command.downgrade(config=config, revision="p9_71_0092")
         with engine.connect() as connection:
             assert connection.execute(definitions).all() == []
         command.upgrade(config=config, revision="head")
     finally:
         engine.dispose()
-    assert _head_revision(database_url=database_url) == "p9_71_0092"
+    assert _head_revision(database_url=database_url) == "p9_73_0094"
 
 
 # --- D166 slice 2: transactional revisions (§8.4 schema and migration) --------
@@ -2948,21 +2952,21 @@ def test_d166_outcome_indexes_build_online_resume_and_refuse_offline_sql() -> No
 _D166_SLICE2_REVISIONS = (
     # revision, its down revision, the module, the hot tables it alters
     (
-        "p9_68_0089",
-        "p9_67_0088",
-        "p9_68_0089_identity_verdict_outcomes.py",
-        ("identity_pair_verdicts", "identity_convergence_generations"),
-    ),
-    (
         "p9_69_0090",
         "p9_68_0089",
-        "p9_69_0090_identity_outage_backoffs.py",
-        ("identity_check_requests",),
+        "p9_69_0090_identity_verdict_outcomes.py",
+        ("identity_pair_verdicts", "identity_convergence_generations"),
     ),
     (
         "p9_70_0091",
         "p9_69_0090",
-        "p9_70_0091_identity_review_comments.py",
+        "p9_70_0091_identity_outage_backoffs.py",
+        ("identity_check_requests",),
+    ),
+    (
+        "p9_71_0092",
+        "p9_70_0091",
+        "p9_71_0092_identity_review_comments.py",
         (
             "resolution_exclusions",
             "merge_events",
@@ -2983,7 +2987,7 @@ def _revision_comments(*, module: str) -> dict[str, str | None]:
     """The ``COMMENT ON`` targets a revision sets, with the texts it sets."""
     import importlib.util
 
-    if module.startswith("p9_69_0090"):
+    if module.startswith("p9_70_0091"):
         return {"COLUMN identity_check_requests.outage_backoffs": _D166_OUTAGE_COMMENT}
     spec = importlib.util.spec_from_file_location(
         f"_d166_{module[:-3]}", _VERSIONS / module
@@ -3088,7 +3092,7 @@ def test_d166_slice2_revisions_rewrite_nothing_and_set_their_comments() -> None:
     database_url = _database_url()
     config = _alembic_config(database_url=database_url)
     reset_database(config=config)
-    command.upgrade(config=config, revision="p9_67_0088")
+    command.upgrade(config=config, revision="p9_68_0089")
     engine = create_engine(database_url)
     try:
         _seed_identity_rows(engine=engine, slug="d166-rewrite")
@@ -3132,15 +3136,15 @@ def test_d166_slice2_revisions_rewrite_nothing_and_set_their_comments() -> None:
         engine.dispose()
         reset_database(config=config)
         command.upgrade(config=config, revision="head")
-    assert _head_revision(database_url=database_url) == "p9_71_0092"
+    assert _head_revision(database_url=database_url) == "p9_73_0094"
 
 
 @pytest.mark.parametrize(
     ("revision", "down", "waits_on"),
     [
-        ("p9_68_0089", "p9_67_0088", "identity_pair_verdicts"),
-        ("p9_69_0090", "p9_68_0089", "identity_check_requests"),
-        ("p9_70_0091", "p9_69_0090", None),
+        ("p9_69_0090", "p9_68_0089", "identity_pair_verdicts"),
+        ("p9_70_0091", "p9_69_0090", "identity_check_requests"),
+        ("p9_71_0092", "p9_70_0091", None),
     ],
 )
 def test_d166_slice2_revisions_retry_behind_a_merge_without_deadlock(
@@ -3267,12 +3271,12 @@ def test_d166_slice2_revisions_retry_behind_a_merge_without_deadlock(
 
 
 @pytest.mark.parametrize(
-    ("start", "target"), [("p9_67_0088", "p9_68_0089"), ("p9_68_0089", "p9_67_0088")]
+    ("start", "target"), [("p9_68_0089", "p9_69_0090"), ("p9_69_0090", "p9_68_0089")]
 )
-def test_p9_68_0089_takes_the_generations_table_before_the_verdicts(
+def test_p9_69_0090_takes_the_generations_table_before_the_verdicts(
     start: str, target: str
 ) -> None:
-    """§8.4, §12: both directions of ``p9_68_0089`` lock the generations table
+    """§8.4, §12: both directions of ``p9_69_0090`` lock the generations table
     before the verdicts table, the order inspect reads them in. A reader that
     read the generations table delays the revision, which then holds no
     verdicts lock, so the reader reads the verdicts and commits with no
@@ -3496,3 +3500,207 @@ def test_d166_a_previous_release_worker_keeps_working_on_the_head_schema() -> No
         engine.dispose()
         reset_database(config=config)
         command.upgrade(config=config, revision="head")
+
+
+# --- D167: the document-t0-v2 binding contract (p9_73_0094) -----------------
+
+
+def test_d167_contract_column_shared_upsert_and_explicit_index(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Existing rows read as v1; the trigger and the shared upsert apply the
+    §3.1.2 derivation; ``ix_resdec_explicit`` is valid on every partition, also
+    after an interrupted first build; offline ``--sql`` is refused; the
+    downgrade restores the v1 trigger."""
+    from sqlalchemy.exc import DBAPIError
+
+    database_url = _database_url()
+    config = _alembic_config(database_url=database_url)
+    reset_database(config=config)
+    command.upgrade(config=config, revision="p9_72_0093")
+    with pytest.raises(RuntimeError, match="offline --sql mode"):
+        command.upgrade(config=config, revision="p9_72_0093:p9_73_0094", sql=True)
+    engine = create_engine(database_url)
+    deployment, doc = uuid4(), uuid4()
+    entities = [uuid4() for _ in range(3)]
+    try:
+        with engine.begin() as connection:
+            connection.execute(
+                text(
+                    "INSERT INTO deployments (deployment_id, slug, name, raw_bucket,"
+                    " artifacts_bucket, corpusfs_bucket) VALUES"
+                    " (:d, 'd167', 'D167', 'mem://r', 'mem://a', 'mem://c')"
+                ),
+                {"d": deployment},
+            )
+            connection.execute(
+                text(
+                    "INSERT INTO documents (doc_id, deployment_id, source_kind,"
+                    " source_ref) VALUES (:doc, :d, 'test', 'd167')"
+                ),
+                {"doc": doc, "d": deployment},
+            )
+            for entity in entities:
+                connection.execute(
+                    text(
+                        "INSERT INTO entities (entity_id, deployment_id,"
+                        " canonical_name, normalized_name)"
+                        " VALUES (:e, :d, 'Jan', 'jan')"
+                    ),
+                    {"e": entity, "d": deployment},
+                )
+            connection.execute(
+                text(
+                    "INSERT INTO document_entity_bindings (deployment_id, doc_id,"
+                    " canonical_lemma, entity_id) VALUES (:d, :doc, 'jan', :e)"
+                ),
+                {"d": deployment, "doc": doc, "e": entities[0]},
+            )
+        # A real first run interrupted inside the concurrent leaf builds: a
+        # writer holds the newest partition, so its build waits and times out.
+        with engine.connect() as connection:
+            leaf_name = connection.execute(
+                text(
+                    "SELECT inhrelid::regclass::text FROM pg_inherits"
+                    " WHERE inhparent = 'public.resolution_decisions'::regclass"
+                    " ORDER BY inhrelid DESC LIMIT 1"
+                )
+            ).scalar_one()
+        with engine.begin() as writer:
+            writer.exec_driver_sql(f"LOCK TABLE {leaf_name} IN ROW EXCLUSIVE MODE")
+            monkeypatch.setenv("PGOPTIONS", "-c lock_timeout=200ms")
+            with pytest.raises(DBAPIError):
+                command.upgrade(config=config, revision="head")
+            monkeypatch.delenv("PGOPTIONS")
+        assert _head_revision(database_url=database_url) == "p9_72_0093"
+        with engine.connect() as connection:
+            # nothing but the index build ran, and it stopped part-way
+            assert not connection.execute(
+                text(
+                    "SELECT EXISTS (SELECT 1 FROM information_schema.columns"
+                    " WHERE table_name = 'document_entity_bindings'"
+                    " AND column_name = 'recorded_contract')"
+                )
+            ).scalar_one()
+            assert connection.execute(
+                text(
+                    "SELECT EXISTS (SELECT 1 FROM pg_index i"
+                    " JOIN pg_class c ON c.oid = i.indexrelid"
+                    " WHERE c.relname LIKE 'ix_resdec_explicit_%' AND NOT i.indisvalid)"
+                )
+            ).scalar_one()
+        command.upgrade(config=config, revision="head")  # resumes the build
+        command.upgrade(config=config, revision="head")  # a rerun is a no-op
+        upsert = text(
+            "SELECT upsert_document_entity_binding(:d, :doc, 'jan', :e, :contract,"
+            " CAST(:anchor AS uuid), CAST(:at AS timestamptz))"
+        )
+        row = text(
+            "SELECT recorded_contract, anchor_decision_id FROM document_entity_bindings"
+            " WHERE entity_id = :e"
+        )
+        now = datetime.now(timezone.utc)
+        v1_anchor, v2_anchor = uuid4(), uuid4()
+
+        def apply(
+            entity: UUID, contract: str, anchor: UUID | None, at: datetime | None = None
+        ) -> tuple[str, UUID]:
+            with engine.begin() as connection:
+                connection.execute(
+                    upsert,
+                    {
+                        "d": deployment,
+                        "doc": doc,
+                        "e": entity,
+                        "contract": contract,
+                        "anchor": anchor,
+                        "at": (at or now) if anchor else None,
+                    },
+                )
+                result = connection.execute(row, {"e": entity}).one()
+            return str(result[0]), result[1]
+
+        assert apply(entities[0], "document-t0-v1", v1_anchor) == (
+            "document-t0-v1",
+            v1_anchor,
+        )
+        # a rise from v1 clears the v1 anchor; a v2 anchor replaces any anchor
+        assert apply(entities[0], "explicit", None) == ("explicit", None)
+        assert apply(entities[0], "document-t0-v2", v2_anchor) == (
+            "explicit",
+            v2_anchor,
+        )
+        # an explicit write keeps a v2 anchor; a v1 anchor never touches it
+        assert apply(entities[0], "explicit", None) == ("explicit", v2_anchor)
+        assert apply(entities[0], "document-t0-v1", v1_anchor) == (
+            "explicit",
+            v2_anchor,
+        )
+        assert apply(entities[1], "document-t0-v2", v2_anchor) == (
+            "document-t0-v2",
+            v2_anchor,
+        )
+        # an older v2 anchor committing later never displaces a newer one
+        older = uuid4()
+        assert apply(
+            entities[1], "document-t0-v2", older, now - timedelta(seconds=1)
+        ) == ("document-t0-v2", v2_anchor)
+        with pytest.raises(Exception, match="unknown document binding contract"):
+            apply(entities[2], "document-t0-v3", None)
+
+        with engine.connect() as connection:
+            leaves, valid_leaves, parent_valid = connection.execute(
+                text(
+                    "SELECT (SELECT count(*) FROM pg_inherits"
+                    "        WHERE inhparent = 'public.resolution_decisions'::regclass),"
+                    " (SELECT count(*) FROM pg_inherits attached"
+                    "  JOIN pg_index leaf ON leaf.indexrelid = attached.inhrelid"
+                    "  WHERE attached.inhparent = 'public.ix_resdec_explicit'::regclass"
+                    "    AND leaf.indisvalid),"
+                    " (SELECT indisvalid FROM pg_index"
+                    "  WHERE indexrelid = 'public.ix_resdec_explicit'::regclass)"
+                )
+            ).one()
+            definition = connection.execute(
+                text("SELECT pg_get_indexdef('public.ix_resdec_explicit'::regclass)")
+            ).scalar_one()
+        assert leaves > 0 and valid_leaves == leaves and parent_valid is True
+        assert definition == (
+            "CREATE INDEX ix_resdec_explicit ON ONLY public.resolution_decisions"
+            " USING btree (deployment_id, decided_at, decision_id)"
+            " WHERE (decided_by = 'human'::decision_actor)"
+        )
+
+        with pytest.raises(RuntimeError, match="online downgrade"):
+            command.downgrade(config=config, revision="p9_73_0094:p9_72_0093", sql=True)
+        command.downgrade(config=config, revision="p9_72_0093")
+        with engine.connect() as connection:
+            assert (
+                connection.execute(
+                    text(
+                        "SELECT count(*) FROM information_schema.columns"
+                        " WHERE table_name = 'document_entity_bindings'"
+                        " AND column_name = 'recorded_contract'"
+                    )
+                ).scalar_one()
+                == 0
+            )
+            assert (
+                connection.execute(
+                    text("SELECT to_regclass('public.ix_resdec_explicit')")
+                ).scalar_one()
+                is None
+            )
+            assert (
+                "document-t0-v1"
+                in connection.execute(
+                    text(
+                        "SELECT prosrc FROM pg_proc"
+                        " WHERE proname = 'maintain_document_entity_binding'"
+                    )
+                ).scalar_one()
+            )
+        command.upgrade(config=config, revision="head")
+    finally:
+        engine.dispose()
+    assert _head_revision(database_url=database_url) == "p9_73_0094"

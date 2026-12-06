@@ -48,6 +48,7 @@ _PIPELINE_STAGE_VALUES = (
     "publish_corpus",
     "reconcile_corpus",
     "converge_identities",
+    "discard_object",
 )
 
 

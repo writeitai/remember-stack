@@ -78,6 +78,8 @@ def reset_database(*, config: Config) -> None:
                     "p9_69_0090",
                     "p9_70_0091",
                     "p9_71_0092",
+                    "p9_72_0093",
+                    "p9_73_0094",
                 }
                 or connection.execute(
                     text("SELECT to_regclass('public.fact_applications') IS NOT NULL")

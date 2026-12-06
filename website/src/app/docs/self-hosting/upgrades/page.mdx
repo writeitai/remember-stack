@@ -30,7 +30,13 @@ The `setup` service runs before the API and workers every time you run
 
 1. applies every database migration the new release brings
    (`alembic upgrade head`);
-2. checks that the deployment id, slug and name still match the database;
+2. checks that the deployment id, slug and name still match the database,
+   and brings the deployment's document-local name bindings to the current
+   contract (`document_binding_generation` `document-t0-v2`). An existing
+   deployment's reviewer-confirmed bindings are carried over; within a
+   document, only names decided by the current recognition are reused. If
+   this step fails, `setup` logs `document_binding_rebuild_failed` and exits
+   with an error, so no worker starts; the next `setup` resumes it;
 3. installs any assured operations and example saved queries the release adds;
 4. checks that the embedding model still matches the stored vectors, then
    re-publishes the search channels, rebuilding entity profile vectors
@@ -41,8 +47,9 @@ The `setup` service runs before the API and workers every time you run
    settings generation changed, queues every entity for one check
    ([settings generations](/docs/self-hosting/operating#settings-generations)).
 
-Like the API and the workers, `setup` refuses to start when identity
-convergence could not reach Jev through the deployment's System One route,
+Like the API and the workers, `setup` refuses to start when entity
+recognition or identity convergence could not reach Jev through the
+deployment's System One route,
 whatever the fact engine
 ([the checks](/docs/self-hosting/operating#the-engine-checks-the-route-at-start)).
 
@@ -101,7 +108,9 @@ documents again. Keep your source files for this reason. See
     slug and name as they are.
 
 4. **Stop the old processes**, so no old worker runs against a database
-   that is being migrated. When moving to blockizer `07c`, follow the
+   that is being migrated. When moving to conservative recognition, first
+   follow the [recognition cutover](#conservative-recognition-cutover).
+   When moving to blockizer `07c`, follow the
    [blockizer cutover](#blockizer-07c-cutover). When enabling
    hosted chunk splitting, also follow the
    [splitting cutover](#hosted-chunk-splitting-cutover).
@@ -214,7 +223,10 @@ pairs without review. Two things change on the upgrade:
   pinned release, so each nominated pair is asked again: one Jev call per
   pair, two with `REMEMBERSTACK_IDENTITY_ASK_BOTH_ORDERS`. If
   `REMEMBERSTACK_TYPESAFE_MODEL` was already `jev-1.14`, the earlier verdicts
-  are reused and the re-check makes no Jev call. See
+  are reused, except that a pair shown linking facts (relations between the two
+  entities) is asked once more, because those facts are now part of the
+  state a verdict is reused for. Turning on
+  `REMEMBERSTACK_IDENTITY_ASK_BOTH_ORDERS` later re-asks every pair once. See
   `REMEMBERSTACK_IDENTITY_JEV_RELEASE` in the
   [configuration reference](/docs/reference/configuration#identity-convergence).
 
@@ -232,6 +244,82 @@ of at least 0.80 in both orders are merged, unless a guard stops them; facts
 from both sides stay visible under the survivor. To keep the dry run, set
 `REMEMBERSTACK_IDENTITY_AUTO_MERGE_ENABLED=false` before the upgrade. See
 [merges and reversibility](/docs/concepts/entities#merges-and-reversibility).
+
+### Conservative recognition cutover
+
+The release that brings conservative recognition (resolver
+`resolver-2026.12a`, document bindings `document-t0-v2`) cannot run beside
+the previous release, and you cannot roll back to the previous release
+afterwards. It identifies each name it recognizes in a way the previous release
+did not, so it cannot find a recognition the previous release made halfway
+through a claim, and would recognize that name again, possibly as a second
+entity. Let the previous release finish all its work first:
+
+1. **Stop every producer.** Stop the API (`docker compose stop api`), run
+   no ingestion or lifecycle command (archive, unarchive, version removal,
+   forget), and start no reconciliation or identity convergence run.
+2. **Drain the work.** Keep the previous release's workers running until
+   this query returns no `pending`, `running` or `failed` row (`failed` is
+   an item waiting to retry):
+
+    ```bash
+    docker compose exec -T postgres sh -c 'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB"' <<'SQL'
+    SELECT stage, status, count(*) FROM processing_state
+    WHERE status IN ('pending', 'running', 'failed', 'dead_letter')
+      AND NOT (stage = 'reconcile_corpus' AND status = 'pending')
+      AND NOT (stage = 'convert' AND status = 'pending'
+               AND defer_reason::text = 'no_route')
+    GROUP BY stage, status ORDER BY stage, status;
+    SQL
+    ```
+
+    The query leaves out two kinds of waiting work that takes no part in
+    recognition and that the new release runs:
+
+    - the pending corpus verification: each verification books the next one
+      before it finishes, so one is always waiting;
+    - a conversion of a format this deployment has no converter for: it
+      waits, unconverted, until a converter is registered, so no worker takes
+      it and draining cannot finish it.
+
+3. **Replay every dead-lettered `normalize_relations` item.** List them all
+   (the `ops inspect` report shows only a sample):
+
+    ```bash
+    docker compose exec -T postgres sh -c 'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB"' <<'SQL'
+    SELECT processing_id, attempts, last_error FROM processing_state
+    WHERE stage = 'normalize_relations' AND status = 'dead_letter';
+    SQL
+    ```
+
+    Replay each one in a worker container, then drain again as in step 2:
+
+    ```bash
+    DEPLOYMENT_ID=$(grep '^REMEMBERSTACK_SELFHOST_DEPLOYMENT_ID=' .env | cut -d= -f2)
+    docker compose exec -T worker-llm \
+      remember ops replay PROCESSING_ID --deployment "$DEPLOYMENT_ID"
+    ```
+
+    Fix the cause of an item that dead-letters again and replay it. Do not
+    continue while any `normalize_relations` item is dead-lettered.
+4. **Stop the previous release's workers and check once more**, with
+   PostgreSQL still running:
+
+    ```bash
+    docker compose stop worker-convert worker-llm
+    ```
+
+    Run the query of step 2 again. No `normalize_relations` row may be left
+    `pending`, `running`, `failed` or `dead_letter`; if one is, start the
+    workers again and go back to step 2. Then go on with step 4 of the
+    upgrade.
+
+The new release's `setup` then carries the reviewer-confirmed bindings over
+and switches the deployment to `document-t0-v2`. If that fails, `setup` logs
+`document_binding_rebuild_failed` and exits with an error, so the new
+workers do not start: without the switch, each repeat of a new name in a
+document would create another entity. Fix the cause and run
+`docker compose up -d --wait` again; `setup` resumes where it stopped.
 
 ## Several deployments on one PostgreSQL server
 

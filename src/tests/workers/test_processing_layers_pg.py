@@ -105,7 +105,8 @@ from rememberstack.workers.p1 import P1_EMBED_CLAIMS_VERSION
 from rememberstack.workers.reconcile import RECONCILE_CLAIMS_VERSION
 from rememberstack.workers.reconcile import RECONCILE_VERSION
 from tests.database_reset import reset_database
-from tests.t4_test_doubles import match_first_t4_candidate
+from tests.t4_test_doubles import matching_systemone
+from tests.t4_test_doubles import T4_WIRE_MODEL
 from tests.workers.e3_test_doubles import same_fact_application_answer
 
 _ROOT = Path(__file__).resolve().parents[3]
@@ -174,6 +175,17 @@ def _route(prompt: str, type_name: str) -> dict[str, object]:
                 }
             ]
         }
+    if type_name == "NormalizationResponse" and _ANCHOR_SENTENCE in prompt:
+        return {
+            "relations": [],
+            "observations": [
+                {"subject": {"name": "Alice Novak"}, "statement": _ANCHOR_SENTENCE},
+                {
+                    "subject": {"name": "Acme"},
+                    "statement": "Acme has a platform team led by Alice Novak.",
+                },
+            ],
+        }
     if type_name == "NormalizationResponse":
         return {
             "relations": [
@@ -196,8 +208,6 @@ def _route(prompt: str, type_name: str) -> dict[str, object]:
     if type_name == "PromptFactDecision":
         # Every fixture relation is the same fact: join the first candidate.
         return {"target": "F1", "confidence": 0.9, "rationale": "Same fact."}
-    if type_name == "T4Selection":
-        return match_first_t4_candidate(prompt, type_name)
     raise AssertionError(f"unexpected response type {type_name}")
 
 
@@ -301,6 +311,7 @@ class _LayerRig:
                 type_name == "NormalizationResponse"
                 and self.fact_sentence is not None
                 and self.fact_sentence not in prompt
+                and _ANCHOR_SENTENCE not in prompt
             ):
                 return {"relations": [], "observations": []}
             return _route(prompt, type_name)
@@ -396,7 +407,8 @@ class _LayerRig:
                     model_provider=self.provider,
                     config=ResolverConfig(resolver_version=RESOLVER_VERSION),
                     embedding_model="qwen/qwen3-embedding-8b",
-                    small_model="openai/gpt-5.6-luna",
+                    systemone=matching_systemone(),
+                    wire_model=T4_WIRE_MODEL,
                 ),
                 facts=FactCatalog(engine=engine),
                 observation_adjudicator=adjudicator,
@@ -2728,6 +2740,8 @@ def test_setup_does_not_sweep_the_gaps_of_disabled_layers(
 # --- D143 review r2 F1: connector cycles and deferred layer entry -----------
 
 _FACT_SENTENCE = "Alice Novak works for Acme."
+_ANCHOR_SENTENCE = "Alice Novak leads the Acme platform team."
+"""Profile evidence for both names in a lineage of its own (D167)."""
 _FILLER_SENTENCE = "The office plants are thriving this month."
 
 
@@ -2975,6 +2989,22 @@ def test_a_deferred_claims_boundary_holds_its_cycle(rig: _LayerRig) -> None:
     assert _cycle(rig, cycle_id=cycle)["layers_reopened_at"] is None
 
 
+def _anchor_identities(rig: _LayerRig) -> None:
+    """D167 §3.1: a name alone never matches across documents, so the moved
+    fact keeps its entities only if they carry profile evidence that the move
+    leaves standing. An upload outside the watched source gives Alice Novak
+    and Acme that evidence; each later mention is recognized by one Jev call."""
+    rig.ingestor.ingest(
+        deployment_id=_DEPLOYMENT_ID,
+        upload=DocumentUpload(
+            filename="anchor.md",
+            mime="text/markdown",
+            content=f"{_ANCHOR_SENTENCE}\n".encode(),
+        ),
+    )
+    rig.drain()
+
+
 def _cross_lineage_move(
     rig: _LayerRig, *, initially_configured: bool = True
 ) -> tuple[UUID, IngestedVersion, IngestedVersion]:
@@ -2988,6 +3018,7 @@ def _cross_lineage_move(
     rig.fact_sentence = _FACT_SENTENCE
     if initially_configured:
         rig.configure_all_on()
+    _anchor_identities(rig)
     c0 = _open_cycle(rig)
     for source_ref, sentence in (
         ("notes/move-a.md", _FACT_SENTENCE),

@@ -1020,9 +1020,9 @@ def _unarchive_on(
 ) -> tuple[int, tuple[UUID, ...], tuple[UUID, ...], int, UUID | None]:
     """The unarchive transaction; returns counts, touched facts and its run id.
 
-    Clears the archive marks, makes current again the testimony the archive
-    ended, recounts, reopens the facts the rule allows, rebuilds the T4
-    anchors from live testimony, and repeats every reconcile the archive may
+    Clears the archive marks (which rebuilds the T4 anchors from live
+    testimony), makes current again the testimony the archive ended,
+    recounts, reopens the facts the rule allows, and repeats every reconcile the archive may
     have cut short (completed work is reused, D56).
     """
     take_layer_fence_on(connection=connection, deployment_id=deployment_id)
@@ -1088,7 +1088,6 @@ def _unarchive_on(
         observation_ids=observation_ids,
         reconciliation_id=run_id,
     )
-    catalog.rebuild_live_document_bindings(deployment_id=deployment_id, doc_id=doc_id)
     catalog.emit_evidence_changed(
         deployment_id=deployment_id,
         delta=ReconciliationDelta(

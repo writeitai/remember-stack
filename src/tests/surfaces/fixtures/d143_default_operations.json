@@ -973,7 +973,7 @@
         "version": null
       }
     },
-    "document_binding_generation": "document-t0-v1",
+    "document_binding_generation": "document-t0-v2",
     "model_bindings": {},
     "ready": false,
     "versions": [
