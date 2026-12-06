@@ -8,19 +8,19 @@ export const metadata = {
 <AppliesTo products={["remember.dev"]} />
 
 There is no monthly fee. Use prepaid Credits to pay for AI work and retained storage. Your
-organisation's Projects share one balance. See <a href="/pricing">the price list</a>
-for current prices and promotions in EUR or USD.
+organisation's Projects share one balance, with no separate Project fee.
 
 ## Fund your organisation and set up a Project
 
-An eligible organisation can receive start Credits once when its owner saves
-a card. Each card can qualify once. Saving the card is free and does not
-enable auto top-up. If your balance runs out, processing pauses and you can
-buy more Credits with the saved card.
+An eligible organisation can receive USD 2 in start Credits (or the EUR
+equivalent) once after its owner saves a card. Each card can qualify once.
+Saving the card is free. Auto top-up stays off unless you enable it. If your
+balance runs out, processing pauses and you can buy more Credits.
 
 To buy Credits, open **Billing** as an owner. Choose an amount and say whether
-the purchase is for personal or business use. The top-up fee has a percentage
-and a fixed amount. You pay it on every purchase, including auto top-up.
+the purchase is for personal or business use. The minimum purchase is 5 Credits
+(USD 5 or EUR 5 before fees and tax). Every purchase, including auto top-up,
+has a fee of 5% of the purchase amount plus USD 0.30 or EUR 0.30, before tax.
 Review the Credits amount, the fee, any applicable tax and the total
 before confirming in Checkout or with a saved card. One purchased Credit
 corresponds to one unit of the organisation's currency before the fee and
@@ -39,11 +39,9 @@ can start. See [Organisations, projects and members](/docs/cloud/organisations-a
 ## AI work
 
 For successful processing and reads, multiply the recorded provider cost in
-USD by the markup multiplier and the USD-to-Credits conversion for that
-charge. See <a href="/pricing">the price list</a> for the current multiplier.
-There is no per-source or per-page minimum. EUR processing uses the Czech
-National Bank fixing pinned to the processing rate. The read rate lists its
-own conversion.
+USD by 1.30 and apply the USD-to-Credits conversion for that charge. There is
+no per-source or per-page minimum. In EUR, the conversion uses the Czech
+National Bank fixing pinned to the rate.
 
 - **Processing.** A successfully processed source version is charged once
   for its measured provider costs, including any OCR, embedding and other
@@ -54,6 +52,7 @@ own conversion.
   Failed processing carries no processing charge. Sending the same unchanged
   source again creates no new version to charge. Files kept as unread cards
   count toward storage. See [Limits](/docs/cloud/limits#ingest).
+
 ### Reads
 
 A read is charged for its reported provider costs, including embeddings and
@@ -65,7 +64,8 @@ read. The balance and spending limits still govern memory access.
 
 The first GiB of storage across the organisation is free until its first
 paid purchase. After that purchase, the storage rate applies to the measured
-data going forward. Mounting a Project's files with mountable.io is free.
+data going forward. Storage costs USD 3.60 or EUR 3 per GiB-month. Mounting a
+Project's files with mountable.io is free.
 
 We use verified daily storage measurements of the Project data, including
 its database, indexes, retained source files and derived artifacts. The
@@ -95,9 +95,8 @@ See [unused Credit refunds](/docs/cloud/leaving#unused-credit).
 
 ## Read rates over HTTP
 
-The <a href="/pricing">price list</a> reads the same public endpoint you can query by
-currency. Set `REMEMBER_ORIGIN` to the HTTPS origin of your console. In
-Sandbox, use `https://sandbox.remember.dev`.
+You can query published rates by currency. Set `REMEMBER_ORIGIN` to the HTTPS
+origin of your console. In Sandbox, use `https://sandbox.remember.dev`.
 
 ```bash
 curl --silent --show-error --fail-with-body "$REMEMBER_ORIGIN/app/api/v1/pricing/rates?currency=eur"
