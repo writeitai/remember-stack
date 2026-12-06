@@ -1,5 +1,5 @@
 {
-  "pythonVersion": "0.22.19",
+  "pythonVersion": "0.22.20",
   "actions": [
     {"name": "help", "flags": ["-h", "--help"], "mode": "help", "help": "show this help message and exit"},
     {"name": "json", "flags": ["--json"], "mode": "constant", "constant": true, "help": "emit machine-readable results and errors"},
