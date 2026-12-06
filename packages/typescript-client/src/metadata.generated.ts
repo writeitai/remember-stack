@@ -1,6 +1,6 @@
 /* Generated from Python; regenerate with npm run generate. */
 export default {
-  "openapiHash": "c95e524cb029cabc2aa21456baabc51d75d3d246a307eca40d6e481287fe2dce",
+  "openapiHash": "b04514acd578344915e454ad2a72fd407d8f10293c07eb53830ab96dbb6b2e70",
   "publishedBaseline": {
     "revision": "dd0c78015099cdd84ab5f3501744d6e225125989",
     "version": "0.17.2"
