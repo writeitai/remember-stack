@@ -4197,6 +4197,10 @@ Does not amend D43 ladder semantics, `hub_top_k`, or claim-normalize fan-out.
 
 ## D91. Request-path provider spend is a sibling ledger; export is a pull union
 
+> **Amended by [D168](#d168-request-path-receipts-are-written-after-the-read-releases-its-session) (2026-12-01).**
+> A receipt recorded while the request holds a database session is written
+> after that session is released, in its own short transaction as before.
+
 > **Amended by [D149](#d149-reuse-query-embeddings-within-a-request-prune-unrequested-fact-statistics) (2026-11-06).**
 > Repeated identical query embeddings are replaced by request-local reuse;
 > the provider-call ordinal is synchronized in request work. The ledger,
@@ -8159,6 +8163,10 @@ lists the attributes; the observability docs describe them.
 
 ## D149. Reuse query embeddings within a request; prune unrequested fact statistics
 
+**D168 amendment (2026-12-01).** A receipt held until its read releases its
+session has not failed when its vector is cached; if it then cannot be
+recorded, the release fails the request, so no returned answer used it.
+
 **D153 amendment (2026-11-12).** Shared statement-local coverage/endpoint
 eligibility and constrained decision/mention/chunk provenance replace repeated
 per-candidate entity-authority expansion. D153 specifies both entity-driven
@@ -9587,6 +9595,55 @@ match anchors replay and its `document-t0-v1` contract; D99's automatic
 D95's candidate-only global T0, conservative T3, D99/D151 snapshot, unlocked
 provider and commit checks, D102's binding lifecycle (conflicts, archive,
 forget, rebuild), D20 registry self-containment and D126's System One routing.
+
+## D168. Request-path receipts are written after the read releases its session
+
+**Status:** accepted 2026-12-01, binding when merged.
+**Date:** 2026-12-01.
+**Amends:** D91 (when a request-path receipt is written); D149 (a held
+receipt's failure is found after its vector was cached).
+
+**Context.** Interactive reads embed the query inside the read session they
+already hold: the operation's read-only retrieval snapshot (D142 §8.2), or the
+SQL sandbox's query-role transaction. D91 then wrote the cost receipt in its
+own short transaction on the spine engine, so each such read held two
+database sessions at once. A host that gives each database a small, fixed
+session budget (the managed cloud gives each Project ten through PgBouncer)
+can be stalled by a handful of concurrent semantic reads, each holding its
+snapshot and waiting for a session to write its receipt.
+
+**Decision.** Every session holder on the read path (the bounded retrieval
+pool's connections, which carry every snapshot, and the sandbox's
+transaction) wraps its session in `receipts_after_release()`. Receipts
+recorded inside it are prepared at the provider call and written in their
+own short transactions after the outermost holder has released its session.
+D91's persist and fail-closed rules are unchanged: every held receipt is
+attempted, and one that can be neither written nor marked lost fails the
+request with `surface_cost_unrecorded`. Inside an operation, the layer gate
+(D143 §7.2) and the archived-document marks (D159) read the operation's own
+snapshot instead of opening another session, and the facts operation checks
+its layer before it opens its snapshot.
+
+**Alternatives.** Writing the receipt on the held session: a snapshot is
+read-only and can roll back, and D91 forbids piggy-backing an interactive
+transaction. Embedding before the snapshot opens: D142 fixes the snapshot's
+instant before provider work, and embeddings are requested deep inside
+coverage loops. Buffering every receipt until the request scope ends: setup
+and archive scopes run long profile backfills whose receipts would then wait
+for the whole run.
+
+**Consequences.** Interactive retrieval reads (search, nomination, lookup,
+resolve, the context operations, graph) hold one spine session at a time,
+proven by a test that runs each of them over one-session pools and checks that
+every answer is a real answer. The SQL sandbox keeps its two sessions by
+contract (its query-role transaction and the P1 snapshot that imports it,
+D142 §8.2); its cost receipts no longer add a third.
+Receipts carry a later `occurred_at`; a process that dies before the release
+loses that read's receipts without a `persist_failures` signal, within the
+operation's database deadline. Worker paths (D67) and profile refreshes in
+clustering, review and E3 are outside this decision.
+
+**Design.** [request_path_metering_and_cost_export_design.md §4.1 step 0](plan/designs/request_path_metering_and_cost_export_design.md#41-recorder).
 
 ## D169. Ship the TypeScript CLI in the npm SDK
 
