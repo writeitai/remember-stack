@@ -242,9 +242,10 @@ too), dead-letters the item with the item's one ERROR, instead of a WARNING a mi
 (owner decision, 2026-12-06). A dead-lettered item keeps its key: §6.4's forget sweeps purge it as
 they do every unfinished item, and an operator can replay it once the store is fixed. Every recording inserts a new item (its component
 version carries a fresh ID, so a key discarded again after an earlier item finished is deleted
-again) and supersedes an item for the same key still waiting to run (marks it succeeded with its key
-cleared), so at most one item waits per key, and a forget that read the old item cannot finish the
-new one. The new item keeps the superseded one's outage backoff, and records an unknown hash when
+again) and supersedes an item for the same key still waiting to run or dead-lettered (marks it
+succeeded with its key cleared), so at most one item waits per key however often a host re-records
+it (a hosted sweep of stale uploads does, hourly), and a forget that read the old item cannot finish
+the new one. The new item keeps the superseded one's outage backoff, and records an unknown hash when
 their hashes differ, so a forget of either content still finds the key. The stage is served by the `llm` worker class with the other unlaned stages. An expand-only
 migration (D160) adds the stage and target labels and builds, concurrently (D161), a partial index of
 unfinished items by deployment and content hash and an index of `content_objects` by deployment and

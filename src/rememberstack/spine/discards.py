@@ -105,9 +105,10 @@ def record_discard_on(
     """Record a new discard item for ``key`` unless a content keeps it.
 
     Returns whether an item was recorded. An item for this exact key that is
-    still waiting to run is superseded (marked succeeded, its key cleared),
-    so at most one waits per key, and a forget that read the old item and
-    finishes it by ID cannot finish the new one. The new item keeps what the
+    still waiting to run, or was dead-lettered, is superseded (marked
+    succeeded, its key cleared), so at most one unfinished item that is not
+    running holds a key however often a host re-records it, and a forget that
+    read the old item and finishes it by ID cannot finish the new one. The new item keeps what the
     superseded one promised: an unknown hash when their hashes differ (every
     forget still finds the key), and its outage backoff. The caller's
     transaction commits it; the item is woken when it is due.
@@ -221,7 +222,7 @@ _SUPERSEDE = text(
         last_error = NULL, defer_reason = NULL, lease_until = NULL
     WHERE target_kind = 'raw_object' AND target_id = :target_id
       AND deployment_id = :deployment_id AND stage = 'discard_object'
-      AND status IN ('pending', 'failed') AND payload->>'key' = :key
+      AND status IN ('pending', 'failed', 'dead_letter') AND payload->>'key' = :key
     RETURNING content_hash,
               CASE WHEN not_before > now() THEN not_before END AS not_before
     """

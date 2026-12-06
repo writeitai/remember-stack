@@ -625,7 +625,8 @@ def test_a_refused_discard_dead_letters_and_a_forget_still_purges_it(
     """D165: a permanent delete failure dead-letters on the third attempt.
 
     It is not retried for weeks. The dead-lettered item keeps its key and
-    records only exception classes, and a forget still purges its bytes.
+    records only exception classes; recording the key again supersedes it,
+    and a forget still purges the bytes.
     """
     seeded = rig.watched(_A)
     abandoned = ObjectKey("uploads/abandoned-plan-0000000002")
@@ -669,11 +670,24 @@ def test_a_refused_discard_dead_letters_and_a_forget_still_purges_it(
     assert last_error == 'NonRetryableHandlerError: {"cause_type": "ClientError"}'
     assert rig.raw.read_bytes(key=abandoned) == _B
 
+    # A host that re-records the key (the hosted hourly sweep of stale uploads)
+    # supersedes the dead-lettered item instead of adding one more per pass.
+    for _ in range(2):
+        assert rig.ingestor.discard_unregistered(
+            deployment_id=_DEPLOYMENT_ID, key=abandoned
+        )
+    defer_discards(engine=rig.engine)
+    assert discard_items(engine=rig.engine) == [
+        ("succeeded", "", None),
+        ("succeeded", "", None),
+        ("pending", "", abandoned.root),
+    ]
+
     rig.forget(seeded.doc_id)
     rig.settle()
     with pytest.raises(FileNotFoundError):
         rig.raw.read_bytes(key=abandoned)
-    assert discard_items(engine=rig.engine) == [("succeeded", "", None)]
+    assert discard_items(engine=rig.engine) == [("succeeded", "", None)] * 3
 
 
 @pytest.mark.parametrize("transient", [False, True], ids=["permanent", "transient"])
