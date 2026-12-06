@@ -276,6 +276,7 @@ your key and return the issuer's JSON fields. [Account API](/docs/reference/clou
 | `get_project(project_id=…)` | A project's details, cap and deployment. |
 | `create_project(name=…, monthly_subcap_credits=None, idempotency_key=None)` | The new project under `project`. |
 | `set_project_spend_cap(project_id=…, monthly_subcap_credits=…)` | The updated project. Pass a decimal string to set the cap or `None` to clear it. |
+| `request_project_provisioning(project_id=…, idempotency_key=None)` | Wallet-funded setup receipt with `request_id` and `deployment_id`. |
 | `list_keys()` | Visible key metadata. |
 | `create_key(name=…, projects=None, permissions=None, default_project_id=None, lifetime_days=None)` | The new key's metadata and its one-time `key` secret. |
 | `revoke_key(key_id=…)` | Metadata for the revoked key. Its descendants are revoked too. |
@@ -311,11 +312,11 @@ valid bearer key. The CLI reference explains
 [mount ticket handling](/docs/reference/cli#remember-mount-sessions).
 Typed account response dictionaries are available from `remember.account_types`.
 
-The client generates an idempotency key for `create_project` unless you
-supply one. Reuse the same key on retry. An organisation owner funds the
-shared Credits wallet under **Billing** and requests deployment separately
-under **Projects**. Older clients still expose `start_activation_checkout` for
-the previous paid Project activation endpoint.
+The client generates an idempotency key for `create_project` and
+`request_project_provisioning` unless you supply one. Use a distinct key for
+each operation and reuse it on retry. An organisation owner can add Credits
+under **Billing** to cover setup. Call `get_project` to check readiness
+after receiving the setup receipt.
 
 ```python
 from remember import Client

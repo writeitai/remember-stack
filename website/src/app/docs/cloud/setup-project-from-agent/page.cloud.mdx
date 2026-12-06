@@ -25,9 +25,8 @@ or substitute `uvx remember` for `remember`. Both accept the same flags.
 
 Use the [Quickstart](/docs/start/quickstart) to initialise the SDK client.
 For curl, set `REMEMBER_API_KEY` to an organisation-wide key with the
-permissions below and set `ORG_ID` to its organisation ID. Generate a new
-UUID in `IDEMPOTENCY_KEY` for each create attempt and reuse
-it when retrying that same request.
+permissions below and set `ORG_ID` to its organisation ID. In each example,
+set `CREATE_KEY` to a new UUID and keep it to retry the same create request.
 
 ```bash
 remember login
@@ -44,7 +43,8 @@ Both switches are required when creating a project with a cap.
 <ClientTab client="cli">
 
 ```bash
-remember projects create --json --name "Billing migration" --monthly-cap 25.00
+remember projects create --json --name "Billing migration" \
+  --monthly-cap 25.00 --idempotency-key "$CREATE_KEY"
 ```
 
 </ClientTab>
@@ -53,7 +53,9 @@ remember projects create --json --name "Billing migration" --monthly-cap 25.00
 
 ```python
 result = client.account.create_project(
-    name="Billing migration", monthly_subcap_credits="25.00"
+    name="Billing migration",
+    monthly_subcap_credits="25.00",
+    idempotency_key="CREATE_KEY",
 )
 print(result["project"])
 ```
@@ -66,6 +68,7 @@ print(result["project"])
 const result = await client.account.createProject({
   name: 'Billing migration',
   monthlySubcapCredits: '25.00',
+  idempotencyKey: 'CREATE_KEY',
 });
 console.log(result.project);
 ```
@@ -77,7 +80,7 @@ console.log(result.project);
 ```bash
 curl -fsS "https://remember.dev/app/api/v1/orgs/$ORG_ID/projects" \
   -H "Authorization: Bearer $REMEMBER_API_KEY" \
-  -H "Idempotency-Key: $IDEMPOTENCY_KEY" \
+  -H "Idempotency-Key: $CREATE_KEY" \
   -H 'Content-Type: application/json' \
   -d '{"name": "Billing migration", "monthly_subcap_credits": "25.00"}'
 ```
@@ -88,17 +91,20 @@ curl -fsS "https://remember.dev/app/api/v1/orgs/$ORG_ID/projects" \
 
 The response identifies the new project. Use its ID as `PROJECT_ID` below.
 
-## Check the deployment
+## Request setup and check the deployment
 
-Ask an organisation owner to open the project under **Projects** and
-request setup. The owner can add Credits under **Billing** if needed.
-Use `show` to check the deployment as it comes online.
+Wallet-funded setup requires an owner credential that covers the Project and
+has the **Create Projects** agent permission. The organisation owner can
+add Credits under **Billing** if needed. Set `SETUP_KEY` to a new UUID and
+keep it to retry this setup request. The setup receipt contains a request ID
+and deployment ID. Check Project detail until the deployment is active.
 
 <ClientTabs>
 
 <ClientTab client="cli">
 
 ```bash
+remember projects provision "$PROJECT_ID" --idempotency-key "$SETUP_KEY"
 remember projects show "$PROJECT_ID"
 ```
 
@@ -107,6 +113,10 @@ remember projects show "$PROJECT_ID"
 <ClientTab client="python">
 
 ```python
+receipt = client.account.request_project_provisioning(
+    project_id="PROJECT_ID", idempotency_key="SETUP_KEY"
+)
+print(receipt)
 print(client.account.get_project(project_id="PROJECT_ID"))
 ```
 
@@ -115,6 +125,11 @@ print(client.account.get_project(project_id="PROJECT_ID"))
 <ClientTab client="typescript">
 
 ```typescript
+const receipt = await client.account.requestProjectProvisioning({
+  projectId: 'PROJECT_ID',
+  idempotencyKey: 'SETUP_KEY',
+});
+console.log(receipt);
 console.log(await client.account.getProject({ projectId: 'PROJECT_ID' }));
 ```
 
@@ -123,6 +138,9 @@ console.log(await client.account.getProject({ projectId: 'PROJECT_ID' }));
 <ClientTab client="curl">
 
 ```bash
+curl -fsS -X POST "https://remember.dev/app/api/v1/orgs/$ORG_ID/projects/$PROJECT_ID/provision" \
+  -H "Authorization: Bearer $REMEMBER_API_KEY" \
+  -H "Idempotency-Key: $SETUP_KEY"
 curl -fsS "https://remember.dev/app/api/v1/orgs/$ORG_ID/projects/$PROJECT_ID" \
   -H "Authorization: Bearer $REMEMBER_API_KEY"
 ```

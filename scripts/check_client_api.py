@@ -599,6 +599,11 @@ def verify_cloud_clients(
         }
         routes = set(operations)
 
+    # The control plane still exposes this predecessor route. D129 clients
+    # use wallet-funded /provision and never start an activation Checkout.
+    predecessor_routes = routes & {
+        "POST /v1/orgs/{org_id}/projects/{project_id}/activation-checkout"
+    }
     sdk_routes: set[str] = set()
     cli_routes: set[str] = set()
     for case in fixture["accountCases"]:
@@ -612,35 +617,36 @@ def verify_cloud_clients(
             check_cloud_cli(case)
             if case["method"] == "continue_processing_quote":
                 check_cloud_cli(case, quote_changed=True)
-            if document is not None:
-                validate_sample(
-                    document=document,
-                    route=route,
-                    operation=operations[route],
-                    wire={
-                        **wire,
-                        "path": path,
-                        "query": list(url.params.multi_items()),
-                        "headers": {"idempotency-key": wire["idempotencyKey"]},
-                    },
-                    response=case["reply"],
-                    status=case["status"],
-                )
+        if document is not None and (
+            "argv" in case
+            or case["method"] in {"create_project", "request_project_provisioning"}
+        ):
+            validate_sample(
+                document=document,
+                route=route,
+                operation=operations[route],
+                wire={
+                    **wire,
+                    "path": path,
+                    "query": list(url.params.multi_items()),
+                    "headers": {"idempotency-key": wire["idempotencyKey"]},
+                },
+                response=case["reply"],
+                status=case["status"],
+            )
     validate_inventory(
         surface="Cloud account SDK",
         routes=routes,
         covered=sdk_routes,
-        excluded=CLOUD_ISSUER_ROUTES,
+        excluded=CLOUD_ISSUER_ROUTES | predecessor_routes,
     )
     # Project setup/key commands from #667 use the same named methods in both
     # CLIs. Existing Python CLI tests and the generated Node handler inventory
     # cover those commands. Require an executable CLI case for every addition.
     legacy_cli_routes = {
         "GET /v1/orgs/{org_id}/projects",
-        "POST /v1/orgs/{org_id}/projects",
         "GET /v1/orgs/{org_id}/projects/{project_id}",
         "PUT /v1/orgs/{org_id}/projects/{project_id}/spend-cap",
-        "POST /v1/orgs/{org_id}/projects/{project_id}/activation-checkout",
         "GET /v1/orgs/{org_id}/keys",
         "POST /v1/orgs/{org_id}/keys",
         "DELETE /v1/orgs/{org_id}/keys/{key_id}",
@@ -649,7 +655,7 @@ def verify_cloud_clients(
         surface="Cloud account CLI",
         routes=routes,
         covered=cli_routes,
-        excluded=legacy_cli_routes | CLOUD_ISSUER_ROUTES,
+        excluded=legacy_cli_routes | CLOUD_ISSUER_ROUTES | predecessor_routes,
     )
     if document is not None:
         hashes = {
