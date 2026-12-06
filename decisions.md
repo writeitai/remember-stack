@@ -7990,14 +7990,11 @@ deployment's values into another's work.
      committed*) unless a content keeps the key as its raw object.
      **Staged-key guarantee amended 2026-12-01 by
      [D165](#d165-classify-transient-object-store-failures-as-objectstoreunavailableerror).**
-     Storage and database failures while streaming and classifying the staged object,
-     before refusal cleanup or commit, leave the key intact for retry. A refusal or
-     `ForgetNotCompleteError` for a forget still erasing triggers staged-key cleanup
-     and stays the raised error if cleanup fails. `ForgetNotCompleteError` keeps its
-     forget ID. A refusal's `raw_object_deleted=False` means deletion was unconfirmed
-     or a content keeps the key. A failure during post-commit cleanup can happen after
-     the staged key has been deleted. Registration has completed, and its receipt or
-     registered version is authoritative.
+     Storage and database failures while streaming, classifying or registering the staged
+     object leave the key intact for retry. A refusal, or `ForgetNotCompleteError` for a
+     forget still erasing (which keeps its forget ID), is raised after a discard item for
+     the object is committed; nothing is deleted in the request, and nothing fails after
+     the registration commits.
      `UploadIngestor.discard_unregistered(deployment_id, key) -> bool` applies the
      same rule on its own, for a host sweeping uploads that were abandoned before
      registration (unregistered bytes would escape hard forget): it deletes the object
@@ -8870,11 +8867,10 @@ until the code PR regenerates it; this decision is authoritative meanwhile.
 
 **Stated limits.** PostgreSQL erasure is logical. K erasure follows citations. Client caches
 (FUSE tools, remember.dev clients) clear on their own expiry. A worker that keeps writing longer
-than the quiet period without its lease is outside the guarantee. If cleanup fails after the
-forget guard refuses a first ingest, bytes can remain under an unregistered object prefix
-outside the sweep for the original forget. Forgetting the attempted document ID returns
-`404 document_not_found` while it has no catalog entry. Removing those bytes requires access
-to raw storage.
+than the quiet period without its lease is outside the guarantee. An ingest that wrote its
+original and failed before its commit, and is never retried, can leave the original under an
+unregistered prefix; a refused ingest leaves none, because its object gets a D165 discard item
+that the sweeps purge.
 [Full erasure limits](plan/designs/archive_and_forget_design.md#39-stated-limits).
 
 **Supersedes.** D135 (public delete removed; its cascade, episode identity and late-work
@@ -9105,7 +9101,7 @@ is recorded separately as an unchosen proposal with its adoption trigger.
 
 ## D165. Classify transient object-store failures as `ObjectStoreUnavailableError`
 
-**Status:** accepted; implemented. **Date:** 2026-11-29. **Amended 2026-12-01** (accepted; not yet
+**Status:** accepted; implemented. **Date:** 2026-11-29. **Amended 2026-12-01** (accepted;
 implemented): the ingest-retry clause below (a `503` after the commit) is replaced by the note at the
 end of this entry; the rest stays binding.
 **Extends:** D158 (adds the HTTP and in-process MCP `object_store_unavailable` boundaries).
@@ -9160,8 +9156,7 @@ outages, corpus publication and reconciliation failures, and forget failures.
 Both SDKs validate the reserved envelope before host discovery and route fallbacks.
 Section-summary cache outages use worker backoff before paid calls. Conditional PUT
 `409` is retryable before registration. Proxy authentication and configuration
-errors stay permanent. D147 defines when the staged upload will survive a failure
-and which refusal callers receive if cleanup fails.
+errors stay permanent. D147 defines when the staged upload survives a failure.
 
 SeaweedFS's checksum and KMS refusal codes and CONNECT redirects follow the same
 permanent-error rules. Local corpus writes and staged-upload registration preserve
@@ -9173,20 +9168,20 @@ request IDs and stop readiness polling on deeply malformed outage envelopes. The
 adapter reports metadata-only worker failures using safe tags as described in the D158
 amendment.
 
-A failed immediate cleanup preserves the forget refusal and can leave an unregistered
-copy under the attempted lineage's prefix. [D159 stated limits](plan/designs/archive_and_forget_design.md#39-stated-limits)
-
 [Design](plan/designs/object_store_unavailable_design.md) ·
 [Error reporting contract (D158)](plan/designs/error_reporting_contract_design.md) ·
 [E0 files & corpus filesystem](plan/designs/e0_files_design.md)
 
-> **Amended 2026-12-01: no `503` after the commit; durable discard.** No object-store call follows
+> **Amended 2026-12-01 (implemented): no `503` after the commit; durable discard.** No object-store call follows
 > the transaction that registers a version; E0 deletes nothing in the request, and a committed
 > ingest answers its receipt. A byte ingest writes the original only when no live raw object is kept for
 > the content. An object that registration finds redundant, or that a refusal leaves behind (at
 > registration, or an `ingest_stored` refusal before it), gets a new `discard_object` work-ledger
 > item committed in the transaction that decided it; the worker purges the key with dependency
-> backoff and no practical attempt cap, then clears the key from the item. Under a
+> backoff and no practical attempt cap, then clears the key from the item. A failure that is not a
+> dependency outage (a refused permission, say) is permanent: from the item's third attempt it
+> dead-letters the item, which keeps its key for forget sweeps and an operator replay (owner
+> decision, 2026-12-06). Under a
 > transaction-scoped advisory lock on the key, an item is recorded only for a key no content keeps,
 > and a key with an item is never made a kept object: a byte ingest then writes a fresh key, and
 > `ingest_stored` of such a key is refused unless its content is kept elsewhere. Forget sweeps purge

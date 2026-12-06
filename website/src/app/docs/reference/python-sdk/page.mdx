@@ -1636,7 +1636,7 @@ Raised by every memory-client method when a request fails.
 
 | Attribute | Meaning |
 |---|---|
-| `retryable`, `request_id` | Optional typed server diagnostics; they do not authorize automatic replay. On HTTP `503` `object_store_unavailable`, `retryable` is decoded from the wire boolean. The SDK does not auto-retry writes, and callers may safely retry `ingest` with back-off on retryable `503` or network errors (a `503` can arrive after commit, in which case the retry converges with `created=False`). |
+| `retryable`, `request_id` | Optional typed server diagnostics; they do not authorize automatic replay. On HTTP `503` `object_store_unavailable`, `retryable` is decoded from the wire boolean. The SDK does not auto-retry writes. After an `object_store_unavailable` `503` nothing was committed, so callers may safely retry `ingest` with back-off; after a network error the outcome is unknown, and a `version_key` makes a retry of a sourced ingest exactly-once. |
 | `status_code` | HTTP status. `0` means the request never got an answer (connection refused, timeout, DNS). `200` means the answer did not match the expected shape. |
 | `detail` | The error text from the deployment. |
 | `code` | A machine code for a valid `object_store_unavailable` envelope, for SQL and saved-query routes (for example `parse_error`, `quota_exceeded`, `saved_query_not_found`), for admission `429` (`rate_limited` or `concurrency_limited`), and for the tag refusals `unknown_tag`, `conflict` and `tag_limit_exceeded`. |

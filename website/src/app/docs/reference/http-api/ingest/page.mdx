@@ -211,10 +211,8 @@ never the forgotten one.
 
 The engine checks for both refusals before writing bytes and again during
 version registration. If a forget wins the race after the write, the engine
-refuses registration and attempts to remove the unregistered bytes. A failed
-cleanup can leave those bytes in raw object storage. If this was a first
-ingest and the attempted document has no catalog entry, forgetting its ID
-returns `404 document_not_found`. Removing the bytes requires access to raw storage.
+refuses registration and queues the unregistered bytes for deletion, which it
+retries through any storage outage; the forget's own sweeps also remove them.
 
 The flag applies to that one request and releases, on the forgotten document
 being added back, only what the request matched: these bytes, and this
@@ -286,7 +284,7 @@ for it; it will not become ready on its own.
 | `422` | `content_type_mismatch` | The declared MIME contradicts a content class identified from the bytes. No original or catalog row is written. |
 | `422` | `ambiguous_office_format` | Legacy Office container bytes name no single Word, Excel or PowerPoint document. |
 | `422` | validation list | `filename` or `mime` missing or empty, or another parameter malformed. |
-| `503` | `{"code": "object_store_unavailable", "message": "object store temporarily unavailable", "retryable": true}` | Transient failure talking to the object store. Retrying an identical ingest with back-off is safe because ingest is idempotent by content; a `503` can arrive after commit, in which case the retry still converges and may answer `created: false`. |
+| `503` | `{"code": "object_store_unavailable", "message": "object store temporarily unavailable", "retryable": true}` | Transient failure talking to the object store. Nothing was committed, so retrying the ingest with back-off is safe. A committed ingest always answers its receipt. After a timeout or a lost answer, send a `version_key` to make a retry of a sourced ingest exactly-once. |
 
 <Cloud>
 

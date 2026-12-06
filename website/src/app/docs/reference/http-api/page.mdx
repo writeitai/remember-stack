@@ -267,7 +267,7 @@ do about it.
 | `422` | validation list | A parameter or body is missing, has the wrong type, or is out of bounds. |
 | `429` | `{"code": "rate_limited", …}` / `{"code": "concurrency_limited", …}` | An [admission limit](#admission-limits) was reached. Wait the `Retry-After` seconds, then retry. |
 | `500` | `Internal Server Error` | An unhandled failure: a defect. Report it. |
-| `503` | `{"code": "object_store_unavailable", "message": "object store temporarily unavailable", "retryable": true}` | Transient failure talking to the S3-compatible object store. Retry with back-off; see [Idempotency](#idempotency) (a `503` on `POST /ingest` can arrive after commit, in which case retrying still converges and may answer `created: false`). |
+| `503` | `{"code": "object_store_unavailable", "message": "object store temporarily unavailable", "retryable": true}` | Transient failure talking to the S3-compatible object store. Retry with back-off; see [Idempotency](#idempotency). On `POST /ingest` it means nothing was committed. |
 
 <Cloud>
 
@@ -364,7 +364,12 @@ identical to its latest version are the same no-op; changed bytes become a new
 version of the same document, and so do bytes that match only an older
 version (a revert). A `version_key` new to the document always creates a
 version, even for identical bytes; sending the latest version's key again
-with the same bytes is the same no-op, so a retry stays safe. See
+with the same bytes is the same no-op, so a retry stays safe. A `503`
+`object_store_unavailable` from an ingest means nothing was committed. When an
+ingest's outcome is unknown (a timeout or a lost answer) and another writer
+may have changed the document since, a retry without a `version_key` can add a
+version; with one it is exactly-once (a used key answers `409`
+`version_key_conflict` naming its version). See
 [Ingest](/docs/reference/http-api/ingest#post-ingest).
 
 The two `PUT` routes replace a version's complete set of effective periods

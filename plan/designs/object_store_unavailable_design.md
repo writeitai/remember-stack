@@ -1,6 +1,6 @@
 # Transient object-store unavailability (D165)
 
-**Status:** accepted; implemented. §6 amended 2026-12-01 (accepted; not yet implemented).
+**Status:** accepted; implemented. §6 amended and implemented 2026-12-01.
 **Date:** 2026-11-29
 **Decision log:** [**D165**](../../decisions.md#d165-classify-transient-object-store-failures-as-objectstoreunavailableerror)
 **Amends:** [Error reporting contract (D158)](error_reporting_contract_design.md), [E0 files & corpus filesystem (§2, §5, §6.5)](e0_files_design.md), [TypeScript client (§4)](typescript_client_design.md), [Archive and forget (D159 §3.3, §3.6)](archive_and_forget_design.md), [D147 direct-upload registration](../../decisions.md#d147-a-deployments-engine-is-built-from-explicit-settings-and-can-run-beside-others-in-one-process)
@@ -227,15 +227,26 @@ engine has committed the object's discard item and `False` when a content keeps 
 ### 6.3 Discard items
 
 A discard item is a work-ledger row in a new unlaned stage, `discard_object` (target kind
-`raw_object`, target id derived from the deployment and the key, the key in the payload, the
+`raw_object`, target id derived from the deployment and the key without a byte-ingest key's
+`original<suffix>` segment, so the ID that outlives a forget reveals no file extension; the key in
+the payload, the
 object's content hash in `content_hash`, empty when unknown). No existing stage fits: the forget sweep
 is keyed by a forget record. The ledger does the rest: the item commits with the transaction that
 decided it, is woken on commit (a host that delivers work by push announces the request's new work
 even when the route then raises a refusal), claimed under a lease and retried; an object-store
 outage takes §5's dependency backoff, and there is no practical attempt cap (as for forget), so an
-outage delays the delete but never drops it. Every recording inserts a new item (its component
-version carries a fresh ID), so a key discarded again after an earlier item finished is deleted
-again. The stage is served by the `llm` worker class with the other unlaned stages. An expand-only
+outage delays the delete but never drops it. Any other failure (one the worker does not classify
+as a dependency outage, such as a refused `DeleteObjectVersion` permission) is permanent: it takes
+the ordinary retry backoff and, from the item's third attempt (attempts during an outage count
+too), dead-letters the item with the item's one ERROR, instead of a WARNING a minute for weeks
+(owner decision, 2026-12-06). A dead-lettered item keeps its key: §6.4's forget sweeps purge it as
+they do every unfinished item, and an operator can replay it once the store is fixed. Every recording inserts a new item (its component
+version carries a fresh ID, so a key discarded again after an earlier item finished is deleted
+again) and supersedes an item for the same key still waiting to run or dead-lettered (marks it
+succeeded with its key cleared), so at most one item waits per key however often a host re-records
+it (a hosted sweep of stale uploads does, hourly), and a forget that read the old item cannot finish
+the new one. The new item keeps the superseded one's outage backoff, and records an unknown hash when
+their hashes differ, so a forget of either content still finds the key. The stage is served by the `llm` worker class with the other unlaned stages. An expand-only
 migration (D160) adds the stage and target labels and builds, concurrently (D161), a partial index of
 unfinished items by deployment and content hash and an index of `content_objects` by deployment and
 raw key, for the "does any content keep this key" check.
@@ -254,11 +265,13 @@ classification reads; never a traceback or an exception message, which could quo
 **A discarded key is never reused.** "Check unregistered, then delete" could race a registration of
 the same key: a retry's conditional create finds the object still there and its registration commits
 just before the delete. Recording an item and making a key the kept object both take a
-transaction-scoped PostgreSQL advisory lock on a hash of a fixed prefix, the deployment and the key
-(released at commit or rollback), and:
+transaction-scoped PostgreSQL advisory lock on a hash of a fixed prefix, the deployment and the key's
+target scope (the key without an `original<suffix>` segment, so keys sharing a target are serialized
+too; released at commit or rollback), and:
 
 - an item is recorded only while no content keeps the key;
-- a registration never makes a key that has an item (in any status) the kept object.
+- a registration never makes a key that has an item (in any status; an item for a key that differs
+  only in its `original<suffix>` segment counts too, since they share the target) the kept object.
 
 Whichever transaction locks second sees the other's committed result, so once an item exists its key
 is never kept again, and the handler's delete and forget's purge (§6.4) cannot be overtaken, with no
@@ -284,7 +297,7 @@ Consequences:
 
 ### 6.4 Forget
 
-Each forget sweep (D159 §3.3) reads the unfinished (not yet succeeded) discard items whose content
+Each forget sweep (D159 §3.3) reads the unfinished (not yet succeeded, so dead-lettered too) discard items whose content
 hash is one of the record's or unknown, or whose key is under the forgotten document's prefix, and
 purges those exact keys with the document's objects. Because a key with an item is never kept,
 purging it needs no check, and the keys are never written to the record. After the purge the sweep
@@ -292,10 +305,9 @@ marks those items succeeded (setting `finished_at`, clearing `defer_reason` and 
 and clears their keys and error text, so the
 ledger keeps no forgotten document ID or file extension once the forget completes; a worker still
 running such an item then finds its attempt finished and records only the usual lease-lost
-warning. A sweep that removes such bytes has found residue, so the
-record completes only after a sweep after the quiet period finds none; bytes of an unknown-hash
-item outside the document's prefix (an abandoned upload) are purged in every sweep but are not
-counted as residue, so unrelated uploads cannot keep a forget from completing. Later bytes of forgotten
+warning. Removing such bytes is not counted as residue: every sweep, the last
+included, reads the items afresh and purges them, so counting them would add no safety and would let
+refused re-uploads or unrelated abandoned uploads keep a forget from completing. Later bytes of forgotten
 content come only from an ingest that passed the first guard before the hide and still runs after
 the quiet period (the existing D159 limit); a direct upload after the hide is refused at a guard
 check and gets an item. Refused uploads therefore leave no forgotten bytes.
@@ -303,13 +315,18 @@ check and gets an item. Refused uploads therefore leave no forgotten bytes.
 ### 6.5 Stated limits
 
 - An ingest that wrote its original and failed before its commit (database failure, crash) leaves the
-  original unregistered until a retry registers it or is refused; a retry that finds the content
-  kept meanwhile skips its write and leaves it too. Never retried, it is swept with its
+  original unregistered until a retry registers it; a retry that is refused before writing, or
+  finds the content kept meanwhile, skips its write and leaves it too. Never retried, it is swept with its
   lineage's prefix if that lineage is forgotten; under a never-registered lineage it stays until an
   operator removes it, and an abandoned direct upload until the host discards it. A retry that has to
   write a fresh key (§6.3) leaves the failed attempt's fresh key the same way. Storage capture counts
   these as unregistered originals.
 - §6.1's exactly-once limit when the commit outcome is unknown.
+- During a rolling upgrade (D160) a previous-release process does not know discard items and can
+  keep a discarded key. The handler and the forget purge skip a key some content keeps (the handler
+  logs `discard_object_key_kept`), but a registration landing between that check and the delete in
+  that window can lose its original. In the same window a previous-release operator report, which
+  lists every route, can fail on the new stage label until its process is replaced.
 
 Other HTTP store mutations are unchanged: references (`PUT …/references`) are content-addressed and
 replace the set idempotently; archive and unarchive commit their change and durable `publish_corpus`

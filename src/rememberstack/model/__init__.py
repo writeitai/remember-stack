@@ -127,6 +127,8 @@ from rememberstack.model.documents import EffectiveTimeNotSupportedError
 from rememberstack.model.documents import IngestedVersion
 from rememberstack.model.documents import IngestPrincipal
 from rememberstack.model.documents import IngestPrincipalKind
+from rememberstack.model.documents import OriginalNotWrittenError
+from rememberstack.model.documents import RawKeyDiscardedError
 from rememberstack.model.documents import ReferenceBodyError
 from rememberstack.model.documents import RepresentationNotFoundError
 from rememberstack.model.documents import RepresentationRecord
@@ -763,6 +765,8 @@ __all__ = (
     "VideoRegionLocator",
     "UploadRecord",
     "StoredObjectRefusedError",
+    "OriginalNotWrittenError",
+    "RawKeyDiscardedError",
     "VersionKeyConflictError",
     "TagConflictError",
     "TagLimitError",
