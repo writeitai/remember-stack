@@ -617,8 +617,9 @@ def settle_sample(
 ) -> IdentitySettlement:
     """Record one sample's identity settlement (LoCoMo design §5.1).
 
-    After ingestion and the projections, the operator runs the settle command
-    on the sample's deployment, in the protocol's identity environment::
+    Once the sample's processing has drained, the operator runs the settle
+    command on the sample's deployment, in the protocol's identity
+    environment::
 
         remember ops converge-identities --deployment ID --until-settled \
           --max-wait-s <identity_settle_max_wait_s> > report.json
