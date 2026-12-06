@@ -17,6 +17,22 @@ token yet, follow the [Quickstart](/docs/start/quickstart) first.
 
 ## Send one file
 
+<ClientTabs>
+
+<ClientTab client="cli">
+
+```bash
+remember ingest notes/2026-09-17-standup.md \
+  --title "Stand-up, 17 September 2026" \
+  --source-kind file \
+  --source-ref notes/2026-09-17-standup.md \
+  --source-modified-at 2026-09-17T09:30:00+00:00
+```
+
+</ClientTab>
+
+<ClientTab client="python">
+
 ```python
 from datetime import UTC, datetime
 
@@ -33,6 +49,38 @@ version = client.ingest(
 )
 print(version.doc_id, version.version_id, version.created)
 ```
+
+</ClientTab>
+
+<ClientTab client="typescript">
+
+```typescript
+const version = await client.ingestFile({
+  filePath: 'notes/2026-09-17-standup.md',
+  title: 'Stand-up, 17 September 2026',
+  sourceKind: 'file',
+  sourceRef: 'notes/2026-09-17-standup.md',
+  sourceModifiedAt: '2026-09-17T09:30:00+00:00',
+});
+console.log(version.doc_id, version.version_id, version.created);
+```
+
+</ClientTab>
+
+<ClientTab client="curl">
+
+```bash
+curl -fsS "$REMEMBER_API_URL/ingest" \
+  --url-query 'filename=2026-09-17-standup.md' --url-query 'mime=text/markdown' \
+  --url-query 'title=Stand-up, 17 September 2026' --url-query 'source_kind=file' \
+  --url-query 'source_ref=notes/2026-09-17-standup.md' --url-query 'source_modified_at=2026-09-17T09:30:00+00:00' \
+  -H "Authorization: Bearer $REMEMBER_API_KEY" \
+  -H 'Content-Type: application/octet-stream' --data-binary @notes/2026-09-17-standup.md
+```
+
+</ClientTab>
+
+</ClientTabs>
 
 The call returns as soon as the bytes are stored. The result
 (`IngestedVersion`) carries:
@@ -60,51 +108,108 @@ Processing (reading, structuring, extracting claims, adjudicating facts)
 happens afterwards and takes minutes. The document is not queryable until
 it finishes: see [Wait until a document is queryable](/docs/guides/wait-for-readiness).
 
-The same with the CLI:
-
-```bash
-remember ingest notes/2026-09-17-standup.md \
-  --title "Stand-up, 17 September 2026" \
-  --source-kind file \
-  --source-ref notes/2026-09-17-standup.md \
-  --source-modified-at 2026-09-17T09:30:00+00:00
-```
-
 The CLI prints the same fields as one JSON line. Use `--filename NAME` to
 choose the stored name; otherwise it uses the file's own name. MIME inference
 still follows the actual source file unless you supply `--mime`.
 
-## Three ways to pass the body
+<span id="three-ways-to-pass-the-body" />
 
-`Client.ingest` takes the body in one of three forms.
+## Pass a path or bytes
+
+Choose how to supply the document body.
 
 **A path**, as a string or a `pathlib.Path`. The client reads the file, uses
 its name as the filename and takes the MIME type from the file's
 extension.
 
+<ClientTabs>
+
+<ClientTab client="cli">
+
+```bash
+remember ingest specs/billing-migration.md
+```
+
+</ClientTab>
+
+<ClientTab client="python">
+
 ```python
 client.ingest("specs/billing-migration.md")
 ```
+
+</ClientTab>
+
+<ClientTab client="typescript">
+
+```typescript
+await client.ingestFile({ filePath: 'specs/billing-migration.md' });
+```
+
+</ClientTab>
+
+<ClientTab client="curl">
+
+```bash
+curl -fsS "$REMEMBER_API_URL/ingest" \
+  --url-query 'filename=billing-migration.md' --url-query 'mime=text/markdown' \
+  -H "Authorization: Bearer $REMEMBER_API_KEY" \
+  -H 'Content-Type: application/octet-stream' --data-binary @specs/billing-migration.md
+```
+
+</ClientTab>
+
+</ClientTabs>
 
 A missing path raises `FileNotFoundError`, whether given as a string or a
 `Path`. Other filesystem read failures raise `OSError`. The client never
 treats a string as document text.
 
-**Bytes as the first argument.** You must name the file.
+**Bytes.** Name the file so the SDK can infer a MIME type. Python accepts
+bytes as the first argument or as `content=`. For the CLI, write the bytes
+to a file first. Set the MIME type explicitly for curl.
+
+<ClientTabs>
+
+<ClientTab client="cli">
+
+```bash
+printf '%s' 'Dana: the finance sign-off moves to 3 October.' > dana-update.md
+remember ingest dana-update.md
+```
+
+</ClientTab>
+
+<ClientTab client="python">
 
 ```python
 text = "Dana: the finance sign-off moves to 3 October."
 client.ingest(text.encode("utf-8"), filename="dana-update.md")
 ```
 
-**Bytes as `content=`.** Same rules as bytes; use it when the first
-argument reads better as nothing at all.
+</ClientTab>
 
-```python
-client.ingest(content=b"...", filename="john-notes.txt")
+<ClientTab client="typescript">
+
+```typescript
+const text = 'Dana: the finance sign-off moves to 3 October.';
+await client.ingest({ content: new TextEncoder().encode(text), filename: 'dana-update.md' });
 ```
 
-With bytes, the MIME type comes from the `filename` you pass.
+</ClientTab>
+
+<ClientTab client="curl">
+
+```bash
+curl -fsS "$REMEMBER_API_URL/ingest" \
+  --url-query 'filename=dana-update.md' --url-query 'mime=text/markdown' \
+  -H "Authorization: Bearer $REMEMBER_API_KEY" \
+  -H 'Content-Type: application/octet-stream' --data-binary 'Dana: the finance sign-off moves to 3 October.'
+```
+
+</ClientTab>
+
+</ClientTabs>
 
 ## The MIME type
 
@@ -189,7 +294,9 @@ date](/docs/guides/keep-sources-current).
 ## Load a folder
 
 This loop sends every Markdown and text file under a folder, keyed by its
-path, and collects the versions that need processing:
+path, and collects the versions that need processing. This Python program
+adds file discovery, error handling and readiness batching to the
+single-file examples above.
 
 ```python
 from datetime import UTC, datetime

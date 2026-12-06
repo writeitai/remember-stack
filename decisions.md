@@ -670,6 +670,12 @@ on the unpartitioned registry targets. (R9; `postgres_schema_design.md` §§9, 9
 > hub/closure guard); HAC cluster proposals are retired. A `not_merge` verdict also records
 > a human cannot-link. The queue store, append-only verdicts and `expected_impact` ranking
 > remain.
+>
+> **Amended again by D166 (2026-12-02).** Identity has no review path: the job writes no
+> merge proposals and unmerge no ripple items, setup retires every pending or deferred
+> `merge_cluster` item and unmerge-ripple `split_cluster` item, and
+> explicit pair decisions (stored actor `human`, meaning an explicit decision recorded
+> by a principal, with the caller's principal) replace `not_merge`. The queue keeps its non-identity kinds.
 
 **Decision.** **Build** (don't adopt as system-of-record) a thin CLI cluster-review queue over
 Postgres; no OSS tool offers cluster-queue + append-only reversible verdicts + provenance +
@@ -2578,6 +2584,11 @@ Scoped readiness (`source_stored`/`agent_view_ready`/`text_retrieval_ready`/
 all.
 
 ## D66. The public documentation site — the WriteIt docs module in-repo, with a same-PR truthfulness contract
+
+**Deployment trigger updated.** The current workflow builds every `main`
+push and publishes only the current `main` revision. See
+[docs site hosting](plan/designs/docs_site_design.md#2-location-and-hosting)
+for the queue and PR build rules.
 
 **Decision.** The project ships a **public documentation site** for humans (developers
 evaluating, installing, operating the system) as a delivery artifact beside D62's three: a
@@ -5130,7 +5141,7 @@ identity, or any retrieval contract.
 > anchors when it is a D167 confident match (T3, or T4 at the threshold) or a
 > mint. "Only a `T4_small` match anchors; T0 mints, T3 matches and T4 `new` do
 > not" is superseded, and `document-t0-v1` sources no longer authorize replay.
-> Binding rows gain `recorded_contract`; only v2 and human rows replay or
+> Binding rows gain `recorded_contract`; only v2 and explicit rows replay or
 > conflict, and v1 rows are kept as membership history. Still
 > binding: the key, the bounded projection, conflict rows, the generation gate,
 > archive/forget/rebuild lifecycle and the accepted same-document risk.
@@ -5780,8 +5791,8 @@ D32, D43's untyped statement, D98, D100–D105.
 > **Partially amended by [D166](#d166-periodic-identity-convergence-decided-by-jev-with-a-pair-decision-log) (2026-11-30).** The retirement of `remember review` stands,
 > but identity merges are reversible only if someone can reach them: D166 adds a minimal
 > identity surface (HTTP, CLI `remember identity …`, MCP, SDKs) to list recent merges,
-> unmerge, and list and decide pending entity-pair proposals. Fact adjudication stays
-> autonomous.
+> unmerge, and record an explicit pair decision (merge or keep apart; amended
+> 2026-12-02 — there is no proposals inbox). Fact adjudication stays autonomous.
 
 > **Partially superseded by [D157](#d157-postgresql-18-is-the-reference-server) (2026-11-14).**
 > PostgreSQL 18 replaces every PostgreSQL 19 runtime/image requirement in
@@ -7481,6 +7492,9 @@ only through D118 adjudication.
 
 
 ## D141. Full-parity TypeScript client, separate executable libraries, checked contracts
+> **Packaging amended by [D169](#d169-ship-the-typescript-cli-in-the-npm-sdk) (2026-12-01).**
+> D169 replaces the separate CLI package requirement. D141 still governs the
+> SDK API and transport contracts and the separate MCP host.
 
 - **Status:** owner-selected, binding on approved design merge; implementation/publishing are not implied.
 - **Date:** 2026-10-02.
@@ -7823,6 +7837,12 @@ fact child).
 ---
 
 ## D147. A deployment's engine is built from explicit settings and can run beside others in one process
+
+> **Amended by [D170](#d170-metered-conversion-by-url-proves-what-it-read-and-runs-paid-requests-only-against-pre-issued-slots) (2026-12-05).**
+> Under a v4 PDF token profile a by-URL route is used only if it implements the
+> verified protocol: it returns the size and SHA-256 of what it read and runs paid
+> requests only against slots the worker commits first. Other by-URL routes keep
+> this entry's behavior in unmetered and v3 deployments.
 
 > **Extended by [D155](#d155-the-corpus-filesystem-is-a-mutable-tree-of-document-folders).** Corpus publication is engine-owned work
 > invoked through the same explicit context, `run_task` and delivery collector.
@@ -8170,6 +8190,11 @@ and [D142 §8.2](plan/designs/postgres_p1_search_projection_design.md#8-query-an
 
 
 ## D150. A metered deployment measures each new version in the convert stage
+
+> **Amended by [D170](#d170-metered-conversion-by-url-proves-what-it-read-and-runs-paid-requests-only-against-pre-issued-slots) (2026-12-05).**
+> Under a v4 PDF token profile a by-URL PDF is counted through
+> `count_pages_verified`, which also returns the size and SHA-256 of the object
+> counted; `count_pages_from_url` below remains the v3 path.
 
 **Status:** accepted. **Date:** 2026-11-07. **Amends:** the managed text metering of
 D139, D143 §4.5 and D147 (in-entry notes).
@@ -8854,6 +8879,14 @@ barrier, restore replay and stop-and-remount clauses.
 
 ## D160. Keep the previous release working through migrations
 
+> **D167 exception (2026-12-03).** D167 reaches an existing deployment by a quiescent
+> cutover instead of a rolling upgrade: producers stop, the previous release drains
+> the work ledger and its dead-lettered normalize items, its processes stop, and only
+> then do the migration and setup run; there is no rollback afterwards
+> ([identity design §3.1.2](plan/designs/entity_identity_and_retrieval_design.md#312-document-local-t0-anchor-d102-amended-by-d167),
+> "Cutover rule"). The exception is scoped to D167 and justified by a pre-launch
+> engine with one hosted deployment.
+>
 > [D162's worker cutover](plan/designs/split_oversized_chunks_design.md#4-rollout)
 > is a deliberate exception for CONVERT, STRUCTURE, CHUNK, Selection
 > (`EXTRACT_CLAIMS`), Claimify (`GROUND_CLAIMS`) and `setup` or standalone
@@ -9152,13 +9185,59 @@ amendment.
 
 ## D166. Periodic identity convergence decided by Jev with a pair decision log
 
-**Status:** accepted 2026-11-30; binding when merged; not implemented. **Date:** 2026-11-30.
+> **Amended 2026-12-02 (autonomous identity, binding when merged).** Following the
+> owner's direction that the system be autonomous and that no identity workflow
+> depend on human review: the job writes **no review proposals**. A merge-worthy
+> `same` that a hub or closure guard refuses stays separate as `guard_refused`, which
+> is not a cannot-link, unless `guarded_merge_accept` is set and `p_same` reaches
+> it; the setting is unset until a passing
+> calibration record on the guarded stratum sets it, so no guarded merge happens on an
+> uncalibrated value (not in the verdict key); with auto-merge off the job is a dry run recording `would_merge` or, where a guard
+> would refuse, `guard_refused`. Each
+> verdict row records its last applied outcome, guard and bar (the outcome log
+> D167's qualification reads). **Explicit decisions** — recorded through the API by
+> an authenticated principal (an agent, an operator or a user) — keep the stored
+> label `human`, now defined as "an explicit decision recorded by a principal"; no
+> enum value changes. Explicit cannot-links and merges record the caller's
+> `principal_id` (a foreign key to `ingest_principals`), the newest explicit decision
+> wins and automatic decisions never overwrite an explicit one, and a spine
+> operation `decide_pair` (merge / keep apart, linking the named ids) replaces
+> `ReviewQueue.decide_merge`, whose `merge_cluster` path is removed; unmerge records
+> kept cross-identity supersessions instead of raising `split_cluster` review items,
+> and every setup retires the queue's remaining identity items. Identity asks the
+> pinned release `jev_release` (`jev-1.14`), and a deployment without a routable,
+> safe System One refuses to build, whatever its facts layer says. Unmerge's fact consolidation
+> reversal records steps a later decision changed instead of raising review rows.
+> Cannot-links are read by a **standing** rule (design §2) with no write: an explicit
+> link is never retired and binds whenever its entities lie in different closures
+> (an explicit merge of the two closures leaves it unconsulted inside the merged
+> closure, and explicit reversals that separate them again make it bind again);
+> automation never rewrites an explicit link; an automatic `pair_different` link binds only while
+> its verdict stands (threshold met, same verdict key, both profiles unchanged, both
+> entities active).
+> This supersedes the original entry's proposal path and its "lists and decides
+> pending pair proposals" surface (now: list merges, unmerge, decide a pair).
+> Superseded clauses of the entry as first accepted, kept here for the record:
+> - *superseded:* a refused merge-worthy `same` "else writes a pair review proposal"
+>   — now `guard_refused`, no review item;
+> - *superseded:* "`different` at `p_different ≥ 0.90` writes a permanent
+>   `pair_different` cannot-link" — the link now stands only while its verdict does;
+> - *superseded:* "a cached verdict's full state is rebuilt and compared before it
+>   changes anything" — a cached verdict is reused on its stored decision state, with
+>   no state rebuilt (design §6);
+> - *superseded:* unmerge "raising a review item for any step a later decision
+>   invalidated" — the step now records `kept`;
+> - *superseded:* the surface "lists and decides pending pair proposals" — now lists
+>   merges, unmerges and records an explicit pair decision.
+
+**Status:** accepted 2026-11-30; binding; implementation in progress (delivery state in
+the [plan](plan/plans/periodic_identity_convergence.md)). **Date:** 2026-11-30.
 **Supersedes:** D21's HAC decide stage and nDR neighborhood re-decision; D99's
 profile-publication convergence boundary and its benchmark `auto_merge_enabled=false`
 rule; D164's batched neighborhood attestation and the unchosen ledger-continuation
-proposal. **Amends:** D24 (pair proposals; `not_merge` records a cannot-link), D22
-(adds identity-verdict calibration), D108 (a minimal identity surface exposes merge
-review and unmerge again), D118/D126 (merge consolidation uses the D118 writer and the
+proposal. **Amends:** D24 (identity has no review path; explicit decisions record
+cannot-links), D22 (adds identity-verdict calibration), D108 (a minimal identity
+surface exposes the merge list, unmerge and explicit pair decisions), D118/D126 (merge consolidation uses the D118 writer and the
 D126 Jev questions plus a consolidation-only succession Choice). **Preserves:** recognition (D95/D100/D102/D151),
 D21's reversibility records and no-chaining rule, D103, D126's System One
 configuration, D164's batched profile refresh and indexed gather.
@@ -9170,20 +9249,24 @@ active entity (first profile or changed input hash) it records that entity, in t
 transaction, in the coalescing `identity_check_requests` set and enqueues the next
 deterministic cadence slot; an unchanged re-touch records nothing, and an idle
 deployment enqueues nothing. No lock is added: a writer upserts its request before
-enqueueing, and each run's final check re-arms the next slot if due work exists or the
-snapshot's in-progress transaction list is non-empty, which provably catches a writer
+enqueueing, and each run's final check re-arms the next slot if due work exists or any
+writing transaction is in flight (its transaction-id lock, read from `pg_locks` without
+locking), which provably catches a writer
 still uncommitted at the slot boundary; the request table has no foreign key, so the new
 rows add no deadlock edge. Failed requests back off and park after a bounded number of attempts until a
 profile change, reseed or operator release. The job nominates candidate roots by
 spelling over each root's whole closure (D164's indexed trigram/phonetic gather) and by
 profile-vector nearest neighbours (the existing HNSW index), drops pairs with any
-effective cannot-link between the two closures, and never lets similarity decide. For each pair Jev answers one Choice —
+standing cannot-link between the two closures (an explicit link, which is never
+retired; an effective recognition-era link; an automatic `pair_different` link while
+its verdict stands, design §2), and never lets similarity decide. For each pair Jev answers one Choice —
 `same`, `different` or `insufficient` — over both entities' names, profile summaries,
 salient facts, source claims and linking facts. Every verdict is stored in
 `identity_pair_verdicts` and reused while its key — both entity ids, both profile input
-hashes (`embedding_text_hash`), the configured Jev model, the question version and the
-state fingerprint — is unchanged; a cached verdict's full state is rebuilt and compared
-before it changes anything. Jev is called through its primary client only, never the
+hashes (`embedding_text_hash`), the pinned Jev release, the question version and the
+state fingerprint — is unchanged and its stored decision state (both profile hashes,
+both closures' alias sets, the settings and the question) equals the current one; no
+state is rebuilt to check it. Jev is called through its primary client only, never the
 D126 availability backup. `same` at `p_same ≥ 0.95` merges the two current
 roots directly when `auto_merge_enabled` is on — the default, with a setting to turn it
 off — (star-shaped: per run at most one merge per connected component of qualifying
@@ -9192,8 +9275,11 @@ guards would strand, and a fully refused anchor is set aside so the rest of its 
 still converges; refused only when both roots are hubs —
 each mentioned in more than `hub_document_cap` = 3 documents — or both closures already
 exceed 50 members, re-checking both profile hashes inside the
-merge transaction), else writes a pair review proposal;
-`different` at `p_different ≥ 0.90` writes a permanent `pair_different` cannot-link;
+merge transaction; a refused pair merges only at the calibrated guarded bar and
+otherwise stays separate as `guard_refused`, writing no review item);
+`different` at `p_different ≥ 0.90` writes a `pair_different` cannot-link that stands
+while its verdict does (design §2: threshold met, same verdict key, both profiles
+unchanged, both entities active);
 anything else waits for a profile change. Thresholds and guards are starting points
 calibrated on human-labelled pairs (Wilson lower bounds on precision) as part of
 release qualification; if swapping the two entities changes more than 2 % of labelled
@@ -9208,16 +9294,17 @@ contradictions stay as two facts. It is applied through a dedicated entry point 
 D118 writer's primitives under `application_block`, bounded to one call per incoming
 fact, stored and idempotent per (merge, fact). Unmerge commits its reversal marker
 first, then reverses items in bounded per-item transactions (`reopened_unmerge`),
-raising a review item for any step a later decision invalidated; belief-as-of reads and
+recording `kept`, without a review item, for any step a later decision changed; belief-as-of reads and
 unarchive honour the new close/reopen outcomes, interrupted reversals are durable work the
 job finishes, and forget erases (content-scrubs) items touching the forgotten document. A minimal agent surface (HTTP, CLI, MCP, both SDKs) lists recent
-merges, unmerges, and lists and decides pending pair proposals. HAC,
+merges, unmerges one, and records an explicit pair decision (merge or keep apart). HAC,
 `ConvergingProfileRefresher`, `ClusterConfig` and merged rows' member-local profiles are
-removed; pending HAC proposals are retired at setup, which also re-seeds every profiled
+removed; every setup retires the queue's pending identity items (HAC and pair
+proposals, unmerge-ripple items), and re-seeds every profiled
 root once whenever the convergence generation (question, model, state configuration,
-thresholds, guards, auto-merge) changes. Unmerge and `not_merge` verdicts record human
-cannot-links, upgrading any automatic row, so the job does not re-merge what a person
-undid. The LoCoMo protocol that
+thresholds, guards, auto-merge) changes. Unmerge and `keep_apart` decisions record
+explicit (`human`) cannot-links with the caller's principal, upgrading any automatic
+row, so the job does not re-merge what a principal undid. The LoCoMo protocol that
 measures this (conv-42 first) runs with auto-merge on and settles identity and
 consolidation with `remember ops converge-identities --until-settled` before answering.
 This is the "merge late" half of the engine's identity model; D167 makes recognition
@@ -9246,7 +9333,13 @@ change after ingestion, so benchmark protocols must settle before answering. No 
 normalizer or resolver identity changes; active profiles are unchanged; new paid work is
 Jev calls keyed by the verdict key, consolidation calls, and the survivor re-embedding
 and label repair any merge or fact decision causes.
-Applied merges are never split automatically; reversal is explicit unmerge.
+Applied merges are never split automatically; reversal is explicit: an unmerge by
+merge id, or a `keep_apart` pair decision, which reverses the merge that put the two
+named entities together (the automatic one first among the merge edges on the path
+between them, then the newest) and keeps them apart. Moving identity to the pinned release `jev_release` re-keys every cached
+verdict once: the first start re-asks every nominated pair, one paid Jev call per pair
+(two with `ask_both_orders`), unless the System One model setting already equals the
+release name.
 
 **Rejected.** A stricter HAC cut; a generative LLM pair judge; Jev inline in the stages;
 a periodic full-registry sweep as the steady-state mechanism; one work-ledger row per
@@ -9267,10 +9360,76 @@ retirement; fact consolidation after merges. Jev latency remains to be measured.
 
 ## D167. Conservative recognition: split early, merge late
 
+> **Post-merge review fixes and D166 simplification (2026-12-03).** A GPT-6.2
+> sol review of the alignment found six majors, fixed in the designs with the
+> owner's simplicity direction:
+> - document replay also refuses when an effective explicit cannot-link
+>   separates the anchored entity's closure from the closure of another entity
+>   bound to the same document and lemma, whatever that row's contract, so
+>   replay cannot undo an unmerge that wrote no snapshot decision in that
+>   document, even after one
+>   side was absorbed elsewhere;
+> - every attempt with a recognition coordinate looks up the committed
+>   decision under the lemma lock before any provider-free commit (no shortcut
+>   for the attempt that published the normalization);
+> - D167 reaches an existing deployment by a **quiescent cutover**: producers
+>   stop, the previous release drains the whole work ledger and replays its
+>   dead-lettered normalize items until none remain, its processes stop, and
+>   only then do migration and setup run; a deliberate exception to D160 for
+>   a pre-launch engine with one hosted deployment, with no rollback after the
+>   cutover
+>   ([identity design §3.1.2](plan/designs/entity_identity_and_retrieval_design.md#312-document-local-t0-anchor-d102-amended-by-d167));
+> - the explicit pass, its verifier and the full repair use the live-lineage
+>   rebuild's carriage predicate and write each document under its lineage
+>   lock; the full repair and the live-lineage rebuild replace each document's
+>   rows with the same derivation, including the alias expansion of
+>   coordinate-less explicit decisions;
+> - `t4_match_accept` and its Wilson bound are chosen on cases that reach T4
+>   and committed T4 matches only; the `same`, hard `different` and
+>   multi-candidate quotas count only T4-reaching cases, while the whole
+>   cascade keeps its pooled precision floor and canaries.
+>
+> The simplified D166 has no merge fact consolidation (facts accumulated before
+> a merge stay as parallel facts on the survivor), no `principal_id`, and a
+> `keep_apart` that refuses on already-merged entities; references to those
+> below are superseded.
+>
+> **Amended 2026-12-02 (with D166's autonomous-identity amendment).**
+> The binding contract value for rows derived from explicit decisions is named
+> `explicit`, not `human`, and their partial index is `ix_resdec_explicit`, not
+> `ix_resdec_human`. Only names change, before anything was built: `explicit` names the
+> binding contract, while the decision it is derived from keeps its stored actor value
+> `decided_by = 'human'`, which D166 defines as an explicit decision.
+>
+> **Alignment with D166 (2026-12-02/03).** The recognition cut lands after
+> D166's calibration harness and its auto-merge flip (order: the
+> [delivery plan](plan/plans/conservative_recognition.md#dependency-on-d166)).
+> D166's LoCoMo protocol identity (settle step, identity bindings, auto-merge on)
+> lands with or before its auto-merge flip and is never scored; replay
+> qualification is its gate. D167 adds one more protocol bump for its own
+> recognition bindings, and the single paid `conv-42` run happens on that final
+> D167 identity, compared with 182/191.
+> Settled means `settled = true`, zero parked requests and
+> `stopped_because = null` under a pinned `--max-wait-s`. Following the owner's
+> autonomy direction there is no review queue: D166 decides
+> guard-refused pairs at the stricter threshold `guarded_merge_accept` (unset until its
+> calibration passes, so such pairs stay separate) and records each outcome in the
+> pair decision log, redefines the stored actor and basis value `human` as an
+> explicit decision, and lands the shared `jev-1.14`
+> release mapping. A missing or
+> unsafe System One route refuses the profile at build. Recognition classifies
+> Jev failures with D166's `jev_model_unknown`, then `jev_unavailable`, after
+> separating accounting and invalid-answer failures: an unknown model or any
+> other outage takes dependency backoff, and any other 400/413/422 refusal
+> fails the normalize item non-retryably and visibly; no failure mints. The owner lifted hosted gates, so
+> D167 ships without holds or kill switches. The clauses below are updated to
+> match.
+
 **Status:** accepted 2026-11-30 (owner direction), binding when merged.
 **Date:** 2026-11-30.
 **Depends on:** D166 (periodic identity convergence). D167's implementation does
-not ship before D166's convergence job and LoCoMo settle step are on `main`.
+not ship before D166's auto-merge flip and the labelled fixture and Wilson
+harness its calibration reuses are on `main`.
 
 **Decision.** When recognition (the per-mention identity decision made during
 ingestion) is unsure, it creates a new, ordinary, merge-eligible entity instead
@@ -9296,12 +9455,19 @@ convergence merges such entities later, with more evidence.
    document anchors later exact mentions there when it is a confident match
    (T3, or T4 at the threshold) or a mint. D100-era T4 matches never authorize
    replay. Binding rows record the contract that wrote them
-   (`recorded_contract`, rising v1 < v2 < human); only v2 and human rows
-   replay or conflict, while v1 rows stay as membership history that D166's
-   hub guard counts. The insert trigger, the live-lineage rebuild and the setup
+   (`recorded_contract`, rising v1 < v2 < explicit); only v2 and explicit rows
+   authorize replay or count as a conflict, while v1 rows stay as membership
+   history that D166's hub guard counts. Replay also refuses while an
+   explicit cannot-link separates the anchored entity's closure from another
+   entity bound to the same document and name, whatever that row's contract,
+   and an anchor authorizes only while a live version still carries its
+   claim. Version removal replaces the document's rows from surviving
+   testimony in its own transaction instead of only clearing them. The insert trigger, the live-lineage rebuild and the setup
    rebuild share one derivation. A v1 deployment keeps `document-t0-v1` until
-   human-decision rows are relabelled through a new partial index
-   `ix_resdec_human`; only a NULL generation runs the full rebuild.
+   explicit-decision rows are relabelled through a new partial index
+   `ix_resdec_explicit` (over decisions stored with `decided_by = 'human'`,
+   which D166 defines as explicit decisions); only a NULL generation runs the
+   full repair, which replaces each document's rows under its lineage lock.
 5. **Recognition writes no automatic cannot-link** (`resolution_exclusions`).
    Pair verdicts belong to D166. Existing rows keep their status. A mint
    enters D166's needs-identity-check set when its first profile is published.
@@ -9312,8 +9478,9 @@ convergence merges such entities later, with more evidence.
    (replay, candidate-free and names-only mints). A retried normalize attempt
    does not recognize already-committed references again: when the normalize
    worker supplies a recognition coordinate, `mention_id` is a UUIDv5 of the
-   claim, normalizer generation and reference coordinate, and a retry's
-   lookup is bounded by the normalization's publication time so it prunes
+   claim, normalizer generation and reference coordinate, and every
+   attempt's lookup, read at `READ COMMITTED` after the lemma lock is granted,
+   is bounded by the normalization's publication time so it prunes
    partitions; without a coordinate the id is random. T4 uses the primary Jev
    client only; D126's `openai_decisions` backup never answers recognition.
 
@@ -9336,25 +9503,31 @@ merges them; text channels are unaffected. LoCoMo answers only after D166's
 settle step. Recognition makes fewer and cheaper provider calls; convergence
 work grows with the number of mints. Jev becomes a required provider for every
 deployment, through the existing D126 port, routing and ZDR rules; an
-OpenRouter key suffices. A Jev outage never mints or matches: the error
-propagates and the normalize work item takes the work ledger's existing
-dependency-unavailable retry path (the adapter attaches HTTP status codes so
-429/5xx/529 rejections are recognized, as connection failures already are).
-T4 requests a versioned Jev release pinned in the resolver configuration
-(starting Jev 1.14; the providers document no requestable dated ID) and
-records the served model ID in every decision; a release change is a new
-resolver generation with a new calibration. Existing decisions and
-over-merged entities are not changed; their repair is fresh re-ingestion into
-a new deployment, gated by the owner, and no re-recognition machinery is
-designed. D166 owns merge-triggered consolidation of the survivor's facts
-through the existing fact adjudication. Its hub guard counts distinct
+OpenRouter key suffices, and a missing or unsafe route refuses the profile at
+build. A Jev outage never mints or matches: the error propagates and the
+normalize work item takes the work ledger's existing dependency-unavailable
+retry path. Failures are classified as in D166: accounting failures are
+non-retryable, invalid answers retry, and `jev_model_unknown`, then
+`jev_unavailable`, separate outages, an unknown model included (dependency
+backoff), from other 400/413/422 refusals, which fail the normalize item
+non-retryably with code `recognition_jev_refused`. T4
+requests the versioned Jev release that D166 also pins (starting Jev 1.14; the
+providers document no requestable dated ID) and records the served model ID in
+every decision; a release change is a new resolver generation with a new
+calibration. Existing decisions and over-merged entities are not changed;
+their repair is fresh re-ingestion into a new deployment, and no
+re-recognition machinery is designed. A D166 merge is a redirect: facts the
+fragments accumulated before it stay as parallel facts on the survivor. D166's
+hub guard counts distinct
 documents per root, its closure guard fires only when both closures are large,
 and absorption is star-shaped (at most one merge per connected component of
 qualifying pairs per run, always into the component's oldest root), so
 single-document fragments of one referent always auto-merge into the
 protagonist instead of forming balanced trees that trip the guards. Two parts
-of one referent that each grew past the cap before being linked go to review,
-an accepted residual.
+of one referent that each grew past the cap before being linked merge only above
+D166's calibrated `guarded_merge_accept` (unset, so never, until its guarded-stratum
+calibration passes) and otherwise stay separate as a recorded guard refusal, an
+accepted residual.
 
 **Reuse boundaries (Rule 4).** New `RESOLVER_VERSION` and a `t4_match_accept`
 threshold: nothing re-runs on existing stores. `E3_NORMALIZER_VERSION` and all
@@ -9362,13 +9535,15 @@ extraction, embedding and adjudication generations are unchanged, so reused
 claims in later versions keep their normalization outputs and fact
 applications and are not recognized again. `document_binding_generation` rolls
 to `document-t0-v2` through a metadata-only column add and a provider-free,
-bounded relabelling of human-decision rows (no row deleted); afterwards the
+bounded relabelling of explicit-decision rows (no row deleted); afterwards the
 first mention of each name in changed content of an existing lineage pays one
 recognition instead of a v1 replay.
 
 **Qualification.** A fresh `conv-42` LoCoMo ingestion on the D166-plus-D167
-revision, under a new protocol identity that pins the D163 surface, D166's
-settle step with auto-merge on, and recognition through readiness
+revision, under D167's final protocol identity: the bump after D166's own
+(never-scored) identity, keeping its pins (the D163 surface, the settle step
+with auto-merge on, the identity bindings) and adding recognition through
+readiness
 (`document-t0-v2`, `resolver_version`, `t4_match_accept`, the pinned Jev
 release). It is answered and judged with the published run's settings
 (`openai/gpt-6-luna-pro`, high reasoning, `k=50`, `candidate_k=200`) and
@@ -9376,9 +9551,13 @@ compared with the `conv-42` subset of the published
 Full-v45-ingestion/Full-v46-answering result (external run record,
 2026-11-16: 182 of 199 native-judge, 191 of 199 Mem0-style). It must reach at
 least 182 native and at least 191 Mem0-style correct answers; no newly wrong
-answer under either judge may be caused by identity; each speaker must be one
-entity after settle with no hub- or closure-guard proposal; and the D22
-same-name canaries must hold. A failure blocks merging the implementation.
+answer under either judge may be caused by identity; the settle step must
+report `settled = true` with zero parked requests and `stopped_because = null`
+under the pinned `--max-wait-s`; each
+speaker must be one entity after settle with no current guard refusal (D166
+§8.3's query); and the D22 same-name canaries must hold. A
+failure is a defect fixed forward by a reviewed change and a fresh run; there is
+no switch back to match bias.
 
 **Rejected.** Keep match bias and make convergence stricter (convergence
 cannot undo recognition matches); generative T4 with a confidence threshold
@@ -9405,3 +9584,118 @@ match anchors replay and its `document-t0-v1` contract; D99's automatic
 D95's candidate-only global T0, conservative T3, D99/D151 snapshot, unlocked
 provider and commit checks, D102's binding lifecycle (conflicts, archive,
 forget, rebuild), D20 registry self-containment and D126's System One routing.
+
+## D169. Ship the TypeScript CLI in the npm SDK
+
+**Date.** 2026-12-01. **Authority.** Owner's prod-ready instruction, Autoboard
+655e53c9-496b-4b73-8264-e66171496510.
+
+The standard Node launcher is `npx @rememberdev/client`. Its single executable
+is `remember`. `uvx remember` remains the Python launcher. One artifact uses
+the SDK's existing publisher and keeps the executable and client at the same
+revision. The CLI shares Python's command grammar and POSIX credentials.
+`setup`, `doctor` and `mcp` reuse the Python runtime through `uvx`. Ordinary
+memory and account commands use the TypeScript SDK. CI exercises both CLIs
+against shared HTTP fixtures.
+
+No ingestion identity, engine behavior or provider protocol changes. Registry
+availability depends on a verified publication. See the [analysis](plan/analysis/typescript_cli_distribution.md)
+and [binding client design](plan/designs/typescript_client_design.md#11-command-credentials-and-process-contracts).
+
+## D170. Metered conversion by URL proves what it read and runs paid requests only against pre-issued slots
+
+**Date.** 2026-12-05. **Status:** accepted. **Authority.** Engine owner for the
+prod-ready push, Autoboard d1a436e1-c9f7-4249-bbe5-a60af30e0ba4. **Amends:**
+D147 (by-URL routes) and D150 (convert-stage measurement), marked in both entries.
+
+**Context.** A hosted deployment can convert every customer file in a separate,
+credential-free convert service: the worker that holds the deployment's keys and
+database hands the service a short-lived pre-signed URL (a D147 by-URL route)
+and never reads or parses the customer's bytes itself. Metered v4 processing
+(the token-priced receipts and sealed provider-cost proofs of
+[the managed metering contract](docs/development/d123-managed-metering.md))
+was built for local conversion only. It verified the bytes it was about to
+count or convert against the version's recorded size and SHA-256, and each
+paid request was recorded through a durable database slot that the provider
+adapter opened in the worker's own process. Neither works when the reading
+happens elsewhere, so the engine refused every injected route under
+provider-cost evidence, and under a v4 PDF profile it turned by-URL reading
+off. A hosted deployment could then either convert nothing or process without
+cost proofs, which would make processing free.
+
+**Decision.** A route may convert by URL under a v4 profile only if it
+implements two engine protocols (`VerifiedUrlConverter` and, for paged
+sources, `VerifiedUrlPageCounter` in `rememberstack.core`).
+
+1. *Verified reads.* With every page count and every conversion the route
+   returns the byte length and SHA-256 of the object it actually read. The
+   worker compares them with the version's recorded size and content hash and
+   fails the version with `d123_canonical_source_changed` on any difference,
+   exactly as its own local verification does. The worker passes the expected
+   hash, so the route can also refuse a different object before spending
+   anything. The PDF profile's byte limit is applied before the route is asked
+   to count, the page limit after, and the receipt's converter pin is the
+   route's version. Text is still measured over the returned Markdown.
+2. *Pre-issued provider-call slots.* The route declares every paid request one
+   conversion may make (provider, model, billing unit). Before calling it, the
+   worker commits one durable slot per declared request inside its ordinary
+   dispatch custody, so admission, quote, tariff and lease checks run exactly
+   as for a local request, and hands the route one random handle per slot. The
+   service runs the engine's own adapters inside `capture_provider_calls`: the
+   ordinary `issue_provider_call` hands out a matching handle or refuses the
+   request before it is sent. The route reports what each adapter recorded —
+   native identity, billable units and serving model, an explicit unbilled
+   decision, or `unused` for a handle it never sent — and the worker resolves
+   the durable slots from that evidence, including when the conversion fails
+   after a billed request. A slot with no evidence (a timeout, a crash, a lost
+   answer) stays unresolved, so the source's cost proof never closes on it: a
+   lost answer is missing evidence, never zero. Each handle is good for one
+   request: the capture refuses a second request for it and every request
+   after the capture block ends. A retry therefore happens only as a new
+   worker attempt with new slots, never by sending the same handles to the
+   service again, because a second request would overwrite the first one's
+   cost.
+3. *Bounds.* A text or card conversion may declare no paid request
+   (`d123_unadmitted_provider_calls`), and an admitted PDF exactly one, the
+   one OCR request the managed profile allows
+   (`d123_pdf_requires_one_ocr_request`). A PDF conversion that succeeds while
+   its OCR handle comes back `unused` fails with
+   `d123_paid_request_reported_unused`: `unused` is the service's own claim,
+   and a success without OCR would mean the request went out where the
+   capture could not see it, which would otherwise seal a zero-cost proof for
+   real spend.
+4. *Guard.* Under provider-cost evidence every injected route must be the
+   engine's card or implement the verified protocol; the guard inspects only
+   the route's type. The instrumented OpenRouter model binding and the Jev
+   backup checks are unchanged. A verified route is only ever driven by URL
+   under a v4 profile: if the deployment's raw store cannot pre-sign, or the
+   version has no recorded size, the worker fails the version with
+   `d123_verified_route_requires_url_reading` rather than handing the route
+   bytes outside custody.
+5. *Cards stay out of the worker.* A v4 profile still cards every image,
+   audio and video file. If the deployment's route for that type is a verified
+   by-URL card, the card is made there instead of by reading the bytes in the
+   worker.
+
+**Alternatives.** *The route opens its own slots in the worker before sending.*
+Rejected: the engine could not tell whether a third-party route opened them,
+so the guard could not admit any injected route. *The service reports costs
+after the fact with no prior slot.* Rejected: a request whose answer is lost
+would leave no record at all, and nothing would stop an unbudgeted second
+request. *The worker downloads the object to verify it.* Rejected: it puts
+customer bytes back into the process that holds the keys, which the separate
+service exists to prevent. *Trust the route's page count.* Rejected: a stale
+or mistaken object would be admitted and billed.
+
+**Consequences.** No reuse key, converter version or component version changes
+(CLAUDE.md Rule 4): local deployments behave as before, and a by-URL route's
+representations record the route's own version as they always did. A slot the
+route reports `unused` is resolved as unbilled, because no request left the
+service. A route that rebuilds `ConversionResult` from a wire format must carry
+`ocr_page_text`, which `model_dump` excludes, or every v4 PDF fails
+`d123_incomplete_ocr_page_coverage`. The wire shapes are pinned by
+[synthetic vectors](docs/development/d170-route-custody-vectors.json); the
+operator contract is in the
+[managed metering guide](docs/development/d123-managed-metering.md#by-url-routes-verified-reads-and-provider-call-custody)
+and the binding rule in
+[format conversion §2.1](plan/designs/format_conversion_design.md#21-configuration-is-an-overlay).

@@ -286,6 +286,7 @@ class PipelineReadinessPort(Protocol):
         version_ids: tuple[UUID, ...],
         require: ReadinessRequirements,
         include_blockers: bool = False,
+        include_pending_quote: bool = False,
     ) -> PipelineReadinessReport: ...
 
 
@@ -344,6 +345,7 @@ class DocumentInventoryPort(Protocol):
         cursor: str | None = None,
         status: DocumentStatusFilter | None = None,
         include_archived: bool = False,
+        include_pending_quote: bool = False,
     ) -> DocumentPage: ...
 
 
@@ -1730,6 +1732,7 @@ def _mount_pipeline_readiness(*, app: FastAPI) -> None:
         deployment: _Deployment,
         request: Annotated[PipelineReadinessRequest, Body()],
         include_blockers: Annotated[bool, Query()] = False,
+        include_pending_quote: Annotated[bool, Query()] = False,
     ) -> PipelineReadinessReport:
         """Inspect exact pipeline and explicitly requested capabilities."""
         return _served(deployment.pipeline_readiness).inspect(
@@ -1737,6 +1740,7 @@ def _mount_pipeline_readiness(*, app: FastAPI) -> None:
             version_ids=tuple(request.version_ids),
             require=request.require,
             include_blockers=include_blockers,
+            include_pending_quote=include_pending_quote,
         )
 
 
@@ -1750,6 +1754,7 @@ def _mount_document_inventory(*, app: FastAPI) -> None:
         cursor: Annotated[str | None, Query()] = None,
         status: Annotated[DocumentStatusFilter | None, Query()] = None,
         include_archived: Annotated[bool, Query()] = False,
+        include_pending_quote: Annotated[bool, Query()] = False,
     ) -> DocumentPage:
         """One page of documents, newest lineage first.
 
@@ -1771,6 +1776,7 @@ def _mount_document_inventory(*, app: FastAPI) -> None:
                 cursor=cursor,
                 status=status,
                 include_archived=include_archived,
+                include_pending_quote=include_pending_quote,
             )
         except ValueError as error:
             # A cursor that does not parse. 400 rather than a silent restart:
@@ -3250,8 +3256,8 @@ def _held_handler(call: Callable[..., Any]) -> Callable[..., Any]:
 
 
 # D46/D109 reads. Every route that reads memory takes a lease, so a parked or
-# unfunded deployment answers none of them; each commit reports the embedding
-# cost the read incurred (0 for pure SQL or inventory reads). Service status
+# unfunded deployment answers none of them. The read commit carries provider
+# evidence collected during the request. Service status
 # (`/readiness`, `/deployment`, `/healthz`), the tool catalogue, connector
 # management and deletion are not memory reads and stay outside the lease.
 _READ_ROUTES: Final = frozenset(
@@ -3410,8 +3416,12 @@ def _install_spend_lease(*, app: FastAPI) -> None:
             )
         succeeded = False
         try:
-            with track_read_embedding_cost() as read_cost:
+            if path_id == "ingest":
+                read_cost = None
                 response = await call_next(request)
+            else:
+                with track_read_embedding_cost() as read_cost:
+                    response = await call_next(request)
             succeeded = 200 <= response.status_code < 300
         finally:
             if not succeeded:
@@ -3432,11 +3442,11 @@ def _install_spend_lease(*, app: FastAPI) -> None:
                     spend_lease.commit,
                     authorization=authorization,
                     reservation_id=reservation_id,
-                    read_cost=None if path_id == "ingest" else read_cost,
+                    read_cost=read_cost,
                 )
             except (SpendLeaseRefused, SpendLeaseUnavailable) as error:
                 logger.error(
-                    "The spend lease could not be committed.",
+                    "The spend lease commit could not be confirmed.",
                     extra={
                         "error_code": "spend_lease_commit_failed",
                         "operation": operation_name,

@@ -158,6 +158,24 @@ which facts count, by their world-time window. There are four modes.
 | `overlap` | overlap the inclusive range `from`–`to`. | "Who worked on it in May and June?" |
 | `history` | began at or before now, whether or not they have ended. | "Who has ever worked on it?" |
 
+<ClientTabs>
+
+<ClientTab client="cli">
+
+```bash
+remember operations run facts_context --arg query='who works on the billing migration'
+
+remember operations run facts_context --arg query='who works on the billing migration' --arg time='{"mode":"at","at":"2026-03-01T00:00:00Z"}'
+
+remember operations run facts_context --arg query='who works on the billing migration' --arg time='{"mode":"overlap","from":"2026-05-15T00:00:00Z","to":"2026-06-15T00:00:00Z"}'
+
+remember operations run facts_context --arg query='who works on the billing migration' --arg time='{"mode":"history"}'
+```
+
+</ClientTab>
+
+<ClientTab client="python">
+
 ```python
 import remember
 
@@ -176,6 +194,47 @@ with remember.Client() as memory:
         time={"mode": "history"},
     )
 ```
+
+</ClientTab>
+
+<ClientTab client="typescript">
+
+```typescript
+const now = await client.factsContext({"query": "who works on the billing migration"});
+const march = await client.factsContext({"query": "who works on the billing migration", "time": {"mode": "at", "at": "2026-03-01T00:00:00Z"}});
+const summer = await client.factsContext({"query": "who works on the billing migration", "time": {"mode": "overlap", "from": "2026-05-15T00:00:00Z", "to": "2026-06-15T00:00:00Z"}});
+const ever = await client.factsContext({"query": "who works on the billing migration", "time": {"mode": "history"}});
+```
+
+</ClientTab>
+
+<ClientTab client="curl">
+
+```bash
+curl -fsS "$REMEMBER_API_URL/operations/facts_context" \
+  -H "Authorization: Bearer $REMEMBER_API_KEY" \
+  -H 'Content-Type: application/json' \
+  -d '{"query": "who works on the billing migration"}'
+
+curl -fsS "$REMEMBER_API_URL/operations/facts_context" \
+  -H "Authorization: Bearer $REMEMBER_API_KEY" \
+  -H 'Content-Type: application/json' \
+  -d '{"query": "who works on the billing migration", "time": {"mode": "at", "at": "2026-03-01T00:00:00Z"}}'
+
+curl -fsS "$REMEMBER_API_URL/operations/facts_context" \
+  -H "Authorization: Bearer $REMEMBER_API_KEY" \
+  -H 'Content-Type: application/json' \
+  -d '{"query": "who works on the billing migration", "time": {"mode": "overlap", "from": "2026-05-15T00:00:00Z", "to": "2026-06-15T00:00:00Z"}}'
+
+curl -fsS "$REMEMBER_API_URL/operations/facts_context" \
+  -H "Authorization: Bearer $REMEMBER_API_KEY" \
+  -H 'Content-Type: application/json' \
+  -d '{"query": "who works on the billing migration", "time": {"mode": "history"}}'
+```
+
+</ClientTab>
+
+</ClientTabs>
 
 Instants must carry a timezone. The mode you asked for comes back in the
 result's `temporal_scope`, with the instant the query was evaluated
@@ -226,6 +285,21 @@ The graph operations take both clocks together to select a past belief
 interval and a world-time instant. Their current-window limitation is stated
 below.
 
+<ClientTabs>
+
+<ClientTab client="cli">
+
+```bash
+remember operations run resolve_entity --arg name=John
+# Set JOHN_ID to the confirmed entity ID.
+remember graph neighborhood "$JOHN_ID" \
+  --valid-at 2026-05-01T00:00:00Z --believed-at 2026-06-01T00:00:00Z
+```
+
+</ClientTab>
+
+<ClientTab client="python">
+
 ```python
 from datetime import datetime, UTC
 
@@ -239,6 +313,43 @@ with remember.Client() as memory:
         believed_at=datetime(2026, 6, 1, tzinfo=UTC),
     )
 ```
+
+</ClientTab>
+
+<ClientTab client="typescript">
+
+```typescript
+const john = await client.resolveEntity({ name: 'John' });
+if (john.entities.length === 1) {
+  const beforeTheRetro = await client.graphNeighborhood({
+    entityId: john.entities[0].entity_id,
+    validAt: '2026-05-01T00:00:00Z',
+    believedAt: '2026-06-01T00:00:00Z',
+  });
+  console.log(beforeTheRetro);
+}
+```
+
+</ClientTab>
+
+<ClientTab client="curl">
+
+```bash
+curl -fsS "$REMEMBER_API_URL/operations/resolve_entity" \
+  -H "Authorization: Bearer $REMEMBER_API_KEY" \
+  -H 'Content-Type: application/json' \
+  -d '{"name": "John"}'
+
+# Set JOHN_ID to the confirmed entity ID.
+curl -fsS "$REMEMBER_API_URL/graph/neighborhood" \
+  -H "Authorization: Bearer $REMEMBER_API_KEY" \
+  -H 'Content-Type: application/json' \
+  --data "{\"entity_id\":\"$JOHN_ID\",\"valid_at\":\"2026-05-01T00:00:00Z\",\"believed_at\":\"2026-06-01T00:00:00Z\"}"
+```
+
+</ClientTab>
+
+</ClientTabs>
 
 `valid_at` and `believed_at` must be given together or not at all. The
 result's `temporal_scope` has mode `as_of` and names both. See

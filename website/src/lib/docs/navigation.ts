@@ -72,6 +72,7 @@ export const docsNavigation: NavItem[] = [
         href: "/docs/cloud/overview",
         children: [
           { title: "What remember.dev runs for you", href: "/docs/cloud/overview" },
+          { title: "Use the console", href: "/docs/cloud/console" },
           { title: "Organisations, projects and members", href: "/docs/cloud/organisations-and-projects" },
           { title: "Set up a Project from your agent", href: "/docs/cloud/setup-project-from-agent" },
           { title: "API keys and sign-in", href: "/docs/cloud/tokens-and-sign-in" },

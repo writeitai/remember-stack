@@ -194,9 +194,20 @@ success, so a sweep can be interrupted and run again at any point.
      belong to the document are erased, looking only at items of merges linked to the
      touched entities (the sweep's existing merge component): their answer, transcript and
      snapshot hash (which hold its world dates and claim ids) are cleared, the outcome becomes
-     `erased`, and the row stops being pending work. Whichever of this erase and an unmerge
-     of that merge comes second raises one review item for the merge instead of replaying
-     the erased step.
+     `erased`, and the row stops being pending work. The item records
+     `reversal_result = erased` unless a finished reversal already recorded its result
+     (`restored` or `kept`, which it keeps), so an unmerge of that merge reports it in
+     either order; no review item is raised. D166 pair verdict rows
+     (`identity_pair_verdicts`) whose low or high entity the sweep retires, or whose
+     profile it clears, are deleted: their profile hashes and probabilities describe a
+     profile built with the document; a retired entity's pair is never asked again, a
+     cleared one is asked again when its profile republishes. They are locked in pair
+     order before any exclusion row the sweep touches (D166 §12). A reversal event's
+     `kept_supersessions` entries that name an erased fact are
+     stripped, the events locked in `merge_id` order first. Principal attribution (ingest versions, and D166's
+     `principal_id` on explicit cannot-links and merge events) is not document content and
+     is not touched by a document forget; deleting a principal nulls every such reference
+     (ingest principal design §2.5).
    - Raw originals: for each content hash, if no surviving version of any lineage uses it, the
      `content_objects` row is marked retired in this transaction and its object key is kept on
      the record; an ingest that attaches to a content row locks that existing row, so it either

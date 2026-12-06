@@ -51,6 +51,11 @@ class ConversionResult(BaseModel):
     metadata: DocumentMetadata | None = None
     """The general metadata the route read from the file (D134): title,
     people, dates, language, thread. None when the route reads none."""
+    ocr_page_text: tuple[tuple[int, str], ...] | None = Field(
+        default=None, exclude=True, repr=False
+    )
+    """Private converter text by PDF page, before generated blank-page labels.
+    Blank text is evidence for an examined page. An absent page is a gap."""
 
 
 class FileHints(BaseModel):

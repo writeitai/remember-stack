@@ -33,6 +33,16 @@ from remember.mcp_engine import EngineMcpServer
 from remember.mcp_tools import memory_tools
 
 CONTRACT = Path(__file__).with_name("client_api_contract.json")
+CLOUD_CONTRACT = CONTRACT.with_name("cloud_client_contract.json")
+# These account routes already have protocol coverage in the issuer and login
+# suites. Device login and OAuth revocation are CLI credential lifecycle flows.
+# SDK callers presenting a signed bearer can use account.revoke_self directly.
+CLOUD_ISSUER_ROUTES = {
+    "GET /v1/keys/self",  # CLI whoami and SDK account.whoami.
+    "GET /v1/keys/self/project",  # CLI switch and SDK connection routing.
+    "POST /v1/device/authorize",  # CLI login.
+    "POST /oauth/revoke",  # CLI logout and login replacement.
+}
 PARITY = TARGET.parents[2] / "contracts/parity.json"
 # The same exclusion applies to both SDKs and the CLI.
 SURFACE_EXCLUSIONS = {
@@ -247,9 +257,12 @@ def validate_sample(
             continue
         schema = parameter["schema"]
         value_type = next(
-            variant["type"]
-            for variant in schema.get("anyOf", [schema])
-            if variant.get("type") != "null"
+            (
+                variant["type"]
+                for variant in schema.get("anyOf", [schema])
+                if variant.get("type") not in (None, "null")
+            ),
+            "string",  # A referenced string enum, such as billing currency.
         )
         if value_type == "array":
             value = values
@@ -285,6 +298,8 @@ def validate_sample(
     )
     if response_schema:
         validate(schema=response_schema, value=response)
+    elif status == 204 and "204" in operation["responses"]:
+        assert response is None, (route, response)
     else:
         # Perimeter denials are verified by test_openapi_export.py. FastAPI
         # does not list the middleware's 401 in these operations.
@@ -496,17 +511,201 @@ def check_cli(*, argv: list[str], responses: dict[str, Any]) -> Iterator[WirePro
         yield probe
 
 
+def check_cloud_cli(case: dict[str, Any], *, quote_changed: bool = False) -> None:
+    """Run the Python command and compare its wire and result with the SDK."""
+    issuer = case["issuer"]
+    expected = case["wire"]
+    calls = []
+
+    def answer(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/.well-known/oauth-authorization-server":
+            assert "authorization" not in request.headers
+            return httpx.Response(
+                200,
+                json={
+                    "issuer": issuer,
+                    "remember_account_endpoint": issuer + "/app/api",
+                },
+            )
+        calls.append(request)
+        if quote_changed:
+            return httpx.Response(409, json={"detail": {"code": "quote_changed"}})
+        if case["status"] == 204:
+            return httpx.Response(204)
+        return httpx.Response(case["status"], json=case["reply"])
+
+    stdout, stderr = StringIO(), StringIO()
+    with (
+        patch.object(
+            cli,
+            "_issuer_http",
+            side_effect=lambda: httpx.Client(transport=httpx.MockTransport(answer)),
+        ),
+        patch.object(cli, "_settle_journal"),
+        patch("remember.credentials.load_credentials", return_value=None),
+        redirect_stdout(stdout),
+        redirect_stderr(stderr),
+    ):
+        exit_code = cli.main([*case["argv"], "--json", "--api-key", case["key"]])
+    if quote_changed:
+        assert exit_code == 1 and not stdout.getvalue(), case["argv"]
+        diagnostic = stderr.getvalue()
+        assert case["key"] not in diagnostic, "CLI refusal disclosed the bearer"
+        assert json.loads(diagnostic)["error"]["code"] == "quote_changed"
+    else:
+        assert exit_code == 0 and not stderr.getvalue(), (
+            case["argv"],
+            stderr.getvalue(),
+        )
+        result = {"revoked": True} if case["status"] == 204 else case["result"]
+        assert json.loads(stdout.getvalue()) == result, case["argv"]
+    (request,) = calls
+    assert request.method == expected["method"] and str(request.url) == expected["url"]
+    assert request.headers["authorization"] == "Bearer " + case["key"]
+    assert request.headers.get("content-type") == expected["contentType"]
+    assert request.headers.get("idempotency-key") == expected["idempotencyKey"]
+    assert (json.loads(request.content) if request.content else None) == expected[
+        "body"
+    ]
+
+
+def verify_cloud_clients(
+    *,
+    fixture: dict[str, Any],
+    document: dict[str, Any] | None = None,
+    revision: str | None = None,
+) -> None:
+    """Check executable account coverage against the reviewed UMC inventory."""
+    if revision is None and not CLOUD_CONTRACT.is_file():
+        raise ValueError(
+            f"Missing reviewed cloud account contract: {CLOUD_CONTRACT.name}"
+        )
+    pinned = (
+        json.loads(CLOUD_CONTRACT.read_text(encoding="utf-8"))
+        if revision is None
+        else None
+    )
+    if document is None:
+        assert pinned is not None
+        routes = set(pinned["operations"])
+        operations = {}
+    else:
+        operations = {
+            route: operation
+            for route, operation in public_operations(document).items()
+            if {"Client account API", "Client authorization"}.intersection(
+                operation.get("tags", [])
+            )
+        }
+        routes = set(operations)
+
+    sdk_routes: set[str] = set()
+    cli_routes: set[str] = set()
+    for case in fixture["accountCases"]:
+        wire = case["wire"]
+        url = httpx.URL(wire["url"])
+        path = url.raw_path.decode().partition("?")[0].removeprefix("/app/api")
+        route = match_route(routes=routes, method=wire["method"], path=path)
+        sdk_routes.add(route)
+        if "argv" in case:
+            cli_routes.add(route)
+            check_cloud_cli(case)
+            if case["method"] == "continue_processing_quote":
+                check_cloud_cli(case, quote_changed=True)
+            if document is not None:
+                validate_sample(
+                    document=document,
+                    route=route,
+                    operation=operations[route],
+                    wire={
+                        **wire,
+                        "path": path,
+                        "query": list(url.params.multi_items()),
+                        "headers": {"idempotency-key": wire["idempotencyKey"]},
+                    },
+                    response=case["reply"],
+                    status=case["status"],
+                )
+    validate_inventory(
+        surface="Cloud account SDK",
+        routes=routes,
+        covered=sdk_routes,
+        excluded=CLOUD_ISSUER_ROUTES,
+    )
+    # Project setup/key commands from #667 use the same named methods in both
+    # CLIs. Existing Python CLI tests and the generated Node handler inventory
+    # cover those commands. Require an executable CLI case for every addition.
+    legacy_cli_routes = {
+        "GET /v1/orgs/{org_id}/projects",
+        "POST /v1/orgs/{org_id}/projects",
+        "GET /v1/orgs/{org_id}/projects/{project_id}",
+        "PUT /v1/orgs/{org_id}/projects/{project_id}/spend-cap",
+        "POST /v1/orgs/{org_id}/projects/{project_id}/activation-checkout",
+        "GET /v1/orgs/{org_id}/keys",
+        "POST /v1/orgs/{org_id}/keys",
+        "DELETE /v1/orgs/{org_id}/keys/{key_id}",
+    }
+    validate_inventory(
+        surface="Cloud account CLI",
+        routes=routes,
+        covered=cli_routes,
+        excluded=legacy_cli_routes | CLOUD_ISSUER_ROUTES,
+    )
+    if document is not None:
+        hashes = {
+            route: wire_shape(document=document, operation=operation)
+            for route, operation in operations.items()
+        }
+        if revision is not None:
+            CLOUD_CONTRACT.write_text(
+                json.dumps(
+                    {"umc_revision": revision, "operations": hashes},
+                    indent=2,
+                    sort_keys=True,
+                )
+                + "\n",
+                encoding="utf-8",
+            )
+        else:
+            assert pinned is not None
+            old = pinned["operations"]
+            drift = sorted(
+                route
+                for route in old.keys() | hashes.keys()
+                if old.get(route) != hashes.get(route)
+            )
+            if drift:
+                raise SystemExit("Cloud account API wire drift: " + ", ".join(drift))
+
+
 def main() -> None:
     """Check client coverage before comparing or refreshing the reviewed contract."""
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--write", action="store_true")
+    parser.add_argument(
+        "--cloud-openapi", type=Path, help="compare a UMC customer OpenAPI export"
+    )
+    parser.add_argument(
+        "--cloud-revision", help="refresh cloud fingerprints from this UMC commit SHA"
+    )
     args = parser.parse_args()
+    if args.cloud_revision and (
+        not args.cloud_openapi or not re.fullmatch(r"[0-9a-f]{40}", args.cloud_revision)
+    ):
+        parser.error("--cloud-revision takes a commit SHA and requires --cloud-openapi")
     document = build_document()
     operations = public_operations(document)
     fixture = json.loads(TARGET.read_text(encoding="utf-8"))
     parity = json.loads(PARITY.read_text(encoding="utf-8"))
     verify_clients(
         document=document, operations=operations, fixture=fixture, parity=parity
+    )
+    verify_cloud_clients(
+        fixture=fixture,
+        document=json.loads(args.cloud_openapi.read_text(encoding="utf-8"))
+        if args.cloud_openapi
+        else None,
+        revision=args.cloud_revision,
     )
     new = {
         route: wire_shape(document=document, operation=operation)

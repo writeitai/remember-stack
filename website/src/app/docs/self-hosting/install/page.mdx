@@ -16,7 +16,7 @@ that ship in the repository. Check [Requirements](/docs/self-hosting/requirement
 ```bash
 git clone https://github.com/writeitai/remember-stack.git
 cd remember-stack
-git checkout v0.22.9
+git checkout v0.22.18
 cp .env.example .env
 printf 'REMEMBERSTACK_POSTGRES_PASSWORD=%s\nREMEMBERSTACK_MINIO_ACCESS_KEY=%s\nREMEMBERSTACK_MINIO_SECRET_KEY=%s\nREMEMBERSTACK_SELFHOST_DEPLOYMENT_ID=%s\n' \
   "$(openssl rand -hex 32)" "$(openssl rand -hex 12)" "$(openssl rand -hex 32)" \
@@ -28,7 +28,7 @@ credentials and the deployment id (a random UUID); `.env.example` ships
 none of them, and Compose refuses to start without them.
 
 Checking out a release tag keeps `compose.yaml` in step with the image tag
-it names (`ghcr.io/writeitai/remember-stack:0.22.9`). Each GitHub release
+it names (`ghcr.io/writeitai/remember-stack:0.22.18`). Each GitHub release
 also attaches `compose.yaml` and `.env.example`. GitHub renames the second
 one on download, so it appears as `default.env.example`.
 
@@ -112,48 +112,19 @@ curl http://localhost:8000/healthz
 `/healthz` answers `{"status":"ok"}` when the API can reach PostgreSQL.
 It is the check Compose itself uses, and it never needs a token.
 
-```bash
-curl http://localhost:8000/deployment
-```
-
-`/deployment` reports the source revision the image was built from
-(`build_revision`, empty for a locally built image) and the model bound to
-each pipeline seat (`model_bindings`).
+Run `curl http://localhost:8000/deployment` to see the image's source
+revision (`build_revision`, empty for a locally built image) and the
+model bound to each pipeline seat (`model_bindings`). See
+[Deployment diagnostics](/docs/reference/http-api/deployment#get-deployment)
+for the same check in the CLI and SDKs.
 
 ## 5. Send a first document
 
-Install the client on the machine you work from. It needs Python 3.12 or
-later.
+Use the [Quickstart](/docs/start/quickstart#2-choose-a-client) to install a
+client, point it at this endpoint, upload the example and wait until it is
+ready to query.
 
-```bash
-pip install remember
-export REMEMBER_API_URL=http://localhost:8000
-```
-
-Save this as `standup.md`:
-
-```markdown
-# Stand-up, 17 September 2026
-
-John said the billing migration moves from June to October, because the
-invoice exporter needs a rewrite. Dana agreed and will tell finance.
-John owns the invoice exporter.
-```
-
-Send it and ask about it:
-
-```bash
-remember ingest standup.md \
-  --source-kind file --source-ref notes/standup.md \
-  --source-modified-at 2026-09-17T09:30:00+00:00
-
-remember query "Who owns the invoice exporter?"
-```
-
-`remember ingest` prints the new `version_id`. Processing takes minutes, so
-a query sent straight away may find nothing yet.
-[Wait until a document is queryable](/docs/guides/wait-for-readiness) shows
-how to wait for a version. To watch the work happen:
+To watch processing in the worker logs:
 
 ```bash
 docker compose logs -f worker-llm

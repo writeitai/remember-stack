@@ -15,6 +15,7 @@ from rememberstack.spine import OperationalCatalog
 from rememberstack.spine import OperationalSettings
 from rememberstack.spine import WorkLedger
 from rememberstack.spine import WorkLedgerSettings
+from rememberstack.spine.identity_convergence import IdentitySettleResult
 from rememberstack.spine.settings import load_database_settings
 from rememberstack.workers import DeadLetterReplayer
 
@@ -62,6 +63,65 @@ class SelfHostOperations:
         return ForgetService(
             engine=self._engine, catalog=ForgetCatalog(engine=self._engine)
         ).reapply(deployment_id=deployment_id)
+
+    def converge_identities(
+        self,
+        *,
+        deployment_id: UUID,
+        until_settled: bool,
+        retry_parked: bool,
+        max_wait_s: float,
+    ) -> IdentitySettleResult:
+        """Run identity convergence in-process (D166 §10).
+
+        Composes this container's deployment profile for the primary Jev
+        client and records every provider call on the operational
+        surface-cost ledger, like the setup profile backfill. The stored
+        facts-layer gate is checked first, so a held deployment is refused
+        before any profile or Jev client is composed.
+        """
+        from rememberstack.profiles.selfhost import EngineSettings
+        from rememberstack.profiles.selfhost import SelfHostProfile
+        from rememberstack.spine.identity_convergence import converge_identities
+        from rememberstack.spine.identity_convergence import identity_convergence_held
+        from rememberstack.spine.identity_convergence import (
+            IdentityConvergenceHeldError,
+        )
+
+        if identity_convergence_held(engine=self._engine, deployment_id=deployment_id):
+            raise IdentityConvergenceHeldError(deployment_id=deployment_id)
+        from rememberstack.spine.surface_cost import open_surface_scope
+        from rememberstack.spine.surface_cost import SqlSurfaceCostRecorder
+        from rememberstack.spine.surface_cost import SurfaceCallSite
+        from rememberstack.spine.surface_cost import SurfaceCostKind
+        from rememberstack.spine.surface_cost import SurfaceCostMeter
+
+        settings = EngineSettings.from_env()
+        if settings.deployment.deployment_id != deployment_id:
+            raise ValueError(
+                f"this container serves deployment {settings.deployment.deployment_id},"
+                f" not {deployment_id}"
+            )
+        profile = SelfHostProfile.from_settings(settings)
+        try:
+            meter = SurfaceCostMeter(
+                recorder=SqlSurfaceCostRecorder(
+                    engine=self._engine, deployment_id=deployment_id
+                ),
+                deployment_id=deployment_id,
+                call_site=SurfaceCallSite.IDENTITY_CONVERGENCE,
+            )
+            with open_surface_scope(surface=SurfaceCostKind.OPERATION):
+                return converge_identities(
+                    convergence=profile.identity_convergence(),
+                    deployment_id=deployment_id,
+                    meter=meter,
+                    until_settled=until_settled,
+                    retry_parked=retry_parked,
+                    max_wait_s=max_wait_s,
+                )
+        finally:
+            profile.close()
 
     def replay(
         self,

@@ -2199,6 +2199,16 @@
             "title": "Ingested At",
             "type": "string"
           },
+          "pending_processing_quote": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/PendingProcessingQuote"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "status": {
             "enum": [
               "ingesting",
@@ -4205,6 +4215,34 @@
         "title": "PageRef",
         "type": "object"
       },
+      "PendingProcessingQuote": {
+        "additionalProperties": false,
+        "description": "Reference to the frozen processing quote for the enclosing version.",
+        "properties": {
+          "expires_at": {
+            "format": "date-time",
+            "title": "Expires At",
+            "type": "string"
+          },
+          "quote_digest": {
+            "pattern": "^[0-9a-f]{64}$",
+            "title": "Quote Digest",
+            "type": "string"
+          },
+          "quote_id": {
+            "format": "uuid",
+            "title": "Quote Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "quote_id",
+          "quote_digest",
+          "expires_at"
+        ],
+        "title": "PendingProcessingQuote",
+        "type": "object"
+      },
       "PipelineReadinessReport": {
         "additionalProperties": false,
         "properties": {
@@ -6146,6 +6184,16 @@
       "VersionPipelineReadiness": {
         "additionalProperties": false,
         "properties": {
+          "pending_processing_quote": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/PendingProcessingQuote"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "ready": {
             "title": "Ready",
             "type": "boolean"
@@ -6243,7 +6291,7 @@
   },
   "info": {
     "title": "RememberStack query API",
-    "version": "0.22.9"
+    "version": "0.22.18"
   },
   "openapi": "3.1.0",
   "paths": {
@@ -6446,6 +6494,16 @@
             "schema": {
               "default": false,
               "title": "Include Archived",
+              "type": "boolean"
+            }
+          },
+          {
+            "in": "query",
+            "name": "include_pending_quote",
+            "required": false,
+            "schema": {
+              "default": false,
+              "title": "Include Pending Quote",
               "type": "boolean"
             }
           }
@@ -8720,6 +8778,16 @@
             "schema": {
               "default": false,
               "title": "Include Blockers",
+              "type": "boolean"
+            }
+          },
+          {
+            "in": "query",
+            "name": "include_pending_quote",
+            "required": false,
+            "schema": {
+              "default": false,
+              "title": "Include Pending Quote",
               "type": "boolean"
             }
           }

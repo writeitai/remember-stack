@@ -903,10 +903,12 @@ class StorageCaptureCatalog:
         counts = dict(
             spool.db.execute("SELECT kind,count(*) FROM members GROUP BY kind")
         )
+        version = self._profile.native.terminal_member_version
         for page in iter_capture_pages(
             request=request,
             members=spool.members(),
             page_member_limit=STORAGE_CAPTURE_PAGE_MEMBER_LIMIT,
+            version=version,
         ):
             self._evidence.persist_page(
                 capture_id=capture_id,
@@ -915,6 +917,11 @@ class StorageCaptureCatalog:
             )
             digests.append(page.page_digest)
         manifest = StorageCaptureManifest(
+            contract=(
+                "rememberstack.storage_capture.v2"
+                if version == "v2"
+                else "rememberstack.storage_capture.v1"
+            ),
             capture_id=capture_id,
             request=request,
             native_witness_digest=native_digest,
@@ -925,7 +932,7 @@ class StorageCaptureCatalog:
             resource_observation_count=str(counts.get("resource_observation", 0)),
             page_count=str(len(digests)),
             page_digests=tuple(digests),
-            set_digest=membership_set_digest(page_digests=digests),
+            set_digest=membership_set_digest(page_digests=digests, version=version),
             manifest_digest="0" * 64,
         )
         manifest = manifest.model_copy(

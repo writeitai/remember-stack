@@ -36,11 +36,8 @@ unset.
 | Embeddings | `REMEMBERSTACK_P1_EMBEDDING_MODEL` | `qwen/qwen3-embedding-8b` | Every vector: chunks, claims, facts, entity profiles, and the query text of each search. |
 
 `GET /deployment` reports the models the running deployment is bound to
-under `model_bindings`, so you can check what is serving:
-
-```bash
-curl http://localhost:8000/deployment
-```
+under `model_bindings`. See [Deployment diagnostics](/docs/reference/http-api/deployment#get-deployment)
+for a check you can run with your client.
 
 ## Fact adjudication
 
@@ -52,12 +49,15 @@ settings:
 | `REMEMBERSTACK_FACT_ADJUDICATION_ENGINE` | `jev` | `jev` asks TypeSafe AI's System One model Jev, through OpenRouter by default. `prompt` asks `REMEMBERSTACK_FACT_MODEL` through OpenRouter instead. |
 | `REMEMBERSTACK_FACT_CONFIDENCE_FLOOR` | `0.75` | Below this confidence the adjudicator does not replace or contradict anything: the new statement and the existing fact are both kept. |
 
-The `jev` engine has its own settings:
+The `jev` engine has its own settings. [Identity
+convergence](/docs/concepts/entities#merges-and-reversibility) asks Jev with
+the same settings whichever fact engine is selected, so they apply to it even
+with the `prompt` engine:
 
 | Variable | Default |
 |---|---|
 | `REMEMBERSTACK_TYPESAFE_ROUTE` | `openrouter`: Jev is called through OpenRouter with your OpenRouter key (see below). Set `typesafe` to call TypeSafe's own API instead. |
-| `REMEMBERSTACK_TYPESAFE_API_KEY` | none (required only on the `typesafe` route; the fact workers refuse to start without it there) |
+| `REMEMBERSTACK_TYPESAFE_API_KEY` | none (required only on the `typesafe` route, by the `jev` engine and by identity convergence; the fact workers refuse to start without it there, and identity convergence runs fail without it) |
 | `REMEMBERSTACK_TYPESAFE_MODEL` | `jev-latest` |
 | `REMEMBERSTACK_TYPESAFE_BASE_URL` | `https://api.typesafe.ai/v1` |
 | `REMEMBERSTACK_TYPESAFE_TIMEOUT_S` | `30.0` |
@@ -85,7 +85,10 @@ cannot be held to zero data retention, refuses a
 (the default, `https://openrouter.ai/api/v1`, is fine; `provider.zdr` binds
 only OpenRouter), and refuses the OpenAI Decisions backup
 below, because it would send the same content outside OpenRouter; keep
-`REMEMBERSTACK_TYPESAFE_BACKUP=none`.
+`REMEMBERSTACK_TYPESAFE_BACKUP=none`. Identity convergence follows the same ZDR
+rules whichever fact engine is selected: with ZDR on, it refuses the direct
+`typesafe` route and its runs fail until the route is `openrouter`. It never
+uses the backup.
 
 The request flag alone does not guarantee strict zero retention. OpenRouter
 combines `zdr: true` with your account's policy (or the policy of the

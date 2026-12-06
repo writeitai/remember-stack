@@ -1,4 +1,4 @@
-"""PostgreSQL proofs for the D165 online discard migration (p9_62_0083)."""
+"""PostgreSQL proofs for the D165 online discard migration (p9_68_0089)."""
 
 from __future__ import annotations
 
@@ -55,7 +55,7 @@ def test_the_discard_migration_refuses_collisions_and_rebuilds_invalid_indexes(
 ) -> None:
     engine, config = migration_engine
     reset_database(config=config)
-    command.upgrade(config=config, revision="p9_61_0082")
+    command.upgrade(config=config, revision="p9_67_0088")
 
     # A foreign object under the index's name stops the upgrade untouched.
     with engine.connect().execution_options(isolation_level="AUTOCOMMIT") as conn:
@@ -63,7 +63,7 @@ def test_the_discard_migration_refuses_collisions_and_rebuilds_invalid_indexes(
             f"CREATE INDEX {_RAW_URI_INDEX} ON public.content_objects (deployment_id)"
         )
     with pytest.raises(RuntimeError, match="collides with another object"):
-        command.upgrade(config=config, revision="p9_62_0083")
+        command.upgrade(config=config, revision="p9_68_0089")
     foreign = _index_state(engine, _RAW_URI_INDEX)
     assert foreign is not None
 
@@ -77,7 +77,7 @@ def test_the_discard_migration_refuses_collisions_and_rebuilds_invalid_indexes(
             " ON public.processing_state (deployment_id, content_hash)"
         )
     with pytest.raises(RuntimeError, match="collides with another object"):
-        command.upgrade(config=config, revision="p9_62_0083")
+        command.upgrade(config=config, revision="p9_68_0089")
     with engine.connect().execution_options(isolation_level="AUTOCOMMIT") as conn:
         conn.exec_driver_sql("DROP INDEX public.ix_procstate_discard_pending")
         conn.exec_driver_sql(
@@ -98,7 +98,7 @@ def test_the_discard_migration_refuses_collisions_and_rebuilds_invalid_indexes(
     invalid = _index_state(engine, _RAW_URI_INDEX)
     assert invalid is not None and invalid[1] is False
 
-    command.upgrade(config=config, revision="p9_62_0083")
+    command.upgrade(config=config, revision="p9_68_0089")
     rebuilt = _index_state(engine, _RAW_URI_INDEX)
     assert rebuilt is not None and rebuilt[1] is True and rebuilt[0] != invalid[0]
     pending = _index_state(engine, "ix_procstate_discard_pending")
@@ -112,7 +112,7 @@ def test_the_discard_migration_refuses_collisions_and_rebuilds_invalid_indexes(
         )
 
     # A valid index is reused as it is when the upgrade runs again.
-    command.downgrade(config=config, revision="p9_61_0082")
+    command.downgrade(config=config, revision="p9_67_0088")
     assert _index_state(engine, _RAW_URI_INDEX) is None
     with engine.connect().execution_options(isolation_level="AUTOCOMMIT") as conn:
         conn.exec_driver_sql(
@@ -120,5 +120,5 @@ def test_the_discard_migration_refuses_collisions_and_rebuilds_invalid_indexes(
             " ON public.content_objects (deployment_id, raw_uri)"
         )
     kept = _index_state(engine, _RAW_URI_INDEX)
-    command.upgrade(config=config, revision="p9_62_0083")
+    command.upgrade(config=config, revision="p9_68_0089")
     assert _index_state(engine, _RAW_URI_INDEX) == kept

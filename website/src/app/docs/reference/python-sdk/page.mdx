@@ -280,6 +280,22 @@ your key and return the issuer's JSON fields. [Account API](/docs/reference/clou
 | `list_keys()` | Visible key metadata. |
 | `create_key(name=…, projects=None, permissions=None, default_project_id=None, lifetime_days=None)` | The new key's metadata and its one-time `key` secret. |
 | `revoke_key(key_id=…)` | Metadata for the revoked key. Its descendants are revoked too. |
+| `revoke_self()` | Revokes the presenting key and its descendants. Returns `None` on success. |
+| `get_organisation()` | Organisation ID, slug, name and kind. |
+| `get_billing_status()` | Credit balance, billing state, currency and monthly cap. |
+| `get_auto_top_up()` | Auto top-up settings and payment method availability. |
+| `list_credit_grants()` | Credit grants and their status. |
+| `list_ledger_entries(limit=50)` | Recent ledger entries, up to 200. |
+| `get_purchase_options(currency=None)` | Purchase amounts for the account default or `"eur"` or `"usd"`. |
+| `list_statements()` | Published statements. |
+| `get_statement(statement_id=…)` | One statement with line items and ledger entry IDs. |
+| `get_spend_gate(deployment_id=…)` | Dispatch decision and headroom. |
+| `get_spend_usage(deployment_id=…)` | Provider spend estimates, settlements and adjustments in USD. |
+| `list_processing_quotes(project_id=…)` | The project's pending quotes, with digests, maximum charges and cost terms when included. |
+| `continue_processing_quote(project_id=…, quote_id=…, quote_digest=…)` | Records acceptance of the quoted terms. |
+| `create_mount_session(project_id=…, idempotency_key=…)` | Session ID and expiry. The first receipt includes a one-time `ticket`. |
+| `get_mount_session(session_id=…)` | Session metadata. |
+| `close_mount_session(session_id=…)` | Revokes the remote mount session and returns its metadata. |
 
 Project reads require `account:read`. Project writes require an owner's
 `account:manage` key and coverage for an existing project. Key management
@@ -287,6 +303,14 @@ requires `account:manage`. For `create_key`, pass a sequence of project IDs
 or `"org:*"` for organisation-wide coverage. Pass a sequence of permission
 names to scope the key. Omit either option to use the issuer's child-key
 defaults.
+
+Billing reads require an owner key with `account:read`. Organisation,
+deployment spend and quote reads use `account:read`. Quote continuation
+uses `account:manage` on a covered project. Self-revocation works with any
+valid bearer key. The CLI reference explains
+[quote continuation](/docs/reference/cli#remember-projects) and
+[mount ticket handling](/docs/reference/cli#remember-mount-sessions).
+Typed account response dictionaries are available from `remember.account_types`.
 
 Both activation methods generate a UUID for `Idempotency-Key` unless you
 provide `idempotency_key`. Reuse it to retry the same request.

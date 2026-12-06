@@ -54,7 +54,9 @@ from rememberstack.model.client import ProcessingLayer
 from rememberstack.model.metering import ManagedDocumentVersionOutcome
 from rememberstack.model.metering import ManagedIngestMeasurement
 from rememberstack.model.metering import ManagedMeterScope
+from rememberstack.model.metering import MeasurementReceipt
 from rememberstack.model.metering import MeterAdmissionResult
+from rememberstack.model.metering import OutcomeReceipt
 from rememberstack.ports.metering import MeterReceiptPort
 from rememberstack.spine import CascadeResolver
 from rememberstack.spine import ChunkCatalog
@@ -314,6 +316,7 @@ class _LayerRig:
             engine=engine, embedding_model=P1Settings().embedding_model
         )
         profiles = EntityProfileRefresher(
+            identity_interval_s=60.0,
             engine=engine,
             model_provider=self.provider,
             embedding_model=P1Settings().embedding_model,
@@ -452,7 +455,9 @@ class _LayerRig:
             stage=PipelineStage.RECONCILE,
             handler=ReconcileHandler(
                 catalog=LifecycleCatalog(engine=engine),
-                review_queue=ReviewQueue(engine=engine, profile_refresher=profiles),
+                review_queue=ReviewQueue(
+                    identity_interval_s=60.0, engine=engine, profile_refresher=profiles
+                ),
                 profile_refresher=profiles,
                 chunker_version=generation,
             ),
@@ -1510,9 +1515,10 @@ class _ApprovingReceipts(MeterReceiptPort):
         self.outcomes: list[ManagedDocumentVersionOutcome] = []
 
     def admit_measurement(
-        self, *, measurement: ManagedIngestMeasurement
+        self, *, measurement: MeasurementReceipt
     ) -> MeterAdmissionResult:
         """Approve with two holds."""
+        assert isinstance(measurement, ManagedIngestMeasurement)
         self.measurements.append(measurement)
         return MeterAdmissionResult(
             decision="approved",
@@ -1520,8 +1526,9 @@ class _ApprovingReceipts(MeterReceiptPort):
             storage_growth_hold_id=uuid4(),
         )
 
-    def acknowledge_outcome(self, *, outcome: ManagedDocumentVersionOutcome) -> None:
+    def acknowledge_outcome(self, *, outcome: OutcomeReceipt) -> None:
         """Capture the terminal receipt."""
+        assert isinstance(outcome, ManagedDocumentVersionOutcome)
         self.outcomes.append(outcome)
 
 
@@ -1823,9 +1830,20 @@ def test_a_retained_claim_subset_runs_no_fact_work_before_its_facts_admission(
         )
         == 2
     )
+    # The rig does not run D166's deployment-level identity job either: the
+    # profiles v1's fact work published scheduled its pending cadence slot.
     assert (
         rig.scalar(
-            "SELECT count(*) FROM processing_state WHERE stage <> 'publish_corpus' AND status <> 'succeeded'"
+            "SELECT count(*) FROM processing_state"
+            " WHERE stage = 'converge_identities' AND status = 'pending'"
+        )
+        != 0
+    )
+    assert (
+        rig.scalar(
+            "SELECT count(*) FROM processing_state"
+            " WHERE stage NOT IN ('publish_corpus', 'converge_identities')"
+            " AND status <> 'succeeded'"
         )
         == 0
     )

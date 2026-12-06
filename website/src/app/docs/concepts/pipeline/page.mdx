@@ -38,10 +38,11 @@ at a time, with some stages running in parallel:
 | `ground_claims` | **Claimify** plus the grounding gate, per chunk, once every chunk has been through Selection: writes standalone claims and checks every one against the source. | Yes |
 | `normalize_relations` | Per claim: turns it into relations and observations, and resolves their entities. | Yes |
 | `adjudicate_observations` | Per entity: decides how each new assertion changes the facts (add, confirm, adjust, supersede, contradict). | Yes, when the entity already has facts |
-| `adjudicate_supersession` | Refreshes the profiles of entities whose facts changed, and re-examines their identity. | Yes (profiles) |
+| `adjudicate_supersession` | Refreshes the profiles of entities whose facts changed, and queues each changed profile for an identity check. | Yes (profiles) |
 | `embed_claim` | Computes a vector for each claim for semantic search. | Embedding model |
 | `reconcile` | Updates which claims are current testimony, recounts every affected fact's evidence, and retracts or flags facts that lost all support. | No |
 | `label_relation` | Writes each fact's readable label and computes its vector. | Embedding model |
+| `converge_identities` | Per deployment, on a cadence rather than per document: checks the entities whose profiles changed against similar entities and records whether each pair is one referent ([Entities](/docs/concepts/entities)). | Yes (the System One model) |
 
 The details of each step are in [Claims](/docs/concepts/claims), [Facts](/docs/concepts/facts),
 [Entities](/docs/concepts/entities) and [Updating a source](/docs/concepts/updating-sources).
@@ -60,7 +61,7 @@ The stages fall into three layers, each built from the one before:
 |---|---|---|
 | `sources` | `convert`, `structure`, `chunk`, `embed_chunk` | Documents, sections and chunks. Always on. |
 | `claims` | `extract_claims`, `ground_claims`, `embed_claim`, `reconcile` | Claims and claim search. |
-| `facts` | `normalize_relations`, `adjudicate_observations`, `adjudicate_supersession`, `label_relation`, and the full `reconcile` | Entities, facts, the entity graph and knowledge pages. |
+| `facts` | `normalize_relations`, `adjudicate_observations`, `adjudicate_supersession`, `label_relation`, `converge_identities`, and the full `reconcile` | Entities, facts, the entity graph and knowledge pages. |
 
 Every layer is on by default. A self-hosted operator can switch the facts
 layer off, or both the claims and the facts layer, with
@@ -70,9 +71,10 @@ for example to load a large corpus as searchable sources first and decide
 later whether it needs facts. `setup` applies the change:
 
 - **Off.** New versions stop at the layer's boundary. Work already started
-  finishes. Retrieval stops reading the layer at once; its data is kept, not
+  finishes. Identity checks (`converge_identities`) wait while the facts layer
+  is off; their queue is kept. Retrieval stops reading the layer at once; its data is kept, not
   deleted.
-- **On again.** Versions that missed the layer are processed in the
+- **On again.** Identity checks resume. Versions that missed the layer are processed in the
   background, on the backfill lane, oldest first within each document. Work
   that was done before is reused, so nothing is chunked or embedded twice.
   A document that is replaced in place (a living source) is processed at its
@@ -168,6 +170,21 @@ restored bucket. A missing local mount does not invalidate a remote publish.
 For ordinary recall, require `pipeline`, `p1` and `live_graph`, and leave
 `p3` off unless you read the filesystem views.
 
+<ClientTabs>
+
+<ClientTab client="cli">
+
+```bash
+remember ingest notes/2026-04-28-standup.md \
+  --source-kind notes --source-ref notes/2026-04-28-standup.md
+# Use the version_id returned by ingest.
+remember readiness VERSION_ID --wait
+```
+
+</ClientTab>
+
+<ClientTab client="python">
+
 ```python
 import remember
 
@@ -180,6 +197,38 @@ with remember.Client() as memory:
     report = memory.wait_for_readiness([version.version_id])
     print(report.ready)
 ```
+
+</ClientTab>
+
+<ClientTab client="typescript">
+
+```typescript
+const version = await client.ingestFile({
+  filePath: 'notes/2026-04-28-standup.md',
+  sourceKind: 'notes',
+  sourceRef: 'notes/2026-04-28-standup.md',
+});
+const report = await client.waitForReadiness({ versionIds: [version.version_id] });
+console.log(report.ready);
+```
+
+</ClientTab>
+
+<ClientTab client="curl">
+
+```bash
+curl -fsS "$REMEMBER_API_URL/ingest" \
+  --url-query 'filename=2026-04-28-standup.md' --url-query 'mime=text/markdown' \
+  --url-query 'source_kind=notes' --url-query 'source_ref=notes/2026-04-28-standup.md' \
+  -H "Authorization: Bearer $REMEMBER_API_KEY" \
+  -H 'Content-Type: application/octet-stream' --data-binary @notes/2026-04-28-standup.md
+```
+
+Take the returned version ID to the [curl readiness example](/docs/guides/wait-for-readiness).
+
+</ClientTab>
+
+</ClientTabs>
 
 `wait_for_readiness` requires `pipeline`, `p1` and `live_graph` (add
 `require_p3=True` for `p3`). It checks every 15 seconds for up to 30

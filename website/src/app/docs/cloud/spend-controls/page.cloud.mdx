@@ -33,12 +33,57 @@ day, they stop at the next daily funding point.
 ## Project sub-caps
 
 An owner can give each project its own monthly limit (a sub-cap). After
-signing in with `account:manage`, set or clear the cap with the CLI.
+signing in with `account:manage`, set or clear the cap. Use your project ID
+in place of `PROJECT_ID`. For curl, set `ORG_ID` and `REMEMBER_API_KEY`.
+[Set up a project from an agent](/docs/cloud/setup-project-from-agent)
+covers the credential and client setup.
+
+<ClientTabs>
+
+<ClientTab client="cli">
 
 ```bash
 remember projects set-cap "$PROJECT_ID" --monthly-cap 50.00
 remember projects set-cap "$PROJECT_ID" --clear
 ```
+
+</ClientTab>
+
+<ClientTab client="python">
+
+```python
+client.account.set_project_spend_cap(project_id="PROJECT_ID", monthly_subcap_credits="50.00")
+client.account.set_project_spend_cap(project_id="PROJECT_ID", monthly_subcap_credits=None)
+```
+
+</ClientTab>
+
+<ClientTab client="typescript">
+
+```typescript
+await client.account.setProjectSpendCap({ projectId: 'PROJECT_ID', monthlySubcapCredits: '50.00' });
+await client.account.setProjectSpendCap({ projectId: 'PROJECT_ID', monthlySubcapCredits: null });
+```
+
+</ClientTab>
+
+<ClientTab client="curl">
+
+```bash
+curl -fsS -X PUT "https://remember.dev/app/api/v1/orgs/$ORG_ID/projects/$PROJECT_ID/spend-cap" \
+  -H "Authorization: Bearer $REMEMBER_API_KEY" \
+  -H 'Content-Type: application/json' \
+  -d '{"monthly_subcap_credits": "50.00"}'
+
+curl -fsS -X PUT "https://remember.dev/app/api/v1/orgs/$ORG_ID/projects/$PROJECT_ID/spend-cap" \
+  -H "Authorization: Bearer $REMEMBER_API_KEY" \
+  -H 'Content-Type: application/json' \
+  -d '{"monthly_subcap_credits": null}'
+```
+
+</ClientTab>
+
+</ClientTabs>
 
 Owners can raise, lower or remove a sub-cap without approval. To control
 whether API keys can change project caps, use **Settings → Agent permissions**.

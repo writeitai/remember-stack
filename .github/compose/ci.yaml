@@ -1,0 +1,36 @@
+# The CI stack uses the shipped internal ports and per-job Docker resources.
+x-scope: &scope
+  gha-runner: ${RUNNER_NAME:?set RUNNER_NAME}
+  gha-job: ${RS_DOCKER_JOB:?set RS_DOCKER_JOB}
+
+x-engine: &engine
+  image: ${RS_DOCKER_JOB}:engine
+  labels: *scope
+
+services:
+  postgres:
+    image: ${RS_DOCKER_JOB}:postgres
+    labels: *scope
+  object-store:
+    labels: *scope
+  setup: *engine
+  api:
+    <<: *engine
+    ports: !override
+      - "127.0.0.1::8000"
+  worker-convert: *engine
+  worker-llm: *engine
+  meter-receipts: *engine
+  projections: *engine
+
+volumes:
+  app-state:
+    labels: *scope
+  postgres-data:
+    labels: *scope
+  object-store-data:
+    labels: *scope
+
+networks:
+  default:
+    labels: *scope

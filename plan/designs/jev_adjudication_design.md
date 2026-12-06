@@ -7,17 +7,22 @@
 > probabilities are not calibrated against the recognition threshold (as for
 > D166's identity job)
 > ([entity identity §3.2](entity_identity_and_retrieval_design.md#32-same-lemma-two-idsor-one-confidently-selected-candidate)).
-> Because recognition always needs it, the profile reads and validates
-> `TypeSafeSettings` (route, ZDR, backup) when it is built, whichever fact
-> adjudication engine is selected, and wires a System One provider into the
-> `normalize_relations` handler. Recognition passes a route-independent
-> pinned release (`jev-1.14`, from the resolver configuration) as the `model`
-> argument, never `REMEMBERSTACK_TYPESAFE_MODEL`; the adapter maps it to its
-> route's wire ID (`jev-1.14.0` direct, `typesafe/jev-1.14` on OpenRouter).
-> The adapter attaches the HTTP `status_code` to every error for a response of
-> 400 or above, so the worker classifies 408, 429, 5xx and 529 rejections, like
-> connection failures, as dependency outages; a recognition outage retries and
-> never mints. The fact-adjudication contract below is otherwise unchanged;
+> Because recognition always needs it, the profile validates the primary
+> System One route (route and ZDR, no backup) when it is built, whichever fact
+> adjudication engine is selected, refuses to build when it is missing or
+> unsafe, and the `normalize_relations` handler constructs its own primary
+> `TypeSafeSystemOneClient` from the checked settings. Recognition passes a route-independent
+> pinned release (`jev-1.14`, the default of D166's `jev_release`) as the
+> `model` argument, never `REMEMBERSTACK_TYPESAFE_MODEL`; the adapter maps it to
+> its route's wire ID (`jev-1.14.0` direct, `typesafe/jev-1.14` on OpenRouter)
+> with `TypeSafeSystemOneClient.wire_model_id(release)`, the mapping D166
+> identity convergence uses with
+> `REMEMBERSTACK_IDENTITY_JEV_RELEASE` (default `jev-1.14`). Accounting failures are
+> non-retryable and invalid answers retry; any other failed call is classified
+> in D166's order, `jev_model_unknown` then `jev_unavailable`: an unknown model
+> or any other outage retries with dependency backoff, and any other 400, 413
+> or 422 refusal fails the normalize item non-retryably
+> (`recognition_jev_refused`). No failure mints or matches. The fact-adjudication contract below is otherwise unchanged;
 > `fallback_to_prompt` and `confidence_floor` apply only to fact adjudication.
 > Recognition calls are metered on tier `T4_small` with a `:jev` call-key
 > suffix.
@@ -246,7 +251,7 @@ sibling `TypeSafeSettings` class:
 | Setting | Type | Default | Description |
 | :--- | :--- | :--- | :--- |
 | `api_key` | `str \| None` | `None` | Authentication bearer token. Plain string matching repo conventions (`OpenRouterSettings.api_key`). Required on the `typesafe` route (System One is always used for recognition, D167); the `openrouter` route uses the deployment's OpenRouter key. |
-| `model` | `str` | `"jev-latest"` | Model identifier for fact adjudication. Note: `jev-latest` is an unpinned floating tag pointing to TypeSafe's flagship System One model. Recognition ignores it and passes its own pinned release (D167). |
+| `model` | `str` | `"jev-latest"` | Model identifier for fact adjudication. Note: `jev-latest` is an unpinned floating tag pointing to TypeSafe's flagship System One model. Recognition (D167) and identity convergence (D166) ignore it and pass their own pinned releases. |
 | `base_url` | `str` | `"https://api.typesafe.ai/v1"` | API base URL. Ignored on the `openrouter` route. |
 | `route` | `Literal["typesafe", "openrouter"]` | `"openrouter"` | Who serves System One (see *System One through OpenRouter*). Env: `REMEMBERSTACK_TYPESAFE_ROUTE`. |
 | `timeout_s` | `float` | `30.0` | Client HTTP timeout in seconds (matching `timeout_s` convention). |
@@ -279,9 +284,11 @@ To preserve the strict architectural separation where `spine` never imports
    On the direct `typesafe` route, if `TypeSafeSettings.api_key` is missing or
    blank, `TypeSafeSystemOneClient.__init__` raises `ConfigurationError`; on the
    `openrouter` route the same check applies to the deployment's OpenRouter
-   key. The key check runs when a Jev handler builds its client, not when the
-   profile is built; the profile-time checks cover routing and retention
-   (`validate_systemone_routing`).
+   key. The client's key check runs when a Jev handler builds its client, as a
+   second guard: the profile build already checks both routes' keys (item 4) —
+   routing and retention (`validate_systemone_routing`), the OpenRouter key
+   through the `OpenRouterSettings` it resolves, and the TypeSafe key on the
+   direct route (D166).
 3. **Spine (`src/rememberstack/spine/fact_adjudication.py`):**
    `FactAdjudicator.__init__` accepts:
    - `engine: Engine`
@@ -294,18 +301,33 @@ To preserve the strict architectural separation where `spine` never imports
 4. **Composition Root (`src/rememberstack/profiles/selfhost.py`):**
    When the profile is built it reads `FactAdjudicationSettings` and always
    reads `TypeSafeSettings` (D167: recognition uses System One whichever fact
-   engine is selected), checks route, ZDR, backup and prompt fallback against
-   the deployment's OpenRouter settings, and keeps those checked settings.
+   engine is selected), checks the primary route and ZDR against the
+   deployment's OpenRouter settings (the backup and prompt fallback only for
+   the `jev` fact engine, which alone uses them), and keeps those checked
+   settings. A
+   route that is not configured or fails the routing or ZDR check, or (D166) an
+   identity `jev_release` that cannot be mapped to the route's wire id, refuses
+   the profile whichever fact engine is selected. The API key depends on the
+   route: the deployment's OpenRouter settings are resolved at build on every
+   route (they carry the ZDR policy) and `OpenRouterSettings` requires its
+   key, which the build also requires to be non-blank after trimming (a
+   whitespace-only key counts as missing, as the client's own check treats it),
+   so on the default `openrouter` route a missing or blank key refuses the
+   build;
+   on the direct `typesafe` route the profile also checks
+   `TypeSafeSettings.api_key` at build (D166), so a missing key refuses it too,
+   and the client's own check (below) is a second guard.
    Both fact handlers use them: if the engine or the prompt-fallback flag in
    the environment differs from the checked values, building a handler raises
-   `ConfigurationError`. The `normalize_relations` handler always wires the
-   primary `TypeSafeSystemOneClient` (built from the checked `TypeSafeSettings`
-   and the deployment's `OpenRouterSettings`, without the backup wrapper) into
-   the resolver; for `jev` the fact handlers receive
+   `ConfigurationError`. The `normalize_relations` handler always constructs
+   its own primary `TypeSafeSystemOneClient` from the checked
+   `TypeSafeSettings` and the deployment's `OpenRouterSettings`, without the
+   backup wrapper, for the resolver, as the identity job does; for `jev` the fact handlers receive
    `build_systemone_provider(settings=<checked TypeSafeSettings>,
    openrouter=<the deployment's OpenRouterSettings>)`, which may add the
-   backup, as `systemone_provider`. The selected route's API key is checked
-   when a handler builds its client, not when the profile is built. Readiness
+   backup, as `systemone_provider`. Both routes' API keys are checked when the
+   profile is built (the OpenRouter key by `OpenRouterSettings`, the TypeSafe
+   key by D166's build check), and again when a handler builds its client. Readiness
    reports `systemone_route` (when not `typesafe`) with either fact engine;
    `systemone_backup*` describes fact adjudication only.
 
@@ -593,10 +615,11 @@ call has its own receipt. Invalid native answers follow the same ownership rule.
 1. **Provider errors (HTTP 429, 500, 502, 503, 504, timeouts):**
    - Retried up to 3 times with exponential backoff on HTTP 429, 500, 502, 503, 504.
    - Every error raised for a response of 400 or above carries its HTTP
-     `status_code` (D167), so the worker's `_TRANSIENT_HTTP_STATUS` set
-     classifies transient rejections (including 408 and 520–524, which the
-     adapter does not retry in-call) as dependency outages, as it already does
-     for connection failures and timeouts by their chained cause.
+     `status_code` (D166 slice 1). Identity convergence (D166) and recognition
+     (D167) classify it with `jev_model_unknown`, then `jev_unavailable`: a
+     404 saying the model does not exist, or a 400 or 404 saying its id is not
+     valid, is an outage of the route (the release is not served); any other 400, 413 or 422 refuses one
+     request's content; every other failure is an outage of the route.
    - If retries fail:
      - If `fallback_to_prompt=True`: log warning and delegate attempt to prompt engine (using `self._provider`).
      - If `fallback_to_prompt=False`: raise `ProviderCallError` with parsed usage. Standard

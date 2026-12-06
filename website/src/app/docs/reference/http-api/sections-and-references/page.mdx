@@ -141,20 +141,48 @@ to read the section.
 
 ### Example
 
+<ClientTabs>
+
+<ClientTab client="cli">
+
+```bash
+remember documents section-history "$DOC_ID" per-diem
+```
+
+</ClientTab>
+
+<ClientTab client="python">
+
+```python
+from remember import Client
+
+client = Client.from_env()
+page = client.section_history(doc_id=doc_id, section_key="per-diem")
+for row in page.rows:
+    changed = row.section.changed if row.section else None
+    print(row.version_key, row.status, changed)
+```
+
+</ClientTab>
+
+<ClientTab client="typescript">
+
+```typescript
+console.log(await client.sectionHistory({ docId: 'DOC_ID', sectionKey: 'per-diem' }));
+```
+
+</ClientTab>
+
+<ClientTab client="curl">
+
 ```bash
 curl -s "$REMEMBER_API_URL/documents/$DOC_ID/sections/per-diem/history" \
   -H "Authorization: Bearer $REMEMBER_API_KEY"
 ```
 
-```python
-from remember import Client
+</ClientTab>
 
-memory = Client()
-page = memory.section_history(doc_id=doc_id, section_key="per-diem")
-for row in page.rows:
-    changed = row.section.changed if row.section else None
-    print(row.version_key, row.status, changed)
-```
+</ClientTabs>
 
 ## POST /documents/references
 
@@ -299,16 +327,20 @@ instant window has `from` equal to `until` and `until_inclusive: true`.
 
 ### Example
 
+<ClientTabs>
+
+<ClientTab client="cli">
+
 ```bash
-curl -s -X POST "$REMEMBER_API_URL/documents/references" \
-  -H "Authorization: Bearer $REMEMBER_API_KEY" \
-  -H "Content-Type: application/json" \
-  -d "{\"doc_id\": \"$DOC_ID\", \"section_key\": \"approvals\", \"direction\": \"outgoing\",
-       \"time\": {\"mode\": \"overlap\", \"from\": \"2026-01-01T00:00:00Z\", \"to\": \"2026-12-31T00:00:00Z\"}}"
+remember documents references --doc-id "$DOC_ID" --section-key approvals --direction outgoing --time '{"mode": "overlap", "from": "2026-01-01T00:00:00Z", "to": "2026-12-31T00:00:00Z"}'
 ```
 
+</ClientTab>
+
+<ClientTab client="python">
+
 ```python
-page = memory.document_references(
+page = client.document_references(
     doc_id=doc_id,
     section_key="approvals",
     direction="outgoing",
@@ -317,6 +349,30 @@ page = memory.document_references(
 for row in page.rows:
     print(row.status, row.named_target.source_ref, row.target and row.target.applies_during)
 ```
+
+</ClientTab>
+
+<ClientTab client="typescript">
+
+```typescript
+console.log(await client.documentReferences({ docId: 'DOC_ID', sectionKey: 'approvals', direction: 'outgoing', time: {"mode": "overlap", "from": "2026-01-01T00:00:00Z", "to": "2026-12-31T00:00:00Z"} }));
+```
+
+</ClientTab>
+
+<ClientTab client="curl">
+
+```bash
+curl -s -X POST "$REMEMBER_API_URL/documents/references" \
+  -H "Authorization: Bearer $REMEMBER_API_KEY" \
+  -H "Content-Type: application/json" \
+  -d "{\"doc_id\": \"$DOC_ID\", \"section_key\": \"approvals\", \"direction\": \"outgoing\",
+       \"time\": {\"mode\": \"overlap\", \"from\": \"2026-01-01T00:00:00Z\", \"to\": \"2026-12-31T00:00:00Z\"}}"
+```
+
+</ClientTab>
+
+</ClientTabs>
 
 References found in the text itself (links, citations) are not extracted
 yet; today every reference is one you [supplied](/docs/reference/http-api/ingest#put-documentsdoc_idversionsversion_idreferences).

@@ -1,0 +1,88 @@
+"""Recording System One double: scripted Choice answers, no provider calls."""
+
+from collections.abc import Callable
+from collections.abc import Mapping
+from dataclasses import dataclass
+from decimal import Decimal
+from threading import Lock
+from typing import Any
+
+from rememberstack.model import ProviderCallUsage
+
+#: What a script returns for one call: the port's ``answers`` mapping, or an
+#: exception the double raises instead (an outage or an invalid response).
+ScriptedAnswer = Mapping[str, Any] | Exception
+
+
+@dataclass(frozen=True)
+class RecordedEvaluation:
+    """One evaluation the double received."""
+
+    model: str | None
+    state: Mapping[str, Any]
+    questions: Mapping[str, Any]
+
+
+class RecordingSystemOne:
+    """Implement ``SystemOnePort`` from a script and record every call.
+
+    ``script`` receives the state and returns the answers or an exception.
+    Every successful call reports ``served_model`` and a fixed small cost, so
+    metering can be asserted without any real provider.
+    """
+
+    def __init__(
+        self,
+        *,
+        script: Callable[[Mapping[str, Any]], ScriptedAnswer],
+        served_model: str | None = None,
+    ) -> None:
+        """Bind the script; calls start empty."""
+        self._script = script
+        self._served_model = served_model or "typesafe/jev-test"
+        self._lock = Lock()
+        self.calls: list[RecordedEvaluation] = []
+
+    def evaluate(
+        self,
+        *,
+        model: str | None = None,
+        state: Mapping[str, Any],
+        questions: Mapping[str, Any],
+        timeout_s: float | None = None,
+    ) -> tuple[Mapping[str, Any], ProviderCallUsage]:
+        """Record the call, then answer from the script or raise its exception."""
+        del timeout_s
+        with self._lock:
+            self.calls.append(
+                RecordedEvaluation(model=model, state=state, questions=questions)
+            )
+        answer = self._script(state)
+        if isinstance(answer, Exception):
+            raise answer
+        return answer, ProviderCallUsage(
+            model_name=self._served_model,
+            tokens_in=100,
+            tokens_out=0,
+            cost_usd=Decimal("0.000004"),
+            latency_ms=1,
+        )
+
+
+def identity_answer(
+    *, choice: str, p_same: float, p_different: float, p_insufficient: float
+) -> dict[str, Any]:
+    """The answers mapping of one identity Choice question (D166 §7.2)."""
+    probabilities = {
+        "same": p_same,
+        "different": p_different,
+        "insufficient": p_insufficient,
+    }
+    return {
+        "identity": {
+            "type": "choice",
+            "choice": choice,
+            "confidence": probabilities[choice],
+            "probabilities": probabilities,
+        }
+    }

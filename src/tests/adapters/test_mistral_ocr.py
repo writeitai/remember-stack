@@ -13,6 +13,7 @@ import random
 import string
 from typing import Any
 from typing import cast
+from unittest.mock import Mock
 
 import httpx
 import pytest
@@ -21,6 +22,7 @@ from rememberstack.adapters.converters import build_conversion_routes
 from rememberstack.adapters.converters.mistral_ocr import MistralOcrConverter
 from rememberstack.adapters.converters.mistral_ocr import MistralOcrProviderError
 from rememberstack.adapters.converters.mistral_ocr import MistralOcrSettings
+from rememberstack.adapters.converters.mistral_ocr import ocr_native_id
 from rememberstack.core import blockize
 from rememberstack.core.extraction_eligibility import block_eligibility
 from rememberstack.core.extraction_eligibility import INELIGIBLE_DERIVATION_KINDS
@@ -28,6 +30,8 @@ from rememberstack.model import ConversionError
 from rememberstack.model import ConversionResult
 from rememberstack.model import ConverterLaneError
 from rememberstack.model import ProviderCallError
+from rememberstack.model.metering import ManagedPdfMeterProfile
+from rememberstack.model.provider_cost import ProviderCostEvidenceRejected
 from tests.adapters.test_document_family_converters import _pdf
 
 _PNG_BYTES = b"\x89PNG-fake-payload"
@@ -101,11 +105,16 @@ _RAW_RESPONSE: dict[str, object] = {
 
 
 def _converter(
-    handler: httpx.MockTransport | None = None, **overrides: object
+    handler: httpx.MockTransport | None = None,
+    *,
+    managed_pdf_profile: ManagedPdfMeterProfile | None = None,
+    **overrides: object,
 ) -> MistralOcrConverter:
     """One converter over a mock transport — no network, no env key."""
     settings = MistralOcrSettings(api_key="test-key", **overrides)  # type: ignore[arg-type]
-    converter = MistralOcrConverter(settings=settings)
+    converter = MistralOcrConverter(
+        settings=settings, managed_pdf_profile=managed_pdf_profile
+    )
     if handler is not None:
         converter._client = httpx.Client(  # noqa: SLF001 - test seam
             base_url=settings.base_url, transport=handler
@@ -315,6 +324,206 @@ def test_pdf_metering_uses_source_pages_and_empty_page_has_status() -> None:
         for entry in result.source_map
         if entry.locators[0].kind == "page"
     } == {1, 2}  # pyright: ignore[reportAttributeAccessIssue]
+
+
+def test_managed_pdf_response_cap_preserves_landed_provider_cost() -> None:
+    calls = []
+
+    def handle(request: httpx.Request) -> httpx.Response:
+        calls.append(request)
+        assert request.headers["Accept-Encoding"] == "identity"
+        return httpx.Response(200, content=b" " * 513)
+
+    converter = _converter(
+        httpx.MockTransport(handle),
+        managed_pdf_profile=ManagedPdfMeterProfile(
+            max_source_bytes=100_000,
+            max_pages=2,
+            max_tokens_per_page=32,
+            max_ocr_response_bytes=512,
+        ),
+    )
+    with pytest.raises(
+        ConverterLaneError, match="d123_ocr_response_byte_limit"
+    ) as failure:
+        converter.convert(
+            content=_pdf(pages=["text layer", None]), mime="application/pdf"
+        )
+    assert len(calls) == 1
+    assert not failure.value.retryable
+    assert failure.value.usage_events[0].usage.cost_usd == Decimal("0.002")
+
+
+@pytest.mark.parametrize("evidence", ["valid", "oversize", "wrong-tariff"])
+def test_managed_pdf_error_preserves_exact_usage_within_the_response_cap(
+    monkeypatch: pytest.MonkeyPatch, evidence: str
+) -> None:
+    call = Mock()
+    rejected = ProviderCostEvidenceRejected("wrong serving model")
+    if evidence == "wrong-tariff":
+        call.record.side_effect = rejected
+    monkeypatch.setattr(
+        "rememberstack.adapters.converters.mistral_ocr.issue_provider_call",
+        Mock(return_value=call),
+    )
+    body = {
+        "model": "mistral-ocr-2508",
+        "usage_info": {"pages_processed": 1},
+        "message": "source text" * (513 if evidence == "oversize" else 1),
+    }
+    converter = _converter(
+        httpx.MockTransport(
+            lambda _: httpx.Response(
+                503, json=body, headers={"mistral-correlation-id": "ocr-1"}
+            )
+        ),
+        managed_pdf_profile=ManagedPdfMeterProfile(
+            max_source_bytes=100_000,
+            max_pages=2,
+            max_tokens_per_page=32,
+            max_ocr_response_bytes=512,
+        ),
+    )
+    with pytest.raises(MistralOcrProviderError, match="503") as failure:
+        converter.convert(
+            content=_pdf(pages=["text layer", None]), mime="application/pdf"
+        )
+    assert "source text" not in str(failure.value)
+    assert failure.value.__cause__ is (rejected if evidence == "wrong-tariff" else None)
+    if evidence == "oversize":
+        call.record.assert_not_called()
+    else:
+        call.record.assert_called_once_with(
+            native_id="ocr-1",
+            cost_usd=Decimal(0),
+            billable_units=1,
+            serving_model="mistral-ocr-2508",
+        )
+
+
+_CORRELATION = "6f1d3c2a-9b7e-4c1d-8a2f-0e5b7c9d1a34"
+_KONG = "1c2b3a49-8d7e-4f6a-9b0c-1d2e3f4a5b6c"
+
+
+def _real_ocr_answer(*, markdown: str) -> httpx.Response:
+    """The response shape of the 2026-12-05 probe: no body id, no x-request-id."""
+    return httpx.Response(
+        200,
+        headers={"mistral-correlation-id": _CORRELATION, "x-kong-request-id": _KONG},
+        json={
+            "document_annotation": None,
+            "model": "mistral-ocr-latest",
+            "pages": [{"index": 0, "markdown": markdown}],
+            "usage_info": {"pages_processed": 1},
+        },
+    )
+
+
+@pytest.mark.parametrize("markdown", ["Invoice 2026-114", ""], ids=["text", "blank"])
+def test_real_ocr_answers_resolve_their_slot_by_correlation_id(
+    monkeypatch: pytest.MonkeyPatch, markdown: str
+) -> None:
+    """Both probed one-page answers bill one page under the correlation id."""
+    call = Mock()
+    monkeypatch.setattr(
+        "rememberstack.adapters.converters.mistral_ocr.issue_provider_call",
+        Mock(return_value=call),
+    )
+    converter = _converter(
+        httpx.MockTransport(lambda _: _real_ocr_answer(markdown=markdown)),
+        managed_pdf_profile=ManagedPdfMeterProfile(
+            max_source_bytes=100_000,
+            max_pages=3,
+            max_tokens_per_page=32,
+            max_ocr_response_bytes=1_000_000,
+        ),
+    )
+    result = converter.convert(
+        content=_pdf(pages=[markdown or None]), mime="application/pdf"
+    )
+    assert result.ocr_page_text is not None
+    ((page, text),) = result.ocr_page_text
+    assert (page, text.strip()) == (1, markdown)
+    call.record.assert_called_once_with(
+        native_id=_CORRELATION,
+        cost_usd=Decimal(0),
+        billable_units=1,
+        serving_model="mistral-ocr-latest",
+    )
+
+
+@pytest.mark.parametrize(
+    ("headers", "body", "expected"),
+    [
+        pytest.param([("mistral-correlation-id", "a")], {}, "a", id="correlation"),
+        pytest.param(
+            [("mistral-correlation-id", "a"), ("x-request-id", "a")],
+            {"id": "a"},
+            "a",
+            id="agreeing",
+        ),
+        pytest.param(
+            [("mistral-correlation-id", "a"), ("mistral-correlation-id", "a")],
+            {},
+            "a",
+            id="repeated",
+        ),
+        pytest.param([("x-request-id", "a")], {"id": "a"}, None, id="no-correlation"),
+        pytest.param(
+            [("mistral-correlation-id", "a"), ("x-request-id", "b")],
+            {},
+            None,
+            id="other-request-id",
+        ),
+        pytest.param(
+            [("mistral-correlation-id", "a")], {"id": "b"}, None, id="other-body-id"
+        ),
+        pytest.param(
+            [("mistral-correlation-id", "a")], {"id": None}, None, id="null-body-id"
+        ),
+        pytest.param(
+            [("mistral-correlation-id", "a"), ("mistral-correlation-id", "b")],
+            {},
+            None,
+            id="two-correlations",
+        ),
+        pytest.param([("mistral-correlation-id", "a,b")], {}, None, id="comma"),
+        pytest.param([("mistral-correlation-id", " ")], {}, None, id="blank"),
+    ],
+)
+def test_ocr_native_identity_requires_one_agreeing_correlation_id(
+    headers: list[tuple[str, str]], body: dict[str, object], expected: str | None
+) -> None:
+    response = httpx.Response(200, headers=headers, json=body)
+    assert ocr_native_id(body=body, response=response) == expected
+
+
+def test_ocr_without_correlation_id_leaves_its_slot_unresolved(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """An x-request-id alone is not the OCR identity: no evidence, no zero."""
+    call = Mock()
+    monkeypatch.setattr(
+        "rememberstack.adapters.converters.mistral_ocr.issue_provider_call",
+        Mock(return_value=call),
+    )
+    answer = _real_ocr_answer(markdown="text")
+    converter = _converter(
+        httpx.MockTransport(
+            lambda _: httpx.Response(
+                200, headers={"x-request-id": _CORRELATION}, content=answer.content
+            )
+        ),
+        managed_pdf_profile=ManagedPdfMeterProfile(
+            max_source_bytes=100_000,
+            max_pages=3,
+            max_tokens_per_page=32,
+            max_ocr_response_bytes=1_000_000,
+        ),
+    )
+    converter.convert(content=_pdf(pages=["text"]), mime="application/pdf")
+    call.record.assert_not_called()
+    call.unbilled.assert_not_called()
 
 
 def test_missing_pdf_ocr_page_is_typed_and_preserves_metered_usage() -> None:

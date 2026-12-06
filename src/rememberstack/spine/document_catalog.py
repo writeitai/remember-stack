@@ -52,6 +52,8 @@ from rememberstack.model import VersionKeyConflictError
 from rememberstack.model.document_metadata import DocumentMetadata
 from rememberstack.model.documents import IngestPrincipal
 from rememberstack.model.documents import IngestPrincipalKind
+from rememberstack.model.metering import ManagedConversionEvidence
+from rememberstack.model.metering import ManagedIngestMeasurementV4
 from rememberstack.model.metering import ManagedMeasurementDraft
 from rememberstack.spine.discards import clear_discard_key_on
 from rememberstack.spine.discards import key_discarded_on
@@ -66,8 +68,11 @@ from rememberstack.spine.effective_time import period_holder_on
 from rememberstack.spine.effective_time import resolve_version_key_on
 from rememberstack.spine.forget import guard_forgotten_on
 from rememberstack.spine.forget import release_forgotten_on
+from rememberstack.spine.managed_metering import accepted_token_measurement_on
+from rememberstack.spine.managed_metering import AcceptedTokenMeasurement
 from rememberstack.spine.managed_metering import measurement_state_on
 from rememberstack.spine.managed_metering import record_managed_measurement_on
+from rememberstack.spine.managed_metering import record_v4_conversion_on
 from rememberstack.spine.period_adjudication import request_window_review_on
 from rememberstack.spine.references import activate_extracted_on
 from rememberstack.spine.references import bind_pending_references_on
@@ -109,6 +114,41 @@ class DocumentCatalog:
         """The version's managed-meter delivery state; None before measurement."""
         with self._engine.connect() as connection:
             return measurement_state_on(connection=connection, version_id=version_id)
+
+    def accepted_token_measurement(
+        self, *, version_id: UUID
+    ) -> AcceptedTokenMeasurement | None:
+        """The version's immutable v4 approval, or None for a legacy version."""
+        with self._engine.connect() as connection:
+            return accepted_token_measurement_on(
+                connection=connection, version_id=version_id
+            )
+
+    def has_v4_conversion(
+        self, *, measurement: ManagedIngestMeasurementV4, version_id: UUID
+    ) -> bool:
+        """Check committed token/page completeness before re-chaining a reading."""
+        with self._engine.connect() as connection:
+            row = (
+                connection.execute(
+                    text("""
+                    SELECT v4_final_tokens, v4_completed_pages
+                    FROM managed_ingest_measurements
+                    WHERE measurement_id = :measurement_id AND version_id = :version_id
+                      AND delivery_state = 'accepted'
+                """),
+                    {
+                        "measurement_id": measurement.measurement_id,
+                        "version_id": version_id,
+                    },
+                )
+                .mappings()
+                .one_or_none()
+            )
+        return row is not None and measurement.matches_conversion(
+            final_tokens=row["v4_final_tokens"],
+            completed_pages=row["v4_completed_pages"],
+        )
 
     def record_measurement(
         self,
@@ -749,7 +789,11 @@ class DocumentCatalog:
             )
 
     def record_representation(
-        self, *, record: RepresentationRecord, metadata: DocumentMetadata | None = None
+        self,
+        *,
+        record: RepresentationRecord,
+        metadata: DocumentMetadata | None = None,
+        metering_evidence: ManagedConversionEvidence | None = None,
     ) -> None:
         """Insert one immutable conversion output and advance the version (D65).
 
@@ -761,6 +805,12 @@ class DocumentCatalog:
         identity as its mapping version.
         """
         with self._engine.begin() as connection:
+            if metering_evidence is not None:
+                record_v4_conversion_on(
+                    connection=connection,
+                    version_id=record.version_id,
+                    evidence=metering_evidence,
+                )
             connection.execute(_INSERT_REPRESENTATION, record.model_dump(mode="json"))
             connection.execute(
                 _MARK_VERSION_STRUCTURING,

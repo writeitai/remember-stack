@@ -148,6 +148,9 @@ EXPECTED_TABLES: Final = (
     "golden_claim_labels",
     "golden_pairs",
     "grounding_audits",
+    "identity_check_requests",
+    "identity_convergence_generations",
+    "identity_pair_verdicts",
     "knowledge_artifact_evidence",
     "knowledge_artifacts",
     "knowledge_compilations",
@@ -160,6 +163,12 @@ EXPECTED_TABLES: Final = (
     "knowledge_refresh_queue",
     "knowledge_rule_keys",
     "knowledge_subscriptions",
+    "managed_provider_calls",
+    "managed_provider_cost_attestations",
+    "managed_provider_cost_conflicts",
+    "managed_provider_projection_sources",
+    "managed_provider_projection_facts",
+    "managed_provider_projection_reuse",
     "mentions",
     "normalize_observation_staging",
     "merge_events",
@@ -243,6 +252,7 @@ EXPECTED_INDEXES: Final = (
     "ix_docversions_doc",
     "ix_docversions_hash",
     "ix_docversions_status",
+    "ix_document_entity_bindings_entity",
     "ix_effective_periods_lineage",
     "ix_entities_name_trgm",
     "ix_entities_embedding_hnsw",
@@ -252,6 +262,7 @@ EXPECTED_INDEXES: Final = (
     "ix_forgets_content",
     "ix_forgets_source",
     "ix_grounding_claim",
+    "ix_identity_check_requests_due",
     "ix_kae_claim_coordinate",
     "ix_kae_doc",
     "ix_kae_relation",
@@ -346,6 +357,7 @@ UNLANED_STAGES: Final = frozenset(
         "forget",
         "publish_corpus",
         "reconcile_corpus",
+        "converge_identities",
         "discard_object",
     }
 )
@@ -392,10 +404,10 @@ EMPTY_AT_HEAD: Final = ("deployments", "entity_types", "predicates")
 # pg_constraint. The catalog contract pins them with the other structural
 # constraint kinds instead of pretending the database still exposes PG16's shape.
 EXPECTED_CONSTRAINT_COUNTS: Final = {
-    "c": 122,
-    "f": 150,
-    "n": 657,
-    "p": 87,
+    "c": 133,
+    "f": 161,
+    "n": 710,
+    "p": 96,
     "t": 7,
     "u": 40,
 }
@@ -466,6 +478,13 @@ DECISION_OBJECTS: Final = {
         "ux_sections_key",
         "ix_chunks_reuse_identity",
         "fact_window_review_attempts",
+    ),
+    "D166": (
+        "identity_check_requests",
+        "identity_pair_verdicts",
+        "identity_convergence_generations",
+        "ix_identity_check_requests_due",
+        "ix_document_entity_bindings_entity",
     ),
     "D156": ("tags", "document_tags", "ux_tags_name", "ix_document_tags_tag"),
 }

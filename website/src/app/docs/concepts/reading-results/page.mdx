@@ -74,6 +74,18 @@ Each field is explained under [Field reference](#field-reference).
 John's `entity_id` was found with `resolve_entity`. This asks what he is
 working on now:
 
+<ClientTabs>
+
+<ClientTab client="cli">
+
+```bash
+remember operations run facts_context --arg query='what is John working on' --arg entity_ids='["0b6c4f7e-3d2a-4e91-8c1f-5a7d9e2b4c60"]'
+```
+
+</ClientTab>
+
+<ClientTab client="python">
+
 ```python
 import remember
 
@@ -84,6 +96,33 @@ with remember.Client() as memory:
     )
     print(result.model_dump_json(indent=2, by_alias=True))
 ```
+
+</ClientTab>
+
+<ClientTab client="typescript">
+
+```typescript
+const result = await client.factsContext({
+  query: 'what is John working on',
+  entityIds: ['0b6c4f7e-3d2a-4e91-8c1f-5a7d9e2b4c60'],
+});
+console.log(JSON.stringify(result, null, 2));
+```
+
+</ClientTab>
+
+<ClientTab client="curl">
+
+```bash
+curl -fsS "$REMEMBER_API_URL/operations/facts_context" \
+  -H "Authorization: Bearer $REMEMBER_API_KEY" \
+  -H 'Content-Type: application/json' \
+  -d '{"query": "what is John working on", "entity_ids": ["0b6c4f7e-3d2a-4e91-8c1f-5a7d9e2b4c60"]}'
+```
+
+</ClientTab>
+
+</ClientTabs>
 
 ```json
 {
@@ -421,6 +460,18 @@ is no separate "deleted" kind. See
 and each keeps its own truncation, drops and negative. In Python it is a
 `remember.ContextBundleV2`:
 
+<ClientTabs>
+
+<ClientTab client="cli">
+
+```bash
+remember operations run combined_context --arg query='billing migration cutover'
+```
+
+</ClientTab>
+
+<ClientTab client="python">
+
 ```python
 with remember.Client() as memory:
     bundle = memory.combined_context("billing migration cutover")
@@ -429,6 +480,31 @@ with remember.Client() as memory:
     for claim in bundle.claims_and_sources.evidence:
         print("said:", claim.claim_text, claim.asserted_at)
 ```
+
+</ClientTab>
+
+<ClientTab client="typescript">
+
+```typescript
+const bundle = await client.combinedContext({ query: 'billing migration cutover' });
+for (const fact of bundle.facts.facts) console.log('fact:', fact.label, fact.evidence_count);
+for (const claim of bundle.claims_and_sources.evidence) console.log('said:', claim.claim_text, claim.asserted_at);
+```
+
+</ClientTab>
+
+<ClientTab client="curl">
+
+```bash
+curl -fsS "$REMEMBER_API_URL/operations/combined_context" \
+  -H "Authorization: Bearer $REMEMBER_API_KEY" \
+  -H 'Content-Type: application/json' \
+  -d '{"query": "billing migration cutover"}'
+```
+
+</ClientTab>
+
+</ClientTabs>
 
 ## Where to go next
 

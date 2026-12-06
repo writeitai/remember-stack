@@ -1,5 +1,7 @@
 """The stock self-host profile exposes the complete implemented runtime shape."""
 
+from decimal import Decimal
+import json
 from pathlib import Path
 import re
 import subprocess
@@ -17,6 +19,7 @@ from rememberstack.profiles.selfhost import _initialize_error_tracking
 from rememberstack.profiles.selfhost import _model_bindings
 from rememberstack.profiles.selfhost import _SUPPORTED_WORKER_STAGES
 from rememberstack.profiles.selfhost import DEFAULT_WORKER_CONCURRENCY
+from rememberstack.profiles.selfhost import SelfHostProfile
 from rememberstack.profiles.selfhost import SelfHostSettings
 from rememberstack.profiles.selfhost import WORKER_CLASSES
 
@@ -84,6 +87,7 @@ def test_selfhost_composes_every_implemented_continuous_route() -> None:
         PipelineStage.PUBLISH_CORPUS,
         PipelineStage.RECONCILE_CORPUS,
         PipelineStage.FORGET,
+        PipelineStage.CONVERGE_IDENTITIES,
         PipelineStage.DISCARD_OBJECT,
     )
     # crossref work is per reference generation and window reviews per lineage
@@ -98,6 +102,7 @@ def test_selfhost_composes_every_implemented_continuous_route() -> None:
             PipelineStage.PUBLISH_CORPUS,
             PipelineStage.RECONCILE_CORPUS,
             PipelineStage.FORGET,
+            PipelineStage.CONVERGE_IDENTITIES,
             PipelineStage.DISCARD_OBJECT,
         )
     )
@@ -231,8 +236,12 @@ def test_postgres_connection_limit_covers_the_stock_stack_ceilings() -> None:
     assert int(limits[0]) >= ceiling + 50
 
 
-def test_stock_compose_empty_meter_scope_is_unconfigured() -> None:
+def test_stock_compose_empty_meter_scope_is_unconfigured(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     """Resolved `${VAR:-}` UUID blanks cannot crash ordinary OSS services."""
+    monkeypatch.setenv("REMEMBERSTACK_SELFHOST_METER_RECEIPT_VERSION", "")
+    monkeypatch.setenv("REMEMBERSTACK_SELFHOST_METER_PDF_TOKEN_PROFILE", "")
     settings = SelfHostSettings.model_validate(
         {
             "deployment_id": uuid4(),
@@ -246,6 +255,61 @@ def test_stock_compose_empty_meter_scope_is_unconfigured() -> None:
     assert settings.meter_ingest_url is None
     assert settings.meter_org_id is None
     assert settings.meter_project_id is None
+    assert settings.meter_receipt_version == "v3"
+    assert settings.meter_pdf_token_profile is None
+
+
+def test_v4_composes_bounded_pdf_and_unread_media(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from rememberstack.adapters.converters.pdf import PdfConverter
+
+    monkeypatch.setenv("REMEMBERSTACK_MISTRAL_OCR_API_KEY", "fixture")
+    monkeypatch.setenv("REMEMBERSTACK_SELFHOST_METER_RECEIPT_VERSION", "v4")
+    with pytest.raises(
+        ValidationError, match="requires managed scope and a bounded PDF profile"
+    ):
+        SelfHostSettings(deployment_id=uuid4())
+    profile_limits = {
+        "max_source_bytes": 100_000,
+        "max_pages": 3,
+        "max_tokens_per_page": 32,
+        "max_ocr_response_bytes": 1_000_000,
+    }
+    monkeypatch.setenv(
+        "REMEMBERSTACK_SELFHOST_METER_PDF_TOKEN_PROFILE", json.dumps(profile_limits)
+    )
+    monkeypatch.setenv(
+        "REMEMBERSTACK_SELFHOST_METER_SUPPLIER_TARIFFS",
+        '[{"provider":"mistral_ocr","model":"test-ocr","unit":"page","usd_per_unit":0.123456789012345678}]',
+    )
+    settings = SelfHostSettings.model_validate(
+        {
+            "deployment_id": uuid4(),
+            "meter_ingest_url": "https://meter.example.test/v1/meter",
+            "meter_ingest_token": "umc_mi_fixture",
+            "meter_identity_key": "umc_mik_fixture_only_abcdefghijklmnopqrstuvwxyz",
+            "meter_org_id": uuid4(),
+            "meter_project_id": uuid4(),
+            "conversion_routes": {
+                "image/png": "image_ocr_description",
+                "video/mp4": "card",
+            },
+        }
+    )
+    assert settings.meter_supplier_tariffs is not None
+    assert settings.meter_supplier_tariffs[0].usd_per_unit == Decimal(
+        "0.123456789012345678"
+    )
+    profile = object.__new__(SelfHostProfile)
+    profile._settings = settings  # pyright: ignore[reportPrivateUsage]
+    profile._conversion_routes = None  # pyright: ignore[reportPrivateUsage]
+    routes = profile._conversion_route_table()  # pyright: ignore[reportPrivateUsage]
+    pdf = routes["application/pdf"]
+    assert isinstance(pdf, PdfConverter)
+    assert pdf.provider_limit_bytes == 100_000
+    assert pdf.version.endswith(":managed-page-order-v1")
+    assert routes["image/png"].name == routes["video/mp4"].name == "card"
 
 
 def test_selfhost_fact_authority_and_p1_share_bounded_retrieval_pool() -> None:
@@ -730,3 +794,54 @@ def test_compose_reads_the_retention_policy_only_from_dotenv(
     monkeypatch.setenv("REMEMBERSTACK_IMAGE_DESCRIPTION_ZDR", "")
     with pytest.raises(ValidationError, match="zdr"):
         ImageDescriptionSettings()  # pyright: ignore[reportCallIssue]
+
+
+def test_stages_compose_the_base_refresher_and_no_convergence(tmp_path: Path) -> None:
+    """D166 §15 item 13: every stage that publishes profiles is composed with
+    the base ``EntityProfileRefresher``. Nothing nominates, gathers, attests or
+    clusters inside a stage any more; identity work is the periodic job's."""
+    from sqlalchemy import create_engine
+
+    from rememberstack.adapters.openrouter import OpenRouterSettings
+    from rememberstack.adapters.selfhost.object_store import LocalFSObjectStore
+    from rememberstack.adapters.testing import FakeModelProvider
+    from rememberstack.profiles.selfhost import SelfHostProfile
+    from rememberstack.spine import EntityProfileRefresher
+    from rememberstack.spine import ReviewQueue
+
+    engine = create_engine(  # never connected: composition only
+        "postgresql+psycopg://unused:unused@127.0.0.1:1/unused"
+    )
+    stores = [
+        LocalFSObjectStore(root=tmp_path / name)
+        for name in ("raw", "artifacts", "corpus")
+    ]
+    profile = SelfHostProfile(
+        settings=SelfHostSettings(deployment_id=uuid4()),
+        engine=engine,
+        raw_store=stores[0],  # type: ignore[arg-type]
+        artifact_store=stores[1],  # type: ignore[arg-type]
+        corpusfs_store=stores[2],  # type: ignore[arg-type]
+        model_provider=FakeModelProvider(),
+        model_provider_settings=OpenRouterSettings(api_key="unused"),
+    )
+    for stage in (
+        PipelineStage.NORMALIZE_RELATIONS,
+        PipelineStage.ADJUDICATE_OBSERVATIONS,
+        PipelineStage.ADJUDICATE_SUPERSESSION,
+        PipelineStage.RECONCILE,
+        PipelineStage.LABEL_RELATION,
+    ):
+        handler = profile._handler(stage=stage)  # pyright: ignore[reportPrivateUsage]
+        refresher = vars(handler)["_profile_refresher"]
+        assert type(refresher) is EntityProfileRefresher, stage
+        review_queue = vars(handler).get("_review_queue")
+        if review_queue is not None:
+            assert isinstance(review_queue, ReviewQueue)
+            assert type(vars(review_queue)["_profile_refresher"]) is (
+                EntityProfileRefresher
+            )
+    import rememberstack.spine as spine
+
+    assert not hasattr(spine, "ConvergingProfileRefresher")
+    assert not hasattr(spine, "EntityClusterer")

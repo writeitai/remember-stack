@@ -59,6 +59,10 @@
           "purpose": "truth_provenance"
         },
         {
+          "native_class_id": "0fa1a54a69575cdf73e8cb2ce484e80f7fe2d0cddcd2b365d192b5f597efcee8",
+          "purpose": "audit_operations"
+        },
+        {
           "native_class_id": "0fb3ae827a975bf9278f3bed7066b4e976999cf6e92d9362e56dd351d8bc7039",
           "purpose": "truth_provenance"
         },
@@ -115,12 +119,20 @@
           "purpose": "truth_provenance"
         },
         {
+          "native_class_id": "2a7ef2fc93e6d46fdf62f29a93b5fc2b1749b41cf5ab8265a4c63c77b77ea169",
+          "purpose": "paid_checkpoint"
+        },
+        {
           "native_class_id": "2ba362a5cfc80a67053fe9c6aeda58159423d411006982ce9b887a622d7bda30",
           "purpose": "truth_provenance"
         },
         {
           "native_class_id": "2bcfe26b2e2d6484290a3634e3f3b9864033a70dc8160897734df7b12843b442",
           "purpose": "truth_provenance"
+        },
+        {
+          "native_class_id": "2f07919f244b2975110c884650405663a69bd52b1fbcca5e9db90086d4f24eb5",
+          "purpose": "audit_operations"
         },
         {
           "native_class_id": "2f87062786cf1ebfe2cfd968ffa5d917890ffaa53a51160da0e3447400e522b9",
@@ -169,6 +181,10 @@
         {
           "native_class_id": "41bd895213e7ee727253199ebc3e4c8a4c31bda89862bc8b6013ecc719d205db",
           "purpose": "truth_provenance"
+        },
+        {
+          "native_class_id": "4798cda3fb18c8212b7142e0e85a90d5c87045a83fe2721547e486b770d2cb85",
+          "purpose": "audit_operations"
         },
         {
           "native_class_id": "4adc529939ddf48377baf0d6d28c1cbf52be8c1df205f2af1ec8351aef489a87",
@@ -291,6 +307,10 @@
           "purpose": "truth_provenance"
         },
         {
+          "native_class_id": "838941ab4e1b63684552f74914b570343bb68834bcfeeee80e0ea519636fb5d6",
+          "purpose": "audit_operations"
+        },
+        {
           "native_class_id": "85241cbfb2089c18a02f465a423444433a6e78e047db07cbb53af57f7cb73674",
           "purpose": "referenced_artifact"
         },
@@ -347,6 +367,10 @@
           "purpose": "truth_provenance"
         },
         {
+          "native_class_id": "a90d881052b73378ad65b45a942d1e6bb868d0607a7efd45040559fcb008d1aa",
+          "purpose": "paid_checkpoint"
+        },
+        {
           "native_class_id": "b0e90e177c457000d60b8b535c1d4690d51f52a79c64785ffa9dfe347a12943a",
           "purpose": "staging"
         },
@@ -379,12 +403,20 @@
           "purpose": "truth_provenance"
         },
         {
+          "native_class_id": "c257adffb5f7db1f8590317c566529fddb5b2c8d482dfed69c7b6446f6a4679d",
+          "purpose": "audit_operations"
+        },
+        {
           "native_class_id": "c3a16d749378891eb43acf0f599be95a33a3d7b4e0c617e7a77c4cb80bfdb29f",
           "purpose": "truth_provenance"
         },
         {
           "native_class_id": "c3d9a531e7c23233549a319a6be47eb9e5a18a35eecdcfa9e352498a09a8e2c3",
           "purpose": "adapter_metadata"
+        },
+        {
+          "native_class_id": "c40d8dcb251ad724a5443773816aae33754bb2a77c0d09a5d9692cbaaaa029c9",
+          "purpose": "audit_operations"
         },
         {
           "native_class_id": "c47416508fe973f327d5927f300362bcb7341e1c08a7fa337c64dd1d6d948785",
@@ -471,6 +503,10 @@
           "purpose": "referenced_artifact"
         },
         {
+          "native_class_id": "efeb161bd4183285800e32248f0d6649e7cbb79a5bd0cb01fadbedd88caad187",
+          "purpose": "paid_checkpoint"
+        },
+        {
           "native_class_id": "f088e395a0bfb900e127f2aba2f537154491334b7e0eba85c7edb1364d280b1e",
           "purpose": "truth_provenance"
         },
@@ -515,13 +551,13 @@
           "purpose": "truth_provenance"
         }
       ],
-      "schema_profile_digest": "1129de2861a1e0f68d738f0a68681a39d8ba475e0a9f5ac17fbf398af60e3b05",
-      "source_digest": "9045a1b1066ce4411729b7b9d2dae18482f2d2d6a5ead3c7f1bf238e8f839caf"
+      "schema_profile_digest": "ac148e33b352c0215f40c314072b0cc6dec9400cdd93873f56b95a828eb075b1",
+      "source_digest": "1a9a43da675419a4de28da073b0e9bf3cc3dc11e79eb372b139d6425f6260734"
     },
     "contract": "rememberstack.managed_storage_profile.v1",
     "managed_runtime_source_digest": "6666666666666666666666666666666666666666666666666666666666666666",
     "mapping": {
-      "classification_digest": "4d29dfe29facc0a755f1c84b2ff995319c4a2723db0ebf016fd2f54f5a3b184b",
+      "classification_digest": "ac84fcd7ed41e449065b610bc4518ee3115650ac4a33fdf91dbb7d6568f12698",
       "contract": "rememberstack.storage_mapping.v1",
       "rules": [
         {
@@ -562,6 +598,11 @@
         {
           "component": "postgres_allocated",
           "native_class_id": "0f84fea08613372902cf3a55121793c23ac6134945b2f7e92343fcbe9fa545bd",
+          "store_binding_id": "postgres"
+        },
+        {
+          "component": null,
+          "native_class_id": "0fa1a54a69575cdf73e8cb2ce484e80f7fe2d0cddcd2b365d192b5f597efcee8",
           "store_binding_id": "postgres"
         },
         {
@@ -635,6 +676,11 @@
           "store_binding_id": "postgres"
         },
         {
+          "component": null,
+          "native_class_id": "2a7ef2fc93e6d46fdf62f29a93b5fc2b1749b41cf5ab8265a4c63c77b77ea169",
+          "store_binding_id": "postgres"
+        },
+        {
           "component": "postgres_allocated",
           "native_class_id": "2ba362a5cfc80a67053fe9c6aeda58159423d411006982ce9b887a622d7bda30",
           "store_binding_id": "postgres"
@@ -642,6 +688,11 @@
         {
           "component": "postgres_allocated",
           "native_class_id": "2bcfe26b2e2d6484290a3634e3f3b9864033a70dc8160897734df7b12843b442",
+          "store_binding_id": "postgres"
+        },
+        {
+          "component": null,
+          "native_class_id": "2f07919f244b2975110c884650405663a69bd52b1fbcca5e9db90086d4f24eb5",
           "store_binding_id": "postgres"
         },
         {
@@ -702,6 +753,11 @@
         {
           "component": "postgres_allocated",
           "native_class_id": "41bd895213e7ee727253199ebc3e4c8a4c31bda89862bc8b6013ecc719d205db",
+          "store_binding_id": "postgres"
+        },
+        {
+          "component": null,
+          "native_class_id": "4798cda3fb18c8212b7142e0e85a90d5c87045a83fe2721547e486b770d2cb85",
           "store_binding_id": "postgres"
         },
         {
@@ -855,6 +911,11 @@
           "store_binding_id": "postgres"
         },
         {
+          "component": null,
+          "native_class_id": "838941ab4e1b63684552f74914b570343bb68834bcfeeee80e0ea519636fb5d6",
+          "store_binding_id": "postgres"
+        },
+        {
           "component": "canonical_object",
           "native_class_id": "85241cbfb2089c18a02f465a423444433a6e78e047db07cbb53af57f7cb73674",
           "store_binding_id": "artifacts"
@@ -936,6 +997,11 @@
         },
         {
           "component": null,
+          "native_class_id": "a90d881052b73378ad65b45a942d1e6bb868d0607a7efd45040559fcb008d1aa",
+          "store_binding_id": "postgres"
+        },
+        {
+          "component": null,
           "native_class_id": "b0e90e177c457000d60b8b535c1d4690d51f52a79c64785ffa9dfe347a12943a",
           "store_binding_id": "artifacts"
         },
@@ -975,6 +1041,11 @@
           "store_binding_id": "postgres"
         },
         {
+          "component": null,
+          "native_class_id": "c257adffb5f7db1f8590317c566529fddb5b2c8d482dfed69c7b6446f6a4679d",
+          "store_binding_id": "postgres"
+        },
+        {
           "component": "postgres_allocated",
           "native_class_id": "c3a16d749378891eb43acf0f599be95a33a3d7b4e0c617e7a77c4cb80bfdb29f",
           "store_binding_id": "postgres"
@@ -982,6 +1053,11 @@
         {
           "component": null,
           "native_class_id": "c3d9a531e7c23233549a319a6be47eb9e5a18a35eecdcfa9e352498a09a8e2c3",
+          "store_binding_id": "postgres"
+        },
+        {
+          "component": null,
+          "native_class_id": "c40d8dcb251ad724a5443773816aae33754bb2a77c0d09a5d9692cbaaaa029c9",
           "store_binding_id": "postgres"
         },
         {
@@ -1088,6 +1164,11 @@
           "component": "canonical_object",
           "native_class_id": "ef8ab17e6d87fab0819cf4620754fc706212ebca5287ed79a76b900b48184fdb",
           "store_binding_id": "artifacts"
+        },
+        {
+          "component": null,
+          "native_class_id": "efeb161bd4183285800e32248f0d6649e7cbb79a5bd0cb01fadbedd88caad187",
+          "store_binding_id": "postgres"
         },
         {
           "component": "postgres_allocated",
@@ -1150,33 +1231,33 @@
     "native": {
       "clock_error_us": "1000",
       "clock_profile_digest": "5555555555555555555555555555555555555555555555555555555555555555",
-      "profile_digest": "1553b32520d032eeb4514c502d2e5a5e3b0781ef50bb0662c78c2df94ebbd1e6",
+      "profile_digest": "7a54537f0bdebf9101f4d2fb6124c59f4470c5f8ebdf32c9898239dd033be65a",
       "release_margin_us": 500000,
-      "schema_digest": "cf2193d76e6da6a6dfc776b6060d957b4cb53bc1a33b10f49f267142b6dc9cfa",
-      "schema_profile_digest": "1129de2861a1e0f68d738f0a68681a39d8ba475e0a9f5ac17fbf398af60e3b05",
-      "source_digest": "9045a1b1066ce4411729b7b9d2dae18482f2d2d6a5ead3c7f1bf238e8f839caf",
+      "schema_digest": "3b35c8cfe04f4aa7db58a4ff7998e59abded4eacf4a1347daa5f0e49350efc49",
+      "schema_profile_digest": "ac148e33b352c0215f40c314072b0cc6dec9400cdd93873f56b95a828eb075b1",
+      "source_digest": "1a9a43da675419a4de28da073b0e9bf3cc3dc11e79eb372b139d6425f6260734",
       "view_lifetime_ms": 30000
     },
     "provider_clock_profile_digest": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
     "provider_profile_digest": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
   },
   "request": {
-    "classification_digest": "4d29dfe29facc0a755f1c84b2ff995319c4a2723db0ebf016fd2f54f5a3b184b",
+    "classification_digest": "ac84fcd7ed41e449065b610bc4518ee3115650ac4a33fdf91dbb7d6568f12698",
     "contract": "rememberstack.storage_capture_request.v1",
     "cut_at_unix_us": "1800000000000000",
     "deployment_id": "00000000000000000000000000000001",
-    "native_capture_profile_digest": "1553b32520d032eeb4514c502d2e5a5e3b0781ef50bb0662c78c2df94ebbd1e6",
-    "operator_mapping_digest": "6286a71c86ba2c50abe8cfeeb9ddf6c58464e76e9d2c54cb0cac0e77fd04ab82",
-    "schema_profile_digest": "1129de2861a1e0f68d738f0a68681a39d8ba475e0a9f5ac17fbf398af60e3b05",
+    "native_capture_profile_digest": "7a54537f0bdebf9101f4d2fb6124c59f4470c5f8ebdf32c9898239dd033be65a",
+    "operator_mapping_digest": "eed007f268617a99006cdddbb867f7fb04161a02715206bd8aae1873f0cce5f2",
+    "schema_profile_digest": "ac148e33b352c0215f40c314072b0cc6dec9400cdd93873f56b95a828eb075b1",
     "store_binding_digest": "50fe01daa1cae64852cf6628bcccaac1e966d1c7d7a190f425e05577bcde3fc7"
   },
   "schema": {
     "catalog": {
       "EXPECTED_CONSTRAINT_COUNTS": {
-        "c": 122,
-        "f": 150,
-        "n": 657,
-        "p": 87,
+        "c": 133,
+        "f": 161,
+        "n": 710,
+        "p": 96,
         "t": 7,
         "u": 40
       },
@@ -1313,6 +1394,7 @@
         "ix_docversions_doc",
         "ix_docversions_hash",
         "ix_docversions_status",
+        "ix_document_entity_bindings_entity",
         "ix_effective_periods_lineage",
         "ix_entities_name_trgm",
         "ix_entities_embedding_hnsw",
@@ -1322,6 +1404,7 @@
         "ix_forgets_content",
         "ix_forgets_source",
         "ix_grounding_claim",
+        "ix_identity_check_requests_due",
         "ix_kae_claim_coordinate",
         "ix_kae_doc",
         "ix_kae_relation",
@@ -1443,6 +1526,9 @@
         "golden_claim_labels",
         "golden_pairs",
         "grounding_audits",
+        "identity_check_requests",
+        "identity_convergence_generations",
+        "identity_pair_verdicts",
         "knowledge_artifact_evidence",
         "knowledge_artifacts",
         "knowledge_compilations",
@@ -1455,6 +1541,12 @@
         "knowledge_refresh_queue",
         "knowledge_rule_keys",
         "knowledge_subscriptions",
+        "managed_provider_calls",
+        "managed_provider_cost_attestations",
+        "managed_provider_cost_conflicts",
+        "managed_provider_projection_sources",
+        "managed_provider_projection_facts",
+        "managed_provider_projection_reuse",
         "mentions",
         "normalize_observation_staging",
         "merge_events",
@@ -1558,6 +1650,9 @@
       "golden_claim_labels",
       "golden_pairs",
       "grounding_audits",
+      "identity_check_requests",
+      "identity_convergence_generations",
+      "identity_pair_verdicts",
       "ingest_principals",
       "knowledge_artifact_evidence",
       "knowledge_artifacts",
@@ -1573,6 +1668,12 @@
       "knowledge_subscriptions",
       "managed_ingest_measurements",
       "managed_ingest_outcomes",
+      "managed_provider_calls",
+      "managed_provider_cost_attestations",
+      "managed_provider_cost_conflicts",
+      "managed_provider_projection_facts",
+      "managed_provider_projection_reuse",
+      "managed_provider_projection_sources",
       "mentions",
       "merge_events",
       "normalization_outputs",
@@ -1617,7 +1718,7 @@
       "template_public_testimony_currency_events",
       "testimony_currency_events"
     ],
-    "head": "p9_62_0083",
+    "head": "p9_68_0089",
     "migrations": {
       "__init__.py": "6c0a82ef11830b8d5cb49eac5ac1f0d2e967699377fab1cb34d751585c97366c",
       "p0_02_0001_extensions_enums.py": "d52a438d07c205fe7645249f286f1d7a8edde1215b0298cadc69d34eb999747d",
@@ -1702,7 +1803,13 @@
       "p9_59_0080_chunk_span_kind.py": "f5005b8dbec535622981f2ea42b28a334de35b6db9a8b38fb1723f08da4fbdbd",
       "p9_60_0081_split_version_index.py": "88fbaafce0cdf50bdad5ef356afc7c051ccdce34be96b7aa2d1ecaed3f2c0bfa",
       "p9_61_0082_profile_salience_indexes_v2.py": "da3e8c376d11275edb5b5d5563abd148c18b49e35265cc8cd5091a0926052914",
-      "p9_62_0083_discard_object.py": "66eccbde3cc834be5f3b623030c21651fed03d3d9b67badfeea977536486e94e"
+      "p9_62_0083_meter_v4.py": "f17175c8ed36f7a8e6f97e269290274bea288edf1db5742041d33480626a9cbc",
+      "p9_63_0084_identity_convergence.py": "34379a69ea78345b05e79db2b747accafcc58b635a5e114aac9b2be0ffd2139b",
+      "p9_64_0085_document_bindings_entity_index.py": "3aa5fb1914854d015e7ed94528cb58dfe30b916c2182ec409a69765a15202bdb",
+      "p9_65_0086_key_mention_survivor.py": "a34cfdc548f4d64b88a3fd4d3a7b0788c44f74111c2e5c2c1333087a2d4c9851",
+      "p9_66_0087_provider_cost.py": "a07c8b121ed65f4aa697ea31a10b983bb91fd18604e3e1f9a62385cbadafe3b7",
+      "p9_67_0088_pending_processing_quote.py": "7313b5464f6aa08a0671a9e28ace8e82cb5f96b79fac7221f22911d44253e06d",
+      "p9_68_0089_discard_object.py": "a6e4d576258d1635a10be7b9055e89c038d0d9ab5c442e2257c7a674e067bbda"
     },
     "records": {
       "NativeCatalogAcquisition": {
@@ -2438,7 +2545,7 @@
             "type": "string"
           },
           "schema_head": {
-            "const": "p9_62_0083",
+            "const": "p9_68_0089",
             "title": "Schema Head",
             "type": "string"
           },
@@ -2553,6 +2660,119 @@
             "title": "ManagedDocumentVersionOutcome",
             "type": "object"
           },
+          "ManagedDocumentVersionOutcomeV4": {
+            "additionalProperties": false,
+            "description": "Terminal result tied to the immutable v4 measurement, including completeness.",
+            "properties": {
+              "completed_at": {
+                "format": "date-time",
+                "title": "Completed At",
+                "type": "string"
+              },
+              "completed_pages": {
+                "anyOf": [
+                  {
+                    "minimum": 1,
+                    "type": "integer"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Completed Pages"
+              },
+              "contract_version": {
+                "const": "rememberstack.document_version_outcome.v4",
+                "default": "rememberstack.document_version_outcome.v4",
+                "title": "Contract Version",
+                "type": "string"
+              },
+              "document_version_id": {
+                "anyOf": [
+                  {
+                    "maxLength": 128,
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Document Version Id"
+              },
+              "final_tokens": {
+                "anyOf": [
+                  {
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Final Tokens"
+              },
+              "measurement_digest": {
+                "pattern": "^[0-9a-f]{64}$",
+                "title": "Measurement Digest",
+                "type": "string"
+              },
+              "measurement_id": {
+                "format": "uuid",
+                "title": "Measurement Id",
+                "type": "string"
+              },
+              "outcome": {
+                "enum": [
+                  "succeeded",
+                  "failed"
+                ],
+                "title": "Outcome",
+                "type": "string"
+              },
+              "profile_complete": {
+                "title": "Profile Complete",
+                "type": "boolean"
+              },
+              "reason_code": {
+                "anyOf": [
+                  {
+                    "maxLength": 64,
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Reason Code"
+              },
+              "version_commit_sequence": {
+                "anyOf": [
+                  {
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Version Commit Sequence"
+              }
+            },
+            "required": [
+              "measurement_id",
+              "measurement_digest",
+              "outcome",
+              "completed_at",
+              "profile_complete"
+            ],
+            "title": "ManagedDocumentVersionOutcomeV4",
+            "type": "object"
+          },
           "NativeCatalogIdentity": {
             "additionalProperties": false,
             "description": "Actual session, virtual transaction and MVCC snapshot, without handoff.",
@@ -2603,7 +2823,7 @@
           }
         },
         "additionalProperties": false,
-        "description": "Existing v3 terminal bodies, with no processing-delivery filter.",
+        "description": "Original v3 or v4 terminal bodies, with no processing-delivery filter.",
         "properties": {
           "deployment_id": {
             "format": "uuid",
@@ -2615,7 +2835,14 @@
           },
           "rows": {
             "items": {
-              "$ref": "#/$defs/ManagedDocumentVersionOutcome"
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/ManagedDocumentVersionOutcome"
+                },
+                {
+                  "$ref": "#/$defs/ManagedDocumentVersionOutcomeV4"
+                }
+              ]
             },
             "title": "Rows",
             "type": "array"
@@ -3101,6 +3328,42 @@
       null
     ],
     [
+      "postgres.public.managed_provider_calls",
+      "postgres",
+      "audit_operations",
+      null
+    ],
+    [
+      "postgres.public.managed_provider_cost_attestations",
+      "postgres",
+      "audit_operations",
+      null
+    ],
+    [
+      "postgres.public.managed_provider_cost_conflicts",
+      "postgres",
+      "audit_operations",
+      null
+    ],
+    [
+      "postgres.public.managed_provider_projection_sources",
+      "postgres",
+      "audit_operations",
+      null
+    ],
+    [
+      "postgres.public.managed_provider_projection_facts",
+      "postgres",
+      "audit_operations",
+      null
+    ],
+    [
+      "postgres.public.managed_provider_projection_reuse",
+      "postgres",
+      "audit_operations",
+      null
+    ],
+    [
       "postgres.public.saved_query_audit",
       "postgres",
       "audit_operations",
@@ -3120,6 +3383,24 @@
     ],
     [
       "postgres.public.fact_window_review_attempts",
+      "postgres",
+      "paid_checkpoint",
+      null
+    ],
+    [
+      "postgres.public.identity_check_requests",
+      "postgres",
+      "paid_checkpoint",
+      null
+    ],
+    [
+      "postgres.public.identity_convergence_generations",
+      "postgres",
+      "paid_checkpoint",
+      null
+    ],
+    [
+      "postgres.public.identity_pair_verdicts",
       "postgres",
       "paid_checkpoint",
       null

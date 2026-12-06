@@ -178,21 +178,9 @@ Ingest returns as soon as the bytes are stored. Everything after that runs
 in the workers and takes minutes. Before you look for a fault, ask
 readiness about the `version_id` that ingest returned:
 
-```python
-import uuid
-
-import remember
-from remember import ReadinessRequirements
-
-client = remember.Client.from_env()
-report = client.pipeline_readiness(
-    version_ids=(uuid.UUID("6f1c2d0e-8a3b-4d5e-9f10-2a3b4c5d6e7f"),),
-    require=ReadinessRequirements(pipeline=True, p1=True, live_graph=True, p3=False),
-)
-for version in report.versions:
-    for stage in version.stages:
-        print(stage.stage, stage.status)
-```
+Run the [one-shot readiness example](/docs/reference/http-api/ingest#post-readiness)
+with your version ID and inspect the `stage` and `status` for every entry
+in `versions[].stages`.
 
 | What readiness shows | Meaning | Next |
 |---|---|---|
@@ -397,11 +385,49 @@ back as an HTTP error. `POST /query/sql` answers `200` with
 is; it does not raise. Check `termination_reason` on every result before
 you read `rows`:
 
+<ClientTabs>
+
+<ClientTab client="cli">
+
+```bash
+remember query sql 'SELECT fact_label FROM facts_current LIMIT 5'
+```
+
+</ClientTab>
+
+<ClientTab client="python">
+
 ```python
 result = client.open_query("SELECT fact_label FROM facts_current LIMIT 5")
 if result["termination_reason"] != "completed":
     print(result["error_code"], result["error_message"])
 ```
+
+</ClientTab>
+
+<ClientTab client="typescript">
+
+```typescript
+const result = await client.openQuery({ sql: 'SELECT fact_label FROM facts_current LIMIT 5' });
+if (result.termination_reason !== 'completed') {
+  console.log(result.error_code, result.error_message);
+}
+```
+
+</ClientTab>
+
+<ClientTab client="curl">
+
+```bash
+curl -fsS "$REMEMBER_API_URL/query/sql" \
+  -H "Authorization: Bearer $REMEMBER_API_KEY" \
+  -H 'Content-Type: application/json' \
+  -d '{"sql": "SELECT fact_label FROM facts_current LIMIT 5"}'
+```
+
+</ClientTab>
+
+</ClientTabs>
 
 The codes you meet most often:
 

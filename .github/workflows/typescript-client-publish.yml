@@ -7,6 +7,10 @@ on:
         description: Exact SDK version in packages/typescript-client/package.json
         type: string
         required: true
+      bootstrap:
+        description: Stage the first release for npm maintainer approval
+        type: boolean
+        default: false
 
 permissions: {}
 
@@ -39,12 +43,14 @@ jobs:
       - name: Match the release to the committed package version
         env:
           RELEASE_VERSION: ${{ inputs.version }}
+          BOOTSTRAP: ${{ inputs.bootstrap }}
         run: |
           node --input-type=commonjs <<'NODE'
           const assert = require('node:assert/strict');
           const {name, version} = require('./package.json');
           assert.equal(name, '@rememberdev/client');
           assert.equal(version, process.env.RELEASE_VERSION);
+          if (process.env.BOOTSTRAP === 'true') assert.equal(version, '0.1.0');
           NODE
       - name: Require passing SDK checks on the release commit
         env:
@@ -95,4 +101,15 @@ jobs:
           name: typescript-client-npm
           path: package-artifact
       - name: Publish with npm trusted publishing and provenance
+        if: ${{ !inputs.bootstrap }}
         run: npm publish ./package-artifact/rememberdev-client-*.tgz --access public --ignore-scripts --provenance
+      - name: Stage the first npm release with provenance
+        if: inputs.bootstrap
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_BOOTSTRAP_TOKEN }}
+        run: |
+          if ! test -n "$NODE_AUTH_TOKEN"; then
+            echo '::error::First release staging requires the temporary npm-publish environment secret.'
+            exit 1
+          fi
+          npm stage publish ./package-artifact/rememberdev-client-0.1.0.tgz --access public --tag bootstrap --ignore-scripts --provenance

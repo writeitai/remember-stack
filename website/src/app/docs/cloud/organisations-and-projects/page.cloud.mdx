@@ -164,8 +164,8 @@ Owners invite people under **Team → Invite member**. An invitation:
 
 - names an email address and a role (`MEMBER` by default, or `OWNER`);
 - expires after 7 days; an owner can resend or revoke it;
-- can be accepted only by a signed-in account whose verified email address
-  matches the invitation.
+- can be accepted only by a signed-in account whose email address matches
+  the invitation.
 
 An owner can also add someone who already has a remember.dev account
 directly (`POST /v1/orgs/{org_id}/members`).
@@ -176,18 +176,19 @@ assigns no projects; assign them once the person has joined.
 
 ## Removing people
 
-An owner removes a person from the organisation with the `remove_member`
-tool of [hosted MCP](/docs/cloud/hosted-mcp#account-tools), naming them by
-`user_id` or email address. In one step it:
+An owner can open the person's row under **Team**, choose **Remove member**
+and confirm. You can also use the [account API](/docs/reference/cloud-api#members-and-invitations)
+or the `remove_member` tool of [hosted MCP](/docs/cloud/hosted-mcp#account-tools).
+MCP identifies the person by `user_id` or email address. Removal has these
+effects:
 
 - ends their membership and their project assignments;
 - revokes all their API keys in the organisation, and every key created
   from those;
 - ends their MCP connections, and revokes every key created through them.
 
-The last owner of an organisation cannot be removed. The console and the
-REST API have no removal yet, and there is no way to change a person's
-role; ask [support](/docs/cloud/support) for a role change.
+The last owner of an organisation cannot be removed. Ask
+[support](/docs/cloud/support) for a role change.
 
 ## Archiving a project
 

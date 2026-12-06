@@ -38,7 +38,7 @@ When recognition is unsure, it creates a new entity, and D166's periodic,
 reversible, Jev-decided merge consolidates it later. This analysis explains why
 the preference made sense under D100, what has changed since, which
 alternatives were considered, what the change costs, and how it is qualified on
-LoCoMo before it ships.
+LoCoMo in the shared D166/D167 qualification run.
 
 ## 2. How recognition works today
 
@@ -170,7 +170,7 @@ are not. Recognition writes a mention directly onto the chosen entity
 (`resolution_decisions` plus `mentions`), and facts normalized from that claim
 are placed on that entity. A recognition match is **not** a merge event.
 `unmerge` reverses merge events only
-([`clustering.py`](../../src/rememberstack/spine/clustering.py) `unmerge` and
+([`identity_merges.py`](../../src/rememberstack/spine/identity_merges.py) `unmerge` and
 `_reverse_event`). A false match therefore cannot be undone by the identity
 machinery; it contaminates the entity's profile, which then attracts further
 wrong T3/T4 matches.
@@ -199,10 +199,12 @@ a periodic job that:
   star-shaped (at most one merge per connected component of qualifying pairs
   per run, always into the component's oldest root), except when both roots
   span more than `hub_document_cap` documents (starting 3) or both closures
-  already hold more than `max_closure_members` entities (starting 50), which
-  become review proposals; a confident `different` writes a cannot-link;
-- consolidates the survivor's facts after each merge through the existing fact
-  adjudication; and
+  already hold more than `max_closure_members` entities (starting 50); under
+  the owner's autonomy direction such a guard-refused pair merges only at the
+  stricter threshold `guarded_merge_accept` (unset until its own calibration
+  passes, so until then it stays separate) instead of being queued for a
+  person, and the outcome is recorded in the pair decision log; a
+  confident `different` writes a cannot-link; and
 - gives the LoCoMo protocol a settle step
   (`remember ops converge-identities --until-settled`) that runs the job to
   completion before any question is answered.
@@ -369,7 +371,11 @@ So no dated ID is requestable, but a **versioned release** is, on both routes.
 T4 requests the release named in the resolver configuration
 (`resolver_versions.tier_config`), starting with Jev 1.14: `jev-1.14.0` on the
 direct TypeSafe route and `typesafe/jev-1.14` on OpenRouter, the documented
-form for each route. T4 never sends an alias. The shared
+form for each route. T4 never sends an alias. D166's identity job pins the
+same release (`IdentityConvergenceSettings.jev_release`, default `jev-1.14`)
+through the same release-to-wire mapping in `TypeSafeSystemOneClient`, so one
+release answers both identity decisions. Recognition keeps its release in the
+resolver generation because its threshold is calibrated against it. The shared
 `REMEMBERSTACK_TYPESAFE_MODEL` setting continues to govern fact adjudication
 only. Every decision records the served model ID from the response (for
 example the dated `typesafe/…-YYYYMMDD` form), so a silent provider-side change
@@ -390,7 +396,7 @@ Rule 4 paid-reuse keys change. The boundaries it crosses are:
 | `ResolutionThresholds` (`resolver_versions.thresholds`) | Gains `t4_match_accept` | Nothing; stamped with the new generation. | Everything. |
 | `E3_NORMALIZER_VERSION` / `FACT_NORMALIZER_VERSION` | **No** | Nothing. The normalize prompt and output are unchanged. | A reused claim in a later version of a lineage keeps its `claim_id`, and its `normalization_outputs` and `fact_applications` are keyed by `(claim, normalizer generation)`, so it is neither normalized nor recognized again. Only claims from changed chunks are recognized under D167. |
 | Fact adjudication generations | No | Nothing. | Everything. |
-| `document_binding_generation` | `document-t0-v1` → `document-t0-v2` | A metadata-only migration adds `recorded_contract` (default `document-t0-v1`) to `document_entity_bindings`; setup relabels human-decision rows in a bounded pass and sets v2. No row deleted, no provider call. | Everything; the projection is derived data. |
+| `document_binding_generation` | `document-t0-v1` → `document-t0-v2` | A metadata-only migration adds `recorded_contract` (default `document-t0-v1`) to `document_entity_bindings`; setup relabels explicit-decision rows in a bounded pass and sets v2. No row deleted, no provider call. | Everything; the projection is derived data. |
 | Chunk, Selection, Claimify, embedding keys | No | Nothing. | Everything. |
 
 Why not bump the normalizer generation, as D100 and D102 did? A normalizer bump
@@ -412,9 +418,19 @@ be disabled for that name forever, and every later mention lacking profile
 evidence would mint again. Deleting v1 rows would avoid that, but D166's hub
 guard counts the distinct documents per entity from these same rows; deleting
 them would make long-established hubs look small and let two of them
-auto-merge. So rows stay, carry `recorded_contract`, and only `v2` and `human`
-rows take part in replay and conflict detection. Human rows are relabelled, so
-a split recorded by a person still blocks replay.
+auto-merge. So rows stay, carry `recorded_contract`, and only `v2` and
+`explicit` rows can authorize replay or count as a second anchored row (design
+§3.1.2, replay rule 1); a v1 row of another entity stops replay only through
+an explicit cannot-link (rule 2). Rows written by
+explicit decisions (resolution decisions stored with `decided_by = 'human'`,
+which means an explicit decision) are relabelled `explicit`, so an explicitly
+recorded split still blocks replay. A merge only redirects the absorbed
+entity and moves no mention decision, so an unmerge writes such a decision
+only for a snapshot mention whose live decision now names a different entity
+(a later decision moved it); where the mention's decision still names the
+absorbed entity, or forget erased the snapshot, it writes none, and the
+explicit cannot-link between the two entities blocks replay instead (design
+§3.1.2, replay rule 2).
 
 **One-time cost on existing lineages.** After the rebuild, the first mention of
 each name in the changed content of an existing lineage pays a full
@@ -426,9 +442,9 @@ document and name.
 is re-run. The repair path for an existing deployment whose entities absorbed
 different referents at recognition time is fresh re-ingestion of its sources
 into a new deployment on D167 code, followed by D166 convergence. It re-pays
-extraction and is therefore an owner-gated operation, never automatic. D167
-designs no mention-level re-recognition machinery: one known deployment needs
-the repair, and re-ingestion already provides it.
+extraction and is a deliberate operation, never an automatic side effect of
+upgrading. D167 designs no mention-level re-recognition machinery: one known
+deployment needs the repair, and re-ingestion already provides it.
 
 ## 8. Effects on entity counts and query-time recall
 
@@ -468,12 +484,12 @@ Effects on reads:
   fragment's facts. Two fragments can hold the same proposition twice, or an
   old and a new state without the old one being closed, until they are merged.
   A D166 merge is a redirect: the survivor's reads and profile then include
-  both fragments' facts, which on their own would remain as parallel facts
-  on the survivor. D166 owns the fix: a merge triggers consolidation of the
-  survivor's facts through the existing fact adjudication, so duplicates are
-  joined and an older state is closed by the same rules that apply at ingestion
-  ([D166 §8.5](../designs/periodic_identity_convergence_design.md#85-fact-consolidation-after-a-merge)). Until
-  that consolidation finishes, the duplicates are visible. Match bias had the mirror-image problem:
+  both fragments' facts, and evidence that arrives after the merge is placed
+  against the whole closure. Facts that the two fragments accumulated before
+  the merge are not re-adjudicated against each other, so a duplicate or an
+  unclosed older state stays as a parallel fact on the survivor, each with
+  correct evidence. This is an accepted residual of the simplified D166.
+  Match bias had the mirror-image problem:
   facts about two different things were adjudicated against each other on one
   over-merged entity.
 
@@ -505,9 +521,13 @@ be reused:
 4. No Full-v47 benchmark has been run; the published results reuse Full-v45
    ingestion with Full-v46 answering (README "Published results").
 
-The qualification run therefore uses the first protocol identity that pins the
-D163 surface, D166's settle step with auto-merge on, and D167's recognition
-identity. Because `E3_NORMALIZER_VERSION` does not change, the protocol pins
+D166 introduces its own protocol identity after Full-v47 together with its
+auto-merge flip: the D163 surface, the settle step with auto-merge on and the
+identity bindings. That identity is never scored; D166's replay qualification
+on retained stores is its gate. D167 then bumps the protocol once more to pin
+its recognition bindings, and the qualification run uses that final identity:
+the single paid `conv-42` run for both decisions, after D167's implementation
+has landed. Because `E3_NORMALIZER_VERSION` does not change, the protocol pins
 recognition through readiness: `document_binding_generation =
 document-t0-v2`, `resolver_version`, `t4_match_accept` and the
 `entity_resolution` binding (the pinned Jev release). D167 does not define a
@@ -528,8 +548,12 @@ protocol's default answer model is `openai/gpt-6-luna`).
   and Nate).
 - Full re-ingestion on the implementation revision of D166 plus D167, with
   D166's job and auto-merge enabled.
-- The settle step runs to completion; answering and both judges (native
-  semantic and Mem0-style) follow.
+- The settle step is `remember ops converge-identities --deployment ID
+  --until-settled --max-wait-s <pinned>`. Answering starts only when it
+  reports `settled = true`, zero parked requests and `stopped_because = null`;
+  "settled" is D166's definition at the pinned protocol. Answering and both
+  judges
+  (native semantic and Mem0-style) follow.
 
 ### 9.3 The comparison
 
@@ -551,31 +575,36 @@ The run **passes** when:
    identity (an unmerged fragment the answer needed, a wrong merge, or a fact
    split across fragments) fails the run even if the total is higher;
 3. after settle, Joanna and Nate are each exactly one active entity, no merge
-   joins two different people, and no `hub_guard` or `closure_guard` review
-   proposal involves either speaker; and
+   joins two different people, and D166's pair decision log holds no current
+   `guard_refused` outcome (a guard tripped and `p_same` stayed below
+   `guarded_merge_accept`) for a pair involving either speaker; `guard_merged`
+   pairs are reported, not gated; and
 4. the D22 same-name canaries remain zero-false-merge.
 
 The run reports, next to the baseline's ingestion record: active entities
-before and after settle, D166 merges applied, the `recognition_basis`
-distribution, Jev T4 call count, latency (median and 95th percentile), and
-provider spend by tier.
+before and after settle, D166 merges applied, guard refusals by kind, the
+`recognition_basis` distribution, Jev T4 and identity call counts, latency
+(median and 95th percentile), any rate-limit backoff while T4 and the identity
+job share one key, and provider spend by tier.
 
-### 9.4 What a regression blocks
+### 9.4 What a regression means
 
-D167 has no switch, so a failed qualification blocks merging the D167
-implementation pull request, and therefore any release containing it. The fix
-is a reviewed change to the design (for example the threshold or the Jev
-instructions) and a fresh qualification run, never a hidden fallback to match
-bias. D167's implementation also cannot merge before D166's job and settle step
-are on `main`.
+D167 has no switch and no hosted hold: its implementation lands before the
+shared D166/D167 qualification run, as the final intended shape. A failed
+qualification is therefore a defect in the shipped system. It is fixed forward
+by a reviewed change to the design or code (for example the threshold or the
+Jev instructions) and a fresh qualification run, never by a hidden fallback to
+match bias. D167's implementation still cannot merge before D166's auto-merge
+flip (plan, dependency on D166), because without it recognition would only
+fragment.
 
 ## 10. Failure modes
 
 1. **Convergence not running.** If D166's job is stopped or auto-merge is off,
    fragments persist. The registry grows by at most one entity per document and
    name, the `recognition_basis` counts and D166's needs-check backlog make it
-   visible, and turning convergence on repairs it. With auto-merge off, D166's
-   proposals wait for review.
+   visible, and turning convergence on repairs it. With auto-merge off nothing
+   merges; there is no review queue for a person to work through.
 2. **Jev unavailable.** Recognition never mints because Jev is down: a silent
    mint would turn an outage into fragments that look like ordinary
    uncertainty. The resolver lets the System One error propagate, and the
@@ -583,11 +612,17 @@ are on `main`.
    work ledger (`_dependency_unavailable` in `workers/base.py`): the attempt
    fails, is retried after the longer, jittered dependency backoff, and keeps
    its claim and normalization output. Exhausted attempts reach the DLQ and
-   remain replayable. Today the adapter raises its HTTP rejections without a
-   `status_code`, so only connection failures and timeouts are recognized as a
-   dependency outage; the implementation attaches the status code to every
-   error for a response of 400 or above, so the worker's whole transient set
-   (408, 429, 5xx including 520–524, 529) takes that path (plan WP-R.2). A
+   remain replayable. Accounting failures stay non-retryable and invalid
+   answers retry, as in other stages. Any other failed call is classified with
+   D166's `jev_model_unknown`, then `jev_unavailable` (the adapter attaches
+   the HTTP status to every error for a response of 400 or above): an unknown
+   model (a 404 saying the pinned release does not exist, or a 400 or 404
+   saying its id is not valid) is an outage; any other 400, 413 or 422 refusal fails the item
+   non-retryably with code `recognition_jev_refused`, visible in the DLQ and
+   replayable after a fix; every other status, and no status, is an outage.
+   A refusal is not turned into a mint, because a refusal that is really
+   deployment-wide (a question-schema defect, say) would otherwise degrade
+   every ambiguous mention silently. A
    retried attempt does not recognize the claim's already-committed references
    again, because their mention ids are deterministic (design §3.3.4); without
    that, a retry in a same-name conflict document could mint a duplicate.
@@ -602,7 +637,7 @@ are on `main`.
    telemetry; changing the requested release is a new resolver generation with
    a new calibration.
 4. **Same-name conflict inside one document.** When a document already binds two
-   entities to one exact name (two people called Jan, or a human split), replay
+   entities to one exact name (two people called Jan, or an explicitly recorded split), replay
    is disabled for that name in that document, and each later mention without
    profile evidence mints. Fragments are bounded by that name's mentions in that
    document and are merged by D166 once profiles exist. This is the honest
@@ -610,8 +645,9 @@ are on `main`.
 5. **A wrong first decision is replayed.** The D102 trade remains, but it now
    applies only to confident matches and mints. A replayed mint can only
    under-merge across documents.
-6. **Facts split across fragments.** Duplicate or unsuperseded facts exist until
-   the merge and D166's merge-triggered consolidation finish (§8.2).
+6. **Facts split across fragments.** Duplicate or unsuperseded facts exist
+   across fragments, and after their merge they stay as parallel facts on the
+   survivor; only later evidence is placed against the whole closure (§8.2).
 7. **Profile quality of small fragments.** A fragment with one or two claims has
    a thin profile, which makes D166's nomination and Jev decision harder. The
    settle step and the conv-42 identity gate measure whether that matters.
@@ -625,8 +661,8 @@ are on `main`.
    LoCoMo speaker can carry more than 100 mentions, because document-local
    replay attaches the whole session to it, and a widely mentioned tool can
    leave more than 50 fragments. Guards measured by mention count or by
-   merged closure size would send these fragments to review, which the
-   benchmark never accepts. A guard that counts documents is not enough on its
+   merged closure size would refuse these merges, leaving the speaker in
+   pieces. A guard that counts documents is not enough on its
    own either: if disjoint fragment pairs merged in parallel, eight
    single-document fragments of one speaker would form four two-document roots,
    then two four-document roots, and the last merge would be refused because
@@ -646,15 +682,18 @@ are on `main`.
      D167), and neither guard can refuse it. A component of *n* fragments
      settles in *n − 1* runs, which the settle step runs back to back;
    - if the guards refuse every qualifying pair of an anchor (one of the
-     residual cases below), those pairs become review proposals, the anchor
+     residual cases below), those pairs are evaluated at D166's stricter
+     threshold, and every pair that still does not merge is recorded with its
+     entity ids in the pair decision log; the anchor
      and its pairs are set aside, and the star rule runs again on each
      remaining component with that component's oldest root as anchor. For
      example, in {A, B, C} with A oldest, (A, B) refused and (B, C)
      qualifying, C merges into B in the same run. Every run therefore either
-     merges in each component or turns its remaining pairs into proposals; no
+     merges in each component or records its remaining pairs as refused; no
      component stalls.
 
-   The residual is accepted by design and goes to review: recognition already
+   The residual is accepted by design and falls to the stricter bar:
+   recognition already
    joined one fragment's mentions from more than `hub_document_cap` documents,
    or two parts of one referent grew as separate components past the cap
    before any document linked them. The qualification requires zero
@@ -675,17 +714,19 @@ entry, one profile refresh, and the pair decisions D166's nominator generates
 for it. All of these are proportional to the number of mints created by new
 content. D167 introduces no sweep over the deployment and re-runs nothing on
 existing content. The only one-time work is the bounded relabelling of
-human-decision binding rows (§7).
+explicit-decision binding rows (§7).
 
 ## 12. Questions resolved before acceptance (2026-11-30)
 
 The first draft left six questions open. The supervisor resolved them following
 the owner's direction:
 
-1. **Repairing existing stores:** fresh re-ingestion into a new deployment,
-   gated by the owner. No re-recognition machinery is designed (§7).
-2. **Facts when fragments merge:** D166 owns merge-triggered consolidation of
-   the survivor's facts through the existing fact adjudication (§8.2).
+1. **Repairing existing stores:** fresh re-ingestion into a new deployment.
+   No re-recognition machinery is designed (§7).
+2. **Facts when fragments merge:** first resolved as merge-triggered
+   consolidation in D166; the owner's later simplification of D166 removed it,
+   so facts accumulated before a merge stay as parallel facts on the survivor
+   (§8.2).
 3. **Jev as a required dependency:** accepted. Jev is already the default fact
    engine and an OpenRouter key is enough. An outage never mints; it takes the
    work ledger's dependency-unavailable retry path (§10, failure 2).
@@ -695,3 +736,96 @@ the owner's direction:
 6. **Hub and closure guards:** agreed with D166 so that single-document
    fragments of one referent can always auto-merge into the protagonist
    (§10, failure 9).
+
+**Alignment with D166 (2026-12-02/03).** After D166 slice 1 and its
+autonomous-identity amendment merged, the supervisor aligned D167 with them
+and with the owner's autonomy direction:
+
+1. **Order.** The recognition cut (WP-R.2/R.3) lands after D166's calibration
+   harness and its auto-merge flip.
+2. **Two protocol identities, one paid run.** D166's identity (settle step,
+   identity bindings, auto-merge on) lands with its flip and is never scored.
+   D167 bumps the protocol once more for its recognition bindings, and the
+   single paid `conv-42` run happens on that final identity (§9.1).
+3. **Settled means settled.** `--until-settled` must report `settled = true`,
+   zero parked requests and `stopped_because = null` under a pinned
+   `--max-wait-s`, by D166's definition at the pinned protocol (§9.2).
+4. **No review queue.** D166 decides guard-refused pairs at
+   `guarded_merge_accept` (unset until its guarded-stratum calibration passes,
+   so they stay separate) and records the outcome in the pair decision log;
+   D167's speaker gate uses D166 §8.3's current-guard-refusals query (§9.3).
+5. **Explicit decisions.** D166 redefines the stored actor and cannot-link
+   basis value `human` as "an explicit decision"; the stored value is not
+   renamed (an in-place enum
+   rename is unsafe for the previous release, D160). D167 keeps its own binding
+   contract value `recorded_contract = 'explicit'` and filters explicit
+   decisions with `decided_by = 'human'` (index `ix_resdec_explicit`).
+6. **One pinned Jev release** (`jev-1.14`) for both decisions, mapped by
+   `TypeSafeSystemOneClient.wire_model_id`.
+7. **Profile build.** A missing or unsafe System One route refuses the
+   self-host profile at build (D166 defines the refusal; recognition relies on
+   it).
+8. **Outage versus refusal.** Recognition uses D166's `jev_model_unknown` and
+   `jev_unavailable` rules, in that order, after separating accounting
+   failures (non-retryable) and invalid answers (retryable): an unknown model
+   or any other outage takes dependency backoff, and any other 400, 413 or 422
+   refusal fails the item non-retryably and visibly. No failure mints.
+9. **Calibration reuse.** WP-R.1 reuses D166's labelled fixture format and
+   Wilson-bound harness, and sizes its set for a 0.97 bound (at least 150
+   `same` cases).
+10. **No hosted holds.** The owner lifted hosted gates ("ship it in the final
+    intended shape"): D167 has no kill switch or hosted hold, and a failed
+    qualification is a defect fixed forward, not a reason to switch back to
+    match bias.
+
+**Post-merge review fixes (2026-12-03).** A GPT-6.2 sol review of the merged
+alignment found six majors, fixed in the designs, with the owner's simplicity
+direction (D166 is simplified at the same time: no merge fact consolidation,
+no `principal_id`, `keep_apart` refuses on already-merged entities):
+
+1. **Replay respects explicit splits.** An unmerge that writes no snapshot
+   decision in a document (the mentions there were still decided to the
+   absorbed entity) leaves the restored entity's binding row at v1, so it is not counted; replay
+   now also refuses when an effective explicit cannot-link separates the
+   anchored entity's closure from the closure of another entity bound to the
+   same document and lemma, whatever that row's contract. Closures, not the
+   two ids, are compared, because an explicit link made before one side was
+   absorbed still binds its whole closure (D166's nomination rule).
+2. **No publisher shortcut.** A recognition attempt that published the
+   normalization can stall past its lease while a requeued attempt resolves
+   the same reference, so every attempt looks up the committed decision under
+   the lemma lock before any provider-free commit.
+3. and 4. **Quiescent cutover instead of compatibility machinery.** Producers
+   stop, the previous release drains the whole work ledger, and its
+   dead-lettered normalize items are replayed on it until none remain; only
+   then do its processes stop and the migration run. Replaying an old
+   dead-lettered claim under D167 instead was rejected: D167 cannot see the
+   old attempt's randomly identified decisions, so it could mint a new entity
+   beside a fact application that already names the old one. No rollback
+   after the cutover; no compatibility release or fencing.
+5. **Rebuilds use live testimony.** The explicit pass, its verifier and the
+   full repair use the live-lineage rebuild's carriage predicate and write
+   each document under its lineage lock after re-checking it. The full repair
+   is the live-lineage rebuild run for every document, so it replaces rows
+   (removing stale anchors) and shares the alias expansion of coordinate-less
+   explicit decisions.
+6. **T4 calibrated on T4 alone.** `t4_match_accept` and its Wilson bound use
+   only cases that reach T4 and committed T4 matches; the `same`, hard
+   `different` and multi-candidate quotas count only T4-reaching cases, so
+   the threshold always meets plausible wrong candidates; the whole cascade
+   keeps its pooled precision floor and canary checks.
+
+A second review round tightened four details without new machinery: an anchor
+authorizes replay only while a live version still carries its claim (a
+decision that commits just after a version removal cannot anchor later
+replays); both lemma-locked transactions read at `READ COMMITTED` after the
+lock is granted, so a waiting retry sees the winner's decision; an unknown Jev
+model is an outage, as in D166, not a refusal; and coordinate-less explicit
+decisions are expanded by both rebuilds and the explicit pass, never by the
+trigger. A third round made version removal replace the document's binding
+rows from surviving testimony in its own transaction instead of only clearing
+them, so no window exists in which a cleared conflict row lets a new anchor
+replay a second same-name entity. A decision that commits just after a removal
+withdrew its claim still writes a membership row; it can only make D166's hub
+guard refuse a merge it should allow, never cause a wrong one, and it clears on
+the next rebuild. That is a stated residual.

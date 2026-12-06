@@ -25,6 +25,8 @@ jobs:
       REMEMBERSTACK_BUILD_REVISION: ${{ github.sha }}
     steps:
       - uses: actions/checkout@v4
+      - name: Use an empty home for Docker
+        run: .github/ci/prepare-clean-home.sh
       - name: Prepare .env as the quickstart documents
         run: |
           # .env.example ships no secrets; Compose must refuse it.
@@ -41,12 +43,22 @@ jobs:
           docker compose --env-file .env config --quiet
           docker compose --env-file .env config --format json | python3 -c \
             'import json,sys; ports=json.load(sys.stdin)["services"]["api"]["ports"]; assert [p["host_ip"] for p in ports] == ["127.0.0.1"], ports'
+      - name: Scope the quickstart stack to this job
+        run: |
+          source .github/ci/docker-scope.sh
+          {
+            echo "COMPOSE_PROJECT_NAME=$RS_DOCKER_JOB"
+            echo "COMPOSE_FILE=compose.yaml:.github/compose/ci.yaml"
+            echo "RS_DOCKER_JOB=$RS_DOCKER_JOB"
+          } >> "$GITHUB_ENV"
       - name: Start fresh self-host deployment
         run: |
           started_at="$(date +%s)"
           docker compose --env-file .env up --build --detach --wait
-          curl --fail http://localhost:8000/operations
-          served_revision="$(curl --fail --silent http://localhost:8000/deployment \
+          url="http://$(docker compose --env-file .env port api 8000)"
+          echo "RS_ENGINE_URL=$url" >> "$GITHUB_ENV"
+          curl --fail "$url/operations"
+          served_revision="$(curl --fail --silent "$url/deployment" \
             | python3 -c 'import json,sys; print(json.load(sys.stdin)["build_revision"])')"
           test "$served_revision" = "${REMEMBERSTACK_BUILD_REVISION}"
           elapsed_seconds="$(($(date +%s) - started_at))"
@@ -55,7 +67,7 @@ jobs:
           test "$elapsed_seconds" -le "$QUICKSTART_TARGET_SECONDS"
       - name: Remove quickstart deployment
         if: always()
-        run: docker compose --env-file .env down --volumes
+        run: .github/ci/docker-cleanup.sh
 
   checks:
     runs-on: ubuntu-latest
@@ -63,7 +75,7 @@ jobs:
     permissions:
       contents: read
     env:
-      REMEMBERSTACK_DATABASE_URL: postgresql+psycopg://rememberstack:rememberstack_test@localhost:5432/rememberstack_test
+      RS_DOCKER_MATRIX: ${{ matrix.python-version }}
     strategy:
       fail-fast: false
       matrix:
@@ -100,6 +112,9 @@ jobs:
           name: coverage-nightly-${{ matrix.python-version }}
           path: .coverage.${{ matrix.python-version }}
           include-hidden-files: true
+      - name: Remove this job's Docker resources
+        if: always()
+        run: .github/ci/docker-cleanup.sh
 
   coverage:
     name: Coverage report

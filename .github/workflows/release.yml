@@ -34,6 +34,9 @@ jobs:
       - id: release
         name: Bind the version to this main commit
         shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PUSH_BASE_SHA: ${{ github.event.before }}
         run: |
           set -euo pipefail
           test "$GITHUB_REF" = refs/heads/main
@@ -41,6 +44,15 @@ jobs:
           git fetch --no-tags origin main
           git merge-base --is-ancestor "$source_sha" FETCH_HEAD
           version="$(python scripts/check_release_contract.py --print-version)"
+          if [[ "$GITHUB_EVENT_NAME" == push && ! "$PUSH_BASE_SHA" =~ ^0+$ ]]; then
+            previous_version="$(git show "$PUSH_BASE_SHA:pyproject.toml" | python -c \
+              'import sys, tomllib; print(tomllib.load(sys.stdin.buffer)["project"]["version"])')"
+            if [ "$version" = "$previous_version" ]; then
+              echo "Package version ${version} is unchanged. Skipping publication."
+              echo 'publish=false' >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+          fi
           tag="v${version}"
           git fetch --force --tags origin
           if git rev-parse --verify --quiet "refs/tags/${tag}" >/dev/null; then
@@ -60,10 +72,12 @@ jobs:
           else
             publish=true
           fi
-          echo "version=${version}" >> "$GITHUB_OUTPUT"
-          echo "tag=${tag}" >> "$GITHUB_OUTPUT"
-          echo "publish=${publish}" >> "$GITHUB_OUTPUT"
-          echo "source_sha=${source_sha}" >> "$GITHUB_OUTPUT"
+          {
+            echo "version=${version}"
+            echo "tag=${tag}"
+            echo "publish=${publish}"
+            echo "source_sha=${source_sha}"
+          } >> "$GITHUB_OUTPUT"
 
   verify:
     name: Verify release
@@ -77,8 +91,6 @@ jobs:
     # orphan process), which silently made the release unpublishable: verify can
     # never pass, so publish-pypi and publish-ghcr never run.
     timeout-minutes: 90
-    env:
-      REMEMBERSTACK_DATABASE_URL: postgresql+psycopg://rememberstack:rememberstack_test@localhost:5432/rememberstack_test
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.2.2
         with:
@@ -167,6 +179,9 @@ jobs:
           name: python-distributions
           path: dist/
           if-no-files-found: error
+      - name: Remove this job's Docker resources
+        if: always()
+        run: .github/ci/docker-cleanup.sh
 
   publish-pypi:
     name: Publish PyPI
@@ -442,8 +457,6 @@ jobs:
           IMAGE: ghcr.io/writeitai/remember-stack-postgres:18-${{ needs.prepare.outputs.version }}
         run: |
           if docker manifest inspect "$IMAGE" >/dev/null 2>&1; then
-            docker pull --platform linux/amd64 "$IMAGE" >/dev/null
-            test "$(docker image inspect --format '{{ index .Config.Labels "org.opencontainers.image.revision" }}' "$IMAGE")" = "${{ needs.prepare.outputs.source_sha }}"
             echo 'present=true' >> "$GITHUB_OUTPUT"
           else
             echo 'present=false' >> "$GITHUB_OUTPUT"
@@ -472,9 +485,11 @@ jobs:
       - name: Record manifest and per-architecture digests
         env:
           POSTGRES_IMAGE_TAG: ${{ steps.metadata.outputs.tags }}
+          SOURCE_REVISION: ${{ needs.prepare.outputs.source_sha }}
         run: |
+          set -euo pipefail
           mkdir -p release-evidence
-          POSTGRES_MANIFEST_DIGEST="$(docker buildx imagetools inspect "${POSTGRES_IMAGE_TAG}" | awk '/^Digest:/ {print $2; exit}')"
+          POSTGRES_MANIFEST_DIGEST="$(docker buildx imagetools inspect "${POSTGRES_IMAGE_TAG}" | awk '/^Digest:/ && !found {print $2; found=1}')"
           test -n "${POSTGRES_MANIFEST_DIGEST}"
           docker buildx imagetools inspect --raw "${POSTGRES_IMAGE_TAG}@${POSTGRES_MANIFEST_DIGEST}" \
             | jq --arg image "${POSTGRES_IMAGE_TAG}" \
@@ -485,8 +500,18 @@ jobs:
             [.platforms[] | select(.os == "linux") | .architecture]
             | sort == ["amd64", "arm64"]
           ' release-evidence/postgres-image-digests.json
+          # Check the immutable platform configs even when reusing an existing tag.
+          repository="${POSTGRES_IMAGE_TAG%:*}"
+          jq -r '.platforms[] | [.architecture, .digest] | @tsv' release-evidence/postgres-image-digests.json \
+            | while IFS=$'\t' read -r arch digest; do
+                docker buildx imagetools inspect "${repository}@${digest}" --format '{{json .Image}}' \
+                  | jq -e --arg arch "$arch" --arg revision "$SOURCE_REVISION" '
+                      .os == "linux" and .architecture == $arch
+                      and .config.Labels["org.opencontainers.image.revision"] == $revision
+                    ' >/dev/null
+              done
           tmp="$(mktemp)"
-          jq --arg revision "${{ needs.prepare.outputs.source_sha }}" --arg tag "${{ needs.prepare.outputs.tag }}" '. + {source_revision:$revision,tag:$tag}' release-evidence/postgres-image-digests.json > "$tmp"
+          jq --arg revision "$SOURCE_REVISION" --arg tag "${{ needs.prepare.outputs.tag }}" '. + {source_revision:$revision,tag:$tag}' release-evidence/postgres-image-digests.json > "$tmp"
           mv "$tmp" release-evidence/postgres-image-digests.json
 
       - name: Upload immutable PostgreSQL image evidence
@@ -499,14 +524,17 @@ jobs:
   github-release:
     name: Publish GitHub release
     needs: [prepare, publish-pypi, publish-ghcr, publish-postgres-ghcr]
+    if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     environment: production
     permissions:
       contents: write
+      id-token: write
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.2.2
         with:
           ref: ${{ needs.prepare.outputs.source_sha }}
+          persist-credentials: false
 
       - name: Download distributions
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
@@ -535,11 +563,22 @@ jobs:
       # Check the published asset names, not this block, when pinning.
       # Release tags are protected by a ruleset; only the release app may
       # create them, so the release is created with the app's token.
+      - name: Authenticate to Google Cloud for the release App key
+        uses: google-github-actions/auth@7c6bc770dae815cd3e89ee6cdf493a5fab2cc093 # v3
+        with:
+          project_id: remember-stack
+          workload_identity_provider: projects/847398215699/locations/global/workloadIdentityPools/github-actions/providers/umc-release-app-key
+          service_account: umc-release-app-key-reader@remember-stack.iam.gserviceaccount.com
+      - name: Fetch the release App key from Secret Manager
+        id: app-key
+        uses: google-github-actions/get-secretmanager-secrets@bc9c54b29fdffb8a47776820a7d26e77b379d262 # v3
+        with:
+          secrets: pem:remember-stack/umc-release-automation-github-app-private-key
       - id: app-token
         uses: actions/create-github-app-token@fee1f7d63c2ff003460e3d139729b119787bc349 # v2.2.2
         with:
           app-id: ${{ vars.REMEMBER_RELEASE_AUTOMATION_APP_ID }}
-          private-key: ${{ secrets.REMEMBER_RELEASE_AUTOMATION_APP_PRIVATE_KEY }}
+          private-key: ${{ steps.app-key.outputs.pem }}
       - name: Create the release with pinned deployment inputs
         uses: softprops/action-gh-release@c062e08bd532815e2082a85e87e3ef29c3e6d191 # v2.2.1
         with:
@@ -556,6 +595,12 @@ jobs:
             Self-hosted engine: [`ghcr.io/writeitai/remember-stack:${{ needs.prepare.outputs.version }}`](https://github.com/writeitai/remember-stack/pkgs/container/remember-stack) (linux/amd64 and linux/arm64)
 
             The repository remains `writeitai/remember-stack`; `remember` is its sole current Python distribution.
+
+            ${{ (needs.prepare.outputs.tag == 'v0.22.15' || needs.prepare.outputs.tag == 'v0.22.16') && '**Storage capture upgrade.** Pause new captures and drain in-flight captures before migrating to `p9_66_0087`. Install both matching capture helpers and register the regenerated capture profile before resuming. For an existing cluster, review the [PostgreSQL 18.7 migration notes](https://www.postgresql.org/docs/release/18.7/#RELEASE-18-7-MIGRATION) for affected indexes and incremental backups.' || '' }}
+
+            ${{ needs.prepare.outputs.tag == 'v0.22.17' && '**Storage capture upgrade.** Pause new captures and drain in-flight captures before migrating to `p9_67_0088`. Install both matching capture helpers and register the regenerated capture profile before resuming. If upgrading from a database image older than PostgreSQL 18.7, review the [PostgreSQL 18.7 migration notes](https://www.postgresql.org/docs/release/18.7/#RELEASE-18-7-MIGRATION) for affected indexes and incremental backups.' || '' }}
+
+            ${{ needs.prepare.outputs.tag == 'v0.22.18' && '**Metered conversion by URL (D170).** No migration. A deployment with supplier tariffs may inject only conversion routes that are the engine card or implement `VerifiedUrlConverter` (and `VerifiedUrlPageCounter` for PDF). Mistral OCR cost evidence now uses the `mistral-correlation-id` response header instead of `x-request-id`; an OCR endpoint or proxy that omits it, or returns a different `x-request-id`, leaves its provider-cost slots unresolved.' || '' }}
           files: |
             dist/remember-*
             release-evidence/postgres-image-digests.json
@@ -574,17 +619,40 @@ jobs:
   notify-umc:
     name: Notify UMC dependency automation
     needs: [prepare, github-release]
-    if: always() && needs.prepare.result == 'success'
+    # Manual resumes of completed releases still have receipts to send.
+    # v0.22.15 through v0.22.17 require a coordinated capture migration and billing rollout;
+    # v0.22.18 pins with the coordinated by-URL metering rollout (D170).
+    # Publish both immutable receipts for the coordinated UMC pin.
+    if: >-
+      always() && github.ref == 'refs/heads/main' && needs.prepare.result == 'success'
+      && needs.prepare.outputs.tag != ''
+      && needs.prepare.outputs.tag != 'v0.22.15' && needs.prepare.outputs.tag != 'v0.22.16'
+      && needs.prepare.outputs.tag != 'v0.22.17' && needs.prepare.outputs.tag != 'v0.22.18'
     runs-on: ubuntu-latest
     environment: production
     permissions:
       contents: read
+      id-token: write
     steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.2.2
+        with:
+          persist-credentials: false
+      - name: Authenticate to Google Cloud for the release App key
+        uses: google-github-actions/auth@7c6bc770dae815cd3e89ee6cdf493a5fab2cc093 # v3
+        with:
+          project_id: remember-stack
+          workload_identity_provider: projects/847398215699/locations/global/workloadIdentityPools/github-actions/providers/umc-release-app-key
+          service_account: umc-release-app-key-reader@remember-stack.iam.gserviceaccount.com
+      - name: Fetch the release App key from Secret Manager
+        id: app-key
+        uses: google-github-actions/get-secretmanager-secrets@bc9c54b29fdffb8a47776820a7d26e77b379d262 # v3
+        with:
+          secrets: pem:remember-stack/umc-release-automation-github-app-private-key
       - id: app-token
         uses: actions/create-github-app-token@fee1f7d63c2ff003460e3d139729b119787bc349 # v2.2.2
         with:
           app-id: ${{ vars.REMEMBER_RELEASE_AUTOMATION_APP_ID }}
-          private-key: ${{ secrets.REMEMBER_RELEASE_AUTOMATION_APP_PRIVATE_KEY }}
+          private-key: ${{ steps.app-key.outputs.pem }}
           owner: writeitai
           repositories: |
             remember-stack

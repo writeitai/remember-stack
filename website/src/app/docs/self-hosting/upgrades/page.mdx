@@ -119,11 +119,12 @@ documents again. Keep your source files for this reason. See
     ```bash
     docker compose up -d --wait
     docker compose logs setup
-    curl http://localhost:8000/deployment
     ```
 
-    `build_revision` in `/deployment` names the source commit of the image
-    now serving.
+    Run `curl http://localhost:8000/deployment` and check `build_revision`
+    to see which source commit the new image serves. The
+    [deployment diagnostics](/docs/reference/http-api/deployment#get-deployment)
+    also have CLI and SDK examples.
 
 ### Blockizer 07c cutover
 

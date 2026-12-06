@@ -76,11 +76,6 @@ from rememberstack.model.client import ReadinessRequirements
 from rememberstack.model.client import SearchRequest
 from rememberstack.model.client import ToolDescriptor
 from rememberstack.model.client import VersionPipelineReadiness
-from rememberstack.model.clustering import ClusterConfig
-from rememberstack.model.clustering import MergeApplicationError
-from rememberstack.model.clustering import MergeProposal
-from rememberstack.model.clustering import NeighborhoodReport
-from rememberstack.model.clustering import UnmergeError
 from rememberstack.model.component_version import ComponentVersionConflictError
 from rememberstack.model.component_version import ComponentVersionError
 from rememberstack.model.component_version import ComponentVersionNotFoundError
@@ -197,6 +192,8 @@ from rememberstack.model.forget import ForgetNotFoundError
 from rememberstack.model.forget import ForgetStatus
 from rememberstack.model.forget import KnowledgeErasure
 from rememberstack.model.git import KRevision
+from rememberstack.model.identity import MergeApplicationError
+from rememberstack.model.identity import UnmergeError
 from rememberstack.model.knowledge import DocSetRuleParams
 from rememberstack.model.knowledge import EntityRuleParams
 from rememberstack.model.knowledge import EntitySubtreeRuleParams
@@ -430,7 +427,6 @@ __all__ = (
     "ClaimedWork",
     "ExpiredLease",
     "ClaimifyResponse",
-    "ClusterConfig",
     "ComponentVersionConflictError",
     "ComponentVersionError",
     "ComponentVersionNotFoundError",
@@ -551,11 +547,9 @@ __all__ = (
     "KnowledgeErasure",
     "LaneRouteError",
     "MergeApplicationError",
-    "MergeProposal",
     "ModelRequest",
     "Negative",
     "NegativeKind",
-    "NeighborhoodReport",
     "NonRetryableHandlerError",
     "NormalizationResponse",
     "ObjectAlreadyExistsError",

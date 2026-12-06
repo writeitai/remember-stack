@@ -38,6 +38,22 @@ In a `facts_context` result:
 
 ## Cite from a fact result
 
+Use the fact's `fact_id` and the `stance` on each evidence link to find
+the matching claim. The SDK examples print supporting passages. In the
+CLI or curl JSON, follow `fact_evidence[].claim_id` to `evidence[]`.
+
+<ClientTabs>
+
+<ClientTab client="cli">
+
+```bash
+remember query 'When does the billing migration go live?'
+```
+
+</ClientTab>
+
+<ClientTab client="python">
+
 ```python
 import remember
 
@@ -57,6 +73,43 @@ for fact in result.facts:
         if total.fact_id == fact.fact_id and total.returned < total.total:
             print(f"  ({total.total - total.returned} more {total.stance} claims not shown)")
 ```
+
+</ClientTab>
+
+<ClientTab client="typescript">
+
+```typescript
+const result = await client.factsContext({ query: 'When does the billing migration go live?' });
+const claims = new Map(result.evidence.map(claim => [claim.claim_id, claim]));
+for (const fact of result.facts) {
+  console.log(fact.label);
+  for (const link of result.fact_evidence) {
+    if (link.fact_id !== fact.fact_id || link.stance !== 'supports') continue;
+    const claim = claims.get(link.claim_id);
+    if (claim) console.log(claim.document_title, claim.asserted_at, claim.source_span);
+  }
+  for (const total of result.evidence_totals) {
+    if (total.fact_id === fact.fact_id && total.returned < total.total) {
+      console.log(`(${total.total - total.returned} more ${total.stance} claims)`);
+    }
+  }
+}
+```
+
+</ClientTab>
+
+<ClientTab client="curl">
+
+```bash
+curl -fsS "$REMEMBER_API_URL/operations/facts_context" \
+  -H "Authorization: Bearer $REMEMBER_API_KEY" \
+  -H 'Content-Type: application/json' \
+  -d '{"query": "When does the billing migration go live?"}'
+```
+
+</ClientTab>
+
+</ClientTabs>
 
 Quote `source_span`, not `claim_text`. `claim_text` is the claim as the
 extractor stated it, which may resolve a relative date or add missing
@@ -82,7 +135,19 @@ passages (`chunks[]`) with their `doc_id` and `document_title`.
 - `chunk_id` is the passage the claim came from.
 
 To show a passage with some context around it, fetch the neighbouring
-chunks:
+chunks. For the CLI and curl, set `CHUNK_ID` to `claim.chunk_id`.
+
+<ClientTabs>
+
+<ClientTab client="cli">
+
+```bash
+remember query adjacent-chunks "$CHUNK_ID" --window 1
+```
+
+</ClientTab>
+
+<ClientTab client="python">
 
 ```python
 around = client.adjacent_chunks(chunk_id=claim.chunk_id, window=1)
@@ -90,13 +155,48 @@ for chunk in around.chunks:
     print(chunk.chunk_text)
 ```
 
-`window` is 1 or 2 chunks on each side. The CLI equivalent is `remember
-query adjacent-chunks &lt;chunk-id> --window 1`.
+</ClientTab>
+
+<ClientTab client="typescript">
+
+```typescript
+const around = await client.adjacentChunks({ chunkId: claim.chunk_id, window: 1 });
+for (const chunk of around.chunks) console.log(chunk.chunk_text);
+```
+
+</ClientTab>
+
+<ClientTab client="curl">
+
+```bash
+curl -fsS "$REMEMBER_API_URL/chunks/$CHUNK_ID/adjacent?window=1" \
+  -H "Authorization: Bearer $REMEMBER_API_KEY"
+```
+
+</ClientTab>
+
+</ClientTabs>
+
+`window` is 1 or 2 chunks on each side.
 
 ## From `doc_id` back to your file
 
 `doc_id` identifies the document inside RememberStack. To link a citation
-to your own system, look up the `source_ref` you ingested it with:
+to your own system, look up the `source_ref` you ingested it with. For
+the CLI and curl, set `DOC_ID` to the cited claim's document ID.
+
+<ClientTabs>
+
+<ClientTab client="cli">
+
+```bash
+remember query sql 'SELECT doc_id, title, source_kind, source_ref, current_version_no FROM documents_live WHERE doc_id = $1::uuid' \
+  --parameters "[\"$DOC_ID\"]"
+```
+
+</ClientTab>
+
+<ClientTab client="python">
 
 ```python
 docs = client.open_query(
@@ -108,6 +208,33 @@ doc_id, title, source_kind, source_ref, version_no = docs.rows[0]
 print(f"{title} ({source_kind}:{source_ref}, version {version_no})")
 ```
 
+</ClientTab>
+
+<ClientTab client="typescript">
+
+```typescript
+const docs = await client.openQuery({
+  sql: 'SELECT doc_id, title, source_kind, source_ref, current_version_no FROM documents_live WHERE doc_id = $1::uuid',
+  parameters: [claim.doc_id],
+});
+console.log(docs.rows);
+```
+
+</ClientTab>
+
+<ClientTab client="curl">
+
+```bash
+curl -fsS "$REMEMBER_API_URL/query/sql" \
+  -H "Authorization: Bearer $REMEMBER_API_KEY" \
+  -H 'Content-Type: application/json' \
+  --data "{\"sql\":\"SELECT doc_id, title, source_kind, source_ref, current_version_no FROM documents_live WHERE doc_id = \$1::uuid\",\"parameters\":[\"$DOC_ID\"]}"
+```
+
+</ClientTab>
+
+</ClientTabs>
+
 This is a SQL query over the query space: prepared, read-only views such
 as `documents_live`, with every statement checked before it runs. See
 [Explore memory with SQL](/docs/guides/sql).
@@ -116,7 +243,20 @@ as `documents_live`, with every statement checked before it runs. See
 
 `facts_context` returns up to `evidence_per_fact` claims per fact (at most
 5). To see all current supporting claims and the list of documents behind a
-relation, hydrate it by ID:
+relation, hydrate it by ID. Set `RELATION_ID` to the `fact_id` of a relation
+from the facts response.
+
+<ClientTabs>
+
+<ClientTab client="cli">
+
+```bash
+remember relation hydrate "$RELATION_ID"
+```
+
+</ClientTab>
+
+<ClientTab client="python">
 
 ```python
 fact = result.facts[0]
@@ -128,6 +268,32 @@ if fact.kind == "relation":
         print(f'  "{claim.source_span}"')
 ```
 
+</ClientTab>
+
+<ClientTab client="typescript">
+
+```typescript
+const fact = result.facts[0];
+if (fact?.kind === 'relation') {
+  const full = await client.hydrateRelation({ relationId: fact.fact_id });
+  for (const source of full.sources) console.log(source.doc_id, source.title, source.source_kind);
+  for (const claim of full.evidence) console.log(claim.source_span);
+}
+```
+
+</ClientTab>
+
+<ClientTab client="curl">
+
+```bash
+curl -fsS "$REMEMBER_API_URL/hydrate/relation/$RELATION_ID" \
+  -H "Authorization: Bearer $REMEMBER_API_KEY"
+```
+
+</ClientTab>
+
+</ClientTabs>
+
 The result has the relation in `facts` (with its contradiction and support
 state), its current supporting claims in `evidence`, and the documents in
 `sources`. It works for relations that have ended, too, and says so in the
@@ -136,11 +302,46 @@ fact's `validity`. An unknown ID returns a `negative` of kind
 
 There is no hydrate call for observations. For those, run the shipped
 saved query `examples.explain` with the fact ID, which also works for
-relations:
+relations. Use the fact ID as `FACT_ID`.
+
+<ClientTabs>
+
+<ClientTab client="cli">
+
+```bash
+remember query run-saved examples explain --parameters "[\"$FACT_ID\"]"
+```
+
+</ClientTab>
+
+<ClientTab client="python">
 
 ```python
 why = client.run_saved_query(namespace="examples", name="explain", parameters=[str(fact.fact_id)])
 ```
+
+</ClientTab>
+
+<ClientTab client="typescript">
+
+```typescript
+const result = await client.runSavedQuery({ namespace: 'examples', name: 'explain', parameters: ['FACT_ID'] });
+console.log(result.rows);
+```
+
+</ClientTab>
+
+<ClientTab client="curl">
+
+```bash
+curl -fsS "$REMEMBER_API_URL/query/saved/examples/explain/run" \
+  -H "Authorization: Bearer $REMEMBER_API_KEY" \
+  -H 'Content-Type: application/json' --data "{\"parameters\":[\"$FACT_ID\"]}"
+```
+
+</ClientTab>
+
+</ClientTabs>
 
 It returns the fact's history, each supporting and contradicting claim, the
 document it came from and when it was said, up to 100 rows.
@@ -149,7 +350,19 @@ document it came from and when it was said, up to 100 rows.
 
 A citation says where a fact came from. A transcript says how the memory
 reached its verdict: which facts it replaced, contradicted or merged with,
-by what method and when.
+by what method and when. Use the same relation ID as above.
+
+<ClientTabs>
+
+<ClientTab client="cli">
+
+```bash
+remember relation transcript "$RELATION_ID"
+```
+
+</ClientTab>
+
+<ClientTab client="python">
 
 ```python
 history = client.transcript_relation(relation_id=fact.fact_id)
@@ -157,14 +370,37 @@ for entry in history.transcript:
     print(entry.decided_at, entry.outcome, entry.method, entry.related_id)
 ```
 
+</ClientTab>
+
+<ClientTab client="typescript">
+
+```typescript
+const history = await client.transcriptRelation({ relationId: 'RELATION_ID' });
+for (const entry of history.transcript) {
+  console.log(entry.decided_at, entry.outcome, entry.method, entry.related_id);
+}
+```
+
+</ClientTab>
+
+<ClientTab client="curl">
+
+```bash
+curl -fsS "$REMEMBER_API_URL/transcript/relation/$RELATION_ID" \
+  -H "Authorization: Bearer $REMEMBER_API_KEY"
+```
+
+</ClientTab>
+
+</ClientTabs>
+
 `outcome` is one of `add`, `noop`, `supersede`, `contradict`,
 `same_as_merge_proposal`, `retracted_source_removal`. `related_id` is the
 other relation in the decision. The transcript keeps the 40 most recent
 decisions and sets `truncation` when there were more.
 
-Hydration and transcripts have no CLI command or MCP tool; use the Python
-client or `GET /hydrate/relation/{relation_id}` and `GET
-/transcript/relation/\{relation_id\}`.
+Hydration and transcripts are available through the four clients above.
+An MCP-only agent can use the `examples.explain` saved query.
 
 ## A citation format for agents
 

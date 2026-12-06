@@ -35,9 +35,9 @@ from rememberstack.spine import EntityProfileRefresher
 from rememberstack.spine import ResolutionContendedError
 from rememberstack.spine import RESOLVER_VERSION
 from rememberstack.spine import seed_resolver_version
-from rememberstack.spine.clustering import apply_merge
 from rememberstack.spine.document_bindings import DocumentBindingRebuilder
 from rememberstack.spine.entity_registry import normalized_lemma
+from rememberstack.spine.identity_merges import apply_merge
 from rememberstack.spine.resolver import _CandidateSnapshot
 from rememberstack.spine.resolver import _DecisionOutcome
 from rememberstack.spine.settings import load_database_settings
@@ -238,6 +238,7 @@ def _seed_profiled_entity(
             },
         )
     EntityProfileRefresher(
+        identity_interval_s=60.0,
         engine=engine,
         model_provider=provider,
         embedding_model="qwen/qwen3-embedding-8b",
@@ -1071,6 +1072,7 @@ def test_twenty_parallel_matches_survive_profile_and_alias_enrichment(
                     },
                 )
             EntityProfileRefresher(
+                identity_interval_s=60.0,
                 engine=database_engine,
                 model_provider=seed_provider,
                 embedding_model="qwen/qwen3-embedding-8b",
@@ -1714,6 +1716,7 @@ def test_t3_and_t4_receive_profile_and_salient_fact_evidence(
             },
         )
     EntityProfileRefresher(
+        identity_interval_s=60.0,
         engine=database_engine,
         model_provider=provider,
         embedding_model="qwen/qwen3-embedding-8b",

@@ -53,6 +53,7 @@ from rememberstack.model import DocumentPage
 from rememberstack.model import DocumentStatusFilter
 from rememberstack.model import DocumentSummary
 from rememberstack.model import DocumentVersionSummary
+from rememberstack.spine.pending_processing_quotes import pending_processing_quotes_on
 from rememberstack.spine.tags import LINEAGE_TAG_NAMES_SQL
 
 #: Most documents one page may carry. A caller asking for more gets this.
@@ -135,6 +136,7 @@ class DocumentInventory:
         cursor: str | None = None,
         status: DocumentStatusFilter | None = None,
         include_archived: bool = False,
+        include_pending_quote: bool = False,
     ) -> DocumentPage:
         """One page of documents, ordered by when each lineage was first seen.
 
@@ -152,7 +154,9 @@ class DocumentInventory:
             deployment_id=deployment_id,
         )
         cursor_at, cursor_doc = _decode_cursor(cursor=cursor, scope_hash=scope)
-        with self._engine.connect() as connection:
+        with self._engine.connect().execution_options(
+            isolation_level="REPEATABLE READ"
+        ) as connection:
             rows = (
                 connection.execute(
                     _PAGE,
@@ -168,11 +172,20 @@ class DocumentInventory:
                 .mappings()
                 .all()
             )
+            page = rows[:size]
+            pending_quotes = (
+                pending_processing_quotes_on(
+                    connection=connection,
+                    deployment_id=deployment_id,
+                    version_ids=tuple(row["version_id"] for row in page),
+                )
+                if include_pending_quote
+                else {}
+            )
         # One extra row was asked for: its presence is how we know another page
         # exists without a second count query, which on a large corpus would
         # cost more than the page itself.
         more = len(rows) > size
-        page = rows[:size]
         documents = tuple(
             DocumentSummary(
                 doc_id=row["doc_id"],
@@ -186,6 +199,7 @@ class DocumentInventory:
                     status=row["status"],
                     ingested_at=row["ingested_at"],
                     error=row["error"],
+                    pending_processing_quote=pending_quotes.get(row["version_id"]),
                 ),
                 serving=bool(row["serving"]),
                 tags=tuple(row["tags"]),

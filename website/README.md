@@ -92,6 +92,19 @@ render the public build; pass `--cloud` for the cloud build. The committed
 `generate_docs_llms.py --cloud`. Pagefind indexes the exported HTML, so search
 follows the build. CI builds both variants and deploys the public one.
 
+The cloud build is deployed from `writeitai/ultimate-memory-cloud` (UMC),
+not from here. UMC's deploy workflow checks out this repository at the engine
+revision UMC pins: `git_commit_sha` in `infra/fleet-worker/engine-pin.json`.
+It builds the website with `DOCS_CLOUD=1` (`web/scripts/bundle-cloud-docs.sh`).
+The sandbox deploy passes `DOCS_LLM_LINK_ORIGIN=https://sandbox.remember.dev`
+so links in both agent-readable docs files open on the sandbox. The generator
+uses `https://remember.dev` by default. When preparing the public hosted
+bundle for the switch, pass `DOCS_LLM_LINK_ORIGIN=https://remember.dev` to
+the bundler. HTML metadata and sitemap URLs use the canonical host.
+The result is served at `https://sandbox.remember.dev/docs`, which is not
+indexed. A cloud docs change merged here reaches the sandbox only when UMC's
+engine pin advances to a commit that contains it.
+
 Writing a page, keep the public text complete without the hosted-service
 parts: a `<Cloud>` passage adds to the page, and the text around it must read
 naturally when it is gone. Public pages never link to a `page.cloud.mdx`
@@ -123,6 +136,13 @@ Sections: `start/`, `concepts/`, `guides/`, `cloud/` (remember.dev only, all `pa
 - `<Tabs>` with `<Tab cloud label="remember.dev">` first, then `<Tab label="Self-hosted">`,
   only where the two genuinely differ (endpoint, token, starting the engine).
   Leave a blank line after each opening tag and before each closing tag.
+- `<ClientTabs>` with `<ClientTab client="cli">`, `"python"`,
+  `"typescript"` and `"curl"` for examples of a memory operation. Use those
+  IDs in that order. The reader’s selection applies across client examples
+  and persists when they navigate. Each panel is included in the exported
+  HTML and the agent-readable Markdown. Explain any missing client beside
+  the example. For a CLI-only operation such as mounting a filesystem,
+  give the command and explain what makes it CLI-only.
 - `<Cloud>` around hosted-service passages, with blank lines inside the tags
   for block content, or inline around a clause.
 - `<Callout type="note">` or `<Callout type="warning" title="...">`.

@@ -22,9 +22,15 @@ to run it rather than process unbilled provider work.
 
 from __future__ import annotations
 
+from datetime import timezone
+import hashlib
+import json
 from typing import Final
 
 from rememberstack.model.metering import CostClass
+from rememberstack.model.metering import ManagedDocumentVersionOutcomeV4
+from rememberstack.model.metering import ManagedIngestMeasurementV4
+from rememberstack.model.metering import ProviderCostAttestation
 
 METERING_CLASSIFIER_VERSION: Final = "route-cost-class-v2"
 """Pins the route → cost-class table below."""
@@ -84,3 +90,37 @@ def normalized_character_count(*, text: str) -> int:
             count += 1
         in_whitespace = whitespace
     return count
+
+
+def canonical_v4_receipt_bytes(
+    *, receipt: ManagedIngestMeasurementV4 | ManagedDocumentVersionOutcomeV4
+) -> bytes:
+    """Use closed, compact sorted JSON with UTC and only applicable operands."""
+    payload = receipt.model_dump(mode="json", exclude_none=True)
+    if isinstance(receipt, ManagedIngestMeasurementV4):
+        timestamp_field, instant = "measured_at", receipt.measured_at
+    else:
+        timestamp_field, instant = "completed_at", receipt.completed_at
+    payload[timestamp_field] = (
+        instant.astimezone(timezone.utc).isoformat().replace("+00:00", "Z")
+    )
+    return json.dumps(
+        payload, ensure_ascii=True, sort_keys=True, separators=(",", ":")
+    ).encode("utf-8")
+
+
+def v4_receipt_digest(
+    *, receipt: ManagedIngestMeasurementV4 | ManagedDocumentVersionOutcomeV4
+) -> str:
+    """Pin the exact authenticated v4 body by plain SHA-256."""
+    return hashlib.sha256(canonical_v4_receipt_bytes(receipt=receipt)).hexdigest()
+
+
+def canonical_cost_attestation(*, evidence: ProviderCostAttestation) -> bytes:
+    """Render the receiver's exact ASCII JSON wire representation."""
+    return json.dumps(
+        evidence.model_dump(mode="json"),
+        ensure_ascii=True,
+        sort_keys=True,
+        separators=(",", ":"),
+    ).encode("ascii")

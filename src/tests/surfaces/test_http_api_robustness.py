@@ -593,6 +593,7 @@ def test_archive_publication_failure_has_content_free_traceback(
         model_provider=Mock(),
         embedding_model="fixture",
         publisher=publisher,
+        identity_interval_s=60.0,
     )
     # The catalog has committed. This proves what the ASGI host can log when the
     # synchronous publication step fails.

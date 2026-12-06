@@ -9,11 +9,24 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: client-engine-compatibility-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
+  changes:
+    uses: ./.github/workflows/changes.yml
+
   matrix:
     name: Client vs Engine (${{ matrix.engine-version }})
+    needs: changes
+    if: >-
+      !cancelled() &&
+      (needs.changes.result != 'success' || needs.changes.outputs.compatibility != 'false')
     runs-on: ubuntu-latest
     timeout-minutes: 20
+    env:
+      RS_DOCKER_MATRIX: ${{ matrix.engine-version }}
     strategy:
       fail-fast: false
       matrix:
@@ -24,17 +37,17 @@ jobs:
 
     steps:
       - uses: actions/checkout@v4
+      - name: Use an empty home for client and Docker setup
+        run: .github/ci/prepare-clean-home.sh
 
       - uses: astral-sh/setup-uv@v5
         with:
           version: "0.12.6"
-          enable-cache: true
+          enable-cache: false
 
       - uses: actions/setup-node@v4
         with:
           node-version: '22.0.0'
-          cache: npm
-          cache-dependency-path: packages/typescript-client/package-lock.json
       - name: Build candidate TypeScript client
         working-directory: packages/typescript-client
         run: npm ci && npm run build
@@ -61,6 +74,12 @@ jobs:
           uv run pytest src/tests/surfaces/test_remember_facade.py -v
           uv run pytest src/tests/surfaces/test_client_connection.py -v
 
+      - name: Create this job's compatibility network
+        run: |
+          source .github/ci/docker-scope.sh
+          network="$RS_DOCKER_JOB"
+          docker network create "${rs_docker_labels[@]}" "$network"
+          echo "RS_CI_NETWORK=$network" >> "$GITHUB_ENV"
       - name: Start PostgreSQL 18 with required extensions
         # Only engines released on the D157 PostgreSQL 18 baseline belong here.
         env:
@@ -69,8 +88,12 @@ jobs:
 
       - name: Start SeaweedFS object store
         run: |
-          docker run --detach --name remember-object-store \
-            --publish 127.0.0.1:8333:8333 \
+          source .github/ci/docker-scope.sh
+          name="$RS_DOCKER_JOB-object-store"
+          docker volume create "${rs_docker_labels[@]}" "$name"
+          docker run --detach --name "$name" "${rs_docker_labels[@]}" \
+            --network "$RS_CI_NETWORK" --network-alias object-store \
+            --mount "type=volume,source=$name,target=/data" \
             --env AWS_ACCESS_KEY_ID=rememberstack \
             --env AWS_SECRET_ACCESS_KEY=rememberstack_test \
             chrislusf/seaweedfs:4.44@sha256:e67e8c385484120b78bff47ba5f4debbca47fbd27ed1a39f016f47e8baea615b \
@@ -78,12 +101,12 @@ jobs:
             -s3.port=8333 -s3.port.iceberg=0 -s3.port.lance=0 -master.telemetry=false \
             -volume.max=100 -master.volumeSizeLimitMB=1024
           for attempt in $(seq 1 60); do
-            if curl -s -f http://127.0.0.1:8333/healthz >/dev/null 2>&1; then
+            if docker exec "$name" curl -s -f http://127.0.0.1:8333/healthz >/dev/null 2>&1; then
               echo "SeaweedFS is healthy"
               break
             fi
             if [ "$attempt" = 60 ]; then
-              docker logs remember-object-store
+              docker logs "$name"
               exit 1
             fi
             sleep 1
@@ -93,33 +116,41 @@ jobs:
         id: engine
         run: |
           if [ "${{ matrix.engine-version }}" = "candidate" ]; then
-            docker build --tag remember-stack:candidate .
-            echo "image=remember-stack:candidate" >> "$GITHUB_OUTPUT"
+            source .github/ci/docker-scope.sh
+            docker build --tag "$RS_DOCKER_JOB:engine" .
+            echo "image=$RS_DOCKER_JOB:engine" >> "$GITHUB_OUTPUT"
           else
             image="ghcr.io/writeitai/remember-stack:${{ matrix.engine-version }}"
             docker pull "$image"
             echo "image=$image" >> "$GITHUB_OUTPUT"
           fi
 
-      - name: Start deterministic loopback model provider for API compatibility
+      - name: Start deterministic model provider for API compatibility
         run: |
-          node .github/ci/model-provider-fixture.mjs > /tmp/remember-model-fixture.log 2>&1 &
-          echo "$!" > /tmp/remember-model-fixture.pid
+          source .github/ci/docker-scope.sh
+          name="$RS_DOCKER_JOB-model"
+          docker run --detach --name "$name" "${rs_docker_labels[@]}" \
+            --network "$RS_CI_NETWORK" --network-alias model-fixture \
+            --mount "type=bind,source=$PWD/.github/ci/model-provider-fixture.mjs,target=/fixture.mjs,readonly" \
+            node:22.22.1-bookworm-slim@sha256:4f77a690f2f8946ab16fe1e791a3ac0667ae1c3575c3e4d0d4589e9ed5bfaf3d node /fixture.mjs
           for attempt in $(seq 1 30); do
-            if curl -fsS http://127.0.0.1:18882/healthz >/dev/null; then break; fi
-            if [ "$attempt" = 30 ]; then cat /tmp/remember-model-fixture.log; exit 1; fi
+            if docker exec "$name" node -e "fetch('http://127.0.0.1:18882/healthz').then(r=>{if(!r.ok)process.exit(1)})"; then
+              exit 0
+            fi
+            if [ "$attempt" = 30 ]; then docker logs "$name"; exit 1; fi
             sleep 1
           done
 
       - name: Run engine setup and migrations (${{ matrix.engine-version }})
         run: |
-          docker run --rm --network host \
-            --env REMEMBERSTACK_DATABASE_URL="postgresql+psycopg://rememberstack:rememberstack_test@127.0.0.1:5432/rememberstack_test" \
-            --env REMEMBERSTACK_MINIO_ENDPOINT_URL="http://127.0.0.1:8333" \
+          source .github/ci/docker-scope.sh
+          docker run --rm --name "$RS_DOCKER_JOB-setup" "${rs_docker_labels[@]}" --network "$RS_CI_NETWORK" \
+            --env REMEMBERSTACK_DATABASE_URL="postgresql+psycopg://rememberstack:rememberstack_test@postgres:5432/rememberstack_test" \
+            --env REMEMBERSTACK_MINIO_ENDPOINT_URL="http://object-store:8333" \
             --env REMEMBERSTACK_MINIO_ACCESS_KEY="rememberstack" \
             --env REMEMBERSTACK_MINIO_SECRET_KEY="rememberstack_test" \
             --env REMEMBERSTACK_OPENROUTER_API_KEY="test-compatibility-key" \
-            --env REMEMBERSTACK_OPENROUTER_BASE_URL="http://127.0.0.1:18882" \
+            --env REMEMBERSTACK_OPENROUTER_BASE_URL="http://model-fixture:18882" \
             --env REMEMBERSTACK_SELFHOST_DEPLOYMENT_ID="74000000-0000-0000-0000-000000000001" \
             --env REMEMBERSTACK_SELFHOST_DEPLOYMENT_SLUG="default" \
             --env REMEMBERSTACK_SELFHOST_DEPLOYMENT_NAME="default" \
@@ -127,41 +158,52 @@ jobs:
 
       - name: Start engine API container and verify client operations (${{ matrix.engine-version }})
         run: |
-          docker run --detach --name remember-engine --network host \
-            --env REMEMBERSTACK_DATABASE_URL="postgresql+psycopg://rememberstack:rememberstack_test@127.0.0.1:5432/rememberstack_test" \
-            --env REMEMBERSTACK_MINIO_ENDPOINT_URL="http://127.0.0.1:8333" \
+          source .github/ci/docker-scope.sh
+          name="$RS_DOCKER_JOB-engine"
+          docker run --detach --name "$name" "${rs_docker_labels[@]}" --network "$RS_CI_NETWORK" \
+            --publish 127.0.0.1::8000 --publish 127.0.0.1::8001 \
+            --env REMEMBERSTACK_DATABASE_URL="postgresql+psycopg://rememberstack:rememberstack_test@postgres:5432/rememberstack_test" \
+            --env REMEMBERSTACK_MINIO_ENDPOINT_URL="http://object-store:8333" \
             --env REMEMBERSTACK_MINIO_ACCESS_KEY="rememberstack" \
             --env REMEMBERSTACK_MINIO_SECRET_KEY="rememberstack_test" \
             --env REMEMBERSTACK_OPENROUTER_API_KEY="test-compatibility-key" \
-            --env REMEMBERSTACK_OPENROUTER_BASE_URL="http://127.0.0.1:18882" \
+            --env REMEMBERSTACK_OPENROUTER_BASE_URL="http://model-fixture:18882" \
             --env REMEMBERSTACK_SELFHOST_DEPLOYMENT_ID="74000000-0000-0000-0000-000000000001" \
             --env REMEMBERSTACK_SELFHOST_DEPLOYMENT_SLUG="default" \
             --env REMEMBERSTACK_SELFHOST_DEPLOYMENT_NAME="default" \
             --env REMEMBERSTACK_SELFHOST_API_PORT="8000" \
             "${{ steps.engine.outputs.image }}" api
 
+          engine_endpoint="$(docker port "$name" 8000/tcp)"
+          temporal_endpoint="$(docker port "$name" 8001/tcp)"
+          export RS_ENGINE_URL="http://$engine_endpoint"
+          {
+            echo "RS_ENGINE_CONTAINER=$name"
+            echo "RS_ENGINE_URL=$RS_ENGINE_URL"
+            echo "RS_TEMPORAL_URL=http://$temporal_endpoint"
+          } >> "$GITHUB_ENV"
           for attempt in $(seq 1 30); do
-            if curl -s -f http://127.0.0.1:8000/healthz >/dev/null 2>&1; then
-              echo "Engine API is healthy at http://127.0.0.1:8000/healthz"
+            if curl -s -f "$RS_ENGINE_URL/healthz" >/dev/null 2>&1; then
+              echo "Engine API is healthy at $RS_ENGINE_URL/healthz"
               break
             fi
             sleep 1
             if [ "$attempt" -eq 30 ]; then
               echo "::error::Engine failed to become healthy within 30 seconds"
-              docker logs remember-engine
+              docker logs "$name"
               exit 1
             fi
           done
 
           # Verify candidate client wheel interacting with live engine
           test-venv/bin/remember --version
-          test-venv/bin/remember doctor --api-url http://127.0.0.1:8000
-          test-venv/bin/remember operations list --api-url http://127.0.0.1:8000
+          test-venv/bin/remember doctor --api-url "$RS_ENGINE_URL"
+          test-venv/bin/remember operations list --api-url "$RS_ENGINE_URL"
 
           # Validate programmatic SDK contract against live engine
           test-venv/bin/python -c "
-          import remember
-          client = remember.Client(base_url='http://127.0.0.1:8000', api_key='test-compatibility-key')
+          import os, remember
+          client = remember.Client(base_url=os.environ['RS_ENGINE_URL'], api_key='test-compatibility-key')
           ops = client.list_operations()
           assert isinstance(ops, tuple) and len(ops) > 0, f'expected operations tuple, got {ops}'
           version = client.ingest(source=b'# Test\nLive engine compatibility probe.\n', filename='probe.md')
@@ -183,22 +225,20 @@ jobs:
         env:
           TARGET_ENGINE_VERSION: ${{ matrix.engine-version }}
         run: |
-          docker exec remember-engine python -c 'import json; from rememberstack.profiles.selfhost import create_api; print(json.dumps(create_api().openapi()))' > /tmp/remember-engine-profile.json
-          node packages/typescript-client/scripts/live-engine.mjs /tmp/remember-engine-profile.json
+          docker exec "$RS_ENGINE_CONTAINER" python -c 'import json; from rememberstack.profiles.selfhost import create_api; print(json.dumps(create_api().openapi()))' > "$RUNNER_TEMP/remember-engine-profile.json"
+          node packages/typescript-client/scripts/live-engine.mjs "$RUNNER_TEMP/remember-engine-profile.json"
       - name: Check actual released/candidate HTTP timestamp validators
         env:
           TARGET_ENGINE_VERSION: ${{ matrix.engine-version }}
         run: |
-          docker cp .github/ci/temporal-boundary.py remember-engine:/tmp/temporal-boundary.py
-          docker exec --detach remember-engine python /tmp/temporal-boundary.py
+          docker cp .github/ci/temporal-boundary.py "$RS_ENGINE_CONTAINER:/tmp/temporal-boundary.py"
+          docker exec --detach "$RS_ENGINE_CONTAINER" python /tmp/temporal-boundary.py
           for attempt in $(seq 1 30); do
-            if curl -fsS http://127.0.0.1:8001/fixture/recordings >/dev/null; then break; fi
-            if [ "$attempt" = 30 ]; then docker logs remember-engine; exit 1; fi
+            if curl -fsS "$RS_TEMPORAL_URL/fixture/recordings" >/dev/null; then break; fi
+            if [ "$attempt" = 30 ]; then docker logs "$RS_ENGINE_CONTAINER"; exit 1; fi
             sleep 1
           done
           node packages/typescript-client/scripts/temporal-boundary.mjs
-      - name: Clean up live engine and object store
+      - name: Remove this job's Docker resources
         if: always()
-        run: |
-          docker rm --force remember-engine remember-object-store >/dev/null 2>&1 || true
-          if [ -f /tmp/remember-model-fixture.pid ]; then kill "$(cat /tmp/remember-model-fixture.pid)" || true; fi
+        run: .github/ci/docker-cleanup.sh

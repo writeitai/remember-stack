@@ -34,7 +34,6 @@ from rememberstack.profiles.selfhost import _SelfHostSavedQueryReads
 from rememberstack.spine.migrations.versions.p9_02_0023_query_space_roles import (
     query_role_name,
 )
-from rememberstack.spine.query_space import load_manifest
 from rememberstack.surfaces.graph_queries import GraphQueries
 from rememberstack.surfaces.http_api import build_api
 from rememberstack.surfaces.query_sandbox.executor import QuerySandboxExecutor
@@ -161,6 +160,13 @@ def test_d163_readers_reject_crossed_dsns_and_use_the_query_role_jit(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.delenv("PGOPTIONS", raising=False)
+    # This fixture invokes the qualification harness against the D163 target.
+    # Supply the packaged manifest identity from that historical release.
+    monkeypatch.setattr(
+        qualification,
+        "load_manifest",
+        lambda: {"surface_manifest_hash": qualification.MANIFEST_BY_HEAD[TARGET_HEAD]},
+    )
     with (
         scratch_database(BASELINE_HEAD) as baseline,
         scratch_database(TARGET_HEAD) as target,
@@ -399,7 +405,7 @@ def test_d163_upgrade_and_downgrade_with_previous_readers(
         _publish(engine, corpus, _PREVIOUS_HASH)
         version, query_id = _activate(engine, corpus)
         old_api = _client(engine, corpus, _PREVIOUS_HASH)
-        new_hash = str(load_manifest()["surface_manifest_hash"])
+        new_hash = qualification.MANIFEST_BY_HEAD[TARGET_HEAD]
         new_api = _client(engine, corpus, new_hash)
         graph = GraphQueries(engine=engine, deployment_id=corpus.case.deployment_id)
         request = {"version": version, "parameters": [True]}

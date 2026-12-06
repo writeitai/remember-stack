@@ -30,6 +30,7 @@ class ProcessingTarget(StrEnum):
     KNOWLEDGE_DISPATCH = "knowledge_dispatch"
     CORPUS_PUBLICATION = "corpus_publication"
     FORGET = "forget"
+    IDENTITY_CONVERGENCE = "identity_convergence"  # appended by D166
     RAW_OBJECT = "raw_object"
 
 

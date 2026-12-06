@@ -1,4 +1,4 @@
-/** Loopback-only model fixture for API compatibility, never an external inference call. */
+/** Model fixture on the private CI network for API compatibility, never an external inference call. */
 import {createServer} from 'node:http';
 /** Return deterministic unit vectors with the request's model/dimension and valid accounting.
  * @param {{request: import('node:http').IncomingMessage, response: import('node:http').ServerResponse}} options
@@ -15,5 +15,5 @@ async function serve({request,response}) {
   response.end(JSON.stringify({model:body.model,usage:{prompt_tokens:body.input.length,cost:'0'},data:body.input.map((_text,index)=>({index,embedding:vector}))}));
 }
 const server=createServer((request,response)=>{serve({request,response}).catch(()=>{response.writeHead(500);response.end('model fixture failure');});});
-server.listen(18882,'127.0.0.1');
+server.listen(18882,'0.0.0.0');
 process.on('SIGTERM',()=>{server.closeAllConnections();server.close();});
