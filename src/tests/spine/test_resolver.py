@@ -956,6 +956,16 @@ _FAILURE_USAGE = ProviderCallUsage(
 )
 
 
+def _chained_accounting_failure() -> ProviderCallError:
+    """A managed 503 whose usage was incomplete: the adapter raises a provider
+    error from the accounting failure."""
+    error = ProviderCallError(
+        "TypeSafe error response carried completion accounting", status_code=503
+    )
+    error.__cause__ = ProviderAccountingError("incomplete usage")
+    return error
+
+
 @pytest.mark.parametrize(
     ("failure", "raised", "code"),
     (
@@ -976,6 +986,7 @@ _FAILURE_USAGE = ProviderCallUsage(
         ),
         (ProviderInvalidResponseError("garbled"), ProviderInvalidResponseError, None),
         (ProviderAccountingError("unpriced"), ProviderAccountingError, None),
+        (_chained_accounting_failure(), ProviderAccountingError, None),
         ({"recognition": {"choice": "C9"}}, ProviderInvalidResponseError, None),
     ),
 )

@@ -534,14 +534,16 @@ def _runtime_environment(*, run_dir: Path, sample_id: str) -> dict[str, str]:
         if "\n" in normalized or "\r" in normalized or "\x00" in normalized:
             raise StoreBackupError(f"saved readiness has an unsafe {binding} binding")
         environment[variable] = normalized
-    legacy_model = bindings.get("entity_resolution")
-    if "resolver_version" not in bindings and legacy_model is not None:
+    if "resolver_version" not in bindings:
+        legacy_model = bindings.get("entity_resolution")
         if (
             not isinstance(legacy_model, str)
             or not legacy_model
             or any(c in legacy_model for c in "\r\n\x00")
         ):
-            raise StoreBackupError("saved readiness has an unsafe entity_resolution")
+            raise StoreBackupError(
+                "saved pre-D167 readiness has no valid entity_resolution binding"
+            )
         environment[LEGACY_ENTITY_RESOLUTION_VARIABLE] = legacy_model
     return environment
 

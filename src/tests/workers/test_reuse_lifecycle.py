@@ -584,8 +584,19 @@ def test_unchanged_claims_make_no_normalization_or_recognition_call(
 
     claims_v2 = _carried_claim_texts(rig=rig)
     fresh = {claims_v2[claim_id] for claim_id in claims_v2.keys() - claims_v1.keys()}
-    assert fresh  # the edit re-extracted something
-    assert claims_v2.keys() & claims_v1.keys()  # and reused the rest
+
+    def paragraph(claim_text: str) -> int:
+        found = _PARAGRAPH.search(claim_text)
+        assert found is not None, claim_text
+        return int(found.group(1))
+
+    # Each chunk yields one claim, its first paragraph. The chunker (budget 25,
+    # anchors every 4) re-cuts from paragraph 9, the chunk before the edited
+    # one: every claim of the opening paragraphs 0-8 keeps its id, and only
+    # the re-cut chunks' claims are fresh.
+    opening = {claim_id for claim_id, text in claims_v1.items() if paragraph(text) < 9}
+    assert opening and opening <= claims_v2.keys()
+    assert fresh and all(paragraph(text) >= 9 for text in fresh), sorted(fresh)
     # Selection and Claimify ran only for chunks whose claims are fresh
     assert {span for _, span in rig.calls[selection_v1:]} <= fresh
     assert sorted(rig.normalized[normalized_v1:]) == sorted(fresh)

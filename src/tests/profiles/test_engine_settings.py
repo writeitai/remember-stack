@@ -510,6 +510,26 @@ def test_readiness_reports_the_checked_fact_settings(
     assert bindings["fact_adjudication"] == "jev-latest"
 
 
+def test_setup_fails_when_the_binding_cutover_does_not_verify(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """D167 §3.1.2: a binding rebuild that does not verify fails setup, so
+    Compose never starts the workers with document replay off."""
+    from rememberstack.spine.document_bindings import DocumentBindingRebuilder
+    from rememberstack.spine.document_bindings import DocumentBindingRebuildError
+
+    def unverified(self: object, *, deployment_id: object) -> bool:
+        raise DocumentBindingRebuildError("not every live decision is represented")
+
+    monkeypatch.setattr(DocumentBindingRebuilder, "rebuild_if_needed", unverified)
+    profile = SelfHostProfile.from_settings(_settings())
+    try:
+        with pytest.raises(DocumentBindingRebuildError):
+            profile._bring_document_bindings_current()  # noqa: SLF001
+    finally:
+        profile.close()
+
+
 @pytest.mark.parametrize("engine", ("jev", "prompt"))
 def test_identity_convergence_uses_the_primary_jev_client_only(
     monkeypatch: pytest.MonkeyPatch, engine: str

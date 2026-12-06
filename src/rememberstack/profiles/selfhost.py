@@ -1305,6 +1305,32 @@ class SelfHostProfile:
             batch_size=self._settings.layer_seed_batch_size,
         )
 
+    def _bring_document_bindings_current(self) -> None:
+        """Bring the bindings to ``document-t0-v2`` or fail setup (D167 §3.1.2).
+
+        Workers start only after setup succeeds. Without the current
+        generation replay is off, so each repeat of a new name with no profile
+        evidence would mint another entity; a failed cutover must therefore
+        stop the upgrade, not degrade it. The next setup resumes the pass.
+        """
+        from rememberstack.spine.document_bindings import (  # noqa: PLC0415
+            DocumentBindingRebuilder,
+        )
+        from rememberstack.spine.document_bindings import (  # noqa: PLC0415
+            DocumentBindingRebuildError,
+        )
+
+        try:
+            DocumentBindingRebuilder(engine=self._engine).rebuild_if_needed(
+                deployment_id=self._settings.deployment_id
+            )
+        except DocumentBindingRebuildError:
+            _logger.exception(
+                "document binding rebuild failed; setup stops before any worker starts",
+                extra={"error_code": "document_binding_rebuild_failed"},
+            )
+            raise
+
     def setup(self) -> None:
         """Apply migrations, provision stores, bootstrap, and seed operations."""
         migration = _migration_config(
@@ -1328,22 +1354,7 @@ class SelfHostProfile:
             sole_deployment=True,
         )
         self._reconcile_processing_layers()
-        from rememberstack.spine.document_bindings import (  # noqa: PLC0415
-            DocumentBindingRebuilder,
-        )
-        from rememberstack.spine.document_bindings import (  # noqa: PLC0415
-            DocumentBindingRebuildError,
-        )
-
-        try:
-            DocumentBindingRebuilder(engine=self._engine).rebuild_if_needed(
-                deployment_id=self._settings.deployment_id
-            )
-        except DocumentBindingRebuildError:
-            _logger.exception(
-                "document binding rebuild failed; exact document-local T0 remains disabled",
-                extra={"error_code": "document_binding_rebuild_failed"},
-            )
+        self._bring_document_bindings_current()
         from rememberstack.spine.section_index_backfill import (  # noqa: PLC0415
             SectionIndexBackfill,
         )

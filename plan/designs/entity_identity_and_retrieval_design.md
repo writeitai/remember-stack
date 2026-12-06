@@ -509,6 +509,9 @@ Upgrading an existing deployment, inside that cutover:
    crash the next setup simply runs it again. Because replay requires exactly
    `document-t0-v2`, keeping v1 already disables replay for the new release.
    On successful verification setup sets `document-t0-v2` in one statement.
+   A failed verification (here or after the full repair) fails setup, so no
+   D167 worker starts: with replay off, each repeat of a new name with no
+   profile evidence would mint another entity.
 3. Only a deployment whose generation is NULL (never built, or cleared for
    repair) runs the **full repair**: for every document that has binding rows
    or live decisions, it runs the live-lineage rebuild, which under the
@@ -652,7 +655,10 @@ classifies it in this order, the same order D166's identity job uses
 
 1. **Accounting failure** (`ProviderAccountingError`): non-retryable, exactly as
    in every other paid stage, so a call whose cost cannot be recorded is never
-   repeated and paid twice.
+   repeated and paid twice. This includes a provider error the adapter raised
+   from an accounting failure (a managed error response whose usage is
+   incomplete): the resolver raises its cause, so a possibly billed call is
+   never retried as an outage.
 2. **Invalid answer** (`ProviderInvalidResponseError`, or an answer that fails
    the validation above): a visible, retryable worker failure.
 3. Any other `ProviderCallError` is classified with D166's rules in

@@ -1033,6 +1033,10 @@ class CascadeResolver:
         except (ProviderAccountingError, ProviderInvalidResponseError):
             raise
         except ProviderCallError as error:
+            if isinstance(error.__cause__, ProviderAccountingError):
+                # a possibly billed error response whose cost is unknown:
+                # accounting first, never retried as an outage (§3.2)
+                raise error.__cause__ from error
             raise _classified_jev_failure(
                 error=error, meter=meter, receipt_key=receipt_key
             ) from error

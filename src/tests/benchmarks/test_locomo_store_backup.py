@@ -870,7 +870,10 @@ def test_runtime_environment_replays_saved_non_secret_bindings(tmp_path: Path) -
     _run_json(run_dir)
     bindings = {
         name: store_backup.UNSET_MODEL_BINDINGS.get(name, f"value-{name}")
-        for name in store_backup.MODEL_BINDING_ENVIRONMENT
+        for name in (
+            *store_backup.MODEL_BINDING_ENVIRONMENT,
+            *store_backup.CODE_PINNED_BINDINGS,
+        )
     }
     (run_dir / "state.json").write_text(
         json.dumps({"readiness": {"conv-1": {"model_bindings": bindings}}}),
@@ -1112,7 +1115,10 @@ def test_prefeature_backup_restores_with_optional_provider_disabled(
     _run_json(run_dir)
     bindings = {
         name: store_backup.UNSET_MODEL_BINDINGS.get(name, f"value-{name}")
-        for name in store_backup.MODEL_BINDING_ENVIRONMENT
+        for name in (
+            *store_backup.MODEL_BINDING_ENVIRONMENT,
+            *store_backup.CODE_PINNED_BINDINGS,
+        )
         if not name.startswith("systemone_backup")
     }
     state_path = run_dir / "state.json"
@@ -1161,6 +1167,22 @@ def test_pre_d167_backup_restores_its_small_model_seat(
     assert "REMEMBERSTACK_OBS_SMALL_MODEL" in command  # parent exports never leak
 
 
+def test_pre_d167_backup_without_its_small_model_is_refused(tmp_path: Path) -> None:
+    """Pre-D167 readiness must name T4's model; the Compose default never
+    stands in for a missing saved binding."""
+    run_dir = tmp_path / "run"
+    _run_json(run_dir)
+    bindings = {
+        name: store_backup.UNSET_MODEL_BINDINGS.get(name, f"value-{name}")
+        for name in store_backup.MODEL_BINDING_ENVIRONMENT
+    }
+    (run_dir / "state.json").write_text(
+        json.dumps({"readiness": {"conv-1": {"model_bindings": bindings}}})
+    )
+    with pytest.raises(store_backup.StoreBackupError, match="entity_resolution"):
+        store_backup._runtime_environment(run_dir=run_dir, sample_id="conv-1")
+
+
 @pytest.mark.parametrize(
     ("saved", "restored"), [(None, "typesafe"), ("openrouter", "openrouter")]
 )
@@ -1176,7 +1198,10 @@ def test_restore_replays_the_saved_systemone_route(
     _run_json(run_dir)
     bindings = {
         name: store_backup.UNSET_MODEL_BINDINGS.get(name, f"value-{name}")
-        for name in store_backup.MODEL_BINDING_ENVIRONMENT
+        for name in (
+            *store_backup.MODEL_BINDING_ENVIRONMENT,
+            *store_backup.CODE_PINNED_BINDINGS,
+        )
     }
     if saved is not None:
         bindings["systemone_route"] = saved
@@ -1202,7 +1227,10 @@ def test_restore_refuses_an_unknown_systemone_route(tmp_path: Path) -> None:
     _run_json(run_dir)
     bindings = {
         name: store_backup.UNSET_MODEL_BINDINGS.get(name, f"value-{name}")
-        for name in store_backup.MODEL_BINDING_ENVIRONMENT
+        for name in (
+            *store_backup.MODEL_BINDING_ENVIRONMENT,
+            *store_backup.CODE_PINNED_BINDINGS,
+        )
     }
     bindings["systemone_route"] = "elsewhere"
     (run_dir / "state.json").write_text(
@@ -1222,7 +1250,10 @@ def test_partial_backup_binding_cannot_restore_an_implicit_policy(
     _run_json(run_dir)
     bindings = {
         name: store_backup.UNSET_MODEL_BINDINGS.get(name, f"value-{name}")
-        for name in store_backup.MODEL_BINDING_ENVIRONMENT
+        for name in (
+            *store_backup.MODEL_BINDING_ENVIRONMENT,
+            *store_backup.CODE_PINNED_BINDINGS,
+        )
         if not name.startswith("systemone_backup")
     }
     bindings["systemone_backup_model"] = "gpt-6-luna"
@@ -1245,7 +1276,10 @@ def test_disabled_provider_restores_through_compose_defaults_and_identity_valida
     _run_json(run_dir)
     bindings = {
         name: store_backup.UNSET_MODEL_BINDINGS.get(name, f"value-{name}")
-        for name in store_backup.MODEL_BINDING_ENVIRONMENT
+        for name in (
+            *store_backup.MODEL_BINDING_ENVIRONMENT,
+            *store_backup.CODE_PINNED_BINDINGS,
+        )
         if not prefeature or not name.startswith("systemone_backup")
     }
     (run_dir / "state.json").write_text(
@@ -1257,6 +1291,7 @@ def test_disabled_provider_restores_through_compose_defaults_and_identity_valida
                 "" if value == store_backup.UNSET_MODEL_BINDINGS.get(name) else value
             )
             for name, value in bindings.items()
+            if name not in store_backup.CODE_PINNED_BINDINGS
         }
         if not prefeature:
             saved_environment["REMEMBERSTACK_TYPESAFE_BACKUP"] = "none"
@@ -1341,7 +1376,10 @@ def test_active_backup_restore_keeps_every_price_and_provider_binding(
     _run_json(run_dir)
     bindings = {
         name: store_backup.UNSET_MODEL_BINDINGS.get(name, f"value-{name}")
-        for name in store_backup.MODEL_BINDING_ENVIRONMENT
+        for name in (
+            *store_backup.MODEL_BINDING_ENVIRONMENT,
+            *store_backup.CODE_PINNED_BINDINGS,
+        )
     }
     bindings["systemone_backup"] = "openai_decisions"
     for name in bindings:
