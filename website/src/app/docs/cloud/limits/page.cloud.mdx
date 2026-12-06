@@ -57,8 +57,9 @@ Over a limit it answers `429` (`rate_limited` or `concurrency_limited`)
 with `Retry-After`; see
 [Admission limits](/docs/reference/http-api#admission-limits).
 
-Reads are charged and stop when the balance reaches zero or a cap is
-reached; see [Spend caps and auto top-up](/docs/cloud/spend-controls#what-stops-when-money-or-a-cap-runs-out).
+Reads that incur model costs are [charged](/docs/cloud/pricing#reads).
+Reads stop when the balance reaches zero or a cap is reached. See
+[Spend caps and auto top-up](/docs/cloud/spend-controls#what-stops-when-money-or-a-cap-runs-out).
 
 ## API keys
 

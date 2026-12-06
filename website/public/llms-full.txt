@@ -26451,6 +26451,13 @@ published as `rememberstack`.
 The engine is pre-1.0. A minor version can change the API; changes that
 need action from you are marked **Action needed**.
 
+## 0.22.19 (December 2026)
+
+**Read cost receipts.** Interactive reads release their database session
+before writing provider-cost receipts. This prevents a read from needing a
+second session for its receipt when the database pool is at capacity. The
+receipt identity and cost fields are unchanged. No migration.
+
 ## 0.22.18 (December 2026)
 
 **Metered conversion by URL.** A managed deployment that converts in a
