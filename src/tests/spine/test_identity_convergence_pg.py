@@ -6698,3 +6698,71 @@ def test_a_prepared_transaction_does_not_rearm_the_slot(
             assert world.slots() == []
         finally:
             outside.exec_driver_sql(f"ROLLBACK PREPARED '{gid}'")
+
+
+def test_replay_qualification_settles_the_shipped_settings_and_checks_labels(
+    database_engine: Engine,
+) -> None:
+    """Slice 6's replay (``benchmarks/d166_calibration/replay.py``) seeds and
+    settles under the shipped settings, then reports both gates and the
+    duplicate facts a merge brings together."""
+    from benchmarks.d166_calibration.replay import CappedSystemOne
+    from benchmarks.d166_calibration.replay import replay_store
+
+    world = _World(database_engine)
+    a = world.entity("Melanie", facts=("Melanie paints", "Melanie runs"), key="A")
+    b = world.entity("Melanie G", facts=("Melanie  PAINTS",), key="B")
+    c = world.entity("Nate", key="C")
+    d = world.entity("Nate B", key="D")
+    e = world.entity("Caroline", documents=5, key="E")
+    f = world.entity("Caroline B", documents=5, key="F")
+    world.publish()
+    world.script.set("Melanie", "Melanie G", _answer("same", 0.85))
+    world.script.set("Nate", "Nate B", _answer("different", 0.95))
+    world.script.set("Caroline", "Caroline B", _answer("same", 0.99))
+
+    def record(first: UUID, second: UUID, label: str) -> dict[str, Any]:
+        low, high = canonical_pair(first, second)
+        return {
+            "pair_id": f"conv-x:{low}:{high}",
+            "label": label,
+            "source": {"kind": "store", "store": "conv-x"},
+        }
+
+    fixture = [
+        record(a, b, "different"),  # a wrong merge
+        record(c, d, "different"),
+        record(e, f, "same"),  # left guard_refused (hub)
+        {**record(c, e, "same"), "source": {"kind": "store", "store": "conv-y"}},
+    ]
+    jev = CappedSystemOne(client=world.jev, max_calls=100)
+    report = replay_store(
+        engine=database_engine,
+        store="conv-x",
+        fixture=fixture,
+        systemone=jev,
+        wire_model="typesafe/jev-1.14",
+        model_provider=world.provider,
+        embedding_model=_EMBED_MODEL,
+        max_wait_s=60,
+    )
+
+    assert report["settings"]["auto_merge_enabled"] is True
+    assert report["settings"]["merge_threshold"] == 0.80
+    assert report["settle"]["settled"] is True
+    assert world.root_of(b) == a
+    assert world.root_of(d) == d
+    assert (report["roots_before"], report["roots_after"]) == (6, 5)
+    assert report["merges_by_label"] == {"different": 1}
+    assert report["labelled"] == {"different": 2, "same": 1}
+    assert report["labelled_different_merged"] == [f"{min(a, b)}:{max(a, b)}"]
+    low, high = canonical_pair(e, f)
+    assert report["labelled_same_guard_refused"] == [f"{low}:{high}"]
+    assert report["current_guard_refusals"] == 1
+    assert report["duplicate_current_facts"] == [
+        {"survivor": str(a), "members": 2, "before": 0, "after": 1}
+    ]
+    # both orders of every asked pair, counted against the limit
+    assert jev.calls == report["settle"]["jev_calls"] == len(world.jev.calls)
+    assert jev.calls % 2 == 0
+    assert report["passed"] is False
