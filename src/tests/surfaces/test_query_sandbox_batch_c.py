@@ -7,9 +7,12 @@ are the counts that actually happened.
 
 from collections.abc import Iterator
 from contextlib import contextmanager
+from decimal import Decimal
 import json
 from pathlib import Path
 import time
+from typing import cast
+from unittest.mock import MagicMock
 from uuid import UUID
 from uuid import uuid4
 
@@ -18,11 +21,16 @@ from alembic.config import Config
 import psycopg
 from pydantic import ValidationError
 import pytest
+from sqlalchemy.engine import Engine
 
 from rememberstack.core.embedding_input_policy import embedding_text_hash
+from rememberstack.model import ProviderCallUsage
 from rememberstack.model.chunks import P1ChunkText
 from rememberstack.ports.p1_index import P1Nomination
 from rememberstack.spine.settings import load_database_settings
+from rememberstack.spine.surface_cost import SqlSurfaceCostRecorder
+from rememberstack.spine.surface_cost import SurfaceCallSite
+from rememberstack.spine.surface_cost import SurfaceCostOutcome
 from rememberstack.surfaces.query_sandbox.bridge import SIGNATURES
 from rememberstack.surfaces.query_sandbox.errors import QueryErrorCode
 from rememberstack.surfaces.query_sandbox.errors import SandboxRejection
@@ -1369,3 +1377,62 @@ def test_bridged_calls_spend_one_request_budget(seeded: tuple[str, UUID]) -> Non
         statement_timeout_ms=1000,
     )
     assert outcome.error_code == QueryErrorCode.STATEMENT_TIMEOUT, outcome.error_message
+
+
+# --- metering (D168) -----------------------------------------------------------
+
+
+class _ClosedAtPersist(SqlSurfaceCostRecorder):
+    """Note, for each persisted receipt, whether the sandbox connection was closed."""
+
+    def __init__(self, *, connections: list[psycopg.Connection]) -> None:
+        super().__init__(engine=cast(Engine, MagicMock()), deployment_id=_DEPLOYMENT)
+        self.connections = connections
+        self.closed_at_persist: list[bool] = []
+
+    def persist(self, *, parameters: dict[str, object]) -> None:
+        self.closed_at_persist.append(all(c.closed for c in self.connections))
+
+
+def test_an_srf_receipt_is_written_after_the_sandbox_transaction(
+    seeded: tuple[str, UUID],
+) -> None:
+    """The embedding's receipt waits for the sandbox's own session to close."""
+    url, claim_id = seeded
+    connections: list[psycopg.Connection] = []
+
+    def connect() -> psycopg.Connection:
+        connection = psycopg.connect(_psycopg_url(url))
+        connections.append(connection)
+        return connection
+
+    recorder = _ClosedAtPersist(connections=connections)
+
+    def embed(*, query: str, embedder_generation: str | None = None):  # noqa: ANN202
+        del query, embedder_generation
+        assert connections and not connections[-1].closed
+        recorder.record(
+            usage=ProviderCallUsage(
+                model_name="toy",
+                tokens_in=1,
+                tokens_out=0,
+                cost_usd=Decimal("0"),
+                latency_ms=1,
+            ),
+            outcome=SurfaceCostOutcome.OK,
+            call_site=SurfaceCallSite.OPEN_QUERY_SQL,
+            deployment_id=_DEPLOYMENT,
+        )
+        return (0.1,) * 8
+
+    executor = QuerySandboxExecutor(
+        deployment_id=_DEPLOYMENT,
+        connect=connect,
+        search=_FakeSearch((_nomination(claim_id),)),
+        embed=embed,
+    )
+    outcome = executor.query_sql(
+        sql="SELECT rank FROM semantic_claims($1, 10)", parameters=["memory"]
+    )
+    assert outcome.termination_reason == "completed", outcome.error_message
+    assert recorder.closed_at_persist == [True]
