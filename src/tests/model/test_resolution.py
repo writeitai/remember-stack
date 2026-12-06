@@ -7,6 +7,7 @@ The T4 question and its answer validation are proved in
 from datetime import datetime
 from datetime import timezone
 from decimal import Decimal
+from pathlib import Path
 from uuid import UUID
 from uuid import uuid4
 
@@ -55,8 +56,14 @@ def test_profile_evidence_is_a_description_or_a_fact() -> None:
 
 
 def test_match_threshold_is_the_calibrated_constant() -> None:
-    """The default threshold is the one WP-R.1 measured (benchmarks/d167.md)."""
+    """The default threshold is the one WP-R.1 measured: the value
+    ``benchmarks/d167.md`` publishes, which its checked-in answers reproduce
+    (``test_checked_in_answers_reproduce_the_recorded_threshold``)."""
+    record = Path(__file__).parents[3] / "benchmarks" / "d167.md"
     assert ResolutionThresholds().t4_match_accept == T4_MATCH_ACCEPT
+    assert f"`t4_match_accept` = `{T4_MATCH_ACCEPT:g}`" in record.read_text(
+        encoding="utf-8"
+    )
 
 
 def test_mention_id_is_deterministic_per_reference() -> None:

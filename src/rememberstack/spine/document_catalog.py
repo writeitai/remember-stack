@@ -411,9 +411,7 @@ class DocumentCatalog:
             # versions' testimony restores them, conflicts included, before
             # any new mention could anchor and replay past them.
             rebuild_document_bindings_on(
-                connection=connection,
-                deployment_id=record.deployment_id,
-                doc_id=doc_id,
+                connection=connection, deployment_id=record.deployment_id, doc_id=doc_id
             )
         principal_id: UUID | None = None
         if created and record.ingested_by is not None:
