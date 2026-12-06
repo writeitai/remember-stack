@@ -8,8 +8,7 @@ export const metadata = {
 <AppliesTo products={["remember.dev"]} />
 
 There is no monthly fee. Use prepaid Credits to pay for AI work and retained storage. Your
-organisation's Projects share one balance, and each Project has no separate fee.
-See <a href="/pricing">the price list</a> for current prices and promotions in EUR or USD.
+organisation's Projects share one balance, with no separate Project fee.
 
 ## Fund your organisation and set up a Project
 
@@ -96,9 +95,8 @@ See [unused Credit refunds](/docs/cloud/leaving#unused-credit).
 
 ## Read rates over HTTP
 
-The <a href="/pricing">price list</a> reads the same public endpoint you can query by
-currency. Set `REMEMBER_ORIGIN` to the HTTPS origin of your console. In
-Sandbox, use `https://sandbox.remember.dev`.
+You can query published rates by currency. Set `REMEMBER_ORIGIN` to the HTTPS
+origin of your console. In Sandbox, use `https://sandbox.remember.dev`.
 
 ```bash
 curl --silent --show-error --fail-with-body "$REMEMBER_ORIGIN/app/api/v1/pricing/rates?currency=eur"
