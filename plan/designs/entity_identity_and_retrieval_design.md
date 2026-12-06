@@ -397,9 +397,11 @@ function, `upsert_document_entity_binding(…)`, which the trigger and both
 rebuilds call, so the conflict rules exist once. Rows are written by the
 `maintain_document_entity_binding()` trigger after each `resolution_decisions`
 insert, by the live-lineage rebuild that runs inside a version removal's
-transaction, from the reconcile worker afterwards and when an archived lineage
-comes back (`LifecycleCatalog.rebuild_live_document_bindings` through
-`live_binding_rows`), and by the setup rebuild
+transaction, from the reconcile worker afterwards, and in the transaction
+that unarchives a lineage (a caller's unarchive, `clear_archived`, or a
+changed upload to an archived lineage, so a new version's first mention never
+anchors past a conflict its retained versions recorded), and by the setup
+rebuild
 (`DocumentBindingRebuilder`). All three apply the same rule to a decision
 with a `document_t0` coordinate. A coordinate-less (pre-D102) decision has no
 document and lemma for the trigger to write; both rebuilds and the v1 → v2
@@ -657,8 +659,9 @@ classifies it in this order, the same order D166's identity job uses
    in every other paid stage, so a call whose cost cannot be recorded is never
    repeated and paid twice. This includes a provider error the adapter raised
    from an accounting failure (a managed error response whose usage is
-   incomplete): the resolver raises its cause, so a possibly billed call is
-   never retried as an outage.
+   incomplete, or whose cost evidence the custody slot refuses with the
+   non-retryable `ProviderCostEvidenceRejected`): the resolver raises that
+   cause, so a possibly billed call is never retried as an outage.
 2. **Invalid answer** (`ProviderInvalidResponseError`, or an answer that fails
    the validation above): a visible, retryable worker failure.
 3. Any other `ProviderCallError` is classified with D166's rules in

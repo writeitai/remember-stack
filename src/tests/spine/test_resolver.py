@@ -12,11 +12,13 @@ from pathlib import Path
 from threading import Barrier
 from threading import Event
 from typing import Any
+from unittest.mock import Mock
 from uuid import UUID
 from uuid import uuid4
 
 from alembic import command
 from alembic.config import Config
+import httpx
 from pydantic import ValidationError
 import pytest
 from sqlalchemy import create_engine
@@ -42,6 +44,9 @@ from rememberstack.model import RecognitionJevUnavailableError
 from rememberstack.model import ResolutionThresholds
 from rememberstack.model import ResolverConfig
 from rememberstack.model import T4_MATCH_ACCEPT_PLACEHOLDER
+from rememberstack.model.processing import NonRetryableHandlerError
+from rememberstack.model.provider_cost import ProviderCostEvidenceRejected
+from rememberstack.ports.systemone import SystemOnePort
 from rememberstack.spine import CascadeResolver
 from rememberstack.spine import DeploymentBootstrapper
 from rememberstack.spine import EntityProfileRefresher
@@ -138,7 +143,7 @@ def _resolver(
     *,
     engine: Engine,
     provider: FakeModelProvider | None = None,
-    systemone: RecordingSystemOne | None = None,
+    systemone: SystemOnePort | None = None,
     thresholds: ResolutionThresholds | None = None,
     blocking_limit: int = 10,
 ) -> CascadeResolver:
@@ -956,16 +961,6 @@ _FAILURE_USAGE = ProviderCallUsage(
 )
 
 
-def _chained_accounting_failure() -> ProviderCallError:
-    """A managed 503 whose usage was incomplete: the adapter raises a provider
-    error from the accounting failure."""
-    error = ProviderCallError(
-        "TypeSafe error response carried completion accounting", status_code=503
-    )
-    error.__cause__ = ProviderAccountingError("incomplete usage")
-    return error
-
-
 @pytest.mark.parametrize(
     ("failure", "raised", "code"),
     (
@@ -986,7 +981,6 @@ def _chained_accounting_failure() -> ProviderCallError:
         ),
         (ProviderInvalidResponseError("garbled"), ProviderInvalidResponseError, None),
         (ProviderAccountingError("unpriced"), ProviderAccountingError, None),
-        (_chained_accounting_failure(), ProviderAccountingError, None),
         ({"recognition": {"choice": "C9"}}, ProviderInvalidResponseError, None),
     ),
 )
@@ -1016,6 +1010,59 @@ def test_jev_failures_are_classified_and_never_mint(
         )
         assert error.value.code == code
     assert _count(database_engine, "entities") == entities_before
+    assert _count(database_engine, "mentions") == 0
+    assert _count(database_engine, "resolution_decisions") == 0
+
+
+@pytest.mark.parametrize("rejected_tariff", [False, True])
+def test_an_unaccountable_managed_jev_error_is_terminal(
+    database_engine: Engine, monkeypatch: pytest.MonkeyPatch, rejected_tariff: bool
+) -> None:
+    """A managed Jev 503 whose cost cannot be recorded, through the primary
+    client: incomplete usage, or cost evidence the custody slot refuses. The
+    adapter wraps the accounting failure; recognition raises it, so the worker
+    ends the item instead of paying for the same recognition again."""
+    from rememberstack.adapters.typesafe import TypeSafeSettings
+    from rememberstack.adapters.typesafe import TypeSafeSystemOneClient
+
+    call = Mock()
+    if rejected_tariff:
+        call.record.side_effect = ProviderCostEvidenceRejected("wrong serving model")
+        body = b'{"model":"jev-1.14","usage":{"input_tokens":30}}'
+    else:
+        body = b'{"usage":{"input_tokens":30,"input_tokens":3}}'
+    monkeypatch.setattr(
+        "rememberstack.adapters.typesafe.issue_provider_call", Mock(return_value=call)
+    )
+    respond = Mock(return_value=httpx.Response(503, content=body))
+    provider = FakeModelProvider()
+    _seed_profiled_entity(
+        engine=database_engine,
+        provider=provider,
+        name="Jan Novak",
+        statement="Jan Novak leads the Prague engineering office.",
+    )
+    jev = TypeSafeSystemOneClient(
+        settings=TypeSafeSettings(route="typesafe", api_key="test-key"),
+        client=httpx.Client(transport=httpx.MockTransport(respond)),
+    )
+    try:
+        resolver = _resolver(engine=database_engine, provider=provider, systemone=jev)
+        with pytest.raises(
+            ProviderCostEvidenceRejected if rejected_tariff else ProviderAccountingError
+        ) as error:
+            _resolve(resolver, database_engine, "Jan Novak")
+    finally:
+        jev.close()
+    respond.assert_called_once()  # never retried within the call either
+    # the worker's terminal classes (workers/base.py _fail_claimed)
+    assert isinstance(error.value, (NonRetryableHandlerError, ProviderAccountingError))
+    chain: list[BaseException] = []
+    link: BaseException | None = error.value
+    while link is not None:  # the raised chain is acyclic
+        assert all(link is not earlier for earlier in chain)
+        chain.append(link)
+        link = link.__cause__ or link.__context__
     assert _count(database_engine, "mentions") == 0
     assert _count(database_engine, "resolution_decisions") == 0
 
@@ -2015,15 +2062,60 @@ def test_unarchive_restores_a_coordinate_less_explicit_conflict(
     lifecycle.set_archived(doc_id=_DOC_ID, archived_by="caller")
     assert _binding_rows(database_engine) == set()
     lifecycle.clear_archived(deployment_id=_DEPLOYMENT_ID, doc_id=_DOC_ID)
-    lifecycle.rebuild_live_document_bindings(
-        deployment_id=_DEPLOYMENT_ID, doc_id=_DOC_ID
-    )
     rows = {(row[1], row[2]): row[3] for row in _binding_rows(database_engine)}
     assert rows == {("petra", petra): "document-t0-v2", ("petra", other): "explicit"}
     assert _resolve(resolver, database_engine, "Petra").entity_id not in (
         petra,
         other,
     )  # two counted rows: recognized again (names only, so a mint), no replay
+
+
+def test_a_changed_upload_to_an_archived_lineage_restores_its_conflict(
+    database_engine: Engine,
+) -> None:
+    """New bytes unarchive a lineage in the upload's transaction, which also
+    restores its bindings from the retained versions, so a recorded same-name
+    conflict still refuses replay for the new version's mentions."""
+    from rememberstack.model import UploadRecord
+    from rememberstack.spine import DocumentCatalog
+    from rememberstack.spine import LifecycleCatalog
+
+    resolver = _resolver(engine=database_engine)
+    alex = _resolve(resolver, database_engine, "Alex").entity_id
+    assert _resolve(resolver, database_engine, "Alex").entity_id == alex  # replay
+    with database_engine.begin() as connection:
+        other = _seed_entity(
+            connection=connection, name="Alex Other", alias_text="Alex"
+        )
+    _redecide(
+        database_engine,
+        decision_id=_decisions(database_engine)[-1]["decision_id"],
+        entity_id=other,
+    )
+    recorded = _binding_rows(database_engine)
+    LifecycleCatalog(engine=database_engine).set_archived(
+        doc_id=_DOC_ID, archived_by="caller"
+    )
+    assert _binding_rows(database_engine) == set()
+
+    upload = DocumentCatalog(engine=database_engine).record_upload(
+        record=UploadRecord(
+            deployment_id=_DEPLOYMENT_ID,
+            doc_id=_DOC_ID,
+            source_kind="test",
+            source_ref="resolver",
+            source_uri=None,
+            title=None,
+            content_hash="resolver-changed-bytes",
+            mime="text/markdown",
+            byte_size=1,
+            raw_uri="mem://raw/resolver-changed-bytes",
+        ),
+        convert_component_version="test",
+    )
+    assert upload.created
+    assert _binding_rows(database_engine) == recorded
+    assert _resolve(resolver, database_engine, "Alex").entity_id not in (alex, other)
 
 
 def test_a_sole_binding_walks_no_closure(database_engine: Engine) -> None:
@@ -2082,6 +2174,70 @@ def test_a_sole_binding_walks_no_closure(database_engine: Engine) -> None:
         )
     with database_engine.connect() as connection:
         assert members_rows(connection) == 7  # Petra, its 5 absorbed, the other
+
+
+def test_rule_two_joins_exclusions_by_endpoint(database_engine: Engine) -> None:
+    """Two populated closures with no link: the cannot-link lookup joins the
+    explicit exclusions to each closure by endpoint, so no step pairs every
+    member of one closure with every member of the other."""
+    from rememberstack.spine.resolver import _EXPLICITLY_SEPARATED
+
+    resolver = _resolver(engine=database_engine)
+    petra = _resolve(resolver, database_engine, "Petra").entity_id
+    with database_engine.begin() as connection:
+        other = _seed_entity(
+            connection=connection, name="Petra Other", alias_text="Petra"
+        )
+        unrelated = _seed_entity(connection=connection, name="Somebody Else")
+        for root in (petra, other):
+            for index in range(5):
+                absorbed = _seed_entity(connection=connection, name=f"{root} {index}")
+                connection.execute(
+                    text(
+                        "UPDATE entities SET status = 'merged', merged_into = :root"
+                        " WHERE entity_id = :absorbed"
+                    ),
+                    {"root": root, "absorbed": absorbed},
+                )
+        low, high = sorted((petra, unrelated), key=lambda entity: entity.bytes)
+        connection.execute(  # an explicit link, but not across the two closures
+            text(
+                "INSERT INTO resolution_exclusions (deployment_id, entity_id_low,"
+                " entity_id_high, created_by, basis, is_effective)"
+                " VALUES (:d, :low, :high, 'human', 'human', true)"
+            ),
+            {"d": _DEPLOYMENT_ID, "low": low, "high": high},
+        )
+        connection.execute(
+            text(
+                "INSERT INTO document_entity_bindings (deployment_id, doc_id,"
+                " canonical_lemma, entity_id, recorded_contract)"
+                " VALUES (:d, :doc, 'petra', :other, 'document-t0-v1')"
+            ),
+            {"d": _DEPLOYMENT_ID, "doc": _DOC_ID, "other": other},
+        )
+    parameters = {
+        "deployment_id": _DEPLOYMENT_ID,
+        "doc_id": _DOC_ID,
+        "lemma": "petra",
+        "anchored": petra,
+    }
+    with database_engine.connect() as connection:
+        assert (
+            connection.execute(_EXPLICITLY_SEPARATED, parameters).scalar_one() is False
+        )
+        plan = connection.execute(
+            text("EXPLAIN (ANALYZE, FORMAT JSON) " + _EXPLICITLY_SEPARATED.text),
+            parameters,
+        ).scalar_one()[0]["Plan"]
+    widest = 0
+    stack = [plan]
+    while stack:
+        node = stack.pop()
+        if node["Node Type"] in ("Nested Loop", "Hash Join", "Merge Join"):
+            widest = max(widest, node["Actual Rows"] * node["Actual Loops"])
+        stack.extend(node.get("Plans", ()))
+    assert widest < 36  # 6 x 6 member pairs would be the product
 
 
 def test_verifiers_refuse_a_row_under_another_lemma(database_engine: Engine) -> None:

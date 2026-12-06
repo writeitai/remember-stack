@@ -487,6 +487,7 @@ def _runtime_environment(*, run_dir: Path, sample_id: str) -> dict[str, str]:
 
     backup_environment = _saved_backup_environment(bindings=bindings)
     route = _saved_systemone_route(bindings=bindings)
+    legacy_model = _saved_legacy_small_model(bindings=bindings)
     profile_data = _load_object(run_dir / "run.json").get("execution_profile")
     if profile_data is not None:
         profile = _RuntimeExecutionProfile.model_validate(profile_data)
@@ -520,6 +521,13 @@ def _runtime_environment(*, run_dir: Path, sample_id: str) -> dict[str, str]:
                 "execution profile differs from the saved System One route"
             )
         environment[SYSTEMONE_ROUTE_VARIABLE] = route
+        if legacy_model is not None:
+            recorded_model = environment.get(LEGACY_ENTITY_RESOLUTION_VARIABLE)
+            if recorded_model is not None and recorded_model != legacy_model:
+                raise StoreBackupError(
+                    "execution profile differs from the saved entity_resolution model"
+                )
+            environment[LEGACY_ENTITY_RESOLUTION_VARIABLE] = legacy_model
         return environment
 
     environment: dict[str, str] = dict(backup_environment)
@@ -534,18 +542,30 @@ def _runtime_environment(*, run_dir: Path, sample_id: str) -> dict[str, str]:
         if "\n" in normalized or "\r" in normalized or "\x00" in normalized:
             raise StoreBackupError(f"saved readiness has an unsafe {binding} binding")
         environment[variable] = normalized
-    if "resolver_version" not in bindings:
-        legacy_model = bindings.get("entity_resolution")
-        if (
-            not isinstance(legacy_model, str)
-            or not legacy_model
-            or any(c in legacy_model for c in "\r\n\x00")
-        ):
-            raise StoreBackupError(
-                "saved pre-D167 readiness has no valid entity_resolution binding"
-            )
+    if legacy_model is not None:
         environment[LEGACY_ENTITY_RESOLUTION_VARIABLE] = legacy_model
     return environment
+
+
+def _saved_legacy_small_model(*, bindings: dict[str, object]) -> str | None:
+    """T4's small model of pre-D167 readiness; None for D167 readiness.
+
+    Readiness without ``resolver_version`` predates D167 and must name the
+    model its image reads from ``REMEMBERSTACK_OBS_SMALL_MODEL``; the Compose
+    default never stands in for a missing saved binding.
+    """
+    if "resolver_version" in bindings:
+        return None
+    legacy_model = bindings.get("entity_resolution")
+    if (
+        not isinstance(legacy_model, str)
+        or not legacy_model
+        or any(c in legacy_model for c in "\r\n\x00")
+    ):
+        raise StoreBackupError(
+            "saved pre-D167 readiness has no valid entity_resolution binding"
+        )
+    return legacy_model
 
 
 def _saved_systemone_route(*, bindings: dict[str, object]) -> str:

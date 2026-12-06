@@ -53,6 +53,7 @@ from rememberstack.model import RecognitionJevUnavailableError
 from rememberstack.model import ResolutionCandidate
 from rememberstack.model import ResolvedEntity
 from rememberstack.model import ResolverConfig
+from rememberstack.model.provider_cost import ProviderCostEvidenceRejected
 from rememberstack.ports.cost_meter import CostMeterPort
 from rememberstack.ports.model_provider import ModelProviderPort
 from rememberstack.ports.p1_index import ENTITY_INPUT_POLICY
@@ -1033,10 +1034,15 @@ class CascadeResolver:
         except (ProviderAccountingError, ProviderInvalidResponseError):
             raise
         except ProviderCallError as error:
-            if isinstance(error.__cause__, ProviderAccountingError):
-                # a possibly billed error response whose cost is unknown:
-                # accounting first, never retried as an outage (§3.2)
-                raise error.__cause__ from error
+            cause = error.__cause__
+            if isinstance(
+                cause, (ProviderAccountingError, ProviderCostEvidenceRejected)
+            ):
+                # A possibly billed error response whose cost could not be
+                # recorded: accounting first, terminal, never retried as an
+                # outage (§3.2). Unlinked first, so the chain stays acyclic.
+                error.__cause__ = None
+                raise cause  # noqa: B904 — the wrapper becomes its context
             raise _classified_jev_failure(
                 error=error, meter=meter, receipt_key=receipt_key
             ) from error
@@ -1683,14 +1689,27 @@ _EXPLICITLY_SEPARATED = text(
         )
     )
     + """
-    SELECT EXISTS (
+    SELECT EXISTS (   -- by endpoint, in both orientations: never closure x closure
       SELECT 1
       FROM members anchored_member
-      JOIN members other_member ON other_member.root_id <> :anchored
       JOIN resolution_exclusions x
         ON x.deployment_id = :deployment_id
-       AND x.entity_id_low = least(anchored_member.entity_id, other_member.entity_id)
-       AND x.entity_id_high = greatest(anchored_member.entity_id, other_member.entity_id)
+       AND x.entity_id_low = anchored_member.entity_id
+      JOIN members other_member
+        ON other_member.entity_id = x.entity_id_high
+       AND other_member.root_id <> :anchored
+      WHERE anchored_member.root_id = :anchored
+        AND x.basis = 'human'
+        AND x.is_effective
+      UNION ALL
+      SELECT 1
+      FROM members anchored_member
+      JOIN resolution_exclusions x
+        ON x.deployment_id = :deployment_id
+       AND x.entity_id_high = anchored_member.entity_id
+      JOIN members other_member
+        ON other_member.entity_id = x.entity_id_low
+       AND other_member.root_id <> :anchored
       WHERE anchored_member.root_id = :anchored
         AND x.basis = 'human'
         AND x.is_effective

@@ -513,21 +513,39 @@ def test_readiness_reports_the_checked_fact_settings(
 def test_setup_fails_when_the_binding_cutover_does_not_verify(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """D167 §3.1.2: a binding rebuild that does not verify fails setup, so
-    Compose never starts the workers with document replay off."""
+    """D167 §3.1.2: a binding rebuild that does not verify fails setup before
+    anything after it runs, so Compose never starts the workers with document
+    replay off."""
+    from rememberstack.profiles import selfhost
+    from rememberstack.spine import DeploymentBootstrapper
     from rememberstack.spine.document_bindings import DocumentBindingRebuilder
     from rememberstack.spine.document_bindings import DocumentBindingRebuildError
+    from rememberstack.spine.section_index_backfill import SectionIndexBackfill
+
+    later: list[str] = []
 
     def unverified(self: object, *, deployment_id: object) -> bool:
         raise DocumentBindingRebuildError("not every live decision is represented")
 
+    monkeypatch.setattr(selfhost, "_migration_config", lambda **_: None)
+    monkeypatch.setattr(selfhost.command, "upgrade", lambda **_: None)
+    monkeypatch.setattr(
+        DeploymentBootstrapper, "bootstrap_deployment", lambda *_, **__: None
+    )
     monkeypatch.setattr(DocumentBindingRebuilder, "rebuild_if_needed", unverified)
+    monkeypatch.setattr(
+        SectionIndexBackfill, "run", lambda *_, **__: later.append("backfill")
+    )
     profile = SelfHostProfile.from_settings(_settings())
     try:
+        for store in ("_raw_store", "_artifact_store", "_corpusfs_store"):
+            monkeypatch.setattr(getattr(profile, store), "ensure_bucket", lambda: None)
+        monkeypatch.setattr(profile, "_reconcile_processing_layers", lambda: None)
         with pytest.raises(DocumentBindingRebuildError):
-            profile._bring_document_bindings_current()  # noqa: SLF001
+            profile.setup()
     finally:
         profile.close()
+    assert later == []  # setup stopped at the cutover
 
 
 @pytest.mark.parametrize("engine", ("jev", "prompt"))

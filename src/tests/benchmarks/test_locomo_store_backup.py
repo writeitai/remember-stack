@@ -1167,6 +1167,50 @@ def test_pre_d167_backup_restores_its_small_model_seat(
     assert "REMEMBERSTACK_OBS_SMALL_MODEL" in command  # parent exports never leak
 
 
+@pytest.mark.parametrize(
+    "recorded", [None, "google/gemini-4-neon-lite", "other/small-model", "missing"]
+)
+def test_profiled_pre_d167_backup_checks_its_small_model(
+    tmp_path: Path, recorded: str | None
+) -> None:
+    """With an execution profile too, pre-D167 readiness must name T4's model,
+    and a recorded REMEMBERSTACK_OBS_SMALL_MODEL must agree with it."""
+    run_dir = tmp_path / "run"
+    _run_json(run_dir)
+    bindings = {
+        name: store_backup.UNSET_MODEL_BINDINGS.get(name, f"value-{name}")
+        for name in store_backup.MODEL_BINDING_ENVIRONMENT
+    }
+    if recorded != "missing":
+        bindings["entity_resolution"] = "google/gemini-4-neon-lite"
+    environment = {
+        store_backup.MODEL_BINDING_ENVIRONMENT[name]: (
+            "" if value == store_backup.UNSET_MODEL_BINDINGS.get(name) else value
+        )
+        for name, value in bindings.items()
+        if name in store_backup.MODEL_BINDING_ENVIRONMENT
+    }
+    environment["REMEMBERSTACK_TYPESAFE_BACKUP"] = "none"
+    if recorded not in (None, "missing"):
+        environment["REMEMBERSTACK_OBS_SMALL_MODEL"] = recorded
+    (run_dir / "state.json").write_text(
+        json.dumps({"readiness": {"conv-1": {"model_bindings": bindings}}})
+    )
+    run = json.loads((run_dir / "run.json").read_text())
+    run["execution_profile"] = {
+        "ingest_model_bindings": bindings,
+        "ingest_environment": environment,
+    }
+    (run_dir / "run.json").write_text(json.dumps(run))
+
+    if recorded in ("other/small-model", "missing"):
+        with pytest.raises(store_backup.StoreBackupError, match="entity_resolution"):
+            store_backup._runtime_environment(run_dir=run_dir, sample_id="conv-1")
+        return
+    restored = store_backup._runtime_environment(run_dir=run_dir, sample_id="conv-1")
+    assert restored["REMEMBERSTACK_OBS_SMALL_MODEL"] == "google/gemini-4-neon-lite"
+
+
 def test_pre_d167_backup_without_its_small_model_is_refused(tmp_path: Path) -> None:
     """Pre-D167 readiness must name T4's model; the Compose default never
     stands in for a missing saved binding."""

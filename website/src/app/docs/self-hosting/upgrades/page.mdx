@@ -265,6 +265,7 @@ entity. Let the previous release finish all its work first:
     Replay each one in a worker container, then drain again as in step 2:
 
     ```bash
+    DEPLOYMENT_ID=$(grep '^REMEMBERSTACK_SELFHOST_DEPLOYMENT_ID=' .env | cut -d= -f2)
     docker compose exec -T worker-llm \
       remember ops replay PROCESSING_ID --deployment "$DEPLOYMENT_ID"
     ```

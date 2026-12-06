@@ -849,14 +849,18 @@ class LifecycleCatalog:
     def clear_archived(self, *, deployment_id: UUID, doc_id: UUID) -> None:
         """The lineage is live again (D159 §2.3): clear the archive marks.
 
-        Queues the D140 window review, the D143 layer advance and the D155
-        corpus publication in the same transaction.
+        Restores the lineage's document bindings from its live testimony
+        (D167 §3.1.2) and queues the D140 window review, the D143 layer
+        advance and the D155 corpus publication, all in the same transaction.
         """
         from rememberstack.spine.corpus_publication import corpus_changed_on
         from rememberstack.spine.processing_layers import lineage_changed_on
 
         with self._engine.begin() as connection:
             connection.execute(_CLEAR_ARCHIVED, {"doc_id": doc_id})
+            rebuild_document_bindings_on(
+                connection=connection, deployment_id=deployment_id, doc_id=doc_id
+            )
             _request_review_on(
                 connection=connection,
                 deployment_id=deployment_id,
