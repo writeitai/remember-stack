@@ -269,7 +269,7 @@ def _recognition(args: argparse.Namespace) -> None:
     elif args.command == "recognition-estimate":
         report = recognition.estimate(
             records=read_jsonl(path=args.fixture),
-            model=wire_model(release=args.release, route=PAID_ROUTE),
+            model=recognition.requested_model(release=args.release),
         )
     elif args.command == "recognition-run":
         report = _recognition_run(args)

@@ -12,8 +12,9 @@ vote merging, endpoint and served-model checks and Wilson bound it reuses:
   shared recognition question (``spine/recognition_question.py``);
 - ``analyze``: the smallest ``t4_match_accept`` whose Wilson 95 % lower bound
   on committed T4 match precision is at least 0.97 with no hard-canary false
-  match, chosen from the cases that reach T4 only, plus the whole cascade's
-  pooled precision and canary check, recognition recall and the curve.
+  match, chosen from the cases that reach T4 only; then, separately at that
+  threshold, the whole cascade's pooled precision and canary check; plus
+  recognition recall and the curve.
 """
 
 from collections import Counter
@@ -33,6 +34,7 @@ from benchmarks.d166_calibration.fixture import ATTEMPTS_PER_CALL
 from benchmarks.d166_calibration.fixture import BYTES_PER_TOKEN
 from benchmarks.d166_calibration.fixture import duplicate_pair_ids
 from benchmarks.d166_calibration.fixture import labelling_state_sha256
+from benchmarks.d166_calibration.fixture import merge_labels
 from benchmarks.d166_calibration.fixture import OVERHEAD_TOKENS
 from benchmarks.d166_calibration.fixture import TYPESAFE_USD_PER_INPUT_TOKEN
 from benchmarks.d166_calibration.recognition_cases import blocking
@@ -40,10 +42,10 @@ from benchmarks.d166_calibration.recognition_cases import is_canary
 from benchmarks.d166_calibration.run import PAID_ROUTE
 from benchmarks.d166_calibration.run import Route
 from benchmarks.d166_calibration.run import RunRefusedError
-from benchmarks.d166_calibration.run import served_by_release
 from benchmarks.d166_calibration.run import state_sha256
-from benchmarks.d166_calibration.run import wire_model
 from benchmarks.locomo.dataset import DATASET_SHA256
+from rememberstack.adapters.typesafe import ConfigurationError
+from rememberstack.adapters.typesafe import jev_wire_model_id
 from rememberstack.core.entity_profile_input import entity_profile_embedding_input
 from rememberstack.core.entity_profile_input import mention_profile_embedding_input
 from rememberstack.eval.resolution import PRECISION_FLOOR
@@ -51,6 +53,7 @@ from rememberstack.model import ProviderCallError
 from rememberstack.model import ProviderCallUsage
 from rememberstack.model import ProviderInvalidResponseError
 from rememberstack.model import ResolutionThresholds
+from rememberstack.ports.systemone import jev_served_as_requested
 from rememberstack.ports.systemone import SystemOnePort
 from rememberstack.spine.recognition_question import NEW
 from rememberstack.spine.recognition_question import recognition_question
@@ -285,6 +288,56 @@ def correct_key(record: Mapping[str, Any]) -> str | None:
     return str(target)
 
 
+def check_labels(*, fixture: Sequence[Mapping[str, Any]]) -> None:
+    """Refuse a fixture whose labels do not follow from the votes it embeds.
+
+    A real case keeps its votes as ``merge-labels`` folded them in: the two
+    labellers, the adjudicator when they disagreed, then the cross-family
+    labeller. Those votes are merged again against each case as it is now, so
+    a vote given on another packet (a changed excerpt, say) or a label the
+    merge would not give is refused; a synthetic case's label is its
+    construction.
+    """
+    files: tuple[list[dict[str, Any]], ...] = ([], [], [], [])
+    for record in fixture:
+        if record["source"]["kind"] != "store":
+            continue
+        votes = [
+            {"pair_id": record["pair_id"], **vote}
+            for vote in record.get("labels") or ()
+        ]
+        roles = [0, 1]
+        if len(votes) > 2:
+            roles += [2, 3] if votes[0]["label"] != votes[1]["label"] else [3]
+        if len(votes) > len(roles):
+            raise RecognitionRefusedError(
+                f"{record['pair_id']} embeds more votes than merge-labels keeps"
+            )
+        for role, vote in zip(roles, votes, strict=False):
+            files[role].append(vote)
+    try:
+        merged, _ = merge_labels(
+            fixture=[
+                {key: value for key, value in record.items() if key != "labels"}
+                for record in fixture
+            ],
+            labellers=files[:2],
+            adjudication=files[2],
+            cross_check=files[3],
+            allowed_states=labelling_states,
+        )
+    except ValueError as error:
+        raise RecognitionRefusedError(
+            f"the embedded votes do not merge: {error}"
+        ) from error
+    for record, again in zip(fixture, merged, strict=True):
+        if record.get("label") != again["label"]:
+            raise RecognitionRefusedError(
+                f"{record['pair_id']} is labelled {record.get('label')!r}; its "
+                f"votes give {again['label']!r}"
+            )
+
+
 # --- the paid run ---------------------------------------------------------------
 
 
@@ -296,6 +349,7 @@ def check_run(
     max_calls: int | None,
 ) -> str:
     """Every refusal of a paid run; returns the wire model to ask."""
+    model = requested_model(release=release)
     if route != PAID_ROUTE:
         raise RunRefusedError(
             "the paid run supports only REMEMBERSTACK_TYPESAFE_ROUTE=typesafe: on "
@@ -312,7 +366,15 @@ def check_run(
             f"{len(stale)} case(s), first {stale[0]}, are not rendered by the "
             "current recognition question: score the fixture again"
         )
-    return wire_model(release=release, route=route)
+    return model
+
+
+def requested_model(*, release: str) -> str:
+    """The pinned release's wire id on the paid route: production's mapping."""
+    try:
+        return jev_wire_model_id(release=release, route=PAID_ROUTE)
+    except ConfigurationError as error:
+        raise RunRefusedError(str(error)) from error
 
 
 def run(
@@ -353,6 +415,8 @@ def run(
                 "pair_id": record["pair_id"],
                 "state_sha256": state_sha256(request.state),
                 "release": release,
+                "route": route,
+                "requested_model": model,
                 "question_version": RECOGNITION_QUESTION_VERSION,
             }
             try:
@@ -492,15 +556,18 @@ class AtThreshold:
 
     @property
     def qualifies(self) -> bool:
-        """§3.4: committed T4 matches have a Wilson lower bound of at least 0.97
-        and no hard-canary false match, and the whole cascade (T3 accepts and
-        T4 matches) keeps the pooled precision floor with no canary false merge.
-        """
+        """§3.4, from the cases that reach T4 only: committed T4 matches have a
+        Wilson lower bound of at least 0.97 and no hard-canary false match."""
+        return self.lower_bound >= MATCH_PRECISION_FLOOR and self.canary_false == 0
+
+    @property
+    def cascade_holds(self) -> bool:
+        """§3.4, separately at this threshold: the whole cascade (T3 accepts
+        and T4 matches) keeps the pooled precision floor with no canary false
+        merge."""
         pooled = self.pooled_precision
         return (
-            self.lower_bound >= MATCH_PRECISION_FLOOR
-            and self.canary_false == 0
-            and pooled is not None
+            pooled is not None
             and pooled >= PRECISION_FLOOR
             and self.pooled_canary_false == 0
         )
@@ -560,7 +627,9 @@ def select_t4_match_accept(
 
     Each distinct set of committed matches is evaluated at its lowest cutoff:
     the lowest probability of any committed choice, then the next float above
-    each probability. The first that qualifies is the smallest threshold.
+    each probability. The first whose T4 matches qualify is the smallest
+    threshold; T3 never moves it. ``t3`` only fills in the cascade at it,
+    which :attr:`AtThreshold.cascade_holds` gates separately.
     """
     scores = sorted(
         {item.answer.probability for item in asked if item.committed is not None}
@@ -584,12 +653,14 @@ def analyze(
     """Apply §3.4 to the labelled fixture and the run's answers.
 
     ``release`` is the pinned Jev release the record is for: every answer
-    must have asked it, and the provider must report a build of it. Answers
-    are validated and graded against the request the case renders now, never
-    against stored options or handles.
+    must have asked its wire id on the paid route, and one build of that id
+    must have answered them all, as the provider reported it and the usage
+    record names it. Labels must follow from the votes the fixture embeds.
+    Answers are validated and graded against the request the case renders
+    now, never against stored options or handles.
     """
     try:
-        wire_model(release=release, route=PAID_ROUTE)
+        requested = requested_model(release=release)
     except RunRefusedError as error:
         raise RecognitionRefusedError(str(error)) from error
     duplicates = duplicate_pair_ids(records=fixture)
@@ -601,6 +672,7 @@ def analyze(
             f"{len(stale)} case(s), first {stale[0]}, are not rendered by the "
             "current recognition question"
         )
+    check_labels(fixture=fixture)
     answered = Counter(str(row["pair_id"]) for row in rows)
     repeated = sorted(key for key, count in answered.items() if count > 1)
     if repeated:
@@ -618,30 +690,31 @@ def analyze(
             raise RecognitionRefusedError(
                 f"{row['pair_id']} was asked with question {row['question_version']!r}"
             )
-    for field in ("release", "served_model"):
-        found = sorted({str(row[field]) for row in rows})
-        if len(found) > 1:
-            raise RecognitionRefusedError(
-                f"answers come from several {field}s: {found}"
-            )
     for row in rows:
         if row["release"] != release:
             raise RecognitionRefusedError(
                 f"{row['pair_id']} asked {row['release']!r}, not the pinned {release!r}"
             )
+        if row.get("route") != PAID_ROUTE or row.get("requested_model") != requested:
+            raise RecognitionRefusedError(
+                f"{row['pair_id']} did not ask {requested!r} on the {PAID_ROUTE} route"
+            )
         reported = row.get("provider_model")
-        if reported is None or not served_by_release(
-            served_model=str(reported), release=release
+        if reported is None or not jev_served_as_requested(
+            served_model=f"typesafe/{reported}", wire_model=requested
         ):
             raise RecognitionRefusedError(
-                f"{row['pair_id']}: the provider did not report a build of {release!r}"
+                f"{row['pair_id']}: the provider did not report a build of "
+                f"{requested!r} but {reported!r}"
             )
-        if not served_by_release(
-            served_model=str(row["served_model"]), release=release
-        ):
+        if row["served_model"] != f"typesafe/{reported}":
             raise RecognitionRefusedError(
-                f"{row['served_model']!r} did not serve the pinned release {release!r}"
+                f"{row['pair_id']}: the usage record names {row['served_model']!r}, "
+                f"not the provider's {reported!r}"
             )
+    builds = sorted({str(row["provider_model"]) for row in rows})
+    if len(builds) > 1:
+        raise RecognitionRefusedError(f"answers come from several builds: {builds}")
     requests = {
         str(record["pair_id"]): render(record)
         for record in fixture
@@ -687,6 +760,11 @@ def analyze(
         "multi": sum(bool(r["multi"]) for r in t4_cases),
     }
     multi_labels = Counter(str(r["label"]) for r in t4_cases if r["multi"])
+    same_lemma_negatives = sum(
+        item.record["label"] == "different"
+        and any(c["blocking_tier"] == "T0" for c in item.record["candidates"])
+        for item in asked
+    )
     reasons = []
     pending = sum(r.get("label") is None for r in fixture)
     if pending:
@@ -699,24 +777,25 @@ def analyze(
     for label in ("same", "different"):
         if not multi_labels[label]:
             reasons.append(f"no labelled T4-reaching multi-candidate {label} case")
+    if not same_lemma_negatives:
+        reasons.append("no same-lemma (T0) negative canary was measured at T4")
     if len(asked) < len(t4_cases):
         reasons.append(
             f"{len(t4_cases) - len(asked)} labelled T4 case(s) lack a valid answer"
         )
     report: dict[str, Any] = {
         "release": release,
-        "served_model": rows[0]["served_model"] if rows else None,
+        "requested_model": requested,
+        "provider_model": builds[0] if builds else None,
         "rows": len(rows),
         "invalid": invalid,
-        "served_as_requested": sum(
-            str(row["served_model"]) == f"typesafe/{row['release']}.0" for row in rows
-        ),
         "routing": dict(
             sorted(Counter(f"{r['routing']}, {r['label']}" for r in labelled).items())
         ),
         "labels": dict(sorted(Counter(str(r.get("label")) for r in fixture).items())),
         "quotas": counts,
         "multi_labels": dict(sorted(multi_labels.items())),
+        "same_lemma_negatives": same_lemma_negatives,
         "provisional": bool(reasons),
         "reasons": reasons,
         "same_total": same_total,
@@ -730,6 +809,7 @@ def analyze(
     report.update(
         {
             "selected": selected,
+            "published": selected is not None and selected.cascade_holds,
             "curve": [
                 at_threshold(asked=asked, t3=t3, same_total=same_total, threshold=p)
                 for p in points
@@ -780,13 +860,14 @@ def markdown(
         f"### Calibration run, {date.today().isoformat()}",
         "",
         f"- Question version `{RECOGNITION_QUESTION_VERSION}`; TypeSafe direct "
-        f"route, release `{report['release']}`; served model: `{report['served_model']}` "
-        f"({report['served_as_requested']} of {report['rows']} rows name exactly the "
-        "requested wire id).",
+        f"route, release `{report['release']}` asked as `{report['requested_model']}`; "
+        f"every one of the {report['rows']} answers came from the provider-reported "
+        f"build `{report['provider_model']}`.",
         f"- Fixture SHA-256 `{fixture_sha256}`; answers SHA-256 `{answers_sha256}`.",
         f"- Labels: {report['labels']}. Routing of labelled cases: {report['routing']}.",
         f"- Labelled T4-reaching cases: {report['quotas']} (quotas {QUOTAS}); "
-        f"invalid answers: {report['invalid']}.",
+        f"same-lemma negative canaries measured at T4: "
+        f"{report['same_lemma_negatives']}; invalid answers: {report['invalid']}.",
     ]
     if report["provisional"]:
         lines += ["", "**Provisional.** No threshold is published:", ""]
@@ -801,9 +882,10 @@ def markdown(
             "false match. D167 does not ship on this record."
         )
     else:
+        bold = "**" if report["published"] else ""
         lines.append(
-            f"**`t4_match_accept` = `{selected.threshold!r}`**: {selected.correct} of "
-            f"{selected.committed} committed T4 matches correct, Wilson 95 % lower "
+            f"{bold}`t4_match_accept` = `{selected.threshold!r}`{bold}: "
+            f"{selected.correct} of {selected.committed} committed T4 matches correct, Wilson 95 % lower "
             f"bound {selected.lower_bound:.4f}, {selected.canary_false} hard-canary "
             f"false matches; T4 recall {selected.t4_recall:.2%}. Whole cascade (T3 "
             f"accepts and T4 matches): {selected.pooled_correct} of "
@@ -812,6 +894,13 @@ def markdown(
             f"{selected.pooled_canary_false} canary false merges; recognition recall "
             f"{selected.recognition_recall:.2%} of {report['same_total']} `same` cases."
         )
+        if not report["published"]:
+            lines += [
+                "",
+                "**The whole cascade fails at this threshold** (pooled precision "
+                f"floor {PRECISION_FLOOR:.0%}, zero canary false merges), so it is "
+                "not published. D167 does not ship on this record.",
+            ]
     lines += [
         "",
         "| `t4_match_accept` | T4 committed | Correct | Wilson 95 % LB | Canary false "
@@ -835,7 +924,7 @@ def markdown(
         )
     lines += ["", f"Choices by label: {report['choices']}."]
     if report["false_matches"]:
-        lines += ["", "Wrong committed choices (any probability):", ""]
+        lines += ["", "Wrong candidate choices before thresholding:", ""]
         lines += [
             f"- `{item['pair_id']}` ({item['label']}, canary {item['canary']}): "
             f"p = {item['probability']}"

@@ -10,12 +10,13 @@ It is stored in the labelled-fixture format of D166 slice 5 (``pair_id``,
 Real cases reuse the real LoCoMo entity records already in the D166 fixture
 (``candidates.jsonl.gz``), so no store is restored:
 
-- ``real_root`` (expected ``same``): one source claim of a real root as the
-  mention, and the root's facts sourced from its other claims as the one
-  candidate;
-- ``real_pair`` (expected ``different``): a source claim of one record of a
-  nominated real pair that D166 labelled ``different``, against the other
-  record's facts sourced from other claims as the one candidate.
+- ``real_root`` (expected ``same``): the latest source claim naming a real
+  root as the mention, and the root's facts sourced from earlier documents as
+  the one candidate;
+- ``real_pair`` (expected ``different``): the latest source claim naming one
+  record of a nominated real pair that D166 labelled ``different``, against
+  the other record's facts sourced from earlier documents as the one
+  candidate.
 
 Their labels come from the labelling procedure (two Claude labellers, an
 adjudicator for disagreements, and GPT-6.2 sol as cross-check), because a
@@ -212,12 +213,15 @@ SOURCED_FACTS = 3
 
 
 def _evidence(
-    *, record: Mapping[str, Any], excluding: str
+    *, record: Mapping[str, Any], claim_source: Mapping[str, Any]
 ) -> tuple[list[str], list[Mapping[str, Any]]] | None:
-    """The record's facts whose source is known and is not the claim ``excluding``.
+    """The record's facts sourced from documents dated before the claim's.
 
-    In production the mention's own claim has not yet given its candidate any
-    fact, so a fact sourced from it would let the claim vouch for itself.
+    In production a candidate holds only facts from documents ingested before
+    the mention's: a fact from the claim's own document (a different claim of
+    the same page included) or from a later one would let the case show
+    evidence production could not have. Each LoCoMo session is one document
+    with its own date, so an earlier date is an earlier, separate document.
     Only facts with a known source are kept; ``None`` when the record's facts
     and sources do not line up as D166 renders them.
     """
@@ -227,18 +231,20 @@ def _evidence(
     kept = [
         (fact, source)
         for fact, source in zip(facts, sources, strict=False)
-        if source["claim"] != excluding
+        if source["document"] != claim_source["document"]
+        and source["date"] < claim_source["date"]
     ]
     return [fact for fact, _ in kept], [source for _, source in kept]
 
 
-def _mention_from(
-    *, record: Mapping[str, Any], rng: Random
-) -> tuple[str, Mapping[str, Any]] | None:
-    """A source claim of the record and the record's name it mentions."""
-    sources = list(record["sources"])
-    rng.shuffle(sources)
-    for source in sources:
+def _mention_from(*, record: Mapping[str, Any]) -> tuple[str, Mapping[str, Any]] | None:
+    """The record's latest source claim naming it, and the name it uses.
+
+    The latest claim arrives after the most of the record's other evidence,
+    as a mention of a known referent does in production (``_evidence``).
+    """
+    sources = sorted(record["sources"], key=lambda source: source["date"])
+    for source in reversed(sources):
         names = sorted(
             (
                 name
@@ -262,13 +268,13 @@ def real_cases(*, d166: Sequence[Mapping[str, Any]]) -> list[dict[str, Any]]:
     """Recognition cases built from the D166 fixture's real records.
 
     ``real_root``: every distinct real root (a record of a real nominated
-    pair) with a source claim naming it gives one case, the claim against
-    the root's sourced facts from other claims. ``real_pair``: every real
-    pair D166 labelled ``different`` gives one case, a source claim of one
-    record (chosen deterministically) against the other record's sourced
-    facts from other claims. A candidate never keeps a fact sourced from the
-    mention's own claim, or one whose source is unknown (``_evidence``). Cases
-    with no such fact, or that blocking would not show, are dropped.
+    pair) with a source claim naming it gives one case, its latest such claim
+    against the root's facts sourced from earlier documents. ``real_pair``:
+    every real pair D166 labelled ``different`` gives one case, the latest
+    claim naming one record (the side chosen deterministically) against the
+    other record's facts sourced from earlier documents. A candidate keeps only facts whose known
+    source is a document dated before the claim's (``_evidence``). Cases with
+    no such fact, or that blocking would not show, are dropped.
     """
     records: list[dict[str, Any]] = []
     roots: dict[str, tuple[str, Mapping[str, Any]]] = {}
@@ -286,11 +292,11 @@ def real_cases(*, d166: Sequence[Mapping[str, Any]]) -> list[dict[str, Any]]:
         sides.append((high, state["entity_b"], state["entity_a"]))
         rng.shuffle(sides)
         for root_id, mentioned, other in sides:
-            found = _mention_from(record=mentioned, rng=rng)
+            found = _mention_from(record=mentioned)
             if found is None:
                 continue
             name, source = found
-            evidence = _evidence(record=other, excluding=source["claim"])
+            evidence = _evidence(record=other, claim_source=source)
             if evidence is None or not evidence[0]:
                 continue
             other_id = high if root_id == low else low
@@ -324,12 +330,11 @@ def real_cases(*, d166: Sequence[Mapping[str, Any]]) -> list[dict[str, Any]]:
                 records.append(built)
                 break
     for root_key, (store, root) in sorted(roots.items()):
-        rng = Random(f"d167-calibration:real_root:{root_key}")
-        found = _mention_from(record=root, rng=rng)
+        found = _mention_from(record=root)
         if found is None:
             continue
         name, source = found
-        evidence = _evidence(record=root, excluding=source["claim"])
+        evidence = _evidence(record=root, claim_source=source)
         if evidence is None or not evidence[0]:
             continue
         derived = f"real_root:{root_key}"

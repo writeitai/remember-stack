@@ -3,6 +3,7 @@
 from collections import Counter
 from collections.abc import Mapping
 from collections.abc import Sequence
+import hashlib
 import json
 import math
 from pathlib import Path
@@ -119,9 +120,31 @@ def test_the_suite_gates_a_numbered_false_merge() -> None:
         global_counts=clean,
         same_lemma_negative_counts={"tp": 0, "fp": 0, "fn": 0, "tn": 1},
         numbered_negative_counts={"tp": 0, "fp": 1, "fn": 0, "tn": 0},
+        served_models={"typesafe/jev-1.14.0"},
+        t4_model="jev-1.14.0",
     )
     assert guards["numbered_false_merge_free"] is False
     assert guards["t0_false_merge_free"] is True
+    assert guards["served_as_requested"] is True
+
+
+def test_the_suite_gates_answers_from_another_build() -> None:
+    clean = {"tp": 1, "fp": 0, "fn": 0, "tn": 1}
+
+    def served(models: set[str], t4_model: str = "jev-1.14.0") -> bool:
+        return _gate_guards(
+            global_counts=clean,
+            same_lemma_negative_counts=clean,
+            numbered_negative_counts=clean,
+            served_models=models,
+            t4_model=t4_model,
+        )["served_as_requested"]
+
+    assert served(set()) and served({"typesafe/jev-1.14.0-20261014"})
+    assert served({"typesafe/jev-1.14-20261014"}, t4_model="typesafe/jev-1.14")
+    assert not served({"typesafe/jev-1.14-20261014"})
+    assert not served({"typesafe/jev-1.15.0"})
+    assert not served({"typesafe/jev-1.14.0", "typesafe/jev-1.14.0-20261014"})
 
 
 def test_a_mention_must_occur_in_its_claim() -> None:
@@ -449,28 +472,45 @@ def test_the_cascade_pools_t3_accepts_and_counts_their_canaries() -> None:
     assert point.pooled_canary_false == 1 and point.recognition_recall == 0.75
 
 
-def test_a_t3_canary_false_merge_blocks_every_threshold() -> None:
+def test_a_t3_canary_false_merge_fails_the_cascade_not_the_t4_selection() -> None:
     asked = _asked(label="same", choice="C1", p=0.95, n=200)
     t3 = [{"label": "different", "correct": None, "canary": True, "candidates": []}]
-    assert (
-        recognition.select_t4_match_accept(asked=asked, t3=t3, same_total=200) is None
-    )
+    found = recognition.select_t4_match_accept(asked=asked, t3=t3, same_total=200)
+    assert found is not None and found.threshold == 0.95
+    assert found.pooled_canary_false == 1 and found.cascade_holds is False
 
 
-def test_the_pooled_precision_floor_blocks_every_threshold() -> None:
+def test_the_pooled_precision_floor_fails_the_cascade_at_the_t4_selection() -> None:
     asked = _asked(label="same", choice="C1", p=0.95, n=200)
     wrong = {"label": "different", "correct": None, "canary": False, "candidates": []}
-    point = recognition.at_threshold(
-        asked=asked, t3=[wrong] * 30, same_total=200, threshold=0.95
+    found = recognition.select_t4_match_accept(
+        asked=asked, t3=[wrong] * 30, same_total=200
     )
     # T4 alone qualifies; the cascade is 200 of 230
-    assert point.lower_bound >= 0.97 and point.canary_false == 0
-    assert point.pooled_precision == pytest.approx(200 / 230)
-    assert point.qualifies is False
-    assert (
-        recognition.select_t4_match_accept(asked=asked, t3=[wrong] * 30, same_total=200)
-        is None
+    assert found is not None and found.threshold == 0.95 and found.qualifies
+    assert found.pooled_precision == pytest.approx(200 / 230)
+    assert found.cascade_holds is False
+
+
+def test_t3_errors_never_raise_the_t4_cutoff() -> None:
+    """Sol round 2: T4 alone qualifies at 0.70; there, 22 T3 errors put the
+    cascade at 200 of 223 (89.69 %). Raising the cutoff past the T4 error
+    would give 200 of 222 (90.09 %), a pass §3.4 does not allow."""
+    asked = [
+        *_asked(label="same", choice="C1", p=0.95, n=200),
+        *_asked(label="different", choice="C1", p=0.7),
+    ]
+    wrong = {"label": "different", "correct": None, "canary": False, "candidates": []}
+    found = recognition.select_t4_match_accept(
+        asked=asked, t3=[wrong] * 22, same_total=200
     )
+    assert found is not None and found.threshold == 0.7 and found.qualifies
+    assert found.pooled_precision == pytest.approx(200 / 223)
+    assert found.cascade_holds is False
+    above = recognition.at_threshold(
+        asked=asked, t3=[wrong] * 22, same_total=200, threshold=0.71
+    )
+    assert above.cascade_holds  # the cutoff a pooled selector would have picked
 
 
 # --- analysis ---------------------------------------------------------------------
@@ -513,6 +553,8 @@ def _rows(
                 "pair_id": record["pair_id"],
                 "state_sha256": state_sha256(record["state"]),
                 "release": RELEASE,
+                "route": "typesafe",
+                "requested_model": "jev-1.14.0",
                 "question_version": RECOGNITION_QUESTION_VERSION,
                 "served_model": "typesafe/jev-1.14.0",
                 "provider_model": "jev-1.14.0",
@@ -557,7 +599,9 @@ def test_analyze_selects_and_publishes_once_the_quotas_hold(
     fixture = _fixture()
     report = _analyze(fixture, _rows(fixture, NEW, 0.8))
     assert report["provisional"] is False and report["selected"] is None
-    assert report["served_model"] == "typesafe/jev-1.14.0"
+    assert report["published"] is False
+    assert report["provider_model"] == "jev-1.14.0"
+    assert report["same_lemma_negatives"] == 3
     assert report["multi_labels"] == {"different": 1, "same": 1}
     text = recognition.markdown(report=report, fixture_sha256="f", answers_sha256="a")
     assert "No threshold qualifies" in text and "| `0.9` |" in text
@@ -587,11 +631,33 @@ def test_analyze_refuses_answers_it_cannot_trust() -> None:
         ([rows[0], rows[0]], "more than once"),
         ([{**rows[0], "state_sha256": "0" * 64}], "another state"),
         ([{**rows[0], "question_version": "old"}], "question"),
-        ([rows[0], {**rows[1], "served_model": "typesafe/jev-1.15.0"}], "several"),
-        ([{**rows[0], "served_model": "typesafe/jev-1.15.0"}], "pinned release"),
         ([{**rows[0], "release": "jev-1.15"}], "not the pinned"),
+        ([{**rows[0], "route": "openrouter"}], "did not ask"),
+        ([{**rows[0], "requested_model": "jev-1.14.1"}], "did not ask"),
         ([{**rows[0], "provider_model": None}], "did not report"),
-        ([{**rows[0], "provider_model": "jev-1.15.0"}], "did not report"),
+        ([{**rows[0], "provider_model": "typesafe/jev-1.14-20261014"}], "not report"),
+        (
+            [
+                {
+                    **rows[0],
+                    "provider_model": "jev-1.15.0",
+                    "served_model": "typesafe/jev-1.15.0",
+                }
+            ],
+            "did not report",
+        ),
+        ([{**rows[0], "served_model": "typesafe/jev-1.14.0-20261014"}], "usage"),
+        (
+            [
+                rows[0],
+                {
+                    **rows[1],
+                    "provider_model": "jev-1.14.0-20261014",
+                    "served_model": "typesafe/jev-1.14.0-20261014",
+                },
+            ],
+            "several builds",
+        ),
     ]:
         with pytest.raises(RecognitionRefusedError, match=message):
             _analyze(fixture, bad)
@@ -705,23 +771,98 @@ def test_checked_in_fixture_is_current_labelled_and_meets_the_quotas() -> None:
     assert synthetic == {}
 
 
+ANSWERS = FIXTURE.with_name("recognition-answers-2026-12-06.jsonl.gz")
+RECORD = FIXTURE.parents[1] / "d167.md"
+
+
+def test_checked_in_real_cases_hold_only_evidence_from_earlier_documents() -> None:
+    real = [r for r in read_jsonl(path=FIXTURE) if r["source"]["kind"] == "store"]
+    assert real
+    for record in real:
+        claim = record["context"]["claim_source"]
+        for sources in record["context"]["candidate_sources"].values():
+            assert sources
+            for source in sources:
+                assert source["document"] != claim["document"]
+                assert source["date"] < claim["date"]
+
+
 def test_checked_in_answers_reproduce_the_recorded_threshold() -> None:
-    """``benchmarks/d167.md``: the record's numbers come from these two files."""
+    """``benchmarks/d167.md``: the record's numbers come from these two files,
+    whose SHA-256 digests (of the files as checked in) it names."""
+    record = RECORD.read_text(encoding="utf-8")
+    for path in (FIXTURE, ANSWERS):
+        assert hashlib.sha256(path.read_bytes()).hexdigest() in record
     report = recognition.analyze(
-        fixture=read_jsonl(path=FIXTURE),
-        rows=read_jsonl(
-            path=FIXTURE.with_name("recognition-answers-2026-12-06.jsonl.gz")
-        ),
-        release=RELEASE,
+        fixture=read_jsonl(path=FIXTURE), rows=read_jsonl(path=ANSWERS), release=RELEASE
     )
     assert report["provisional"] is False and report["invalid"] == 0
-    assert report["served_model"] == "typesafe/jev-1.14.0"
+    assert report["provider_model"] == "jev-1.14.0"
     selected = report["selected"]
-    assert selected is not None and selected.threshold == 0.5
+    assert selected is not None and selected.threshold == 0.52
     assert (selected.committed, selected.correct, selected.canary_false) == (
-        155,
-        155,
+        148,
+        148,
         0,
     )
     assert selected.lower_bound >= recognition.MATCH_PRECISION_FLOOR
-    assert selected.qualifies and selected.pooled_canary_false == 0
+    assert selected.qualifies and selected.cascade_holds and report["published"]
+    assert (selected.pooled_committed, selected.pooled_correct) == (173, 172)
+    assert "`t4_match_accept` = `0.52`" in record
+
+
+def test_without_a_same_lemma_negative_canary_nothing_is_published() -> None:
+    fixture = read_jsonl(path=FIXTURE)
+    canaries = {
+        str(r["pair_id"])
+        for r in fixture
+        if r["label"] == "different"
+        and any(c["blocking_tier"] == "T0" for c in r["candidates"])
+    }
+    assert canaries
+    report = recognition.analyze(
+        fixture=[r for r in fixture if r["pair_id"] not in canaries],
+        rows=[
+            row for row in read_jsonl(path=ANSWERS) if row["pair_id"] not in canaries
+        ],
+        release=RELEASE,
+    )
+    assert report["provisional"] is True and "selected" not in report
+    assert "no same-lemma (T0) negative canary was measured at T4" in report["reasons"]
+
+
+def test_labels_must_follow_from_the_embedded_votes() -> None:
+    fixture = read_jsonl(path=FIXTURE)
+    rows = read_jsonl(path=ANSWERS)
+    index, real = next(
+        (i, r)
+        for i, r in enumerate(fixture)
+        if r["source"]["kind"] == "store" and r["label"] == "different"
+    )
+    synthetic = next(
+        i for i, r in enumerate(fixture) if r["source"]["kind"] == "synthetic"
+    )
+    moved_source = {
+        **real["context"]["claim_source"],
+        "claim": real["context"]["claim_source"]["claim"] + " Edited.",
+    }
+    tampered = [
+        ({**real, "label": "same"}, "votes give"),
+        (
+            {**real, "context": {**real["context"], "claim_source": moved_source}},
+            "merge",
+        ),
+        ({**real, "labels": [*real["labels"], real["labels"][-1]]}, "more votes"),
+    ]
+    for changed, message in tampered:
+        with pytest.raises(RecognitionRefusedError, match=message):
+            recognition.analyze(
+                fixture=[*fixture[:index], changed, *fixture[index + 1 :]],
+                rows=rows,
+                release=RELEASE,
+            )
+    flipped = {**fixture[synthetic], "label": "different"}
+    with pytest.raises(RecognitionRefusedError, match="votes give"):
+        recognition.check_labels(
+            fixture=[*fixture[:synthetic], flipped, *fixture[synthetic + 1 :]]
+        )
