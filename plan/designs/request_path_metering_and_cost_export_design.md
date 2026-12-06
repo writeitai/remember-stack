@@ -8,6 +8,12 @@
 > grant, and stores one signed key in credential file version 2. What stays binding
 > from D92 is restated in §6 below. Metering and export (D91) are unchanged.
 
+> **D168 amendment (2026-12-01).** A receipt recorded while the request holds a
+> database session (a retrieval snapshot, the SQL sandbox's transaction) is
+> written in its own short transaction **after** that session is released, not
+> beside it (§4.1, step 0). Everything else in §4 and the export contract is
+> unchanged.
+
 > **Binding D98 amendment (2026-08-27).** Public Cypher and Cypher explain are
 > deleted surfaces. They therefore produce neither request paths nor permanent
 > zero-cost rows. Plain SQL explain remains zero-provider-call; typed live-graph
@@ -272,6 +278,51 @@ illegal). Do not reconstruct outcome from `tier` string matching.
 
 Persist algorithm:
 
+0. **Wait until the request holds no database session.** Interactive reads
+   make their provider call inside the session they already hold: a query
+   embedding is computed inside the operation's read-only retrieval snapshot
+   (D142 §8.2 fixes the snapshot's instant before the provider call), and the
+   SQL sandbox embeds inside its own query-role transaction. Writing the
+   receipt at that moment needs a second session while the first is still
+   held. When a host gives each database a small, fixed number of sessions
+   (the managed cloud's PgBouncer allows ten per Project), requests that each
+   hold one session and wait for another can use up the budget and stall until
+   the pooler gives up. Example: ten concurrent semantic searches each hold
+   their snapshot; each finishes its embedding and asks for a session to write
+   its receipt; none is free, and none of the snapshots can end.
+
+   So every session holder (the bounded retrieval pool's connections, which
+   carry every snapshot, and the sandbox's transaction) wraps its session in
+   `receipts_after_release()`. A receipt recorded inside it is prepared at
+   once (`cost_id`, request scope, call site, ordinal and usage are fixed at
+   the provider call) and kept in a buffer shared by nested holders and the
+   request's inherited thread contexts. When the outermost holder has
+   released its session, the buffer is written, receipt by receipt, with
+   steps 1–5 below. A receipt recorded after that release (a thread that
+   outlived its holder) is written at once. A request that holds no session
+   writes each receipt at once, as before. The receipt is never written on
+   the held session itself: a snapshot is read-only, and its transaction can
+   be rolled back after the call.
+
+   The same rule covers the operation's other reads. Inside an operation,
+   the layer gate (D143 §7.2) and the archived-document marks (D159) read
+   the operation's snapshot instead of opening another session, and the
+   facts operation checks its layer before it opens its snapshot. So an
+   interactive retrieval read holds one spine session at a time. The SQL
+   sandbox is the one read that holds two by contract: its query-role
+   transaction and the P1 snapshot that imports it (D142 §8.2). Its receipts
+   are written after both have closed.
+
+   Failure semantics stay those of steps 4–5: every buffered receipt is
+   attempted; if any could be neither written nor marked lost, the release
+   raises `SurfaceCostUnrecordedError` (HTTP 503), also when the read itself
+   failed after paying for the call. The cost of waiting is a later
+   `occurred_at` (the insert time, still bounded by the export rules of §5.2)
+   and, if the process dies between the provider call and the release, a lost
+   receipt with no `persist_failures` signal. That window already existed
+   between the call and the immediate write; it now spans the rest of the
+   read, which the operation's database deadline bounds.
+
 1. Open a **dedicated short transaction** on the **same spine engine**
    the export listener reads. Do **not** piggy-back the query’s
    sandbox/query-role connection or a long-held interactive transaction.
@@ -313,7 +364,10 @@ deployment, embedding model, dimensions and exact input text. Claims, chunks,
 facts and coverage probes reuse one successful vector for that key. Only an
 actual provider call produces a receipt, attributed to its first call site;
 a cache hit creates neither a second charge nor a synthetic receipt. Provider
-or receipt failures do not populate the cache. Nested scopes reuse this work;
+or receipt failures do not populate the cache. A receipt held for a session's
+release (§4.1, step 0) has not failed yet when its vector is cached; if it then
+cannot be recorded, the release fails the whole request, so the vector serves
+no answer the request returns. Nested scopes reuse this work;
 the outer scope resets in `finally`, releasing vectors and query text. There
 is no cross-request or persistent query cache.
 
@@ -667,6 +721,7 @@ The parts of the original D92 contract that remain binding:
 | Failure | Behaviour |
 | --- | --- |
 | Provider embed succeeds, meter insert fails, counter succeeds | Query succeeds; `persist_failures++`; log `surface_cost_record_failed` |
+| Provider call made while a session is held | Receipt written after the outermost holder releases its session (§4.1, step 0); its failure then follows the two rows around this one |
 | Insert **and** counter fail | `SurfaceCostUnrecordedError` → HTTP 503 `surface_cost_unrecorded` |
 | Provider billed then failed validation | Row with `outcome=provider_error`; original error propagates |
 | Provider success without usage | `ProviderAccountingError`; no row; query fails |
@@ -689,6 +744,17 @@ The parts of the original D92 contract that remain binding:
   `request_id`.
 - Force insert **and** `persist_failures` upsert to fail → query
   raises `SurfaceCostUnrecordedError` / HTTP 503.
+- With every engine a one-session pool, semantic and BM25 search, nomination,
+  observation lookup, resolve, the three context operations and the graph reads
+  answer without a `boundary`, each embedding read makes its provider call, and
+  every provider call has its receipt (`test_read_session_budget_pg.py`). A SQL
+  sandbox SRF's receipt is written after the sandbox's connection has closed
+  (`test_query_sandbox_batch_c.py`). A semantic search's receipt is written
+  only after its snapshot is released. Held receipts: nested holders write
+  once at the outermost release; a receipt after the release is written at
+  once; every held receipt is attempted before an unrecordable one fails the
+  request; a failing read still writes its receipts
+  (`test_held_receipts.py`).
 - `examples.multi_hop_context` through SQL execute writes no model-cost rows and
   carries the sandbox `request_id` through its ordinary query audit record.
 - Empty page → `NC1`; insert; wait `> safety_lag`; poll `NC1` still
