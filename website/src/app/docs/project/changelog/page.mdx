@@ -24,6 +24,34 @@ release. What it serves is on
 
 </Cloud>
 
+## 0.22.20 (December 2026)
+
+**No `503` after an ingest commits (D165).** E0 no longer deletes objects
+during a request, so a committed ingest always answers with its receipt. A
+`503 object_store_unavailable` from an ingest now means no version was
+committed, and retrying is safe. A byte ingest writes its original only when
+no live copy of the content is already stored. When registration finds an
+original redundant, or a refusal leaves one behind, the engine records a
+durable `discard_object` work item. The `llm` worker class deletes it,
+however long the object store is unavailable. If the store refuses the delete
+for good (a missing `DeleteObjectVersion` permission, for example), the item
+is dead-lettered from its third attempt with one `worker_item_failed` ERROR.
+`remember ops replay` retries it once the store is fixed. A forget also
+removes the bytes of matching discard items, so refused uploads leave no
+forgotten bytes. `StoredObjectRefusedError.raw_object_deleted` is now `True`
+when the engine has committed the discard item.
+
+**Action needed (custom worker deployments).** Workers must serve the new
+unlaned `discard_object` stage. The built-in `llm` worker class serves it. In a
+rolling upgrade, replace 0.22.19 processes promptly after the migration: they
+do not know discard items, and a 0.22.19 `remember ops inspect` can fail on the
+new stage label until its process is replaced.
+
+**Action needed (native storage capture operators).** Pause new captures and
+drain in-flight captures before migration `p9_68_0089`. Install the matching
+guard and catalog helpers and register the regenerated capture profile before
+resuming.
+
 ## 0.22.19 (December 2026)
 
 **Read cost receipts.** Interactive reads release their database session
