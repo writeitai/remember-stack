@@ -694,14 +694,16 @@ def test_recognition_asks_the_primary_jev_route_whatever_the_fact_engine(
     monkeypatch: pytest.MonkeyPatch, engine: str, route: str, wire_model: str
 ) -> None:
     """D167 §3.2: T4 is one Jev Choice on the primary client under the pinned
-    release's wire id, and readiness reports the recognition bindings."""
+    release's wire id, never the fact engine's backup, and readiness reports
+    the recognition bindings."""
     from rememberstack.adapters.typesafe import TypeSafeSystemOneClient
     from rememberstack.model import PipelineStage
     from rememberstack.model import T4_MATCH_ACCEPT
     from rememberstack.spine import RESOLVER_VERSION
 
     monkeypatch.setenv("REMEMBERSTACK_FACT_ADJUDICATION_ENGINE", engine)
-    monkeypatch.setenv("REMEMBERSTACK_TYPESAFE_BACKUP", "none")
+    monkeypatch.setenv("REMEMBERSTACK_TYPESAFE_BACKUP", "openai_decisions")
+    monkeypatch.setenv("REMEMBERSTACK_OPENAI_DECISIONS_API_KEY", "native-key")
     monkeypatch.setenv("REMEMBERSTACK_TYPESAFE_ROUTE", route)
     monkeypatch.setenv("REMEMBERSTACK_TYPESAFE_API_KEY", "direct-key")
     profile = _bare_profile()
@@ -716,6 +718,10 @@ def test_recognition_asks_the_primary_jev_route_whatever_the_fact_engine(
     assert bindings["resolver_version"] == RESOLVER_VERSION
     assert bindings["t4_match_accept"] == str(T4_MATCH_ACCEPT)
     assert bindings.get("systemone_route") == (None if route == "typesafe" else route)
+    # the backup serves fact adjudication only (§11)
+    assert bindings.get("systemone_backup") == (
+        "openai_decisions" if engine == "jev" else "none"
+    )
 
 
 class _VerifiedRoute:

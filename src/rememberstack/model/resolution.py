@@ -140,5 +140,5 @@ class RecognitionJevRefusedError(ProviderCallError):
     def __init__(
         self, message: str, *, usage: ProviderCallUsage | None, status_code: int | None
     ) -> None:
-        """Keep the original call's usage and HTTP status."""
+        """Keep the HTTP status, and the call's usage when nothing metered it."""
         super().__init__(message, usage=usage, status_code=status_code)

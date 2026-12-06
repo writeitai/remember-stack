@@ -145,3 +145,10 @@ def test_request_refusals_are_non_retryable_and_metered(status: int) -> None:
     assert error.code == "recognition_jev_refused"
     assert error.usage is None
     assert meter.records == [("resolve:t4:jev:failure", "T4_small", "provider_error")]
+    unmetered = _classified_jev_failure(
+        error=ProviderCallError("failed", usage=_USAGE, status_code=status),
+        meter=None,
+        receipt_key="resolve:t4:jev",
+    )
+    assert isinstance(unmetered, RecognitionJevRefusedError)
+    assert unmetered.usage == _USAGE  # nothing metered it, so the error keeps it
