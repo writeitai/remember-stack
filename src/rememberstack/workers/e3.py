@@ -53,6 +53,8 @@ from rememberstack.spine.fact_adjudication import OBSERVATION_APPLICATION_VERSIO
 from rememberstack.spine.fact_adjudication import RELATION_APPLICATION_VERSION
 from rememberstack.spine.fact_catalog import FactCatalog
 from rememberstack.spine.fact_catalog import OTHER_PREDICATE_GRAMMAR
+from rememberstack.spine.provider_cost import operator_provider_work
+from rememberstack.spine.provider_cost import require_current_provider_quote
 from rememberstack.spine.resolver import CascadeResolver
 from rememberstack.spine.supersession import SupersessionAdjudicator
 from rememberstack.workers.base import ClaimNormalizeBarrier
@@ -641,15 +643,17 @@ class AdjudicateObservationsHandler:
             lane=work.lane or ProcessingLane.STEADY,
         )
         profile_call_key = f"profile:observation_flush:{entity_id}"
-        _run_profile_refresh(
-            action=lambda: self._profile_refresher.refresh_many(
-                deployment_id=work.deployment_id,
-                entity_ids=(entity_id,),
-                meter=meter,
+        with operator_provider_work():
+            _run_profile_refresh(
+                action=lambda: self._profile_refresher.refresh_many(
+                    deployment_id=work.deployment_id,
+                    entity_ids=(entity_id,),
+                    meter=meter,
+                    call_key=profile_call_key,
+                ),
                 call_key=profile_call_key,
-            ),
-            call_key=profile_call_key,
-        )
+            )
+        require_current_provider_quote()
         raw_doc_id = unit.get("doc_id")
         doc_id = UUID(str(raw_doc_id)) if raw_doc_id is not None else None
         membership_hash = unit.get("content_hash")
@@ -747,16 +751,17 @@ class AdjudicateSupersessionHandler:
         affected_relation_ids = set(stable_relation_ids)
         stable_affected_ids = tuple(sorted(affected_relation_ids, key=str))
         profile_call_key = f"profile:supersession:{work.target_id}"
-        _run_profile_refresh(
-            action=lambda: self._profile_refresher.refresh_for_facts(
-                deployment_id=work.deployment_id,
-                relation_ids=stable_affected_ids,
-                observation_ids=(),
-                meter=meter,
+        with operator_provider_work():
+            _run_profile_refresh(
+                action=lambda: self._profile_refresher.refresh_for_facts(
+                    deployment_id=work.deployment_id,
+                    relation_ids=stable_affected_ids,
+                    observation_ids=(),
+                    meter=meter,
+                    call_key=profile_call_key,
+                ),
                 call_key=profile_call_key,
-            ),
-            call_key=profile_call_key,
-        )
+            )
         version_id = payload.get("version_id")
         representation_id = payload.get("representation_id")
         if not isinstance(version_id, str) or not isinstance(representation_id, str):

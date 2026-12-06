@@ -407,6 +407,10 @@ A `failed` stage has a retry scheduled and can still succeed. A stage at
 With this option, a version with zero claims requires completed grounding
 before `normalize_relations` can report `succeeded`.
 
+Use `include_pending_quote=true` to include a
+[`pending_processing_quote`](/docs/reference/result-types#pendingprocessingquote)
+on each requested version that is parked with an unexpired processing quote.
+
 Capability `reason` values:
 
 | Capability | `reason` when ready | `reason` when not ready |
@@ -501,6 +505,7 @@ first.
 | `cursor` | query | string | no | | The `next_cursor` from the previous page. Opaque. |
 | `status` | query | `ingesting` \| `converting` \| `structuring` \| `ready` \| `failed` | no | | Filters on the newest version's status. |
 | `include_archived` | query | boolean | no | `false` | Also list [archived](#post-documentsdoc_idarchive) documents. |
+| `include_pending_quote` | query | boolean | no | `false` | Include an unexpired processing quote reference on `latest` when available. |
 
 Documents are ordered by when each was first seen, then by id. Re-ingesting a
 document does not move it: it is the same document, first seen when it was

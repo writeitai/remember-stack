@@ -504,8 +504,8 @@ is reachable from this machine only. To open it to others, see
 - **curl**: use curl 7.87 or later for the upload examples.
 
 The current release is
-[v0.22.14](https://github.com/writeitai/remember-stack/releases/tag/v0.22.14)
-([on PyPI](https://pypi.org/project/remember/0.22.14/)).
+[v0.22.18](https://github.com/writeitai/remember-stack/releases/tag/v0.22.18)
+([on PyPI](https://pypi.org/project/remember/0.22.18/)).
 
 ## 3. Point the client at your endpoint
 
@@ -9563,8 +9563,8 @@ Graviton, Ampere) runs them natively, without emulation:
 
 | Image | Used by |
 |---|---|
-| `ghcr.io/writeitai/remember-stack:0.22.14` | The API, the workers and `setup` |
-| `ghcr.io/writeitai/remember-stack-postgres:18-0.22.14` | PostgreSQL |
+| `ghcr.io/writeitai/remember-stack:0.22.18` | The API, the workers and `setup` |
+| `ghcr.io/writeitai/remember-stack-postgres:18-0.22.18` | PostgreSQL |
 
 Compose pulls both from GitHub Container Registry. It builds an image from
 source (`Dockerfile` or `Dockerfile.postgres`) only when the pull fails, or
@@ -9576,9 +9576,10 @@ published for both architectures.
 ## PostgreSQL 18
 
 RememberStack requires **PostgreSQL 18**, the sole supported server major.
-`Dockerfile.postgres` pins the official `18.6-trixie` image by digest. It is
-the newest minor and image satisfying the two-week minimum age at selection
-on 2026-11-14; 18.7 was released on 2026-11-12.
+`Dockerfile.postgres` pins the official Debian trixie base by immutable
+digest for both architectures. Each release selects the newest PostgreSQL
+18 minor and image that have been available for at least two weeks. See the
+[changelog](https://remember.dev/docs/project/changelog) for the version bundled in a release.
 
 Entity neighbourhoods and paths run live as ordinary SQL over the database
 that holds the facts. They need no separate graph store and no prerelease
@@ -9760,7 +9761,7 @@ that ship in the repository. Check [Requirements](https://remember.dev/docs/self
 ```bash
 git clone https://github.com/writeitai/remember-stack.git
 cd remember-stack
-git checkout v0.22.14
+git checkout v0.22.18
 cp .env.example .env
 printf 'REMEMBERSTACK_POSTGRES_PASSWORD=%s\nREMEMBERSTACK_MINIO_ACCESS_KEY=%s\nREMEMBERSTACK_MINIO_SECRET_KEY=%s\nREMEMBERSTACK_SELFHOST_DEPLOYMENT_ID=%s\n' \
   "$(openssl rand -hex 32)" "$(openssl rand -hex 12)" "$(openssl rand -hex 32)" \
@@ -9772,7 +9773,7 @@ credentials and the deployment id (a random UUID); `.env.example` ships
 none of them, and Compose refuses to start without them.
 
 Checking out a release tag keeps `compose.yaml` in step with the image tag
-it names (`ghcr.io/writeitai/remember-stack:0.22.14`). Each GitHub release
+it names (`ghcr.io/writeitai/remember-stack:0.22.18`). Each GitHub release
 also attaches `compose.yaml` and `.env.example`. GitHub renames the second
 one on download, so it appears as `default.env.example`.
 
@@ -12293,6 +12294,7 @@ The main places the engine logs:
 | The control plane rejects the meter's producer credential | `meter_receipt_unauthorized` | ERROR |
 | The control plane is unavailable; the receipt is retried | `meter_receipt_retry` | WARNING |
 | A receipt conflicts with the recorded one | `meter_measurement_quarantined` / `meter_receipt_conflict` | ERROR |
+| The control plane defers or refuses a closed provider cost receipt | `provider_cost_proof_retry` / `provider_cost_proof_rejected` | WARNING / ERROR |
 
 Forwarding is off by default: the engine sends nothing anywhere itself. To
 collect these records, attach a handler to the `rememberstack` logger, as
@@ -13168,7 +13170,7 @@ space, `memory_v1`, a fixed set of prepared, read-only views and functions.
 The engine validates every statement against the query space before running it.
 
 The machine-readable schema is attached to every GitHub release:
-[openapi.json](https://github.com/writeitai/remember-stack/releases/download/v0.22.14/openapi.json).
+[openapi.json](https://github.com/writeitai/remember-stack/releases/download/v0.22.18/openapi.json).
 
 ## Base URL
 
@@ -13916,6 +13918,10 @@ A `failed` stage has a retry scheduled and can still succeed. A stage at
 With this option, a version with zero claims requires completed grounding
 before `normalize_relations` can report `succeeded`.
 
+Use `include_pending_quote=true` to include a
+[`pending_processing_quote`](https://remember.dev/docs/reference/result-types#pendingprocessingquote)
+on each requested version that is parked with an unexpired processing quote.
+
 Capability `reason` values:
 
 | Capability | `reason` when ready | `reason` when not ready |
@@ -13998,6 +14004,7 @@ first.
 | `cursor` | query | string | no | | The `next_cursor` from the previous page. Opaque. |
 | `status` | query | `ingesting` \| `converting` \| `structuring` \| `ready` \| `failed` | no | | Filters on the newest version's status. |
 | `include_archived` | query | boolean | no | `false` | Also list [archived](#post-documentsdoc_idarchive) documents. |
+| `include_pending_quote` | query | boolean | no | `false` | Include an unexpired processing quote reference on `latest` when available. |
 
 Documents are ordered by when each was first seen, then by id. Re-ingesting a
 document does not move it: it is the same document, first seen when it was
@@ -19352,6 +19359,7 @@ The `require` object of `POST /readiness`. All four fields are required.
 | `version_id` | UUID | |
 | `ready` | boolean | Every stage is `succeeded` or `skipped` and finished. |
 | `stages` | array of [`PipelineStageReadiness`](#pipelinestagereadiness) | One per expected stage. |
+| `pending_processing_quote` | [`PendingProcessingQuote`](#pendingprocessingquote), optional | The exact version's pending quote. For HTTP, request `?include_pending_quote=true`. |
 
 ### PipelineStageReadiness
 
@@ -19411,10 +19419,23 @@ The `require` object of `POST /readiness`. All four fields are required.
 | `status` | string | `ingesting`, `converting`, `structuring`, `ready`, `failed`, `deleted`. |
 | `ingested_at` | date-time | |
 | `error` | string, nullable | Why it failed. |
+| `pending_processing_quote` | [`PendingProcessingQuote`](#pendingprocessingquote), optional | The latest version's pending quote. For HTTP, request `?include_pending_quote=true`. |
 
 A version `status` of `ready` means conversion and structuring are done. It
 does not mean claims and facts have been extracted; check
 [readiness](#pipelinereadinessreport) for that.
+
+### PendingProcessingQuote
+
+| Field | Type | Contents |
+|---|---|---|
+| `quote_id` | UUID | The quote issued for the enclosing `version_id`. |
+| `quote_digest` | string | SHA-256 digest of the frozen quote. |
+| `expires_at` | date-time | When the quote expires. |
+
+Use the reference with the billing service for the same project to retrieve
+the quoted terms. A reference only identifies the quote. Processing still
+requires explicit continuation and funding approval.
 
 ### DocumentSearchRequest
 
@@ -23214,7 +23235,7 @@ transport is never closed by the SDK.
 
 The complete schema-derived model and support-type vocabulary is:
 
-`AdjacentChunksRequest`, `AggregateBucket`, `AggregateReport`, `AsOfTemporalScope`, `AtTemporalScope`, `CapabilityReadiness`, `ChangeRecord`, `ChunkEvidenceResult`, `ClaimValidPrecision`, `CoMember`, `ConnectorCreate`, `ConnectorDescriptor`, `ContextBundleV2`, `Contradiction`, `CurrentTemporalScope`, `DeploymentBuildInfo`, `DeviceAuthorization`, `DiscoveryHit`, `DocumentArchive`, `DocumentPage`, `DocumentPeopleMatch`, `DocumentSearchFilters`, `DocumentSearchPage`, `DocumentSearchPerson`, `DocumentSearchRequest`, `DocumentSearchResult`, `DocumentStatusFilter`, `DocumentSummary`, `DocumentTagFilter`, `DocumentTags`, `DocumentTagsUpdate`, `DocumentUnarchive`, `DocumentVersionSummary`, `EntityCandidate`, `Envelope`, `EvidenceResult`, `EvidenceSpan`, `EvidenceTotal`, `FactEvidence`, `FactResult`, `FactSupport`, `Forget`, `ForgetList`, `Freshness`, `Grain`, `GraphEdge`, `GraphInvocation`, `GraphNode`, `GraphPath`, `HistoryTemporalScope`, `IdentityRegime`, `IngestedVersion`, `IssuedKey`, `IssuerMetadata`, `JsonValue`, `KFreshness`, `KeyClaims`, `Negative`, `NegativeKind`, `OverlapTemporalScope`, `PageRef`, `PendingRevocation`, `PendingRevocations`, `PipelineReadinessReport`, `PipelineStageReadiness`, `ProcessingLayer`, `ProcessingLayerStates`, `QueryErrorCode`, `QueryResult`, `RankedItem`, `ReadinessRequirements`, `ResolvedProject`, `ResultColumn`, `ResultLimits`, `SavedQuerySummary`, `ScanRow`, `SearchRequest`, `SemanticInvocation`, `SourceRecord`, `StoredCredentials`, `Tag`, `TagCreate`, `TagList`, `TagUpdate`, `TemporalMatch`, `TokenResponse`, `ToolDescriptor`, `TranscriptEntry`, `Truncation`, `Validity`, `VersionPipelineReadiness`.
+`AdjacentChunksRequest`, `AggregateBucket`, `AggregateReport`, `AsOfTemporalScope`, `AtTemporalScope`, `CapabilityReadiness`, `ChangeRecord`, `ChunkEvidenceResult`, `ClaimValidPrecision`, `CoMember`, `ConnectorCreate`, `ConnectorDescriptor`, `ContextBundleV2`, `Contradiction`, `CurrentTemporalScope`, `DeploymentBuildInfo`, `DeviceAuthorization`, `DiscoveryHit`, `DocumentArchive`, `DocumentPage`, `DocumentPeopleMatch`, `DocumentSearchFilters`, `DocumentSearchPage`, `DocumentSearchPerson`, `DocumentSearchRequest`, `DocumentSearchResult`, `DocumentStatusFilter`, `DocumentSummary`, `DocumentTagFilter`, `DocumentTags`, `DocumentTagsUpdate`, `DocumentUnarchive`, `DocumentVersionSummary`, `EntityCandidate`, `Envelope`, `EvidenceResult`, `EvidenceSpan`, `EvidenceTotal`, `FactEvidence`, `FactResult`, `FactSupport`, `Forget`, `ForgetList`, `Freshness`, `Grain`, `GraphEdge`, `GraphInvocation`, `GraphNode`, `GraphPath`, `HistoryTemporalScope`, `IdentityRegime`, `IngestedVersion`, `IssuedKey`, `IssuerMetadata`, `JsonValue`, `KFreshness`, `KeyClaims`, `Negative`, `NegativeKind`, `OverlapTemporalScope`, `PageRef`, `PendingProcessingQuote`, `PendingRevocation`, `PendingRevocations`, `PipelineReadinessReport`, `PipelineStageReadiness`, `ProcessingLayer`, `ProcessingLayerStates`, `QueryErrorCode`, `QueryResult`, `RankedItem`, `ReadinessRequirements`, `ResolvedProject`, `ResultColumn`, `ResultLimits`, `SavedQuerySummary`, `ScanRow`, `SearchRequest`, `SemanticInvocation`, `SourceRecord`, `StoredCredentials`, `Tag`, `TagCreate`, `TagList`, `TagUpdate`, `TemporalMatch`, `TokenResponse`, `ToolDescriptor`, `TranscriptEntry`, `Truncation`, `Validity`, `VersionPipelineReadiness`.
 Schema-owned public models have `Input` variants for inputs; connection and issuer
 types expose the SDK support contracts. CLI credential-response types are data
 contracts only and do not add login or key-writing operations to this package.
@@ -23502,7 +23523,7 @@ agents.
   before publication, use the [SDK tarball instructions](https://remember.dev/docs/reference/typescript-sdk#build-and-install)
   and run `npx @rememberdev/client --help` in the project where you installed it.
 - **Python 3.12 or later.** Run `uvx remember --help` to use the published
-  `remember` CLI (v0.22.14). To keep a `remember` executable on PATH, use
+  `remember` CLI (v0.22.18). To keep a `remember` executable on PATH, use
   `uv tool install remember` or `pip install remember`.
 
 The examples use the executable name `remember`. Substitute
@@ -26429,6 +26450,65 @@ published as `rememberstack`.
 
 The engine is pre-1.0. A minor version can change the API; changes that
 need action from you are marked **Action needed**.
+
+## 0.22.18 (December 2026)
+
+**Metered conversion by URL.** A managed deployment that converts in a
+separate service from pre-signed URLs can now produce v4 token measurements and
+provider-cost proofs (D170). The service returns the size and SHA-256 of every
+object it reads, and the worker fails the version if they differ from the
+upload. Each paid request (one Mistral OCR request per PDF) runs only against a
+durable slot the worker issued before calling the service. A request whose
+answer is lost stays unresolved, so the source gets no cost proof rather than a
+zero one. Custom conversion routes in a deployment with supplier tariffs must
+implement `rememberstack.core.VerifiedUrlConverter` (and
+`VerifiedUrlPageCounter` for PDF) or be the built-in card route; see the
+[managed metering guide](https://github.com/writeitai/remember-stack/blob/main/docs/development/d123-managed-metering.md#by-url-routes-verified-reads-and-provider-call-custody).
+
+**Mistral OCR cost evidence.** The OCR adapter now identifies each request by
+Mistral's `mistral-correlation-id` response header, which real answers carry,
+so managed PDF OCR slots resolve and their cost proofs close. It replaces
+`x-request-id`: an OCR endpoint or proxy that omits the correlation header, or
+returns a different `x-request-id`, leaves its cost slots unresolved and its
+sources without a cost proof. No migration.
+
+## 0.22.17 (December 2026)
+
+**Find the pending quote for an upload.** Managed deployments can return an
+exact version's pending quote ID, digest, and expiry in document and readiness
+polls. The Python and TypeScript CLIs can retrieve that quote with
+`remember projects quotes PROJECT_ID --quote-id QUOTE_ID`. Continuing processing
+still requires the explicit quote continuation step.
+
+**Action needed (native storage capture operators).** Pause new captures and
+drain in-flight captures before migration `p9_67_0088`. Install the matching
+guard and catalog helpers and register the regenerated capture profile before
+resuming.
+
+## 0.22.16 (December 2026)
+
+**Managed read cost evidence.** The opt-in spend lease producer sends the
+total provider cost alongside embedding cost and token counts on successful
+reads. The control-plane receiver can apply existing and successor rates
+from the same commit.
+
+## 0.22.15 (December 2026)
+
+**PostgreSQL 18.7.** The self-hosted database image uses the PostgreSQL 18.7
+base and rebuilds pg_textsearch against its matching server headers. When
+upgrading an existing cluster, review the upstream guidance for affected
+indexes and take a fresh full backup if you use PostgreSQL incremental
+backups. [PostgreSQL 18.7 migration notes](https://www.postgresql.org/docs/release/18.7/#RELEASE-18-7-MIGRATION).
+
+**Closed provider cost receipts for managed processing.** Opted-in managed
+workers record provider call costs against the continued quote and admitted
+source version. The engine can deliver a closed cost receipt once the ordinary
+v4 outcome has been acknowledged and the source's attributable calls have
+durable results.
+
+**Action needed (native storage capture operators).** Drain in-flight captures
+before migration `p9_66_0087`. Install the matching guard and catalog helpers
+and register the regenerated capture profile before starting new captures.
 
 ## 0.22.14 (December 2026)
 

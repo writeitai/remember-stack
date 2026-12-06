@@ -13,11 +13,21 @@ from pydantic import Field
 from pydantic_settings import BaseSettings
 from pydantic_settings import SettingsConfigDict
 
+from rememberstack.adapters.openrouter import explicit_unbilled_rejection
+from rememberstack.adapters.openrouter import has_wrapped_provider_charge
 from rememberstack.adapters.openrouter import OpenRouterSettings
+from rememberstack.adapters.provider_identity import native_provider_id
+from rememberstack.adapters.provider_identity import provider_accounting_json
+from rememberstack.adapters.provider_identity import provider_decimal
+from rememberstack.adapters.provider_identity import provider_json_integer
+from rememberstack.adapters.provider_identity import ProviderJsonFields
 from rememberstack.model import ProviderAccountingError
 from rememberstack.model import ProviderCallError
 from rememberstack.model import ProviderCallUsage
 from rememberstack.model import ProviderInvalidResponseError
+from rememberstack.model.provider_cost import issue_provider_call
+from rememberstack.model.provider_cost import IssuedProviderCall
+from rememberstack.model.provider_cost import ProviderCostEvidenceRejected
 from rememberstack.ports.systemone import SystemOnePort
 
 
@@ -189,6 +199,11 @@ class TypeSafeSystemOneClient(SystemOnePort):
             if delay > 0.0:
                 time.sleep(delay)
             started_at = time.monotonic()
+            call = issue_provider_call(
+                provider="openrouter" if reported_cost else "typesafe",
+                model=target_model,
+                unit=None if reported_cost else "input_token",
+            )
             try:
                 response = self._client.post(
                     url, headers=headers, json=payload, timeout=timeout
@@ -210,27 +225,65 @@ class TypeSafeSystemOneClient(SystemOnePort):
                     f"TypeSafe request failed after {len(retry_delays)} retries: {error}"
                 ) from error
 
-            if response.status_code in (429, 500, 502, 503, 504, 529):
+            transient_status = response.status_code in (429, 500, 502, 503, 504, 529)
+            retry_body: object = None
+            if transient_status:
                 try:
-                    rejected = response.json()
-                except ValueError:
-                    rejected = None
-                if isinstance(rejected, dict) and any(
-                    key in rejected for key in ("answers", "usage")
-                ):
-                    usage = _typesafe_usage(
-                        body=rejected,
-                        target_model=target_model,
-                        elapsed_s=time.monotonic() - started_at,
-                        reported_cost=reported_cost,
+                    retry_body = response.json(
+                        parse_int=provider_json_integer,
+                        object_pairs_hook=ProviderJsonFields,
                     )
-                    raise TypeSafeProviderError(
+                except ValueError:
+                    pass
+            accounting_body: object = retry_body
+            if call is not None:
+                try:
+                    accounting_body = provider_accounting_json(response)
+                except ValueError:
+                    accounting_body = None
+                if (
+                    reported_cost
+                    and isinstance(accounting_body, dict)
+                    and explicit_unbilled_rejection(
+                        response=response, body=accounting_body
+                    )
+                ):
+                    call.unbilled()
+            if transient_status:
+                # Ambiguous cost cannot resolve the slot, but any completion
+                # fields still prevent retrying a potentially billed request.
+                if isinstance(retry_body, dict) and (
+                    any(key in retry_body for key in ("answers", "usage"))
+                    or (reported_cost and has_wrapped_provider_charge(retry_body))
+                ):
+                    failure = TypeSafeProviderError(
                         "TypeSafe error response carried completion accounting",
-                        usage=usage,
                         status_code=response.status_code,
                     )
+                    try:
+                        failure.usage = _typesafe_usage(
+                            body=accounting_body,
+                            target_model=target_model,
+                            elapsed_s=time.monotonic() - started_at,
+                            reported_cost=reported_cost,
+                        )
+                        _record_cost(
+                            call=call,
+                            response=response,
+                            body=accounting_body,
+                            usage=failure.usage,
+                            reported_cost=reported_cost,
+                        )
+                    except (
+                        ProviderAccountingError,
+                        ProviderCostEvidenceRejected,
+                    ) as error:
+                        if call is None:
+                            raise
+                        raise failure from error
+                    raise failure
                 unavailable = response.status_code in (429, 529) and isinstance(
-                    rejected, dict
+                    retry_body, dict
                 )
                 backup_eligible = backup_eligible and unavailable
                 error_type = (
@@ -247,23 +300,56 @@ class TypeSafeSystemOneClient(SystemOnePort):
                 raise last_error
 
             if response.status_code >= 400:
-                raise TypeSafeProviderError(
+                failure = TypeSafeProviderError(
                     f"TypeSafe returned {response.status_code}: {response.text}",
                     status_code=response.status_code,
                 )
+                if (
+                    call is not None
+                    and isinstance(accounting_body, dict)
+                    and "usage" in accounting_body
+                ):
+                    try:
+                        failure.usage = _typesafe_usage(
+                            body=accounting_body,
+                            target_model=target_model,
+                            elapsed_s=time.monotonic() - started_at,
+                            reported_cost=reported_cost,
+                        )
+                        _record_cost(
+                            call=call,
+                            response=response,
+                            body=accounting_body,
+                            usage=failure.usage,
+                            reported_cost=reported_cost,
+                        )
+                    except (
+                        ProviderAccountingError,
+                        ProviderCostEvidenceRejected,
+                    ) as error:
+                        raise failure from error
+                raise failure
 
             elapsed_s = time.monotonic() - started_at
             try:
-                data = response.json()
+                data = response.json(parse_int=provider_json_integer)
+                accounting = accounting_body if call else data
             except Exception as error:
                 raise ProviderAccountingError(
                     f"TypeSafe returned malformed JSON: {error}"
                 ) from error
 
             call_usage = _typesafe_usage(
-                body=data,
+                body=accounting,
                 target_model=target_model,
                 elapsed_s=elapsed_s,
+                reported_cost=reported_cost,
+            )
+            _record_cost(
+                call=call,
+                response=response,
+                body=data,
+                usage=call_usage,
                 reported_cost=reported_cost,
             )
 
@@ -282,6 +368,34 @@ class TypeSafeSystemOneClient(SystemOnePort):
     def close(self) -> None:
         """Release the owned transport at process shutdown."""
         self._client.close()
+
+
+def _record_cost(
+    *,
+    call: IssuedProviderCall | None,
+    response: httpx.Response,
+    body: object,
+    usage: ProviderCallUsage,
+    reported_cost: bool,
+) -> None:
+    if call is None or not isinstance(body, Mapping):
+        return
+    if reported_cost and has_wrapped_provider_charge(body):
+        return
+    identity = native_provider_id(
+        body=body,
+        response=response,
+        header_name="x-generation-id" if reported_cost else "x-request-id",
+    )
+    if identity is not None:
+        call.record(
+            native_id=identity,
+            cost_usd=usage.cost_usd,
+            billable_units=None if reported_cost else usage.tokens_in,
+            serving_model=body.get("model")
+            if isinstance(body.get("model"), str)
+            else None,
+        )
 
 
 def _typesafe_usage(
@@ -336,10 +450,10 @@ def _typesafe_usage(
 
 def _reported_cost(*, raw: object) -> Decimal:
     """Parse OpenRouter's billed ``usage.cost``; absence is an accounting gap."""
-    if isinstance(raw, bool) or not isinstance(raw, (int, float, str)):
+    if isinstance(raw, bool) or not isinstance(raw, (int, float, str, Decimal)):
         raise ProviderAccountingError("OpenRouter System One response carries no cost")
     try:
-        cost = Decimal(str(raw))
+        cost = provider_decimal(str(raw))
     except InvalidOperation as error:
         raise ProviderAccountingError(
             "OpenRouter System One response carries an invalid cost"

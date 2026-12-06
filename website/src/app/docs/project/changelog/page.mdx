@@ -24,6 +24,65 @@ release. What it serves is on
 
 </Cloud>
 
+## 0.22.18 (December 2026)
+
+**Metered conversion by URL.** A managed deployment that converts in a
+separate service from pre-signed URLs can now produce v4 token measurements and
+provider-cost proofs (D170). The service returns the size and SHA-256 of every
+object it reads, and the worker fails the version if they differ from the
+upload. Each paid request (one Mistral OCR request per PDF) runs only against a
+durable slot the worker issued before calling the service. A request whose
+answer is lost stays unresolved, so the source gets no cost proof rather than a
+zero one. Custom conversion routes in a deployment with supplier tariffs must
+implement `rememberstack.core.VerifiedUrlConverter` (and
+`VerifiedUrlPageCounter` for PDF) or be the built-in card route; see the
+[managed metering guide](https://github.com/writeitai/remember-stack/blob/main/docs/development/d123-managed-metering.md#by-url-routes-verified-reads-and-provider-call-custody).
+
+**Mistral OCR cost evidence.** The OCR adapter now identifies each request by
+Mistral's `mistral-correlation-id` response header, which real answers carry,
+so managed PDF OCR slots resolve and their cost proofs close. It replaces
+`x-request-id`: an OCR endpoint or proxy that omits the correlation header, or
+returns a different `x-request-id`, leaves its cost slots unresolved and its
+sources without a cost proof. No migration.
+
+## 0.22.17 (December 2026)
+
+**Find the pending quote for an upload.** Managed deployments can return an
+exact version's pending quote ID, digest, and expiry in document and readiness
+polls. The Python and TypeScript CLIs can retrieve that quote with
+`remember projects quotes PROJECT_ID --quote-id QUOTE_ID`. Continuing processing
+still requires the explicit quote continuation step.
+
+**Action needed (native storage capture operators).** Pause new captures and
+drain in-flight captures before migration `p9_67_0088`. Install the matching
+guard and catalog helpers and register the regenerated capture profile before
+resuming.
+
+## 0.22.16 (December 2026)
+
+**Managed read cost evidence.** The opt-in spend lease producer sends the
+total provider cost alongside embedding cost and token counts on successful
+reads. The control-plane receiver can apply existing and successor rates
+from the same commit.
+
+## 0.22.15 (December 2026)
+
+**PostgreSQL 18.7.** The self-hosted database image uses the PostgreSQL 18.7
+base and rebuilds pg_textsearch against its matching server headers. When
+upgrading an existing cluster, review the upstream guidance for affected
+indexes and take a fresh full backup if you use PostgreSQL incremental
+backups. [PostgreSQL 18.7 migration notes](https://www.postgresql.org/docs/release/18.7/#RELEASE-18-7-MIGRATION).
+
+**Closed provider cost receipts for managed processing.** Opted-in managed
+workers record provider call costs against the continued quote and admitted
+source version. The engine can deliver a closed cost receipt once the ordinary
+v4 outcome has been acknowledged and the source's attributable calls have
+durable results.
+
+**Action needed (native storage capture operators).** Drain in-flight captures
+before migration `p9_66_0087`. Install the matching guard and catalog helpers
+and register the regenerated capture profile before starting new captures.
+
 ## 0.22.14 (December 2026)
 
 **Faster current-mention counts.** The query space looks up the survivor of

@@ -1,4 +1,4 @@
-FROM postgres:18.6-trixie@sha256:979bccfde35445db618c65107d27d08c6c21339d8dc3ad4c830c6633947be0e4 AS pg_textsearch_builder
+FROM postgres:18.7-trixie@sha256:eb63372c1e05c755f55fa30cbd07aecc443676fc6c0fa90b9002d01537841e1a AS pg_textsearch_builder
 
 ARG PG_TEXTSEARCH_REVISION=fa142d049d08eac45a263f5abc250c8877ae076e
 ARG PG_TEXTSEARCH_SOURCE_SHA256=445a546810cbc17e15d05ff8a391f1b693eab382a2ef6efbf72e1c37fa0c48d0
@@ -26,11 +26,12 @@ RUN set -eux; \
     apt-get install -y --reinstall --no-install-recommends ca-certificates; \
     update-ca-certificates; \
     apt-get update; \
-    # The headers must be the base image's exact server build: the archive
-    # also serves newer server builds. Keep compile and runtime inputs equal.
+    # Match the server headers to the base's exact server build and the
+    # client headers to its libpq, which can come from a newer server major.
+    libpq_version="$(dpkg-query -W -f='${Version}' libpq5)"; \
     apt-get install -y --no-install-recommends \
       build-essential curl \
-      "postgresql-server-dev-18=${PG_VERSION}" "libpq-dev=${PG_VERSION}"; \
+      "postgresql-server-dev-18=${PG_VERSION}" "libpq-dev=${libpq_version}"; \
     curl --fail --location --show-error \
       --output /tmp/pg_textsearch.tar.gz \
       "https://github.com/timescale/pg_textsearch/archive/${PG_TEXTSEARCH_REVISION}.tar.gz"; \
@@ -68,7 +69,7 @@ RUN set -eux; \
     su postgres -c "/usr/lib/postgresql/18/bin/pg_ctl -D /tmp/pg_regress_data -w stop"; \
     rm -rf /tmp/pg_regress_data /tmp/pg_regress.log
 
-FROM postgres:18.6-trixie@sha256:979bccfde35445db618c65107d27d08c6c21339d8dc3ad4c830c6633947be0e4
+FROM postgres:18.7-trixie@sha256:eb63372c1e05c755f55fa30cbd07aecc443676fc6c0fa90b9002d01537841e1a
 
 # pg_textsearch uses the PostgreSQL License at the source revision pinned above
 # (v1.5.1; no local patch or compiler workaround, D142/D157).

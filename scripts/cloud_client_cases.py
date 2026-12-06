@@ -46,8 +46,6 @@ def cloud_account_cases() -> list[tuple[str, dict[str, Any], Any, int, str]]:
             "provider_cost_multiplier": "1.30",
             "usd_to_credit": "0.91",
             "cnb_fixing_date": "2026-10-01",
-            "minimum_credits_per_source_unit": "0.004",
-            "minimum_unit": "page",
         },
     }
     receipt = {"session_id": RECORD_ID, "expires_at": EXPIRES}
@@ -220,6 +218,20 @@ def cloud_account_cases() -> list[tuple[str, dict[str, Any], Any, int, str]]:
             {"quotes": [quote]},
             200,
             f"projects quotes {PROJECT_ID}",
+        ),
+        (
+            "list_processing_quotes",
+            {"project_id": PROJECT_ID, "quote_id": RECORD_ID.replace("-", "")},
+            {"quotes": [{**quote, "quote_id": DEPLOYMENT_ID}, quote]},
+            200,
+            f"projects quotes {PROJECT_ID} --quote-id {RECORD_ID.replace('-', '')}",
+        ),
+        (
+            "list_processing_quotes",
+            {"project_id": PROJECT_ID, "quote_id": COST_QUOTE_ID},
+            {"quotes": [quote]},
+            200,
+            f"projects quotes {PROJECT_ID} --quote-id {COST_QUOTE_ID}",
         ),
         (
             "continue_processing_quote",

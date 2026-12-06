@@ -12,6 +12,7 @@ from collections import defaultdict
 from collections.abc import Callable
 from collections.abc import Iterable
 from concurrent.futures import ThreadPoolExecutor
+from contextvars import copy_context
 from dataclasses import dataclass
 import hashlib
 import json
@@ -339,6 +340,7 @@ class SectionSummarizer:
                 ) as executor:
                     futures = {
                         section.node_path: executor.submit(
+                            copy_context().run,
                             self._summarize_uncached,
                             source=source,
                             section=section,

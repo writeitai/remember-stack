@@ -7,7 +7,7 @@ export const metadata = {
 
 <AppliesTo products={["remember.dev"]} />
 
-Use prepaid Credits to pay for AI work and retained storage. Your
+There is no monthly fee. Use prepaid Credits to pay for AI work and retained storage. Your
 organisation's Projects share one balance. See <a href="/pricing">the price list</a>
 for current prices and promotions in EUR or USD.
 
@@ -38,21 +38,27 @@ can start. See [Organisations, projects and members](/docs/cloud/organisations-a
 
 ## AI work
 
-The same markup applies to provider costs for successful processing and the
-model calls your reads make. See <a href="/pricing">the price list</a> for the
-markup. EUR costs use the conversion pinned in the relevant rate version.
+For successful processing and reads, multiply the recorded provider cost in
+USD by the markup multiplier and the USD-to-Credits conversion for that
+charge. See <a href="/pricing">the price list</a> for the current multiplier.
+There is no per-source or per-page minimum. EUR processing uses the Czech
+National Bank fixing pinned to the processing rate. The read rate lists its
+own conversion.
 
 - **Processing.** A successfully processed source version is charged once
   for its measured provider costs, including any OCR, embedding and other
   model calls attributed to that source. Review and accept the quote, which
-  shows the maximum processing charge and a separate storage estimate.
+  shows the maximum processing charge and a separate storage estimate. The
+  ledger posts amounts in steps of 0.000001 Credit and carries smaller
+  fractions forward to later processing charges.
   Failed processing carries no processing charge. Sending the same unchanged
   source again creates no new version to charge. Files kept as unread cards
   count toward storage. See [Limits](/docs/cloud/limits#ingest).
 - **Reads.** A read is charged for its reported provider costs, including
   embeddings and any other model calls it makes. A read without model costs
-  has no read charge. The balance and spending limits still govern memory
-  access.
+  has no read charge. The ledger carries fractions smaller than 0.000001
+  Credit to the Project's next read. The balance and spending limits still
+  govern memory access.
 
 ## Retained storage
 
@@ -100,7 +106,8 @@ curl --silent --show-error --fail-with-body "$REMEMBER_ORIGIN/app/api/v1/pricing
 The response gives the effective version and the published rows for that
 currency. The provider-cost rows give the multiplier and the conversion
 from provider USD to Credits. The storage row gives the price per
-GiB-month. `404 pricing_not_published` means the current price list is
+GiB-month. The `public_offer` object gives the purchase minimum, fee and
+promotions. `404 pricing_not_published` means the current price list is
 unavailable for that currency.
 
 ## Related

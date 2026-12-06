@@ -124,8 +124,6 @@ class QuotedProviderCostTerms(TypedDict):
     provider_cost_multiplier: str
     usd_to_credit: str
     cnb_fixing_date: str | None
-    minimum_credits_per_source_unit: str
-    minimum_unit: Literal["source", "page"]
 
 
 class ProcessingQuote(TypedDict):

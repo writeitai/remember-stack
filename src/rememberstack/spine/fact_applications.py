@@ -23,11 +23,92 @@ from sqlalchemy.engine import Engine
 from rememberstack.core.concise_adjudication import PROMPT_RENDERER_VERSION
 from rememberstack.model.fact_application import AssertionKind
 from rememberstack.model.fact_application import FactApplicationDecision
+from rememberstack.model.provider_cost import has_provider_dispatch_scope
 from rememberstack.model.relations import NormalizationResponse
+from rememberstack.spine.provider_cost import lock_managed_application_stream_on
+
+_LIVE_MANAGED_APPLICATION_MEMBERSHIP = """
+    (measurement.delivery_state = 'accepted'
+     AND version.status NOT IN ('failed', 'deleted')
+     AND version.deleted_at IS NULL AND lineage.deleted_at IS NULL
+     AND (measurement.provider_cost_tariffs IS NULL OR (
+         measurement.provider_cost_closed_at IS NULL
+         AND outcome.measurement_id IS NULL
+         AND measurement.processing_profile_id NOT LIKE ALL(ARRAY['%-claims-v1','%-sources-v1'])
+         AND COALESCE(CAST(measurement.v4_dispatch_authorization->>'dispatch_expires_at'
+                          AS timestamptz), '-infinity') > clock_timestamp()
+     )))
+"""
+_MANAGED_APPLICATION_ELIGIBLE = f"""
+    (EXISTS (
+      SELECT 1 FROM normalize_observation_staging staged
+      WHERE staged.deployment_id=a.deployment_id AND staged.application_id=a.application_id
+    ) AND NOT EXISTS (
+      SELECT 1
+      FROM normalize_observation_staging staged
+      LEFT JOIN managed_ingest_measurements measurement
+        ON measurement.deployment_id=staged.deployment_id
+       AND measurement.version_id=staged.version_id
+      LEFT JOIN managed_ingest_outcomes outcome USING (measurement_id)
+      LEFT JOIN document_versions version
+        ON version.deployment_id=staged.deployment_id AND version.version_id=staged.version_id
+      LEFT JOIN documents lineage
+        ON lineage.deployment_id=version.deployment_id AND lineage.doc_id=version.doc_id
+      WHERE staged.deployment_id=a.deployment_id AND staged.application_id=a.application_id
+        AND {_LIVE_MANAGED_APPLICATION_MEMBERSHIP} IS NOT TRUE
+    ))
+"""
+
+
+_UNSCOPED_APPLICATION_ELIGIBLE = """
+    NOT EXISTS (
+      SELECT 1
+      FROM normalize_observation_staging staged
+      JOIN managed_ingest_measurements measurement USING (deployment_id, version_id)
+      WHERE staged.deployment_id=a.deployment_id AND staged.application_id=a.application_id
+        AND measurement.provider_cost_tariffs IS NOT NULL
+    )
+"""
+_STREAM_APPLICATION_ELIGIBLE = f"""
+    ({_UNSCOPED_APPLICATION_ELIGIBLE} OR EXISTS (
+      SELECT 1
+      FROM normalize_observation_staging staged
+      JOIN managed_ingest_measurements measurement USING (deployment_id, version_id)
+      LEFT JOIN managed_ingest_outcomes outcome USING (measurement_id)
+      JOIN document_versions version USING (deployment_id, version_id)
+      JOIN documents lineage ON lineage.deployment_id=version.deployment_id AND lineage.doc_id=version.doc_id
+      WHERE staged.deployment_id=a.deployment_id AND staged.application_id=a.application_id
+        AND {_LIVE_MANAGED_APPLICATION_MEMBERSHIP}
+    ))
+"""
+_RETIRED_MANAGED_MEMBERSHIP = """
+    SELECT staged.application_id, staged.version_id
+    FROM normalize_observation_staging staged
+    JOIN fact_applications a USING (deployment_id, application_id)
+    JOIN managed_ingest_measurements measurement USING (deployment_id, version_id)
+    JOIN document_versions version USING (deployment_id, version_id)
+    JOIN documents lineage ON lineage.deployment_id=version.deployment_id AND lineage.doc_id=version.doc_id
+    LEFT JOIN managed_ingest_outcomes outcome USING (measurement_id)
+    WHERE a.deployment_id=:deployment_id AND a.subject_entity_id=ANY(:members)
+      AND a.applied_at IS NULL
+      AND (
+        version.status IN ('failed', 'deleted') OR version.deleted_at IS NOT NULL OR lineage.deleted_at IS NOT NULL
+        OR (measurement.provider_cost_tariffs IS NOT NULL AND (
+            measurement.provider_cost_closed_at IS NOT NULL OR outcome.measurement_id IS NOT NULL
+            OR measurement.processing_profile_id LIKE ANY(ARRAY['%-claims-v1','%-sources-v1'])
+            OR CAST(measurement.v4_dispatch_authorization->>'dispatch_expires_at'
+                    AS timestamptz) <= clock_timestamp()
+        ))
+      )
+"""
 
 
 class ApplicationInputChanged(RuntimeError):
     """Retry preparation after an input participant changed while acquiring locks."""
+
+
+class FactApplicationStreamBlocked(Exception):
+    """The canonical pending application requires another worker's authority."""
 
 
 @dataclass(frozen=True)
@@ -349,6 +430,7 @@ class FactApplicationCatalog:
         members: list[UUID],
         normalizer_version: str,
         adjudicator_versions: tuple[str, str],
+        defer_blocked: bool = False,
     ) -> Mapping[str, Any] | None:
         """Admit a finite eligible set, then return only the canonical stream's head."""
         params = {
@@ -357,13 +439,74 @@ class FactApplicationCatalog:
             "normalizer_version": normalizer_version,
             "adjudicator_versions": list(adjudicator_versions),
         }
+        scoped = has_provider_dispatch_scope()
+        worker_eligibility = (
+            _MANAGED_APPLICATION_ELIGIBLE if scoped else _UNSCOPED_APPLICATION_ELIGIBLE
+        )
+        if (
+            scoped
+            or connection.execute(
+                text(f"SELECT EXISTS ({_RETIRED_MANAGED_MEMBERSHIP})"), params
+            ).scalar_one()
+        ):
+            # A historical worker can be the only runnable worker on this
+            # stream when a sibling quote never admitted the facts layer.
+            lock_managed_application_stream_on(
+                connection=connection, deployment_id=deployment_id
+            )
+            # The application FK serializes new membership against removal of
+            # an expired source. Keep its immutable claim and application.
+            retired_apps = (
+                connection.execute(
+                    text(f"""
+                  SELECT a.application_id FROM fact_applications a
+                  WHERE a.deployment_id=:deployment_id AND a.application_id IN (
+                    SELECT application_id FROM ({_RETIRED_MANAGED_MEMBERSHIP}) retired
+                  )
+                  ORDER BY a.application_id FOR UPDATE
+                """),
+                    params,
+                )
+                .scalars()
+                .all()
+            )
+            if retired_apps:
+                from rememberstack.spine.fact_adjudication import active_flush_version
+                from rememberstack.spine.fact_adjudication import (
+                    FactAdjudicationSettings,
+                )
+                from rememberstack.spine.work_ledger import (
+                    retire_managed_application_memberships_on,
+                )
+
+                retired_sources = connection.execute(
+                    text(f"""
+                      SELECT version_id, array_agg(application_id ORDER BY application_id) AS application_ids
+                      FROM ({_RETIRED_MANAGED_MEMBERSHIP}) retired
+                      WHERE application_id=ANY(:retired_apps)
+                      GROUP BY version_id ORDER BY version_id
+                    """),
+                    {**params, "retired_apps": list(retired_apps)},
+                ).mappings()
+                component_version = active_flush_version(
+                    FactAdjudicationSettings().engine
+                )
+                for retired in retired_sources:
+                    retire_managed_application_memberships_on(
+                        connection=connection,
+                        deployment_id=deployment_id,
+                        version_id=retired["version_id"],
+                        application_ids=retired["application_ids"],
+                        component_version=component_version,
+                    )
         rows = (
             connection.execute(
-                text("""
+                text(f"""
           SELECT a.application_id FROM fact_applications a JOIN claims c USING(deployment_id,claim_id)
           WHERE a.deployment_id=:deployment_id AND a.subject_entity_id=ANY(:members)
             AND a.normalizer_version=:normalizer_version AND a.adjudicator_version=ANY(:adjudicator_versions)
             AND a.applied_at IS NULL AND a.admission_sequence IS NULL
+            AND {_STREAM_APPLICATION_ELIGIBLE}
             AND EXISTS (
               SELECT 1 FROM normalize_observation_staging s JOIN obs_flush_entity_units u
                 ON u.deployment_id=s.deployment_id AND u.version_id=s.version_id
@@ -401,17 +544,30 @@ class FactApplicationCatalog:
         )
         row = (
             connection.execute(
-                text("""
-          SELECT a.* FROM fact_applications a WHERE a.deployment_id=:deployment_id
+                text(f"""
+          SELECT a.*, ({worker_eligibility}) AS worker_eligible
+          FROM fact_applications a WHERE a.deployment_id=:deployment_id
             AND a.subject_entity_id=ANY(:members) AND a.applied_at IS NULL
-            AND a.admission_sequence IS NOT NULL ORDER BY a.admission_sequence LIMIT 1
+            AND a.admission_sequence IS NOT NULL
+            AND {_STREAM_APPLICATION_ELIGIBLE}
+            AND EXISTS (
+              SELECT 1 FROM normalize_observation_staging staged
+              WHERE staged.deployment_id=a.deployment_id AND staged.application_id=a.application_id
+            )
+          ORDER BY a.admission_sequence LIMIT 1
         """),
                 params,
             )
             .mappings()
             .one_or_none()
         )
-        return dict(row) if row is not None else None
+        if row is None:
+            return None
+        if row["worker_eligible"]:
+            return dict(row)
+        if defer_blocked:
+            raise FactApplicationStreamBlocked()
+        return None
 
     def publish_decision(
         self,

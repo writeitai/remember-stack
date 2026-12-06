@@ -164,6 +164,7 @@ export type { OutputNegativeKind } from './models/OutputNegativeKind';
 export type { OutputOverlapReadTime } from './models/OutputOverlapReadTime';
 export type { OutputOverlapTemporalScope } from './models/OutputOverlapTemporalScope';
 export type { OutputPageRef } from './models/OutputPageRef';
+export type { OutputPendingProcessingQuote } from './models/OutputPendingProcessingQuote';
 export type { OutputPendingRevocation } from './models/OutputPendingRevocation';
 export type { OutputPendingRevocations } from './models/OutputPendingRevocations';
 export type { OutputPipelineReadinessReport } from './models/OutputPipelineReadinessReport';
@@ -211,6 +212,7 @@ export type { OutputVersionPipelineReadiness } from './models/OutputVersionPipel
 export type { OverlapReadTime } from './models/OverlapReadTime';
 export type { OverlapTemporalScope } from './models/OverlapTemporalScope';
 export type { PageRef } from './models/PageRef';
+export type { PendingProcessingQuote } from './models/PendingProcessingQuote';
 export type { PendingRevocation } from './models/PendingRevocation';
 export type { PendingRevocations } from './models/PendingRevocations';
 export type { PipelineReadinessReport } from './models/PipelineReadinessReport';

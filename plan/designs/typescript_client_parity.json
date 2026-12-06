@@ -508,7 +508,7 @@
         "property": false
       },
       "list_processing_quotes": {
-        "arguments": "self, *, project_id: str",
+        "arguments": "self, *, project_id: str, quote_id: str | None=None",
         "returns": "AccountTypes.ProcessingQuoteList",
         "property": false
       },

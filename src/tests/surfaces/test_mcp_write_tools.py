@@ -223,6 +223,7 @@ class _StubReadinessPort:
         version_ids: tuple[UUID, ...],
         require: ReadinessRequirements,
         include_blockers: bool = False,
+        include_pending_quote: bool = False,
     ) -> PipelineReadinessReport:
         return PipelineReadinessReport(
             ready=True,
