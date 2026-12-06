@@ -72,6 +72,7 @@ from rememberstack.spine.identity_convergence import PairAnswer
 from rememberstack.spine.identity_convergence import request_identity_checks_on
 from rememberstack.spine.identity_decisions import decide_pair
 from rememberstack.spine.identity_merges import GATHER_NEIGHBORHOOD_MANY
+from rememberstack.spine.profile_refresher import load_salient_fact_rows_many
 from rememberstack.spine.settings import load_database_settings
 from tests.database_reset import reset_database
 from tests.surfaces.lineage_seed import seed_live_document_lineage
@@ -1068,7 +1069,12 @@ def test_batch_writes_take_entity_locks_in_the_refreshers_order(
     roots, verdicts = _verdicts_on_current_state(
         engine=database_engine, job=job, keys=[(a, d), (b, c)], choice="different"
     )
-    state = _RunState(report=IdentityRunReport(), meter=NoopCostMeter(), deadline=0.0)
+    state = _RunState(
+        report=IdentityRunReport(),
+        meter=NoopCostMeter(),
+        deadline=0.0,
+        intake_deadline=0.0,
+    )
     keys = frozenset((v.low, v.high) for v in verdicts)
     pool = ThreadPoolExecutor(max_workers=1)
     with database_engine.connect() as holder:
@@ -1748,7 +1754,8 @@ def test_auto_merge_disabled_is_a_dry_run(database_engine: Engine) -> None:
     the setting, is evaluated without the star rule and recorded
     ``would_merge`` or ``guard_refused`` (a hub pair at or above a set bar is
     ``would_merge`` with its guard and bar), and ``no_action`` across a
-    standing cannot-link; no merge, no review row and no entity lock."""
+    standing cannot-link; no merge, no review row, no entity lock, and the
+    identity epoch held only shared (§4.1 generation writes)."""
     world = _World(database_engine, auto_merge_enabled=False, guarded_merge_accept=0.99)
     a = world.entity("Caroline", key="A")
     b = world.entity("Carolina", key="B")
@@ -1806,7 +1813,8 @@ def test_auto_merge_disabled_is_a_dry_run(database_engine: Engine) -> None:
     assert {x, y} <= set(world.requests())  # the skip: not reached
     assert {a, b, c, h1, h2, k1, k2}.isdisjoint(world.requests())
     lowered = [" ".join(statement.split()).lower() for statement in statements]
-    assert not any("identity-epoch" in st or "pg_advisory" in st for st in lowered)
+    assert not any("pg_advisory_xact_lock(" in st for st in lowered)  # no exclusive
+    assert any("pg_advisory_xact_lock_shared(" in st for st in lowered)
     assert not any("for no key update" in st for st in lowered)
     assert not any(st.startswith("insert into review_queue") for st in lowered)
 
@@ -2060,7 +2068,12 @@ def test_an_overlapping_skip_leaves_another_runs_merge_outcome_intact(
         outcome_at=None,
     )
     job = world.job()
-    state = _RunState(report=IdentityRunReport(), meter=NoopCostMeter(), deadline=1e18)
+    state = _RunState(
+        report=IdentityRunReport(),
+        meter=NoopCostMeter(),
+        deadline=1e18,
+        intake_deadline=1e18,
+    )
     assert (
         job._merge_pair(  # pyright: ignore[reportPrivateUsage]
             deployment_id=_DEPLOYMENT, verdict=stale, state=state
@@ -3137,6 +3150,9 @@ def _verdicts_on_current_state(
             roots=roots,
             root_ids=root_ids,
         )
+        salient = load_salient_fact_rows_many(
+            connection=connection, deployment_id=_DEPLOYMENT, entity_ids=tuple(root_ids)
+        )
     probabilities = {"same": 0.02, "different": 0.02, "insufficient": 0.02}
     probabilities[choice] = 0.96
     answer = PairAnswer(
@@ -3157,7 +3173,7 @@ def _verdicts_on_current_state(
                 key=(low, high), roots=roots
             ),
             state_hash=job._decision_state(  # pyright: ignore[reportPrivateUsage]
-                key=(low, high), roots=roots, aliases=aliases
+                key=(low, high), roots=roots, aliases=aliases, salient=salient
             ),
             answer=answer,
             nominated_by=("spelling",),
@@ -3186,7 +3202,10 @@ def _apply_verdicts(
             observed=observed or {(v.low, v.high): None for v in verdicts},
             state=state
             or _RunState(
-                report=IdentityRunReport(), meter=NoopCostMeter(), deadline=0.0
+                report=IdentityRunReport(),
+                meter=NoopCostMeter(),
+                deadline=0.0,
+                intake_deadline=0.0,
             ),
         )
     return frozenset(written)
@@ -3317,14 +3336,15 @@ class _Clock:
 def test_jev_asking_stops_at_the_run_deadline(
     database_engine: Engine, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """§4.2: no call is submitted after the run budget; unasked pairs keep their
-    requests without failure or backoff, and the next run asks only them."""
+    """§4.2: no call is submitted after the intake share (half) of the run
+    budget; unasked pairs keep their requests without failure or backoff, and
+    the next run asks only them."""
     from rememberstack.spine import identity_convergence as module
 
     clock = _Clock()
     monkeypatch.setattr(module, "time", clock)
     world = _World(
-        database_engine, auto_merge_enabled=False, jev_concurrency=1, run_budget_s=25.0
+        database_engine, auto_merge_enabled=False, jev_concurrency=1, run_budget_s=50.0
     )
     fragments = [world.entity(f"Caroline {n}", aliases=("Caroline",)) for n in range(4)]
     world.publish()
@@ -3336,7 +3356,7 @@ def test_jev_asking_stops_at_the_run_deadline(
     world.script.side_effect = tick
     report = world.run()
     assert report.stopped_early is True
-    assert len(world.jev.calls) == 3  # at 0, 10 and 20 s; none at 30 s
+    assert len(world.jev.calls) == 3  # at 0, 10 and 20 s; none at 30 s (past 25 s)
     assert report.pairs_asked == 3
     assert _count(database_engine, "SELECT count(*) FROM identity_pair_verdicts") == 3
     with database_engine.connect() as connection:
@@ -4087,7 +4107,10 @@ def test_forget_scrub_and_cannot_link_upsert_lock_exclusions_in_one_order(
             engine=database_engine, job=job, keys=[(low, high)], choice="different"
         )
         state = _RunState(
-            report=IdentityRunReport(), meter=NoopCostMeter(), deadline=0.0
+            report=IdentityRunReport(),
+            meter=NoopCostMeter(),
+            deadline=0.0,
+            intake_deadline=0.0,
         )
         del roots
         job._apply(  # pyright: ignore[reportPrivateUsage]
@@ -4334,8 +4357,9 @@ def test_the_second_order_is_never_submitted_after_the_deadline(
     database_engine: Engine, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """§4.2 with both orders and one call in flight: each order is its own
-    call, so the reverse order of a pair is not started once the budget is
-    spent; the half-asked pair stays queued without failure."""
+    call, so the reverse order of a pair is not started once the intake share
+    (half) of the budget is spent; the half-asked pair stays queued without
+    failure."""
     from rememberstack.spine import identity_convergence as module
 
     clock = _Clock()
@@ -4345,7 +4369,7 @@ def test_the_second_order_is_never_submitted_after_the_deadline(
         auto_merge_enabled=False,
         ask_both_orders=True,
         jev_concurrency=1,
-        run_budget_s=25.0,
+        run_budget_s=50.0,
     )
     for n in range(3):
         world.entity(f"Caroline {n}", aliases=("Caroline",))
@@ -6468,14 +6492,15 @@ def test_setup_publishes_its_target_only_after_a_merge_holding_the_epoch(
 
 
 def test_a_merge_waiting_on_a_publish_skips_under_a_repeatable_read_engine(
-    database_engine: Engine,
+    database_engine: Engine, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """§4.1, §8.2 step 1: the merge transaction runs at READ COMMITTED whatever
-    the engine says. A publish holding the epoch with a new target makes the
-    merge transaction wait on the epoch; once the publish commits, the merge
-    re-reads the new target and skips: no merge event, no outcome, and the
-    requests stay queued. Under REPEATABLE READ the epoch statement would take
-    the snapshot before waiting and the merge would apply on the old target."""
+    the engine says. A publish holding the epoch with a new target when the
+    merge phase starts makes the merge transaction wait on the epoch; once the
+    publish commits, the merge re-reads the new target and skips: no merge
+    event, no outcome, and the requests stay queued. Under REPEATABLE READ the
+    epoch statement would take the snapshot before waiting and the merge would
+    apply on the old target."""
     world = _World(database_engine)
     a = world.entity("Caroline")
     b = world.entity("Carolina")
@@ -6495,11 +6520,24 @@ def test_a_merge_waiting_on_a_publish_skips_under_a_repeatable_read_engine(
         "SELECT EXISTS (SELECT 1 FROM pg_locks"
         " WHERE locktype = 'advisory' AND NOT granted)"
     )
+    entered, held = threading.Event(), threading.Event()
+    original = IdentityConvergence._merge_phase  # pyright: ignore[reportPrivateUsage]
+
+    def after_the_publish(self: IdentityConvergence, **kwargs: Any) -> Any:
+        entered.set()  # the batch wrote the fresh verdict, outcome NULL
+        assert held.wait(60)
+        return original(self, **kwargs)
+
+    monkeypatch.setattr(IdentityConvergence, "_merge_phase", after_the_publish)
     try:
         with (
             database_engine.connect() as publish,
             ThreadPoolExecutor(max_workers=1) as pool,
         ):
+            running = pool.submit(
+                job.run, deployment_id=_DEPLOYMENT, meter=NoopCostMeter()
+            )
+            assert entered.wait(60)
             publish.execute(
                 text("SELECT pg_advisory_xact_lock(hashtextextended(:key, 0))"),
                 {"key": f"{_DEPLOYMENT}:identity-epoch"},
@@ -6512,9 +6550,7 @@ def test_a_merge_waiting_on_a_publish_skips_under_a_repeatable_read_engine(
                 ),
                 {"d": _DEPLOYMENT},
             )
-            running = pool.submit(
-                job.run, deployment_id=_DEPLOYMENT, meter=NoopCostMeter()
-            )
+            held.set()
             limit = time.monotonic() + 60.0
             while not _count(database_engine, str(epoch_waiter)):
                 assert not running.done(), running.result()
@@ -6693,3 +6729,359 @@ def test_a_prepared_transaction_does_not_rearm_the_slot(
             assert world.slots() == []
         finally:
             outside.exec_driver_sql(f"ROLLBACK PREPARED '{gid}'")
+
+
+# --- review round 2: generation writes, intake share, fences ---------------------
+
+
+@pytest.mark.parametrize(
+    ("writer", "jev_refuses", "call"),
+    [("apply", False, 1), ("dry_run", False, 2), ("completion", False, 3)]
+    + [("backoff", True, 1)],
+)
+def test_a_publish_while_a_generation_write_waits_leaves_no_superseded_write(
+    database_engine: Engine,
+    monkeypatch: pytest.MonkeyPatch,
+    writer: str,
+    jev_refuses: bool,
+    call: int,
+) -> None:
+    """§4.1, §12: every generation write (apply, dry-run outcome, completion,
+    backoff) holds the identity epoch shared at READ COMMITTED, whatever the
+    engine says. A publish that holds the epoch exclusive with a new target
+    when the writer starts makes it wait; once the publish commits, the writer
+    reads the new target and writes nothing, so no superseded verdict,
+    outcome, completion or backoff lands after a publish."""
+    world = _World(database_engine, auto_merge_enabled=False)
+    caroline = world.entity("Caroline")
+    carolina = world.entity("Carolina")
+    world.publish()
+    if jev_refuses:
+        world.jev = RecordingSystemOne(
+            script=lambda state: ProviderCallError("refused", status_code=400)
+        )
+    else:
+        world.script.set("Caroline", "Carolina", _answer("same", 0.99))
+    world.job()  # records the target
+    queued = {
+        entity_id: row["request_seq"] for entity_id, row in world.requests().items()
+    }
+    repeatable = create_engine(database_engine.url, isolation_level="REPEATABLE READ")
+    job = IdentityConvergence(
+        engine=repeatable,
+        systemone=world.jev,
+        wire_model="typesafe/jev-1.14",
+        profile_refresher=world.refresher(),
+        embedding_model=_EMBED_MODEL,
+        settings=world.settings,
+    )
+    epoch_waiter = text(
+        "SELECT EXISTS (SELECT 1 FROM pg_locks"
+        " WHERE locktype = 'advisory' AND NOT granted)"
+    )
+    publish = database_engine.connect()
+    waited = threading.Event()
+
+    def commit_once_the_writer_waits() -> None:
+        limit = time.monotonic() + 15.0
+        while time.monotonic() < limit:
+            if _count(database_engine, str(epoch_waiter)):
+                waited.set()
+                break
+            time.sleep(0.02)
+        publish.commit()
+
+    original = IdentityConvergence._generation_write  # pyright: ignore[reportPrivateUsage]
+    calls = 0
+    committer = threading.Thread(target=commit_once_the_writer_waits)
+
+    def published_first(self: IdentityConvergence, **kwargs: Any) -> Any:
+        nonlocal calls
+        calls += 1
+        if calls == call:
+            publish.execute(
+                text("SELECT pg_advisory_xact_lock(hashtextextended(:key, 0))"),
+                {"key": f"{_DEPLOYMENT}:identity-epoch"},
+            )
+            publish.execute(
+                text(
+                    "UPDATE identity_convergence_generations"
+                    " SET generation = 'a-newer-generation', seeded_at = NULL"
+                    " WHERE deployment_id = :d"
+                ),
+                {"d": _DEPLOYMENT},
+            )
+            committer.start()
+        return original(self, **kwargs)
+
+    monkeypatch.setattr(IdentityConvergence, "_generation_write", published_first)
+    try:
+        job.run(deployment_id=_DEPLOYMENT, meter=NoopCostMeter())
+        committer.join(timeout=60)
+    finally:
+        publish.close()
+        repeatable.dispose()
+    assert calls >= call
+    assert waited.is_set(), f"the {writer} write did not wait for the publish"
+    requests = world.requests()
+    assert {
+        entity_id: row["request_seq"] for entity_id, row in requests.items()
+    } == queued  # nothing completed
+    assert all(row["failed_attempts"] == 0 for row in requests.values())
+    assert all(row["last_error_code"] is None for row in requests.values())
+    verdicts = _count(
+        database_engine,
+        f"SELECT count(*) FROM identity_pair_verdicts WHERE deployment_id = '{_DEPLOYMENT}'",
+    )
+    if writer == "apply":
+        assert verdicts == 0
+    elif writer == "dry_run":
+        assert world.outcome(caroline, carolina) == (None, None, None)
+    elif writer == "completion":
+        assert world.outcome(caroline, carolina) == ("would_merge", None, None)
+
+
+def test_a_backlog_larger_than_one_run_completes_what_each_run_took(
+    database_engine: Engine, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """§4.2: batches use at most half the run budget, so the dry run records
+    outcomes for the pairs a run collected and their requests complete. With a
+    prewarmed cache and batches that each take 30 % of the budget, every run
+    completes requests and consecutive runs drain the backlog at no Jev call;
+    spending the whole budget in batches would record and complete nothing,
+    and the next run would take the same oldest requests again."""
+    world = _World(
+        database_engine, auto_merge_enabled=False, batch_entities=1, run_budget_s=600.0
+    )
+    entity_ids: list[UUID] = []
+    for left, right in (
+        ("Caroline", "Carolina"),
+        ("Melanie", "Melania"),
+        ("Jonathan", "Jonathon"),
+    ):
+        entity_ids += [world.entity(left), world.entity(right)]
+        world.script.set(left, right, _answer("same", 0.99))
+    world.publish()
+    world.run()  # prewarm: every verdict cached, every request completed
+    assert world.requests() == {}
+    asked = len(world.jev.calls)
+    world.settings = world.settings.model_copy(update={"run_budget_s": 2.0})
+    with database_engine.begin() as connection:
+        request_identity_checks_on(
+            connection=connection,
+            deployment_id=_DEPLOYMENT,
+            entity_ids=entity_ids,
+            interval_s=_HOUR,
+        )
+    original = IdentityConvergence._process_batch  # pyright: ignore[reportPrivateUsage]
+
+    def slow(self: IdentityConvergence, **kwargs: Any) -> Any:
+        time.sleep(0.6)  # 30 % of the budget per batch
+        return original(self, **kwargs)
+
+    monkeypatch.setattr(IdentityConvergence, "_process_batch", slow)
+    runs = 0
+    while world.requests():
+        report = world.run()
+        runs += 1
+        assert report.completed >= 1, f"run {runs} completed nothing"
+        assert runs <= len(entity_ids)
+    assert len(world.jev.calls) == asked  # the cache answered every pair
+
+
+def test_a_fresh_answer_never_recreates_a_verdict_forget_erased(
+    database_engine: Engine,
+) -> None:
+    """§6 write: a fresh answer replaces only the row it saw at lookup. Forget
+    erases the pair's verdict row while Jev answers a re-ask; the apply
+    statement writes nothing, and the pair stays unreached."""
+    world = _World(database_engine, auto_merge_enabled=False)
+    caroline = world.entity("Caroline")
+    carolina = world.entity("Carolina")
+    world.publish()
+    world.run()
+    assert world.outcome(caroline, carolina)[0] == "no_action"
+    _add_observation(database_engine, caroline, "Caroline planted a garden")
+    world.publish(caroline)
+    low, high = canonical_pair(caroline, carolina)
+
+    def erase(first: str, second: str) -> None:
+        del first, second
+        with database_engine.begin() as connection:
+            connection.execute(
+                text(
+                    "DELETE FROM identity_pair_verdicts WHERE deployment_id = :d"
+                    " AND entity_id_low = :l AND entity_id_high = :h"
+                ),
+                {"d": _DEPLOYMENT, "l": low, "h": high},
+            )
+
+    world.script.side_effect = erase
+    world.run()
+    assert len(world.jev.calls) == 2  # the re-ask happened
+    assert (
+        _count(
+            database_engine,
+            f"SELECT count(*) FROM identity_pair_verdicts WHERE deployment_id = '{_DEPLOYMENT}'",
+        )
+        == 0
+    )
+    assert caroline in world.requests()  # unreached: the request stays
+
+
+def test_an_archive_marked_before_the_merge_transaction_holds_the_merge(
+    database_engine: Engine, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """§7.1, §8.2 step 2: the merge transaction re-checks the pending-archive
+    rule. An archive marked between the batch collecting a ``same`` and the
+    merge transaction leaves the pair unmerged, its fresh verdict's outcome
+    NULL and both requests queued without backoff."""
+    world = _World(database_engine)
+    caroline = world.entity("Caroline")
+    carolina = world.entity("Carolina")
+    _, _, doc_id = _fact_with_a_sole_source(
+        database_engine, caroline, "Caroline planned a bakery"
+    )
+    world.publish()
+    world.script.set("Caroline", "Carolina", _answer("same", 0.99))
+    original = IdentityConvergence._merge_phase  # pyright: ignore[reportPrivateUsage]
+
+    def archived_first(self: IdentityConvergence, **kwargs: Any) -> Any:
+        _archive_mark(database_engine, doc_id)
+        return original(self, **kwargs)
+
+    monkeypatch.setattr(IdentityConvergence, "_merge_phase", archived_first)
+    report = world.run()
+    assert report.merges == 0 and world.merges() == []
+    assert world.outcome(caroline, carolina) == (None, None, None)
+    requests = world.requests()
+    assert {caroline, carolina} <= set(requests)
+    assert all(row["failed_attempts"] == 0 for row in requests.values())
+    assert all(row["last_error_code"] is None for row in requests.values())
+
+
+def test_a_redirect_that_adds_a_linking_fact_reasks_a_cached_same(
+    database_engine: Engine,
+) -> None:
+    """§6, §7.1: the decision state covers the linking facts. Carolina absorbs
+    a same-named record that one of Caroline's salient relations names; both
+    published hashes and alias digests stay equal, but the relation becomes a
+    linking fact of the pair, so the cached ``same`` is not reused and Jev is
+    asked again, shown the link."""
+    world = _World(database_engine, auto_merge_enabled=False)
+    caroline = world.entity("Caroline")
+    carolina = world.entity("Carolina", facts=_strong_facts("Carolina"), evidence=5)
+    other = world.entity("Carolina", key="Carolina (other)")
+    with database_engine.begin() as connection:
+        connection.execute(
+            text(
+                "INSERT INTO relations (relation_id, deployment_id,"
+                " subject_entity_id, predicate, object_entity_id, evidence_count,"
+                " valid_precision, window_claim_ids, normalizer_version)"
+                " VALUES (:r, :d, :s, 'works_for', :o, 2,"
+                " CAST('unknown' AS claim_valid_precision), ARRAY[]::uuid[], 'd166')"
+            ),
+            {"r": uuid4(), "d": _DEPLOYMENT, "s": caroline, "o": other},
+        )
+    world.publish()
+    world.script.set("Caroline", "Carolina", _answer("same", 0.99))
+    world.run()
+    assert world.outcome(caroline, carolina)[0] == "would_merge"
+    first = world.verdict(caroline, carolina)
+    asked = len(world.jev.calls)
+    world.merge_member(carolina, other)
+    _requeue(world, caroline, carolina)
+    again = world.verdict(caroline, carolina)
+    assert again["low_profile_hash"] == first["low_profile_hash"]
+    assert again["high_profile_hash"] == first["high_profile_hash"]
+    reasked = world.jev.calls[asked:]
+    assert reasked, "the cached same was reused"
+    assert any(call.state["facts_linking_a_and_b"] for call in reasked)
+    assert again["state_hash"] != first["state_hash"]
+
+
+def test_an_embedder_outage_in_a_post_merge_refresh_stops_the_merge_phase(
+    database_engine: Engine,
+) -> None:
+    """§4.2 end, §8.2 step 5: the first post-merge refresh meets an embedder
+    outage, which is an outage of the run: the other component is not merged,
+    its fresh verdict keeps a NULL outcome, and its requests back off
+    uncounted with ``identity_heal_unavailable``."""
+    world = _World(database_engine)
+    caroline = world.entity("Caroline")
+    carolina = world.entity("Carolina")
+    nate = world.entity("Nate")
+    nathan = world.entity("Nathan")
+    world.publish()
+    world.script.set("Caroline", "Carolina", _answer("same", 0.99))
+    world.script.set("Nate", "Nathan", _answer("same", 0.99))
+    world.provider.fail_next = True  # the first post-merge refresh embed fails
+    report = world.run()
+    assert report.merges == 1
+    ((survivor, _),) = world.merges()
+    unmerged = (
+        (nate, nathan) if survivor in (caroline, carolina) else (caroline, carolina)
+    )
+    assert world.outcome(*unmerged) == (None, None, None)
+    requests = world.requests()
+    for entity_id in unmerged:
+        assert requests[entity_id]["last_error_code"] == "identity_heal_unavailable"
+        assert requests[entity_id]["failed_attempts"] == 0
+
+
+def test_an_accounting_error_in_a_post_merge_refresh_arms_no_slot(
+    database_engine: Engine, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """§7.3, §8.2 steps 4–5: the merge queues the survivor without arming a
+    slot, and an accounting error in the post-merge refresh ends the run
+    before its final check, so nothing the job wrote re-arms the paid
+    refresh; the survivor's request stays for a later slot."""
+    from rememberstack.model import ProviderAccountingError
+
+    world = _World(database_engine)
+    caroline = world.entity("Caroline")
+    world.entity("Carolina")
+    world.publish()
+    world.script.set("Caroline", "Carolina", _answer("same", 0.99))
+    world.clear_slots()
+    original = EntityProfileRefresher.refresh_many
+
+    def unaccounted(self: EntityProfileRefresher, **kwargs: Any) -> Any:
+        if str(kwargs.get("call_key", "")).startswith("profile:identity_merge:"):
+            raise ProviderAccountingError("usage missing")
+        return original(self, **kwargs)
+
+    monkeypatch.setattr(EntityProfileRefresher, "refresh_many", unaccounted)
+    with pytest.raises(ProviderAccountingError):
+        world.run()
+    assert len(world.merges()) == 1
+    assert world.slots() == []
+    assert world.root_of(caroline) in world.requests()
+
+
+def test_an_interrupted_seed_never_settles(database_engine: Engine) -> None:
+    """§9, §10: a target recorded with ``seeded_at`` NULL and no request yet
+    is not settled; ``--until-settled`` stops with ``seed_incomplete``."""
+    from rememberstack.spine.identity_convergence import converge_identities
+
+    world = _World(database_engine)
+    world.entity("Caroline")
+    world.publish()
+    job = world.job()
+    with database_engine.begin() as connection:
+        connection.execute(
+            text("UPDATE identity_convergence_generations SET seeded_at = NULL")
+        )
+        connection.execute(text("DELETE FROM identity_check_requests"))
+    result = converge_identities(
+        convergence=job,
+        deployment_id=_DEPLOYMENT,
+        meter=NoopCostMeter(),
+        until_settled=True,
+        retry_parked=False,
+        max_wait_s=60.0,
+    )
+    assert not result.settled
+    assert result.stopped_because == "seed_incomplete"
+    assert result.exit_code == 1
+    assert result.as_dict()["remaining"] == {"unparked": 0, "parked": 0}

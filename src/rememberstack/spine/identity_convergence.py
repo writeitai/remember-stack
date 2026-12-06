@@ -45,11 +45,14 @@ outcomes (§4.1, generation-aware runs).
 from collections import deque
 from collections.abc import Callable
 from collections.abc import Iterable
+from collections.abc import Iterator
 from collections.abc import Mapping
+from collections.abc import Sequence
 from concurrent.futures import FIRST_COMPLETED
 from concurrent.futures import Future
 from concurrent.futures import ThreadPoolExecutor
 from concurrent.futures import wait
+from contextlib import contextmanager
 from dataclasses import dataclass
 from dataclasses import field
 from dataclasses import replace
@@ -128,6 +131,13 @@ HEAL_REJECTED: Final = "identity_heal_rejected"
 
 GENERATION_MISMATCH: Final = "identity_generation_mismatch"
 """D158 code logged once per process when a run is not of the target generation."""
+
+INTAKE_SHARE: Final = 0.5
+"""Share of the run budget batches may use; the rest is the merge phase's (§4.2).
+
+Without it a backlog could spend the whole budget in batches: no outcome would
+be recorded, the taken requests would stay due, and the next run would take
+the same oldest requests again."""
 
 OUTAGE_CODES: Final = frozenset({JEV_UNAVAILABLE, JEV_MODEL_UNKNOWN, HEAL_UNAVAILABLE})
 """Failure codes that back off without counting an attempt and never park (§4.3)."""
@@ -673,15 +683,20 @@ def decision_state_hash(
     high_alias_digest: str,
     state_fingerprint: str,
     question_version: str,
+    linking: Sequence[str] = (),
 ) -> str:
     """The pair's decision state (§6): what a verdict stands on, and nothing else.
 
     Everything Jev is shown for a pair is a function of the two roots'
-    published profiles and their closures' alias sets, apart from the
-    illustrative source claims (§7.1). The two root ids, their published
-    profile hashes and alias digests (:func:`alias_digest`), the
-    state-building settings and the question version therefore determine the
-    decision; the stored ``state_hash`` is the SHA-256 of exactly these.
+    published profiles, their closures' alias sets and the linking facts
+    between the closures, apart from the illustrative source claims (§7.1).
+    The two root ids, their published profile hashes and alias digests
+    (:func:`alias_digest`), the state-building settings, the question version
+    and the rendered linking facts therefore determine the decision; the
+    stored ``state_hash`` is the SHA-256 of exactly these. The linking facts
+    depend on closure membership, which a merge or unmerge can change while
+    both profile hashes stay equal. A pair without linking facts hashes
+    without them, so its earlier verdicts stay usable.
     """
     return _sha256_json(
         [
@@ -693,6 +708,7 @@ def decision_state_hash(
             high_alias_digest,
             state_fingerprint,
             question_version,
+            *([list(linking)] if linking else []),
         ]
     )
 
@@ -844,8 +860,14 @@ class IdentityStatus:
 
     @property
     def settled(self) -> bool:
-        """True exactly when every remaining count is zero."""
-        return all(count == 0 for count in self.remaining.values())
+        """True exactly when the target's seed completed and every remaining count is zero.
+
+        An interrupted seed (``seeded_at`` NULL) may not have queued its first
+        page yet, so zero counts alone do not mean settled (§9, §10).
+        """
+        return self.generation.seeded_at is not None and all(
+            count == 0 for count in self.remaining.values()
+        )
 
     @property
     def generation_matches(self) -> bool:
@@ -934,7 +956,10 @@ class _GuardFacts:
 class _RunState:
     """Mutable run-wide bookkeeping.
 
-    ``deadline`` is the monotonic time the run budget ends; ``invoked`` holds
+    ``deadline`` is the monotonic time the run budget ends, and
+    ``intake_deadline`` the time batches stop: no batch opens and no heal or
+    Jev call starts after it, so the merge phase or the dry run always keeps
+    the rest of the budget for the pairs already collected. ``invoked`` holds
     the meter call keys of every Jev call made in this run, so one call key is
     never invoked twice within one work attempt. ``reached`` is the explicit
     set of pairs that reached their outcome in this run (§4.2 "Reached");
@@ -945,6 +970,7 @@ class _RunState:
     report: IdentityRunReport
     meter: CostMeterPort
     deadline: float
+    intake_deadline: float
     invoked: set[str] = field(default_factory=set)
     stale: set[UUID] = field(default_factory=set)
     repaired: set[UUID] = field(default_factory=set)
@@ -1041,10 +1067,12 @@ class IdentityConvergence:
         received are written: the worker boundary records it as non-retryable,
         and nothing re-arms the paid call automatically (§7.3).
         """
+        started = time.monotonic()
         state = _RunState(
             report=IdentityRunReport(runs=1),
             meter=meter,
-            deadline=time.monotonic() + self._settings.run_budget_s,
+            deadline=started + self._settings.run_budget_s,
+            intake_deadline=started + INTAKE_SHARE * self._settings.run_budget_s,
         )
         yielded = not self._is_target_generation(deployment_id=deployment_id) or (
             processing_id is not None
@@ -1052,8 +1080,8 @@ class IdentityConvergence:
         )
         stop = yielded
         while not stop:
-            if time.monotonic() >= state.deadline:
-                # the budget ends between batches: stopped early when a due
+            if time.monotonic() >= state.intake_deadline:
+                # the intake share ends between batches: stopped early when a due
                 # request is still waiting (a plain read, nothing is taken)
                 state.report.stopped_early = state.report.stopped_early or bool(
                     self._take_batch(
@@ -1109,6 +1137,25 @@ class IdentityConvergence:
                 extra={"error_code": "identity_generation_mismatch"},
             )
         return False
+
+    @contextmanager
+    def _generation_write(self, *, deployment_id: UUID) -> Iterator[Connection]:
+        """A transaction whose writes stand only for the target generation (§4.1, §12).
+
+        READ COMMITTED whatever the engine's default, holding the identity
+        epoch shared from its first statement. Setup publishes a new target
+        under the epoch held exclusive, so a publish waits for this
+        transaction to commit, and a transaction that waited for a publish
+        reads the new target in its next statement: the generation check of
+        every statement it runs holds until it commits.
+        """
+        with self._engine.execution_options(
+            isolation_level="READ COMMITTED"
+        ).begin() as connection:
+            connection.execute(
+                _LOCK_IDENTITY_SHARED, {"key": f"{deployment_id}:identity-epoch"}
+            )
+            yield connection
 
     # -- batch steps ---------------------------------------------------------
 
@@ -1348,7 +1395,7 @@ class IdentityConvergence:
         """
         if state.outage is not None:
             return False
-        if time.monotonic() >= state.deadline:
+        if time.monotonic() >= state.intake_deadline:
             state.report.stopped_early = True
             return False
         return True
@@ -1528,8 +1575,9 @@ class IdentityConvergence:
         from a cached verdict: it is deferred to that root's own request,
         which re-nominates it once healed.
 
-        A pair's decision state is its two roots' published profile hashes
-        and alias digests under the configured question and settings (§6): a
+        A pair's decision state is its two roots' published profile hashes,
+        alias digests and linking facts under the configured question and
+        settings (§6): a
         cached verdict with an equal key and decision state is reused as is. Returns True when the run
         must stop opening batches: the run budget ran out while asking or Jev
         is unavailable.
@@ -1565,7 +1613,9 @@ class IdentityConvergence:
                 root_ids={node for key in keys for node in key},
             )
             decision_states = {
-                key: self._decision_state(key=key, roots=roots, aliases=aliases)
+                key: self._decision_state(
+                    key=key, roots=roots, aliases=aliases, salient=salient
+                )
                 for key in keys
             }
             for key in keys:
@@ -1671,7 +1721,7 @@ class IdentityConvergence:
             tuple[UUID, UUID], tuple[datetime, str | None, datetime | None]
         ] = {}
         if writes:
-            with self._engine.begin() as connection:
+            with self._generation_write(deployment_id=deployment_id) as connection:
                 written = self._apply(
                     connection=connection,
                     deployment_id=deployment_id,
@@ -1730,6 +1780,7 @@ class IdentityConvergence:
         key: tuple[UUID, UUID],
         roots: Mapping[UUID, _Root],
         aliases: Mapping[UUID, tuple[str, ...]],
+        salient: Mapping[UUID, Any],
     ) -> str:
         return decision_state_hash(
             low=key[0],
@@ -1740,6 +1791,23 @@ class IdentityConvergence:
             high_alias_digest=alias_digest(spellings=aliases.get(key[1], ())),
             state_fingerprint=self._fingerprint,
             question_version=IDENTITY_PAIR_QUESTION_VERSION,
+            linking=self._linking(key=key, roots=roots, salient=salient),
+        )
+
+    def _linking(
+        self,
+        *,
+        key: tuple[UUID, UUID],
+        roots: Mapping[UUID, _Root],
+        salient: Mapping[UUID, Any],
+    ) -> list[str]:
+        """The pair's rendered linking facts (§7.1), as Jev is shown them."""
+        return _linking_facts(
+            low=salient.get(key[0], ()),
+            high=salient.get(key[1], ()),
+            low_members=frozenset(roots[key[0]].members),
+            high_members=frozenset(roots[key[1]].members),
+            limit=self._settings.max_chars_per_text,
         )
 
     def _apply(
@@ -1758,7 +1826,8 @@ class IdentityConvergence:
         in ascending id order and keeps a pair only while both are active
         roots with the profile hashes it was asked with. It then upserts the
         kept verdicts, each only while its row is still the one seen at lookup
-        (or still absent), with the outcome they give now: ``pair_different``
+        (or, when none was seen, still absent; a row seen and erased since is
+        not recreated), with the outcome they give now: ``pair_different``
         or ``no_action``, and NULL for a fresh merge-worthy verdict until the
         merge phase records one. A cached verdict (not in ``fresh``) keeps its
         verdict and stamp and only has its outcome corrected, with its guard
@@ -1900,7 +1969,7 @@ class IdentityConvergence:
                 while (
                     not stop and raise_after is None and calls and len(pending) < limit
                 ):
-                    if time.monotonic() >= state.deadline:
+                    if time.monotonic() >= state.intake_deadline:
                         stop = True
                         break
                     key, index, call_key = calls.popleft()
@@ -2038,22 +2107,11 @@ class IdentityConvergence:
         settings = self._settings
         limit = settings.max_chars_per_text
         root_ids = sorted({node for key in keys for node in key}, key=lambda v: v.int)
-        source_facts = [
-            (fact.kind, fact.fact_id)
-            for root_id in root_ids
-            for fact in salient.get(root_id, ())
-        ]
-        source_rows = (
-            connection.execute(
-                _SELECT_FACT_SOURCES,
-                {
-                    "deployment_id": deployment_id,
-                    "kinds": [kind for kind, _ in source_facts],
-                    "fact_ids": [fact_id for _, fact_id in source_facts],
-                },
-            ).all()
-            if source_facts
-            else []
+        sources_by_fact = _fact_sources(
+            connection=connection,
+            deployment_id=deployment_id,
+            salient=salient,
+            root_ids=root_ids,
         )
         names: dict[UUID, list[str]] = {
             root_id: [roots[root_id].canonical_name] for root_id in root_ids
@@ -2066,10 +2124,6 @@ class IdentityConvergence:
                     and len(spelled) <= settings.aliases_per_entity
                 ):
                     spelled.append(alias_text)
-        sources_by_fact = {
-            (str(kind), UUID(str(fact_id))): (claim_text, title, asserted_at)
-            for kind, fact_id, claim_text, title, asserted_at in source_rows
-        }
         entity_payload: dict[UUID, dict[str, object]] = {}
         for root_id in root_ids:
             facts = salient.get(root_id, ())
@@ -2099,23 +2153,14 @@ class IdentityConvergence:
             states[key] = render_state(
                 entity_a=entity_payload[key[0]],
                 entity_b=entity_payload[key[1]],
-                linking=_linking_facts(
-                    low=salient.get(key[0], ()),
-                    high=salient.get(key[1], ()),
-                    low_members=frozenset(roots[key[0]].members),
-                    high_members=frozenset(roots[key[1]].members),
-                    limit=limit,
-                ),
+                linking=self._linking(key=key, roots=roots, salient=salient),
             )
-        pending = frozenset(
-            root_id
-            for root_id in root_ids
-            if any(
-                (fact.kind, fact.fact_id) not in sources_by_fact
-                for fact in salient.get(root_id, ())
-            )
+        return _BuiltStates(
+            states=states,
+            pending=_awaiting_withdrawal(
+                salient=salient, root_ids=root_ids, sources=sources_by_fact
+            ),
         )
-        return _BuiltStates(states=states, pending=pending)
 
     # -- merge phase (§8.2, §8.3) ----------------------------------------------
 
@@ -2159,7 +2204,9 @@ class IdentityConvergence:
         new target under the same epoch, so the target this transaction read
         stays the target until it commits. A verdict row that is no longer the one
         the merge phase read (``decided_at``, ``state_hash``, ``outcome``,
-        ``outcome_at``) skips the pair and writes nothing either. Otherwise
+        ``outcome_at``) skips the pair and writes nothing either, and so does
+        a root with a salient fact awaiting an archive's withdrawal (§7.1),
+        read inside this transaction. Otherwise
         every path records its outcome by compare-and-set on those four
         fields, which the row lock makes impossible to lose: a stale root or
         hash records ``no_action`` (``skipped``), a standing explicit or
@@ -2174,6 +2221,9 @@ class IdentityConvergence:
         )
         from rememberstack.spine.identity_merges import (  # noqa: PLC0415
             LOCK_MERGE_ENTITIES,
+        )
+        from rememberstack.spine.profile_refresher import (  # noqa: PLC0415
+            load_salient_fact_rows_many,
         )
         from rememberstack.spine.profile_refresher import (  # noqa: PLC0415
             profile_refresh_targets,
@@ -2232,6 +2282,28 @@ class IdentityConvergence:
                         verdict=verdict,
                         outcome=("no_action", None, None),
                     )
+                    return "skipped"
+                # a salient fact awaiting an archive's withdrawal holds the
+                # pair, as in the batch (§7.1): an archive marked since the
+                # verdict was collected leaves it unmerged, unreached and
+                # queued, with nothing written
+                salient = dict(
+                    load_salient_fact_rows_many(
+                        connection=connection,
+                        deployment_id=deployment_id,
+                        entity_ids=key,
+                    )
+                )
+                if _awaiting_withdrawal(
+                    salient=salient,
+                    root_ids=key,
+                    sources=_fact_sources(
+                        connection=connection,
+                        deployment_id=deployment_id,
+                        salient=salient,
+                        root_ids=key,
+                    ),
+                ):
                     return "skipped"
                 locked = _load_roots(
                     connection=connection,
@@ -2314,11 +2386,12 @@ class IdentityConvergence:
                     verdict=verdict,
                     outcome=decision,
                 )
-                request_identity_checks_on(
-                    connection=connection,
-                    deployment_id=deployment_id,
-                    entity_ids=(survivor,),
-                    interval_s=self._settings.interval_s,
+                # queue the survivor without arming a slot: this run's final
+                # check arms the next one, so a refresh below whose usage is
+                # missing leaves nothing armed (§7.3, §8.2 step 4)
+                connection.execute(
+                    _UPSERT_REQUESTS,
+                    {"deployment_id": deployment_id, "entity_ids": [survivor]},
                 )
                 targets = profile_refresh_targets(
                     connection=connection,
@@ -2334,10 +2407,7 @@ class IdentityConvergence:
             state.report.stopped_early = True
             return "merged"
         self._refresh_after_merge(
-            deployment_id=deployment_id,
-            targets=targets,
-            merge_id=merge_id,
-            meter=state.meter,
+            deployment_id=deployment_id, targets=targets, merge_id=merge_id, state=state
         )
         return "merged"
 
@@ -2345,15 +2415,16 @@ class IdentityConvergence:
         """The merge phase with auto-merge off (§8.3): evaluate, record, merge nothing.
 
         Every merge-worthy pair is evaluated on its own, in pair order, with
-        no star rule and no epoch or entity lock: the roots, their hashes,
-        the guard facts and the standing explicit and ``supported_different``
-        cannot-links are read from a plain snapshot. Each pair's only write is
-        one fenced ``UPDATE`` of its verdict row in its own short transaction,
-        a compare-and-set on the four fields the merge transaction uses whose
-        predicate also requires this run's generation to be the target, so a
-        dry run that stopped being of the target writes nothing; the
-        transaction reads the target first (the §12 table order) and skips
-        the pair on a mismatch. A guarded
+        no star rule and no entity lock: the roots, their hashes, the guard
+        facts and the standing explicit and ``supported_different``
+        cannot-links are read without locking. Each pair's only write is one
+        fenced ``UPDATE`` of its verdict row in its own short generation write
+        (:meth:`_generation_write`: READ COMMITTED, the identity epoch held
+        shared), a compare-and-set on the four fields the merge transaction
+        uses whose predicate also requires this run's generation to be the
+        target, so a dry run that stopped being of the target writes nothing;
+        the transaction reads the target first (the §12 table order) and
+        skips the pair on a mismatch. A guarded
         evaluation records ``guard_refused`` or ``would_merge`` and reaches
         the pair; a stale root or hash, or a standing cannot-link, records
         ``no_action`` and leaves it unreached. The budget is checked before
@@ -2368,7 +2439,7 @@ class IdentityConvergence:
                 state.report.stopped_early = True
                 return
             verdict = state.candidates[key]
-            with self._engine.begin() as connection:
+            with self._generation_write(deployment_id=deployment_id) as connection:
                 # the target before the verdict row, the table order of §12
                 target = connection.execute(
                     _SELECT_TARGET_GENERATION, {"deployment_id": deployment_id}
@@ -2525,24 +2596,39 @@ class IdentityConvergence:
         deployment_id: UUID,
         targets: tuple[UUID, ...],
         merge_id: UUID | None,
-        meter: CostMeterPort,
+        state: _RunState,
     ) -> None:
         """Refresh the merged closure's profiles outside the merge (§8.2 step 5).
 
-        A failure is logged: the survivor is queued and unprofiled, so the
-        next run heals it (§4.2 step 2). A ``ProviderAccountingError`` is
-        raised to the worker boundary instead, so a paid call whose usage is
-        missing is never repeated by that heal (§7.3).
+        A failure is logged: the survivor is queued and unprofiled, so a
+        later run heals it (§4.2 step 2). An embedder outage is an outage of
+        the run (``identity_heal_unavailable``): no further merge or refresh
+        starts, and the run's taken requests back off (§4.2 end). A
+        ``ProviderAccountingError`` is raised to the worker boundary: the
+        merge armed no slot and the run never reaches its final check, so
+        nothing re-arms the paid call automatically (§7.3).
         """
         try:
             self._profile_refresher.refresh_many(
                 deployment_id=deployment_id,
                 entity_ids=targets,
-                meter=meter,
+                meter=state.meter,
                 call_key=f"profile:identity_merge:{merge_id}",
             )
         except ProviderAccountingError:  # error-contract: raised later at the worker
             raise
+        except ProviderEmbeddingInputRejected:  # error-contract: logged, healed later
+            _logger.exception(
+                "survivor profile refresh after an identity merge failed",
+                extra={"error_code": "identity_merge_refresh_failed"},
+            )
+        except ProviderCallError:  # error-contract: expected outage of the run
+            # an embedder outage: it stops the merge phase like a heal's (§4.2)
+            state.outage = state.outage or HEAL_UNAVAILABLE
+            _logger.exception(
+                "survivor profile refresh after an identity merge met an outage",
+                extra={"error_code": "identity_heal_unavailable"},
+            )
         except Exception:  # noqa: BLE001 — the queued survivor is healed by §4.2 step 2
             _logger.exception(
                 "survivor profile refresh after an identity merge failed",
@@ -2628,7 +2714,7 @@ class IdentityConvergence:
                 done.append(entity_id)
         if done:
             done.sort(key=lambda value: value.int)
-            with self._engine.begin() as connection:
+            with self._generation_write(deployment_id=deployment_id) as connection:
                 state.report.completed += connection.execute(
                     _COMPLETE_REQUESTS,
                     {
@@ -2644,7 +2730,7 @@ class IdentityConvergence:
         if state.failed:
             failed = sorted(state.failed, key=lambda value: value.int)
             state.report.failed += len(failed)
-            with self._engine.begin() as connection:
+            with self._generation_write(deployment_id=deployment_id) as connection:
                 parked = connection.execute(
                     _BACK_OFF_REQUESTS,
                     {
@@ -2823,8 +2909,10 @@ def converge_identities(
     generation_mismatch``, when this process's generation is not the
     recorded target or none is recorded (§4.1). Runs take backing-off
     requests too, so a settle does not sleep through backoff. Settled means
-    every ``remaining`` count is zero. With ``until_settled`` the command
-    stops unsettled when only parked rows remain, when a run makes no
+    the target's seed completed and every ``remaining`` count is zero. With
+    ``until_settled`` the command stops unsettled when the seed has not
+    completed (setup was interrupted: rerun it), when only parked rows remain,
+    when a run makes no
     progress (completes no request, heals no root and applies no merge)
     while unparked requests remain, when the generation stops being the
     target, or after ``max_wait_s`` seconds.
@@ -2857,7 +2945,9 @@ def converge_identities(
         if not status.generation_matches:
             stopped = "generation_mismatch"
         elif until_settled and not status.settled:
-            if status.remaining["unparked"] == 0:
+            if status.generation.seeded_at is None:
+                stopped = "seed_incomplete"
+            elif status.remaining["unparked"] == 0:
                 stopped = "parked_work_remains"
             elif run.completed == 0 and run.merges == 0 and run.healed == 0:
                 stopped = "no_progress"
@@ -2886,14 +2976,16 @@ def identity_status_on(
     ``last_error_code``. ``current_guard_refusals`` is the §8.3 query's count
     by guard, and ``outcomes`` the outcome log by kind, ``would_merge``
     counted only where no standing explicit or ``supported_different``
-    cannot-link now separates the pair. The generations table is read before
-    any verdict query, in the §12 table order.
+    cannot-link now separates the pair. The generations table is read first,
+    before the request counts and any verdict query (the §12 table order): a
+    seed marked complete was committed after its last page, so the counts read
+    after it include every request the seed queued.
     """
     parameters = {"deployment_id": deployment_id}
-    requests = connection.execute(_REQUEST_COUNTS, parameters).mappings().one()
     target = (
         connection.execute(_SELECT_TARGET_GENERATION_ROW, parameters).mappings().first()
     )
+    requests = connection.execute(_REQUEST_COUNTS, parameters).mappings().one()
     refusals = {"hub": 0, "closure": 0}
     for guard_kind, count in connection.execute(
         CURRENT_GUARD_REFUSALS_BY_GUARD,
@@ -3068,6 +3160,61 @@ def _load_closure_aliases(
     ):
         found[member_root[UUID(str(entity_id))]][str(alias_text)] = None
     return {root_id: tuple(spellings) for root_id, spellings in found.items()}
+
+
+def _fact_sources(
+    *,
+    connection: Connection,
+    deployment_id: UUID,
+    salient: Mapping[UUID, Any],
+    root_ids: Iterable[UUID],
+) -> dict[tuple[str, UUID], tuple[Any, Any, Any]]:
+    """Each salient fact's illustrative source claim, by ``(kind, fact_id)`` (§7.1).
+
+    A fact missing from the result has no supporting claim that may reach Jev
+    (:data:`_SELECT_FACT_SOURCES`).
+    """
+    facts = [
+        (fact.kind, fact.fact_id)
+        for root_id in root_ids
+        for fact in salient.get(root_id, ())
+    ]
+    if not facts:
+        return {}
+    rows = connection.execute(
+        _SELECT_FACT_SOURCES,
+        {
+            "deployment_id": deployment_id,
+            "kinds": [kind for kind, _ in facts],
+            "fact_ids": [fact_id for _, fact_id in facts],
+        },
+    ).all()
+    return {
+        (str(kind), UUID(str(fact_id))): (claim_text, title, asserted_at)
+        for kind, fact_id, claim_text, title, asserted_at in rows
+    }
+
+
+def _awaiting_withdrawal(
+    *,
+    salient: Mapping[UUID, Any],
+    root_ids: Iterable[UUID],
+    sources: Mapping[tuple[str, UUID], object],
+) -> frozenset[UUID]:
+    """The roots with a salient fact no source claim supports (§7.1).
+
+    For example a fact whose only support is in a document an archive has
+    marked and whose withdrawal has not run yet; it is neither asked about nor
+    merged on until the withdrawal's recount and refresh re-queue the root.
+    """
+    return frozenset(
+        root_id
+        for root_id in root_ids
+        if any(
+            (fact.kind, fact.fact_id) not in sources
+            for fact in salient.get(root_id, ())
+        )
+    )
 
 
 def _linking_facts(
@@ -3627,7 +3774,9 @@ _APPLY_VERDICTS = text(
       FROM kept
       LEFT JOIN held ON held.low = kept.low AND held.high = kept.high
     ), inserted AS (
-      -- a freshly asked verdict: inserted, or replacing the row seen at lookup
+      -- a freshly asked verdict: inserted while no row was seen at lookup, or
+      -- replacing the row seen at lookup while that row is the one held; a
+      -- row erased since (forget) is never replaced by a new one
       INSERT INTO identity_pair_verdicts (
         deployment_id, entity_id_low, entity_id_high, low_profile_hash,
         high_profile_hash, model, served_model, question_version,
@@ -3644,6 +3793,7 @@ _APPLY_VERDICTS = text(
              CASE WHEN ready.outcome IS NOT NULL THEN now() END
       FROM ready
       WHERE ready.fresh
+        AND ready.held_at IS NOT DISTINCT FROM ready.observed
       ORDER BY ready.low, ready.high
       ON CONFLICT (deployment_id, entity_id_low, entity_id_high) DO UPDATE SET
         low_profile_hash = EXCLUDED.low_profile_hash,
@@ -3803,6 +3953,11 @@ so a run never overwrites an outcome another run recorded for the same
 verdict, not even an equal one; and only while the run's generation is the
 recorded target (§4.1).
 """
+
+_LOCK_IDENTITY_SHARED = text(
+    "SELECT pg_advisory_xact_lock_shared(hashtextextended(:key, 0))"
+)
+"""The identity epoch held shared by every generation-checked write (§4.1, §12)."""
 
 _SELECT_TARGET_GENERATION = text(
     """

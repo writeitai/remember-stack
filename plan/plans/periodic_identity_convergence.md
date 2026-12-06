@@ -149,8 +149,9 @@ After this slice no identity outcome waits for review. What it ships:
   code per request and run, prepared transactions ignored by the final check).
 - **Settle report** (§10): `remaining` is `{unparked, parked}` over identity check
   requests, replacing slice 1's `{requests, due, parked}`; `stopped_because` is one of
-  `generation_mismatch`, `parked_work_remains`, `no_progress`, `max_wait_exceeded`,
-  and `--max-wait-s` caps the whole settle.
+  `generation_mismatch`, `seed_incomplete`, `parked_work_remains`, `no_progress`,
+  `max_wait_exceeded`, and `--max-wait-s` caps the whole settle. Settled requires the
+  target's seed to have completed.
 - **Migrations** (§8.4), one hot table per transactional revision: `p9_68_0089` the
   outcome log and nullable `seeded_at` (its downgrade deletes the generation rows and
   restores `NOT NULL`); `p9_69_0090` `outage_backoffs`; `p9_70_0091` comments on five
