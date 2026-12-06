@@ -26,6 +26,18 @@ active version unless you ask for a specific one.
 
 ## List them
 
+<ClientTabs>
+
+<ClientTab client="cli">
+
+```bash
+remember query list-saved --namespace examples
+```
+
+</ClientTab>
+
+<ClientTab client="python">
+
 ```python
 import remember
 
@@ -35,17 +47,37 @@ for query in client.list_saved_queries(namespace="examples"):
     print(f"{query['namespace']}.{query['name']} v{query['version']} — {query['description']}")
 ```
 
+</ClientTab>
+
+<ClientTab client="typescript">
+
+```typescript
+const queries = await client.listSavedQueries({ namespace: 'examples' });
+for (const query of queries) {
+  console.log(`${query.namespace}.${query.name} v${query.version} — ${query.description}`);
+}
+```
+
+</ClientTab>
+
+<ClientTab client="curl">
+
+```bash
+curl -fsS "$REMEMBER_API_URL/query/saved?namespace=examples" \
+  -H "Authorization: Bearer $REMEMBER_API_KEY"
+```
+
+</ClientTab>
+
+</ClientTabs>
+
 `list_saved_queries(namespace=None, status=None)` returns, for each saved
 query: `query_id`, `namespace`, `name`, `version`, `status`,
 `description`, `origin`, `assurance`, `query_hash` and the hash of the
 query space it was validated against. Without `status`, only `active`
 versions are listed.
 
-CLI and MCP:
-
-```bash
-remember query list-saved --namespace examples
-```
+Over MCP:
 
 ```json
 {"name": "list_saved_queries", "arguments": {"namespace": "examples"}}
@@ -85,6 +117,18 @@ result (`deployment_id`) and every SQL result.
 
 Before you rely on a saved query, read what it does:
 
+<ClientTabs>
+
+<ClientTab client="cli">
+
+```bash
+remember query describe-saved examples documents_about
+```
+
+</ClientTab>
+
+<ClientTab client="python">
+
 ```python
 detail = client.describe_saved_query(namespace="examples", name="documents_about")
 print(detail["status"], detail["version"])
@@ -93,28 +137,94 @@ print(detail["parameter_schema"])
 print(detail["declared_interpretation"])
 ```
 
+</ClientTab>
+
+<ClientTab client="typescript">
+
+```typescript
+const detail = await client.describeSavedQuery({ namespace: 'examples', name: 'documents_about' });
+console.log(detail.status, detail.version, detail.sql);
+console.log(detail.parameter_schema, detail.declared_interpretation);
+```
+
+</ClientTab>
+
+<ClientTab client="curl">
+
+```bash
+curl -fsS "$REMEMBER_API_URL/query/saved/examples/documents_about" \
+  -H "Authorization: Bearer $REMEMBER_API_KEY"
+```
+
+</ClientTab>
+
+</ClientTabs>
+
 The description holds the SQL, the parameter and result schemas, the
 declared interpretation, the default limits, the validation report, and who
 wrote and approved the version. Pass `version=` to see an older one.
 
-```bash
-remember query describe-saved examples documents_about
-```
-
 ## Run one
 
+Replace the example UUID with the entity ID you want to look up. See
+[Anchor on entities](/docs/guides/agent-context#anchor-on-entities) to find it.
+
+<ClientTabs>
+
+<ClientTab client="cli">
+
+```bash
+remember query run-saved examples documents_about \
+  --parameters '["0b6f2d8e-5c1a-4e3b-9d7f-1a2b3c4d5e6f"]' --max-rows 20
+```
+
+</ClientTab>
+
+<ClientTab client="python">
+
 ```python
-dana = client.resolve_entity("Dana").entities[0]
 result = client.run_saved_query(
     namespace="examples",
     name="documents_about",
-    parameters=[str(dana.entity_id)],
+    parameters=["0b6f2d8e-5c1a-4e3b-9d7f-1a2b3c4d5e6f"],
     max_rows=20,
 )
 columns = [column["name"] for column in result["columns"]]
 for row in result["rows"]:
     print(dict(zip(columns, row)))
 ```
+
+</ClientTab>
+
+<ClientTab client="typescript">
+
+```typescript
+const result = await client.runSavedQuery({
+  namespace: 'examples',
+  name: 'documents_about',
+  parameters: ['0b6f2d8e-5c1a-4e3b-9d7f-1a2b3c4d5e6f'],
+  maxRows: 20,
+});
+const columns = result.columns.map(column => column.name);
+for (const row of result.rows) {
+  console.log(Object.fromEntries(columns.map((name, i) => [name, row[i]])));
+}
+```
+
+</ClientTab>
+
+<ClientTab client="curl">
+
+```bash
+curl -fsS "$REMEMBER_API_URL/query/saved/examples/documents_about/run" \
+  -H "Authorization: Bearer $REMEMBER_API_KEY" \
+  -H 'Content-Type: application/json' \
+  -d '{"parameters": ["0b6f2d8e-5c1a-4e3b-9d7f-1a2b3c4d5e6f"], "max_rows": 20}'
+```
+
+</ClientTab>
+
+</ClientTabs>
 
 `run_saved_query(namespace, name, parameters=(), version=None,
 max_rows=None)` returns the same `QueryResult/v1` dict as a SQL query,
@@ -126,12 +236,7 @@ The result is subject to the same [limits](/docs/guides/sql#5-limits) as any SQL
 query. A `max_rows` you pass overrides the saved query's own default; the
 query's `LIMIT` still applies.
 
-CLI and MCP:
-
-```bash
-remember query run-saved examples documents_about \
-  --parameters '["0b6f2d8e-5c1a-4e3b-9d7f-1a2b3c4d5e6f"]' --max-rows 20
-```
+Over MCP:
 
 ```json
 {

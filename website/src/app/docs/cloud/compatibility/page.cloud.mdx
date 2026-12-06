@@ -43,8 +43,8 @@ views and functions. Every statement is parsed and checked against that
 query space before it runs, and anything outside it is refused. See
 [Explore memory with SQL](/docs/guides/sql).
 
-Every memory read is charged and stops when the balance or a cap runs out;
-see [Pricing](/docs/cloud/pricing#reads).
+Memory reads stop when the balance or a cap runs out.
+See [Pricing](/docs/cloud/pricing#reads) for which reads incur a charge.
 
 The routes behave as the [HTTP API reference](/docs/reference/http-api)
 describes, except where this page says otherwise.
@@ -55,7 +55,7 @@ describes, except where this page says otherwise.
 |---|---|
 | Connectors (`/connectors…`) | The routes exist, but remember.dev does not run connectors for you and gives them no credentials. Push documents with ingest instead |
 | Reading raster images (PNG, JPEG and the like), audio and video | They take the card route: stored and described by a file card, not read. An SVG is read as text. A self-hosted engine can read PNG and JPEG with an OCR converter; see [Supported file types](/docs/guides/file-types) |
-| Filesystem views of the corpus | Not offered on remember.dev |
+| Direct access to the server's filesystem | Use a read-only [mount session](/docs/cloud/files-and-mounts) if corpus mounting is enabled for your project |
 | Direct database access | Not offered. Use SQL queries over the query space |
 
 ## Authentication

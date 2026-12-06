@@ -142,6 +142,22 @@ class ProcessingLayersReport(BaseModel):
     gaps: dict[str, int] = Field(default_factory=dict)
 
 
+class IdentityConvergenceStatus(BaseModel):
+    """D166: the needs-identity-check set an operator watches."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    #: Requests waiting for an identity check, parked ones included.
+    requests: int = Field(ge=0)
+    #: Unparked requests whose backoff has passed (taken by the next run).
+    due: int = Field(ge=0)
+    #: Requests parked after repeated failures; released by a profile change
+    #: or ``remember ops converge-identities --retry-parked``.
+    parked: int = Field(ge=0)
+    #: Age in seconds of the oldest request, or None when the set is empty.
+    oldest_request_age_s: float | None = Field(default=None, ge=0)
+
+
 class OperationalReport(BaseModel):
     """One coherent, deployment-scoped operational inspection snapshot."""
 
@@ -155,6 +171,7 @@ class OperationalReport(BaseModel):
     latest_projections: tuple[ProjectionSnapshotState, ...]
     currency: CurrencyLedgerAudit
     processing_layers: ProcessingLayersReport
+    identity_convergence: IdentityConvergenceStatus
 
 
 class DeadLetterReplayResult(BaseModel):

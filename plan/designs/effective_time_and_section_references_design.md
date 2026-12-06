@@ -496,6 +496,8 @@ The hash columns are nullable at the schema level. Sections created before D140 
 by a maintenance job that recomputes, from each representation's stored `blocks.json` and the
 section's block range (no model, no reprocessing): both hashes, **and the section key** — the
 key is a pure function of the stored heading block text, so parsing it again is deterministic.
+The backfill reads each grid in its recorded blockizer generation, so the hashes match
+the section offsets already stored for that representation.
 The backfill updates only `section_key` and the hashes; stored titles, spans and derived
 records are untouched. A section whose hashes are still `NULL` has not been indexed yet:
 readers treat it as unknown (`changed = null`, and `section_history` reports `not_indexed`, not
@@ -516,12 +518,10 @@ readers treat it as unknown (`changed = null`, and `section_history` reports `no
 
 ## 5. Reuse across versions: text origin time
 
-D56 keys extraction reuse on stable inputs. On `main`, the "stable header facts" in
-`extraction_input_hash` include both `source_modified_at` and `published_at` of the version
-(`e1.py:629-635`), the E2 header shows `source_modified_at or published_at` (`e2.py:1741-1749`)
-and claims take the same value as `asserted_at` (`e2.py:1293-1296`). Since nearly every new
-version has a new modification time, no chunk of a new version matches the previous version,
-and D56's "cost proportional to the edit" does not hold.
+D56 keys extraction reuse on stable inputs. Before D140, the key included the
+version's `source_modified_at` and `published_at`. A new modification time changed
+the extraction key even for unchanged text. D140 lets a chunk retain the date of
+the occurrence whose text it carries forward.
 
 **One per-chunk date.** Each chunk gets `text_origin_at`, and it replaces the version date in
 all three places: the reuse key (replacing *both* `source_modified_at` and `published_at`
@@ -530,7 +530,8 @@ The version's own date remains on the version for everything else.
 
 **Reuse identity.** Each chunk also stores `reuse_identity_hash` — the date-free identity:
 own block hashes, neighbour block hashes, the header facts other than dates (title, file name,
-source kind, language, the extraction-eligibility policy marker), `blockizer_version`,
+source kind, language, the extraction-eligibility policy marker), the blockizer reuse
+generation (`07c` shares the `07b` value under [D162](split_oversized_chunks_design.md#3-version-wide-reuse-gate)),
 `structurer_version`, `extractor_version`, and canonical converter-origin hashes
 of the target and consumed same-section neighbors. Coordinates are relative to
 each window; absolute document offsets are excluded. Indexed on `(deployment_id, doc_id,
@@ -543,21 +544,36 @@ reuse_identity_hash)`.
    uses today). A chunk of `L` is an **eligible match** when it has the same
    `reuse_identity_hash`, belongs to a version that is non-deleted at this moment, and has a
    known `text_origin_at` that is **not later than `d`**. Both versions must also pass the
-   [D162 reuse gate](split_oversized_chunks_design.md#3-version-wide-reuse-gate). If `d` is unknown there is no eligible match;
+   [D162 reuse gate](split_oversized_chunks_design.md#3-version-wide-reuse-gate).
+   Every [legacy window](split_oversized_chunks_design.md#text-origin-across-the-offset-correction)
+   involved in a transfer must be exact. The target block run and its immediate
+   same-section neighbour runs must have the same spans and hashes in the saved
+   grid and the corrected parse of that representation. This applies to saved
+   legacy conversions reaching CHUNK for the first time.
+   A legacy donor's date also requires a row of the same identity whose stored
+   `text_origin_at` equals its own version date, on a corrected grid or a legacy
+   grid with an exact window. This evidence can come from a retained row of a
+   deleted or split version. The donor itself must satisfy the eligibility
+   rules above.
+   If `d` is unknown there is no eligible match;
 3. with eligible matches, the new chunk's `text_origin_at` is the smallest of their
-   `text_origin_at` (ties broken by `version_no`, then `ordinal`). Otherwise `text_origin_at = d`
-   (possibly `NULL`, today's "date unknown"). E2 applies its own reuse lookups.
+   `text_origin_at` (ties prefer `07c`, then `version_no` and `ordinal`). Otherwise `text_origin_at = d`
+   (possibly `NULL`, today's "date unknown"). If the leading legacy match still
+   needs validation after the final locked check, retry CHUNK before recording
+   a date. E2 applies its own reuse lookups.
 
 `text_origin_at` is **recorded once and immutable**, like the `asserted_at` it feeds. It is
 extraction input: replay (D7) uses the recorded value and never recomputes it. Deleting the
-origin version later does not change it on descendant chunks or on reused claims — those
-claims were already stamped with it and D135 retires testimony, not timestamps. Chunks created
-*after* a deletion never draw from deleted versions (step 2), so reuse never draws on retired
-testimony (D55's refinement).
+origin version later leaves it intact on descendant chunks and on reused claims. Chunks
+created after a deletion can inherit the date through an eligible donor (step 2). Reuse
+draws its testimony from non-deleted versions (D55's refinement).
 
-Because the parser, blockizer, structurer and extractor versions are part of the identity, a
-toolchain change is a reuse boundary exactly as D56/D65 define: a chunk under a new toolchain
-matches nothing and takes its own version's date.
+A toolchain change that changes the reuse identity starts a new origin date.
+[D162](split_oversized_chunks_design.md#text-origin-across-the-offset-correction)
+keeps the `07b` seed in the `07c` identity so exact `07b` windows can preserve
+their dates. The `07` seed defines a separate origin generation. Saved-grid replay
+still uses the recorded `07` or `07b` coordinates and the original date assignment.
+A legacy date has no proof if the only retained rows inherited it.
 
 **Why this is correct.** An inherited date can preserve a Selection key and keep relative expressions anchored to a date no
 later than the version's own — the date of the earliest known version, among those not dated

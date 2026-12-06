@@ -5,10 +5,12 @@ from contextlib import contextmanager
 import hashlib
 from pathlib import Path
 import subprocess
+from tempfile import TemporaryDirectory
 from uuid import UUID
 
 import pytest
 
+from rememberstack.adapters.selfhost import git as git_module
 from rememberstack.adapters.selfhost import LocalGitRepository
 from rememberstack.adapters.selfhost.git import KRepositoryMovedError
 from rememberstack.adapters.selfhost.git import SNAPSHOT_REF
@@ -135,6 +137,47 @@ def test_erase_rewrites_only_history_that_names_the_document(tmp_path: Path) -> 
     )
     assert _output("-C", str(repository), "for-each-ref", "refs/original/") == ""
     assert _output("-C", str(repository), "for-each-ref", "refs/rememberstack/") == ""
+
+
+def test_erase_keeps_its_failure_when_the_mirror_cleanup_also_fails(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """A failed mirror removal is logged as metadata; the erasure error propagates."""
+    repository = _repository(root=tmp_path)
+    erase_error = RuntimeError("simulated erasure failure")
+    cleanup_error = PermissionError("could not unlink mirror-canary.md")
+
+    class FailingCleanup(TemporaryDirectory):
+        def cleanup(self) -> None:
+            super().cleanup()
+            raise cleanup_error
+
+    def fail(self: object, **_: object) -> None:
+        raise erase_error
+
+    monkeypatch.setattr(git_module, "TemporaryDirectory", FailingCleanup)
+    monkeypatch.setattr(LocalGitRepository, "_rewrite_history", fail)
+
+    with pytest.raises(RuntimeError) as raised:
+        _adapter(repository).erase(
+            needles=(_TOKEN,),
+            page_needles=(_TOKEN,),
+            dropped=_ignore,
+            compiled=_COMPILED,
+            drop=frozenset(),
+            accepted=_none,
+            lease=_Lease().hold(),
+        )
+
+    assert raised.value is erase_error
+    (record,) = [
+        record
+        for record in caplog.records
+        if record.__dict__.get("error_code") == "k_git_directory_cleanup_failed"
+    ]
+    assert record.__dict__["exception_type"] == "PermissionError"
+    assert record.exc_info is None
+    assert "mirror-canary.md" not in caplog.text
 
 
 def test_a_current_citation_blocks_and_keeps_its_history(tmp_path: Path) -> None:

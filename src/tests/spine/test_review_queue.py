@@ -62,7 +62,11 @@ class _FailingProfileRefresher(RecordingProfileRefresher):
 
 def _queue(*, engine: Engine) -> ReviewQueue:
     """Compose review behavior with an observable profile projection seam."""
-    return ReviewQueue(engine=engine, profile_refresher=RecordingProfileRefresher())
+    return ReviewQueue(
+        identity_interval_s=60.0,
+        engine=engine,
+        profile_refresher=RecordingProfileRefresher(),
+    )
 
 
 @pytest.fixture(scope="module")
@@ -354,6 +358,7 @@ def test_merge_rebuilds_survivor_from_the_full_redirect_closure(
         )
     provider = FakeModelProvider()
     refresher = EntityProfileRefresher(
+        identity_interval_s=60.0,
         engine=database_engine,
         model_provider=provider,
         embedding_model="review-profile-test",
@@ -364,7 +369,9 @@ def test_merge_rebuilds_survivor_from_the_full_redirect_closure(
     review_id = _queued_merge(
         engine=database_engine, survivor=survivor, absorbed=absorbed
     )
-    queue = ReviewQueue(engine=database_engine, profile_refresher=refresher)
+    queue = ReviewQueue(
+        identity_interval_s=60.0, engine=database_engine, profile_refresher=refresher
+    )
 
     queue.decide_merge(
         deployment_id=_DEPLOYMENT_ID,
@@ -427,7 +434,7 @@ def test_merge_resolves_a_stale_survivor_to_its_live_terminal_root(
     database_engine: Engine,
 ) -> None:
     """A queued survivor may move; applying its proposal must not create a cycle."""
-    from rememberstack.spine.clustering import apply_merge
+    from rememberstack.spine.identity_merges import apply_merge
 
     queued_survivor = _entity(engine=database_engine, name="Queued Survivor")
     absorbed = _entity(engine=database_engine, name="Queued Target")
@@ -458,12 +465,15 @@ def test_merge_resolves_a_stale_survivor_to_its_live_terminal_root(
         )
     assert moved is not None
     refresher = EntityProfileRefresher(
+        identity_interval_s=60.0,
         engine=database_engine,
         model_provider=FakeModelProvider(),
         embedding_model="review-profile-test",
     )
 
-    ReviewQueue(engine=database_engine, profile_refresher=refresher).decide_merge(
+    ReviewQueue(
+        identity_interval_s=60.0, engine=database_engine, profile_refresher=refresher
+    ).decide_merge(
         deployment_id=_DEPLOYMENT_ID,
         review_id=review_id,
         verdict="merge",
@@ -496,7 +506,7 @@ def test_merge_rejects_a_target_absorbed_by_another_cluster(
     database_engine: Engine,
 ) -> None:
     """A stale blast radius cannot silently swallow a target's newer cluster."""
-    from rememberstack.spine.clustering import apply_merge
+    from rememberstack.spine.identity_merges import apply_merge
 
     survivor = _entity(engine=database_engine, name="Review Survivor")
     absorbed = _entity(engine=database_engine, name="Review Target")
@@ -577,7 +587,9 @@ def test_committed_verdict_reports_profile_failure_and_repairs_on_retry(
         engine=database_engine, survivor=survivor, absorbed=absorbed
     )
     failing = ReviewQueue(
-        engine=database_engine, profile_refresher=_FailingProfileRefresher()
+        identity_interval_s=60.0,
+        engine=database_engine,
+        profile_refresher=_FailingProfileRefresher(),
     )
 
     with pytest.raises(ReviewDecisionError, match="verdict is durable"):
@@ -590,7 +602,7 @@ def test_committed_verdict_reports_profile_failure_and_repairs_on_retry(
 
     repaired = RecordingProfileRefresher()
     events = ReviewQueue(
-        engine=database_engine, profile_refresher=repaired
+        identity_interval_s=60.0, engine=database_engine, profile_refresher=repaired
     ).decide_merge(
         deployment_id=_DEPLOYMENT_ID,
         review_id=review_id,
@@ -641,7 +653,11 @@ def test_restore_support_writes_the_currency_event_and_recounts(
     the claim current again, the fact's support recounted."""
     relation, claim_id = _withdrawn_fact(engine=database_engine)
     profile_refresher = RecordingProfileRefresher()
-    queue = ReviewQueue(engine=database_engine, profile_refresher=profile_refresher)
+    queue = ReviewQueue(
+        identity_interval_s=60.0,
+        engine=database_engine,
+        profile_refresher=profile_refresher,
+    )
     review_id = queue.flag_support_withdrawn(
         deployment_id=_DEPLOYMENT_ID,
         fact_kind="relation",
@@ -695,7 +711,9 @@ def test_committed_support_verdict_reports_failure_and_repairs_on_retry(
         diff={},
     )
     failing = ReviewQueue(
-        engine=database_engine, profile_refresher=_FailingProfileRefresher()
+        identity_interval_s=60.0,
+        engine=database_engine,
+        profile_refresher=_FailingProfileRefresher(),
     )
     with pytest.raises(ReviewDecisionError, match="verdict is durable"):
         failing.decide_support_withdrawn(
@@ -707,7 +725,7 @@ def test_committed_support_verdict_reports_failure_and_repairs_on_retry(
 
     repaired = RecordingProfileRefresher()
     ReviewQueue(
-        engine=database_engine, profile_refresher=repaired
+        identity_interval_s=60.0, engine=database_engine, profile_refresher=repaired
     ).decide_support_withdrawn(
         deployment_id=_DEPLOYMENT_ID,
         review_id=review_id,
@@ -733,7 +751,11 @@ def test_invalidate_fact_retires_it_with_a_recorded_adjudication(
     """invalidate_fact: the fact leaves the current layer, adjudicated."""
     relation, claim_id = _withdrawn_fact(engine=database_engine)
     profile_refresher = RecordingProfileRefresher()
-    queue = ReviewQueue(engine=database_engine, profile_refresher=profile_refresher)
+    queue = ReviewQueue(
+        identity_interval_s=60.0,
+        engine=database_engine,
+        profile_refresher=profile_refresher,
+    )
     review_id = queue.flag_support_withdrawn(
         deployment_id=_DEPLOYMENT_ID,
         fact_kind="relation",
@@ -779,11 +801,14 @@ def test_terminal_review_verdicts_rebuild_then_clear_published_profiles(
     relation, claim_id = _withdrawn_fact(engine=database_engine)
     provider = FakeModelProvider()
     refresher = EntityProfileRefresher(
+        identity_interval_s=60.0,
         engine=database_engine,
         model_provider=provider,
         embedding_model="review-profile-test",
     )
-    queue = ReviewQueue(engine=database_engine, profile_refresher=refresher)
+    queue = ReviewQueue(
+        identity_interval_s=60.0, engine=database_engine, profile_refresher=refresher
+    )
     restore_id = queue.flag_support_withdrawn(
         deployment_id=_DEPLOYMENT_ID,
         fact_kind="relation",

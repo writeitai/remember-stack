@@ -5,6 +5,7 @@ from decimal import InvalidOperation
 import hashlib
 import json
 import logging
+import math
 import os
 from pathlib import Path
 import random
@@ -14,6 +15,7 @@ from typing import Annotated
 from typing import Any
 from typing import cast
 from typing import Final
+from typing import Mapping
 from typing import Protocol
 from typing import TypeVar
 
@@ -30,6 +32,12 @@ from pydantic_settings import SettingsConfigDict
 from rememberstack.adapters.generation_recorder import GenerationOutcome
 from rememberstack.adapters.generation_recorder import GenerationRecord
 from rememberstack.adapters.generation_recorder import GenerationRecorder
+from rememberstack.adapters.provider_identity import native_provider_id
+from rememberstack.adapters.provider_identity import provider_accounting_json
+from rememberstack.adapters.provider_identity import provider_decimal
+from rememberstack.adapters.provider_identity import provider_json_integer
+from rememberstack.adapters.provider_identity import ProviderJsonFields
+from rememberstack.adapters.provider_identity import UnreadableProviderNumber
 from rememberstack.core.hosted_embedding_ceiling import HOSTED_EMBEDDING_MODEL
 from rememberstack.core.hosted_embedding_ceiling import HOSTED_EMBEDDING_PROVIDER
 from rememberstack.model import EmbeddingRequest
@@ -45,6 +53,8 @@ from rememberstack.model import record_embedding_usage
 from rememberstack.model import StructuredResponseModel
 from rememberstack.model.model_provider import EmbeddingRejectionCode
 from rememberstack.model.model_provider import ProviderEmbeddingInputRejected
+from rememberstack.model.provider_cost import issue_provider_call
+from rememberstack.model.spend_lease import issue_read_provider_call
 
 ResponseT = TypeVar("ResponseT", bound=StructuredResponseModel)
 
@@ -408,6 +418,21 @@ class OpenRouterInvalidResponseError(
     OpenRouterProviderError, ProviderInvalidResponseError
 ):
     """OpenRouter completed a generation without a schema-valid output."""
+
+
+class _AccountedResponse(dict[str, Any]):
+    """Keep the original response fields and an already verified usage result."""
+
+    def __init__(
+        self,
+        *,
+        body: dict[str, Any],
+        usage: ProviderCallUsage | None,
+        legacy_embedding_accounted: bool,
+    ) -> None:
+        super().__init__(body)
+        self.usage = usage
+        self.legacy_embedding_accounted = legacy_embedding_accounted
 
 
 class OpenRouterModelProvider:
@@ -815,7 +840,9 @@ class OpenRouterModelProvider:
             response = self._post_once(path="/chat/completions", payload=payload)
             attempt_ms = (time.monotonic_ns() - attempt_start_ns) // 1_000_000
             if response.status_code == 402:
-                retry_after = _in_flight_budget_retry_after(response=response)
+                retry_after = _in_flight_budget_retry_after(
+                    response=response, status_code=response.status_code
+                )
                 if (
                     retry_after is not None
                     and budget402_used < _IN_FLIGHT_BUDGET_RETRIES
@@ -942,6 +969,8 @@ class OpenRouterModelProvider:
         self, *, body: dict[str, Any], started_ns: int
     ) -> ProviderCallUsage:
         """Use inline accounting, or recover it by the existing generation id."""
+        if isinstance(body, _AccountedResponse) and body.usage is not None:
+            return body.usage
         try:
             return recover_completion_usage(
                 body=body, started_ns=started_ns, fetch_generation=self._get_generation
@@ -1072,11 +1101,25 @@ class OpenRouterModelProvider:
             )
         else:
             body = self._post(path="/embeddings", payload=payload)
-        usage = _usage(
-            body=body, latency_ms=(time.monotonic_ns() - started_ns) // 1_000_000
-        )
-        # Billed from here on, even if the body below proves unusable.
-        record_embedding_usage(usage=usage)
+        if isinstance(body, _AccountedResponse) and body.usage is not None:
+            usage = body.usage
+        else:
+            usage = _usage(
+                body=body, latency_ms=(time.monotonic_ns() - started_ns) // 1_000_000
+            )
+            # The normal decoder can still serve the vector. The lease needs
+            # exact transport evidence to report its embedding operands.
+            if (
+                not isinstance(body, _AccountedResponse)
+                or not body.legacy_embedding_accounted
+            ):
+                record_embedding_usage(
+                    usage=usage, transport_observed=True, exact_embedding_usage=False
+                )
+        if hosted_passage and _has_embedding_error(body=body):
+            raise _embedding_error_without_data(
+                status_code=_embedding_error_status(body=body) or 200, usage=usage
+            )
         try:
             ordered = sorted(body["data"], key=lambda item: item["index"])
             raw_vectors = [item["embedding"] for item in ordered]
@@ -1118,7 +1161,14 @@ class OpenRouterModelProvider:
                 "provider returned an embedding dimension that differs from the request",
                 usage=usage,
             )
-        return EmbeddingResponse(vectors=vectors, usage=usage)
+        try:
+            return EmbeddingResponse(vectors=vectors, usage=usage)
+        except ValidationError as error:
+            # Invalid numeric output can affect the whole provider. Keep the
+            # worker's outage path so it does not split and discard chunks.
+            raise OpenRouterProviderError(
+                "provider returned invalid embedding vectors", usage=usage
+            ) from error
 
     def _post(
         self,
@@ -1139,6 +1189,7 @@ class OpenRouterModelProvider:
         """
         for attempt in range(_IN_FLIGHT_BUDGET_RETRIES + 1):
             response = self._post_once(path=path, payload=payload)
+            status_code = response.status_code
             body = None
             if classify_embedding_input:
                 body = (
@@ -1151,9 +1202,17 @@ class OpenRouterModelProvider:
                     raise ProviderEmbeddingInputRejected(
                         code=rejection, status_code=response.status_code
                     )
-                if body is not None and (body.get("data") or "error" not in body):
-                    return body
-            retry_after = _in_flight_budget_retry_after(response=response)
+                if body is not None:
+                    if not _has_embedding_error(body=body):
+                        return body
+                    status_code = _embedding_error_status(body=body) or status_code
+            retry_after = (
+                _in_flight_budget_retry_after(
+                    response=response, status_code=status_code
+                )
+                if body is None or body.get("usage") is None
+                else None
+            )
             if retry_after is not None and attempt < _IN_FLIGHT_BUDGET_RETRIES:
                 _logger.warning(
                     "OpenRouter in-flight budget exhausted; retrying after %.1fs",
@@ -1175,9 +1234,9 @@ class OpenRouterModelProvider:
                 continue
             if overload_wait is not None:
                 raise OpenRouterProviderError(
-                    f"OpenRouter {path} returned {response.status_code}: "
+                    f"OpenRouter {path} returned {status_code}: "
                     "transient capacity retries exhausted",
-                    status_code=response.status_code,
+                    status_code=status_code,
                     retryable_unbilled=unbilled_capacity_rejection(response=response),
                 )
             if response.status_code >= 400:
@@ -1187,13 +1246,117 @@ class OpenRouterModelProvider:
                     status_code=response.status_code,
                 )
             if body is not None:
+                # The hosted error envelope has no vectors. Keep any reported
+                # usage on the usual accounting path. An error-only reply,
+                # even with a request ID, can be retried by the worker.
+                if body.get("usage") is None:
+                    raise _embedding_error_without_data(status_code=status_code)
                 return body
             return _success_body(response=response, path=path, provider_host=None)
         raise AssertionError("bounded OpenRouter POST retry loop did not return")
 
     def _post_once(self, *, path: str, payload: dict[str, object]) -> httpx.Response:
         """POST once and return the raw response for the caller to classify."""
-        return self._client.post(path, json=payload)
+        started_ns = time.monotonic_ns()
+        call = issue_provider_call(provider="openrouter", model=str(payload["model"]))
+        read_call = issue_read_provider_call()
+        response = self._client.post(path, json=payload)
+        if call is None and read_call is None:
+            return response
+        try:
+            body = provider_accounting_json(
+                response, track_duplicates=read_call is not None and call is None
+            )
+        except ValueError:
+            return response
+        if not isinstance(body, dict):
+            return response
+        ambiguous_identity = isinstance(body, ProviderJsonFields) and body.ambiguous(
+            "id"
+        )
+        if (
+            not ambiguous_identity
+            and not _ambiguous_unbilled_evidence(body)
+            and explicit_unbilled_rejection(response=response, body=body)
+        ):
+            if call is not None:
+                call.unbilled()
+            if read_call is not None:
+                read_call.unbilled()
+            return response
+        native_id = (
+            None
+            if ambiguous_identity
+            else native_provider_id(body=body, response=response)
+        )
+        raw_usage = body.get("usage")
+        if (isinstance(body, ProviderJsonFields) and body.ambiguous("usage")) or (
+            isinstance(raw_usage, ProviderJsonFields)
+            and raw_usage.ambiguous("cost", "prompt_tokens")
+        ):
+            return response
+        # A read slot can use inline usage without a native ID. Supplied
+        # identities and output counts must agree for aggregate attestation.
+        identity_agrees = native_id is not None or (
+            call is None
+            and "id" not in body
+            and "x-generation-id" not in response.headers
+        )
+        attestable = (
+            identity_agrees
+            and not (isinstance(body, ProviderJsonFields) and body.ambiguous("model"))
+            and not (
+                isinstance(raw_usage, ProviderJsonFields)
+                and raw_usage.ambiguous("completion_tokens")
+            )
+        )
+        read_embedding = read_call is not None and path == "/embeddings"
+        # The incumbent embedding operands use the input-token count and cost.
+        if not attestable and not read_embedding:
+            return response
+        if path == "/chat/completions" and response.is_success:
+            if "error" in body and _retryable_upstream_error(response=response):
+                # Retry policy can recognize a capacity error with incomplete
+                # evidence. Only definitive evidence above closes its slot.
+                return response
+            accounting_body = body if native_id is None else dict(body, id=native_id)
+            usage = self._completion_usage(body=accounting_body, started_ns=started_ns)
+        elif isinstance(raw_usage, dict):
+            latency_ms = (time.monotonic_ns() - started_ns) // 1_000_000
+            try:
+                usage = _usage(body=body, latency_ms=latency_ms)
+            except ProviderAccountingError:  # error-contract: expected incomplete evidence; the caller classifies the response with the slot unresolved
+                if read_embedding and "completion_tokens" in raw_usage:
+                    embedding_usage = dict(raw_usage)
+                    del embedding_usage["completion_tokens"]
+                    try:
+                        legacy_usage = _usage(
+                            body=dict(body, usage=embedding_usage),
+                            latency_ms=latency_ms,
+                        )
+                    except ProviderAccountingError:  # error-contract: expected if an incumbent operand is unavailable
+                        return response
+                    record_embedding_usage(usage=legacy_usage, transport_observed=True)
+                    response.extensions["rememberstack.legacy_embedding_accounted"] = (
+                        True
+                    )
+                return response
+        else:
+            return response
+        if not has_wrapped_provider_charge(body) and _inline_cost_agrees(
+            raw_usage, usage.cost_usd
+        ):
+            if call is not None and native_id is not None:
+                call.record(native_id=native_id, cost_usd=usage.cost_usd)
+            if read_call is not None and attestable:
+                read_call.record(cost_usd=usage.cost_usd)
+        if read_embedding:
+            # Paid attempts count even if the response's vector is unusable
+            # or a successful read falls back after a billed provider error.
+            record_embedding_usage(usage=usage, transport_observed=True)
+        if response.is_success and (read_embedding or path == "/chat/completions"):
+            response.extensions["rememberstack.accounted_usage"] = usage
+        return response
 
     def _get_generation(self, *, generation_id: str) -> dict[str, Any]:
         """Fetch metadata for one already-created generation without its content."""
@@ -1214,6 +1377,51 @@ _JSON_TYPE_NAMES: dict[type, str] = {
 }
 
 
+def _has_embedding_error(*, body: dict[str, Any]) -> bool:
+    """Recognize an error envelope in a success response with no vectors."""
+    error = body.get("error")
+    return not body.get("data") and (isinstance(error, dict) or bool(error))
+
+
+def _has_unusable_embedding_number(data: object) -> bool:
+    pending = [data]
+    while pending:
+        item = pending.pop()
+        if isinstance(item, UnreadableProviderNumber) or (
+            isinstance(item, float) and not math.isfinite(item)
+        ):
+            return True
+        if isinstance(item, list):
+            pending.extend(item)
+        elif isinstance(item, dict):
+            pending.extend(item.values())
+            if isinstance(item, ProviderJsonFields):
+                for values in item.overwritten.values():
+                    pending.extend(values)
+    return False
+
+
+def _embedding_error_status(*, body: dict[str, Any]) -> int | None:
+    """Give the worker an HTTP error status when the envelope supplies one."""
+    error = body.get("error")
+    code = str(error.get("code")) if isinstance(error, dict) else ""
+    if len(code) == 3 and code.isascii() and code.isdecimal():
+        status = int(code)
+        if 400 <= status < 600:
+            return status
+    return None
+
+
+def _embedding_error_without_data(
+    *, status_code: int, usage: ProviderCallUsage | None = None
+) -> OpenRouterProviderError:
+    return OpenRouterProviderError(
+        f"OpenRouter /embeddings provider error without embedding data (status {status_code})",
+        status_code=status_code,
+        usage=usage,
+    )
+
+
 def _embedding_input_rejection(
     response: httpx.Response, *, success_body: dict[str, Any] | None
 ) -> EmbeddingRejectionCode | None:
@@ -1222,31 +1430,35 @@ def _embedding_input_rejection(
     Explicit input codes take precedence over an outer capacity status. A size
     code in either layer takes precedence over other input rejections.
     """
-    if success_body is not None:
-        if success_body.get("data"):
-            return None
-        error = success_body.get("error")
-    else:
-        if not response.is_error:
-            return None
-        try:
-            error = response.json()["error"]
-        except (KeyError, TypeError, ValueError):
-            return None
-    if not isinstance(error, dict):
+    if success_body is not None and not _has_embedding_error(body=success_body):
+        return None
+    if success_body is None and not response.is_error:
+        return None
+    body = _provider_error_fields(response)
+    if (
+        body is None
+        or not _unbilled_embedding_input_error(body)
+        or has_wrapped_provider_charge(body, allow_partial_tokens=True)
+    ):
+        return None
+    error = body.get("error")
+    if not isinstance(error, ProviderJsonFields) or not _unbilled_embedding_input_error(
+        error
+    ):
         return None
     details = [error]
     metadata = error.get("metadata")
-    if isinstance(metadata, dict):
-        raw = metadata.get("raw")
-        if isinstance(raw, str):
-            try:
-                raw = json.loads(raw)
-            except ValueError:
-                raw = None
-        if isinstance(raw, dict):
+    if isinstance(metadata, ProviderJsonFields):
+        if metadata.ambiguous("raw"):
+            return None
+        raw = _wrapped_provider_error(metadata)
+        if isinstance(raw, ProviderJsonFields):
+            if not _unbilled_embedding_input_error(raw):
+                return None
             upstream = raw.get("error", raw)
-            if isinstance(upstream, dict):
+            if isinstance(upstream, ProviderJsonFields):
+                if not _unbilled_embedding_input_error(upstream):
+                    return None
                 details.append(upstream)
     rejection = None
     for detail in details:
@@ -1269,6 +1481,109 @@ def _embedding_input_rejection(
         ):
             rejection = "embedding.input_rejected"
     return rejection
+
+
+def _wrapped_provider_error(metadata: dict[str, Any]) -> dict[str, Any] | None:
+    raw = metadata.get("raw")
+    if isinstance(raw, str):
+        try:
+            raw = json.loads(
+                raw,
+                parse_int=provider_json_integer,
+                object_pairs_hook=ProviderJsonFields,
+            )
+        except ValueError:
+            return None
+    return raw if isinstance(raw, dict) else None
+
+
+def has_wrapped_provider_charge(
+    body: Mapping[str, Any], *, allow_partial_tokens: bool = False
+) -> bool:
+    """Treat ambiguous or billed error wrappers as evidence of possible work."""
+    wrapper_names = ("error", "metadata", "raw")
+    alternate_cost_fields = ("cost", "total_cost", "cost_details")
+    if any(name in body for name in alternate_cost_fields):
+        return True
+    usage = body.get("usage")
+    if isinstance(usage, dict) and "total_cost" in usage:
+        # Inline usage uses `cost`. `total_cost` is authoritative on the
+        # generation lookup, not as a second price in the POST receipt.
+        return True
+    if isinstance(body, ProviderJsonFields) and body.ambiguous(*wrapper_names):
+        return True
+    wrappers = [(name, body.get(name)) for name in wrapper_names]
+    while wrappers:
+        wrapper, fields = wrappers.pop()
+        if fields is None:
+            continue
+        if isinstance(fields, str):
+            if fields.lstrip().startswith(("{", "[")):
+                try:
+                    fields = json.loads(
+                        fields,
+                        parse_int=provider_json_integer,
+                        object_pairs_hook=ProviderJsonFields,
+                    )
+                except ValueError:
+                    return True
+            elif wrapper in ("error", "raw"):
+                continue
+        # An unsupported wrapper shape cannot attest that an attempt was free.
+        if not isinstance(fields, dict):
+            return True
+        if (
+            (
+                isinstance(fields, ProviderJsonFields)
+                and fields.ambiguous(
+                    "usage", "data", "choices", "answers", "error", "metadata", "raw"
+                )
+            )
+            or any(name in fields for name in alternate_cost_fields)
+            or any(
+                fields.get(name) not in (None, [])
+                for name in ("data", "choices", "answers")
+            )
+        ):
+            return True
+        usage = fields.get("usage")
+        if usage is not None and not (
+            allow_partial_tokens and _is_partial_embedding_usage(usage)
+        ):
+            return True
+        wrappers.extend((name, fields.get(name)) for name in wrapper_names)
+    return False
+
+
+def _unbilled_embedding_input_error(body: ProviderJsonFields) -> bool:
+    """Split only error envelopes with neither a result nor potential billing."""
+    if (
+        body.ambiguous(
+            "usage", "data", "choices", "error", "code", "type", "param", "metadata"
+        )
+        or body.get("data") not in (None, [])
+        or body.get("choices") not in (None, [])
+    ):
+        return False
+    usage = body.get("usage")
+    if usage is None:
+        return True
+    # Hosted input validation can report token counts without a price. Other
+    # or malformed usage fields can indicate a response for already-paid work.
+    return _is_partial_embedding_usage(usage)
+
+
+def _is_partial_embedding_usage(usage: object) -> bool:
+    return (
+        isinstance(usage, dict)
+        and not (isinstance(usage, ProviderJsonFields) and usage.duplicates)
+        and all(
+            name in ("prompt_tokens", "completion_tokens", "total_tokens")
+            and type(value) is int
+            and value >= 0
+            for name, value in usage.items()
+        )
+    )
 
 
 def _success_body(
@@ -1302,7 +1617,10 @@ def _success_body(
     body: object = None
     decode_failure: str | None = None
     try:
-        body = response.json()
+        body = response.json(
+            parse_int=provider_json_integer,
+            object_pairs_hook=ProviderJsonFields if path == "/embeddings" else None,
+        )
     except json.JSONDecodeError as error:
         decode_failure = f"decode_error={error.msg!r}, decode_pos={error.pos}"
     except ValueError:
@@ -1331,18 +1649,51 @@ def _success_body(
             provider_host=provider_host,
             status_code=response.status_code,
         )
-    return body
+    response_usage = response.extensions.get("rememberstack.accounted_usage")
+    usage = response_usage if isinstance(response_usage, ProviderCallUsage) else None
+    if isinstance(body, ProviderJsonFields) and any(
+        _has_unusable_embedding_number(data)
+        for data in (body.get("data"), *body.overwritten.get("data", []))
+    ):
+        raise OpenRouterProviderError(
+            "provider returned an unreadable embedding response",
+            usage=usage,
+            provider_host=provider_host,
+            status_code=response.status_code,
+        )
+    legacy_embedding_accounted = (
+        response.extensions.get("rememberstack.legacy_embedding_accounted") is True
+    )
+    return (
+        _AccountedResponse(
+            body=body,
+            usage=usage,
+            legacy_embedding_accounted=legacy_embedding_accounted,
+        )
+        if usage is not None or legacy_embedding_accounted
+        else body
+    )
 
 
-def _in_flight_budget_retry_after(*, response: httpx.Response) -> float | None:
+def _in_flight_budget_retry_after(
+    *, response: httpx.Response, status_code: int
+) -> float | None:
     """Return one bounded wait only for OpenRouter's transient credit reservation."""
-    if response.status_code != 402:
+    if status_code != 402:
         return None
-    try:
-        body = response.json()
-        metadata = body["error"]["metadata"]
-    except (KeyError, TypeError, ValueError):
+    body = _provider_error_fields(response)
+    if (
+        body is None
+        or body.ambiguous("usage", "choices", "data")
+        or body.get("usage") is not None
+        or "choices" in body
+        or body.get("data") not in (None, [])
+        or _ambiguous_unbilled_evidence(body)
+        or has_wrapped_provider_charge(body)
+    ):
         return None
+    error = body.get("error")
+    metadata = error.get("metadata") if isinstance(error, dict) else None
     if not isinstance(metadata, dict) or metadata.get("reason") != (
         "in_flight_budget_exhausted"
     ):
@@ -1366,7 +1717,7 @@ def _response_retry_after_s(*, response: httpx.Response) -> float | None:
     """Parse an explicit Retry-After from headers or provider metadata."""
     retry_after: object = response.headers.get("Retry-After")
     try:
-        body = response.json()
+        body = response.json(parse_int=provider_json_integer)
         metadata = body["error"]["metadata"]
     except (KeyError, TypeError, ValueError):
         metadata = None
@@ -1385,13 +1736,35 @@ def _response_retry_after_s(*, response: httpx.Response) -> float | None:
     return parsed
 
 
+def _provider_error_fields(response: httpx.Response) -> ProviderJsonFields | None:
+    try:
+        body = response.json(
+            parse_int=provider_json_integer, object_pairs_hook=ProviderJsonFields
+        )
+    except ValueError:
+        return None
+    return body if isinstance(body, ProviderJsonFields) else None
+
+
 def unbilled_capacity_rejection(*, response: httpx.Response) -> bool:
     """Identify an explicit unbilled rejection, never infer it from a timeout."""
-    try:
-        body = response.json()
-    except ValueError:
-        return False
-    if not isinstance(body, dict) or any(key in body for key in ("usage", "choices")):
+    body = _provider_error_fields(response)
+    return (
+        body is not None
+        and not has_wrapped_provider_charge(body)
+        and _is_unbilled_capacity_response(response=response, body=body)
+    )
+
+
+def _is_unbilled_capacity_response(
+    *, response: httpx.Response, body: ProviderJsonFields
+) -> bool:
+    if (
+        _ambiguous_unbilled_evidence(body)
+        or "usage" in body
+        or "choices" in body
+        or body.get("data") not in (None, [])
+    ):
         return False
     error = body.get("error")
     if not isinstance(error, dict):
@@ -1424,6 +1797,62 @@ def unbilled_capacity_rejection(*, response: httpx.Response) -> bool:
     return "id" not in body and response.status_code in (429, 503)
 
 
+def _ambiguous_unbilled_evidence(body: dict[str, Any]) -> bool:
+    if not isinstance(body, ProviderJsonFields):
+        return False
+    if body.ambiguous("error"):
+        return True
+    error = body.get("error")
+    if not isinstance(error, ProviderJsonFields):
+        return False
+    if error.ambiguous("code", "metadata"):
+        return True
+    metadata = error.get("metadata")
+    return isinstance(metadata, ProviderJsonFields) and metadata.ambiguous(
+        "reason", "limit_source", "error_type"
+    )
+
+
+def explicit_unbilled_rejection(
+    *, response: httpx.Response, body: dict[str, Any]
+) -> bool:
+    """A status alone cannot establish that an issued request incurred no cost."""
+    if any(key in body for key in ("usage", "choices", "data", "answers")):
+        return False
+    if has_wrapped_provider_charge(body):
+        return False
+    if ("id" in body or response.headers.get_list("x-generation-id")) and (
+        native_provider_id(body=body, response=response) is None
+    ):
+        return False
+    error = body.get("error")
+    if not isinstance(error, dict):
+        return False
+    metadata = error.get("metadata")
+    if not isinstance(metadata, dict):
+        return False
+    code = str(error.get("code"))
+    if response.status_code != 200:
+        status = str(response.status_code)
+        if "code" in error and code != status:
+            return False
+        code = status
+    if code == "402" and metadata.get("reason") == "in_flight_budget_exhausted":
+        return True
+    if (
+        code == "429"
+        and metadata.get("limit_source") == "openrouter_free_tier_per_minute"
+        and "id" not in body
+        and not response.headers.get_list("x-generation-id")
+    ):
+        # The gateway identifies its own limiter before provider routing.
+        return True
+    return (
+        code in {str(value) for value in _TRANSIENT_UPSTREAM_CODES}
+        and metadata.get("error_type") == "provider_unavailable"
+    )
+
+
 def _retryable_upstream_error(
     *, response: httpx.Response, hosted_embedding_error: bool = False
 ) -> bool:
@@ -1434,31 +1863,31 @@ def _retryable_upstream_error(
     retries. This applies equally to Flex and standard providers.
     """
     transient_codes = _TRANSIENT_UPSTREAM_CODES
-    if unbilled_capacity_rejection(response=response):
-        return True
-    try:
-        body = response.json()
-    except ValueError:
-        body = None
-    # A request ID can accompany an error-only hosted embedding response.
-    if isinstance(body, dict) and (
-        any(key in body for key in ("usage", "choices"))
-        or (
-            "id" in body
-            and not (hosted_embedding_error and response.status_code == 200)
-        )
+    body = _provider_error_fields(response)
+    if body is not None:
+        if has_wrapped_provider_charge(body):
+            return False
+        if _is_unbilled_capacity_response(response=response, body=body):
+            return True
+    # A request ID, empty vectors, or null usage can accompany an error-only
+    # hosted embedding response.
+    hosted_error_only = hosted_embedding_error and response.status_code == 200
+    if body is not None and (
+        body.ambiguous("usage", "choices", "data")
+        or "choices" in body
+        or body.get("data") not in (None, [])
+        or ("usage" in body and (not hosted_error_only or body["usage"] is not None))
+        or ("id" in body and not hosted_error_only)
     ):
         return False
-    if isinstance(body, dict) and isinstance(body.get("error"), dict):
-        code = str(body["error"].get("code", ""))
+    error = body.get("error") if body is not None else None
+    if isinstance(error, dict):
+        code = str(error.get("code", ""))
         if code.isdecimal() and 400 <= int(code) < 500 and code != "429":
             return False
     if response.status_code in transient_codes:
         return True
-    if response.status_code != 200 or not isinstance(body, dict):
-        return False
-    error = body.get("error")
-    if not isinstance(error, dict):
+    if response.status_code != 200 or not isinstance(error, dict):
         return False
     code = str(error.get("code", ""))
     if code.isdecimal():
@@ -1808,7 +2237,7 @@ def read_generation_metadata(
             status_code=response.status_code,
         )
     try:
-        body = response.json()
+        body = provider_accounting_json(response)
     except ValueError as error:
         raise OpenRouterProviderError(
             "OpenRouter /generation returned non-JSON metadata"
@@ -1839,15 +2268,40 @@ def _usage(
     try:
         return ProviderCallUsage(
             model_name=model_name,
-            tokens_in=raw["prompt_tokens"],
-            tokens_out=raw.get("completion_tokens", 0),
-            cost_usd=Decimal(str(raw["cost"])),
+            tokens_in=_provider_token_count(raw["prompt_tokens"]),
+            tokens_out=_provider_token_count(raw.get("completion_tokens", 0)),
+            cost_usd=provider_decimal(str(raw["cost"])),
             latency_ms=latency_ms,
         )
     except (InvalidOperation, KeyError, TypeError, ValueError) as err:
         raise ProviderAccountingError(
             "OpenRouter response carries invalid usage accounting"
         ) from err
+
+
+def _provider_token_count(raw: Any) -> Any:
+    if not isinstance(raw, Decimal):
+        return raw
+    # Validate scale and size before handing an exact Decimal to the integer
+    # validator, which can expand a provider-controlled exponent.
+    if not raw.is_finite() or raw.adjusted() > 18 or raw != raw.to_integral_value():
+        raise ValueError("invalid exact provider token count")
+    return 0 if raw.is_zero() else int(raw)
+
+
+def _inline_cost_agrees(raw_usage: object, resolved_cost: Decimal) -> bool:
+    if raw_usage is None:
+        return True
+    if not isinstance(raw_usage, dict):
+        return False
+    inline_price = raw_usage.get("cost")
+    if inline_price is None:
+        return True
+    try:
+        inline_cost = provider_decimal(str(inline_price))
+    except InvalidOperation:
+        return False
+    return inline_cost.is_finite() and inline_cost == resolved_cost
 
 
 def _generation_usage(

@@ -10,6 +10,9 @@ read it first:
 - `plan/plans/` — *in what order* to build it (sequencing)
 - `decisions.md` (root) — the architecture decision log (D1, D2, …), the canonical record
 
+For owner-delegated operating tasks, follow
+[Standing approvals](AGENTS.md#standing-approvals).
+
 When editing any of these, four rules are **non-negotiable** (Rule 4 also governs code,
 tests and reviews).
 Read [the design-corpus skill](.agents/skills/design-corpus/SKILL.md) before

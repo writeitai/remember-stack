@@ -68,8 +68,13 @@ and recovery behavior are recorded in
   it is a delivery artifact beside D62's three (repo, package, images), not part of the
   library.
 - **GitHub Pages at canonical `docs.remember.dev`** (D66/D76) via
-  `.github/workflows/docs-deploy.yml`: pushes to `main` touching `website/**` build
-  (Next export + Pagefind index) and deploy; PRs run the build as a check only.
+  `.github/workflows/docs-deploy.yml`: every push to `main` and every manual
+  run build both variants (Next export + Pagefind index). PRs build when the
+  changed paths can affect the site. Publishing uses the open-source artifact
+  from `main`. Once a job reaches the front of the deployment queue, it
+  checks the branch tip and skips an obsolete revision. A newer revision
+  carries the complete site, including any website edits from earlier runs
+  that were still waiting to publish.
   Pages + custom domain require a one-time provisioning step (Pages source = GitHub
   Actions; custom domain bound in Settings; DNS-only `CNAME` in the `remember.dev` zone)
   — the committed `public/CNAME` records intent but does not bind the domain; the

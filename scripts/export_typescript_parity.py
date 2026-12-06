@@ -17,6 +17,7 @@ import tempfile
 from typing import Any
 from uuid import UUID
 
+from cloud_client_cases import cloud_account_cases
 import httpx
 from pydantic import BaseModel
 from pydantic import SecretStr
@@ -52,6 +53,11 @@ OTHER_ID = "10000000-0000-0000-0000-000000000002"
 STAMP = "2026-10-02T12:00:00+00:00"
 OFFSET_STAMP = "2026-10-02T14:00:00+02:00"
 REQUIRE = {"pipeline": True, "p1": True, "live_graph": True, "p3": False}
+OBJECT_STORE_OUTAGE_DETAIL = {
+    "code": "object_store_unavailable",
+    "message": "object store temporarily unavailable",
+    "retryable": True,
+}
 
 
 def scenarios() -> list[dict[str, Any]]:
@@ -1290,68 +1296,56 @@ def failure_fixtures() -> list[dict[str, Any]]:
                 "variant": "forget-refusal",
             }
         )
-    # D165: 503 object_store_unavailable decodes first across routes with wire retryable.
-    for method, options, status, detail in [
-        (
-            "ingest",
-            {"content": {"base64": "bm90ZQ=="}, "filename": "fixture.md"},
-            503,
-            {
-                "code": "object_store_unavailable",
-                "message": "object store temporarily unavailable",
-                "retryable": True,
-            },
-        ),
-        (
-            "ingest",
-            {"content": {"base64": "bm90ZQ=="}, "filename": "fixture.md"},
-            503,
-            {
-                "code": "object_store_unavailable",
-                "message": "object store temporarily unavailable",
-                "retryable": False,
-            },
-        ),
-        (
-            "query_sql",
-            {"sql": "SELECT 1"},
-            503,
-            {
-                "code": "object_store_unavailable",
-                "message": "object store temporarily unavailable",
-                "retryable": True,
-            },
-        ),
-        (
-            "ingest",
-            {"content": {"base64": "bm90ZQ=="}, "filename": "fixture.md"},
-            500,
-            {
-                "code": "object_store_unavailable",
-                "message": "object store temporarily unavailable",
-                "retryable": True,
-            },
-        ),
-        (
-            "query_sql",
-            {"sql": "SELECT 1"},
-            400,
-            {
-                "code": "object_store_unavailable",
-                "message": "object store temporarily unavailable",
-                "retryable": True,
-            },
-        ),
+    # D165: validate the reserved code even on success, query, readiness and 429.
+    outage = OBJECT_STORE_OUTAGE_DETAIL
+    outage_options = {
+        "ingest": {"content": {"base64": "bm90ZQ=="}, "filename": "fixture.md"},
+        "query_sql": {"sql": "SELECT 1"},
+        "pipeline_readiness": {"version_ids": [ID], "require": REQUIRE},
+    }
+    for method, status, detail in [
+        ("ingest", 503, outage),
+        ("query_sql", 503, outage),
+        ("pipeline_readiness", 503, outage),
+        ("pipeline_readiness", 503, {**outage, "request_id": "fixture-request"}),
+        ("pipeline_readiness", 503, {**outage, "request_id": 42}),
+        ("ingest", 429, outage),
+        ("query_sql", 400, outage),
+        ("query_sql", 421, outage),
+        ("pipeline_readiness", 200, outage),
+        ("pipeline_readiness", 429, outage),
+        ("pipeline_readiness", 500, outage),
+        ("ingest", 503, {**outage, "retryable": False}),
+        ("query_sql", 503, {**outage, "retryable": False}),
+        ("pipeline_readiness", 503, {**outage, "retryable": False}),
+        ("pipeline_readiness", 503, {**outage, "retryable": "true"}),
+        ("pipeline_readiness", 503, {**outage, "retryable": 2**53}),
+        ("pipeline_readiness", 503, {**outage, "message": ""}),
+        ("pipeline_readiness", 503, {"code": outage["code"], "retryable": True}),
+        ("pipeline_readiness", 503, {"code": outage["code"], "message": "offline"}),
     ]:
         cases.append(
             {
                 "method": method,
-                "options": options,
+                "options": outage_options[method],
                 "status": status,
                 "body": {"detail": detail},
                 "variant": "object-store-unavailable",
             }
         )
+    cases.append(
+        {
+            "method": "pipeline_readiness",
+            "options": outage_options["pipeline_readiness"],
+            "status": 503,
+            "bodyText": (
+                json.dumps({"detail": {**outage, "retryable": "$integer"}}).replace(
+                    '"$integer"', "9" * 4301
+                )
+            ),
+            "variant": "object-store-unavailable",
+        }
+    )
     cases.append(
         {
             "method": "list_operations",
@@ -1386,8 +1380,13 @@ def failure_fixtures() -> list[dict[str, Any]]:
                 request: httpx.Request, *, case: dict[str, Any] = case
             ) -> httpx.Response:
                 """Return the selected synthetic malformed response, never perform network I/O."""
+                body = (
+                    {"content": case["bodyText"]}
+                    if "bodyText" in case
+                    else {"json": case["body"]}
+                )
                 return httpx.Response(
-                    case["status"], json=case["body"], headers=case.get("headers", {})
+                    case["status"], headers=case.get("headers", {}), **body
                 )
 
             with Client(
@@ -2062,9 +2061,12 @@ def account_method_fixtures() -> list[dict[str, Any]]:
         ("revoke_key", {"key_id": key_info["id"]}, {**key_info, "state": "revoked"}),
     ]
     cases = []
-    for method, options, reply in scenarios:
+    legacy = [
+        (method, options, reply, 201 if method == "create_key" else 200, "")
+        for method, options, reply in scenarios
+    ]
+    for method, options, reply, status, command in [*legacy, *cloud_account_cases()]:
         wire: list[dict[str, Any]] = []
-        status = 201 if method == "create_key" else 200
 
         def answer(
             request: httpx.Request,
@@ -2094,7 +2096,11 @@ def account_method_fixtures() -> list[dict[str, Any]]:
                     "body": json.loads(request.content) if request.content else None,
                 }
             )
-            return httpx.Response(status, json=reply)
+            return (
+                httpx.Response(status)
+                if status == 204
+                else httpx.Response(status, json=reply)
+            )
 
         with Client(
             api_key=key,
@@ -2105,6 +2111,7 @@ def account_method_fixtures() -> list[dict[str, Any]]:
         (request,) = wire
         cases.append(
             {
+                **({"argv": command.split()} if command else {}),
                 "method": method,
                 "typescriptMethod": camel(value=method),
                 "typescriptOptions": {
@@ -2170,6 +2177,22 @@ def account_error_fixtures() -> list[dict[str, Any]]:
         ("/v1/keys/self", 429, {"detail": {"code": "concurrency_limited"}}),
         ("/v1/keys/self", 429, {"detail": {"code": "x", "message": ""}}),
         ("/v1/keys/self", 429, {"detail": {"message": 42}}),
+        ("/v1/keys/self", 429, {"detail": OBJECT_STORE_OUTAGE_DETAIL}),
+        (
+            "/v1/keys/self",
+            503,
+            {
+                "detail": {
+                    **OBJECT_STORE_OUTAGE_DETAIL,
+                    "message": f"Unavailable for {key}",
+                }
+            },
+        ),
+        (
+            "/v1/keys/self",
+            503,
+            {"detail": {**OBJECT_STORE_OUTAGE_DETAIL, "retryable": False}},
+        ),
         ("/v1/keys/self", 403, {"detail": None}),
     ]:
 

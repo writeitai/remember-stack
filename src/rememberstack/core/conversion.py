@@ -23,6 +23,10 @@ from rememberstack.model import DerivationRange
 from rememberstack.model import FileHints
 from rememberstack.model import ManifestComponent
 from rememberstack.model import UnroutableMimeError
+from rememberstack.model.route_custody import ProviderCallCustody
+from rememberstack.model.route_custody import ProviderCallSpec
+from rememberstack.model.route_custody import VerifiedConversion
+from rememberstack.model.route_custody import VerifiedPageCount
 
 PASSTHROUGH_CONVERTER_VERSION: Final = "passthrough-2026.09-bom"
 """Pins the passthrough route's behavior: strict UTF-8 decode, no rewriting,
@@ -212,6 +216,77 @@ class UrlPageCountingConverter(Protocol):
     """
 
     def count_pages_from_url(self, *, url: str, size: int) -> int:
+        """The structural page count of the object behind ``url``."""
+        ...
+
+
+@runtime_checkable
+class VerifiedUrlConverter(Protocol):
+    """A by-URL route a metered v4 deployment may use (D170).
+
+    A metered deployment with a PDF token profile measures and bills exact
+    bytes, so it never takes a route's word for which object it read. Such a
+    route returns the byte length and SHA-256 of the object it read with every
+    answer, and the convert worker compares them with the source version's
+    recorded size and content hash (``d123_canonical_source_changed`` on a
+    mismatch). ``sha256`` is that recorded hash, so the route can refuse a
+    different object before any provider request.
+
+    ``provider_calls`` declares every paid request one conversion of ``mime``
+    may make. Under provider-cost custody the worker commits a durable slot
+    for each before calling ``convert_verified`` and passes them as
+    ``custody``. The route runs its adapters under
+    :func:`~rememberstack.model.route_custody.capture_provider_calls` with
+    ``custody.grants`` (refusing any request without a grant) and reports
+    their evidence through ``custody.report`` before it returns or raises,
+    including ``unused`` for grants it never sent, for example when it refuses
+    before running. ``custody`` is None when the attempt has no provider-cost
+    custody; the route then runs without a capture scope. A provider-free
+    route (text, cards) declares no requests.
+    """
+
+    accepts_verified_url: bool
+    #: Lifetime of the URL the worker signs for this route, in seconds.
+    url_ttl_s: int
+
+    @property
+    def name(self) -> str:
+        """The route name recorded on representations."""
+        ...
+
+    @property
+    def version(self) -> str:
+        """The converter version (D38): a bump creates new representations."""
+        ...
+
+    def provider_calls(self, *, mime: str) -> tuple[ProviderCallSpec, ...]:
+        """Every paid provider request one conversion of ``mime`` may make."""
+        ...
+
+    def convert_verified(
+        self,
+        *,
+        url: str,
+        size: int,
+        sha256: str,
+        mime: str,
+        hints: FileHints,
+        custody: ProviderCallCustody | None,
+    ) -> VerifiedConversion:
+        """Read and convert the object behind ``url``; return what was read."""
+        ...
+
+
+@runtime_checkable
+class VerifiedUrlPageCounter(Protocol):
+    """A paged by-URL route that counts pages and proves what it read (D170).
+
+    Counting reads only the page tree and never calls a provider.
+    """
+
+    def count_pages_verified(
+        self, *, url: str, size: int, sha256: str
+    ) -> VerifiedPageCount:
         """The structural page count of the object behind ``url``."""
         ...
 

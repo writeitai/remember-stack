@@ -59,18 +59,46 @@ false`), `result_schema`, `result_contract` (`envelope` or
 
 ### Example
 
+<ClientTabs>
+
+<ClientTab client="cli">
+
+```bash
+remember operations list
+```
+
+</ClientTab>
+
+<ClientTab client="python">
+
+```python
+from remember import Client
+
+client = Client.from_env()
+for descriptor in client.list_operations():
+    print(descriptor.name, descriptor.version, descriptor.result_contract)
+```
+
+</ClientTab>
+
+<ClientTab client="typescript">
+
+```typescript
+console.log(await client.listOperations());
+```
+
+</ClientTab>
+
+<ClientTab client="curl">
+
 ```bash
 curl -s "$REMEMBER_API_URL/operations" \
   -H "Authorization: Bearer $REMEMBER_API_KEY"
 ```
 
-```python
-from remember import Client
+</ClientTab>
 
-memory = Client()
-for descriptor in memory.list_operations():
-    print(descriptor.name, descriptor.version, descriptor.result_contract)
-```
+</ClientTabs>
 
 ## POST /operations/\{name\}
 
@@ -155,6 +183,43 @@ Spend refusals are listed in
 
 ### Example
 
+<ClientTabs>
+
+<ClientTab client="cli">
+
+```bash
+remember operations run facts_context \
+  --arg 'query=Who owns the billing migration?' --arg 'time={"mode":"current"}'
+```
+
+</ClientTab>
+
+<ClientTab client="python">
+
+```python
+result = client.run_operation(
+    name="facts_context",
+    arguments={"query": "Who owns the billing migration?", "time": {"mode": "current"}},
+)
+print(result)
+```
+
+</ClientTab>
+
+<ClientTab client="typescript">
+
+```typescript
+const result = await client.runOperation({
+  name: 'facts_context',
+  arguments: { query: 'Who owns the billing migration?', time: { mode: 'current' } },
+});
+console.log(result);
+```
+
+</ClientTab>
+
+<ClientTab client="curl">
+
 ```bash
 curl -s -X POST "$REMEMBER_API_URL/operations/facts_context" \
   -H "Authorization: Bearer $REMEMBER_API_KEY" \
@@ -163,23 +228,12 @@ curl -s -X POST "$REMEMBER_API_URL/operations/facts_context" \
        "time": {"mode": "current"}}'
 ```
 
-```python
-from remember import Client
+</ClientTab>
 
-memory = Client()
+</ClientTabs>
 
-# The generic form:
-result = memory.run_operation(
-    name="facts_context",
-    arguments={"query": "Who owns the billing migration?"},
-)
-
-# The named helpers:
-people = memory.resolve_entity("Dana")
-said = memory.claims_and_sources_context("billing migration cutover date")
-held = memory.facts_context("Who owns the billing migration?", hops=1)
-both = memory.combined_context("billing migration status", time={"mode": "current"})
-```
+For the other assured operations and their named SDK helpers, see
+[Assured operations](/docs/reference/assured-operations).
 
 `run_operation` returns an `Envelope`, or a `ContextBundleV2` when the body
 says `"contract": "ContextBundle/v2"`. All three context helpers accept

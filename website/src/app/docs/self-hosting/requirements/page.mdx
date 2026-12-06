@@ -41,8 +41,8 @@ Graviton, Ampere) runs them natively, without emulation:
 
 | Image | Used by |
 |---|---|
-| `ghcr.io/writeitai/remember-stack:0.22.9` | The API, the workers and `setup` |
-| `ghcr.io/writeitai/remember-stack-postgres:18-0.22.9` | PostgreSQL |
+| `ghcr.io/writeitai/remember-stack:0.22.18` | The API, the workers and `setup` |
+| `ghcr.io/writeitai/remember-stack-postgres:18-0.22.18` | PostgreSQL |
 
 Compose pulls both from GitHub Container Registry. It builds an image from
 source (`Dockerfile` or `Dockerfile.postgres`) only when the pull fails, or
@@ -54,9 +54,10 @@ published for both architectures.
 ## PostgreSQL 18
 
 RememberStack requires **PostgreSQL 18**, the sole supported server major.
-`Dockerfile.postgres` pins the official `18.6-trixie` image by digest. It is
-the newest minor and image satisfying the two-week minimum age at selection
-on 2026-11-14; 18.7 was released on 2026-11-12.
+`Dockerfile.postgres` pins the official Debian trixie base by immutable
+digest for both architectures. Each release selects the newest PostgreSQL
+18 minor and image that have been available for at least two weeks. See the
+[changelog](/docs/project/changelog) for the version bundled in a release.
 
 Entity neighbourhoods and paths run live as ordinary SQL over the database
 that holds the facts. They need no separate graph store and no prerelease
@@ -120,8 +121,13 @@ to it through the S3 API with path-style addressing and SigV4 signing. Immutable
 publication uses complete-object replacement, streaming large files through multipart
 uploads, with digest metadata and paged listings. The project's checks exercise SeaweedFS
 and real MinIO adapter contracts. Another S3-compatible store has to support
-path-style requests, conditional writes and user metadata on objects. Complete-object replacement, multipart streaming and fully paged listings
-are also required for the corpus. A forget reads the bucket's versioning policy;
+path-style requests, conditional writes and user metadata on objects. Reads and
+writes fail if a bucket requires a different region. The engine sends each
+request to the configured endpoint without following region redirects. The
+environment-based launcher uses one signing region for all three buckets
+(`REMEMBERSTACK_MINIO_REGION`, default `us-east-1`). Complete-object
+replacement, multipart streaming and fully paged listings are also required
+for the corpus. A forget reads the bucket's versioning policy;
 when versions are retained, it must list, read and delete every matching object
 version and delete marker. Grant those operations to the purge adapter. A failed
 retained-version purge fails that sweep, which is retried until it succeeds.
@@ -147,7 +153,7 @@ objects are absent. This does not verify immediate erasure of unfinished parts.
 | OpenRouter API key (`REMEMBERSTACK_OPENROUTER_API_KEY`) | Yes | Every model call: structure, claim extraction, entity resolution, fact adjudication, and all embeddings, including query embeddings for search |
 | Mistral API key (`REMEMBERSTACK_MISTRAL_OCR_API_KEY`) | Required to read PDFs, or images routed to OCR | The `mistral_ocr` and `image_ocr_description` converters |
 | A second OpenRouter key (`REMEMBERSTACK_IMAGE_DESCRIPTION_API_KEY`) | Only if you route images to `image_ocr_description` | The vision-model description of an image |
-| TypeSafe AI key (`REMEMBERSTACK_TYPESAFE_API_KEY`) | Only with `REMEMBERSTACK_TYPESAFE_ROUTE=typesafe`; the default `openrouter` route serves Jev with the OpenRouter key | The Jev fact adjudicator on TypeSafe's own API |
+| TypeSafe AI key (`REMEMBERSTACK_TYPESAFE_API_KEY`) | Only with `REMEMBERSTACK_TYPESAFE_ROUTE=typesafe`; the default `openrouter` route serves Jev with the OpenRouter key | Jev on TypeSafe's own API: the Jev fact adjudicator, and identity convergence whichever fact engine is selected |
 
 The engine starts with the placeholder OpenRouter key from `.env.example`,
 but the first document or search fails at the first model call. The model

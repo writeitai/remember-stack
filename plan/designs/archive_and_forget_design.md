@@ -194,9 +194,20 @@ success, so a sweep can be interrupted and run again at any point.
      belong to the document are erased, looking only at items of merges linked to the
      touched entities (the sweep's existing merge component): their answer, transcript and
      snapshot hash (which hold its world dates and claim ids) are cleared, the outcome becomes
-     `erased`, and the row stops being pending work. Whichever of this erase and an unmerge
-     of that merge comes second raises one review item for the merge instead of replaying
-     the erased step.
+     `erased`, and the row stops being pending work. The item records
+     `reversal_result = erased` unless a finished reversal already recorded its result
+     (`restored` or `kept`, which it keeps), so an unmerge of that merge reports it in
+     either order; no review item is raised. D166 pair verdict rows
+     (`identity_pair_verdicts`) whose low or high entity the sweep retires, or whose
+     profile it clears, are deleted: their profile hashes and probabilities describe a
+     profile built with the document; a retired entity's pair is never asked again, a
+     cleared one is asked again when its profile republishes. They are locked in pair
+     order before any exclusion row the sweep touches (D166 §12). A reversal event's
+     `kept_supersessions` entries that name an erased fact are
+     stripped, the events locked in `merge_id` order first. Principal attribution (ingest versions, and D166's
+     `principal_id` on explicit cannot-links and merge events) is not document content and
+     is not touched by a document forget; deleting a principal nulls every such reference
+     (ingest principal design §2.5).
    - Raw originals: for each content hash, if no surviving version of any lineage uses it, the
      `content_objects` row is marked retired in this transaction and its object key is kept on
      the record; an ingest that attaches to a content row locks that existing row, so it either
@@ -211,7 +222,13 @@ success, so a sweep can be interrupted and run again at any point.
 2. **Objects.** Delete every object (and every retained object version) under the document's
    prefix that no surviving version references (this also catches an original an ingest wrote
    but never registered), and the retired originals kept on the record or collected as opaque
-   locators. An original another lineage still uses is never touched.
+   locators. An original another lineage still uses is never touched. Also purge the exact keys of
+   unfinished D165 discard items (unregistered copies E0 found redundant or refused) whose content
+   hash is one of the record's or unknown, or whose key is under the document's prefix, read afresh
+   in each sweep and never written to the record; such a key is never a kept object, removing its
+   bytes counts as residue (except an unknown-hash item outside the prefix, an abandoned upload),
+   and the purged items are marked succeeded with their keys cleared
+   ([D165 §6.4](object_store_unavailable_design.md#64-forget)).
 3. **Corpus filesystem (D155).** Delete the folders carrying the document's suffix and
    regenerate the navigation files that listed it (`_index.md` up the tree, root `llms.txt`)
    from the database, including retained object versions, then check that no navigation file
@@ -242,15 +259,20 @@ job simply waits and sweeps again.
 Writers help but are not relied on: revoked work is skipped, every handler checks that its
 attempt is still current before each write, and shared publishers (corpus repair, label and
 profile jobs, K compilation) revalidate the inputs they rendered from at publication and skip a
-hidden document. Whatever slips through is found by the next sweep. A sweep "finds something"
+hidden document. Whatever such a writer slips through under the document's keys is found by the
+next sweep; bytes a refused ingest leaves outside them are a stated limit (§3.9). A sweep "finds something"
 only when it removes forgotten residue; an ordinary rebuild of a clean page or label is not
 residue.
 
 The job never waits on another job and holds no lock while it waits: it reschedules itself with
 the work ledger's `not_before`. Its work item has no attempt cap: a failed sweep, or a crashed
 worker whose lease expired, is rescheduled with backoff for as long as it takes, so an outage
-never leaves a forget stuck. The last error is visible on the record; the document stays hidden
-throughout.
+never leaves a forget stuck. The record's `last_error` holds the exception class. Failure
+logs carry a fixed message and safe metadata, including the forget ID. A failure to
+update the record gives the work item a retry through the ordinary ledger path.
+Storage errors can echo filenames and keys through a chained exception, so the logs,
+worker ledger and telemetry carry only metadata. The document stays hidden
+throughout. [Error reporting](error_reporting_contract_design.md)
 
 **The one wait: authored pages.** The engine never rewrites human or agent-authored prose
 (D46). When the K sync sees that a listed page or sidecar no longer cites the document's
@@ -271,7 +293,7 @@ CREATE TABLE forgets (
   version_ids           uuid[] NOT NULL,        -- every version of the lineage at hide
   content_hashes        text[] NOT NULL,        -- every version's raw content hash
   source_identity_hash  text,                   -- sha256(deployment_id, source_kind, source_ref), uploads included; NULL only for records upgraded from D74
-  collected             jsonb,                  -- step 0: shared fact/entity IDs, K page/summary/transcript IDs, opaque original locators (IDs and keys only)
+  collected             jsonb,                  -- sweep IDs, opaque object locators, and progress flags
   blocking_k_paths      text[] NOT NULL DEFAULT '{}',  -- pending owner redaction; emptied on completion
   released_hashes       text[] NOT NULL DEFAULT '{}',  -- guard entries released by a flagged re-add (§3.6); never removes sweep keys
   identity_released     boolean NOT NULL DEFAULT false,
@@ -287,15 +309,25 @@ CREATE INDEX ix_forgets_source ON forgets (deployment_id, source_identity_hash)
 CREATE INDEX ix_forgets_content ON forgets USING gin (content_hashes);
 ```
 
-The record holds IDs and hashes only, never text, names, titles or URIs. It is the only forget
-state: there is no second store and nothing reads it at start. `GET /forgets` and
-`GET /forgets/{forget_id}` return records; `remember forget list|status` shows them.
+Sweep locators retain only IDs, content hashes and opaque keys. The record also holds sweep
+progress and paths for the authored-redaction wait. It is the only forget state.
+`GET /forgets` and `GET /forgets/{forget_id}` return records, and
+`remember forget list|status` shows them.
 
 ### 3.6 Re-ingest guard and adding a document back
 
 Every ingest path (`ingest`, `ingest_observed`, `ingest_stored`, connectors) checks the forget
 records for the request's source identity or content hash, before writing any bytes and again
-at registration under the lineage row lock.
+at registration under the lineage row lock. When a check refuses an ingest that already has
+an object (a byte ingest's written original, or a direct upload at either check), the refusal commits a D165
+discard item for that object before it is raised, and the work ledger deletes the object however
+long the store is unavailable ([D165 §6.2](object_store_unavailable_design.md#62-what-an-ingest-writes)).
+
+A direct upload has a staged key before either check. Byte ingest writes its original
+between the checks. If the applicable guard refuses an upload, E0 tries to purge its
+object and protects any registered original. On a cleanup failure E0 logs a fixed
+message and safe metadata. The caller still receives the guard's refusal and forget ID.
+[D147](../../decisions.md#d147-a-deployments-engine-is-built-from-explicit-settings-and-can-run-beside-others-in-one-process)
 
 - **Default:** a match is refused with 409 `document_forgotten` (`forget_id`, `forgotten_at`).
   Connectors and syncs log it and skip the item.
@@ -357,6 +389,15 @@ backups.
   forgets it again (`forget-reapply` re-applies only records the database still has).
 - **A shared raw original** keeps the key it was first stored under, which can include the
   forgotten document's ID and file extension.
+- **Unregistered bytes from a refused upload.** If immediate cleanup after a forget
+  guard refusal fails, a copy can remain under the attempted lineage's object prefix.
+  When the lineages have different prefixes, the copy is outside the causing forget's
+  sweep. If the attempted lineage is registered, forgetting it sweeps the copy with
+  that lineage's objects. A refused first ingest can leave a copy under an unused
+  raw-store prefix. While the lineage has no catalog entry, forgetting its ID
+  returns `404 document_not_found` and cleanup requires access to the raw store.
+  A refused direct upload can likewise remain at its opaque `uploads/<id>` key. Its
+  caller can remove it with `UploadIngestor.discard_unregistered`.
 
 ### 3.10 Surfaces and errors
 

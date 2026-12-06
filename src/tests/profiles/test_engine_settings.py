@@ -486,3 +486,147 @@ def test_readiness_reports_the_checked_fact_settings(
 
     assert bindings["systemone_route"] == "openrouter"
     assert bindings["fact_adjudication"] == "jev-latest"
+
+
+@pytest.mark.parametrize("engine", ("jev", "prompt"))
+def test_identity_convergence_uses_the_primary_jev_client_only(
+    monkeypatch: pytest.MonkeyPatch, engine: str
+) -> None:
+    """D166 §7.3: identity asks Jev whatever the fact engine, never the backup."""
+    from rememberstack.adapters.typesafe import TypeSafeSystemOneClient
+    from rememberstack.workers import ConvergeIdentitiesHandler
+
+    monkeypatch.setenv("REMEMBERSTACK_FACT_ADJUDICATION_ENGINE", engine)
+    monkeypatch.setenv("REMEMBERSTACK_TYPESAFE_ROUTE", "openrouter")
+    monkeypatch.setenv("REMEMBERSTACK_TYPESAFE_BACKUP", "openai_decisions")
+    monkeypatch.setenv("REMEMBERSTACK_OPENAI_DECISIONS_API_KEY", "native-key")
+    profile = SelfHostProfile.from_settings(_settings())
+    try:
+        convergence = profile.identity_convergence()
+        handler = profile._handler(stage=PipelineStage.CONVERGE_IDENTITIES)  # noqa: SLF001
+    finally:
+        profile.close()
+    systemone = convergence._systemone  # noqa: SLF001
+    assert type(systemone) is TypeSafeSystemOneClient
+    systemone.close()
+    assert isinstance(handler, ConvergeIdentitiesHandler)
+    assert convergence.settings.auto_merge_enabled is False
+
+
+def test_identity_without_a_known_route_fails_its_task_not_the_profile() -> None:
+    """A provider whose OpenRouter policy is unknown still serves other stages."""
+    from unittest.mock import MagicMock
+
+    import sqlalchemy
+
+    from rememberstack.adapters.typesafe import ConfigurationError
+
+    engine = sqlalchemy.create_engine("postgresql+psycopg://unused@127.0.0.1:1/none")
+    try:
+        profile = SelfHostProfile(
+            settings=SelfHostSettings(deployment_id=UUID(int=149)),
+            engine=engine,
+            raw_store=MagicMock(),
+            artifact_store=MagicMock(),
+            corpusfs_store=MagicMock(),
+            model_provider=MagicMock(),
+        )
+        with pytest.raises(ConfigurationError, match="OpenRouter settings"):
+            profile.identity_convergence()
+    finally:
+        engine.dispose()
+
+
+class _VerifiedRoute:
+    """A D170 verified by-URL route; its name is never read by the guard."""
+
+    accepts_verified_url = True
+    url_ttl_s = 60
+
+    @property
+    def name(self) -> str:
+        """Like a placeholder admission route: not available here."""
+        raise RuntimeError("the guard must not read a route's name")
+
+    @property
+    def version(self) -> str:
+        """Not available here either."""
+        raise RuntimeError("the guard must not read a route's version")
+
+    def convert(self, *, content: bytes, mime: str) -> object:
+        """Refuse bytes."""
+        raise AssertionError((content, mime))
+
+    def provider_calls(self, *, mime: str) -> tuple[object, ...]:
+        """No paid requests."""
+        return ()
+
+    def convert_verified(self, **kwargs: object) -> object:
+        """Not called while building a profile."""
+        raise AssertionError(kwargs)
+
+
+def test_cost_evidence_accepts_only_custody_carrying_injected_routes(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """D170: injected routes must prove their reads and carry slot custody."""
+    from unittest.mock import MagicMock
+
+    import sqlalchemy
+
+    from rememberstack.adapters import OpenRouterModelProvider
+    from rememberstack.adapters.typesafe import ConfigurationError
+    from rememberstack.core import MarkdownPassthroughConverter
+    from rememberstack.core.file_card import CardConverter
+
+    monkeypatch.setenv(
+        "REMEMBERSTACK_SELFHOST_METER_PDF_TOKEN_PROFILE",
+        '{"max_source_bytes":100000,"max_pages":3,"max_tokens_per_page":32,'
+        '"max_ocr_response_bytes":1000000}',
+    )
+    settings = SelfHostSettings.model_validate(
+        {
+            "deployment_id": UUID(int=170),
+            "meter_ingest_url": "https://meter.example.test/v1/meter",
+            "meter_ingest_token": "umc_mi_fixture",
+            "meter_identity_key": "umc_mik_fixture_only_abcdefghijklmnopqrstuvwxyz",
+            "meter_org_id": UUID(int=171),
+            "meter_project_id": UUID(int=172),
+            "meter_receipt_version": "v4",
+            "meter_supplier_tariffs": [],
+        }
+    )
+    assert settings.meter_supplier_tariffs == ()
+    engine = sqlalchemy.create_engine("postgresql+psycopg://unused@127.0.0.1:1/none")
+    provider = OpenRouterModelProvider(settings=OpenRouterSettings(api_key="child-key"))
+    common = {
+        "settings": settings,
+        "engine": engine,
+        "raw_store": MagicMock(),
+        "artifact_store": MagicMock(),
+        "corpusfs_store": MagicMock(),
+    }
+    try:
+        SelfHostProfile(
+            model_provider=provider,
+            conversion_routes={
+                "application/pdf": _VerifiedRoute(),  # type: ignore[dict-item]
+                "image/png": CardConverter(),
+            },
+            **common,  # type: ignore[arg-type]
+        )
+        SelfHostProfile(model_provider=provider, **common)  # type: ignore[arg-type]
+        with pytest.raises(ConfigurationError, match="uncustodied: text/plain$"):
+            SelfHostProfile(
+                model_provider=provider,
+                conversion_routes={
+                    "application/pdf": _VerifiedRoute(),  # type: ignore[dict-item]
+                    "text/plain": MarkdownPassthroughConverter(),
+                },
+                **common,  # type: ignore[arg-type]
+            )
+        with pytest.raises(ConfigurationError, match="instrumented model binding"):
+            SelfHostProfile(model_provider=MagicMock(), **common)  # type: ignore[arg-type]
+    finally:
+        provider._client.close()  # noqa: SLF001
+        engine.dispose()

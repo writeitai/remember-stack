@@ -29,6 +29,9 @@ The console has no button for it yet. Request it through the
 [remember.dev API](/docs/reference/cloud-api#offboarding) while signed in,
 or ask [support](/docs/cloud/support):
 
+These calls need a signed-in owner's browser session. They use that
+session cookie over HTTP. CLI and SDK account credentials cannot call them.
+
 ```bash
 curl -s -X POST \
   "https://remember.dev/app/api/v1/orgs/$ORG_ID/projects/$PROJECT_ID/offboarding/request" \
@@ -106,23 +109,52 @@ Deleting the project's storage does not delete:
 
 ## Delete your account
 
-Self-service account deletion is not in the console yet. To delete your
-account, email support@remember.dev from the address you sign in with.
+Open **Settings → Your account → Delete account**, then select **Review
+account deletion**. Read the effects on your organisations before you
+submit. An organisation you own alone will close and its other members
+will lose access. An organisation with another owner keeps its Projects
+and your membership ends.
 
-Deletion follows these rules:
+Type your account email and `permanently delete`. If the console lists
+organisations that will close, acknowledge their closure. The form
+requests a refund of unused credit in those organisations by default.
+Select **Request account deletion**. If prompted to sign in again,
+complete the action within five minutes of the new sign-in.
 
-- An organisation you own alone is closed through the offboarding above,
-  including its 30-day cancel window when it has a deployment or stored
-  data. Its other members lose access.
-- In an organisation with another owner, only your membership ends.
-- Your profile, password, Google link and sessions are erased.
-- Invoices, payments, the credit ledger and account records are kept for
-  the periods the law requires, under a placeholder instead of your email
-  address.
-- There is no export before deletion.
+If a sole-owned organisation has a deployment or stored data, you get a
+30-day grace period. Return to this card and select **Cancel deletion**
+while that window is open. If prompted, sign in again before confirming
+the cancellation. If there is no deployment or stored object,
+closure can begin immediately. An open payment dispute can delay closure.
+Once closure starts, the console shows the status. If it needs support
+attention, share the displayed support code with [Support](/docs/cloud/support).
 
-You can sign up again later with the same email address; the new account
-starts empty.
+Closure erases your profile and sessions. Financial records stay with
+your email removed. Keep your original sources before requesting
+deletion because the service does not provide a memory export. You can
+sign up later with the same email and start with an empty account.
+
+## Withdraw from a consumer agreement
+
+Follow the [withdrawal instructions](/withdraw) for the applicable
+deadline and your options for sending notice. To submit an online notice,
+sign in and open the withdrawal function. Use the link next to the
+specific purchase under **Billing → Statements & receipts** for a
+Credits purchase. Open the withdrawal page without a purchase link for
+your free account agreement.
+
+Check the agreement and your contact information before you confirm.
+Withdrawing from the free account agreement opts your address out of
+product news and sends your closure request to support. A Credits notice
+applies to the purchase shown on the form.
+
+The confirmation shows a reference, when you submitted the notice and
+when remember.dev received it. Keep the acknowledgement email. Opening
+the same agreement again shows the existing receipt. The acknowledgement
+records the notice. For the outcome of a Credits refund, check with
+[Support](/docs/cloud/support). If a purchase is missing or is shown as
+a business purchase and you bought it as a consumer, use the email or
+postal instructions on the withdrawal page.
 
 ## Unused credit
 

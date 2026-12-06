@@ -21,6 +21,7 @@ from uuid import UUID
 
 from pydantic import AfterValidator
 from pydantic import AliasChoices
+from pydantic import AwareDatetime
 from pydantic import BaseModel
 from pydantic import ConfigDict
 from pydantic import Field
@@ -142,11 +143,23 @@ class PipelineStageReadiness(BaseModel):
     )
 
 
+class PendingProcessingQuote(BaseModel):
+    """Reference to the frozen processing quote for the enclosing version."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+    quote_id: UUID
+    quote_digest: str = Field(pattern=r"^[0-9a-f]{64}$")
+    expires_at: AwareDatetime
+
+
 class VersionPipelineReadiness(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
     version_id: UUID
     ready: bool
     stages: tuple[PipelineStageReadiness, ...]
+    pending_processing_quote: PendingProcessingQuote | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
 
 
 DocumentStatus = Literal[
@@ -164,6 +177,9 @@ class DocumentVersionSummary(BaseModel):
     status: DocumentStatus
     ingested_at: datetime
     error: str | None = None
+    pending_processing_quote: PendingProcessingQuote | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
 
 
 class DocumentSummary(BaseModel):

@@ -31,6 +31,7 @@ from pydantic import ConfigDict
 from pydantic import Field
 from pydantic import ValidationError
 
+from remember import account_types as AccountTypes
 from remember._timestamps import normalize_utc
 from remember._timestamps import optional_utc
 from remember.connection import Connection
@@ -902,7 +903,7 @@ class MemoryClient:
             self._json(
                 "POST",
                 "/readiness",
-                params={"include_blockers": True},
+                params={"include_blockers": True, "include_pending_quote": True},
                 json_body={
                     "version_ids": [str(version_id) for version_id in version_ids],
                     "require": require.model_dump(mode="json"),
@@ -1156,6 +1157,7 @@ class MemoryClient:
             params["status"] = status
         if include_archived:
             params["include_archived"] = "true"
+        params["include_pending_quote"] = "true"
         return _validated(
             DocumentPage,
             self._json("GET", "/documents", params=params),
@@ -1688,7 +1690,11 @@ class MemoryClient:
                 raise _transport_failure(
                     error, authorization=authorization or ""
                 ) from error
-            if attempt == 1 and _looks_moved(response) and self._route.key_routed:
+            if (
+                attempt == 1
+                and self._route.key_routed
+                and _looks_moved(response, method=method, path=path)
+            ):
                 changed = self._route.re_resolve(previous_url=base)
                 if read and changed:
                     response.close()
@@ -1717,8 +1723,9 @@ class MemoryClient:
             headers=headers,
             deadline=deadline,
         )
+        body = _response_json(response, method=method, path=path)
         if response.status_code == 429:
-            raise _rate_limited(response)
+            raise _rate_limited(response, body=body)
         if not response.is_success:
             secrets = (response.request.headers.get("Authorization", ""),)
             detail = f"Deployment answered HTTP {response.status_code}."
@@ -1732,27 +1739,10 @@ class MemoryClient:
                 else None
             )
             request_id: str | None = None
-            try:
-                body = response.json()
-            except ValueError:
-                body = None
             if isinstance(body, dict) and set(body) == {"detail"}:
                 public_detail = body["detail"]
                 if isinstance(public_detail, dict):
-                    if (
-                        response.status_code == 503
-                        and public_detail.get("code") == "object_store_unavailable"
-                        and isinstance(public_detail.get("message"), str)
-                        and bool(public_detail["message"])
-                        and isinstance(public_detail.get("retryable"), bool)
-                    ):
-                        # D165: decode transient object-store 503 before /query/*
-                        # and /readiness so any route gets the typed code and wire
-                        # retryable flag without rejecting /query/* envelopes.
-                        code = "object_store_unavailable"
-                        detail = public_detail["message"]
-                        retryable = public_detail["retryable"]
-                    elif path.startswith("/query/"):
+                    if path.startswith("/query/"):
                         structured = _structured_query_error(
                             detail=public_detail, status_code=response.status_code
                         )
@@ -1823,13 +1813,7 @@ class MemoryClient:
                 if request_id
                 else None,
             )
-        try:
-            return response.json()
-        except ValueError as error:
-            raise MemoryApiError(
-                status_code=response.status_code,
-                detail=f"{method} {path} returned invalid JSON",
-            ) from error
+        return body
 
 
 def _documents_argument(
@@ -2135,30 +2119,205 @@ class AccountApi:
         """Revoke a key and any keys that descend from it."""
         return self._object("DELETE", f"{self._org_path('keys')}/{_account_id(key_id)}")
 
+    def get_organisation(self) -> AccountTypes.Organisation:
+        """Read the organisation bound to this key."""
+        return cast(AccountTypes.Organisation, self._object("GET", self._org_path()))
+
+    def get_billing_status(self) -> AccountTypes.BillingStatus:
+        """Read the organisation's balance and billing state."""
+        return cast(
+            AccountTypes.BillingStatus,
+            self._object("GET", self._org_path("billing/status")),
+        )
+
+    def get_auto_top_up(self) -> AccountTypes.AutoTopUpSettings:
+        """Read auto top-up settings and payment method availability."""
+        return cast(
+            AccountTypes.AutoTopUpSettings,
+            self._object("GET", self._org_path("billing/auto-top-up")),
+        )
+
+    def list_credit_grants(self) -> list[AccountTypes.CreditGrant]:
+        """List credit purchase grants."""
+        return cast(
+            list[AccountTypes.CreditGrant],
+            self._array("GET", self._org_path("billing/grants")),
+        )
+
+    def list_ledger_entries(self, *, limit: int = 50) -> list[AccountTypes.LedgerEntry]:
+        """List the most recent ledger entries."""
+        return cast(
+            list[AccountTypes.LedgerEntry],
+            self._array(
+                "GET", self._org_path("billing/ledger"), params={"limit": limit}
+            ),
+        )
+
+    def get_purchase_options(
+        self, *, currency: AccountTypes.BillingCurrency | None = None
+    ) -> AccountTypes.PurchaseOptions:
+        """Read purchase amounts and currency options."""
+        return cast(
+            AccountTypes.PurchaseOptions,
+            self._object(
+                "GET",
+                self._org_path("billing/purchase-options"),
+                params={"currency": currency} if currency is not None else None,
+            ),
+        )
+
+    def list_statements(self) -> list[AccountTypes.StatementSummary]:
+        """List published billing statements."""
+        return cast(
+            list[AccountTypes.StatementSummary],
+            self._array("GET", self._org_path("billing/statements")),
+        )
+
+    def get_statement(self, *, statement_id: str) -> AccountTypes.StatementDetail:
+        """Read a published billing statement."""
+        return cast(
+            AccountTypes.StatementDetail,
+            self._object(
+                "GET",
+                f"{self._org_path('billing/statements')}/{_account_id(statement_id)}",
+            ),
+        )
+
+    def get_spend_gate(self, *, deployment_id: str) -> AccountTypes.SpendGate:
+        """Read dispatch admission and headroom for a deployment."""
+        return cast(
+            AccountTypes.SpendGate,
+            self._object("GET", self._spend_safety_path(deployment_id) + "/gate"),
+        )
+
+    def get_spend_usage(self, *, deployment_id: str) -> AccountTypes.SpendUsage:
+        """Read deployment spend, estimates and settlement adjustments."""
+        return cast(
+            AccountTypes.SpendUsage,
+            self._object("GET", self._spend_safety_path(deployment_id) + "/usage"),
+        )
+
+    def list_processing_quotes(
+        self, *, project_id: str, quote_id: str | None = None
+    ) -> AccountTypes.ProcessingQuoteList:
+        """List pending processing quotes or look up one exact quote."""
+        requested_id = str(UUID(quote_id)) if quote_id is not None else None
+        result = cast(
+            AccountTypes.ProcessingQuoteList,
+            self._object(
+                "GET",
+                self._project_path(project_id) + "/processing-quotes",
+                params={"quote_id": requested_id} if requested_id is not None else None,
+            ),
+        )
+        if requested_id is not None:
+            result["quotes"] = [
+                quote
+                for quote in result["quotes"]
+                if quote["quote_id"].lower() == requested_id
+            ]
+        return result
+
+    def continue_processing_quote(
+        self, *, project_id: str, quote_id: str, quote_digest: str
+    ) -> AccountTypes.ProcessingQuote:
+        """Continue processing using the digest of the quoted terms."""
+        return cast(
+            AccountTypes.ProcessingQuote,
+            self._object(
+                "POST",
+                f"{self._project_path(project_id)}/processing-quotes/{_account_id(quote_id)}/continue",
+                json_body={"quote_digest": quote_digest},
+            ),
+        )
+
+    def create_mount_session(
+        self, *, project_id: str, idempotency_key: str
+    ) -> AccountTypes.MountSessionStart:
+        """Open a mount session. Only the initial response contains the one-time ticket."""
+        return cast(
+            AccountTypes.MountSessionStart,
+            self._object(
+                "POST",
+                self._org_path("mount-sessions"),
+                json_body={
+                    "project_id": project_id,
+                    "idempotency_key": idempotency_key,
+                },
+            ),
+        )
+
+    def get_mount_session(self, *, session_id: str) -> AccountTypes.MountSession:
+        """Read mount session metadata."""
+        return cast(
+            AccountTypes.MountSession,
+            self._object(
+                "GET", f"{self._org_path('mount-sessions')}/{_account_id(session_id)}"
+            ),
+        )
+
+    def close_mount_session(self, *, session_id: str) -> AccountTypes.MountSession:
+        """Close a mount session and return the revoked record."""
+        return cast(
+            AccountTypes.MountSession,
+            self._object(
+                "DELETE",
+                f"{self._org_path('mount-sessions')}/{_account_id(session_id)}",
+            ),
+        )
+
+    def revoke_self(self) -> None:
+        """Revoke this bearer key and all of its descendants."""
+        self._request("DELETE", "/v1/keys/self", no_content=True)
+
+    def _spend_safety_path(self, deployment_id: str) -> str:
+        return (
+            f"{self._org_path('deployments')}/{_account_id(deployment_id)}/spend-safety"
+        )
+
     def _project_path(self, project_id: str) -> str:
         """Address one project in the signed key's organisation."""
         return f"{self._org_path('projects')}/{_account_id(project_id)}"
 
-    def _org_path(self, resource: str) -> str:
+    def _org_path(self, resource: str = "") -> str:
         """Use the organisation claim for routing. The issuer authorizes the call."""
         claims = self._connection.claims if self._connection else None
         if claims is None or not claims.org:
             raise AccountApiUnavailable(
                 detail="this account call needs an organisation-bound signed key"
             )
-        return f"/v1/orgs/{_account_id(claims.org)}/{resource}"
+        organisation = f"/v1/orgs/{_account_id(claims.org)}"
+        return f"{organisation}/{resource}" if resource else organisation
+
+    def _array(
+        self, method: str, path: str, *, params: Mapping[str, str | int] | None = None
+    ) -> list[object]:
+        payload = self._request(method, path, params=params)
+        if not isinstance(payload, list) or not all(
+            isinstance(item, dict) for item in payload
+        ):
+            raise MemoryApiError(
+                status_code=200,
+                detail=f"{method} {path} did not return an array of objects",
+            )
+        return payload
 
     def _object(
         self,
         method: str,
         path: str,
         *,
+        params: Mapping[str, str | int] | None = None,
         json_body: dict[str, object] | None = None,
         idempotency_key: str | None = None,
     ) -> dict[str, object]:
         """Check that the account endpoint returned a JSON object."""
         payload = self._request(
-            method, path, json_body=json_body, idempotency_key=idempotency_key
+            method,
+            path,
+            params=params,
+            json_body=json_body,
+            idempotency_key=idempotency_key,
         )
         if not isinstance(payload, dict):
             raise MemoryApiError(
@@ -2174,6 +2333,7 @@ class AccountApi:
         params: Mapping[str, str | int] | None = None,
         json_body: dict[str, object] | None = None,
         idempotency_key: str | None = None,
+        no_content: bool = False,
     ) -> object:
         """Send the request to the signed key's issuer account endpoint."""
         base = self._base_url()
@@ -2197,17 +2357,21 @@ class AccountApi:
             raise _transport_failure(
                 error, authorization=request.headers["Authorization"]
             ) from error
+        if no_content and response.is_success:
+            if response.status_code != 204:
+                raise MemoryApiError(
+                    status_code=response.status_code,
+                    detail=f"{method} {path} did not return HTTP 204",
+                )
+            return None
+        body = _response_json(response, method=method, path=path)
+        if response.is_success:
+            return body
         if response.status_code == 429:
-            raise _rate_limited(response)
-        if not response.is_success:
-            raise _account_error(response, authorization=headers["Authorization"])
-        try:
-            return response.json()
-        except ValueError as error:
-            raise MemoryApiError(
-                status_code=response.status_code,
-                detail=f"{method} {path} returned invalid JSON",
-            ) from error
+            raise _rate_limited(response, body=body)
+        raise _account_error(
+            response, body=body, authorization=headers["Authorization"]
+        )
 
     def _base_url(self) -> str:
         connection = self._connection
@@ -2263,17 +2427,14 @@ def _project_idempotency_key(value: str | None) -> str:
     return value
 
 
-def _looks_moved(response: httpx.Response) -> bool:
-    """``421``, or a ``404`` whose body is not the engine's error envelope."""
-    if response.status_code == 421:
-        return True
-    if response.status_code != 404:
+def _looks_moved(response: httpx.Response, *, method: str, path: str) -> bool:
+    """Check for a misdirected response after validating the reserved error."""
+    if response.status_code not in {404, 421}:
         return False
-    try:
-        body = response.json()
-    except ValueError:
-        return True
-    return not (isinstance(body, dict) and "detail" in body)
+    body = _response_json(response, method=method, path=path)
+    return response.status_code == 421 or not (
+        isinstance(body, dict) and "detail" in body
+    )
 
 
 def _transport_failure(error: httpx.HTTPError, *, authorization: str) -> MemoryApiError:
@@ -2289,14 +2450,83 @@ def _transport_failure(error: httpx.HTTPError, *, authorization: str) -> MemoryA
     )
 
 
-def _rate_limited(response: httpx.Response) -> RateLimited:
+def _response_json(response: httpx.Response, *, method: str, path: str) -> object:
+    """Parse JSON and validate the reserved outage code before route decoding."""
+    try:
+        try:
+            # The decoder accepts NaN and infinities. Envelope validation
+            # rejects those values in the reserved error's typed fields.
+            body = response.json()
+        except ValueError as error:
+            if type(error) is ValueError:
+                # Inspect the envelope when an integer exceeded Python's
+                # conversion limit, before applying an HTTP status fallback.
+                body = response.json(parse_int=lambda _: None)
+                _check_object_store_error(response, body=body)
+            raise
+    except RecursionError:
+        # A parser depth failure must stop readiness polling even on a 5xx.
+        raise MemoryApiError(
+            status_code=response.status_code,
+            detail=(
+                f"{method} {path} returned invalid JSON"
+                if response.is_success
+                else "deployment API returned a malformed structured error"
+            ),
+        ) from None
+    except ValueError as error:
+        if response.is_success:
+            raise MemoryApiError(
+                status_code=response.status_code,
+                detail=f"{method} {path} returned invalid JSON",
+            ) from error
+        return None
+    _check_object_store_error(response, body=body)
+    return body
+
+
+def _check_object_store_error(response: httpx.Response, *, body: object) -> None:
+    """Raise for any response carrying the reserved object-store outage code."""
+    if not isinstance(body, dict):
+        return
+    detail = body.get("detail")
+    code = "object_store_unavailable"
+    fields = detail if isinstance(detail, dict) else {}
+    if fields.get("code") != code and body.get("code") != code:
+        return
+    message = fields.get("message")
+    retryable = fields.get("retryable")
+    request_id = fields.get("request_id")
+    if (
+        response.status_code != 503
+        or set(body) != {"detail"}
+        or fields.get("code") != code
+        or fields.keys() - {"code", "message", "retryable", "request_id"}
+        or not isinstance(message, str)
+        or not message
+        or not isinstance(retryable, bool)
+        or ("request_id" in fields and not isinstance(request_id, str))
+    ):
+        raise MemoryApiError(
+            status_code=response.status_code,
+            detail="deployment API returned a malformed structured error",
+        )
+    secrets = (response.request.headers.get("Authorization", ""),)
+    raise MemoryApiError(
+        status_code=503,
+        detail=redact_diagnostic(message, secrets=secrets),
+        code=code,
+        retryable=retryable,
+        request_id=redact_diagnostic(request_id, secrets=secrets)
+        if request_id
+        else request_id,
+    )
+
+
+def _rate_limited(response: httpx.Response, *, body: object) -> RateLimited:
     """The typed ``429``: admission code, message, and ``Retry-After``."""
     code: str | None = None
     detail = "rate limited"
-    try:
-        body = response.json()
-    except ValueError:
-        body = None
     envelope = body.get("detail") if isinstance(body, dict) else None
     if isinstance(envelope, dict):
         if isinstance(envelope.get("code"), str):
@@ -2312,12 +2542,10 @@ def _rate_limited(response: httpx.Response) -> RateLimited:
     )
 
 
-def _account_error(response: httpx.Response, *, authorization: str) -> MemoryApiError:
+def _account_error(
+    response: httpx.Response, *, body: object, authorization: str
+) -> MemoryApiError:
     """Keep the issuer's code and any owner instructions, with credentials redacted."""
-    try:
-        body = response.json()
-    except ValueError:
-        body = None
     envelope = body.get("detail") if isinstance(body, dict) else None
     fields = envelope if isinstance(envelope, dict) else {}
     secrets = (authorization,)

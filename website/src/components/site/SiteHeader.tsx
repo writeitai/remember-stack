@@ -1,6 +1,6 @@
 import Link from "next/link";
 import { Github } from "lucide-react";
-import { SearchCommand } from "@/components/search/SearchCommand";
+import { SearchTrigger } from "@/components/search/SearchTrigger";
 import { BrandLockup } from "@/components/site/BrandLockup";
 
 export function SiteHeader() {
@@ -16,9 +16,10 @@ export function SiteHeader() {
         </Link>
 
         <div className="flex items-center gap-2 sm:gap-4">
-          <SearchCommand />
+          <SearchTrigger />
           <Link
             href="/docs"
+            prefetch={false}
             className="hidden rounded-sm text-sm font-medium text-muted-foreground outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-4 sm:inline"
           >
             Docs

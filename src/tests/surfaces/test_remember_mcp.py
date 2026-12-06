@@ -17,6 +17,7 @@ import json
 import socket
 import threading
 import time
+from typing import Any
 from typing import cast
 from unittest.mock import MagicMock
 from uuid import uuid4
@@ -84,6 +85,7 @@ def _engine(
     *,
     served: dict[str, int] | None = None,
     seen: list[httpx.Request] | None = None,
+    api_key: str | None = None,
 ) -> MemoryClient:
     """A client over a mocked engine: ``/deployment`` plus ``handler``."""
 
@@ -100,7 +102,9 @@ def _engine(
 
     return MemoryClient(
         client=httpx.Client(
-            base_url="http://engine.test", transport=httpx.MockTransport(respond)
+            base_url="http://engine.test",
+            transport=httpx.MockTransport(respond),
+            headers={"Authorization": f"Bearer {api_key}"} if api_key else None,
         )
     )
 
@@ -1125,25 +1129,23 @@ def test_in_process_server_hides_unexpected_failures(
     assert any(record.exc_info is not None for record in caplog.records)
 
 
-def test_http_mcp_maps_object_store_unavailable_503_to_retryable_tool_error() -> None:
+def test_http_mcp_maps_object_store_unavailable_503_to_retryable_tool_error(
+    object_store_outage_canary: dict[str, Any],
+) -> None:
     """D165 §4.3 & §8.3: HTTP/engine MCP preserves 503 object_store_unavailable."""
     seen: list[httpx.Request] = []
+    fixture = object_store_outage_canary
 
     def handler(request: httpx.Request) -> httpx.Response:
         if request.url.path == "/ingest":
-            return httpx.Response(
-                503,
-                json={
-                    "detail": {
-                        "code": "object_store_unavailable",
-                        "message": "object store temporarily unavailable",
-                        "retryable": True,
-                    }
-                },
-            )
+            assert request.headers["Authorization"] == f"Bearer {fixture['api_key']}"
+            return httpx.Response(fixture["status_code"], json=fixture["response"])
         return httpx.Response(200, json=_ENVELOPE)
 
-    server = EngineMcpServer(client=_engine(handler, seen=seen), path_ingest=False)
+    server = EngineMcpServer(
+        client=_engine(handler, seen=seen, api_key=fixture["api_key"]),
+        path_ingest=False,
+    )
     answers = _stdio(
         server,
         _INITIALIZE,
@@ -1162,8 +1164,9 @@ def test_http_mcp_maps_object_store_unavailable_503_to_retryable_tool_error() ->
     assert error == {
         "code": "object_store_unavailable",
         "status_code": 503,
-        "detail": "object store temporarily unavailable",
+        "detail": fixture["safe_message"],
         "retryable": True,
+        "request_id": fixture["safe_request_id"],
         "agent_action": (
             "Retry with back-off (3–5 attempts, 2s→30s). If still failing,"
             " report an operator outage."

@@ -5,6 +5,7 @@ import json
 from pathlib import Path
 import stat
 from typing import Annotated
+from unittest.mock import Mock
 
 import httpx
 from pydantic import BaseModel
@@ -32,6 +33,7 @@ from rememberstack.model import RoleClassificationResponse
 from rememberstack.model import SelectionResponse
 from rememberstack.model import SkeletonCheckResponse
 from rememberstack.model import T4Selection
+from rememberstack.workers.base import _dependency_unavailable
 
 
 class _Answer(BaseModel):
@@ -3187,16 +3189,415 @@ def test_d162_upstream_size_rejection_takes_precedence(
     assert waits == []
 
 
+@pytest.mark.parametrize("large_field_location", ["outer", "upstream"])
 @pytest.mark.parametrize(
-    ("status", "error"),
+    "evidence",
     [
-        (429, {"code": 429, "message": "rate limit"}),
-        (502, {"code": 502, "metadata": {"raw": {"error": {"type": "invalid_input"}}}}),
+        "none",
+        "billed",
+        "invalid_cost",
+        "invalid_tokens",
+        "duplicate_tokens",
+        "upstream_usage",
+        "upstream_output",
+        "upstream_usage_503",
+        "upstream_output_503",
+        "upstream_duplicate_metadata_503",
     ],
-    ids=["throttle", "gateway-with-unqualified-code"],
+)
+def test_d162_large_unused_integer_preserves_typed_input_rejection(
+    large_field_location: str, evidence: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from rememberstack.adapters import openrouter
+    from rememberstack.model.model_provider import ProviderEmbeddingInputRejected
+
+    oversize = "9" * 5000
+    upstream = '{"error":{"code":"context_length_exceeded"}}'
+    if evidence.startswith("upstream_usage"):
+        upstream = upstream[:-1] + ', "usage":{"prompt_tokens":4,"cost":"0.01"}}'
+    if evidence.startswith("upstream_output"):
+        upstream = upstream[:-1] + ', "data":[{"index":0,"embedding":[0.5]}]}'
+    if large_field_location == "upstream":
+        upstream = upstream[:-1] + f',"ignored":{oversize}' + "}"
+    status = 503 if evidence in ("none", "billed") or evidence.endswith("_503") else 413
+    envelope: dict[str, object] = {
+        "error": {"code": status, "metadata": {"raw": upstream}}
+    }
+    if evidence == "billed":
+        envelope["usage"] = {"prompt_tokens": 4, "cost": "0.01"}
+    if evidence == "invalid_cost":
+        envelope["usage"] = {"prompt_tokens": 4, "cost": "fixture_cost"}
+    body = json.dumps(envelope)
+    if evidence == "upstream_duplicate_metadata_503":
+        body = (
+            '{"error":{"code":503,'
+            '"metadata":{"raw":{"usage":{"cost":"0.01"}}},'
+            '"metadata":{"error_type":"provider_unavailable","raw":'
+            + json.dumps(upstream)
+            + "}}}"
+        )
+    if evidence == "invalid_cost":
+        body = body.replace('"fixture_cost"', oversize)
+    if evidence == "invalid_tokens":
+        body = body[:-1] + f', "usage":{{"prompt_tokens":{oversize}}}' + "}"
+    if evidence == "duplicate_tokens":
+        body = (
+            body[:-1]
+            + f', "usage":{{"prompt_tokens":{oversize},"prompt_tokens":4}}'
+            + "}"
+        )
+    if large_field_location == "outer":
+        body = body[:-1] + f',"ignored":{oversize}' + "}"
+
+    respond = Mock(side_effect=lambda _: httpx.Response(status, content=body.encode()))
+    waits: list[float] = []
+    monkeypatch.setattr(openrouter.time, "sleep", waits.append)
+    provider = OpenRouterModelProvider(
+        settings=OpenRouterSettings(
+            api_key="offline", embedding_provider="nebius/bf16", zdr=True
+        )
+    )
+    provider._client.close()
+    with httpx.Client(
+        base_url="https://openrouter.ai/api/v1", transport=httpx.MockTransport(respond)
+    ) as client:
+        provider._client = client
+        error_type = (
+            ProviderEmbeddingInputRejected
+            if evidence == "none"
+            else OpenRouterProviderError
+        )
+        with pytest.raises(error_type) as rejected:
+            provider.embed(
+                request=EmbeddingRequest(
+                    model="qwen/qwen3-embedding-8b",
+                    texts=("fixture",),
+                    hosted_passage=True,
+                )
+            )
+    if evidence == "none":
+        assert isinstance(rejected.value, ProviderEmbeddingInputRejected)
+        assert rejected.value.code == "embedding.input_too_large"
+    assert rejected.value.status_code == status
+    respond.assert_called_once()
+    assert waits == []
+
+
+@pytest.mark.parametrize(
+    ("status", "error", "empty_usage", "vectors"),
+    [
+        (200, {"code": 503}, {"usage": None}, []),
+        (503, {"metadata": {"error_type": "provider_unavailable"}}, {}, []),
+        (503, {"metadata": {"error_type": "provider_unavailable"}}, {}, None),
+        (
+            402,
+            {"metadata": {"reason": "in_flight_budget_exhausted"}},
+            {"usage": None},
+            [],
+        ),
+    ],
+)
+def test_hosted_embedding_retries_empty_transient_response(
+    status: int,
+    error: dict[str, object],
+    empty_usage: dict[str, object],
+    vectors: list[object] | None,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    waits: list[float] = []
+    monkeypatch.setattr("rememberstack.adapters.openrouter.time.sleep", waits.append)
+    provider = OpenRouterModelProvider(
+        settings=OpenRouterSettings(
+            api_key="offline", embedding_provider="nebius/bf16", zdr=True
+        )
+    )
+    request = EmbeddingRequest(
+        model="qwen/qwen3-embedding-8b", texts=("fixture",), hosted_passage=True
+    )
+    respond = Mock(
+        side_effect=[
+            httpx.Response(
+                status,
+                json={"id": "fixture", "error": error, "data": vectors, **empty_usage},
+                headers={"Retry-After": "1"},
+            ),
+            httpx.Response(
+                200,
+                json={
+                    "model": request.model,
+                    "data": [{"index": 0, "embedding": [1.0, 0.5]}],
+                    "usage": {"prompt_tokens": 4, "cost": "0.01"},
+                },
+            ),
+        ]
+    )
+    provider._client.close()
+    with httpx.Client(
+        base_url="https://openrouter.ai/api/v1", transport=httpx.MockTransport(respond)
+    ) as client:
+        provider._client = client
+        result = provider.embed(request=request)
+    assert result.vectors == ((1.0, 0.5),)
+    assert result.usage.cost_usd == Decimal("0.01")
+    assert respond.call_count == 2
+    assert len(waits) == 1
+
+
+@pytest.mark.parametrize("status", [402, 413])
+@pytest.mark.parametrize(
+    "usage_kind", ["malformed", "duplicate_malformed", "duplicate_null"]
+)
+def test_hosted_embedding_does_not_repeat_ambiguous_usage(
+    status: int, usage_kind: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    waits: list[float] = []
+    monkeypatch.setattr("rememberstack.adapters.openrouter.time.sleep", waits.append)
+    provider = OpenRouterModelProvider(
+        settings=OpenRouterSettings(
+            api_key="offline", embedding_provider="nebius/bf16", zdr=True
+        )
+    )
+    request = EmbeddingRequest(
+        model="qwen/qwen3-embedding-8b",
+        texts=("first input", "second input"),
+        hosted_passage=True,
+    )
+    error = (
+        {"metadata": {"reason": "in_flight_budget_exhausted"}}
+        if status == 402
+        else {"code": "context_length_exceeded"}
+    )
+    body = json.dumps({"error": error, "data": []})[:-1]
+    if usage_kind.startswith("duplicate"):
+        body += ', "usage": {"cost": "0.01", "prompt_tokens": 4}'
+    malformed_usage = "null" if usage_kind == "duplicate_null" else "9" * 5000
+    body += ', "usage": ' + malformed_usage + "}"
+    respond = Mock(
+        return_value=httpx.Response(status, content=body, headers={"Retry-After": "1"})
+    )
+    provider._client.close()
+    with httpx.Client(
+        base_url="https://openrouter.ai/api/v1", transport=httpx.MockTransport(respond)
+    ) as client:
+        provider._client = client
+        with pytest.raises(OpenRouterProviderError) as failure:
+            provider.embed(request=request)
+    assert failure.value.status_code == status
+    respond.assert_called_once()
+    assert waits == []
+
+
+@pytest.mark.parametrize(
+    ("error", "reports_usage", "status_code"),
+    [
+        ({"code": 408}, False, 408),
+        ({"code": "408"}, True, 408),
+        ("upstream timeout", False, 200),
+        ("upstream timeout", True, 200),
+        ({"code": 408.0}, False, 200),
+        ({"code": 600}, False, 200),
+        ({"code": 400}, False, 400),
+        ({"code": 401}, False, 401),
+        ({"code": 403}, False, 403),
+        ({"code": 404}, False, 404),
+    ],
+    ids=(
+        "timeout",
+        "timeout-with-usage",
+        "string-error",
+        "string-error-with-usage",
+        "non-integer-code",
+        "out-of-range-code",
+        "bare-400",
+        "bare-401",
+        "bare-403",
+        "bare-404",
+    ),
+)
+def test_d162_embedding_error_with_no_vectors_uses_the_worker_retry_budget(
+    error: object, reports_usage: bool, status_code: int
+) -> None:
+    provider = OpenRouterModelProvider(
+        settings=OpenRouterSettings(
+            api_key="offline", embedding_provider="nebius/bf16", zdr=True
+        )
+    )
+    request = EmbeddingRequest(
+        model="qwen/qwen3-embedding-8b", texts=("D80 text",), hosted_passage=True
+    )
+    submitted: list[bytes] = []
+
+    def respond(wire_request: httpx.Request) -> httpx.Response:
+        submitted.append(wire_request.content)
+        if len(submitted) == 1:
+            envelope: dict[str, object] = {"id": "embedding-error", "error": error}
+            if reports_usage:
+                envelope.update(
+                    model=request.model, usage={"prompt_tokens": 4, "cost": "0.01"}
+                )
+            return httpx.Response(200, json=envelope)
+        return httpx.Response(
+            200,
+            json={
+                "model": request.model,
+                "data": [{"index": 0, "embedding": [1.0, 0.5]}],
+                "error": None,
+                "usage": {"prompt_tokens": 4, "cost": 0},
+            },
+        )
+
+    provider._client.close()
+    with httpx.Client(
+        base_url="https://openrouter.ai/api/v1", transport=httpx.MockTransport(respond)
+    ) as client:
+        provider._client = client
+        with pytest.raises(OpenRouterProviderError) as failed:
+            provider.embed(request=request)
+        assert failed.value.status_code == status_code
+        assert f"(status {status_code})" in str(failed.value)
+        assert _dependency_unavailable(exception=failed.value) is (status_code == 408)
+        if reports_usage:
+            assert failed.value.usage is not None
+            assert failed.value.usage.cost_usd == Decimal("0.01")
+        else:
+            assert failed.value.usage is None
+            assert "without embedding data" in str(failed.value)
+        assert not failed.value.retryable_unbilled
+        assert len(submitted) == 1  # The worker owns the next attempt.
+        assert provider.embed(request=request).vectors == ((1.0, 0.5),)
+
+    assert len(submitted) == 2 and submitted[0] == submitted[1]
+
+
+def test_managed_hosted_embedding_rejection_with_partial_usage_can_split(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from rememberstack.model.model_provider import ProviderEmbeddingInputRejected
+
+    call = Mock()
+    monkeypatch.setattr(
+        "rememberstack.adapters.openrouter.issue_provider_call", Mock(return_value=call)
+    )
+    provider = OpenRouterModelProvider(
+        settings=OpenRouterSettings(
+            api_key="offline", embedding_provider="nebius/bf16", zdr=True
+        )
+    )
+    provider._client.close()
+    response = httpx.Response(
+        413,
+        json={
+            "id": "rejected-batch",
+            "model": "qwen/qwen3-embedding-8b",
+            "error": {"code": "context_length_exceeded"},
+            "usage": {"prompt_tokens": 30},
+        },
+    )
+    with httpx.Client(
+        base_url="https://openrouter.ai/api/v1",
+        transport=httpx.MockTransport(lambda _: response),
+    ) as client:
+        provider._client = client
+        with pytest.raises(
+            ProviderEmbeddingInputRejected, match="embedding.input_too_large"
+        ) as failure:
+            provider.embed(
+                request=EmbeddingRequest(
+                    model="qwen/qwen3-embedding-8b",
+                    texts=("long input",),
+                    hosted_passage=True,
+                )
+            )
+    assert failure.value.status_code == 413
+    call.unbilled.assert_not_called()
+    call.record.assert_not_called()
+
+
+def test_d162_embedding_null_error_with_missing_usage_is_an_accounting_error() -> None:
+    provider = OpenRouterModelProvider(
+        settings=OpenRouterSettings(
+            api_key="offline", embedding_provider="nebius/bf16", zdr=True
+        )
+    )
+    provider._client.close()
+    with httpx.Client(
+        base_url="https://openrouter.ai/api/v1",
+        transport=httpx.MockTransport(
+            lambda _: httpx.Response(200, json={"id": "missing-usage", "error": None})
+        ),
+    ) as client:
+        provider._client = client
+        with pytest.raises(
+            ProviderAccountingError, match="carries no usage accounting"
+        ):
+            provider.embed(
+                request=EmbeddingRequest(
+                    model="qwen/qwen3-embedding-8b",
+                    texts=("D80 text",),
+                    hosted_passage=True,
+                )
+            )
+
+
+@pytest.mark.parametrize(
+    ("status", "body", "expected_status", "retry_after", "expected_wait"),
+    [
+        (429, {"error": {"code": 429, "message": "rate limit"}}, 429, "3600", 30.0),
+        (
+            502,
+            {
+                "error": {
+                    "code": 502,
+                    "metadata": {"raw": {"error": {"type": "invalid_input"}}},
+                }
+            },
+            502,
+            "3600",
+            30.0,
+        ),
+        (200, {"error": {"code": 503, "message": "overloaded"}}, 503, "3600", 30.0),
+        (200, {"error": {"code": 429}, "usage": None}, 429, "17", 17.0),
+        (
+            200,
+            {
+                "error": {
+                    "code": "402",
+                    "metadata": {"reason": "in_flight_budget_exhausted"},
+                }
+            },
+            402,
+            "17",
+            17.0,
+        ),
+        (
+            200,
+            {
+                "error": {
+                    "code": 402,
+                    "metadata": {"reason": "in_flight_budget_exhausted"},
+                }
+            },
+            402,
+            "3600",
+            120.0,
+        ),
+    ],
+    ids=[
+        "throttle",
+        "gateway-with-unqualified-code",
+        "success-envelope-with-capacity-error",
+        "success-envelope-with-null-usage",
+        "success-envelope-with-credit-throttle",
+        "credit-throttle-wait-cap",
+    ],
 )
 def test_d162_capacity_retries_stay_bounded(
-    status: int, error: dict[str, object], monkeypatch: pytest.MonkeyPatch
+    status: int,
+    body: dict[str, object],
+    expected_status: int,
+    retry_after: str,
+    expected_wait: float,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     from rememberstack.adapters import openrouter
 
@@ -3209,9 +3610,7 @@ def test_d162_capacity_retries_stay_bounded(
     monkeypatch.setattr(openrouter.time, "sleep", waits.append)
 
     def reject(_: httpx.Request) -> httpx.Response:
-        return httpx.Response(
-            status, headers={"Retry-After": "3600"}, json={"error": error}
-        )
+        return httpx.Response(status, headers={"Retry-After": retry_after}, json=body)
 
     provider._client.close()
     with httpx.Client(
@@ -3226,8 +3625,8 @@ def test_d162_capacity_retries_stay_bounded(
                     hosted_passage=True,
                 )
             )
-    assert rejected.value.status_code == status
-    assert waits == [30.0, 30.0, 30.0]
+    assert rejected.value.status_code == expected_status
+    assert waits == [expected_wait] * 3
 
 
 @pytest.mark.parametrize(
@@ -3285,3 +3684,306 @@ def test_d162_hosted_embedding_requires_one_integer_index_per_input(
         else:
             response = provider.embed(request=request)
             assert tuple(vector[0] for vector in response.vectors) == expected_order
+
+
+@pytest.mark.parametrize(
+    ("status", "usage_fields", "unbilled"),
+    [
+        (429, {}, False),
+        (200, {}, False),
+        (429, {"error": {"message": "unknown failure"}}, False),
+        (
+            429,
+            {"error": {"metadata": {"limit_source": "upstream_provider_shared_pool"}}},
+            False,
+        ),
+        (
+            429,
+            {
+                "error": {
+                    "metadata": {"limit_source": "openrouter_free_tier_per_minute"}
+                }
+            },
+            True,
+        ),
+        (503, {}, False),
+        (
+            503,
+            {
+                "error": {
+                    "code": 200,
+                    "metadata": {"error_type": "provider_unavailable"},
+                }
+            },
+            False,
+        ),
+        (
+            503,
+            {
+                "error": {
+                    "code": 503,
+                    "message": "Upstream did not confirm that flex processing is temporarily unavailable",
+                }
+            },
+            False,
+        ),
+        (
+            200,
+            {
+                "error": {
+                    "code": 503,
+                    "metadata": {"error_type": "provider_unavailable"},
+                }
+            },
+            True,
+        ),
+        (
+            402,
+            {
+                "error": {
+                    "code": 403,
+                    "metadata": {"reason": "in_flight_budget_exhausted"},
+                }
+            },
+            False,
+        ),
+        (429, {"usage": None}, False),
+        (429, {"usage": {"cost": 0.01}}, False),
+    ],
+)
+def test_managed_rejection_requires_explicit_unbilled_envelope(
+    status: int, usage_fields: dict[str, object], unbilled: bool
+) -> None:
+    from rememberstack.adapters.openrouter import explicit_unbilled_rejection
+
+    body = {"error": {"code": 503 if status == 503 else 429}, **usage_fields}
+    response = httpx.Response(status, json=body)
+    assert explicit_unbilled_rejection(response=response, body=body) is unbilled
+
+
+@pytest.mark.parametrize(
+    ("body_id", "headers", "unbilled"),
+    [
+        (None, (), True),
+        ("native", ("native",), True),
+        ("native", ("different",), False),
+        (None, ("native", "different"), False),
+        ("native", ("",), False),
+        (7, (), False),
+    ],
+)
+def test_managed_capacity_rejection_requires_agreeing_supplied_native_ids(
+    body_id: object, headers: tuple[str, ...], unbilled: bool
+) -> None:
+    from rememberstack.adapters.openrouter import explicit_unbilled_rejection
+
+    body: dict[str, object] = {
+        "error": {"code": 503, "metadata": {"error_type": "provider_unavailable"}}
+    }
+    if body_id is not None:
+        body["id"] = body_id
+    response = httpx.Response(
+        503, json=body, headers=[("x-generation-id", item) for item in headers]
+    )
+    assert explicit_unbilled_rejection(response=response, body=body) is unbilled
+
+
+@pytest.mark.parametrize(
+    "wire",
+    [
+        '{"id":null,"id":"generation","error":{"code":503,"metadata":{"error_type":"provider_unavailable"}}}',
+        '{"id":"generation","usage":{"cost":0.2,"cost":0.001}}',
+        '{"id":"generation","error":{"code":503,"metadata":{"error_type":"provider_unavailable","raw":{"usage":{"cost":0.01}}}}}',
+    ],
+)
+def test_managed_openrouter_duplicate_json_cannot_resolve_a_call(
+    monkeypatch: pytest.MonkeyPatch, wire: str
+) -> None:
+    call = Mock()
+    monkeypatch.setattr(
+        "rememberstack.adapters.openrouter.issue_provider_call", Mock(return_value=call)
+    )
+    provider = OpenRouterModelProvider(settings=OpenRouterSettings(api_key="offline"))
+    provider._client.close()
+    with httpx.Client(
+        base_url="https://openrouter.ai/api/v1",
+        transport=httpx.MockTransport(
+            lambda _: httpx.Response(
+                503, content=wire, headers={"x-generation-id": "generation"}
+            )
+        ),
+    ) as client:
+        provider._client = client
+        provider._post_once(path="/chat/completions", payload={"model": "test/model"})
+    call.unbilled.assert_not_called()
+    call.record.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    "data",
+    [
+        [{"index": 0, "embedding": [{"invalid": True}]}],
+        [{"index": 0, "embedding": ["unreadable"]}],
+        [{"index": 0, "embedding": "unreadable"}],
+        [{"index": "unreadable", "embedding": [0.1]}],
+        [{"index": ["unreadable"], "embedding": [0.1]}],
+        [{"index": 0, "embedding": {"0.1": "unreadable"}}],
+        [{"index": 0, "embedding": [["unreadable"]]}],
+        ["unreadable"],
+        "unreadable",
+    ],
+)
+def test_invalid_embedding_values_fail_the_batch_as_a_provider_outage(
+    data: object,
+) -> None:
+    from rememberstack.workers.e1 import _is_provider_outage
+
+    if isinstance(data, list):
+        first = data[0]
+        data = [first, dict(first, index=1) if isinstance(first, dict) else first]
+    body = json.dumps(
+        {"model": "embed", "usage": {"prompt_tokens": 2, "cost": "0.001"}, "data": data}
+    ).replace('"unreadable"', "9" * 5000)
+    respond = Mock(return_value=httpx.Response(200, content=body))
+    provider = OpenRouterModelProvider(settings=OpenRouterSettings(api_key="offline"))
+    provider._client.close()
+    with httpx.Client(
+        base_url="https://provider.test", transport=httpx.MockTransport(respond)
+    ) as client:
+        provider._client = client
+        with pytest.raises(OpenRouterProviderError) as failure:
+            provider.embed(
+                request=EmbeddingRequest(model="embed", texts=("first", "second"))
+            )
+    assert _is_provider_outage(exc=failure.value)
+    respond.assert_called_once()
+
+
+@pytest.mark.parametrize(
+    ("raw_usage", "confirms_price"),
+    [
+        ("null", True),
+        ('{"prompt_tokens":2,"cost":null}', True),
+        ('{"prompt_tokens":2,"cost":0}', True),
+        ('{"prompt_tokens":2,"cost":0.012}', False),
+        ('{"prompt_tokens":2,"cost":1e-999999999999999999999999}', False),
+        ('{"prompt_tokens":2,"cost":' + "9" * 5000 + "}", False),
+        ("9" * 5000, False),
+        (json.dumps('{"cost":"0.01"}'), False),
+    ],
+)
+def test_durable_dispatch_reconciles_inline_price_with_generation_lookup(
+    raw_usage: str, confirms_price: bool
+) -> None:
+    from rememberstack.model.provider_cost import bind_provider_dispatch
+    from rememberstack.model.provider_cost import ProviderDispatchScope
+
+    scope = Mock(spec=ProviderDispatchScope)
+    call = scope.issue.return_value
+    model = "test/model"
+    post_body = json.dumps(
+        {
+            "id": "native",
+            "model": model,
+            "choices": [{"message": {"content": '{"answer":"ok"}'}}],
+            "usage": "fixture_usage",
+        }
+    ).replace('"fixture_usage"', raw_usage)
+
+    def respond(request: httpx.Request) -> httpx.Response:
+        if request.method == "POST":
+            return httpx.Response(200, content=post_body)
+        assert request.url.params["id"] == "native"
+        return httpx.Response(
+            200,
+            json={
+                "data": {
+                    "id": "native",
+                    "model": model,
+                    "tokens_prompt": 2,
+                    "tokens_completion": 1,
+                    "total_cost": "0",
+                }
+            },
+        )
+
+    provider = OpenRouterModelProvider(settings=OpenRouterSettings(api_key="offline"))
+    provider._client.close()
+    with (
+        httpx.Client(
+            base_url="https://openrouter.ai/api/v1",
+            transport=httpx.MockTransport(respond),
+        ) as client,
+        bind_provider_dispatch(scope=scope),
+    ):
+        provider._client = client
+        response = provider.generate(
+            request=ModelRequest(model=model, prompt="offline"), response_type=_Answer
+        )
+    assert response.output.answer == "ok"
+    scope.issue.assert_called_once_with(provider="openrouter", model=model, unit=None)
+    call.unbilled.assert_not_called()
+    if confirms_price:
+        call.record.assert_called_once_with(native_id="native", cost_usd=Decimal("0"))
+    else:
+        call.record.assert_not_called()
+
+
+@pytest.mark.parametrize("routed", [False, True])
+def test_managed_flex_message_preserves_retry_without_resolving_its_slot(
+    monkeypatch: pytest.MonkeyPatch, routed: bool
+) -> None:
+    first, second = Mock(), Mock()
+    issue = Mock(side_effect=(first, second))
+    monkeypatch.setattr("rememberstack.adapters.openrouter.issue_provider_call", issue)
+    monkeypatch.setattr("rememberstack.adapters.openrouter.time.sleep", lambda _: None)
+    responses = iter(
+        [
+            httpx.Response(
+                200,
+                json={
+                    "id": "gen-ambiguous",
+                    "error": {"message": "Flex processing is temporarily unavailable."},
+                },
+            ),
+            httpx.Response(
+                200,
+                json={
+                    "id": "gen-completed",
+                    "model": "openai/gpt-6-luna",
+                    "choices": [{"message": {"content": '{"answer":"ok"}'}}],
+                    "usage": {
+                        "prompt_tokens": 10,
+                        "completion_tokens": 5,
+                        "cost": "0.01",
+                    },
+                },
+            ),
+        ]
+    )
+
+    def respond(request: httpx.Request) -> httpx.Response:
+        assert request.method == "POST"
+        return next(responses)
+
+    provider = OpenRouterModelProvider(
+        settings=OpenRouterSettings(
+            api_key="offline", chat_provider_only=["openai/flex"] if routed else None
+        )
+    )
+    provider._client.close()
+    with httpx.Client(
+        base_url="https://openrouter.ai/api/v1", transport=httpx.MockTransport(respond)
+    ) as client:
+        provider._client = client
+        response = provider.generate(
+            request=ModelRequest(model="openai/gpt-6-luna", prompt="offline"),
+            response_type=_Answer,
+        )
+    assert response.output.answer == "ok"
+    assert issue.call_count == 2
+    first.unbilled.assert_not_called()
+    first.record.assert_not_called()
+    second.record.assert_called_once_with(
+        native_id="gen-completed", cost_usd=Decimal("0.01")
+    )

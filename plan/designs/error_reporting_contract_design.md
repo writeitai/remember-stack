@@ -52,8 +52,8 @@ a breaking change listed in the changelog.
 stage, lane, `sqlstate`) go in `extra`; document, query or prompt text never
 goes in the message. A handler that sends only the exception type, the code
 and the stack then still identifies the failure. Where the exception text
-itself may carry customer input (the query sandbox, per the open query
-space design's retention rule), the record omits `exc_info` and carries
+itself may carry customer input (including query sandbox, object-store, and
+forget failures), the record omits `exc_info` and carries
 `exception_type` in `extra` instead.
 
 The record carries what Python logging always carries: message, exception
@@ -73,11 +73,37 @@ forwards metadata only (UMC D107). The engine has no detail switch.
 | HTTP `ObjectStoreUnavailableError` handler (`surfaces/http_api.py`, [D165](object_store_unavailable_design.md)) | `object_store_unavailable`; 503 with retryable structured envelope (`{"detail": {"code": "object_store_unavailable", "message": "object store temporarily unavailable", "retryable": true}}`); fixed message with `exception_type`, `cause_type`, `operation`, `provider_code` (closed allowlist), `provider_status_code` in `extra` and no `exc_info` (Rule 4) | ERROR |
 | Live graph route: `TimeoutError` or `OperationalError` turned into a 503 (`surfaces/http_api.py:1332`) | `graph_query_failed`; same 503 | ERROR |
 | In-process MCP `ObjectStoreUnavailableError` in write/archive backends (`surfaces/mcp.py`, [D165](object_store_unavailable_design.md)) | `object_store_unavailable`; retryable `ToolError` (503); same Rule 4 metadata-only `extra` and no `exc_info` | ERROR |
+| Multipart abort fails while an upload error is already unwinding (`adapters/selfhost/minio.py`) | `object_store_multipart_abort_failed`. Fixed message with exception class, operation and any allowlisted provider code and HTTP status. The upload error continues to the caller. | ERROR |
+| An upload source or download body fails to close during another error (`adapters/selfhost/minio.py`) | `object_store_stream_close_failed`. Same safe fields as failed multipart abort. The primary error continues to the caller. | ERROR |
+| A local object write fails and closing the source, closing the temporary file, or unlinking it also fails (`adapters/selfhost/object_store.py`) | `local_object_cleanup_failed`. Fixed message with `exception_type` and `operation`, without `exc_info`. The primary error continues to the caller. | ERROR |
+| A corpus publication source fails to close during another error (`workers/corpus_publication.py`) | `corpus_source_close_failed`. Fixed message with `exception_type` and `source_store`, without `exc_info`. The primary error continues to the caller. | ERROR |
+| Refused upload cleanup fails after a direct-upload refusal or a byte-ingest forget race (`workers/e0.py`) | `stored_upload_cleanup_failed`. Fixed message with exception class and any typed outage metadata. The refusal continues to the caller. | ERROR |
+| Closing the download stream or temporary spool also fails during staged-upload registration (`workers/e0.py`) | `stored_upload_stream_close_failed` or `stored_upload_spool_close_failed`. Fixed message with `exception_type`, without `exc_info`. The primary error continues to the caller. | ERROR |
+| Forget sweep reschedules after a failure (`workers/forget.py`) | `forget_sweep_failed`. Fixed message with exception class, deployment, document and forget IDs, sweep number and typed outage metadata when available. `last_error` stores the class name. | ERROR |
+| Forget profile refresh or K redaction sync fails (`workers/forget.py`) | `forget_profile_refresh_failed` or `forget_redaction_sync_failed`. Fixed message with exception class and forget ID. | ERROR |
+| Recording an authored-page redaction failure also fails (`workers/forget.py`) | `forget_redaction_bookkeeping_failed`. Fixed message with `exception_type` and `forget_id`, without `exc_info`. The record stays pending for the next K sync. | ERROR |
+| K redaction sync or checkout cleanup also fails after a knowledge cycle error (`workers/knowledge_driver.py`) | `knowledge_cycle_redaction_sync_failed` or `knowledge_cycle_checkout_cleanup_failed`. Fixed message with `exception_type` and `deployment_id`, without `exc_info`. The cycle error continues to the caller. | ERROR |
+| Removing a private Git mirror or checkout also fails while another error unwinds (`adapters/selfhost/git.py`) | `k_git_directory_cleanup_failed`. Fixed message with `exception_type`, without `exc_info`. The primary error continues to the caller. | ERROR |
+| Releasing the Plane-K commit lease fails or finds it lost while a cycle error unwinds (`spine/knowledge.py`) | `k_commit_lease_release_failed`. Fixed message with `exception_type` and `deployment_id`, without `exc_info`. The cycle error continues to the caller. | ERROR |
+| Best-effort forget mount invalidation fails (`adapters/selfhost/projection.py`) | `forget_mount_invalidation_failed`. Fixed message with exception class and document ID. | WARNING |
 | MCP tool unexpected failure (`_internal_error`, `surfaces/mcp.py:630`) | `mcp_tool_failed`; same tool error | ERROR |
 | Query sandbox: a failure that becomes a query result, logged once by the executor on the **original cause**, unwrapping `SandboxRejection` and chained causes. That covers database errors in `surfaces/query_sandbox/executor.py:118`, `:837`–`:944` and operational bridge rejections from `bridge.py:369`. The one exemption: the cause is a budget timeout (the existing `budget_exhausted` classifier: `57014`/`25P04` or an admission timeout) **and** the request's deadline had passed **when the error was first observed**. The executor captures that bit at the first catch, before transaction cleanup. If it is unknown, or the deadline had not passed, the failure is logged. Any other cause is logged, even after the deadline. The record has a fixed message, `sqlstate` and `exception_type`, and no `exc_info` (Rule 4) | `query_database_failed` (database cause) or `query_dependency_unavailable` (bridge provider or projection cause); same wire result | ERROR |
 | Live graph: `GraphHydrationError` (`graph_queries.py:77`, quiet 503 at `http_api.py:1324`); `GraphBusyError` (`:73`) | `graph_hydration_mismatch` (ERROR); `graph_capacity_exhausted` (WARNING) | as listed |
 | Managed metering: producer credential rejected (`MeterReceiptUnauthorized`, `spine/managed_metering.py:164`, `:423`) | `meter_receipt_unauthorized`; replay continues | ERROR |
 | Storage capture, per failed scope (`profiles/storage_capture_batch.py`) | the refusal's declared `code`, else `storage_capture_failed` | ERROR |
+
+Archive and forget tool failures recorded as `mcp_tool_failed` carry the
+tool name and exception class only. A non-outage failure during synchronous
+archive corpus publication reaches the host with a fixed message and the
+exception class. Its provider exception chain is suppressed in the traceback.
+
+The worker's ledger diagnostics (`processing_state.last_error`) and
+`worker.run` telemetry usually include the exception chain for operators.
+Typed object-store outages and failures in corpus publication, corpus
+reconciliation and forget use content-free metadata in both places. These
+failures can carry a filename or an object key even if the outer exception
+comes from a failed database update. The class, cause class and available
+typed outage fields identify the failure. See [D165](object_store_unavailable_design.md#5-worker-classification-srcrememberstackworkersbasepy).
 
 **Storage capture.** The declared codes are the fixed reason strings its
 refusals already use: `NativeStorageCaptureRefused`, the managed capture
@@ -98,12 +124,16 @@ callback API.
 documents the contract, including the boundary table and the code format,
 and shows a few lines of setup for each tool:
 
-- **Sentry, GlitchTip, Bugsink.** The existing `REMEMBERSTACK_SENTRY_DSN`
-  adapter is kept unchanged. Its SDK logging integration already sends
-  ERROR records; the page notes that it strips extras (so the code is not
-  attached) and drops `workers.base` records, and shows the custom
-  `sentry_sdk.init` alternative that keeps them. The page also shows `sentry_sdk.init(dsn=...)` in a custom
-  entrypoint, for those who run the engine their own way.
+- **Sentry, GlitchTip, Bugsink.** The `REMEMBERSTACK_SENTRY_DSN` adapter's
+  logging integration strips extras and drops `rememberstack.workers.base`
+  records. It reports worker failures from `worker.run` telemetry after the
+  ledger transition. Under [D165](object_store_unavailable_design.md#5-worker-classification-srcrememberstackworkersbasepy),
+  metadata-only failures yield a synthetic Sentry exception event with the
+  exception class and any safe outage fields as tags, grouped by a fingerprint
+  of the stage and those fields so unrelated failures do not share one issue. This covers typed storage
+  outages and failures in corpus publication, corpus reconciliation and forget.
+  Operators who want coded logging events can initialise the SDK with its
+  logging integration in a custom entrypoint.
 - **PostHog.** A short `logging.Handler` that calls the PostHog SDK's
   `capture_exception` with `error_code` as a property, attached to the
   `rememberstack` logger. For a record without an exception it passes
@@ -161,7 +191,7 @@ this design.
 
 - Any delivery in the engine: sinks, queues, drains, exit hooks.
 - A detail switch.
-- Changes to the existing Sentry adapter.
+- Generalizing the built-in Sentry adapter into an engine delivery API.
 - Traces, spans and metrics.
 - A central code registry.
 - Reporting from the `remember` client CLI.

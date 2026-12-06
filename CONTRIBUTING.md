@@ -72,6 +72,19 @@ schemas. If a route or shape changes, review the affected clients and extend the
 behavior cases, regenerate the applicable artifacts, then refresh the fingerprints
 with `uv run --locked python scripts/check_client_api.py --write`.
 
+The same check exercises the signed-key cloud account inventory against the
+reviewed UMC revision in `scripts/cloud_client_contract.json`. It runs the
+Python CLI for the account additions and checks that every tagged route has
+coverage. The Node suite runs the same cases against the CLI and SDK. To
+verify against a UMC customer export, run
+`uv run --locked python scripts/check_client_api.py --cloud-openapi FILE`.
+After reconciling changes, add `--cloud-revision COMMIT_SHA` to refresh the
+reviewed fingerprints. Login, OAuth revocation, key introspection and
+Project resolution have separate issuer protocol tests. The SDKs leave
+device sign-in and OAuth revocation to the CLI's credential lifecycle.
+Browser-session settings and Checkout, operator, internal and Stripe
+delivery routes are outside the signed-key inventory.
+
 The exclusions are enumerated in `scripts/check_client_api.py`:
 
 - The guarded export covers the supported client API, including client diagnostics.
@@ -92,17 +105,20 @@ MinIO**. Compose's ordinary object store is SeaweedFS; it is not the MinIO gate.
 Start a disposable MinIO container (Docker, curl and Python 3.11+ required):
 
 ```bash
+export RS_DOCKER_JOB="rs-local-$(uuidgen | tr '[:upper:]' '[:lower:]')"
+export RS_DOCKER_ENV_FILE="$(mktemp)"
+.github/ci/start-postgres.sh
 .github/ci/start-minio.sh
-REMEMBERSTACK_TEST_MINIO_ENDPOINT_URL=http://127.0.0.1:59000 \
-  uv run pytest src/tests/adapters/test_minio_object_operations.py -q
-# Publication also needs the disposable PostgreSQL database configured as
-# REMEMBERSTACK_DATABASE_URL. Run all database suites sequentially:
-REMEMBERSTACK_TEST_MINIO_ENDPOINT_URL=http://127.0.0.1:59000 \
-  uv run pytest src/tests/adapters/test_minio_corpus_publication.py \
-    src/tests/adapters/test_minio_corpus_lock_loss.py -q
-# After testing:
-docker rm --force rememberstack-minio-test
+while IFS= read -r assignment; do export "$assignment"; done < "$RS_DOCKER_ENV_FILE"
+uv run pytest src/tests/adapters/test_minio_object_operations.py \
+  src/tests/adapters/test_minio_corpus_publication.py \
+  src/tests/adapters/test_minio_corpus_lock_loss.py -q
+.github/ci/docker-cleanup.sh
+rm "$RS_DOCKER_ENV_FILE"
 ```
+
+The helpers write the Docker-allocated loopback endpoints to the temporary
+environment file. Run database suites sequentially against that database.
 
 The helper builds a local image from MinIO's pinned, checksum-verified upstream
 GitHub release binary because the old upstream registry images are unavailable.

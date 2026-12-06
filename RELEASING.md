@@ -12,7 +12,23 @@ The one-time owner setup is complete:
 
 1. D77 records explicit acceptance of the preliminary naming risk. `CLA.md`, the trademark policy,
    pull-request template, and metadata-only `CLA` workflow are present. The emitted `CLA` status is
-   a required `main` check with administrator enforcement.
+   a required `main` check with administrator enforcement. Since 2026-12-02 GitHub blocks
+   `pull_request_target` in public repositories by default, so repository Actions policy 19555
+   ("Allow pull_request_target for the CLA workflow (D77)", enforcement `active`) allows only the
+   `pull_request_target` event for `.github/workflows/cla.yml`. Without it the workflow ends in
+   `startup_failure` and every pull request is blocked. Recreate it with:
+
+   ```bash
+   gh api -X POST -H "X-GitHub-Api-Version: 2026-03-10" \
+     repos/writeitai/remember-stack/actions/policies --input - <<'JSON'
+   {"name": "Allow pull_request_target for the CLA workflow (D77)", "enforcement": "active",
+    "conditions": {"workflow_path": {"include": [".github/workflows/cla.yml"], "exclude": []}},
+    "rules": [{"type": "restrict_action_events",
+               "parameters": {"allowed_events": ["pull_request_target"]}}]}
+   JSON
+   ```
+
+   Check it with `gh api repos/writeitai/remember-stack/actions/policies`.
 2. The GitHub repository is `writeitai/remember-stack`. Update each existing clone if needed:
 
    ```bash
@@ -43,7 +59,12 @@ The one-time owner setup is complete:
    matching `v*` to repository administrators. The workflow token cannot create these tags.
 
 No PyPI password or long-lived API token belongs in GitHub secrets. The workflow requests a
-short-lived OpenID Connect credential and grants `id-token: write` only to the PyPI job.
+short-lived OpenID Connect credential for the PyPI job. The jobs that prepare
+a release PR, create the GitHub release, and notify UMC use their own
+Google Workload Identity Federation trust. It accepts those workflows only
+from `main` in the `production` environment and lets them read the release
+App key from the `remember-stack` Secret Manager project. See the [GitHub App
+operations runbook](https://github.com/writeitai/ultimate-memory-cloud/blob/main/docs/operations/github-app-bootstrap.md).
 
 ## Cutting a release
 

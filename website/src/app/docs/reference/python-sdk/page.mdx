@@ -280,6 +280,22 @@ your key and return the issuer's JSON fields. [Account API](/docs/reference/clou
 | `list_keys()` | Visible key metadata. |
 | `create_key(name=…, projects=None, permissions=None, default_project_id=None, lifetime_days=None)` | The new key's metadata and its one-time `key` secret. |
 | `revoke_key(key_id=…)` | Metadata for the revoked key. Its descendants are revoked too. |
+| `revoke_self()` | Revokes the presenting key and its descendants. Returns `None` on success. |
+| `get_organisation()` | Organisation ID, slug, name and kind. |
+| `get_billing_status()` | Credit balance, billing state, currency and monthly cap. |
+| `get_auto_top_up()` | Auto top-up settings and payment method availability. |
+| `list_credit_grants()` | Credit grants and their status. |
+| `list_ledger_entries(limit=50)` | Recent ledger entries, up to 200. |
+| `get_purchase_options(currency=None)` | Purchase amounts for the account default or `"eur"` or `"usd"`. |
+| `list_statements()` | Published statements. |
+| `get_statement(statement_id=…)` | One statement with line items and ledger entry IDs. |
+| `get_spend_gate(deployment_id=…)` | Dispatch decision and headroom. |
+| `get_spend_usage(deployment_id=…)` | Provider spend estimates, settlements and adjustments in USD. |
+| `list_processing_quotes(project_id=…)` | The project's pending quotes, with digests, maximum charges and cost terms when included. |
+| `continue_processing_quote(project_id=…, quote_id=…, quote_digest=…)` | Records acceptance of the quoted terms. |
+| `create_mount_session(project_id=…, idempotency_key=…)` | Session ID and expiry. The first receipt includes a one-time `ticket`. |
+| `get_mount_session(session_id=…)` | Session metadata. |
+| `close_mount_session(session_id=…)` | Revokes the remote mount session and returns its metadata. |
 
 Project reads require `account:read`. Project writes require an owner's
 `account:manage` key and coverage for an existing project. Key management
@@ -287,6 +303,14 @@ requires `account:manage`. For `create_key`, pass a sequence of project IDs
 or `"org:*"` for organisation-wide coverage. Pass a sequence of permission
 names to scope the key. Omit either option to use the issuer's child-key
 defaults.
+
+Billing reads require an owner key with `account:read`. Organisation,
+deployment spend and quote reads use `account:read`. Quote continuation
+uses `account:manage` on a covered project. Self-revocation works with any
+valid bearer key. The CLI reference explains
+[quote continuation](/docs/reference/cli#remember-projects) and
+[mount ticket handling](/docs/reference/cli#remember-mount-sessions).
+Typed account response dictionaries are available from `remember.account_types`.
 
 Both activation methods generate a UUID for `Idempotency-Key` unless you
 provide `idempotency_key`. Reuse it to retry the same request.
@@ -1624,8 +1648,15 @@ Raised by every memory-client method when a request fails.
 | `retryable`, `request_id` | Optional typed server diagnostics; they do not authorize automatic replay. On HTTP `503` `object_store_unavailable`, `retryable` is decoded from the wire boolean. The SDK does not auto-retry writes, and callers may safely retry `ingest` with back-off on retryable `503` or network errors (a `503` can arrive after commit, in which case the retry converges with `created=False`). |
 | `status_code` | HTTP status. `0` means the request never got an answer (connection refused, timeout, DNS). `200` means the answer did not match the expected shape. |
 | `detail` | The error text from the deployment. |
-| `code` | A machine code, set for HTTP `503` `object_store_unavailable` on any route, for SQL and saved-query routes (for example `parse_error`, `quota_exceeded`, `saved_query_not_found`), for a `429` (`rate_limited` or `concurrency_limited`), and for the tag refusals `unknown_tag`, `conflict` and `tag_limit_exceeded`; otherwise `None`. |
+| `code` | A machine code for a valid `object_store_unavailable` envelope, for SQL and saved-query routes (for example `parse_error`, `quota_exceeded`, `saved_query_not_found`), for admission `429` (`rate_limited` or `concurrency_limited`), and for the tag refusals `unknown_tag`, `conflict` and `tag_limit_exceeded`. |
 | `response` | Not set by the SDK (`None`). |
+
+On any route, `detail.code: "object_store_unavailable"` (or a top-level
+`code` with that value) triggers validation. A valid
+[error envelope](/docs/reference/errors) uses HTTP `503` and puts the code in
+`detail` with a non-empty `message` and a boolean `retryable`. The SDK preserves
+either boolean and an optional string `request_id` from `detail`. A malformed envelope raises
+`MemoryApiError` with the actual HTTP status and `code=retryable=None`.
 
 `str(error)` reads `API <status_code>: <detail>`.
 

@@ -7,7 +7,6 @@ from rememberstack.spine.backfill import BackfillSeeder
 from rememberstack.spine.backfill import BackfillSeederSettings
 from rememberstack.spine.chunk_catalog import ChunkCatalog
 from rememberstack.spine.claim_catalog import ClaimCatalog
-from rememberstack.spine.clustering import EntityClusterer
 from rememberstack.spine.component_versions import ComponentVersionRegistrar
 from rememberstack.spine.consumption import ConsumptionCatalog
 from rememberstack.spine.consumption import ConsumptionDeploymentNotFoundError
@@ -39,7 +38,6 @@ from rememberstack.spine.observation_adjudication import ObservationSettings
 from rememberstack.spine.operations import error_class_from_traceback
 from rememberstack.spine.operations import OperationalCatalog
 from rememberstack.spine.operations import OperationalSettings
-from rememberstack.spine.profile_convergence import ConvergingProfileRefresher
 from rememberstack.spine.profile_refresher import EntityProfileRefresher
 from rememberstack.spine.profile_refresher import ProfileRefreshResult
 from rememberstack.spine.readiness import PipelineReadinessCatalog
@@ -82,7 +80,6 @@ __all__ = (
     "OBSERVATION_ADJUDICATOR_VERSION",
     "ObservationAdjudicator",
     "ProfileRefreshResult",
-    "ConvergingProfileRefresher",
     "ObservationSettings",
     "OperationalCatalog",
     "OperationalSettings",
@@ -107,7 +104,6 @@ __all__ = (
     "ComponentVersionRegistrar",
     "ConsumptionCatalog",
     "ConsumptionDeploymentNotFoundError",
-    "EntityClusterer",
     "DocumentCatalog",
     "DocumentInventory",
     "DocumentSearch",

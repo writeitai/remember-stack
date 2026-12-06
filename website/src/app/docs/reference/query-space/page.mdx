@@ -42,8 +42,8 @@ RememberStack has two deliberately separate truth layers. Claims are immutable s
 | Schema | `memory_v1` |
 | Schema major version | `1` |
 | Manifest contract | `memory_v1.manifest/2` |
-| Surface manifest hash (this release) | `327694a447119ba34e5386b2886311a2350cd59b0fcaa501efc261932e42a78b` |
-| PostgreSQL major | 19 |
+| Surface manifest hash (this release) | `6a956cbf1632821e620aae1b0ea44559c65e9992eb063babf8515f7e4ffd5d85` |
+| PostgreSQL major | 18 |
 
 The query space is described by a manifest checked into the engine. Its hash
 covers the views (definitions, columns, comments), the function signatures,
@@ -1500,6 +1500,46 @@ The `examples` namespace belongs to the platform: seeding refuses to
 overwrite a query of yours with the same name, and never re-enables a shipped
 query you disabled. Copies you make must use another namespace.
 
+<ClientTabs>
+
+<ClientTab client="cli">
+
+```bash
+remember query run-saved examples changed_since --parameters '["2026-09-20T00:00:00Z"]'
+```
+
+</ClientTab>
+
+<ClientTab client="python">
+
+```python
+from remember import Client
+
+memory = Client.from_env()
+result = memory.run_saved_query(
+    namespace="examples", name="changed_since", parameters=["2026-09-20T00:00:00Z"]
+)
+for object_kind, object_id, occurred_at, label in result["rows"]:
+    print(occurred_at, object_kind, label)
+```
+
+</ClientTab>
+
+<ClientTab client="typescript">
+
+```typescript
+const result = await client.runSavedQuery({
+  namespace: 'examples', name: 'changed_since', parameters: ['2026-09-20T00:00:00Z'],
+});
+for (const [objectKind, objectId, occurredAt, label] of result.rows) {
+  console.log(occurredAt, objectKind, label);
+}
+```
+
+</ClientTab>
+
+<ClientTab client="curl">
+
 ```bash
 curl -s -X POST "$REMEMBER_API_URL/query/saved/examples/changed_since/run" \
   -H "Authorization: Bearer $REMEMBER_API_KEY" \
@@ -1507,13 +1547,6 @@ curl -s -X POST "$REMEMBER_API_URL/query/saved/examples/changed_since/run" \
   -d '{"parameters": ["2026-09-20T00:00:00Z"]}'
 ```
 
-```python
-from remember import Client
+</ClientTab>
 
-memory = Client()
-result = memory.run_saved_query(
-    namespace="examples", name="changed_since", parameters=["2026-09-20T00:00:00Z"]
-)
-for object_kind, object_id, occurred_at, label in result["rows"]:
-    print(occurred_at, object_kind, label)
-```
+</ClientTabs>

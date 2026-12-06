@@ -24,6 +24,206 @@ release. What it serves is on
 
 </Cloud>
 
+## 0.22.18 (December 2026)
+
+**Metered conversion by URL.** A managed deployment that converts in a
+separate service from pre-signed URLs can now produce v4 token measurements and
+provider-cost proofs (D170). The service returns the size and SHA-256 of every
+object it reads, and the worker fails the version if they differ from the
+upload. Each paid request (one Mistral OCR request per PDF) runs only against a
+durable slot the worker issued before calling the service. A request whose
+answer is lost stays unresolved, so the source gets no cost proof rather than a
+zero one. Custom conversion routes in a deployment with supplier tariffs must
+implement `rememberstack.core.VerifiedUrlConverter` (and
+`VerifiedUrlPageCounter` for PDF) or be the built-in card route; see the
+[managed metering guide](https://github.com/writeitai/remember-stack/blob/main/docs/development/d123-managed-metering.md#by-url-routes-verified-reads-and-provider-call-custody).
+
+**Mistral OCR cost evidence.** The OCR adapter now identifies each request by
+Mistral's `mistral-correlation-id` response header, which real answers carry,
+so managed PDF OCR slots resolve and their cost proofs close. It replaces
+`x-request-id`: an OCR endpoint or proxy that omits the correlation header, or
+returns a different `x-request-id`, leaves its cost slots unresolved and its
+sources without a cost proof. No migration.
+
+## 0.22.17 (December 2026)
+
+**Find the pending quote for an upload.** Managed deployments can return an
+exact version's pending quote ID, digest, and expiry in document and readiness
+polls. The Python and TypeScript CLIs can retrieve that quote with
+`remember projects quotes PROJECT_ID --quote-id QUOTE_ID`. Continuing processing
+still requires the explicit quote continuation step.
+
+**Action needed (native storage capture operators).** Pause new captures and
+drain in-flight captures before migration `p9_67_0088`. Install the matching
+guard and catalog helpers and register the regenerated capture profile before
+resuming.
+
+## 0.22.16 (December 2026)
+
+**Managed read cost evidence.** The opt-in spend lease producer sends the
+total provider cost alongside embedding cost and token counts on successful
+reads. The control-plane receiver can apply existing and successor rates
+from the same commit.
+
+## 0.22.15 (December 2026)
+
+**PostgreSQL 18.7.** The self-hosted database image uses the PostgreSQL 18.7
+base and rebuilds pg_textsearch against its matching server headers. When
+upgrading an existing cluster, review the upstream guidance for affected
+indexes and take a fresh full backup if you use PostgreSQL incremental
+backups. [PostgreSQL 18.7 migration notes](https://www.postgresql.org/docs/release/18.7/#RELEASE-18-7-MIGRATION).
+
+**Closed provider cost receipts for managed processing.** Opted-in managed
+workers record provider call costs against the continued quote and admitted
+source version. The engine can deliver a closed cost receipt once the ordinary
+v4 outcome has been acknowledged and the source's attributable calls have
+durable results.
+
+**Action needed (native storage capture operators).** Drain in-flight captures
+before migration `p9_66_0087`. Install the matching guard and catalog helpers
+and register the regenerated capture profile before starting new captures.
+
+## 0.22.14 (December 2026)
+
+**Faster current-mention counts.** The query space looks up the survivor of
+each mention's resolution by deployment and entity. Document and entity
+counts keep the same visibility and merge rules.
+
+**Action needed (operators with saved queries).** Migration `p9_65_0086`
+changes the query-space manifest. Revalidate active user saved-query versions
+against the new manifest before they can run again. See
+[saved-query statuses](/docs/guides/saved-queries#status-when-a-saved-query-runs).
+
+**Action needed (native storage capture operators).** Drain in-flight captures
+before the migration. Install the guard and catalog helpers for `p9_65_0086`
+and register the regenerated capture profile before starting new captures.
+
+## 0.22.13 (December 2026)
+
+**Documentation opens search on demand.** The site loads the search dialog
+when you open it and downloads its index when you enter a query. Examples
+use client tabs that remember your selection across pages. The
+[agent setup guide](/docs/start/connect-your-agent) leads with the CLI for
+agents that have a shell.
+
+<Cloud>
+
+**Manage more of your account from the CLI and SDKs.** Look up your
+organisation, read billing and spend information, list and continue project
+quotes, manage mount sessions, or revoke the key you are using. The
+[hosted account API reference](/docs/reference/cloud-api) explains the
+operations and their permissions. The hosted guides also cover console
+workflows for upload, retrieval, billing, team management, and account closure.
+
+</Cloud>
+
+## 0.22.12 (December 2026)
+
+**Duplicate entities are checked by a background job.** A new
+`converge_identities` stage of the `llm` worker queues an entity whenever its
+profile is published or changes, compares it with at most 15 similar entities,
+and asks Jev whether each pair is the `same` referent, `different` referents or
+`insufficient` evidence. A confident `different` records a permanent "not the
+same" link; a confident `same` becomes a merge proposal in the review queue.
+Automatic merging stays off by default (`REMEMBERSTACK_IDENTITY_AUTO_MERGE_ENABLED=false`),
+so no entities are merged in this release. It replaces the earlier
+profile-similarity merge grouping. Verdicts are remembered per pair, so an
+unchanged pair is never asked twice. The job runs only while checks are queued
+and the facts layer is on; its Jev calls are metered under the
+`identity_pair_jev` tier. `remember ops converge-identities` runs it on demand,
+and `remember ops inspect` reports its queue under `identity_convergence`. See
+[Entities and identity](/docs/concepts/entities#merges-and-reversibility) and
+[operating the pipeline](/docs/self-hosting/operating#identity-convergence).
+
+The job asks Jev through the deployment's System One route: by default
+through OpenRouter with your existing OpenRouter key, so most deployments need
+no change. **Action needed** if the `prompt` fact engine left that route
+unusable for Jev: `REMEMBERSTACK_TYPESAFE_ROUTE=typesafe` without
+`REMEMBERSTACK_TYPESAFE_API_KEY`, or `REMEMBERSTACK_OPENROUTER_ZDR=true` with
+the `typesafe` route or with a `REMEMBERSTACK_OPENROUTER_BASE_URL` outside
+OpenRouter. Until the route works, each identity slot dead-letters while
+checks are queued. Afterwards replay one with `remember ops replay`.
+
+**Provider outages back off longer.** When a System One (TypeSafe) call still
+fails with a rate limit or server error after its own retries and that fails
+the task (fact adjudication without a fallback or backup), the task is now
+treated as a provider outage: it retries after about a minute, then after
+about 20 minutes, instead of within seconds.
+
+The release adds the `p9_63_0084` and `p9_64_0085` database migrations, which
+`setup` applies as usual. Downgrading below 0.22.12 is refused once the
+deployment holds any identity convergence work, including a queued check,
+which any profile change writes; run `upgrade head` again after a refused
+downgrade.
+
+## 0.22.11 (December 2026)
+
+**Object-store outages are reported more strictly.** The Python and
+TypeScript SDKs now validate the `object_store_unavailable` error envelope on
+every route before decoding anything else, including `/readiness`. A malformed
+envelope keeps its real HTTP status and gets no retry hint. On the server, the
+engine no longer follows S3 region redirects for any read or write, so a
+guarded write is sent at most once; `REMEMBERSTACK_MINIO_REGION` must match the
+region of every bucket. A conditional-write `409` is now reported as a
+transient `object_store_unavailable` outage, which the caller or the worker
+retries, instead of being treated as an object that already exists. A failed
+multipart-upload cleanup no longer hides the original error. Logs for
+forgetting, mount invalidation, archives and corpus publication and
+reconciliation no longer include provider messages or file names. For
+object-store outages and for failures in forgetting, corpus publication and
+corpus reconciliation, `remember ops inspect` (`last_error`) and Sentry show
+the exception class and metadata only; other failures still show the
+traceback.
+
+**Managed processing receipts can count tokens.** The engine can report
+processed input to a metered managed host as `o200k_base` token counts,
+without any document text. The tokenizer data ships with the engine and its
+image, so counting needs no network access. This reporting is off unless a
+managed deployment enables it; self-hosted processing and its results are
+unchanged. The release adds the `p9_62_0083` database migration, which
+`setup` applies as usual.
+
+## 0.22.10 (December 2026)
+
+**Embedding jobs retry provider error replies.** On the hosted embedding route
+used for hosted chunk splitting (OpenRouter's `qwen/qwen3-embedding-8b` pinned
+to Nebius with fallbacks off and zero data retention), when the provider
+answers with an error and returns neither vectors nor usage, for example a
+request timeout reported inside an otherwise successful response, the job now
+retries within the worker's retry budget. Previously it was dead-lettered on
+its first attempt. Replies that report usage are still accounted for normally,
+and inputs the provider explicitly rejects are still dead-lettered.
+
+**Markdown with Unicode line separators keeps all its text.** A Unicode line
+or paragraph separator (such as U+2028), a form feed or a similar control
+character anywhere in a Markdown document shifted the converter's line
+offsets. The block containing it and the blocks after it could be truncated or
+left out of every embedding input; a table could lose its last row. Markdown
+is now converted with blockizer generation `07c`, which counts lines exactly
+as the Markdown parser does. Documents without these characters convert
+byte-for-byte as before and keep their existing extraction and embedding
+results, so the upgrade starts no reprocessing. Documents already converted
+keep their stored conversion: a document containing these characters stays
+incomplete until you ingest a new version of it. That version reprocesses the
+blocks from the first such character onward: the changed chunks, the claim
+extraction around them and the summaries of affected sections. If a corrected
+block makes a chunk too large for the embedding model and it is split, that
+version reuses no earlier results and is processed in full.
+
+**Action needed (self-hosted): drain before upgrading.** Previous-release
+workers must not handle work written with blockizer `07c`. Pause ingestion,
+let in-flight conversion, structure, chunking and claim work finish, and stop
+every previous-release worker and `setup` run before starting this release's.
+Rolling back after the upgrade has written any `07c` conversion requires
+restoring the database and object store together. See
+[Blockizer 07c cutover](/docs/self-hosting/upgrades#blockizer-07c-cutover).
+
+**Entity profile refreshes no longer deadlock with fact writes.** A profile
+refresh could deadlock with a concurrent write that recorded facts about
+several of the same entities. PostgreSQL then aborted one side, and the
+retry could repeat model calls. The refresh now takes a row lock that does
+not conflict with those writes.
+
 ## 0.22.3 (November 2026)
 
 **Spend accounting keeps the API responsive.** Spend reservation, commit and

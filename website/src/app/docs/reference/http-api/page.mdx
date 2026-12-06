@@ -43,7 +43,7 @@ space, `memory_v1`, a fixed set of prepared, read-only views and functions.
 The engine validates every statement against the query space before running it.
 
 The machine-readable schema is attached to every GitHub release:
-[openapi.json](https://github.com/writeitai/remember-stack/releases/download/v0.22.9/openapi.json).
+[openapi.json](https://github.com/writeitai/remember-stack/releases/download/v0.22.18/openapi.json).
 
 ## Base URL
 
@@ -75,18 +75,21 @@ publishes it on the host's loopback address, `127.0.0.1`.
 </Tab>
 </Tabs>
 
+For SDK examples, start with `remember.Client.from_env()` in Python or
+`Client.fromEnv()` from `@rememberdev/client` in TypeScript. Set the sample
+IDs to values from your deployment or export them as shell variables for
+CLI and curl examples. See the [Quickstart](/docs/start/quickstart) for
+installation and endpoint setup.
+
 Paths in this reference are relative to that base URL. The `remember` client
 reads the same variable (`REMEMBER_API_URL`) and falls back to
 `http://127.0.0.1:8000`.
 
 ## Authentication
 
-Send the credential in the `Authorization` header with the `Bearer` scheme:
-
-```bash
-curl -s "$REMEMBER_API_URL/operations" \
-  -H "Authorization: Bearer $REMEMBER_API_KEY"
-```
+Send the credential in the `Authorization` header with the `Bearer`
+scheme. See [List operations](/docs/reference/http-api/operations#get-operations)
+for examples with all four clients.
 
 The `remember` client adds the `Bearer ` prefix for you when you pass a bare
 secret (`Client(api_key=...)` or `REMEMBER_API_KEY`).

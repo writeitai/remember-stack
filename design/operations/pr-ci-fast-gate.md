@@ -1,7 +1,7 @@
 # PR CI fast gate (target &lt;10 minutes)
 
-Status: **proposed implementation** (see `.github/workflows/ci.yml` and
-`ci-nightly.yml`). Not a claim that every historical flake is fixed.
+Workflows: [CI](../../.github/workflows/ci.yml) and
+[Nightly CI](../../.github/workflows/ci-nightly.yml).
 
 ## Problem
 
@@ -14,19 +14,34 @@ merge.
 
 | Lane | When | Contents | Required for merge |
 | --- | --- | --- | --- |
-| **PR gate** | every PR / push to main | ruff, format, import lint, pyright @ 3.13; unit path pack (no Postgres); contract-smoke (Postgres + migrations + skeleton + a few pure contracts) | **Yes** (check name `PR gate`) |
+| **PR gate** | every PR, push to main, or manual CI run | Requires the applicable Quality, Unit, Contract smoke and ARM64 image jobs to pass. | **Yes** (check name `PR gate`) |
 | **Path integration** | PR when source paths match | Postgres integration suites for workers / surfaces / shared-core expansion | No (soft; failures still visible) |
 | **Compose quickstart** | PR when compose/Docker/selfhost paths match | existing compose cold-start gate | No |
-| **Nightly / workflow_dispatch** | schedule + manual | full matrix 3.12–3.14, full `pytest src/tests --cov`, coverage report, compose quickstart | Release confidence, not PR merge |
+| **Nightly CI** | schedule or manual Nightly CI run | full matrix 3.12–3.14, full `pytest src/tests --cov`, coverage report, compose quickstart | Release confidence |
 
 CLA remains a separate required check.
 
 ## Path map
 
-See `.github/ci/path-filters.yml`. Unit vs integration file lists:
-`.github/ci/unit-paths.txt`, `.github/ci/integration-paths.txt` (heuristic:
-files that reference Postgres/Alembic/engine fixtures). **Shared-core** paths
-expand to both workers + surfaces integration packs.
+The [scope script](../../.github/ci/changed-scope.sh) is shared by CI, the
+compatibility matrix, the TypeScript client and Docs Site. Each PR compares
+GitHub's checked-out merge commit with its base. Rename detection is disabled
+so moving a source file into an internal docs directory still counts as a
+source deletion. The script lists internal prose paths eligible to skip
+every build and test. Published MDX stays a site build input and some pages
+also exercise client checks.
+
+A job skips only when classification succeeds and returns an explicit
+`false` for that job. Missing and mismatched PR revisions, unclassified
+paths, changes anywhere under `.github/`, pushes to `main`, and manual
+runs select all ordinary jobs. Shared engine and Python client modules select
+all integration packs. Unit and integration inventory paths live under
+`.github/ci/`.
+
+Each PR supersedes its earlier check runs. Closing a same-repository PR also
+cancels active checks tied to its exact head revision. Pushes to `main` and
+manual runs have unique concurrency groups. Pages publishing serializes
+separately and checks the current `main` revision once inside the queue.
 
 ## Explicit non-goals
 

@@ -36,10 +36,10 @@
     "access": "public"
   },
   "scripts": {
-    "generate": "uv run --project ../.. python ../../scripts/export_typescript_contracts.py && node scripts/generate.mjs",
-    "check:generated": "uv run --project ../.. python ../../scripts/export_typescript_contracts.py --check && node scripts/generate.mjs --check && node scripts/check-surface.mjs",
+    "generate": "uv run --project ../.. python ../../scripts/export_typescript_contracts.py && node scripts/generate.mjs && uv run --project ../.. python ../../scripts/export_cli_grammar.py",
+    "check:generated": "uv run --project ../.. python ../../scripts/export_typescript_contracts.py --check && node scripts/generate.mjs --check && node scripts/check-surface.mjs && uv run --project ../.. python ../../scripts/export_cli_grammar.py --check",
     "typecheck": "tsc --noEmit",
-    "build": "tsup src/index.ts --format esm,cjs --dts --sourcemap --clean",
+    "build": "tsup src/index.ts --format esm,cjs --dts --sourcemap --clean && tsup src/cli.ts --format esm --target node22 --sourcemap --external fs-ext-extra-prebuilt",
     "test": "npm run build && npm run build:tests && node scripts/test.mjs",
     "build:tests": "tsup tests/internal.ts --format esm --out-dir .test-build --clean",
     "check:parity": "uv run --project ../.. python ../../scripts/export_typescript_parity.py --check",
@@ -51,10 +51,16 @@
     "mime-db": "1.54.0"
   },
   "devDependencies": {
-    "@types/node": "22.19.15",
     "@types/mime-db": "1.43.6",
+    "@types/node": "22.19.15",
     "openapi-typescript-codegen": "0.30.0",
-    "typescript": "5.9.3",
-    "tsup": "8.5.1"
+    "tsup": "8.5.1",
+    "typescript": "5.9.3"
+  },
+  "bin": {
+    "remember": "./dist/cli.js"
+  },
+  "optionalDependencies": {
+    "fs-ext-extra-prebuilt": "2.2.17"
   }
 }

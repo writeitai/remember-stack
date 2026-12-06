@@ -55,6 +55,7 @@ def test_public_surface_inventory(monkeypatch: pytest.MonkeyPatch) -> None:
     from check_client_api import public_operations
     from check_client_api import TARGET
     from check_client_api import verify_clients
+    from check_client_api import verify_cloud_clients
 
     definitions = memory_tools()
     client = Mock(spec=MemoryClient)
@@ -99,9 +100,11 @@ def test_public_surface_inventory(monkeypatch: pytest.MonkeyPatch) -> None:
             }
 
     document = json.loads((_ROOT / "openapi.json").read_text(encoding="utf-8"))
+    fixture = json.loads(TARGET.read_text(encoding="utf-8"))
     verify_clients(
         document=document,
         operations=public_operations(document),
-        fixture=json.loads(TARGET.read_text(encoding="utf-8")),
+        fixture=fixture,
         parity=json.loads(PARITY.read_text(encoding="utf-8")),
     )
+    verify_cloud_clients(fixture=fixture)

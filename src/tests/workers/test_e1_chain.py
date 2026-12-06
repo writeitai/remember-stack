@@ -636,10 +636,22 @@ def test_d162_provider_input_rejection_records_typed_dead_letter(
     assert f"binding={HOSTED_EMBEDDING_BINDING}" in error
 
 
-@pytest.mark.parametrize("exhausts_adapter", (False, True))
-@pytest.mark.parametrize("with_id", (False, True))
-def test_d162_http_200_capacity_envelope_retries_and_completes(
-    rig: _E1Rig, monkeypatch: pytest.MonkeyPatch, exhausts_adapter: bool, with_id: bool
+@pytest.mark.parametrize(
+    ("code", "with_id", "retry_in_worker"),
+    [
+        pytest.param(429, False, False, id="capacity-adapter"),
+        pytest.param(429, True, False, id="capacity-with-id-adapter"),
+        pytest.param(429, False, True, id="capacity-worker"),
+        pytest.param(429, True, True, id="capacity-with-id-worker"),
+        pytest.param(408, True, True, id="timeout-with-id-worker"),
+    ],
+)
+def test_d162_http_200_error_envelope_retries_and_completes(
+    rig: _E1Rig,
+    monkeypatch: pytest.MonkeyPatch,
+    code: int,
+    with_id: bool,
+    retry_in_worker: bool,
 ) -> None:
     _saved_grid(rig, "Every traveler needs a receipt.")
     adapter = OpenRouterModelProvider(
@@ -648,19 +660,21 @@ def test_d162_http_200_capacity_envelope_retries_and_completes(
         )
     )
     monkeypatch.setattr(openrouter.time, "sleep", lambda _: None)
-    capacity_replies = (
-        openrouter._IN_FLIGHT_BUDGET_RETRIES + 1 if exhausts_adapter else 1
+    error_replies = (
+        openrouter._IN_FLIGHT_BUDGET_RETRIES + 1
+        if code == 429 and retry_in_worker
+        else 1
     )
     submitted: list[bytes] = []
 
     def reply(request: httpx.Request) -> httpx.Response:
         submitted.append(request.content)
-        if len(submitted) <= capacity_replies:
+        if len(submitted) <= error_replies:
             return httpx.Response(
                 200,
                 json={
-                    **({"id": "embed-capacity-rejected"} if with_id else {}),
-                    "error": {"code": 429},
+                    **({"id": "embed-failed"} if with_id else {}),
+                    "error": {"code": code},
                 },
             )
         payload = json.loads(request.content)
@@ -680,9 +694,9 @@ def test_d162_http_200_capacity_envelope_retries_and_completes(
         adapter._client = client
         monkeypatch.setattr(rig.provider, "embed", adapter.embed)
         worker = _hosted_worker(rig)
-        if exhausts_adapter:
+        if retry_in_worker:
             assert _run_hosted(worker) is RunResultOutcome.RETRY_SCHEDULED
-            assert len(submitted) == capacity_replies
+            assert len(submitted) == error_replies
             with rig.engine.begin() as connection:
                 assert connection.execute(
                     text("""
@@ -705,14 +719,14 @@ def test_d162_http_200_capacity_envelope_retries_and_completes(
                 )
         assert _run_hosted(worker) is RunResultOutcome.SUCCEEDED
 
-    assert len(submitted) == capacity_replies + 1
+    assert len(submitted) == error_replies + 1
     assert len(set(submitted)) == 1
     with rig.engine.connect() as connection:
         assert connection.execute(
             text("""
             SELECT status::text, attempts FROM processing_state WHERE stage='embed_chunk'
         """)
-        ).one() == ("succeeded", 2 if exhausts_adapter else 1)
+        ).one() == ("succeeded", 2 if retry_in_worker else 1)
         assert (
             connection.execute(
                 text("""

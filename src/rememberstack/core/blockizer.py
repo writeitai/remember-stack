@@ -9,6 +9,8 @@ silent change.
 """
 
 import hashlib
+from itertools import accumulate
+import re
 from typing import Final
 import unicodedata
 
@@ -18,15 +20,25 @@ from markdown_it.token import Token
 from rememberstack.model import Block
 from rememberstack.model import BlockType
 
-BLOCKIZER_VERSION: Final = (
+BLOCKIZER_VERSION_07: Final = "blockizer-2026.07:markdown-it-py-4:gfm-tables"
+BLOCKIZER_VERSION_07B: Final = (
     "blockizer-2026.07b:markdown-it-py-4:gfm-tables:heading-metadata"
 )
-"""Pins the parser profile and D79 heading metadata contract.
+BLOCKIZER_VERSION_07C: Final = (
+    "blockizer-2026.07c:markdown-it-py-4:gfm-tables:heading-metadata:line-offsets"
+)
+LEGACY_LINE_GRID_VERSIONS: Final = (BLOCKIZER_VERSION_07, BLOCKIZER_VERSION_07B)
+BLOCKIZER_VERSION: Final = BLOCKIZER_VERSION_07C
+"""Pins the parser profile, D79 heading metadata and original-text offsets.
 
-The ``07b`` bump changes only ``blocks.json`` metadata. Segmentation, offsets,
-normalization for ``block_hash``, and therefore the block/chunk grid are byte
-identical to ``blockizer-2026.07:markdown-it-py-4:gfm-tables``.
+The ``07b`` bump added heading metadata to ``07`` without changing its grid.
+``07c`` fixes the conversion of parser line numbers to character offsets.
+The parser, text normalization and resulting grid for Markdown without
+Python-only line separators are identical to ``07b`` (D162).
 """
+
+MARKDOWN_LINE_END = re.compile(r"\r\n?|\n")
+"""The line endings recognized by the pinned Markdown parser."""
 
 _ATOMIC_CONTAINERS: Final = {
     "table_open": ("table_close", BlockType.TABLE),
@@ -35,36 +47,78 @@ _ATOMIC_CONTAINERS: Final = {
 _LIST_OPENERS: Final = frozenset({"bullet_list_open", "ordered_list_open"})
 
 
+def can_load_stored_blocks(*, blocks_doc: dict[str, object]) -> bool:
+    """Whether the versioned payload already has a grid with heading metadata."""
+    return blocks_doc.get("blockizer_version") in (
+        BLOCKIZER_VERSION_07B,
+        BLOCKIZER_VERSION_07C,
+    )
+
+
 def blocks_from_sidecar(
     *, blocks_doc: dict[str, object], document_md: str
 ) -> tuple[Block, ...]:
-    """Load a blocks.json sidecar, re-blockizing when its version is stale.
+    """Read the grid selected when the representation was written.
 
-    The sidecar is a CACHE of the pinned blockizer's output, never a second
-    source of truth: on a version mismatch (e.g. pre-``07b`` sidecars without
-    heading metadata) the blocks are re-derived from ``document.md`` instead
-    of failing validation. The ``07`` → ``07b`` bump is grid-byte-identical —
-    the recompute changes metadata only — so STRUCTURE/CHUNK work queued or
-    retried across the upgrade keeps flowing instead of dead-lettering on a
-    permanently stale representation. Strictness stays on the produce side.
+    Existing sections and chunks can refer to the ``07b`` offsets. Use the
+    stored grid for that generation. Rebuild ``07`` from Markdown with its
+    original offsets to recover the heading metadata added in ``07b``.
     """
-    if blocks_doc.get("blockizer_version") == BLOCKIZER_VERSION:
+    if can_load_stored_blocks(blocks_doc=blocks_doc):
         payloads = blocks_doc["blocks"]
         assert isinstance(payloads, list)
         return tuple(Block.model_validate(payload) for payload in payloads)
+    if blocks_doc.get("blockizer_version") == BLOCKIZER_VERSION_07:
+        return blockize(document_md=document_md, blockizer_version=BLOCKIZER_VERSION_07)
     return blockize(document_md=document_md)
 
 
-def blockize(*, document_md: str) -> tuple[Block, ...]:
+def legacy_block_exactness(
+    *, blocks_doc: dict[str, object], document_md: str
+) -> tuple[bool, ...]:
+    """Compare stored legacy block spans and hashes with the corrected grid."""
+    stored = blocks_doc["blocks"]
+    assert isinstance(stored, list)
+    # Both generations emit the same parser tokens in the same order. Read
+    # only the coordinate and hash fields shared by 07 and 07b sidecars.
+    corrected = blockize(
+        document_md=document_md, blockizer_version=BLOCKIZER_VERSION_07C
+    )
+    return tuple(
+        (old["ordinal"], old["char_start"], old["char_end"], old["block_hash"])
+        == (new.ordinal, new.char_start, new.char_end, new.block_hash)
+        for old, new in zip(stored, corrected, strict=False)
+    )
+
+
+def blockize(
+    *, document_md: str, blockizer_version: str = BLOCKIZER_VERSION
+) -> tuple[Block, ...]:
     """Derive the deterministic block sequence from a document.md rendering.
 
     Blocks are CommonMark block-level elements: paragraphs, headings, list
     items, atomic tables, code fences, and block quotes. Offsets slice
     `document_md` exactly; the hash is over the normalized text, so a pure
     reflow (hard-wrap change) does not change identity.
+
+    An explicit generation selects its historical offsets. The generated grid
+    always carries heading metadata, including when rebuilding ``07``.
     """
+    if blockizer_version == BLOCKIZER_VERSION_07C:
+        line_offsets = _line_offsets(document_md=document_md)
+    elif blockizer_version in LEGACY_LINE_GRID_VERSIONS:
+        line_offsets = tuple(
+            accumulate(map(len, document_md.splitlines(keepends=True)), initial=0)
+        )
+    else:
+        raise ValueError(f"unsupported blockizer generation: {blockizer_version}")
+    return _blockize_at_offsets(document_md=document_md, line_offsets=line_offsets)
+
+
+def _blockize_at_offsets(
+    *, document_md: str, line_offsets: tuple[int, ...]
+) -> tuple[Block, ...]:
     tokens = _parser().parse(document_md)
-    line_offsets = _line_offsets(document_md=document_md)
     blocks: list[Block] = []
     index = 0
     while index < len(tokens):
@@ -108,10 +162,12 @@ def _parser() -> MarkdownIt:
 
 
 def _line_offsets(*, document_md: str) -> tuple[int, ...]:
-    """Char offset of each line start, plus the end-of-document sentinel."""
-    offsets = [0]
-    for line in document_md.splitlines(keepends=True):
-        offsets.append(offsets[-1] + len(line))
+    """Map parser lines to original offsets, including the exclusive end."""
+    # markdown-it-py normalizes CRLF and CR to LF before assigning token maps.
+    # Keep CRLF's original length here and count other separators as text.
+    offsets = [0, *(match.end() for match in MARKDOWN_LINE_END.finditer(document_md))]
+    if offsets[-1] != len(document_md):
+        offsets.append(len(document_md))
     return tuple(offsets)
 
 

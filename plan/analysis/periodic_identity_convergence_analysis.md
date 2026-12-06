@@ -208,7 +208,8 @@ What Jev offers, verified against TypeSafe's public documentation on 2026-11-30
    measured with auto-merge on.
 7. Per-change cost is proportional to what changed, using set-based SQL.
 8. A minimal agent surface (API, CLI, MCP): list recent merges, unmerge, list and
-   decide pending pair proposals. Reversibility must be reachable without spine code.
+   decide pending pair proposals (superseded by §12: list merges, unmerge, record an
+   explicit pair decision). Reversibility must be reachable without spine code.
 9. Entity order is a calibration measurement with an explicit rule: above a stated
    order-flip tolerance, ask both orders and require agreement.
 10. After a merge, the survivor's facts are consolidated through the existing fact
@@ -301,6 +302,10 @@ only from the clusterer) and are retired.
 
 ### 5.9 Keep the review queue as the default path (rejected)
 
+> **Superseded by §12 (2026-12-02).** The reasoning below kept a review queue for
+> auto-merge-off deployments and hub merges; the autonomy amendment removed the
+> identity review path entirely.
+
 The queue has no consumer on any shipped surface (§2.2), and the proposals it holds
 are mostly wrong (§3.2). Routing every decision to it would make convergence a no-op
 in practice. Human review keeps value in two places only: deployments that choose to
@@ -381,7 +386,7 @@ pairs were re-asked. Consequential verdicts are copied into their durable homes:
 | Survivor profile refresh after a merge fails | The merge transaction itself queues the survivor; the job refreshes queued entities whose profile is missing | Self-healing without waiting for new evidence |
 | Two job runs overlap | Both may ask the same pair once (a few hundredths of a cent); the verdict upsert and `apply_merge` are idempotent | No lock needed for correctness |
 | A consolidation call fails or its snapshot went stale | The item stays open and is retried; a stored answer is reused when the snapshot is unchanged; each item's writes commit together | No half-applied consolidation |
-| An operator unmerges after consolidation | A short transaction marks the merge reversed and deletes open items (an in-flight item apply re-checks and drops its work); completed items reverse in per-item transactions; a fact changed since raises a `consolidation_reversal` review item instead of being forced; an interrupted reversal is finished by the next run | Reversal never overwrites newer decisions and never freezes the deployment |
+| An operator unmerges after consolidation | A short transaction marks the merge reversed and deletes open items (an in-flight item apply re-checks and drops its work); completed items reverse in per-item transactions; a fact changed since is not forced and its step records `reversal_result = kept` (no review item); an interrupted reversal is finished by the next run | Reversal never overwrites newer decisions and never freezes the deployment |
 | The ledger task dead-letters | Any later profile publication enqueues the next slot; the next deployment setup also enqueues one | Durable requests outlive any single task |
 
 **Wake-up without locks or timeouts.** A future `not_before` alone is not enough: a
@@ -400,11 +405,15 @@ it (round-1 design review). Three ways to close the gap were weighed:
    a queued exclusive request blocks new shared requests, and the seeding transaction's
    foreign-key check waits on a refresher's entity lock. Fixing it needs a global lock
    rank threaded through every writer — more machinery, and still a lock.
-3. *Read the in-progress transaction list (chosen).* A writer upserts its request
-   before enqueueing the slot, so it has a transaction id. The run's final check reads,
-   from one snapshot, both the due work and `pg_snapshot_xip(pg_current_snapshot())`. If
-   a writer that attached to the claimed slot is still uncommitted, it is in that list
-   and the run re-arms; if it committed, its row is visible. Nothing waits and nothing
+3. *Read which writers are in flight (chosen).* A writer upserts its request before
+   enqueueing the slot, so it has a transaction id and holds the lock on it until its
+   commit is visible. The run's final check first reads whether any such
+   transaction-id lock is held (`pg_locks`), then, with a newer snapshot, the due work.
+   If a writer that attached to the claimed slot is still uncommitted, the first read
+   sees it and the run re-arms; if it committed, the second read sees its row.
+   (`pg_snapshot_xip` was the first candidate, but it omits in-progress ids at or above
+   the snapshot's `xmax`, so a lone writer holding the newest id would be missed; found
+   while implementing slice 1.) Nothing waits and nothing
    is locked. The price is an occasional empty run when unrelated writes are in flight
    at a final check — a few indexed reads.
 
@@ -427,7 +436,9 @@ write a cannot-link) until measured:
    surname) and hard positives (nickname, possessive, inflection, abbreviation,
    thin-profile fragment). Labels are human-adjudicated, never produced by Jev
    (D22's circularity rule). Starting size: ≥ 200 pairs, ≥ 60 `same`, ≥ 100 hard
-   `different`. Public-content pairs are checked in as a benchmark fixture; a private
+   `different` (*superseded by design §11 items 1 and 4*: ≥ 300 pairs with ≥ 150
+   `same`, and the guarded stratum's own sizes, because a 0.97 Wilson bound needs at
+   least 125 qualifying pairs). Public-content pairs are checked in as a benchmark fixture; a private
    deployment may add its own labels to its `golden_pairs` table, and only aggregate
    results leave it.
 2. **Measure.** Run the exact question version and model over every labelled pair,
@@ -436,7 +447,8 @@ write a cannot-link) until measured:
    lower bound on precision of `same` is ≥ 0.97 and no hard negative merges; the
    cannot-link threshold is the smallest value at which the Wilson lower bound on
    precision of `different` is ≥ 0.95 (a cannot-link is permanent, so it needs high
-   precision too). Report recall at both thresholds and the order-swap disagreement
+   precision too; *superseded by §12*: an automatic `pair_different` link now stands
+   only while its verdict does, design §2). Report recall at both thresholds and the order-swap disagreement
    rate.
 4. **Record** the result with the served model id and question version in
    `benchmarks/d166.md`. The record is part of release qualification (auto-merge is on
@@ -451,7 +463,8 @@ reported.
 ## 9. What changes for LoCoMo
 
 - **Auto-merge off:** the job writes verdicts, cannot-links and review proposals, but
-  no entity row changes. Stored identity, retrieval and answers are unchanged.
+  no entity row changes. (Superseded by §12: it writes no review proposals; it is a
+  dry run that records `would_merge` or `guard_refused`.) Stored identity, retrieval and answers are unchanged.
 - **Auto-merge on:** the job merges entities, which changes what `resolve_entity` and
   the graph return. The protocol therefore needs a new identity, an explicit settle
   step that runs convergence to completion after pipeline readiness and before
@@ -470,7 +483,8 @@ reported.
 1. **Auto-merge default: on**, with a setting to turn it off. The calibration record
    is part of release qualification.
 2. **Agent surface: yes, minimal** — list recent merges, unmerge, list and decide pair
-   proposals, on API, CLI and MCP (design §10.1).
+   proposals, on API, CLI and MCP (design §10.1). (Superseded by §12: proposals are
+   gone; the third operation records an explicit pair decision.)
 3. **Entity order:** measured in calibration; above a 2 % order-flip tolerance the
    release asks both orders and requires agreement (design §7.2).
 4. **Entities without facts:** accepted as a boundary. Under D167 recognition mints
@@ -544,3 +558,78 @@ reported.
 
 The succession question is consolidation-only: adding it to streaming placement would
 change D126's generation and every fact application's key, a separate decision.
+
+## 12. Autonomy amendment: alternatives (2026-12-02)
+
+The owner directed that identity be autonomous: no identity outcome waits for review
+("Just ship it — no gates"). The amendment to the design and D166 weighed these
+alternatives; each line names the choice and why.
+
+- **Queue a guard-refused pair vs decide it at a stricter bar.** A stricter bar
+  (`guarded_merge_accept`, unset until its own calibration passes): a queue nobody
+  reads is a silent no-op (§3.2), and an uncalibrated bar must not merge, so refusals
+  hold until a calibration record exists.
+- **Rename the stored actor `human` vs keep it.** Keep `human`, redefined as "an
+  explicit decision recorded by a principal": a rename breaks D160 expand-only
+  compatibility and rolls the `memory_v1` surface hash for a wording change.
+- **Reinstate retired explicit links by writes, or read them as standing, vs never
+  retire explicit rows.** Never retire them: an explicit merge retires only automatic
+  rows, and no row is consulted inside one closure, so an explicit keep-apart binds
+  again by itself once explicit reversals separate its entities — with neither
+  reinstatement writes nor a retired-row read rule, and no downgrade or rolling-upgrade
+  residual.
+- **LIFO-only unmerge vs reversing any merge.** Any merge is reversible, sibling and
+  interior alike: LIFO would refuse the common sibling case the star rule produces.
+  Its fact consolidation scope is kept to the reversed merge's own items. A rule that
+  also reversed other merges' items touching the detached side was weighed and
+  rejected: it needs newest-first ordering across merges, a wait rule behind backing-off
+  or parked siblings and a monotonic completion order, while an item apply's side guard
+  already stops new wrong folds; what stays (completed folds of other merges) is a
+  named residual, not reported: an unmerge's counts cover its own merge only, so a
+  caller cannot read them as everything the detached entity still carries.
+- **Retire `pair_different` links at reseed vs a standing predicate.** A standing
+  predicate read at nomination: the reseed write violated the retirement check, missed
+  rows written before outcomes existed and inverted the lock order; the predicate
+  needs no write, lock or constraint.
+- **A floating model alias vs a pinned Jev release.** The pinned `jev_release`: a
+  provider-side upgrade must not change what an unchanged pair is told, and the
+  calibration record must measure the release the job asks; moving releases costs one
+  declared re-ask per pair.
+- **One migration with a deadlock retry vs one revision per table.** One revision per
+  hot table: the live writers take these tables in conflicting orders, so any
+  multi-table `ACCESS EXCLUSIVE` revision can close a lock cycle, and a runner retry
+  helps only when the migration is the transaction aborted, not the job or forget it
+  would abort instead.
+- **Fail identity slots at run time vs refuse the profile at build.** Refuse at build,
+  whatever the facts layer says: a stored facts setting can be switched on later, D167's
+  recognition needs System One anyway, and a slot that fails at claim leaves only
+  dead-lettered work behind.
+- **A new principal table vs reusing `ingest_principals`.** Reuse it, with its
+  trusted-perimeter headers and `ON DELETE SET NULL`: one typed principal per caller
+  across ingest and identity, one erasure story, and no second trust rule.
+- **Order merges by timestamp vs a sequence.** A `merge_seq` drawn under the
+  identity epoch: `decided_at` is the transaction start, not the order merges took
+  effect, a clock can step back, and `merge_id` is random; rows written before the
+  column stay NULL and order first by `(decided_at, merge_id)`, so no table backfill.
+- **`keep_apart` reverses the branch merge vs any merge on the path.** Any merge edge
+  on the path between the two ids, automatic before explicit, then newest: choosing
+  only between the two branch edges under their deepest common entity could undo an
+  explicit merge above an automatic one on a single path and revive a keep-apart the
+  explicit merge had overridden.
+- **Filter known-different pairs at nomination vs at the cached-verdict lookup.** At
+  nomination, by the standing `pair_different` arm: the lookup would also compare the
+  alias digest, but it runs after each source's nomination slots are filled, so
+  known-different neighbours would spend those slots on every check; the alias
+  residual is the price.
+- **A reversal whose sides were re-joined: keep it requested vs record `kept`.** Record
+  `kept`, a terminal residual: a requested reversal with joined sides would re-arm a
+  slot every backoff interval for as long as the join stands, or need a waiting state
+  that some later reversal re-arms.
+- **Another merge's completed folds: report vs name.** Named, not reported: a read-time
+  report (`kept_by_other_merges`) was built and dropped as machinery whose only job was
+  to report the residual; each item's own state records what it did.
+- **Reverse chained folds transitively vs state a residual.** A named residual:
+  undoing a later merge's fold whole leaves duplicates under a standing merge with no
+  way to re-queue its item, and moving single applications back along the chain would
+  also have to unwind windows; the case stays visible as `kept`.
+

@@ -1,6 +1,6 @@
 export const metadata = {
   title: "API keys and sign-in",
-  description: "The one remember.dev API key: what it covers, what it may do, how to create, use and revoke it, how remember login stores it, and how agents and the browser sign in.",
+  description: "The one remember.dev API key: what it covers, what it may do, how to create, use and revoke it, how remember login stores it, how agents and the browser sign in, and how to stop product news.",
 };
 
 # API keys and sign-in
@@ -18,7 +18,7 @@ holding a key.
 |---|---|---|---|---|
 | API key | `rmb_…` | The deployments of the projects it covers, the account API, and `https://remember.dev/mcp` | Any member, for themselves | 90 days by default; 7, 30, 90, 180 or 365 |
 | MCP connection | tokens held by your agent | `https://remember.dev/mcp` only | Any member who approves an agent | Access token 1 hour, refreshed; the connection lasts at most 180 days |
-| Browser session | cookie | The console and the account API | Anyone who signs in | Until you sign out |
+| Browser session | cookie | The console and the account API | Anyone who signs in | 60 days, or until you sign out |
 
 ## The API key
 
@@ -50,7 +50,7 @@ create a new key and revoke the old one.
 | `memory:read` | Every read of a project's memory: search, the assured operations, the graph, SQL queries, the document list, readiness |
 | `memory:write` | Ingest, archiving and unarchiving documents, and changing tags. It includes reading, so choosing it also adds `memory:read` |
 | `account:read` | Who am I, projects and their status, usage and billing links; for owners also the balance, ledger and statements |
-| `account:manage` | Create, list and revoke keys. Owners can also create and activate projects and change project caps through the CLI and account API. [Hosted MCP](/docs/cloud/hosted-mcp#account-tools) offers owner tools for member invitations and removal. |
+| `account:manage` | Create, list and revoke keys. Owners can also create and activate projects and change project caps through the CLI and account API, unless an owner switched that off in **Settings → Agent permissions**. [Hosted MCP](/docs/cloud/hosted-mcp#account-tools) offers owner tools for member invitations and removal. |
 
 A key never has more authority than its person has now. If you lose a
 project assignment or leave the organisation, your keys lose that access
@@ -77,6 +77,10 @@ revoke their own.
 
 ## Use a key
 
+Use the same key with the Node CLI (`npx @rememberdev/client` after the npm
+release) or the published Python CLI (`uvx remember`). Both read
+`REMEMBER_API_KEY`. Device login stores a shared credential on POSIX.
+
 Put the key in the environment. The SDK and the CLI find the project's
 address themselves:
 
@@ -94,16 +98,56 @@ docs = remember.Client(api_key="rmb_…", project="docs")   # another covered pr
 
 The key names projects, not addresses. The client asks remember.dev which
 address serves the project, then talks to that address directly with the
-same key. With plain HTTP, do the same yourself:
+same key. The CLI and SDKs resolve the URL automatically. To find the
+deployment URL for curl, use the first HTTP request below and read
+`api_url`. The second request checks the deployment.
+
+<ClientTabs>
+
+<ClientTab client="cli">
+
+```bash
+remember deployment --project docs
+```
+
+</ClientTab>
+
+<ClientTab client="python">
+
+```python
+from remember import Client
+
+print(Client.from_env(project="docs").deployment_build_info())
+```
+
+</ClientTab>
+
+<ClientTab client="typescript">
+
+```typescript
+import { Client } from '@rememberdev/client';
+
+console.log(await Client.fromEnv({ project: 'docs' }).deploymentBuildInfo());
+```
+
+</ClientTab>
+
+<ClientTab client="curl">
 
 ```bash
 curl -s "https://remember.dev/app/api/v1/keys/self/project?project=docs" \
   -H "Authorization: Bearer $REMEMBER_API_KEY"
 # {"project": "…", "name": "docs", "api_url": "https://<deployment-id>.dp.remember.dev"}
 
-curl -s https://<deployment-id>.dp.remember.dev/deployment \
+curl -s "$REMEMBER_API_URL/deployment" \
   -H "Authorization: Bearer $REMEMBER_API_KEY"
 ```
+
+Set `REMEMBER_API_URL` to the `api_url` from the account response before reading deployment information.
+
+</ClientTab>
+
+</ClientTabs>
 
 `project` takes a project id, slug or name; without it you get the key's
 default project. Any valid key can ask, including one with only memory
@@ -129,7 +173,10 @@ ends. Create keys that should last in the console.
 Choose **Revoke** next to the key in **Settings → API keys**. Every key it
 created is revoked with it.
 
-A key can also revoke itself, without a browser session:
+A key can also revoke itself over HTTP. The CLI's `remember logout`
+revokes a key stored by login and clears that login. Use this request
+when revoking a manually supplied key. The SDKs do not expose a self-revoke
+method.
 
 ```bash
 curl -s -X DELETE https://remember.dev/app/api/v1/keys/self \
@@ -139,19 +186,13 @@ curl -s -X DELETE https://remember.dev/app/api/v1/keys/self \
 Repeating the request is harmless. `POST /oauth/revoke` with the form field
 `token=<the key>` does the same (RFC 7009).
 
-When a revoked key stops working:
+Once revocation completes, the next request with that key is refused by the
+account API, hosted MCP and the hosted project deployment. The same applies
+when your access is removed from the project or organisation.
 
-- **At remember.dev** (the account API and hosted MCP): on its next
-  request.
-- **At a deployment**, on requests that reserve spend (ingest and every
-  memory read): within about a second, because the deployment asks
-  remember.dev before the work starts.
-- **At a deployment**, on the few requests that reserve none (such as
-  readiness, deployment information and archiving a document): when the
-  deployment next fetches remember.dev's revocation list, which it does
-  about once a minute. If it cannot reach remember.dev, a revoked key keeps
-  working there for at most one hour; a deployment that has had no fresh
-  list for an hour refuses every key until it gets one.
+If the deployment cannot reach the account service, otherwise valid requests
+return `503`. On an active project, ingest and upload start or completion
+can still proceed with the last signed revocation list until it expires.
 
 Keys are also revoked for you:
 
@@ -225,23 +266,52 @@ connections and disconnects them.
 
 ## Browser sign-in
 
-You sign in to the console at `https://remember.dev/app` with:
+You sign in to the console at `https://remember.dev/app`. There are no
+passwords. Signing in for the first time creates your account. You can use:
 
-- **Email and password.** Passwords need at least 8 characters with an
-  upper-case letter, a lower-case letter and a digit. You must verify your
-  email address before you can use the console; the verification link is
-  valid for 48 hours. A password reset link is valid for 2 hours.
-- **Google.** Sign in with a Google account.
+- **An email link.** Enter your address and remember.dev emails you a
+  sign-in link. The link works once and is valid for 15 minutes. Opening it
+  shows a **Continue** button; you are signed in only when you choose it.
+  If you open the link in a different browser from the one that asked for
+  it, type the address the link was sent to. A wrong address uses up the
+  link, so a forwarded link cannot sign anyone into your account.
+- **Google.** Sign in with a Google account. remember.dev accepts a Google
+  account only for an `@gmail.com` address or a Google Workspace address.
+  For any other address, use the email link.
 
-The session is an HTTP-only cookie. **Settings → Security → Log out** signs
-out and ends your sessions on every device. It does not end MCP
-connections or revoke API keys.
+Your account is your email address. Both methods reach the same account
+when they prove the same address.
+
+The session is an HTTP-only cookie. It ends 60 days after you sign in; then
+you sign in again. In **Settings → Your account → Security**, **Sign out**
+ends the session in this browser and **Sign out everywhere** ends every
+browser session of your account. Neither ends MCP connections or revokes API
+keys. If you sign out before `remember login` or an agent picks up an
+approval you gave, that approval fails.
 
 When the console shows your memory, it asks the account API for a
 short-lived, read-only credential for that one deployment (10 minutes; 3
 minutes and upload-only when you upload a file) and calls the deployment
 directly. Signing out does not reach those credentials; they expire on
 their own.
+
+## Product news
+
+A new account gets occasional remember.dev product news by email. To stop
+it:
+
+- turn off **Send me product news** in **Settings → Your account → Product news**;
+- follow the product-news opt-out link in your welcome email;
+- use the unsubscribe link in any product news email; or
+- enter your address at `https://remember.dev/newsletter/unsubscribe`,
+  without signing in.
+
+Any of these stops the news for your address. Sign-in links, invitations and
+other account email do not depend on this choice.
+
+You can also subscribe without an account on the
+[product news page](/newsletter). Follow the link in the confirmation
+email to complete the subscription.
 
 ## The credential file
 

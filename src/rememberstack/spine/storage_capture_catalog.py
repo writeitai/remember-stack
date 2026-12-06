@@ -20,7 +20,7 @@ from pydantic import Field
 from pydantic import SecretStr
 
 from rememberstack.core.corpus_export import CorpusDocument
-from rememberstack.model.metering import ManagedDocumentVersionOutcome
+from rememberstack.model.metering import OutcomeReceipt
 from rememberstack.model.storage_capture import UnsignedDecimal
 from rememberstack.spine.corpus_export import _DOCUMENTS
 from rememberstack.spine.storage_capture_guard import NativeRelationGuardRefused
@@ -94,11 +94,11 @@ class NativeReferencePage(_NativeRecord):
 
 
 class NativeTerminalPage(_NativeRecord):
-    """Existing v3 terminal bodies, with no processing-delivery filter."""
+    """Original v3 or v4 terminal bodies, with no processing-delivery filter."""
 
     identity: NativeCatalogIdentity
     deployment_id: UUID
-    rows: tuple[ManagedDocumentVersionOutcome, ...]
+    rows: tuple[OutcomeReceipt, ...]
 
 
 class NativeCorpusDocument(_NativeRecord):
@@ -154,7 +154,7 @@ BEGIN
   ELSE
     IF (SELECT count(*) FROM public.deployments) <> 1
        OR (SELECT count(*) FROM public.alembic_version) <> 1
-       OR (SELECT version_num FROM public.alembic_version) <> 'p9_61_0082' THEN
+       OR (SELECT version_num FROM public.alembic_version) <> 'p9_67_0088' THEN
       RAISE EXCEPTION USING ERRCODE='55000', MESSAGE='native_catalog_scope';
     END IF;
     SELECT deployment_id INTO STRICT native_scope FROM public.deployments;
@@ -257,14 +257,19 @@ BEGIN
         FROM bounded_documents owner
         LEFT JOIN LATERAL (__CORPUS_DOCUMENTS__ AND d.doc_id=owner.doc_id) served ON true
         ) bounded;
-  ELSIF section = 'terminals' THEN
+  ELSIF section IN ('terminals','terminals_v2') THEN
     IF after_class <> '' THEN
       RAISE EXCEPTION USING ERRCODE='22023', MESSAGE='native_catalog_cursor';
     END IF;
-    SELECT COALESCE(jsonb_agg(to_jsonb(bounded) ORDER BY measurement_id),'[]'::jsonb)
+    SELECT COALESCE(jsonb_agg(bounded.receipt ORDER BY measurement_id),'[]'::jsonb)
       INTO page FROM (
-        SELECT o.measurement_id,o.document_version_id,o.outcome,o.completed_at,
-          o.reason_code,o.profile_complete,o.version_commit_sequence
+        SELECT o.measurement_id, CASE
+          WHEN m.v4_measurement IS NOT NULL THEN o.v4_outcome
+          ELSE jsonb_build_object(
+            'measurement_id',o.measurement_id,'document_version_id',o.document_version_id,
+            'outcome',o.outcome,'completed_at',o.completed_at,'reason_code',o.reason_code,
+            'profile_complete',o.profile_complete,'version_commit_sequence',o.version_commit_sequence
+          ) END AS receipt
         FROM public.managed_ingest_outcomes o
         JOIN public.managed_ingest_measurements m USING (measurement_id)
         WHERE m.deployment_id=native_scope AND

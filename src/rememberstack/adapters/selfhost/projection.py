@@ -38,8 +38,13 @@ class SelfHostProjectionPurger:
                 self._caches.invalidate(
                     deployment_id=deployment_id, doc_id=doc_id, paths=rewritten
                 )
-            except Exception:  # error-contract: expected  # noqa: BLE001
+            except Exception as error:  # error-contract: expected cache expiry
                 _logger.warning(
-                    "forget.mount_invalidation_failed doc_id=%s", doc_id, exc_info=True
+                    "Forget mount invalidation failed.",
+                    extra={
+                        "error_code": "forget_mount_invalidation_failed",
+                        "exception_type": type(error).__name__,
+                        "doc_id": str(doc_id),
+                    },
                 )
         return removed

@@ -5,8 +5,9 @@ import {createServer} from 'node:http';
 import {readFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
-import {Client,MemoryClient,MemoryApiError,RequestTimeoutError,AbortError,TimeoutError,PipelineDeadLettered,InputValidationError,RateLimited,LayerUnavailable,NumericPrecisionError,clearHostCache,clearMetadataCache} from '../dist/index.js';
+import {Client,MemoryClient,MemoryApiError,RequestTimeoutError,AbortError,TimeoutError,PipelineDeadLettered,InputValidationError,RateLimited,LayerUnavailable,NumericPrecisionError,clearHostCache,clearMetadataCache,mapError} from '../dist/index.js';
 const fixtures=JSON.parse(readFileSync(new URL('./fixtures/python-methods.json',import.meta.url))).responses;
+const outageFixture = JSON.parse(readFileSync(new URL('./fixtures/object-store-outage.json', import.meta.url)));
 const id='10000000-0000-0000-0000-000000000001';
 process.env.REMEMBER_CONFIG_DIR=join(tmpdir(),`remember-http-fixture-${process.pid}`);
 for(const name of ['REMEMBER_API_URL','REMEMBER_API_KEY','REMEMBER_PROJECT','REMEMBER_ISSUER'])delete process.env[name];
@@ -29,7 +30,7 @@ function json({response,value,status=200,headers={}}) {response.writeHead(status
 /** Produce routing claims only; no production key or authentic signature. */
 function signedKey({issuer}) {return 'eyJhbGciOiJFUzI1NiJ9.'+Buffer.from(JSON.stringify({iss:issuer,projects:['p1','p2']})).toString('base64url')+'.fixture';}
 /** Start two engines and one issuer that moves only after the first engine request. */
-async function moving({firstOutcome='421',successfulValue=fixtures.ingest}) {
+async function moving({firstOutcome='421',successfulValue=fixtures.ingest,firstBody={message:'moved'}}) {
   clearMetadataCache();clearHostCache();let moved=false;
   const next=await server({handler:({response})=>json({response,value:successfulValue})});
   const first=await server({handler:({response,request})=>{
@@ -37,7 +38,11 @@ async function moving({firstOutcome='421',successfulValue=fixtures.ingest}) {
     if(firstOutcome==='network')request.socket.destroy();
     else if(firstOutcome==='timeout')return;
     else if(firstOutcome==='engine-404')json({response,value:{detail:'not found'},status:404});
-    else json({response,value:{message:'moved'},status:Number(firstOutcome)});
+    else if (typeof firstBody === 'string') {
+      response.writeHead(Number(firstOutcome), {'content-type': 'application/json'});
+      response.end(firstBody);
+    }
+    else json({response,value:firstBody,status:Number(firstOutcome)});
   }});
   let issuer;
   issuer=await server({handler:({recorded,response})=>{
@@ -80,6 +85,29 @@ test('engine-shaped 404 and timeout never refresh or replay',async()=>{
       assert.equal(setup.first.requests.length,1);assert.equal(setup.next.requests.length,0);
       assert.equal(setup.issuer.requests.filter(r=>r.url.startsWith('/project')).length,1);
     }finally{client.close();await setup.close();}
+  }
+});
+
+test('a reserved error on 421 prevents signed read rediscovery', async () => {
+  for (const firstBody of [outageFixture.response, outageFixture.nonfinite_readiness.body]) {
+    const setup = await moving({firstOutcome: '421', successfulValue: [], firstBody});
+    const client = new Client({apiKey: setup.key});
+    try {
+      await assert.rejects(client.listOperations(), error => {
+        assert.equal(error.constructor, MemoryApiError);
+        assert.equal(error.statusCode, 421);
+        assert.equal(error.detail, outageFixture.nonfinite_readiness.expected_detail);
+        assert.equal(error.code, undefined);
+        assert.equal(error.retryable, undefined);
+        return true;
+      });
+      assert.equal(setup.first.requests.length, 1);
+      assert.equal(setup.next.requests.length, 0);
+      assert.equal(setup.issuer.requests.filter(r => r.url.startsWith('/project')).length, 1);
+    } finally {
+      client.close();
+      await setup.close();
+    }
   }
 });
 
@@ -345,49 +373,95 @@ for(const kind of ['references','periods','clear-time'])test(`${kind} connection
   }finally{client.close();agent.destroy();await Promise.all([next.close(),issuer.close()]);}
 });
 
-test('503 object_store_unavailable decodes first with wire retryable and rejects non-503 statuses without retrying writes',async()=>{
-  let status=503;let wireRetryable=true;
-  const engine=await server({handler:({response})=>json({response,status,value:{detail:{code:'object_store_unavailable',message:'object store temporarily unavailable',retryable:wireRetryable}}})});
-  const client=new Client({apiKey:'fixture',baseUrl:engine.url});
-  try{
-    for(const flag of [true,false]){
-      wireRetryable=flag;status=503;
-      for(const call of [
-        ()=>client.ingest({content:new TextEncoder().encode('hello'),filename:'note.md'}),
-        ()=>client.querySql({sql:'SELECT 1'}),
-        ()=>client.pipelineReadiness({versionIds:[id],require:{pipeline:true,p1:false,live_graph:false,p3:false}}),
-      ]){
-        const before=engine.requests.length;
-        await assert.rejects(call(),error=>{
-          assert(error instanceof MemoryApiError);
-          assert.equal(error.statusCode,503);
-          assert.equal(error.code,'object_store_unavailable');
-          assert.equal(error.detail,'object store temporarily unavailable');
-          assert.equal(error.retryable,flag);
+test('reserved object-store errors are validated before route fallbacks', async () => {
+  const outage = {code: 'object_store_unavailable', message: 'object store temporarily unavailable', retryable: true};
+  let status = 503;
+  let value = {detail: outage};
+  const engine = await server({handler: ({response}) => json({response, status, value})});
+  const client = new Client({apiKey: 'fixture', baseUrl: engine.url});
+  try {
+    for (const [statusCode, body, valid] of [
+      [503, {detail: outage}, true],
+      ...[200, 400, 429, 500].map(code => [code, {detail: outage}, false]),
+      [503, {detail: {...outage, retryable: false}}, true],
+      [503, {detail: {...outage, retryable: 'true'}}, false],
+      [503, {detail: {...outage, retryable: 2 ** 53}}, false],
+      [503, {detail: {...outage, retryable: undefined}}, false],
+      [503, {detail: {...outage, message: ''}}, false],
+      [503, {detail: {...outage, message: undefined}}, false],
+      [503, {detail: {...outage, request_id: 'opaque-request'}}, true],
+      [503, {detail: {...outage, request_id: ''}}, true],
+      [503, {detail: {...outage, request_id: null}}, false],
+      [503, {detail: {...outage, request_id: 42}}, false],
+      [503, {detail: {...outage, unexpected: true}}, false],
+      [503, {detail: outage, unexpected: true}, false],
+      [429, outage, false],
+    ]) {
+      status = statusCode;
+      value = body;
+      for (const call of [
+        () => client.ingest({content: new TextEncoder().encode('hello'), filename: 'note.md'}),
+        () => client.querySql({sql: 'SELECT 1'}),
+        () => client.pipelineReadiness({versionIds: [id], require: {pipeline: true, p1: false, live_graph: false, p3: false}}),
+      ]) {
+        const before = engine.requests.length;
+        await assert.rejects(call(), error => {
+          assert.equal(error.constructor, MemoryApiError);
+          assert.equal(error.statusCode, statusCode);
+          assert.equal(error.code, valid ? outage.code : undefined);
+          assert.equal(error.retryable, valid ? body.detail.retryable : undefined);
+          assert.equal(error.requestId, valid ? body.detail.request_id : undefined);
+          assert.equal(error.response?.status, statusCode);
+          assert.equal(error.detail, valid ? outage.message : 'deployment API returned a malformed structured error');
           return true;
         });
-        assert.equal(engine.requests.length-before,1);
+        assert.equal(engine.requests.length - before, 1);
       }
     }
-    wireRetryable=true;
-    for(const badStatus of [500,400]){
-      status=badStatus;
-      const beforeIngest=engine.requests.length;
-      await assert.rejects(client.ingest({content:new TextEncoder().encode('hello'),filename:'note.md'}),error=>{
-        assert(error instanceof MemoryApiError);
-        assert.equal(error.statusCode,badStatus);
-        assert.equal(error.code,undefined);
-        assert.equal(error.retryable,undefined);
+  } finally {
+    client.close();
+    await engine.close();
+  }
+});
+
+test('reserved outage errors withhold keys recoverable by decoding (shared fixture)', async () => {
+  const fixture = outageFixture;
+  for (const canary of fixture.decoded_canaries) {
+    const detail = {...fixture.response.detail, request_id: canary.request_id};
+    const engine = await server({handler: ({response}) => json({response, status: fixture.status_code, value: {detail}})});
+    const client = new Client({apiKey: fixture.api_key, baseUrl: engine.url});
+    try {
+      await assert.rejects(client.ingest({content: new Uint8Array([1]), filename: 'note.md'}), error => {
+        assert.equal(error.requestId, canary.safe_request_id);
+        assert.equal(mapError({error}).asDict().error.request_id, canary.safe_request_id);
         return true;
       });
-      assert.equal(engine.requests.length-beforeIngest,1);
-      await assert.rejects(client.querySql({sql:'SELECT 1'}),error=>{
-        assert(error instanceof MemoryApiError);
-        assert.equal(error.statusCode,badStatus);
-        assert.equal(error.code,undefined);
-        assert(/malformed structured error/.test(error.detail));
-        return true;
-      });
+    } finally {
+      client.close();
+      await engine.close();
     }
-  }finally{client.close();await engine.close();}
+  }
+});
+
+test('reserved outage errors redact echoed credentials from diagnostics', async () => {
+  const fixture = outageFixture;
+  const engine = await server({handler: ({response}) => json({response, status: fixture.status_code, value: fixture.response})});
+  const client = new Client({apiKey: fixture.api_key, baseUrl: engine.url});
+  try {
+    await assert.rejects(client.ingest({content: new Uint8Array([1]), filename: 'note.md'}), error => {
+      assert.equal(error.constructor, MemoryApiError);
+      assert.equal(error.code, fixture.response.detail.code);
+      assert.equal(error.detail, fixture.safe_message);
+      assert.equal(error.requestId, fixture.safe_request_id);
+      const toolError = mapError({error}).asDict().error;
+      assert.equal(toolError.detail, fixture.safe_message);
+      assert.equal(toolError.request_id, fixture.safe_request_id);
+      return true;
+    });
+    assert.equal(engine.requests.length, 1);
+    assert.equal(engine.requests[0].headers.authorization, `Bearer ${fixture.api_key}`);
+  } finally {
+    client.close();
+    await engine.close();
+  }
 });

@@ -12,6 +12,32 @@ stage, how many attempts, and what went wrong last. Workers claim these
 rows, retry failures, and set aside work that keeps failing. This page shows
 how to see that state and act on it.
 
+## Upgrading to blockizer 07c
+
+Previous-release `STRUCTURE`, `CHUNK`, Selection (`EXTRACT_CLAIMS`) and
+Claimify (`GROUND_CLAIMS`) workers and the section-index backfill
+(`SectionIndexBackfill`, run by `setup`) rebuild unrecognized `07c` sidecars
+with legacy offsets. A previous-release `CONVERT` worker can miss a committed
+`07c` reading on retry.
+
+Pause ingestion and let in-flight work and handoffs finish. Pause work claims
+by retiring the previous-release workers for all five stages. Finish or stop
+all previous-release `setup` and standalone `SectionIndexBackfill` runners
+before starting the new workers. This applies even if your deployment already
+uses hosted chunk splitting.
+
+If a previous-release worker or backfill runner is still running when `07c`
+work is queued, pause ingestion and work claims and retire it. Resume
+untouched work on the new release. If an old process may have handled the
+work, restore the pre-cutover database and object store together and repeat
+the upgrade.
+[Blockizer cutover and rollback steps](/docs/self-hosting/upgrades#blockizer-07c-cutover).
+
+When first enabling hosted chunk splitting, also drain and retire
+previous-release `EMBED_CHUNK` workers and retire previous-release readers
+serving section history or resolved document references before split writes.
+[Hosted chunk splitting cutover](/docs/self-hosting/upgrades#hosted-chunk-splitting-cutover).
+
 ## Running operator commands
 
 The operator commands are part of the `remember` CLI, under
@@ -43,6 +69,7 @@ Pipe it through `python3 -m json.tool` to read it.
 | `remember ops resume-no-route --deployment ID` | Release conversions parked for lack of a route |
 | `remember ops graph-catalog ensure` | Check and repair the PostgreSQL graph views and functions |
 | `remember ops cost-export --deployment ID` | Print one page of the cost ledger ([Observability](/docs/self-hosting/observability#cost-export)) |
+| `remember ops converge-identities --deployment ID` | Run identity convergence now ([below](#identity-convergence)) |
 
 ## Inspect the pipeline
 
@@ -51,7 +78,7 @@ docker compose exec -T api \
   remember ops inspect --deployment "$DEPLOYMENT_ID" | python3 -m json.tool
 ```
 
-The report has five parts:
+The report has these parts:
 
 | Field | Contents |
 |---|---|
@@ -60,18 +87,67 @@ The report has five parts:
 | `poison_targets` | Items that dead-lettered under two or more component versions: an upgrade did not fix them. |
 | `latest_projections` | Historical projection metadata; live corpus readiness is checked per requested document through `/readiness`. |
 | `currency` | A consistency check between each claim's cached "current" flag and the ledger it is derived from. `mismatch_total` should be 0. |
+| `identity_convergence` | The entities queued for an identity check: `requests` (all), `due` (taken by the next run), `parked` (stopped after repeated failures) and `oldest_request_age_s`. |
 
 Lists in the report are capped at `REMEMBERSTACK_OPERATIONAL_SAMPLE_LIMIT`
 entries (default 20).
+
+## Identity convergence
+
+Identity convergence ([Entities and identity](/docs/concepts/entities#merges-and-reversibility))
+runs as the `converge_identities` stage of the `llm` worker, once a minute
+while entity checks are queued and the facts layer is on. It asks Jev through
+the deployment's System One route; the optional OpenAI Decisions backup is
+never used for it. If that route cannot be resolved (no System One account or
+routing configured), each identity-convergence slot fails when the worker
+claims it, is retried, and goes to the dead letters: while checks are queued,
+one slot dead-letters per interval. `remember ops inspect` lists them under
+`dead_letters` with stage `converge_identities`. Configure the route, then
+replay one with `remember ops replay`; the queued checks are kept and run
+then.
+
+A check whose Jev call fails is retried later, after one interval at first
+and doubling up to six hours (`REMEMBERSTACK_IDENTITY_MAX_BACKOFF_S`); other
+checks are not held up behind it. After 8 failed attempts the check is
+**parked** and logged at ERROR with `identity_check_parked`. A parked check
+is released by the entity's next profile change, or by hand:
+
+```bash
+docker compose exec -T api \
+  remember ops converge-identities --deployment "$DEPLOYMENT_ID" --retry-parked
+```
+
+To run convergence to the end now, for example after a large import:
+
+```bash
+docker compose exec -T api \
+  remember ops converge-identities --deployment "$DEPLOYMENT_ID" --until-settled
+```
+
+The command runs in the container and refuses to start (exit 1,
+`identity_convergence_held`) while the facts layer is off, the same rule the
+worker follows. It takes checks that are still waiting out a retry, and prints
+one JSON report: `runs`, `checks`, `completed`, `healed`
+(missing or stale profiles it published), `pairs` (`nominated`, `cached`, `asked`),
+`verdicts` (`merge_worthy`, `different`, `no_action`), `merges`,
+`cannot_links`, `proposals`, `failed`, `parked`, `jev_calls`, `cost_usd`,
+`stopped_early` (a run stopped at its time budget or because Jev was
+unreachable), `released_parked` (checks `--retry-parked` released),
+`remaining` (`requests`, `due`, `parked`), `settled` and `stopped_because`.
+With `--until-settled` it exits 1 when only parked checks remain
+(`parked_requests_remain`), when a run makes no progress
+(`no_progress`, for example while Jev is unreachable) or after
+`--max-wait-s` seconds (`max_wait_exceeded`). Its Jev calls are recorded on
+the operational cost ledger.
 
 ## Retries and dead letters
 
 When a stage fails on an item:
 
-- A **retryable** failure, such as a provider timeout or a `5xx`, is retried
-  after a back-off: 2 seconds after the first failure, doubling each time,
-  never more than 60 seconds
+- A **retryable** failure normally waits 2 seconds after the first failure,
+  doubling each time up to 60 seconds
   (`REMEMBERSTACK_WORK_RETRY_BACKOFF_BASE_S`, `REMEMBERSTACK_WORK_RETRY_BACKOFF_MAX_S`).
+  Dependency outages such as provider timeouts use a longer, staggered delay.
 - An item gets **3 attempts** in total: the first try and two retries.
 - A **non-retryable** failure, such as a file that cannot be converted,
   goes straight to the dead letters.
@@ -91,8 +167,14 @@ With Qwen3-Embedding-8B pinned to OpenRouter's `nebius/bf16` route with zero
 data retention and fallbacks off, new chunk grids split passages that exceed
 16,384 model tokens. Adding the same sole host to the provider order also
 activates these checks. Error-only HTTP 200 capacity responses can retry even
-when they carry a request ID. An input above the ceiling or an explicit size code from
-OpenRouter or its upstream provider dead-letters as `embedding.input_too_large`.
+when they carry a request ID. If the reply carries an inner `402` with
+`in_flight_budget_exhausted`, the adapter uses its bounded credit-reservation
+retry and honors `Retry-After` within that bound. Other HTTP 200 replies that
+report an error without vectors or usage use the stage's retry budget. A timeout code of
+`408` inside the reply uses dependency backoff and appears in `last_error`.
+Without a valid inner HTTP status, the error is reported as status `200`.
+An input above the ceiling or an explicit size code from OpenRouter or its
+upstream provider dead-letters as `embedding.input_too_large`.
 The size code takes precedence over a wrapper's generic rejection or capacity status.
 Other explicit per-input rejections dead-letter as `embedding.input_rejected`,
 including an upstream `invalid_embedding_input` wrapped in HTTP 502.

@@ -163,6 +163,7 @@ def test_profiles_debounce_and_separate_same_name_entities(
         )
     provider = FakeModelProvider()
     refresher = EntityProfileRefresher(
+        identity_interval_s=60.0,
         engine=database_engine,
         model_provider=provider,
         embedding_model="profile-embed-test",
@@ -228,6 +229,7 @@ def test_refresh_discards_a_vector_when_evidence_changes_during_provider_call(
     provider = _EvidenceMutatingProvider(engine=database_engine)
 
     result = EntityProfileRefresher(
+        identity_interval_s=60.0,
         engine=database_engine,
         model_provider=provider,
         embedding_model="profile-embed-test",
@@ -266,6 +268,7 @@ def test_provider_failure_leaves_changed_profile_cache_empty(
             },
         )
     EntityProfileRefresher(
+        identity_interval_s=60.0,
         engine=database_engine,
         model_provider=FakeModelProvider(),
         embedding_model="profile-embed-test",
@@ -281,6 +284,7 @@ def test_provider_failure_leaves_changed_profile_cache_empty(
 
     with pytest.raises(RuntimeError, match="provider unavailable"):
         EntityProfileRefresher(
+            identity_interval_s=60.0,
             engine=database_engine,
             model_provider=_FailingProvider(),
             embedding_model="profile-embed-test",
@@ -316,6 +320,7 @@ def test_empty_profile_clears_name_only_vector_without_embedding(
         )
     provider = FakeModelProvider()
     result = EntityProfileRefresher(
+        identity_interval_s=60.0,
         engine=database_engine,
         model_provider=provider,
         embedding_model="profile-embed-test",
@@ -355,6 +360,7 @@ def test_relation_prose_is_salient_for_both_endpoints(database_engine: Engine) -
         )
     provider = FakeModelProvider()
     results = EntityProfileRefresher(
+        identity_interval_s=60.0,
         engine=database_engine,
         model_provider=provider,
         embedding_model="profile-embed-test",
@@ -411,6 +417,7 @@ def test_merged_member_relation_profile_keeps_its_local_name(
         )
 
     results = EntityProfileRefresher(
+        identity_interval_s=60.0,
         engine=database_engine,
         model_provider=FakeModelProvider(),
         embedding_model="profile-embed-test",
@@ -471,6 +478,7 @@ def test_merged_sibling_relation_profiles_keep_both_local_names(
         )
 
     results = EntityProfileRefresher(
+        identity_interval_s=60.0,
         engine=database_engine,
         model_provider=FakeModelProvider(),
         embedding_model="profile-embed-test",
@@ -555,6 +563,7 @@ def test_profile_keeps_dated_history_beside_an_open_fact(
     case.apply(app=app)
     provider = FakeModelProvider()
     result = EntityProfileRefresher(
+        identity_interval_s=60.0,
         engine=database_engine,
         model_provider=provider,
         embedding_model="profile-embed-test",
@@ -589,6 +598,7 @@ def test_backfill_batches_active_entities_and_debounces_on_retry(
         )
     provider = _BatchRecordingProvider()
     refresher = EntityProfileRefresher(
+        identity_interval_s=60.0,
         engine=database_engine,
         model_provider=provider,
         embedding_model="profile-embed-test",
@@ -626,6 +636,7 @@ def test_backfill_keyset_pages_every_clusterable_entity(
     provider = FakeModelProvider()
 
     result = EntityProfileRefresher(
+        identity_interval_s=60.0,
         engine=database_engine,
         model_provider=provider,
         embedding_model="profile-embed-test",
@@ -754,6 +765,7 @@ def test_refresh_does_not_deadlock_with_a_multi_entity_fact_writer(
             connection=seed, entity_id=_SECOND_ENTITY, statement="Jan rides a bike"
         )
     refresher = EntityProfileRefresher(
+        identity_interval_s=60.0,
         engine=database_engine,
         model_provider=FakeModelProvider(),
         embedding_model="profile-embed-test",

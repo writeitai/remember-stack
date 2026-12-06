@@ -14,6 +14,7 @@ from pydantic import BaseModel
 from pydantic import ConfigDict
 
 from remember.models import ProcessingLayer
+from rememberstack.model.queue import PipelineStage
 
 _STANDARD_PROFILE: Final = "standard"
 """A version processed by all three layers."""
@@ -85,6 +86,41 @@ def profile_layers(*, processing_profile_id: str) -> frozenset[ProcessingLayer]:
     if processing_profile_id.endswith(f"-{_CLAIMS_PROFILE}-v1"):
         return frozenset({ProcessingLayer.SOURCES, ProcessingLayer.CLAIMS})
     return frozenset(ProcessingLayer)
+
+
+def processing_stage_layer(
+    *, stage: PipelineStage, facts_expected: bool
+) -> ProcessingLayer:
+    """The processing layer an expected per-version stage belongs to (D143 §2).
+
+    ``reconcile`` belongs to facts when facts are expected (the full
+    reconcile) and to claims otherwise (either reconcile satisfies it).
+    """
+    if stage in _CLAIMS_STAGES:
+        return ProcessingLayer.CLAIMS
+    if stage is PipelineStage.RECONCILE:
+        return ProcessingLayer.FACTS if facts_expected else ProcessingLayer.CLAIMS
+    if stage in _FACTS_STAGES:
+        return ProcessingLayer.FACTS
+    return ProcessingLayer.SOURCES
+
+
+_CLAIMS_STAGES = frozenset(
+    {
+        PipelineStage.EXTRACT_CLAIMS,
+        PipelineStage.GROUND_CLAIMS,
+        PipelineStage.EMBED_CLAIM,
+    }
+)
+_FACTS_STAGES = frozenset(
+    {
+        PipelineStage.NORMALIZE_RELATIONS,
+        PipelineStage.ADJUDICATE_OBSERVATIONS,
+        PipelineStage.ADJUDICATE_SUPERSESSION,
+        PipelineStage.LABEL_RELATION,
+        PipelineStage.REVIEW_FACT_WINDOWS,
+    }
+)
 
 
 class LayerAdmission(BaseModel):

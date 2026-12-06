@@ -104,6 +104,22 @@ calls. It runs the two operations independently and returns them side by
 side, never blended. It takes `query`, `entity_ids`, `k`, `candidate_k`, `hops`, `predicate` and
 `time`. The same depth controls apply separately to all three evidence types.
 
+<ClientTabs>
+
+<ClientTab client="cli">
+
+```bash
+remember operations run resolve_entity --arg name=John
+# If John has a confirmed entity ID, add it with --arg entity_ids='["UUID"]'.
+remember operations run facts_context --arg query='what is John working on'
+remember operations run claims_and_sources_context --arg query='John cutover date'
+remember operations run combined_context --arg query='billing migration cutover'
+```
+
+</ClientTab>
+
+<ClientTab client="python">
+
 ```python
 import remember
 
@@ -117,6 +133,51 @@ with remember.Client() as memory:
     said = memory.claims_and_sources_context("John cutover date")
     both = memory.combined_context("billing migration cutover")
 ```
+
+</ClientTab>
+
+<ClientTab client="typescript">
+
+```typescript
+const who = await client.resolveEntity({ name: 'John' });
+const johnId = who.entities.length === 1 ? who.entities[0].entity_id : undefined;
+const facts = await client.factsContext({
+  query: 'what is John working on', entityIds: johnId ? [johnId] : undefined,
+});
+const said = await client.claimsAndSourcesContext({ query: 'John cutover date' });
+const both = await client.combinedContext({ query: 'billing migration cutover' });
+```
+
+</ClientTab>
+
+<ClientTab client="curl">
+
+```bash
+curl -fsS "$REMEMBER_API_URL/operations/resolve_entity" \
+  -H "Authorization: Bearer $REMEMBER_API_KEY" \
+  -H 'Content-Type: application/json' \
+  -d '{"name": "John"}'
+
+# If John has a confirmed entity ID, add it in an entity_ids array.
+curl -fsS "$REMEMBER_API_URL/operations/facts_context" \
+  -H "Authorization: Bearer $REMEMBER_API_KEY" \
+  -H 'Content-Type: application/json' \
+  -d '{"query": "what is John working on"}'
+
+curl -fsS "$REMEMBER_API_URL/operations/claims_and_sources_context" \
+  -H "Authorization: Bearer $REMEMBER_API_KEY" \
+  -H 'Content-Type: application/json' \
+  -d '{"query": "John cutover date"}'
+
+curl -fsS "$REMEMBER_API_URL/operations/combined_context" \
+  -H "Authorization: Bearer $REMEMBER_API_KEY" \
+  -H 'Content-Type: application/json' \
+  -d '{"query": "billing migration cutover"}'
+```
+
+</ClientTab>
+
+</ClientTabs>
 
 <Callout type="note">
 
@@ -134,9 +195,9 @@ anything the facts do not cover. See
 ## Retrieval primitives
 
 Primitives are the building blocks the operations are made of, exposed for
-when you need one exact shape. They are available over HTTP and in the
-Python client. They are not assured operations, and most are not MCP tools;
-the table says which are.
+when you need one exact shape. You can call them from the CLI, both SDKs,
+or over HTTP. The table shows the Python method names and identifies
+the primitives also available as MCP tools.
 
 | Primitive | Client method | What it returns |
 |---|---|---|
@@ -147,7 +208,7 @@ the table says which are.
 | Document references | `document_references(chunk_id= or doc_id=, section_key=, direction="both", time=None)` | What a passage, section or document references, and what references it, resolved against the versions in force. Also an MCP tool. |
 | Adjacent chunks | `adjacent_chunks(chunk_id=, window=1)` | The passages either side of a chunk in document order, `window` 1 or 2. Use it when an answer is cut off at a chunk boundary. |
 | Resolve | `resolve(name=, context_entity_ids=())` | Like `resolve_entity`, optionally reordered by up to 8 entities already in focus. |
-| Lookup relations | `lookup_relations(subject_entity_id=, predicate=, object_entity_id=, valid_at=, k=50)` | Relations matching a pattern, current or at one instant, at most `k`. |
+| Lookup relations | `lookup_relations(subject_entity_id=, predicate=, object_entity_id=, valid_at=, limit=50)` | Relations matching a pattern, current or at one instant, with up to `limit` per page. |
 | Lookup observations | `lookup_observations(entity_id=, property_query=, k=10)` | One entity's observations, optionally by property text. |
 | Graph neighbourhood | `graph_neighborhood(entity_id=, hops=2, ...)` | The entities and relations within `hops` (up to 4), capped at `limit` (default 100, up to 500) and paged with `cursor` / `next_cursor`. |
 | Graph path | `graph_path(from_entity_id=, to_entity_id=, max_hops=4)` | Shortest connections between two entities (up to 6 hops). |
@@ -185,9 +246,44 @@ and the SQL routes, as `layers=` to the client methods that run them, or as
 `--layers` to `remember query text`, `remember operations run` and
 `remember mcp`:
 
+<ClientTabs>
+
+<ClientTab client="cli">
+
+```bash
+remember operations run claims_and_sources_context --arg query='harbour tariff' --layers sources
+```
+
+</ClientTab>
+
+<ClientTab client="python">
+
 ```python
 answer = memory.claims_and_sources_context("harbour tariff", layers=["sources"])
 ```
+
+</ClientTab>
+
+<ClientTab client="typescript">
+
+```typescript
+const answer = await client.claimsAndSourcesContext({ query: 'harbour tariff', layers: ['sources'] });
+```
+
+</ClientTab>
+
+<ClientTab client="curl">
+
+```bash
+curl -fsS "$REMEMBER_API_URL/operations/claims_and_sources_context?layers=sources" \
+  -H "Authorization: Bearer $REMEMBER_API_KEY" \
+  -H 'Content-Type: application/json' \
+  -d '{"query": "harbour tariff"}'
+```
+
+</ClientTab>
+
+</ClientTabs>
 
 - A read none of whose layers is served or selected is refused:
   `409 layer_unavailable` for a layer the deployment does not process,
@@ -215,6 +311,18 @@ It is not open access to the database. Every statement is parsed and
 validated against the query space before it runs, and anything outside it
 is rejected. Results are bounded and read-only.
 
+<ClientTabs>
+
+<ClientTab client="cli">
+
+```bash
+remember query sql 'SELECT claim_id, claim_text, asserted_at FROM claims_live ORDER BY asserted_at DESC NULLS LAST LIMIT 20'
+```
+
+</ClientTab>
+
+<ClientTab client="python">
+
 ```python
 with remember.Client() as memory:
     result = memory.open_query(
@@ -224,6 +332,30 @@ with remember.Client() as memory:
     for claim_id, claim_text, asserted_at in result.rows:
         print(asserted_at, claim_text)
 ```
+
+</ClientTab>
+
+<ClientTab client="typescript">
+
+```typescript
+const result = await client.openQuery({ sql: 'SELECT claim_id, claim_text, asserted_at FROM claims_live ORDER BY asserted_at DESC NULLS LAST LIMIT 20' });
+for (const [, claimText, assertedAt] of result.rows) console.log(assertedAt, claimText);
+```
+
+</ClientTab>
+
+<ClientTab client="curl">
+
+```bash
+curl -fsS "$REMEMBER_API_URL/query/sql" \
+  -H "Authorization: Bearer $REMEMBER_API_KEY" \
+  -H 'Content-Type: application/json' \
+  -d '{"sql": "SELECT claim_id, claim_text, asserted_at FROM claims_live ORDER BY asserted_at DESC NULLS LAST LIMIT 20"}'
+```
+
+</ClientTab>
+
+</ClientTabs>
 
 Each row is a list of values in the order of `result.columns`.
 

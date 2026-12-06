@@ -78,9 +78,9 @@ Or paste this into your coding agent:
 Set up RememberStack memory for me. Follow the quickstart at
 https://remember.dev/docs/start/quickstart (all docs for agents:
 https://remember.dev/llms.txt). Ask me whether to use remember.dev or a
-self-hosted instance, install the `remember` client, connect yourself with
-`remember setup`, then send one document and answer a question from it,
-citing the source.
+self-hosted instance. Use `npx @rememberdev/client` after the npm release,
+or `uvx remember`. Ingest one document, wait for readiness, then answer a
+question from it and cite the source.
 ```
 
 ## Open source, all of it
@@ -90,7 +90,7 @@ entity resolution, supersession, provenance, forgetting) is in this
 repository. Nothing that affects correctness is held back.
 
 - Docs: [remember.dev/docs](https://remember.dev/docs)
-- Current release: [v0.22.9](https://github.com/writeitai/remember-stack/releases/tag/v0.22.9) ·
+- Current release: [v0.22.18](https://github.com/writeitai/remember-stack/releases/tag/v0.22.18) ·
   [PyPI](https://pypi.org/project/remember/) ·
   [container](https://github.com/writeitai/remember-stack/pkgs/container/remember-stack)
 - How it works inside: [architecture](https://remember.dev/docs/concepts/architecture) ·

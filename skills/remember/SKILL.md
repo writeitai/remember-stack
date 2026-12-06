@@ -1,13 +1,28 @@
 ---
 name: remember
-description: Use self-hosted RememberStack to look up decisions, architecture, and source evidence, or to store documents and reconcile uncertain writes. Use when a user asks what was decided, what changed, when something was true, or where a remembered fact came from.
+description: Use Remember to look up decisions, architecture, and source evidence, or to store documents and reconcile uncertain writes. Use when a user asks what was decided, what changed, when something was true, or where a remembered fact came from.
 ---
 
 # Remember
 
-Use the configured `remember` MCP server. If it is missing, follow [Connect your coding agent](https://remember.dev/docs/start/connect-your-agent) or use the [CLI](https://remember.dev/docs/reference/cli) against the same self-hosted engine. Use the deployment the user selected.
+Use the connection for the deployment and project the user selected. If you
+have a shell, start with the published `uvx remember` CLI and run
+`uvx remember deployment --json` to confirm the connection. Use `--json` for
+machine-readable results and read any error on stderr.
+
+If you are connecting to a self-hosted engine, set `REMEMBER_API_URL` to its
+URL. Use HTTPS for a remote engine and set `REMEMBER_API_KEY` if it requires a
+token. For setup instructions, including MCP for agents without a shell, see
+[Connect your coding agent](https://remember.dev/docs/start/connect-your-agent).
 
 ## Look up a decision
+
+With the CLI, start with `uvx remember query "QUESTION" --json`. Use
+`uvx remember query text --combined "QUESTION" --json` when you need the
+claims and source passages. Cite the supporting document and passage and
+report contradictory or missing evidence.
+
+Over MCP:
 
 1. Call `resolve_entity` for named people, projects, or systems. If several matches could change the answer, ask which one the user meant.
 2. Call `facts_context` with the question and any resolved entity IDs. Use `time.mode="current"` for what holds now, `"at"` for a specific instant, `"overlap"` for an interval, or `"history"` for changes and past events.
@@ -16,7 +31,25 @@ Use the configured `remember` MCP server. If it is missing, follow [Connect your
 
 ## Store a document
 
-When the user asks you to save a document, call `ingest` with one body. Use `text` and `filename` for a short note, or follow the [MCP ingest reference](https://remember.dev/docs/reference/mcp#ingest) for a file. Keep `source_kind` and `source_ref` stable when updating a named source. Save the `doc_id`, `version_id`, and `content_hash` from the receipt. To confirm that the document is stored, call `search_documents` with its `doc_id` in `doc_ids`. Follow `pipeline.poll_with` to check `pipeline_readiness` until it returns `ready: true` before you query the new content. Report a parked conversion or `dead_letter` stage with the affected version. See the [first workflow](https://remember.dev/docs/start/skills#store-and-find-a-note).
+Keep the source kind and source reference stable when updating a named
+source. Save the `doc_id`, `version_id`, and `content_hash` from the receipt.
+With the CLI:
+
+```bash
+uvx remember ingest FILE --source-kind file --source-ref REF --json
+uvx remember documents search --doc-id DOC_ID --json
+uvx remember readiness --wait VERSION_ID --json
+```
+
+Query the new content once it is ready. Report a parked conversion or
+`dead_letter` stage with the affected version. See the
+[first workflow](https://remember.dev/docs/start/skills#store-and-find-a-note).
+
+Over MCP, call `ingest` with one body. Use `text` and `filename` for a short
+note, or follow the [MCP ingest reference](https://remember.dev/docs/reference/mcp#ingest)
+for a file. Confirm storage with `search_documents`, passing the receipt's
+`doc_id` in `doc_ids`. Follow `pipeline.poll_with` to check
+`pipeline_readiness` until it returns `ready: true` before querying.
 
 ## Recover from a failed request
 

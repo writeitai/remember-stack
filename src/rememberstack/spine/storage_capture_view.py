@@ -28,8 +28,10 @@ from pydantic import Field
 from rememberstack.core.storage_capture import capture_request_id
 from rememberstack.core.storage_capture import member_payload_digest
 from rememberstack.core.storage_capture import terminal_receipt_digest
+from rememberstack.model.metering import ManagedDocumentVersionOutcomeV4
 from rememberstack.model.storage_capture import Digest
 from rememberstack.model.storage_capture import StorageCaptureRequest
+from rememberstack.model.storage_capture import StorageCaptureVersion
 from rememberstack.model.storage_capture import StorageNativeWitness
 from rememberstack.model.storage_capture import StorageTerminalMember
 from rememberstack.model.storage_capture import UnsignedDecimal
@@ -77,6 +79,9 @@ class NativeCaptureProfile(BaseModel):
     clock_error_us: UnsignedDecimal
     view_lifetime_ms: int = Field(gt=0)
     release_margin_us: int = Field(gt=0, lt=_GUARD_LIFETIME_US)
+    terminal_member_version: StorageCaptureVersion = Field(
+        default="v1", exclude_if=lambda value: value == "v1"
+    )
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -107,6 +112,7 @@ class NativeCapturedStorageView:
         acquisition: NativeCatalogAcquisition,
         allocation_sample: NativeRelationGuardSample,
         witness: StorageNativeWitness,
+        terminal_member_version: StorageCaptureVersion = "v1",
     ) -> None:
         """Bind only the original native connection and completed boundary."""
         if acquisition.storage is None or acquisition.deployment_id is None:
@@ -118,6 +124,7 @@ class NativeCapturedStorageView:
         self.storage: NativeStorageConfiguration = acquisition.storage
         self.allocation_sample = allocation_sample
         self.witness = witness
+        self._terminal_member_version = terminal_member_version
         self._closed = False
 
     def iter_store_references(self) -> Iterator[NativeStoreReference]:
@@ -147,9 +154,12 @@ class NativeCapturedStorageView:
     def iter_terminal_members(self) -> Iterator[StorageTerminalMember]:
         """Emit every actually visible committed outcome, without ACK/range cuts."""
         after = ("", "")
+        versioned = self._terminal_member_version == "v2"
         while True:
             page = NativeTerminalPage.model_validate_json(
-                self._page(section="terminals", after=after)
+                self._page(
+                    section="terminals_v2" if versioned else "terminals", after=after
+                )
             )
             self._check_identity(
                 identity=page.identity, deployment_id=page.deployment_id
@@ -157,6 +167,12 @@ class NativeCapturedStorageView:
             if not page.rows:
                 return
             for outcome in page.rows:
+                if not versioned and isinstance(
+                    outcome, ManagedDocumentVersionOutcomeV4
+                ):
+                    raise NativeStorageCaptureRefused(
+                        "native_terminal_contract_mismatch"
+                    )
                 key = str(outcome.measurement_id)
                 if key <= after[1]:
                     raise NativeStorageCaptureRefused("native_terminal_order")
@@ -167,6 +183,9 @@ class NativeCapturedStorageView:
                     measurement_id=outcome.measurement_id.hex,
                     outcome=outcome.outcome,
                     receipt_digest=terminal_receipt_digest(outcome=outcome),
+                    terminal_contract_version=outcome.contract_version
+                    if versioned
+                    else None,
                 )
                 yield member.model_copy(
                     update={"payload_digest": member_payload_digest(member=member)}
@@ -386,6 +405,7 @@ class NativeStorageCaptureCatalog:
                 acquisition=bound,
                 allocation_sample=allocation,
                 witness=witness,
+                terminal_member_version=profile.terminal_member_version,
             )
             guard.close()
             captured.check_continuity()
