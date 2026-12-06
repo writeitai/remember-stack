@@ -17,7 +17,7 @@ agents<Cloud>. It also signs you in to remember.dev</Cloud>.
   before publication, use the [SDK tarball instructions](/docs/reference/typescript-sdk#build-and-install)
   and run `npx @rememberdev/client --help` in the project where you installed it.
 - **Python 3.12 or later.** Run `uvx remember --help` to use the published
-  `remember` CLI (v0.22.18). To keep a `remember` executable on PATH, use
+  `remember` CLI (v0.22.19). To keep a `remember` executable on PATH, use
   `uv tool install remember` or `pip install remember`.
 
 The examples use the executable name `remember`. Substitute
@@ -65,7 +65,7 @@ For remember.dev:
 | | [`logout`](#remember-logout) | Revoke the stored key and delete the credential file. |
 | | [`whoami`](#remember-whoami) | Show the stored key's projects, permissions and expiry. |
 | | [`switch`](#remember-switch) | Choose the default project for the stored key. |
-| | [`projects`](#remember-projects) | List, create, cap and start activation for projects. |
+| | [`projects`](#remember-projects) | List and create Projects, set spending caps and review processing quotes. |
 | | [`keys`](#remember-keys) | List, create and revoke API keys. |
 | | [`organisation`](#remember-organisation) | Show the organisation bound to your key. |
 | | [`billing`](#remember-billing) | Read the balance, credit grants, ledger, statements and purchase options. |
@@ -971,35 +971,20 @@ does not cover the project.
 | Command | Result |
 |---|---|
 | `remember projects list` | Covered projects you can access, with project slot usage and the `is_owner` flag. |
-| `remember projects show PROJECT_ID` | One project's details, including its monthly cap, activation state and deployment. |
-| `remember projects create --name NAME [--monthly-cap CREDITS] [--idempotency-key KEY]` | The new project ID and any activation payment outcome returned by the issuer. Omit the cap for no project limit. |
+| `remember projects show PROJECT_ID` | One project's details, including its monthly cap and deployment. |
+| `remember projects create --json --name NAME [--monthly-cap CREDITS] [--idempotency-key KEY]` | The new project under `project`. Omit the cap for no project limit. |
 | `remember projects set-cap PROJECT_ID (--monthly-cap CREDITS \| --clear)` | The project with its new cap or with the cap cleared. |
-| `remember projects activate PROJECT_ID [--idempotency-key KEY]` | The activation payment outcome for an unpaid project. |
 | `remember projects quotes PROJECT_ID` | Open processing quotes with their maximum charges, digests and frozen cost-plus terms when available. |
 | `remember projects quotes PROJECT_ID --quote-id QUOTE_ID` | Fetch the frozen terms for the pending quote named by one upload's polling response. |
 | `remember projects continue-quote PROJECT_ID QUOTE_ID --quote-digest DIGEST` | Accept the quoted terms. Processing starts when Credits and caps allow. |
 
 Use `account:read` for `list` and `show`. Writes require an organisation
 owner's key with `account:manage`. The key must cover an existing project
-to change its cap or activate it. Pass credit amounts as decimals
-such as `25.00`.
+to change its cap. Pass credit amounts as decimals such as `25.00`.
 
-`create` and `activate` use the organisation's credit balance when it covers
-activation, or charge its saved card. The command reports the payment method
-and remember.dev starts provisioning immediately. If the organisation has
-neither enough credits nor a saved card, the command prints a Checkout URL
-for a person to complete payment. Both outcomes exit 0.
-
-When the issuer returns only a `project`, `create` prints its name and ID.
-With `--json`, both commands print the issuer's response. An activation
-payment response includes `project`, `payment` (`credits`, `saved_card` or `checkout`), and
-`requires_human_action`. Only `checkout` payments set that flag to `true`
-and provide a payment URL in `checkout.url`. The `checkout` field may be
-null or omitted for automatic payments.
-
-Use the same `--idempotency-key` to retry the same request. Each invocation
-without it generates a fresh key. When `activate` opens a new Checkout,
-it replaces the earlier unpaid link.
+Use the same `--idempotency-key` to retry the same create request. Each
+invocation without it generates a fresh key. Fund the organisation's wallet
+under **Billing**. An owner requests deployment separately under **Projects**.
 
 An organisation owner controls project creation and cap changes in
 **Settings → Agent permissions**. Creating with a cap requires both
