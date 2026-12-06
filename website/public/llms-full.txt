@@ -13020,13 +13020,20 @@ entity. Let the previous release finish all its work first:
     SELECT stage, status, count(*) FROM processing_state
     WHERE status IN ('pending', 'running', 'failed', 'dead_letter')
       AND NOT (stage = 'reconcile_corpus' AND status = 'pending')
+      AND NOT (stage = 'convert' AND status = 'pending'
+               AND defer_reason::text = 'no_route')
     GROUP BY stage, status ORDER BY stage, status;
     SQL
     ```
 
-    The query leaves out the pending corpus verification: each verification
-    books the next one before it finishes, so one is always waiting. It
-    takes no part in recognition, and the new release runs it.
+    The query leaves out two kinds of waiting work that takes no part in
+    recognition and that the new release runs:
+
+    - the pending corpus verification: each verification books the next one
+      before it finishes, so one is always waiting;
+    - a conversion of a format this deployment has no converter for: it
+      waits, unconverted, until a converter is registered, so no worker takes
+      it and draining cannot finish it.
 
 3. **Replay every dead-lettered `normalize_relations` item.** List them all
    (the `ops inspect` report shows only a sample):

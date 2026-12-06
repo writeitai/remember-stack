@@ -458,10 +458,14 @@ is stopped, in this order:
 2. The previous release's workers keep running until the work ledger
    (`processing_state`) holds no pending, running or retrying item of any
    kind, so in-flight extraction finishes and the normalize work it enqueues
-   completes on the previous release too. The one exception is the pending
-   corpus verification (`reconcile_corpus`): each verification books the next
-   cadence slot before it completes, so one is always pending. It takes no
-   part in recognition and carries over to the new release.
+   completes on the previous release too. Two kinds of waiting item are
+   exceptions; neither takes part in recognition, and both carry over to the
+   new release. One is the pending corpus verification (`reconcile_corpus`):
+   each verification books the next cadence slot before it completes, so one
+   is always pending. The other is a conversion parked on a fact rather than
+   a clock (`no_route`: no converter for its format; `admission`: a managed
+   approval not yet given). No worker claims it, so draining cannot finish
+   it, and it has not been converted, let alone recognized.
 3. Every dead-lettered normalize item is replayed on the previous release
    (the existing dead-letter replay) and drained as in step 2. An item that
    still fails is repaired at its cause and replayed again; the cutover does
@@ -671,9 +675,11 @@ classifies it in this order, the same order D166's identity job uses
    in every other paid stage, so a call whose cost cannot be recorded is never
    repeated and paid twice. This includes a provider error the adapter raised
    from an accounting failure (a managed error response whose usage is
-   incomplete, or whose cost evidence the custody slot refuses with the
-   non-retryable `ProviderCostEvidenceRejected`): the resolver raises that
-   cause, so a possibly billed call is never retried as an outage.
+   incomplete, that carries usage without a native id, that carries an
+   OpenRouter charge inside its error wrapper, or whose cost evidence the
+   custody slot refuses with the non-retryable
+   `ProviderCostEvidenceRejected`): the resolver raises that cause, so a
+   possibly billed call is never retried as an outage.
 2. **Invalid answer** (`ProviderInvalidResponseError`, or an answer that fails
    the validation above): a visible, retryable worker failure.
 3. Any other `ProviderCallError` is classified with D166's rules in

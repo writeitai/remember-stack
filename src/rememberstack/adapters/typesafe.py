@@ -333,7 +333,13 @@ class TypeSafeSystemOneClient(SystemOnePort):
                 if (
                     call is not None
                     and isinstance(accounting_body, dict)
-                    and "usage" in accounting_body
+                    and (
+                        "usage" in accounting_body
+                        or (
+                            reported_cost
+                            and has_wrapped_provider_charge(accounting_body)
+                        )
+                    )
                 ):
                     try:
                         failure.usage = _typesafe_usage(
@@ -408,13 +414,18 @@ def _record_cost(
 ) -> None:
     """Resolve a managed slot from the response's native identity and cost.
 
-    A failed response that carries usage but no native identity cannot
-    resolve its slot. It raises ``ProviderAccountingError``: the call may have
-    been billed, so it must not be repeated as an outage.
+    A failed response whose slot cannot be resolved, because it carries usage
+    but no native identity or a charge inside an error wrapper, raises
+    ``ProviderAccountingError``: the call may have been billed, so it must not
+    be repeated as an outage.
     """
     if call is None or not isinstance(body, Mapping):
         return
     if reported_cost and has_wrapped_provider_charge(body):
+        if failed:
+            raise ProviderAccountingError(
+                "OpenRouter error response carried a wrapped provider charge"
+            )
         return
     identity = native_provider_id(
         body=body,

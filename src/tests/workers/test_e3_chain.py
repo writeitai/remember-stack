@@ -864,39 +864,47 @@ def test_resumed_normalization_keeps_its_committed_recognitions(
     assert len(rig.provider.generated_prompts) == normalized_once  # no re-normalize
 
 
-@pytest.mark.parametrize("case", ["no_request_id", "rejected"])
+@pytest.mark.parametrize("case", ["no_request_id", "rejected", "wrapped"])
 def test_an_unaccountable_recognition_failure_is_dead_lettered(
     database_engine: Engine, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, case: str
 ) -> None:
     """A managed Jev 503 whose cost cannot be recorded (no native request id,
-    or cost evidence the custody slot refuses) reaches the worker through the
-    primary client as a terminal accounting failure: the item is dead-lettered,
-    never retried, so the possibly billed call is not paid for twice."""
+    cost evidence the custody slot refuses, or an OpenRouter charge inside the
+    error wrapper) reaches the worker through the primary client as a terminal
+    accounting failure: the item is dead-lettered, never retried, so the
+    possibly billed call is not paid for twice."""
     from unittest.mock import Mock
 
     import httpx
 
+    from rememberstack.adapters.openrouter import OpenRouterSettings
     from rememberstack.adapters.typesafe import TypeSafeSettings
     from rememberstack.adapters.typesafe import TypeSafeSystemOneClient
     from rememberstack.model.provider_cost import ProviderCostEvidenceRejected
 
     call = Mock()
     headers: dict[str, str] = {}
+    body: dict[str, object] = {"model": "jev-1.14.0", "usage": {"input_tokens": 30}}
     if case == "rejected":
         headers = {"x-request-id": "jev-503"}
         call.record.side_effect = ProviderCostEvidenceRejected("wrong serving model")
+    if case == "wrapped":
+        headers = {"x-generation-id": "gen-503"}
+        body = {
+            "id": "gen-503",
+            "model": "typesafe/jev-1.14",
+            "usage": {"input_tokens": 30, "output_tokens": 5, "cost": 0.0001},
+            "error": {"code": 503, "metadata": {"raw": {"usage": {"cost": "0.01"}}}},
+        }
     monkeypatch.setattr(
         "rememberstack.adapters.typesafe.issue_provider_call", Mock(return_value=call)
     )
-    respond = Mock(
-        return_value=httpx.Response(
-            503,
-            json={"model": "jev-1.14.0", "usage": {"input_tokens": 30}},
-            headers=headers,
-        )
-    )
+    respond = Mock(return_value=httpx.Response(503, json=body, headers=headers))
     jev = TypeSafeSystemOneClient(
-        settings=TypeSafeSettings(route="typesafe", api_key="test-key"),
+        settings=TypeSafeSettings(
+            route="openrouter" if case == "wrapped" else "typesafe", api_key="test-key"
+        ),
+        openrouter=OpenRouterSettings(api_key="test-key", zdr=False),
         client=httpx.Client(transport=httpx.MockTransport(respond)),
     )
     try:
