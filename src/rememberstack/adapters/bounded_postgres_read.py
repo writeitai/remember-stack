@@ -13,6 +13,7 @@ from sqlalchemy.engine import Engine
 from sqlalchemy.exc import TimeoutError as SQLAlchemyTimeoutError
 
 from rememberstack.ports.postgres_read import ReadOperation
+from rememberstack.spine.surface_cost import receipts_after_release
 
 
 class BoundedPostgresReadPool:
@@ -108,7 +109,25 @@ class BoundedPostgresReadPool:
     def _admitted_connection(
         self, *, deadline: float | None, isolation_level: str | None
     ) -> Iterator[Connection]:
-        """Open a new physical connection under this pool's admission limit."""
+        """Open a new physical connection under this pool's admission limit.
+
+        Provider receipts recorded while it is held are written after it is
+        released (:func:`receipts_after_release`), so a read never needs a
+        second database session for its cost receipt.
+        """
+        with (
+            receipts_after_release(),
+            self._admitted_physical(
+                deadline=deadline, isolation_level=isolation_level
+            ) as connection,
+        ):
+            yield connection
+
+    @contextmanager
+    def _admitted_physical(
+        self, *, deadline: float | None, isolation_level: str | None
+    ) -> Iterator[Connection]:
+        """Admit, check out and yield one physical connection."""
         wait_seconds = self._pool_wait_seconds
         if deadline is not None:
             remaining = deadline - monotonic()

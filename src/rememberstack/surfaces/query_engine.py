@@ -964,8 +964,12 @@ class QueryEngine:
         requested: frozenset[ProcessingLayer] | None = None,
         mandatory: frozenset[ProcessingLayer] = frozenset(),
     ) -> LayerAdmission:
-        """Which of a read's channels it may consult (D143 §7.2)."""
-        with self._engine.connect() as connection:
+        """Which of a read's channels it may consult (D143 §7.2).
+
+        Inside an operation it reads the operation's snapshot, so a compound
+        read never needs a second session for its layer gate (D168).
+        """
+        with self._read() as connection:
             return admit_layers_on(
                 connection=connection,
                 deployment_id=deployment_id,
@@ -1720,8 +1724,8 @@ class QueryEngine:
         )
 
     @_with_surface(SurfaceCostKind.OPERATION)
-    @_with_fact_snapshot
     @_requires_layer(ProcessingLayer.FACTS)
+    @_with_fact_snapshot
     def default_facts_context(
         self,
         *,
@@ -2832,7 +2836,8 @@ class QueryEngine:
         }
         if not doc_ids:
             return envelope
-        with self._engine.connect() as connection:
+        # Inside an operation, the operation's snapshot (D168).
+        with self._read() as connection:
             archived = set(
                 connection.execute(
                     _ARCHIVED_DOCUMENTS,
