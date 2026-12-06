@@ -1221,7 +1221,16 @@ def test_catalog_missing_search_documents_is_rejected() -> None:
         )
 
 
-@pytest.mark.parametrize("extra", ["ingest", "archive_document", "not_a_memory_tool"])
+@pytest.mark.parametrize(
+    "extra",
+    [
+        "ingest",
+        "archive_document",
+        "not_a_memory_tool",
+        "unmerge_identity",
+        "decide_identity_pair",
+    ],
+)
 def test_catalog_with_non_read_only_tool_is_rejected(extra: str) -> None:
     from benchmarks.workspacebench.mcp import bind_listed_tools
     from benchmarks.workspacebench.mcp import McpDiscoveryError

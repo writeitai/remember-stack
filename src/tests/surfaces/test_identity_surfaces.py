@@ -18,12 +18,14 @@ from typing import cast
 from unittest.mock import patch
 from uuid import UUID
 
+from fastapi import HTTPException
 from fastapi.testclient import TestClient
 import pytest
 
 from remember import cli
 from remember.client import MemoryClient
 from remember.errors import IdentityRefused
+from remember.errors import MemoryApiError
 from remember.mcp_engine import EngineMcpServer
 from remember.models import IdentityMerge
 from remember.models import IdentityMergePage
@@ -237,8 +239,9 @@ def test_already_merged_carries_its_merge_ids_on_http_the_sdk_and_the_cli(
 def test_cli_commands_call_the_three_operations(
     client: MemoryClient, identity: _Identity
 ) -> None:
-    code, stdout, _ = _cli(identity, "identity", "merges", "--limit", "3")
+    code, stdout, stderr = _cli(identity, "identity", "merges", "--limit", "3")
     assert code == 0 and json.loads(stdout)["next_cursor"] == "next"
+    assert stderr == "# next_cursor=next\n"
     code, stdout, _ = _cli(identity, "identity", "unmerge", str(_MERGE))
     assert code == 0 and json.loads(stdout)["already_reversed"] is True
     code, stdout, _ = _cli(identity, "identity", "decide", str(_A), str(_B), "--merge")
@@ -323,6 +326,29 @@ def _tool_error(result: dict[str, object]) -> dict[str, object]:
     assert result["isError"] is True
     content = cast("list[dict[str, str]]", result["content"])
     return cast("dict[str, object]", json.loads(content[0]["text"])["error"])
+
+
+@pytest.mark.parametrize("merge_ids", ["not-a-list", None, ["not-a-uuid"]])
+def test_a_malformed_already_merged_refusal_is_not_trusted(
+    client: MemoryClient, identity: _Identity, merge_ids: object
+) -> None:
+    """A refusal whose merge_ids is not a list of UUIDs is a malformed answer."""
+    with patch(
+        "rememberstack.surfaces.http_api._identity_refusal",
+        lambda error: HTTPException(
+            status_code=409,
+            detail={
+                "code": "already_merged",
+                "message": "already merged",
+                "merge_ids": merge_ids,
+            },
+        ),
+    ):
+        identity.refusal = PairDecisionError("refused", code="already_merged")
+        with pytest.raises(MemoryApiError) as refused:
+            client.decide_identity_pair(entity_a=_A, entity_b=_B, decision="keep_apart")
+    assert not isinstance(refused.value, IdentityRefused)
+    assert "malformed identity refusal" in str(refused.value)
 
 
 def test_cli_decide_needs_exactly_one_decision(identity: _Identity) -> None:

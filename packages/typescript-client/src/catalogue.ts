@@ -182,7 +182,7 @@ function parseTagTool({name,args}:{name:string;args:Record<string,unknown>}):Rec
 /** Parse the D166 identity tools into the page options, merge id or decision request. */
 function parseIdentityTool({name,args}:{name:string;args:Record<string,unknown>}):Record<string,unknown> {
   if(name===LIST_IDENTITY_MERGES_TOOL_NAME) {
-    const limit=args.limit??50;if(typeof limit!=='number'||!Number.isInteger(limit)||limit<1||limit>200)refuse({detail:'limit must be an integer from 1 to 200.'});
+    const limit='limit' in args?args.limit:50;if(typeof limit!=='number'||!Number.isInteger(limit)||limit<1||limit>200)refuse({detail:'limit must be an integer from 1 to 200.'});
     const cursor=args.cursor??null;if(cursor!==null&&typeof cursor!=='string')refuse({detail:'cursor must be a string.'});
     return {limit,cursor};
   }

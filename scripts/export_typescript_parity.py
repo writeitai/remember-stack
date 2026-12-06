@@ -1356,6 +1356,18 @@ def failure_fixtures() -> list[dict[str, Any]]:
         ),
         (
             "decide_identity_pair",
+            {"entity_a": ID, "entity_b": OTHER_ID, "decision": "keep_apart"},
+            409,
+            {"code": "already_merged", "message": "malformed", "merge_ids": ID},
+        ),
+        (
+            "decide_identity_pair",
+            {"entity_a": ID, "entity_b": OTHER_ID, "decision": "keep_apart"},
+            409,
+            {"code": "already_merged", "message": "malformed", "merge_ids": None},
+        ),
+        (
+            "decide_identity_pair",
             {"entity_a": ID, "entity_b": ID, "decision": "merge"},
             422,
             {"code": "same_entity", "message": "two different entities needed"},

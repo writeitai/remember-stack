@@ -1456,9 +1456,10 @@ def _run_identity(args: argparse.Namespace) -> int:
     """List entity merges, unmerge one, or decide a pair (D166)."""
     with _cli_memory_client(args) as client:
         if args.identity_command == "merges":
-            result: BaseModel = client.list_identity_merges(
-                limit=args.limit, cursor=args.cursor
-            )
+            page = client.list_identity_merges(limit=args.limit, cursor=args.cursor)
+            if page.next_cursor is not None:
+                print(f"# next_cursor={page.next_cursor}", file=sys.stderr)
+            result: BaseModel = page
         elif args.identity_command == "unmerge":
             result = client.unmerge_identity(merge_id=args.merge_id)
         else:

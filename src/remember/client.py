@@ -1917,9 +1917,9 @@ def _identity_refused(
     """One D166 identity refusal; ``already_merged`` keeps its ``merge_ids``."""
     raw = detail.get("merge_ids", [])
     try:
-        merge_ids = (
-            tuple(UUID(str(value)) for value in raw) if isinstance(raw, list) else ()
-        )
+        if not isinstance(raw, list):
+            raise ValueError("merge_ids must be a list")
+        merge_ids = tuple(UUID(str(value)) for value in raw)
     except ValueError:
         return MemoryApiError(
             status_code=status_code,

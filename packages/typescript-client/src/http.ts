@@ -384,9 +384,9 @@ export async function checkedResponse({response, path, authorization = ''}: {
         code = detailObject.code; detail = detailObject.message;
       } else if (path.startsWith('/identity/') && identityErrorCodes.has(String(detailObject.code)) && typeof detailObject.message === 'string') {
         // D166: every identity refusal keeps its code; already_merged keeps its merge ids.
-        const raw = detailObject.merge_ids ?? [];
-        const mergeIds = Array.isArray(raw) ? raw.map(value => String(value)) : [];
-        if (!mergeIds.every(value => uuidPattern.test(value))) detail = 'deployment API returned a malformed identity refusal';
+        const raw = 'merge_ids' in detailObject ? detailObject.merge_ids : [];
+        const mergeIds = Array.isArray(raw) ? raw.map(value => String(value)) : null;
+        if (mergeIds === null || !mergeIds.every(value => uuidPattern.test(value))) detail = 'deployment API returned a malformed identity refusal';
         else throw new IdentityRefused({ detail: detailObject.message, statusCode: response.status, code: String(detailObject.code), mergeIds: mergeIds.map(value => value.toLowerCase()) });
       } else if (detailObject.code === 'document_forgotten' || detailObject.code === 'forget_not_complete') {
         // D159: an ingest a forget record refuses keeps its code; the detail keeps the forget_id.

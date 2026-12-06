@@ -282,6 +282,7 @@ EXPECTED_INDEXES: Final = (
     "ix_mentions_deployment_chunk",
     "ix_mentions_doc",
     "ix_merge_absorbed",
+    "ix_merge_events_recent",
     "ix_merge_events_reversed_by",
     "ix_merge_survivor",
     "ix_merge_trigger",
@@ -485,6 +486,7 @@ DECISION_OBJECTS: Final = {
         "ix_document_entity_bindings_entity",
         "ix_identity_pair_verdicts_guard_refused",
         "ix_merge_events_reversed_by",
+        "ix_merge_events_recent",
     ),
     "D156": ("tags", "document_tags", "ux_tags_name", "ix_document_tags_tag"),
 }

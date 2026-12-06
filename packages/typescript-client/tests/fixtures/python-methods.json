@@ -15331,6 +15331,68 @@
     {
       "body": {
         "detail": {
+          "code": "already_merged",
+          "merge_ids": "10000000-0000-0000-0000-000000000001",
+          "message": "malformed"
+        }
+      },
+      "error": {
+        "class": "MemoryApiError",
+        "code": null,
+        "detail": "deployment API returned a malformed identity refusal",
+        "requestId": null,
+        "retryable": null,
+        "statusCode": 409
+      },
+      "method": "decide_identity_pair",
+      "options": {
+        "decision": "keep_apart",
+        "entity_a": "10000000-0000-0000-0000-000000000001",
+        "entity_b": "10000000-0000-0000-0000-000000000002"
+      },
+      "status": 409,
+      "typescriptMethod": "decideIdentityPair",
+      "typescriptOptions": {
+        "decision": "keep_apart",
+        "entityA": "10000000-0000-0000-0000-000000000001",
+        "entityB": "10000000-0000-0000-0000-000000000002"
+      },
+      "variant": "identity-refusal"
+    },
+    {
+      "body": {
+        "detail": {
+          "code": "already_merged",
+          "merge_ids": null,
+          "message": "malformed"
+        }
+      },
+      "error": {
+        "class": "MemoryApiError",
+        "code": null,
+        "detail": "deployment API returned a malformed identity refusal",
+        "requestId": null,
+        "retryable": null,
+        "statusCode": 409
+      },
+      "method": "decide_identity_pair",
+      "options": {
+        "decision": "keep_apart",
+        "entity_a": "10000000-0000-0000-0000-000000000001",
+        "entity_b": "10000000-0000-0000-0000-000000000002"
+      },
+      "status": 409,
+      "typescriptMethod": "decideIdentityPair",
+      "typescriptOptions": {
+        "decision": "keep_apart",
+        "entityA": "10000000-0000-0000-0000-000000000001",
+        "entityB": "10000000-0000-0000-0000-000000000002"
+      },
+      "variant": "identity-refusal"
+    },
+    {
+      "body": {
+        "detail": {
           "code": "same_entity",
           "message": "two different entities needed"
         }

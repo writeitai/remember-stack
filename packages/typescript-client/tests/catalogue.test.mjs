@@ -15,6 +15,11 @@ test('all twenty-eight definitions preserve metadata, schemas and rendering beha
   wire[0].inputSchema.properties.filename.type='number';assert.equal(memoryTools()[0].inputSchema.properties.filename.type,'string');
 });
 
+test('list_identity_merges takes the default limit only when limit is absent, as Python does',async()=>{
+  assert.deepEqual(await validateArguments({name:'list_identity_merges',arguments:{}}),{limit:50,cursor:null});
+  await assert.rejects(validateArguments({name:'list_identity_merges',arguments:{limit:null}}),error=>error instanceof ToolArgumentError&&error.error.code==='invalid_arguments');
+});
+
 test('path is refused before any body-mode ambiguity unless a host injects a resolver',async()=>{
   await assert.rejects(validateArguments({name:'ingest',arguments:{path:'/host/file',text:'note',filename:'note.md'}}),error=>error instanceof ToolArgumentError&&error.error.code==='invalid_arguments'&&error.message==='Unknown argument keys: path.');
   let invoked=false;

@@ -31,7 +31,7 @@ function main() {
     if(!help.includes('usage: remember')||!help.includes('ingest'))throw new Error('The installed CLI did not print its command help');
     const checks=`
 const client = new sdk.Client({client:{request:async()=>Response.json([])}});
-if(sdk.Client !== sdk.RememberClient || sdk.memoryTools().length!==25)throw new Error('public exports are incomplete');
+if(sdk.Client !== sdk.RememberClient || sdk.memoryTools().length!==28)throw new Error('public exports are incomplete');
 client.listOperations().then(operations=>{if(operations.length!==0)throw new Error('invalid response');client.close();});
 /** Verify filled response fields and recursive JSON typing in declarations. */
 function responseTypes({query,envelope}:{query:sdk.QueryResultDict;envelope:sdk.Envelope}):void {
