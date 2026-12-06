@@ -309,6 +309,7 @@ EXPECTED_INDEXES: Final = (
     "ix_relevidence_claim",
     "ix_resdec_entity",
     "ix_resdec_entity_live",
+    "ix_resdec_explicit",
     "ix_resdec_live",
     "ix_resdec_mention",
     "ix_review_pending",

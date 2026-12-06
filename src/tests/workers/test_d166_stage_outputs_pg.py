@@ -63,7 +63,7 @@ from rememberstack.workers import HandlerRegistry
 from rememberstack.workers import UploadIngestor
 from rememberstack.workers import Worker
 from tests.database_reset import reset_database
-from tests.t4_test_doubles import match_first_t4_candidate
+from tests.t4_test_doubles import matching_systemone
 from tests.workers.e3_test_doubles import same_fact_application_answer
 
 _ROOT = Path(__file__).resolve().parents[3]
@@ -171,8 +171,6 @@ def _route(prompt: str, type_name: str) -> dict[str, object]:
     """Serve the canned payloads, the prompt engine's answer and a T4 match."""
     if type_name == "PromptFactDecision":
         return same_fact_application_answer(prompt=prompt)
-    if type_name == "T4Selection":
-        return match_first_t4_candidate(prompt, type_name)
     return _PAYLOADS[type_name]
 
 
@@ -203,6 +201,7 @@ def _run_fixture(engine: Engine, root: Path) -> tuple[dict[str, Any], list[str]]
         model_provider_settings=OpenRouterSettings(api_key="unused"),
         work_ledger_settings=settings,
         conversion_routes={"text/markdown": MarkdownPassthroughConverter()},
+        recognition_systemone=matching_systemone(),
     )
     registry = HandlerRegistry()
     for stage in _ORDER:

@@ -357,10 +357,14 @@ from rememberstack.model.relations import ObservationAssertion
 from rememberstack.model.relations import ObservationCandidate
 from rememberstack.model.relations import RelationCandidate
 from rememberstack.model.relations import ResolvedEntity
+from rememberstack.model.resolution import RecognitionCoordinate
+from rememberstack.model.resolution import RecognitionJevRefusedError
+from rememberstack.model.resolution import RecognitionJevUnavailableError
 from rememberstack.model.resolution import ResolutionCandidate
 from rememberstack.model.resolution import ResolutionThresholds
 from rememberstack.model.resolution import ResolverConfig
-from rememberstack.model.resolution import T4Selection
+from rememberstack.model.resolution import T4_MATCH_ACCEPT_PLACEHOLDER
+from rememberstack.model.resolution import T4_RELEASE
 from rememberstack.model.retrieval_spikes import RETRIEVAL_SPIKE_NAMES
 from rememberstack.model.retrieval_spikes import RetrievalSpikeMeasurement
 from rememberstack.model.retrieval_spikes import RetrievalSpikeName
@@ -617,10 +621,14 @@ __all__ = (
     "RepresentationRecord",
     "RenderedConsumptionSkill",
     "ResolutionCandidate",
+    "RecognitionCoordinate",
+    "RecognitionJevRefusedError",
+    "RecognitionJevUnavailableError",
     "ResolutionThresholds",
+    "T4_MATCH_ACCEPT_PLACEHOLDER",
+    "T4_RELEASE",
     "ResolvedEntity",
     "ResolverConfig",
-    "T4Selection",
     "RETRIEVAL_SPIKE_NAMES",
     "RetrievalSpikeMeasurement",
     "RetrievalSpikeName",

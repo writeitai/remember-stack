@@ -609,8 +609,9 @@ def test_a_deployment_without_a_routable_jev_release_refuses_to_build(
     overrides: dict[str, object],
     message: str,
 ) -> None:
-    """D166 §4.1, §7.3, §13: whatever the facts layer says, the profile
-    refuses when identity could not ask Jev, instead of failing its slots."""
+    """D166 §4.1, §7.3, §13 and D167 §3.2: whatever the facts layer says, the
+    profile refuses when identity or recognition could not ask Jev, instead of
+    failing its slots."""
     from rememberstack.adapters.typesafe import ConfigurationError
 
     monkeypatch.setenv("REMEMBERSTACK_FACT_ADJUDICATION_ENGINE", engine)
@@ -644,6 +645,39 @@ def test_the_direct_route_with_its_key_builds_and_maps_the_release(
     convergence = profile.identity_convergence()
     convergence._systemone.close()  # type: ignore[attr-defined]  # noqa: SLF001
     assert convergence._wire_model == "jev-1.14.0"  # noqa: SLF001
+
+
+@pytest.mark.parametrize("engine", ("prompt", "jev"))
+@pytest.mark.parametrize(
+    ("route", "wire_model"),
+    (("openrouter", "typesafe/jev-1.14"), ("typesafe", "jev-1.14.0")),
+)
+def test_recognition_asks_the_primary_jev_route_whatever_the_fact_engine(
+    monkeypatch: pytest.MonkeyPatch, engine: str, route: str, wire_model: str
+) -> None:
+    """D167 §3.2: T4 is one Jev Choice on the primary client under the pinned
+    release's wire id, and readiness reports the recognition bindings."""
+    from rememberstack.adapters.typesafe import TypeSafeSystemOneClient
+    from rememberstack.model import PipelineStage
+    from rememberstack.model import T4_MATCH_ACCEPT_PLACEHOLDER
+    from rememberstack.spine import RESOLVER_VERSION
+
+    monkeypatch.setenv("REMEMBERSTACK_FACT_ADJUDICATION_ENGINE", engine)
+    monkeypatch.setenv("REMEMBERSTACK_TYPESAFE_BACKUP", "none")
+    monkeypatch.setenv("REMEMBERSTACK_TYPESAFE_ROUTE", route)
+    monkeypatch.setenv("REMEMBERSTACK_TYPESAFE_API_KEY", "direct-key")
+    profile = _bare_profile()
+    handler = profile._handler(stage=PipelineStage.NORMALIZE_RELATIONS)  # noqa: SLF001
+    resolver = handler._resolver  # type: ignore[attr-defined]  # noqa: SLF001
+    client = resolver._systemone  # noqa: SLF001
+    assert type(client) is TypeSafeSystemOneClient
+    client.close()
+    assert resolver._wire_model == wire_model  # noqa: SLF001
+    bindings = profile._model_bindings()  # noqa: SLF001
+    assert bindings["entity_resolution"] == "jev-1.14"
+    assert bindings["resolver_version"] == RESOLVER_VERSION
+    assert bindings["t4_match_accept"] == str(T4_MATCH_ACCEPT_PLACEHOLDER)
+    assert bindings.get("systemone_route") == (None if route == "typesafe" else route)
 
 
 class _VerifiedRoute:

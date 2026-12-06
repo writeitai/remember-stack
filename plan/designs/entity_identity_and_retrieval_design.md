@@ -392,7 +392,9 @@ mention without profile evidence would mint again. Why they must stay: they
 are the only bounded record of which documents mention an entity, and D166
 uses that count to recognize hubs.
 
-**One derivation, three writers.** Rows are written by the
+**One derivation, three writers.** The merge rule below lives in one SQL
+function, `upsert_document_entity_binding(…)`, which the trigger and both
+rebuilds call, so the conflict rules exist once. Rows are written by the
 `maintain_document_entity_binding()` trigger after each `resolution_decisions`
 insert, by the live-lineage rebuild that runs inside a version removal's
 transaction, from the reconcile worker afterwards and when an archived lineage
@@ -582,12 +584,13 @@ as `jev-latest`, because the threshold is calibrated against one release. The
 resolver configuration stores the release in route-independent form,
 `t4_release = "jev-1.14"`, as part of the resolver generation's registered
 `tier_config`; switching `REMEMBERSTACK_TYPESAFE_ROUTE` therefore never changes
-the resolver definition. The resolver passes that release through
-`SystemOnePort.evaluate(model=…)` and stays route-agnostic. The System One
-adapter, which knows its route, sends that route's wire ID for it (for Jev
-1.14, `jev-1.14.0` on the direct TypeSafe route and `typesafe/jev-1.14` on
-OpenRouter; neither provider documents a requestable dated ID). The mapping is
-the one `TypeSafeSystemOneClient` keeps for D166's identity job, whose own pin
+the resolver definition. The resolver stays route-agnostic: the composition
+root, which knows the route, maps the release once to that route's wire ID
+with `jev_wire_model_id` and passes the wire ID to the resolver, which sends it
+through `SystemOnePort.evaluate(model=…)` (for Jev 1.14, `jev-1.14.0` on the
+direct TypeSafe route and `typesafe/jev-1.14` on OpenRouter; neither provider
+documents a requestable dated ID). The mapping is the one D166's identity job
+uses, whose own pin
 (`IdentityConvergenceSettings.jev_release`) defaults to the same `jev-1.14`, so
 one release answers both identity decisions; a release the mapping does not
 know refuses the profile at build. Recognition keeps its release in the
@@ -618,16 +621,22 @@ for the `jev` fact engine, because only fact adjudication uses them. The
 `normalize_relations` handler constructs its own primary
 `TypeSafeSystemOneClient` from those checked settings (never the backup
 wrapper), as the identity job does; the route's API key is checked when the
-client is constructed.
+client is constructed. `SelfHostProfile` takes one optional
+`recognition_systemone` port that replaces that client when given; it exists
+so composed-profile tests and hosts can supply a recorded Jev, and production
+composition never passes it. The generative small-model seat
+(`REMEMBERSTACK_OBS_SMALL_MODEL`, `ObservationSettings`) is removed with T4's
+prompt: recognition no longer has a configurable model.
 
 **Validation.** The answer is valid only when all of these hold, the same
 checks as D166's identity question
 ([§7.2](periodic_identity_convergence_design.md#72-question)): the chosen
 option is one of the supplied options; the distribution names exactly the
 supplied options, no more and no fewer; every probability is finite and in
-[0, 1]; the probabilities sum to one within a small tolerance (starting
-1e-6); and the chosen option has the largest probability within that
-tolerance. Anything else is an invalid provider response: a visible,
+[0, 1]; the probabilities sum to one within D166's
+`PROBABILITY_SUM_TOLERANCE` (1e-3); and the chosen option has the largest
+probability (within 1e-9). Recognition reuses D166's tolerance rather than a
+stricter one of its own, so one Jev answer shape is valid for both questions. Anything else is an invalid provider response: a visible,
 retryable worker failure, never a silent mint or match.
 
 **Failures.** A failed T4 call never becomes a mint or a match. The resolver
@@ -935,6 +944,16 @@ backoff and attempt budget; it is not hidden by an automatic SQL requeue or a
 serial worker requirement. The resolver generation changes to record the new
 policy. Extraction, chunk/vector reuse keys and the normalizer output generation
 are unchanged; accepted old decisions are not rewritten or automatically rerun.
+
+Under D167 the D151 proofs keep their properties but not their fixtures: a
+candidate without profile evidence now mints in the first transaction, so a
+contention proof that needs inference seeds its candidate with a profile, and a
+proof that needs a live document anchor writes its claims on a live version.
+The resolver test module is rewritten on that basis; the properties it pins
+(no lock held across the Jev call, completed matches surviving peer anchors,
+candidate and profile changes, a membership change re-asking a new-entity
+decision, bounded exhaustion, merge-following, retired targets and source
+removal) are D151's.
 
 ### 3.3.3 T3 outcome diagnostics
 
@@ -1394,7 +1413,7 @@ Minimum rows:
 | T4 decision rule | `p = probabilities[choice]`; `match` only for a selectable candidate with `p ≥ ResolutionThresholds.t4_match_accept` (starting 0.90); `p` is stored as the decision confidence; otherwise mint with `t4_new` or `t4_unsure`; no tie rule, no generative fallback |
 | names-only rule | when no candidate has a non-empty profile description or salient fact, mint with `mint_names_only`; no T3 embedding and no System One call |
 | composition | profile build validates the primary System One route (route, ZDR, OpenRouter settings; no backup) whichever fact engine is selected and refuses to build on failure; the `normalize_relations` handler constructs a primary `TypeSafeSystemOneClient` from the checked settings, never the backup wrapper; the API key is checked at client construction |
-| T4 model | route-independent `t4_release` (starting `jev-1.14`, the same pinned release as D166's identity job) in `resolver_versions.tier_config`; the resolver passes it through `SystemOnePort`; the adapter maps it with `TypeSafeSystemOneClient.wire_model_id` (shared with D166) to `jev-X.Y.0` (direct) or `typesafe/jev-X.Y` (OpenRouter); never an alias; the served model ID is recorded in every T4 decision; readiness `entity_resolution` reports the release, with `resolver_version` and `t4_match_accept`, and `systemone_route` (when not `typesafe`) is emitted whichever fact engine is selected, while `systemone_backup*` describes fact adjudication only |
+| T4 model | route-independent `t4_release` (starting `jev-1.14`, the same pinned release as D166's identity job) in `resolver_versions.tier_config`; the composition root maps it with `jev_wire_model_id` (shared with D166) to `jev-X.Y.0` (direct) or `typesafe/jev-X.Y` (OpenRouter); never an alias; the served model ID is recorded in every T4 decision; readiness `entity_resolution` reports the release, with `resolver_version` and `t4_match_accept`, and `systemone_route` (when not `typesafe`) is emitted whichever fact engine is selected, while `systemone_backup*` describes fact adjudication only |
 | T4 failures | the resolver uses the primary `TypeSafeSystemOneClient` only, never the `openai_decisions` backup; `ProviderAccountingError` is non-retryable; `ProviderInvalidResponseError` is a retryable invalid answer; any other `ProviderCallError` is classified in D166's order, `jev_model_unknown` then `jev_unavailable`: an unknown model or any other outage raises a typed `ProviderCallError` subclass that `_dependency_unavailable` recognizes (dependency backoff), a 400/413/422 refusal that is not an unknown model raises a typed non-retryable `ProviderCallError` subclass with code `recognition_jev_refused` (DLQ, replayable); no failure mints, matches or falls back to a generative call |
 | retry idempotency | `resolve` takes an optional recognition coordinate (normalizer generation, output coordinate, `normalized_at`); with it, `mention_id` = UUIDv5 over deployment, claim, generation and coordinate, and every attempt looks up a live decision for that id with `decided_at >= normalized_at` (partition-pruned) in its first lemma-locked transaction, before any provider-free commit, returning it with no provider call; a paid path repeats the lookup in its commit transaction; both transactions run at `READ COMMITTED` and look up only after the lemma lock is granted; without a coordinate, `uuid4` and no lookup (§3.3.4) |
 | provider-free decisions | `document_replay`, `mint_no_candidates` and `mint_names_only` commit in the first lemma-locked transaction; only T3/T4 use the unlocked two-transaction path |

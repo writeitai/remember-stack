@@ -4019,7 +4019,7 @@ _REQUEST_ERROR_CODES = text(
 )
 """Remaining requests per stable error code (§10 ``error_codes``)."""
 
-_CLOSURE_MEMBERS_SQL = """
+CLOSURE_MEMBERS_SQL = """
     members(root_id, entity_id, path) AS (   -- each root's closure
       SELECT root_id, root_id, ARRAY[root_id]
       FROM ({roots}) AS roots(root_id)
@@ -4075,7 +4075,7 @@ _CURRENT_GUARD_REFUSALS_SQL = (
         AND v.question_version = :question_version
         AND v.state_fingerprint = :state_fingerprint
     ),"""
-    + _CLOSURE_MEMBERS_SQL.format(
+    + CLOSURE_MEMBERS_SQL.format(
         roots="SELECT entity_id_low FROM refused UNION SELECT entity_id_high FROM refused"
     )
     + """
@@ -4110,7 +4110,7 @@ _OUTCOME_COUNTS = text(
       FROM identity_pair_verdicts
       WHERE deployment_id = :deployment_id AND outcome = 'would_merge'
     ),"""
-    + _CLOSURE_MEMBERS_SQL.format(
+    + CLOSURE_MEMBERS_SQL.format(
         roots="SELECT entity_id_low FROM would UNION SELECT entity_id_high FROM would"
     )
     + """

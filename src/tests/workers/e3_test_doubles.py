@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from datetime import datetime
+from datetime import UTC
 import json
 from typing import Any
 from uuid import UUID
@@ -14,6 +16,7 @@ from rememberstack.model import EntityRef
 from rememberstack.model import ProviderCallUsage
 from rememberstack.model import ResolvedEntity
 from rememberstack.model.relations import NormalizationResponse
+from rememberstack.spine.fact_applications import PublishedNormalization
 from rememberstack.workers.e3 import E3Settings
 from rememberstack.workers.e3 import NormalizeRelationsHandler
 
@@ -55,9 +58,10 @@ class RecordingResolver:
         claim: ClaimForNormalization,
         meter: object = None,
         call_key: str = "resolve",
+        coordinate: object = None,
     ) -> ResolvedEntity:
         """Record the reference and return a synthetic entity id."""
-        del deployment_id, claim, meter, call_key
+        del deployment_id, claim, meter, call_key, coordinate
         self.calls.append(reference)
         entity_id = self.identities.get(reference.name, uuid4())
         resolved = ResolvedEntity(
@@ -123,23 +127,23 @@ class RecordingApplications:
 
     def __init__(self) -> None:
         """Start with no published answer or staged assertions."""
-        self.published: tuple[NormalizationResponse, tuple[Any, ...]] | None = None
+        self.published: PublishedNormalization | None = None
         self.staged: list[dict[str, Any]] = []
 
-    def normalization(
-        self, **kwargs: Any
-    ) -> tuple[NormalizationResponse, tuple[Any, ...]] | None:
+    def normalization(self, **kwargs: Any) -> PublishedNormalization | None:
         """Return the already frozen answer on retry."""
         del kwargs
         return self.published
 
     def publish_normalization(
         self, *, output: NormalizationResponse, accepted: tuple[Any, ...], **kwargs: Any
-    ) -> tuple[NormalizationResponse, tuple[Any, ...]]:
+    ) -> PublishedNormalization:
         """Retain the original answer and accepted ordinals."""
         del kwargs
         if self.published is None:
-            self.published = (output, accepted)
+            self.published = PublishedNormalization(
+                response=output, accepted=accepted, normalized_at=datetime.now(UTC)
+            )
         return self.published
 
     def stage(self, **kwargs: Any) -> None:

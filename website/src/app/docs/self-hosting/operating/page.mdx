@@ -107,8 +107,8 @@ the review items an undone merge raised).
 ### The engine checks the route at start
 
 Every engine process (`setup`, the API, the workers and `remember ops
-converge-identities`) checks when it starts that identity convergence could
-ask Jev, whichever fact engine is selected and whether or not the facts layer
+converge-identities`) checks when it starts that entity recognition and
+identity convergence could ask Jev, whichever fact engine is selected and whether or not the facts layer
 is on, because the facts layer can be switched on later. If the check fails,
 the process refuses to start: with Docker Compose, `setup` exits with an
 error that names the setting, and the API and workers do not start. It
@@ -270,6 +270,14 @@ including an upstream `invalid_embedding_input` wrapped in HTTP 502.
 These checks also cover error-only HTTP 200 responses. Malformed vector batches
 use the stage's retry budget.
 `last_error` includes the chunk ID, the rendered input hash and the binding.
+
+Entity recognition's Jev calls in `normalize_relations` fail in one of two
+ways, and neither creates an entity. A route that is down, rate limited or
+does not serve the pinned release (`last_error` starting with
+`recognition_jev_unavailable` or `recognition_jev_model_unknown`) is a
+dependency outage: the claim's item uses the longer delay above. Jev refusing
+the request's content (HTTP 400, 413 or 422, `recognition_jev_refused`) sends
+the item straight to the dead letters; replay it once the cause is fixed.
 
 A dead-lettered item stays where it is. Its version is not ready, and the
 work after it in the pipeline waits. Nothing retries it on its own.

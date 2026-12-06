@@ -114,8 +114,7 @@ def test_overflow_still_stages_the_assertion() -> None:
     facts = _run(payload=payload, resolver=RecordingResolver())
     published = facts.applications.published
     assert published is not None
-    frozen, accepted = published
-    assert accepted == (("observation", 0),)
-    assert len(frozen.observations[0].context_refs) == 6
+    assert published.accepted == (("observation", 0),)
+    assert len(published.response.observations[0].context_refs) == 6
     bindings = facts.applications.staged[0]["context_bindings"]
     assert [ordinal for ordinal, _entity, _decision in bindings] == [0, 1, 2, 3]

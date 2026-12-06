@@ -81,7 +81,8 @@ from rememberstack.workers import Worker
 from tests.database_reset import reset_database
 from tests.surfaces.lineage_seed import seed_entity_mention
 from tests.surfaces.lineage_seed import seed_live_document_lineage
-from tests.t4_test_doubles import match_first_t4_candidate
+from tests.t4_test_doubles import matching_systemone
+from tests.t4_test_doubles import T4_WIRE_MODEL
 from tests.workers.e3_test_doubles import same_fact_application_answer
 
 _ROOT = Path(__file__).resolve().parents[3]
@@ -154,8 +155,6 @@ def _provider_response(prompt: str, type_name: str) -> dict[str, object]:
             "supporting_claims": [incoming["claim"]],
         }
         return answer
-    if type_name == "T4Selection":
-        return match_first_t4_candidate(prompt, type_name)
     return _PAYLOADS[type_name]
 
 
@@ -313,7 +312,8 @@ class _ApiRig:
                     model_provider=self.provider,
                     config=ResolverConfig(resolver_version=RESOLVER_VERSION),
                     embedding_model="qwen/qwen3-embedding-8b",
-                    small_model="openai/gpt-5.6-luna",
+                    systemone=matching_systemone(),
+                    wire_model=T4_WIRE_MODEL,
                 ),
                 facts=facts,
                 observation_adjudicator=obs_adjudicator,

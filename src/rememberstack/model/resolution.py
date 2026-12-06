@@ -1,25 +1,41 @@
-"""ER cascade values (D17/D95/D100): candidates, bands, and binary T4.
+"""ER cascade values (D17/D95/D167): candidates, thresholds and recognition errors.
 
 Block-loose / decide-tight: T0/T1/T2 generate candidates and never accept;
-T3 may accept one profiled candidate and T4 decides the residue. One global
-threshold set is golden-set measured and versioned in `resolver_versions` —
-never committed as an unmeasured constant.
+T3 may accept one profiled candidate and one Jev T4 Choice decides the
+residue. One global threshold set is golden-set measured and versioned in
+`resolver_versions` — never committed as an unmeasured constant.
 """
 
+from datetime import datetime
 from typing import Annotated
-from typing import Literal
-from typing import Self
+from typing import Final
 from uuid import UUID
 
 from pydantic import BaseModel
 from pydantic import ConfigDict
-from pydantic import create_model
 from pydantic import Field
-from pydantic import field_validator
-from pydantic import model_validator
+
+from rememberstack.model.model_provider import ProviderCallError
+from rememberstack.model.model_provider import ProviderCallUsage
 
 _NonEmpty = Annotated[str, Field(min_length=1)]
 _Unit = Annotated[float, Field(ge=-1.0, le=1.0)]
+_Probability = Annotated[float, Field(ge=0.0, le=1.0)]
+
+T4_MATCH_ACCEPT_PLACEHOLDER: Final = 0.90
+"""PLACEHOLDER until the WP-R.1 calibration record: the design's starting value.
+
+D167 forbids setting the threshold by hand; the calibrated value replaces this
+constant (and the resolver generation) before the recognition cut merges.
+"""
+
+T4_RELEASE: Final = "jev-1.14"
+"""The route-independent Jev release recognition's T4 is calibrated against.
+
+The same release D166's identity job pins by default; the adapter maps it to
+its route's wire id. Changing it is a new resolver generation and a new
+calibration (identity design §3.2).
+"""
 
 
 class ResolutionCandidate(BaseModel):
@@ -36,20 +52,28 @@ class ResolutionCandidate(BaseModel):
     profile_summary: str | None = None
     salient_facts: tuple[str, ...] = ()
 
+    @property
+    def has_profile_evidence(self) -> bool:
+        """A non-empty profile description or at least one salient fact (§3.1)."""
+        return bool((self.profile_summary or "").strip()) or bool(self.salient_facts)
+
 
 class ResolutionThresholds(BaseModel):
-    """The global decision bands (starting points to measure, D22/D96).
+    """The global decision bands (starting points to measure, D22/D96/D167).
 
-    T3 cosine >= accept may match a sole candidate. Production resolution
-    sends every other score to T4; the reject band remains part of the
-    registry-free golden-pair evaluator so regressions retain deciding-tier
-    attribution. Blocking remains a recall ceiling, never a verdict.
+    T3 cosine >= ``t3_accept`` may match a sole candidate with a current
+    profile. T4 commits a match only when Jev chooses a selectable candidate
+    with probability >= ``t4_match_accept``; every other answer mints.
+    Recognition never rejects on a low cosine: ``t3_reject`` is only the query
+    surface's candidate floor. Blocking remains a recall ceiling, never a
+    verdict.
     """
 
     model_config = ConfigDict(frozen=True, extra="forbid")
 
     t3_accept: _Unit = 0.88
     t3_reject: _Unit = 0.60
+    t4_match_accept: _Probability = T4_MATCH_ACCEPT_PLACEHOLDER
 
 
 class ResolverConfig(BaseModel):
@@ -61,53 +85,57 @@ class ResolverConfig(BaseModel):
     trigram_floor: Annotated[float, Field(ge=0.0, le=1.0)] = 0.3
     blocking_limit: Annotated[int, Field(ge=1)] = 10
     thresholds: ResolutionThresholds = ResolutionThresholds()
+    t4_release: _NonEmpty = T4_RELEASE
 
 
-class T4Selection(BaseModel):
-    """One binary T4 choice over a supplied candidate snapshot (D100)."""
+class RecognitionCoordinate(BaseModel):
+    """Where one recognized reference sits in a published normalization (§3.3.4).
+
+    With it the resolver derives a deterministic mention id and returns an
+    already-committed decision for the same reference instead of recognizing
+    it twice. ``normalized_at`` is the ``created_at`` of the claim's
+    ``normalization_outputs`` row, which bounds the lookup's partitions.
+    """
 
     model_config = ConfigDict(frozen=True, extra="forbid")
 
-    decision: Literal["match", "new"]
-    candidate_id: UUID | None = None
-    confidence: Annotated[float, Field(ge=0.0, le=1.0)]
-    rationale: str | None = None
-
-    @model_validator(mode="after")
-    def candidate_matches_decision(self) -> Self:
-        """Require an id for match and forbid one for new."""
-        if self.decision == "match" and self.candidate_id is None:
-            raise ValueError("match requires candidate_id")
-        if self.decision == "new" and self.candidate_id is not None:
-            raise ValueError("new forbids candidate_id")
-        return self
+    normalizer_version: _NonEmpty
+    output_coordinate: _NonEmpty
+    normalized_at: datetime
 
 
-def t4_selection_for_candidates(
-    *, candidate_ids: tuple[UUID, ...]
-) -> type[T4Selection]:
-    """Constrain both provider JSON schema and local parsing to this snapshot."""
-    allowed = frozenset(candidate_ids)
+class RecognitionJevUnavailableError(ProviderCallError):
+    """Recognition's Jev route is out, or does not serve the pinned release.
 
-    def supplied_candidate(cls: type[T4Selection], value: UUID | None) -> UUID | None:
-        """Reject invented matches even if a provider ignores its closed schema."""
-        if value is not None and value not in allowed:
-            raise ValueError("T4 selected candidate_id outside the supplied snapshot")
-        return value
+    The normalize work item takes dependency backoff and keeps its claim and
+    normalization output; ``code`` is D166's ``jev_model_unknown`` or
+    ``jev_unavailable`` vocabulary.
+    """
 
-    return create_model(
-        "T4Selection",
-        __base__=T4Selection,
-        __validators__={
-            "supplied_candidate": field_validator("candidate_id")(supplied_candidate)
-        },
-        candidate_id=(
-            UUID | None,
-            Field(
-                default=None,
-                json_schema_extra={
-                    "enum": [*(str(value) for value in candidate_ids), None]
-                },
-            ),
-        ),
-    )
+    def __init__(
+        self,
+        message: str,
+        *,
+        code: str,
+        usage: ProviderCallUsage | None,
+        status_code: int | None,
+    ) -> None:
+        """Keep the original call's usage and HTTP status."""
+        super().__init__(message, usage=usage, status_code=status_code)
+        self.code = code
+
+
+class RecognitionJevRefusedError(ProviderCallError):
+    """Jev refused this recognition request's content (400/413/422).
+
+    Non-retryable: the normalize work item fails visibly to the DLQ and is
+    replayable once the cause is fixed. Never turned into a mint.
+    """
+
+    code: Final = "recognition_jev_refused"
+
+    def __init__(
+        self, message: str, *, usage: ProviderCallUsage | None, status_code: int | None
+    ) -> None:
+        """Keep the original call's usage and HTTP status."""
+        super().__init__(message, usage=usage, status_code=status_code)

@@ -86,3 +86,46 @@ def identity_answer(
             "probabilities": probabilities,
         }
     }
+
+
+def recognition_answer(
+    *, choice: str, probabilities: Mapping[str, float]
+) -> dict[str, Any]:
+    """The answers mapping of one recognition T4 Choice question (D167 §3.2)."""
+    return {
+        "recognition": {
+            "type": "choice",
+            "choice": choice,
+            "confidence": probabilities[choice],
+            "probabilities": dict(probabilities),
+        }
+    }
+
+
+def recognition_options(state: Mapping[str, Any]) -> tuple[str, ...]:
+    """The options a recognition state offers: selectable handles, NEW, UNSURE."""
+    selectable = tuple(
+        str(candidate["handle"])
+        for candidate in state["candidates"]
+        if candidate["selectable"]
+    )
+    return (*selectable, "NEW", "UNSURE")
+
+
+def recognition_choice(
+    state: Mapping[str, Any], *, choice: str | None = None, probability: float = 0.95
+) -> dict[str, Any]:
+    """Choose ``choice`` (default: the first option) with ``probability``.
+
+    The remaining mass is spread evenly over the other options, so the answer
+    is always a valid distribution whose argmax is the choice.
+    """
+    options = recognition_options(state)
+    chosen = options[0] if choice is None else choice
+    rest = (1.0 - probability) / (len(options) - 1)
+    return recognition_answer(
+        choice=chosen,
+        probabilities={
+            option: probability if option == chosen else rest for option in options
+        },
+    )

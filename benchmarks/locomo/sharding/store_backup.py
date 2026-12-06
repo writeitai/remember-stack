@@ -43,7 +43,6 @@ DEFAULT_LOCK_FILE = Path("/var/lock/rememberstack-locomo-shard.lock")
 
 MODEL_BINDING_ENVIRONMENT = {
     "claim_extraction": "REMEMBERSTACK_E2_EXTRACT_MODEL",
-    "entity_resolution": "REMEMBERSTACK_OBS_SMALL_MODEL",
     "fact_adjudication": "REMEMBERSTACK_FACT_MODEL",
     "openrouter_embedding_provider": "REMEMBERSTACK_OPENROUTER_EMBEDDING_PROVIDER",
     "openrouter_embedding_provider_order": (
@@ -73,6 +72,11 @@ MODEL_BINDING_ENVIRONMENT = {
     "systemone_backup_long_context_multiplier": "REMEMBERSTACK_OPENAI_DECISIONS_LONG_CONTEXT_MULTIPLIER",
     "systemone_backup_pricing_multiplier": "REMEMBERSTACK_OPENAI_DECISIONS_PRICING_MULTIPLIER",
 }
+#: Bindings the engine revision pins in code (D167 recognition); the restore
+#: runs the saved image revision, so no environment variable replays them.
+CODE_PINNED_BINDINGS = frozenset(
+    {"entity_resolution", "resolver_version", "t4_match_accept"}
+)
 #: Restored from the optional ``systemone_route`` binding (absent = ``typesafe``).
 SYSTEMONE_ROUTE_VARIABLE = "REMEMBERSTACK_TYPESAFE_ROUTE"
 UNSET_MODEL_BINDINGS = {

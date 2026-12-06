@@ -115,7 +115,7 @@ def test_fresh_head_bootstrap_commits_exact_deployment_and_manifest(
             )
         } == deployment_input.model_dump()
         assert deployment["status"] == "active"
-        assert deployment["document_binding_generation"] == "document-t0-v1"
+        assert deployment["document_binding_generation"] == "document-t0-v2"
         assert isinstance(deployment["created_at"], datetime)
         assert deployment["created_at"] == deployment["updated_at"]
         _assert_live_manifest(connection=connection, deployment_id=_DEPLOYMENT_ID)

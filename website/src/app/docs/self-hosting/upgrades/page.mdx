@@ -30,7 +30,13 @@ The `setup` service runs before the API and workers every time you run
 
 1. applies every database migration the new release brings
    (`alembic upgrade head`);
-2. checks that the deployment id, slug and name still match the database;
+2. checks that the deployment id, slug and name still match the database,
+   and brings the deployment's document-local name bindings to the current
+   contract (`document_binding_generation` `document-t0-v2`). An existing
+   deployment's reviewer-confirmed bindings are carried over; within a
+   document, only names decided by the current recognition are reused. If
+   this step fails, `setup` logs `document_binding_rebuild_failed`, the rest
+   of the engine runs without that reuse, and the next `setup` retries;
 3. installs any assured operations and example saved queries the release adds;
 4. checks that the embedding model still matches the stored vectors, then
    re-publishes the search channels, rebuilding entity profile vectors
@@ -41,8 +47,9 @@ The `setup` service runs before the API and workers every time you run
    settings generation changed, queues every entity for one check
    ([settings generations](/docs/self-hosting/operating#settings-generations)).
 
-Like the API and the workers, `setup` refuses to start when identity
-convergence could not reach Jev through the deployment's System One route,
+Like the API and the workers, `setup` refuses to start when entity
+recognition or identity convergence could not reach Jev through the
+deployment's System One route,
 whatever the fact engine
 ([the checks](/docs/self-hosting/operating#the-engine-checks-the-route-at-start)).
 

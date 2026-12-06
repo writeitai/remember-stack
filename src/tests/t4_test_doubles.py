@@ -1,25 +1,27 @@
-"""Small deterministic helpers for binary T4 integration tests."""
+"""Deterministic Jev recognition doubles for T4 integration tests (D167)."""
 
-import json
+from collections.abc import Mapping
+from typing import Any
 
+from rememberstack.adapters.testing.systemone import recognition_choice
+from rememberstack.adapters.testing.systemone import RecordingSystemOne
 
-def t4_candidates(prompt: str) -> list[dict[str, object]]:
-    """Decode the deterministic candidate JSON embedded in a T4 prompt."""
-    payload = prompt.split("CANDIDATES IN RELEVANCE ORDER:\n", 1)[1].split(
-        "\n\nChoose exactly one result:", 1
-    )[0]
-    value = json.loads(payload)
-    assert isinstance(value, list)
-    return value
+T4_WIRE_MODEL = "typesafe/jev-1.14"
+"""The wire id tests pass for the pinned recognition release."""
 
 
-def match_first_t4_candidate(prompt: str, type_name: str) -> dict[str, object]:
-    """Return a valid match selecting the first supplied T4 candidate."""
-    if type_name != "T4Selection":
-        raise AssertionError(f"unexpected generate call: {type_name}")
-    candidate = t4_candidates(prompt)[0]
-    return {
-        "decision": "match",
-        "candidate_id": candidate["candidate_id"],
-        "confidence": 0.9,
-    }
+def match_first_t4_candidate(state: Mapping[str, Any]) -> dict[str, Any]:
+    """Choose the first selectable candidate (or NEW when none) confidently."""
+    return recognition_choice(state)
+
+
+def matching_systemone() -> RecordingSystemOne:
+    """A recognition double that confidently matches the first selectable candidate."""
+    return RecordingSystemOne(script=match_first_t4_candidate)
+
+
+def unsure_systemone() -> RecordingSystemOne:
+    """A recognition double that always answers UNSURE (every reference mints)."""
+    return RecordingSystemOne(
+        script=lambda state: recognition_choice(state, choice="UNSURE")
+    )

@@ -105,7 +105,8 @@ from rememberstack.workers.p1 import P1_EMBED_CLAIMS_VERSION
 from rememberstack.workers.reconcile import RECONCILE_CLAIMS_VERSION
 from rememberstack.workers.reconcile import RECONCILE_VERSION
 from tests.database_reset import reset_database
-from tests.t4_test_doubles import match_first_t4_candidate
+from tests.t4_test_doubles import matching_systemone
+from tests.t4_test_doubles import T4_WIRE_MODEL
 from tests.workers.e3_test_doubles import same_fact_application_answer
 
 _ROOT = Path(__file__).resolve().parents[3]
@@ -196,8 +197,6 @@ def _route(prompt: str, type_name: str) -> dict[str, object]:
     if type_name == "PromptFactDecision":
         # Every fixture relation is the same fact: join the first candidate.
         return {"target": "F1", "confidence": 0.9, "rationale": "Same fact."}
-    if type_name == "T4Selection":
-        return match_first_t4_candidate(prompt, type_name)
     raise AssertionError(f"unexpected response type {type_name}")
 
 
@@ -396,7 +395,8 @@ class _LayerRig:
                     model_provider=self.provider,
                     config=ResolverConfig(resolver_version=RESOLVER_VERSION),
                     embedding_model="qwen/qwen3-embedding-8b",
-                    small_model="openai/gpt-5.6-luna",
+                    systemone=matching_systemone(),
+                    wire_model=T4_WIRE_MODEL,
                 ),
                 facts=FactCatalog(engine=engine),
                 observation_adjudicator=adjudicator,

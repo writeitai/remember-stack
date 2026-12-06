@@ -65,7 +65,8 @@ from rememberstack.workers import StructureHandler
 from rememberstack.workers import UploadIngestor
 from rememberstack.workers import Worker
 from tests.database_reset import reset_database
-from tests.t4_test_doubles import match_first_t4_candidate
+from tests.t4_test_doubles import matching_systemone
+from tests.t4_test_doubles import T4_WIRE_MODEL
 from tests.workers.e3_test_doubles import same_fact_application_answer
 
 _ROOT = Path(__file__).resolve().parents[3]
@@ -204,13 +205,11 @@ class _E3Rig:
         self.normalization_payload: dict[str, object] = _NORMALIZATION_PAYLOAD
 
         def route(prompt: str, type_name: str) -> dict[str, object]:
-            """Serve canned chain payloads and a dynamic T4 candidate id."""
+            """Serve canned chain payloads."""
             if type_name == "NormalizationResponse":
                 return self.normalization_payload
             if type_name == "PromptFactDecision":
                 return same_fact_application_answer(prompt=prompt)
-            if type_name == "T4Selection":
-                return match_first_t4_candidate(prompt, type_name)
             return payloads[type_name]
 
         self.provider = FakeModelProvider(generate_router=route)
@@ -247,7 +246,8 @@ class _E3Rig:
                 model_provider=self.provider,
                 config=ResolverConfig(resolver_version=RESOLVER_VERSION),
                 embedding_model="qwen/qwen3-embedding-8b",
-                small_model="openai/gpt-5.6-luna",
+                systemone=matching_systemone(),
+                wire_model=T4_WIRE_MODEL,
             ),
             facts=FactCatalog(engine=engine),
             observation_adjudicator=FactAdjudicator(

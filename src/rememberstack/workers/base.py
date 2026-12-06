@@ -42,6 +42,8 @@ from rememberstack.model import ProviderAccountingError
 from rememberstack.model import ProviderCallError
 from rememberstack.model import ProviderCallUsage
 from rememberstack.model import QueueRoute
+from rememberstack.model import RecognitionJevRefusedError
+from rememberstack.model import RecognitionJevUnavailableError
 from rememberstack.model import RecordCall
 from rememberstack.model import RunResultOutcome
 from rememberstack.model import TelemetryAttribute
@@ -79,6 +81,9 @@ def _dependency_unavailable(*, exception: BaseException) -> bool:
                 httpx.RemoteProtocolError,
             ),
         ):
+            return True
+        if isinstance(error, RecognitionJevUnavailableError):
+            # D167: any classified Jev outage, whatever its HTTP status.
             return True
         if isinstance(error, ConverterLaneError) and error.retryable:
             # Also covers remote converter refusals whose wire result identifies
@@ -536,7 +541,12 @@ class Worker:
         except Exception as error:  # error-contract: exempt _fail_claimed
             metadata = _failure_metadata(stage=claimed.stage, exception=error)
             retryable = not isinstance(
-                error, (NonRetryableHandlerError, ProviderAccountingError)
+                error,
+                (
+                    NonRetryableHandlerError,
+                    ProviderAccountingError,
+                    RecognitionJevRefusedError,
+                ),
             )
             failure = _HandlerFailure(
                 exception_type=type(error).__name__,

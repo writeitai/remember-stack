@@ -1329,8 +1329,10 @@ CREATE TABLE document_entity_bindings (
   entity_id        uuid NOT NULL,
   anchor_decision_id uuid,                      -- LOGICAL FK → resolution_decisions
   anchor_decided_at timestamptz,                -- source partition key; paired with anchor_decision_id
-  recorded_contract text NOT NULL DEFAULT 'document-t0-v1'  -- D167: contract that last wrote this membership; only v2/explicit rows replay or conflict
-    CHECK (recorded_contract IN ('document-t0-v1','document-t0-v2','explicit')),
+  recorded_contract text NOT NULL DEFAULT 'document-t0-v1',  -- D167: contract that last wrote this membership; only v2/explicit rows replay or conflict.
+    -- No table CHECK: adding one would scan the populated table under the
+    -- migration's lock. Every writer goes through upsert_document_entity_binding(),
+    -- which raises on any value but 'document-t0-v1', 'document-t0-v2', 'explicit'.
   PRIMARY KEY (deployment_id, doc_id, canonical_lemma, entity_id),
   FOREIGN KEY (deployment_id, doc_id)
     REFERENCES documents (deployment_id, doc_id) ON DELETE CASCADE,
