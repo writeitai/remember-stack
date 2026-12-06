@@ -910,9 +910,10 @@ def test_runtime_binding_replay_covers_every_readiness_binding(
 
     # The optional ``systemone_route`` binding is restored through
     # SYSTEMONE_ROUTE_VARIABLE; it is present on the default OpenRouter route.
-    assert set(store_backup.MODEL_BINDING_ENVIRONMENT) | {"systemone_route"} == set(
-        _model_bindings()
-    )
+    # The identity bindings come back with the execution profile's environment.
+    assert set(store_backup.MODEL_BINDING_ENVIRONMENT) | {
+        "systemone_route"
+    } | store_backup.PROFILE_ENVIRONMENT_BINDINGS == set(_model_bindings())
 
 
 def test_runtime_validation_uses_the_image_revision_stamp(

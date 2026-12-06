@@ -49,6 +49,7 @@ from benchmarks.locomo.model import AnswerStepSchema
 from benchmarks.locomo.model import BenchmarkFailure
 from benchmarks.locomo.model import CategorySummary
 from benchmarks.locomo.model import FailureKind
+from benchmarks.locomo.model import IdentitySettlement
 from benchmarks.locomo.model import IngestRecord
 from benchmarks.locomo.model import JudgeOutput
 from benchmarks.locomo.model import JudgeRecord
@@ -74,6 +75,7 @@ from benchmarks.locomo.protocol import ANSWER_READER_RETRY_BUDGET
 from benchmarks.locomo.protocol import DEFAULT_PROTOCOL_KEY
 from benchmarks.locomo.protocol import EXPECTED_DOCUMENT_BINDING_GENERATION
 from benchmarks.locomo.protocol import EXPECTED_PIPELINE_STAGES
+from benchmarks.locomo.protocol import IDENTITY_SETTINGS
 from benchmarks.locomo.protocol import JUDGE_MODEL
 from benchmarks.locomo.protocol import JUDGE_REASONING_EFFORT
 from benchmarks.locomo.protocol import LoCoMoProtocol
@@ -265,6 +267,7 @@ def prepare_run(
         ),
         "answer_schema_sha256": schema_sha256(model=selected_protocol.answer_schema),
         "judge_schema_sha256": schema_sha256(model=selected_protocol.judge_schema),
+        "identity_settle_max_wait_s": selected_protocol.identity_settle_max_wait_s,
     }
     base["execution_profile"] = selected_protocol.execution_profile.model_dump(
         mode="json"
@@ -604,6 +607,114 @@ def ingest_sample(
     return tuple(context.state.ingests[document.source_ref] for document in documents)
 
 
+def settle_sample(
+    *,
+    run_dir: Path,
+    sample_id: str,
+    report_path: Path,
+    execute: bool,
+    client: MemoryClient,
+) -> IdentitySettlement:
+    """Record one sample's identity settlement (LoCoMo design §5.1).
+
+    After ingestion and the projections, the operator runs the settle command
+    on the sample's deployment, in the protocol's identity environment::
+
+        remember ops converge-identities --deployment ID --until-settled \
+          --max-wait-s <identity_settle_max_wait_s> > report.json
+
+    This first requires the sample's readiness report to be true, then
+    accepts the report only when it is settled: ``settled`` true,
+    ``stopped_because`` null, both ``remaining`` counts zero, and the
+    recorded target and the command's own convergence generation equal to
+    the protocol's pinned identity generation. The report and the SHA-256 of
+    its exact bytes are checkpointed; answering requires them and repeats the
+    readiness check.
+    """
+    context = _load_run(run_dir=run_dir)
+    _guard_remote(
+        context=context,
+        execute=execute,
+        sample_id=sample_id,
+        confirmation=sample_id,
+        confirmation_name="sample",
+    )
+    if context.configuration.identity_settle_max_wait_s is None:
+        raise ExecutionGuardError(
+            f"{context.configuration.protocol_name} has no identity settle step"
+        )
+    if any(answer.sample_id == sample_id for answer in context.state.answers.values()):
+        raise ExecutionGuardError(
+            f"{sample_id} already has answers; its identity settlement is final"
+        )
+    _require_sample_ingested(context=context, sample_id=sample_id)
+    version_ids = tuple(
+        record.version_id
+        for record in context.state.ingests.values()
+        if record.sample_id == sample_id
+    )
+    readiness = client.pipeline_readiness(
+        version_ids=version_ids,
+        require=ReadinessRequirements(pipeline=True, p1=True, live_graph=True, p3=True),
+    )
+    if not _readiness_matches_protocol(
+        readiness=readiness,
+        version_ids=set(version_ids),
+        repository_revision=context.configuration.repository_revision,
+        protocol_name=context.configuration.protocol_name,
+    ):
+        raise ExecutionGuardError(
+            "settle the identity only after the deployment reports the exact"
+            f" completed {context.configuration.protocol_name} readiness"
+        )
+    raw = report_path.read_bytes()
+    settlement = IdentitySettlement(
+        report=settled_identity_report(raw=raw),
+        report_sha256=hashlib.sha256(raw).hexdigest(),
+    )
+    context.state.identity_settlements[sample_id] = settlement
+    _save_state(run_dir=run_dir, state=context.state)
+    return settlement
+
+
+def settled_identity_report(*, raw: bytes) -> dict[str, JsonValue]:
+    """The settle command's report, refused unless it is settled (§5.1).
+
+    Settled means ``settled`` true, ``stopped_because`` null and both
+    ``remaining`` counts zero, under the protocol's identity generation as
+    both the recorded target and the command's own, so setup, the workers
+    and the settle command ran in the pinned identity environment.
+    """
+    try:
+        report = json.loads(raw)
+    except (UnicodeDecodeError, json.JSONDecodeError) as error:
+        raise ExecutionGuardError("the identity settle report is not JSON") from error
+    if not isinstance(report, dict):
+        raise ExecutionGuardError("the identity settle report is not a JSON object")
+    if (
+        report.get("settled") is not True
+        or report.get("stopped_because") is not None
+        or report.get("remaining") != {"unparked": 0, "parked": 0}
+    ):
+        raise ExecutionGuardError(
+            "the identity is not settled: settled="
+            f"{report.get('settled')!r}, stopped_because="
+            f"{report.get('stopped_because')!r}, remaining="
+            f"{report.get('remaining')!r}"
+        )
+    generation = report.get("generation")
+    expected = IDENTITY_SETTINGS.generation()
+    if not isinstance(generation, dict) or (
+        generation.get("target"),
+        generation.get("this_process"),
+    ) != (expected, expected):
+        raise ExecutionGuardError(
+            "the identity settle report was not produced under the protocol's"
+            " pinned identity generation"
+        )
+    return TypeAdapter(dict[str, JsonValue]).validate_python(report)
+
+
 def answer_sample(
     *,
     run_dir: Path,
@@ -633,6 +744,14 @@ def answer_sample(
             f"{context.configuration.item_count}"
         )
     _require_sample_ingested(context=context, sample_id=sample_id)
+    if (
+        context.configuration.identity_settle_max_wait_s is not None
+        and sample_id not in context.state.identity_settlements
+    ):
+        raise ExecutionGuardError(
+            f"answering {sample_id} waits for its identity settlement; record it"
+            " with the settle command first"
+        )
     version_ids = tuple(
         record.version_id
         for record in context.state.ingests.values()
@@ -1465,6 +1584,8 @@ def _validate_run(
         )
     if "image_inputs_sha256" in configuration.model_fields_set:
         base["image_inputs_sha256"] = configuration.image_inputs_sha256
+    if configuration.identity_settle_max_wait_s is not None:
+        base["identity_settle_max_wait_s"] = configuration.identity_settle_max_wait_s
     if configuration.execution_profile is not None:
         base["execution_profile"] = configuration.execution_profile.model_dump(
             mode="json"
@@ -1513,6 +1634,7 @@ def _validate_run(
                 model=selected_protocol.answer_schema
             ),
             "judge_schema_sha256": schema_sha256(model=selected_protocol.judge_schema),
+            "identity_settle_max_wait_s": selected_protocol.identity_settle_max_wait_s,
         }
         current_pin["execution_profile"] = selected_protocol.execution_profile
         for field, expected in current_pin.items():
@@ -1619,6 +1741,8 @@ def _validate_state(
         raise BenchmarkRunError("run state contains an unknown judge item")
     if not set(state.judges) <= set(state.answers):
         raise BenchmarkRunError("run state contains a judge without an answer")
+    if not set(state.identity_settlements) <= set(configuration.sample_ids):
+        raise BenchmarkRunError("run state contains an unknown identity settlement")
     for source_ref, record in state.ingests.items():
         document = document_map[source_ref]
         if (

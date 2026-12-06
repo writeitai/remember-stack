@@ -166,19 +166,25 @@ class IdentityConvergenceSettings(BaseSettings):
     Env prefix ``REMEMBERSTACK_IDENTITY_``. Thresholds apply to cached
     probabilities when a verdict is used, so changing one needs no provider
     call (the generation changes, and setup reseeds, §9).
-    ``auto_merge_enabled`` is off by default: with it off the job is a dry run that records every qualifying ``same``
-    as ``would_merge`` or ``guard_refused`` and changes no stored identity.
+    ``auto_merge_enabled`` is on by default. Switched off, the job is a dry
+    run that records every qualifying ``same`` as ``would_merge`` or
+    ``guard_refused`` and changes no stored identity. The threshold and
+    order defaults are the owner's choice from the 2026-12-03 calibration
+    record (``benchmarks/d166.md``; design §11 items 5 and 6).
     """
 
     model_config = SettingsConfigDict(
         env_prefix="REMEMBERSTACK_IDENTITY_", extra="ignore", frozen=True
     )
 
-    auto_merge_enabled: bool = False
-    ask_both_orders: bool = False
+    auto_merge_enabled: bool = True
+    ask_both_orders: bool = True
+    """Ask both entity orders (§7.2): the record's order-swap disagreement,
+    6.95 %, exceeds the 2 % tolerance (§11 item 6)."""
     jev_release: str = "jev-1.14"
     """Pinned Jev release identity asks (§6), mapped per route; never an alias."""
-    merge_threshold: float = Field(default=0.95, gt=0.0, le=1.0)
+    merge_threshold: float = Field(default=0.80, gt=0.0, le=1.0)
+    """Minimum ``p_same`` for a merge; the record's passing cutoff is 0.34."""
     guarded_merge_accept: float | None = Field(default=None, gt=0.0, le=1.0)
     """Minimum ``p_same`` for a merge a guard refuses (§8.2 rule 5); unset,
     every guard refusal holds. Not validated against ``merge_threshold``."""

@@ -21,6 +21,7 @@ from benchmarks.locomo.dataset import item_ids_hash
 from benchmarks.locomo.model import AnswerAgentStep
 from benchmarks.locomo.model import AnswerRecord
 from benchmarks.locomo.model import DiscriminatedAnswerAgentStep
+from benchmarks.locomo.model import IdentitySettlement
 from benchmarks.locomo.model import IngestRecord
 from benchmarks.locomo.model import JudgeOutput
 from benchmarks.locomo.model import JudgeRecord
@@ -40,6 +41,7 @@ from benchmarks.locomo.protocol import EXPECTED_INGEST_COMPONENT_VERSIONS
 from benchmarks.locomo.protocol import EXPECTED_INGEST_MODEL_BINDINGS
 from benchmarks.locomo.protocol import EXPECTED_PIPELINE_STAGES
 from benchmarks.locomo.protocol import EXPECTED_SURFACE_MANIFEST_HASH
+from benchmarks.locomo.protocol import IDENTITY_SETTINGS
 from benchmarks.locomo.protocol import JUDGE_MODEL
 from benchmarks.locomo.protocol import PROTOCOL_NAME
 from benchmarks.locomo.protocol import PROTOCOL_REGISTRY
@@ -59,6 +61,7 @@ from benchmarks.locomo.runner import prepare_run
 from benchmarks.locomo.runner import ProviderInfrastructureError
 from benchmarks.locomo.runner import ProviderPreflightError
 from benchmarks.locomo.runner import run_protocol
+from benchmarks.locomo.runner import settle_sample
 from benchmarks.locomo.runner import summarize_run
 from benchmarks.locomo.runner import summarize_runs
 import httpx
@@ -84,7 +87,6 @@ from rememberstack.model import ModelRequest
 from rememberstack.model import ProviderCallUsage
 from rememberstack.model import StructuredResponseModel
 from rememberstack.model import ToolDescriptor
-from rememberstack.spine.query_space import load_manifest
 from tests.benchmarks.corpus_support import publications
 from tests.benchmarks.corpus_support import write_corpus
 
@@ -541,6 +543,7 @@ def test_missing_p3_mount_is_checkpointed_without_calling_the_agent(
             client=client,
             provider=_PreflightProvider(),
         )
+        _record_settlement(run_dir=run_dir, sample_id="conv-test")
         answers = answer_sample(
             run_dir=run_dir,
             sample_id="conv-test",
@@ -827,6 +830,7 @@ def test_retrieval_provider_outage_checkpoints_usage_then_resumes(
         with pytest.raises(
             ProviderInfrastructureError, match="retrieval infrastructure unavailable"
         ):
+            _record_settlement(run_dir=run_dir, sample_id="conv-test")
             answer_sample(
                 run_dir=run_dir,
                 sample_id="conv-test",
@@ -854,6 +858,7 @@ def test_retrieval_provider_outage_checkpoints_usage_then_resumes(
     )
     healthy_client = MemoryClient(client=healthy_raw)
     try:
+        _record_settlement(run_dir=run_dir, sample_id="conv-test")
         answers = answer_sample(
             run_dir=run_dir,
             sample_id="conv-test",
@@ -1128,7 +1133,7 @@ def test_answer_persists_usage_when_provider_drifts_after_tool_call() -> None:
         "invalid_first_step_completions",
         "invalid_reader_completions",
     ),
-    (("full-v47", "openai/gpt-6-luna", "openai/gpt-6-luna", "high", 0.0, 0, 2),),
+    (("full-v48", "openai/gpt-6-luna", "openai/gpt-6-luna", "high", 0.0, 0, 2),),
 )
 def test_staged_mock_run_uses_prepared_protocol_and_resumes(
     protocol: ProtocolKey,
@@ -1170,6 +1175,7 @@ def test_staged_mock_run_uses_prepared_protocol_and_resumes(
             client=client,
             provider=preflight_provider,
         )
+        _record_settlement(run_dir=run_dir, sample_id="conv-test")
         first_answers = answer_sample(
             run_dir=run_dir,
             sample_id="conv-test",
@@ -1181,6 +1187,7 @@ def test_staged_mock_run_uses_prepared_protocol_and_resumes(
             client=client,
             provider=provider,
         )
+        _record_settlement(run_dir=run_dir, sample_id="conv-test")
         second_answers = answer_sample(
             run_dir=run_dir,
             sample_id="conv-test",
@@ -1345,6 +1352,7 @@ def test_langfuse_fake_transport_is_observer_only_and_content_bounded(
             client=client,
             provider=_PreflightProvider(),
         )
+        _record_settlement(run_dir=run_dir, sample_id="conv-test")
         answer_sample(
             run_dir=run_dir,
             sample_id="conv-test",
@@ -1511,6 +1519,7 @@ def test_raising_langfuse_lifecycle_cannot_change_outputs_or_state(
             client=client,
             provider=_PreflightProvider(),
         )
+        _record_settlement(run_dir=run_dir, sample_id="conv-test")
         answers = answer_sample(
             run_dir=run_dir,
             sample_id="conv-test",
@@ -1589,6 +1598,7 @@ def test_readiness_flag_cannot_hide_an_incomplete_pipeline_report(
             provider=_PreflightProvider(),
         )
         with pytest.raises(ExecutionGuardError, match="exact completed"):
+            _record_settlement(run_dir=run_dir, sample_id="conv-test")
             answer_sample(
                 run_dir=run_dir,
                 sample_id="conv-test",
@@ -1609,7 +1619,7 @@ def test_readiness_flag_cannot_hide_an_incomplete_pipeline_report(
 @pytest.mark.parametrize(
     ("drift_kind", "message"),
     (
-        ("d163_manifest", "query surface"),
+        ("pre_d163_manifest", "query surface"),
         ("operations", "canonical four-operation surface"),
         ("layers", "processing layers are not all enabled"),
     ),
@@ -1627,13 +1637,16 @@ def test_answer_refuses_non_current_query_surface_before_model_calls(
     def drifted_surface(request: httpx.Request) -> httpx.Response:
         if (
             not clean_surface
-            and drift_kind == "d163_manifest"
+            and drift_kind == "pre_d163_manifest"
             and request.url.path == "/query/space"
         ):
+            # the surface Full-v47 pinned, before D163
             return httpx.Response(
                 200,
                 json={
-                    "surface_manifest_hash": load_manifest()["surface_manifest_hash"]
+                    "surface_manifest_hash": (
+                        "8e526b54aca2bbac954a0b008156ff1ccb7bf498a9e1b384bd450ccd81b6301d"
+                    )
                 },
             )
         if (
@@ -1668,6 +1681,7 @@ def test_answer_refuses_non_current_query_surface_before_model_calls(
         )
         clean_surface = False
         with pytest.raises(ExecutionGuardError, match=message):
+            _record_settlement(run_dir=run_dir, sample_id="conv-test")
             answer_sample(
                 run_dir=run_dir,
                 sample_id="conv-test",
@@ -1917,6 +1931,7 @@ def test_answer_refuses_extra_live_documents_before_model_calls(
             provider=_PreflightProvider(),
         )
         with pytest.raises(ExecutionGuardError, match="checkpointed versions"):
+            _record_settlement(run_dir=run_dir, sample_id="conv-test")
             answer_sample(
                 run_dir=run_dir,
                 sample_id="conv-test",
@@ -2016,7 +2031,7 @@ def test_single_run_summary_json_is_unchanged(
     serialized = summarize_run(run_dir=run_dir).model_dump_json()
 
     assert serialized == (
-        '{"protocol_name":"RS-LoCoMo-Full-v47","protocol_fingerprint":'
+        '{"protocol_name":"RS-LoCoMo-Full-v48","protocol_fingerprint":'
         f'"{prepared.protocol_fingerprint}",'
         '"tier":"smoke","questions":1,"judge_correct":0,"judge_percent":0.0,'
         '"official_f1":0.0,"categories":[{"category":1,"questions":0,'
@@ -2236,7 +2251,7 @@ def test_prepared_protocol_pins_current_surface_and_luna(
         dataset_path=tmp_path / "synthetic.json", tier="smoke", output=run_dir
     )
 
-    assert prepared.protocol_name == "RS-LoCoMo-Full-v47"
+    assert prepared.protocol_name == "RS-LoCoMo-Full-v48"
     assert prepared.answer_agent_model == "openai/gpt-6-luna"
     assert prepared.answer_agent_reasoning_effort == "high"
     assert prepared.answer_reader_retry_budget == 2
@@ -2609,6 +2624,41 @@ class _UnavailableProvider:
 
     def embed(self, *, request: EmbeddingRequest) -> EmbeddingResponse:
         raise AssertionError(f"unexpected embed call: {request.model}")
+
+
+def _settle_report(**updates: object) -> bytes:
+    """A ``remember ops converge-identities --until-settled`` report (§5.1)."""
+    generation = IDENTITY_SETTINGS.generation()
+    report: dict[str, object] = {
+        "runs": 2,
+        "merges": 1,
+        "cannot_links": 3,
+        "jev_calls": 12,
+        "cost_usd": 0.0004,
+        "verdicts": {"merged": 1, "pair_different": 3},
+        "current_guard_refusals": {"hub": 0, "closure": 0},
+        "generation": {
+            "target": generation,
+            "seeded_at": "2026-12-06T10:00:00+00:00",
+            "this_process": generation,
+        },
+        "remaining": {"unparked": 0, "parked": 0},
+        "settled": True,
+        "stopped_because": None,
+        **updates,
+    }
+    return json.dumps(report, sort_keys=True).encode()
+
+
+def _record_settlement(*, run_dir: Path, sample_id: str) -> None:
+    """Checkpoint a settled identity report, as the settle command does."""
+    path = run_dir / "state.json"
+    state = RunState.model_validate_json(path.read_text(encoding="utf-8"))
+    raw = _settle_report()
+    state.identity_settlements[sample_id] = IdentitySettlement(
+        report=json.loads(raw), report_sha256=hashlib.sha256(raw).hexdigest()
+    )
+    path.write_text(state.model_dump_json(), encoding="utf-8")
 
 
 def _run_state() -> RunState:
@@ -3315,6 +3365,7 @@ def test_answer_rechecks_revision_after_a_clean_ingest(
             provider=_PreflightProvider(),
         )
         with pytest.raises(ExecutionGuardError, match="answer time"):
+            _record_settlement(run_dir=run_dir, sample_id="conv-test")
             answer_sample(
                 run_dir=run_dir,
                 sample_id="conv-test",
@@ -3373,6 +3424,7 @@ def test_answer_refuses_changed_version_under_the_same_source_ref(
             provider=_PreflightProvider(),
         )
         with pytest.raises(ExecutionGuardError, match="checkpointed versions"):
+            _record_settlement(run_dir=run_dir, sample_id="conv-test")
             answer_sample(
                 run_dir=run_dir,
                 sample_id="conv-test",
@@ -3570,7 +3622,7 @@ def test_preflight_reports_a_vertex_access_failure_as_unusable() -> None:
 
 def test_run_protocol_resolves_the_prepared_variant(tmp_path: Path) -> None:
     """The CLI composes providers from the frozen choice, not from ambient env."""
-    protocol = PROTOCOL_REGISTRY["full-v47"]
+    protocol = PROTOCOL_REGISTRY["full-v48"]
     configuration = RunConfiguration(
         protocol_name=protocol.name,
         adapter_version="synthetic",
@@ -4162,3 +4214,147 @@ def test_prior_reader_prompt_stays_inspectable_but_cannot_resume(
     with pytest.raises(BenchmarkRunError, match="answer_prompt_sha256"):
         runner._load_run(run_dir=run_dir)
     assert before == {name: (run_dir / name).read_bytes() for name in before}
+
+
+def _ingested_run(
+    *, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> tuple[Path, MemoryClient, httpx.Client]:
+    """A prepared Full-v48 run with conv-test ingested through the fake API."""
+    _patch_prepared_inputs(monkeypatch=monkeypatch)
+    run_dir = tmp_path / "run"
+    prepare_run(dataset_path=tmp_path / "synthetic.json", tier="smoke", output=run_dir)
+    raw_client = httpx.Client(
+        base_url="http://memory.test", transport=httpx.MockTransport(_run_transport)
+    )
+    client = MemoryClient(client=raw_client)
+    ingest_sample(
+        run_dir=run_dir,
+        sample_id="conv-test",
+        max_documents=1,
+        max_evaluator_cost_usd=Decimal("1"),
+        execute=True,
+        isolated_deployment_confirmation="conv-test",
+        client=client,
+        provider=_PreflightProvider(),
+    )
+    return run_dir, client, raw_client
+
+
+def test_full_v48_fingerprints_the_identity_settle_step(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The pinned --max-wait-s is part of the prepared run's identity."""
+    _patch_prepared_inputs(monkeypatch=monkeypatch)
+    prepared = prepare_run(
+        dataset_path=tmp_path / "synthetic.json", tier="smoke", output=tmp_path / "run"
+    )
+    assert prepared.identity_settle_max_wait_s == 1800
+    saved = json.loads((tmp_path / "run" / "run.json").read_text(encoding="utf-8"))
+    assert saved["identity_settle_max_wait_s"] == 1800
+
+
+def test_answer_waits_for_the_identity_settlement(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """LoCoMo design §5.1: no question is answered before the identity settles."""
+    run_dir, client, raw_client = _ingested_run(
+        tmp_path=tmp_path, monkeypatch=monkeypatch
+    )
+    provider = FakeModelProvider(generate_router=_tool_answer_and_judge)
+    try:
+        with pytest.raises(ExecutionGuardError, match="identity settlement"):
+            answer_sample(
+                run_dir=run_dir,
+                sample_id="conv-test",
+                max_questions=1,
+                max_agent_calls=9,
+                max_evaluator_cost_usd=Decimal("1"),
+                execute=True,
+                p3_root=tmp_path / "missing",
+                client=client,
+                provider=provider,
+            )
+    finally:
+        raw_client.close()
+    assert provider.generated_prompts == []
+
+
+def test_settle_checkpoints_the_settled_report_and_its_hash(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The exact report bytes are hashed and kept beside the parsed report."""
+    run_dir, client, raw_client = _ingested_run(
+        tmp_path=tmp_path, monkeypatch=monkeypatch
+    )
+    raw = _settle_report()
+    report = tmp_path / "settle.json"
+    report.write_bytes(raw)
+    try:
+        settlement = settle_sample(
+            run_dir=run_dir,
+            sample_id="conv-test",
+            report_path=report,
+            execute=True,
+            client=client,
+        )
+    finally:
+        raw_client.close()
+    assert settlement.report_sha256 == hashlib.sha256(raw).hexdigest()
+    assert settlement.report["merges"] == 1
+    state = RunState.model_validate_json(
+        (run_dir / "state.json").read_text(encoding="utf-8")
+    )
+    assert state.identity_settlements == {"conv-test": settlement}
+
+
+@pytest.mark.parametrize(
+    ("raw", "message"),
+    (
+        (_settle_report(settled=False), "not settled"),
+        (_settle_report(stopped_because="no_progress"), "not settled"),
+        (_settle_report(stopped_because="max_wait_exceeded"), "not settled"),
+        (_settle_report(remaining={"unparked": 0, "parked": 1}), "not settled"),
+        (
+            _settle_report(
+                generation={"target": "g", "seeded_at": None, "this_process": "g"}
+            ),
+            "pinned identity generation",
+        ),
+        (
+            _settle_report(
+                generation={
+                    "target": IDENTITY_SETTINGS.generation(),
+                    "seeded_at": None,
+                    "this_process": "other",
+                }
+            ),
+            "pinned identity generation",
+        ),
+        (b"not json", "not JSON"),
+        (b"[]", "not a JSON object"),
+    ),
+)
+def test_settle_refuses_a_report_that_is_not_settled_under_the_pins(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, raw: bytes, message: str
+) -> None:
+    """Parked work, a stop reason or another identity environment is refused."""
+    run_dir, client, raw_client = _ingested_run(
+        tmp_path=tmp_path, monkeypatch=monkeypatch
+    )
+    report = tmp_path / "settle.json"
+    report.write_bytes(raw)
+    try:
+        with pytest.raises(ExecutionGuardError, match=message):
+            settle_sample(
+                run_dir=run_dir,
+                sample_id="conv-test",
+                report_path=report,
+                execute=True,
+                client=client,
+            )
+    finally:
+        raw_client.close()
+    state = RunState.model_validate_json(
+        (run_dir / "state.json").read_text(encoding="utf-8")
+    )
+    assert state.identity_settlements == {}

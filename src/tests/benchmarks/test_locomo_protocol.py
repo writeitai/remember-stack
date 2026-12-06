@@ -20,9 +20,13 @@ from benchmarks.locomo.model import ToolCallRecord
 from benchmarks.locomo.protocol import ANSWER_AGENT_PROMPT_TEMPLATE
 from benchmarks.locomo.protocol import DEFAULT_PROTOCOL_KEY
 from benchmarks.locomo.protocol import EXPECTED_INGEST_COMPONENT_VERSIONS
+from benchmarks.locomo.protocol import EXPECTED_INGEST_MODEL_BINDINGS
 from benchmarks.locomo.protocol import EXPECTED_PIPELINE_STAGES
 from benchmarks.locomo.protocol import EXPECTED_PROMPT_RENDERER_VERSION
 from benchmarks.locomo.protocol import EXPECTED_SURFACE_MANIFEST_HASH
+from benchmarks.locomo.protocol import IDENTITY_ENVIRONMENT
+from benchmarks.locomo.protocol import IDENTITY_SETTINGS
+from benchmarks.locomo.protocol import INGEST_ENVIRONMENT
 from benchmarks.locomo.protocol import official_f1
 from benchmarks.locomo.protocol import protocol_for_key
 from benchmarks.locomo.protocol import protocol_for_name
@@ -48,6 +52,7 @@ from rememberstack.model import Grain
 from rememberstack.model import RankedItem
 from rememberstack.model import ToolDescriptor
 from rememberstack.spine.fact_adjudication import active_flush_version
+from rememberstack.spine.identity_convergence import IdentityConvergenceSettings
 from rememberstack.spine.query_space.manifest import load_manifest
 from rememberstack.workers import E0_STRUCTURE_VERSION
 from rememberstack.workers import E3_NORMALIZER_VERSION
@@ -327,11 +332,13 @@ def test_protocol_pins_the_shipping_normalizer_generation() -> None:
     )
 
 
-def test_full_v47_keeps_its_manifest_pin_and_complete_read_plane() -> None:
+def test_full_v48_pins_the_current_manifest_and_complete_read_plane() -> None:
+    """Full-v48 pins the query surface the engine serves now (D163's)."""
     assert EXPECTED_SURFACE_MANIFEST_HASH == (
-        "8e526b54aca2bbac954a0b008156ff1ccb7bf498a9e1b384bd450ccd81b6301d"
+        "6a956cbf1632821e620aae1b0ea44559c65e9992eb063babf8515f7e4ffd5d85"
     )
     manifest = load_manifest()
+    assert manifest["surface_manifest_hash"] == EXPECTED_SURFACE_MANIFEST_HASH
     assured = assured_tool_catalog()
     assert tuple(tool.name for tool in assured) == (
         "claims_and_sources_context",
@@ -378,8 +385,8 @@ def test_full_v47_keeps_its_manifest_pin_and_complete_read_plane() -> None:
 
 def test_current_protocol_answer_prompt_has_reasoning_and_loop_guards() -> None:
     """The current identity, bounded inference, and loop discipline are locked."""
-    assert PROTOCOL_NAME == "RS-LoCoMo-Full-v47"
-    assert DEFAULT_PROTOCOL_KEY == "full-v47"
+    assert PROTOCOL_NAME == "RS-LoCoMo-Full-v48"
+    assert DEFAULT_PROTOCOL_KEY == "full-v48"
     prompt = ANSWER_AGENT_PROMPT_TEMPLATE
     # Measured main8e338379a baseline; consolidation must not grow the prompt.
     assert len(prompt) <= 18_284
@@ -514,11 +521,37 @@ def test_answer_agent_prompt_temporal_and_attribute_discipline_rules() -> None:
         )
 
 
-def test_typed_protocol_registry_pins_answer_agent_identity_and_effort() -> None:
-    assert tuple(PROTOCOL_REGISTRY) == ("full-v47",)
-    protocol = PROTOCOL_REGISTRY["full-v47"]
+def test_full_v48_pins_the_d166_identity_environment_and_bindings(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """LoCoMo design §5.1: auto-merge on and the flip's thresholds and order
+    rule, pinned explicitly in one environment, and the readiness bindings
+    that environment produces; ``guarded_merge_accept`` stays unset."""
+    for name in IDENTITY_ENVIRONMENT:
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.delenv("REMEMBERSTACK_IDENTITY_GUARDED_MERGE_ACCEPT", raising=False)
+    # the pins are the engine's shipped defaults (the D166 flip)
+    assert IDENTITY_SETTINGS == IdentityConvergenceSettings()
+    for name, value in IDENTITY_ENVIRONMENT.items():
+        monkeypatch.setenv(name, value)
+    composed = IdentityConvergenceSettings()
+    assert composed == IDENTITY_SETTINGS
+    assert composed.auto_merge_enabled is True
+    assert composed.ask_both_orders is True
+    assert (composed.merge_threshold, composed.different_threshold) == (0.8, 0.9)
+    assert composed.guarded_merge_accept is None
+    assert IDENTITY_ENVIRONMENT.items() <= INGEST_ENVIRONMENT.items()
+    assert composed.bindings().items() <= EXPECTED_INGEST_MODEL_BINDINGS.items()
+    protocol = PROTOCOL_REGISTRY["full-v48"]
+    assert protocol.identity_settle_max_wait_s == 1800
+    assert protocol.ingest_model_bindings == EXPECTED_INGEST_MODEL_BINDINGS
 
-    assert protocol.name == "RS-LoCoMo-Full-v47"
+
+def test_typed_protocol_registry_pins_answer_agent_identity_and_effort() -> None:
+    assert tuple(PROTOCOL_REGISTRY) == ("full-v48",)
+    protocol = PROTOCOL_REGISTRY["full-v48"]
+
+    assert protocol.name == "RS-LoCoMo-Full-v48"
     assert protocol.answer_agent_model == "openai/gpt-6-luna"
     assert protocol.answer_agent_reasoning_effort == "high"
     assert protocol.judge_reasoning_effort == "high"
@@ -569,7 +602,7 @@ def test_prepare_cli_selects_protocol_only_at_prepare(
     )
 
     assert exit_code == 0
-    assert selected == ["full-v47"]
+    assert selected == ["full-v48"]
 
 
 def test_summarize_cli_accepts_multiple_run_flags(
@@ -744,7 +777,7 @@ def test_cli_keeps_plain_openrouter_for_the_default_protocol(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     """No Vertex settings are required, or even read, for an OpenRouter-only run."""
-    _write_run_json(run_dir=tmp_path, protocol_key="full-v47")
+    _write_run_json(run_dir=tmp_path, protocol_key="full-v48")
     monkeypatch.setenv("REMEMBERSTACK_OPENROUTER_API_KEY", "test-key")
     monkeypatch.delenv("REMEMBERSTACK_VERTEX_PROJECT_ID", raising=False)
 

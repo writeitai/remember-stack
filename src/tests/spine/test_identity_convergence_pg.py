@@ -80,6 +80,15 @@ _ROOT = Path(__file__).resolve().parents[3]
 _DEPLOYMENT = UUID("d1660000-0000-0000-0000-0000000000aa")
 _EMBED_MODEL = "d166-test-embed"
 _HOUR = 3600.0
+_MECHANICS: dict[str, Any] = {
+    "auto_merge_enabled": True,
+    "ask_both_orders": False,
+    "merge_threshold": 0.95,
+    "interval_s": _HOUR,
+}
+"""The settings these tests exercise the mechanics under, whatever the shipped
+defaults: one order per pair and the 0.95 merge bar their answers are scripted
+against. The order rule has its own tests (§15 item 18)."""
 
 
 # --- doubles ---------------------------------------------------------------
@@ -242,9 +251,7 @@ class _World:
         self.provider = _VectorProvider(vectors=vectors or {})
         self.script = _Script()
         self.jev = RecordingSystemOne(script=self.script)
-        self.settings = IdentityConvergenceSettings(
-            **{"auto_merge_enabled": True, "interval_s": _HOUR, **settings}
-        )
+        self.settings = IdentityConvergenceSettings(**{**_MECHANICS, **settings})
         self.ids: dict[str, UUID] = {}
         self._offset = 0
         self._source: tuple[UUID, UUID] | None = None
@@ -6138,9 +6145,7 @@ def test_the_status_reads_the_generation_before_the_verdicts(
 
 
 def _settings(**update: Any) -> IdentityConvergenceSettings:
-    return IdentityConvergenceSettings(
-        **{"auto_merge_enabled": True, "interval_s": _HOUR, **update}
-    )
+    return IdentityConvergenceSettings(**{**_MECHANICS, **update})
 
 
 def _target(engine: Engine) -> tuple[str | None, Any]:

@@ -75,6 +75,16 @@ MODEL_BINDING_ENVIRONMENT = {
 }
 #: Restored from the optional ``systemone_route`` binding (absent = ``typesafe``).
 SYSTEMONE_ROUTE_VARIABLE = "REMEMBERSTACK_TYPESAFE_ROUTE"
+#: D166 identity bindings (Full-v48 on). They are restored from the execution
+#: profile's identity environment, which the protocol pins with them; a run
+#: without an execution profile predates them.
+PROFILE_ENVIRONMENT_BINDINGS = frozenset(
+    {
+        "identity_convergence_model",
+        "identity_convergence_settings",
+        "identity_pair_question_version",
+    }
+)
 UNSET_MODEL_BINDINGS = {
     "openrouter_embedding_provider": "auto",
     "openrouter_embedding_provider_order": "unset",
@@ -515,6 +525,10 @@ def _runtime_environment(*, run_dir: Path, sample_id: str) -> dict[str, str]:
         environment[SYSTEMONE_ROUTE_VARIABLE] = route
         return environment
 
+    if PROFILE_ENVIRONMENT_BINDINGS & set(bindings):
+        raise StoreBackupError(
+            "saved readiness has identity bindings but run.json has no execution profile"
+        )
     environment: dict[str, str] = dict(backup_environment)
     environment[SYSTEMONE_ROUTE_VARIABLE] = route
     for binding, variable in MODEL_BINDING_ENVIRONMENT.items():
