@@ -26681,6 +26681,11 @@ Keep setup, the workers and the ops command on the same
 `REMEMBERSTACK_IDENTITY_*` settings: a process on other settings does no
 identity work. See [Identity convergence with a pinned Jev release](https://remember.dev/docs/self-hosting/upgrades#identity-convergence-with-a-pinned-jev-release).
 
+**Fact labels survive a busy profile refresh.** The label stage no longer
+retries, pays for the profile embeddings again and dead-letters a row whose
+labels are already stored when its entity profile refresh is contended. It
+completes and leaves the profile cleared for the next refresh.
+
 **Action needed (native storage capture operators).** Pause new captures and
 drain in-flight captures before migration `p9_72_0093`. Install the matching
 guard and catalog helpers and register the regenerated capture profile before
