@@ -237,9 +237,10 @@ def _replay(args: argparse.Namespace) -> dict[str, Any]:
         raise SystemExit(f"refusing the replay: {error}") from error
     client = TypeSafeSystemOneClient(settings=settings)
     provider = OpenRouterModelProvider(settings=OpenRouterSettings.model_validate({}))
+    engine = create_engine(args.database_url, poolclass=NullPool)
     try:
         return replay_store(
-            engine=create_engine(args.database_url, poolclass=NullPool),
+            engine=engine,
             store=args.store,
             fixture=read_jsonl(path=args.fixture),
             systemone=CappedSystemOne(client=client, max_calls=args.max_calls),
@@ -250,6 +251,7 @@ def _replay(args: argparse.Namespace) -> dict[str, Any]:
         )
     finally:
         client.close()
+        engine.dispose()
 
 
 def _sha256(path: Path) -> str:

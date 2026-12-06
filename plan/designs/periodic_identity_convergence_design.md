@@ -780,7 +780,7 @@ bearing one metered under its call key, so no paid call goes unrecorded.
 
 | Verdict | Condition (starting thresholds) | Action and recorded outcome (§8.3) |
 |---|---|---|
-| merge-worthy `same` | `choice = same` and `p_same ≥ merge_threshold` (0.95) | auto-merge on: the merge phase (§8.2) merges the pair (`merged`); when a guard refuses, it merges only when `guarded_merge_accept` is set and `p_same ≥ guarded_merge_accept` (§8.2 rule 5) (`guard_merged`), otherwise the pair stays separate (`guard_refused`). Auto-merge off (a dry run): nothing changes; the merge phase evaluates the guards and records `would_merge` or `guard_refused` |
+| merge-worthy `same` | `choice = same` and `p_same ≥ merge_threshold` (0.80) | auto-merge on: the merge phase (§8.2) merges the pair (`merged`); when a guard refuses, it merges only when `guarded_merge_accept` is set and `p_same ≥ guarded_merge_accept` (§8.2 rule 5) (`guard_merged`), otherwise the pair stays separate (`guard_refused`). Auto-merge off (a dry run): nothing changes; the merge phase evaluates the guards and records `would_merge` or `guard_refused` |
 | `different` | `choice = different` and `p_different ≥ different_threshold` (0.90) | standing cannot-link while the verdict stands (§2): `resolution_exclusions` row, basis `pair_different`, effective (`pair_different`) |
 | anything else | — | nothing (`no_action`); the pair is re-asked only when either profile hash or alias set, the model, question or state configuration changes |
 

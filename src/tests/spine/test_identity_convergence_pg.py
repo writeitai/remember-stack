@@ -6766,3 +6766,57 @@ def test_replay_qualification_settles_the_shipped_settings_and_checks_labels(
     assert jev.calls == report["settle"]["jev_calls"] == len(world.jev.calls)
     assert jev.calls % 2 == 0
     assert report["passed"] is False
+
+
+def test_replay_qualification_passes_and_counts_duplicate_relations(
+    database_engine: Engine,
+) -> None:
+    """A correct merge passes both gates; two fragments' relations to one
+    object become one duplicate current fact under the survivor."""
+    from benchmarks.d166_calibration.replay import CappedSystemOne
+    from benchmarks.d166_calibration.replay import replay_store
+
+    world = _World(database_engine)
+    a = world.entity("Joanna", key="A")
+    b = world.entity("Joanna K", key="B")
+    oscar = world.entity("Oscar", key="C")
+    with database_engine.begin() as connection:
+        for subject in (a, b):
+            connection.execute(
+                text(
+                    "INSERT INTO relations (relation_id, deployment_id,"
+                    " subject_entity_id, predicate, object_entity_id, evidence_count,"
+                    " normalizer_version) VALUES (:r, :d, :s, 'adopted', :o, 1, 'd166')"
+                ),
+                {"r": uuid4(), "d": _DEPLOYMENT, "s": subject, "o": oscar},
+            )
+    world.publish()
+    world.script.set("Joanna", "Joanna K", _answer("same", 0.9))
+    low, high = canonical_pair(a, b)
+    fixture = [
+        {
+            "pair_id": f"conv-x:{low}:{high}",
+            "label": "same",
+            "source": {"kind": "store", "store": "conv-x"},
+        }
+    ]
+    report = replay_store(
+        engine=database_engine,
+        store="conv-x",
+        fixture=fixture,
+        systemone=CappedSystemOne(client=world.jev, max_calls=100),
+        wire_model="typesafe/jev-1.14",
+        model_provider=world.provider,
+        embedding_model=_EMBED_MODEL,
+        max_wait_s=60,
+    )
+
+    assert world.root_of(b) == a
+    assert report["merges_by_label"] == {"same": 1}
+    assert report["labelled_different_merged"] == []
+    assert report["labelled_same_guard_refused"] == []
+    assert report["duplicate_current_facts"] == [
+        {"survivor": str(a), "members": 2, "before": 0, "after": 1}
+    ]
+    assert report["settle"]["stopped_because"] is None
+    assert report["passed"] is True

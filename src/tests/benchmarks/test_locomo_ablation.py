@@ -5,6 +5,7 @@ from dataclasses import dataclass
 from datetime import datetime
 from datetime import timezone
 from decimal import Decimal
+import inspect
 import json
 from pathlib import Path
 from threading import Barrier
@@ -552,7 +553,12 @@ def test_live_source_is_revalidated_after_answer_execution(
     checkpoint = SimpleNamespace(capabilities={"p3": SimpleNamespace(version="p3-v1")})
     context = SimpleNamespace(
         configuration=_configuration(),
-        state=SimpleNamespace(ingests={}, readiness={question.sample_id: checkpoint}),
+        state=SimpleNamespace(
+            ingests={},
+            readiness={question.sample_id: checkpoint},
+            # the recorded settlement itself is validated when a run loads
+            identity_settlements={question.sample_id: object()},
+        ),
     )
     observed: list[str] = []
     client = SimpleNamespace(revision="before")
@@ -924,11 +930,37 @@ def test_full_profile_rejects_judge_drift_and_incomplete_prompts() -> None:
         ablation._guard_full_contract(  # noqa: SLF001
             context=context, use_current_judge_prompt=True
         )
+    # a source without the identity settle step is not the current contract
+    context.configuration = source.model_copy(
+        update={"identity_settle_max_wait_s": None}
+    )
+    with pytest.raises(
+        runner.ExecutionGuardError, match="identity_settle_max_wait_s changed"
+    ):
+        ablation._guard_full_contract(context=context)  # noqa: SLF001
     ablation._validate_full_prompt(  # noqa: SLF001
         template=protocol.answer_prompt_template, tools=answer_tool_catalog()
     )
     with pytest.raises(runner.ExecutionGuardError, match="invalid answer template"):
         ablation._validate_full_prompt(template="Answer immediately.", tools=())  # noqa: SLF001
+
+
+def test_ablation_answers_wait_for_the_sample_identity_settlement() -> None:
+    """LoCoMo design §5.1 holds for ablations as for ``answer``."""
+    context = _SyntheticContext(
+        configuration=_configuration(),
+        state=RunState(protocol_name=PROTOCOL_NAME, protocol_fingerprint="source"),
+    )
+    with pytest.raises(runner.ExecutionGuardError, match="identity settlement"):
+        runner._require_identity_settlement(  # noqa: SLF001
+            context=context,  # type: ignore[arg-type]
+            sample_id="conv-test",
+        )
+    source = inspect.getsource(ablation.run_retrieval_ablation)
+    assert (
+        "runner._require_identity_settlement(context=context, sample_id=sample_id)"
+        in (source)
+    )
 
 
 def test_full_historical_name_requires_the_exact_current_nonprompt_contract(
@@ -1402,6 +1434,7 @@ def _configuration() -> RunConfiguration:
         judge_prompt_sha256="judge-prompt-hash",
         answer_schema_sha256="answer-schema-hash",
         judge_schema_sha256="judge-schema-hash",
+        identity_settle_max_wait_s=1800,
         protocol_fingerprint="source-fingerprint",
     )
 
