@@ -701,7 +701,7 @@ def test_d163_collector_handoff(
                     old.setattr(
                         module,
                         "_BODY",
-                        module._BODY.replace("p9_68_0089", "p9_55_0076"),
+                        module._BODY.replace("p9_72_0093", "p9_55_0076"),
                     )
                 install()
             command.upgrade(config=config, revision="p9_56_0077")

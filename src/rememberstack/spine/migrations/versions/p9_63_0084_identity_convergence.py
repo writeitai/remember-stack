@@ -127,9 +127,9 @@ def downgrade() -> None:
             "D166 downgrade refuses a store with identity convergence work:"
             " converge_identities processing rows, identity check requests,"
             " pair verdicts or a seeded generation exist, and the previous"
-            " release cannot read them. The store is left at p9_63_0084, below"
-            " the head (p9_64_0085 was already downgraded): run `upgrade head`"
-            " again to restore it"
+            " release cannot read them. The store is left at p9_63_0084 (every"
+            " later revision was already downgraded): run `upgrade head` again"
+            " to restore it"
         )
     op.execute("DROP TABLE IF EXISTS identity_convergence_generations")
     op.execute("DROP TABLE IF EXISTS identity_pair_verdicts")

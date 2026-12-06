@@ -52,6 +52,7 @@ from rememberstack.adapters.selfhost import MinIOSettings
 from rememberstack.adapters.systemone import build_systemone_provider
 from rememberstack.adapters.systemone import validate_systemone_routing
 from rememberstack.adapters.typesafe import ConfigurationError
+from rememberstack.adapters.typesafe import jev_wire_model_id
 from rememberstack.adapters.typesafe import TypeSafeSettings
 from rememberstack.core import STOCK_CONVERSION_ROUTE_NAMES
 from rememberstack.model import DeploymentBootstrapInput
@@ -1031,15 +1032,19 @@ class SelfHostProfile:
         the routes named by ``settings.conversion_routes``, for a host that
         runs conversion elsewhere.
 
-        When fact adjudication uses Jev, the System One settings are read and
-        checked here (route, ZDR and backup) against the deployment's
-        OpenRouter settings, so an unsafe combination stops the profile before
-        it serves readiness or takes a task. For Jev, an injected
-        ``OpenRouterModelProvider``'s own settings are the source of truth:
-        explicit ``model_provider_settings`` that differ are refused, and with
-        neither Jev is refused. Both Jev stages and the readiness bindings
-        reuse the same checked System One settings; the other readiness
-        bindings keep their source (explicit settings, else the environment).
+        The System One settings are read and checked here, whatever the fact
+        engine, because identity convergence asks Jev on every deployment
+        (D166 §7.3): the deployment's OpenRouter settings must resolve (an
+        injected ``OpenRouterModelProvider``'s own settings are the source of
+        truth, explicit ``model_provider_settings`` that differ are refused,
+        and with neither the profile is refused), the primary route must be
+        safe under its ZDR setting, its API key present and the pinned
+        identity release mappable to the route's wire id. When fact
+        adjudication uses Jev the backup is checked too. Any failure stops the
+        profile before it serves readiness or takes a task. Both Jev stages,
+        identity and the readiness bindings reuse the same checked System One
+        settings; the other readiness bindings keep their source (explicit
+        settings, else the environment).
         """
         self._settings = settings
         self._engine = engine
@@ -1070,40 +1075,15 @@ class SelfHostProfile:
                 )
         self._corpus_caches = corpus_caches
         self._k_git = k_git
-        self._systemone_settings: TypeSafeSettings | None = None
-        self._systemone_openrouter: OpenRouterSettings | None = None
-        self._identity_systemone_error: str | None = None
         fact_settings = FactAdjudicationSettings.model_validate({})
         self._fact_settings = fact_settings
-        if fact_settings.engine != "jev":
-            # D166 §7.3: identity convergence asks Jev whatever the fact engine,
-            # through the same checked route. A deployment whose OpenRouter
-            # policy is unknown here still serves every other stage; its
-            # identity slots fail with this reason until it is configured.
-            # An unsafe route (for example the direct TypeSafe route under
-            # ZDR) is refused for identity alone; the availability backup is
-            # never composed for identity, so only the primary route is checked.
-            try:
-                openrouter = _jev_openrouter_settings(
-                    model_provider=model_provider,
-                    model_provider_settings=model_provider_settings,
-                )
-                systemone_settings = TypeSafeSettings.model_validate({})
-                validate_systemone_routing(
-                    settings=systemone_settings.model_copy(update={"backup": "none"}),
-                    openrouter=openrouter,
-                )
-            except ConfigurationError as error:
-                self._identity_systemone_error = str(error)
-            else:
-                self._systemone_settings = systemone_settings
-                self._systemone_openrouter = openrouter
+        openrouter = _jev_openrouter_settings(
+            model_provider=model_provider,
+            model_provider_settings=model_provider_settings,
+        )
+        systemone_settings = TypeSafeSettings.model_validate({})
+        _check_identity_systemone(settings=systemone_settings, openrouter=openrouter)
         if fact_settings.engine == "jev":
-            openrouter = _jev_openrouter_settings(
-                model_provider=model_provider,
-                model_provider_settings=model_provider_settings,
-            )
-            systemone_settings = TypeSafeSettings.model_validate({})
             validate_systemone_routing(
                 settings=systemone_settings, openrouter=openrouter
             )
@@ -1121,8 +1101,6 @@ class SelfHostProfile:
                     " OpenRouter model provider, so the fallback stays on"
                     " zero-data-retention endpoints"
                 )
-            self._systemone_settings = systemone_settings
-            self._systemone_openrouter = openrouter
             if (
                 settings.meter_supplier_tariffs is not None
                 and systemone_settings.backup != "none"
@@ -1130,6 +1108,8 @@ class SelfHostProfile:
                 raise ConfigurationError(
                     "provider cost evidence requires an instrumented Jev route"
                 )
+        self._systemone_settings = systemone_settings
+        self._systemone_openrouter = openrouter
 
     def _checked_fact_settings(self) -> FactAdjudicationSettings:
         """The fact-adjudication settings checked when the profile was built.
@@ -1159,17 +1139,11 @@ class SelfHostProfile:
     ) -> SystemOnePort | None:
         """Build Jev's System One client from the settings checked at construction.
 
-        A process whose engine setting changed to ``jev`` after the profile was
-        built is refused: its routing and retention were never checked.
+        ``fact_settings`` come from :meth:`_checked_fact_settings`, which
+        refuses an engine that changed after the profile was built.
         """
         if fact_settings.engine != "jev":
             return None
-        if self._systemone_settings is None:
-            raise ConfigurationError(
-                "REMEMBERSTACK_FACT_ADJUDICATION_ENGINE became jev after this"
-                " profile was built; build a new profile so the Jev routing and"
-                " zero-data-retention checks run"
-            )
         return build_systemone_provider(
             settings=self._systemone_settings, openrouter=self._systemone_openrouter
         )
@@ -1179,8 +1153,11 @@ class SelfHostProfile:
 
         The optional availability backup is never composed here: its
         probabilities are not calibrated against the identity thresholds and
-        would be cached under the Jev model key. A Jev outage leaves requests
-        queued under backoff until Jev returns.
+        would be cached under the pinned release's key. The job asks
+        ``jev_release`` through the route's wire id and stores the release
+        name in the verdict key (§6); ``REMEMBERSTACK_TYPESAFE_MODEL`` stays
+        fact adjudication's. A Jev outage leaves requests queued under backoff
+        until Jev returns.
         """
         from rememberstack.adapters.typesafe import TypeSafeSystemOneClient
         from rememberstack.spine import EntityProfileRefresher
@@ -1188,20 +1165,16 @@ class SelfHostProfile:
         from rememberstack.spine.identity_convergence import IdentityConvergenceSettings
         from rememberstack.workers import P1Settings
 
-        if self._systemone_settings is None:
-            raise ConfigurationError(
-                self._identity_systemone_error
-                or "identity convergence needs the deployment's System One settings"
-            )
         embedding_model = P1Settings.model_validate({}).embedding_model
         settings = IdentityConvergenceSettings.model_validate({})
         self._identity_interval_s = settings.interval_s
+        systemone = TypeSafeSystemOneClient(
+            settings=self._systemone_settings, openrouter=self._systemone_openrouter
+        )
         return IdentityConvergence(
             engine=self._engine,
-            systemone=TypeSafeSystemOneClient(
-                settings=self._systemone_settings, openrouter=self._systemone_openrouter
-            ),
-            model=self._systemone_settings.model,
+            systemone=systemone,
+            wire_model=systemone.wire_model_id(settings.jev_release),
             profile_refresher=EntityProfileRefresher(
                 engine=self._engine,
                 model_provider=self._model_provider,
@@ -1459,6 +1432,20 @@ class SelfHostProfile:
                 )
         p1_index.configure_channels(
             deployment_id=self._settings.deployment_id, include_entity=True
+        )
+        from rememberstack.spine.identity_convergence import (  # noqa: PLC0415
+            IdentityConvergenceSettings,
+        )
+        from rememberstack.spine.identity_convergence import (  # noqa: PLC0415
+            prepare_identity_convergence,
+        )
+
+        # D166 §9: retire the queue's identity items, re-arm stranded work and
+        # seed a changed generation, after the profiles above are published.
+        prepare_identity_convergence(
+            engine=self._engine,
+            deployment_id=self._settings.deployment_id,
+            settings=IdentityConvergenceSettings.model_validate({}),
         )
         self.seed_corpus_work()
 
@@ -2222,9 +2209,7 @@ class SelfHostProfile:
             return ReconcileHandler(
                 catalog=LifecycleCatalog(engine=self._engine),
                 review_queue=ReviewQueue(
-                    engine=self._engine,
-                    identity_interval_s=self._identity_interval(),
-                    profile_refresher=profile_refresher,
+                    engine=self._engine, profile_refresher=profile_refresher
                 ),
                 profile_refresher=profile_refresher,
                 chunker_version=chunk_generation,
@@ -2584,8 +2569,8 @@ def _jev_openrouter_settings(
     An injected ``OpenRouterModelProvider`` is the source of truth: explicit
     settings that differ from it are refused, because Jev would otherwise
     use another key, base URL or retention policy than the deployment's chat
-    and embedding calls. Without either, the policy is unknown and Jev is
-    refused.
+    and embedding calls. Without either, the policy is unknown and the
+    profile is refused, on either System One route.
     """
     injected = (
         model_provider._settings  # noqa: SLF001
@@ -2605,10 +2590,44 @@ def _jev_openrouter_settings(
     settings = injected or model_provider_settings
     if settings is None:
         raise ConfigurationError(
-            "Jev fact adjudication needs the deployment's OpenRouter settings"
+            "System One (Jev) needs the deployment's OpenRouter settings"
             " (model_provider_settings) so its zero-data-retention policy is known"
         )
     return settings
+
+
+def _check_identity_systemone(
+    *, settings: TypeSafeSettings, openrouter: OpenRouterSettings
+) -> None:
+    """Refuse a deployment whose identity job could not ask Jev (D166 §7.3).
+
+    Identity asks the primary route only (the availability backup is never
+    composed for it), so the route must be safe without the backup, carry a
+    non-blank API key (the deployment's OpenRouter key, or on the direct
+    ``typesafe`` route ``TypeSafeSettings.api_key``) and map the pinned
+    ``jev_release`` to its wire id. Checked whatever the facts layer says: it
+    can be switched on after startup.
+    """
+    from rememberstack.spine.identity_convergence import IdentityConvergenceSettings
+
+    validate_systemone_routing(
+        settings=settings.model_copy(update={"backup": "none"}), openrouter=openrouter
+    )
+    if settings.route == "openrouter":
+        if not openrouter.api_key.strip():
+            raise ConfigurationError(
+                "REMEMBERSTACK_OPENROUTER_API_KEY is required for System One via"
+                " OpenRouter"
+            )
+    elif not (settings.api_key or "").strip():
+        raise ConfigurationError(
+            "REMEMBERSTACK_TYPESAFE_API_KEY is required on"
+            " REMEMBERSTACK_TYPESAFE_ROUTE=typesafe"
+        )
+    jev_wire_model_id(
+        release=IdentityConvergenceSettings.model_validate({}).jev_release,
+        route=settings.route,
+    )
 
 
 def _model_bindings(

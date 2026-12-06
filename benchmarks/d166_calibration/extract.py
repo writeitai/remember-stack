@@ -191,16 +191,11 @@ def extract_store(
 def extraction_job(
     *, engine: Engine, settings: IdentityConvergenceSettings, embedding_model: str
 ) -> IdentityConvergence:
-    """The engine's identity job, built so that it can make no provider call.
-
-    Slice 2 (#743) renames ``model=`` to ``wire_model=`` on this constructor;
-    whichever PR lands second updates this call and reruns the extraction
-    smoke test on the combined tree.
-    """
+    """The engine's identity job, built so that it can make no provider call."""
     return IdentityConvergence(
         engine=engine,
         systemone=_NoProviderCalls(),
-        model="calibration-extract",
+        wire_model="calibration-extract",
         profile_refresher=None,
         embedding_model=embedding_model,
         settings=settings,

@@ -495,9 +495,8 @@ while it is still working. The protocol therefore:
    where the `--max-wait-s` value is fixed by the protocol and part of its
    fingerprint, and answers only when the command's JSON reports `settled = true`,
    `stopped_because = null` and every count in `remaining` equal to zero.
-   `remaining` is the object D166 defines once (design §10): `unparked` and `parked`
-   counts for identity requests, open consolidation items, requested reversals and
-   consolidation repairs;
+   `remaining` is the object D166 defines once (design §10): the `unparked` and
+   `parked` counts of identity check requests;
 3. stores the settlement report (merges, cannot-links, outcomes by kind, the report's
    `current_guard_refusals` by guard, Jev calls and cost) and its SHA-256 in
    `run.json`, and repeats the readiness check before answering; and

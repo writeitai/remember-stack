@@ -37,6 +37,7 @@ from rememberstack.spine import OperationalCatalog
 from rememberstack.spine import OperationalSettings
 from rememberstack.spine import WorkLedger
 from rememberstack.spine import WorkLedgerSettings
+from rememberstack.spine.identity_convergence import IdentityConvergenceSettings
 from rememberstack.spine.settings import load_database_settings
 from rememberstack.workers import DeadLetterReplayer
 from rememberstack.workers import HandlerOutcome
@@ -204,7 +205,9 @@ def test_bounded_inspection_replay_and_original_exception(
         )
 
     report = OperationalCatalog(
-        engine=database_engine, settings=OperationalSettings(sample_limit=1)
+        engine=database_engine,
+        settings=OperationalSettings(sample_limit=1),
+        identity_settings=IdentityConvergenceSettings(),
     ).inspect(deployment_id=_DEPLOYMENT_ID)
     assert report.dead_letters.total == 2
     assert report.dead_letters.group_total == 2
@@ -323,15 +326,36 @@ def test_bounded_inspection_replay_and_original_exception(
 
 
 def test_inspect_reports_the_identity_check_backlog(database_engine: Engine) -> None:
-    """D166 §10: inspect reports the needs-check set; an empty set has no age,
-    and a request newer than the inspection's own clock never yields a
-    negative age (a writer that began after the inspection committed first)."""
+    """D166 §10: inspect reports the needs-check set, the ``remaining`` object,
+    ``error_codes``, ``generation`` and ``current_guard_refusals``; an empty
+    set has no age, and a request newer than the inspection's own clock never
+    yields a negative age (a writer that began after the inspection committed
+    first)."""
+    settings = IdentityConvergenceSettings()
     catalog = OperationalCatalog(
-        engine=database_engine, settings=OperationalSettings(sample_limit=1)
+        engine=database_engine,
+        settings=OperationalSettings(sample_limit=1),
+        identity_settings=settings,
     )
+    with database_engine.begin() as connection:
+        connection.execute(
+            text("DELETE FROM identity_check_requests WHERE deployment_id = :d"),
+            {"d": _DEPLOYMENT_ID},
+        )
+        connection.execute(
+            text(
+                "DELETE FROM identity_convergence_generations WHERE deployment_id = :d"
+            ),
+            {"d": _DEPLOYMENT_ID},
+        )
     empty = catalog.inspect(deployment_id=_DEPLOYMENT_ID).identity_convergence
-    assert (empty.requests, empty.due, empty.parked) == (0, 0, 0)
+    assert empty.requests == 0
     assert empty.oldest_request_age_s is None
+    assert empty.remaining.model_dump() == {"unparked": 0, "parked": 0}
+    assert empty.error_codes == {}
+    assert empty.current_guard_refusals.model_dump() == {"hub": 0, "closure": 0}
+    assert empty.generation.target is None and empty.generation.seeded_at is None
+    assert empty.generation.this_process == settings.generation()
 
     with database_engine.begin() as connection:
         connection.execute(
@@ -349,11 +373,13 @@ def test_inspect_reports_the_identity_check_backlog(database_engine: Engine) -> 
         connection.execute(
             text(
                 "INSERT INTO identity_check_requests"
-                " (deployment_id, entity_id, requested_at, retry_after, parked_at)"
-                " VALUES (:d, :due, now() - interval '10 minutes', now(), NULL),"
-                " (:d, :parked, now() - interval '20 minutes', now(), now()),"
+                " (deployment_id, entity_id, requested_at, retry_after, parked_at,"
+                "  last_error_code)"
+                " VALUES (:d, :due, now() - interval '10 minutes', now(), NULL, NULL),"
+                " (:d, :parked, now() - interval '20 minutes', now(), now(),"
+                "  'identity_jev_rejected'),"
                 " (:d, :waiting, now() - interval '5 minutes',"
-                "  now() + interval '1 hour', NULL)"
+                "  now() + interval '1 hour', NULL, 'identity_jev_model_unknown')"
             ),
             {
                 "d": _DEPLOYMENT_ID,
@@ -362,8 +388,23 @@ def test_inspect_reports_the_identity_check_backlog(database_engine: Engine) -> 
                 "waiting": uuid4(),
             },
         )
+        connection.execute(
+            text(
+                "INSERT INTO identity_convergence_generations"
+                " (deployment_id, generation, seeded_at) VALUES (:d, 'older', now())"
+            ),
+            {"d": _DEPLOYMENT_ID},
+        )
     status = catalog.inspect(deployment_id=_DEPLOYMENT_ID).identity_convergence
-    assert (status.requests, status.due, status.parked) == (4, 2, 1)
+    assert status.requests == 4
+    assert status.remaining.model_dump() == {"unparked": 3, "parked": 1}
+    assert status.error_codes == {
+        "identity_jev_model_unknown": 1,
+        "identity_jev_rejected": 1,
+    }
+    assert status.generation.target == "older"
+    assert status.generation.seeded_at is not None
+    assert status.generation.this_process == settings.generation()
     assert status.oldest_request_age_s is not None
     assert status.oldest_request_age_s >= 20 * 60
 
@@ -396,7 +437,9 @@ def test_currency_audit_uses_the_lifecycle_invariant(database_engine: Engine) ->
             },
         )
     catalog = OperationalCatalog(
-        engine=database_engine, settings=OperationalSettings(sample_limit=1)
+        engine=database_engine,
+        settings=OperationalSettings(sample_limit=1),
+        identity_settings=IdentityConvergenceSettings(),
     )
     audit = catalog.inspect(deployment_id=_DEPLOYMENT_ID).currency
     assert audit.claims == 1
@@ -542,7 +585,9 @@ def test_budget_park_emits_one_worker_event_without_running_handler(
         )
     assert state == {"status": "pending", "defer_reason": "budget", "attempts": 0}
     report = OperationalCatalog(
-        engine=database_engine, settings=OperationalSettings()
+        engine=database_engine,
+        settings=OperationalSettings(),
+        identity_settings=IdentityConvergenceSettings(),
     ).inspect(deployment_id=_DEPLOYMENT_ID)
     parked = [
         (route.status, route.count)

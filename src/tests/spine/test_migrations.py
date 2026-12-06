@@ -8,6 +8,7 @@ from pathlib import Path
 from threading import Event
 from time import monotonic
 from time import sleep
+from uuid import UUID
 from uuid import uuid4
 
 from alembic import command
@@ -17,6 +18,8 @@ from pydantic import ValidationError
 import pytest
 from sqlalchemy import create_engine
 from sqlalchemy import text
+from sqlalchemy.engine import Engine
+from sqlalchemy.engine import RowMapping
 
 from rememberstack.core.document_metadata import family_for_mime
 from rememberstack.spine.catalog_contract import CatalogInventory
@@ -177,6 +180,10 @@ def test_revision_graph_is_one_linear_structural_chain() -> None:
         "p9_66_0087",
         "p9_67_0088",
         "p9_68_0089",
+        "p9_69_0090",
+        "p9_70_0091",
+        "p9_71_0092",
+        "p9_72_0093",
     )
     assert len(script.get_heads()) == 1
 
@@ -298,7 +305,7 @@ def test_upgrade_retries_contended_revision_after_autocommit() -> None:
                 reader.rollback()
                 resume.set()
             pending.result(timeout=15)
-        assert _head_revision(database_url=database_url) == "p9_68_0089"
+        assert _head_revision(database_url=database_url) == "p9_72_0093"
     finally:
         logger.removeHandler(notice)
         engine.dispose()
@@ -780,7 +787,7 @@ def test_postgresql_fresh_downgrade_reupgrade_mutation_and_noop_lifecycle() -> N
     head_before_noop = _head_revision(database_url=database_url)
     command.upgrade(config=config, revision="head")
     head_after_noop = _head_revision(database_url=database_url)
-    assert head_before_noop == head_after_noop == "p9_68_0089"
+    assert head_before_noop == head_after_noop == "p9_72_0093"
     assert _inventory(database_url=database_url) == restored_inventory
 
 
@@ -1398,7 +1405,7 @@ def test_fresh_setup_runs_on_a_server_without_sql_pgq() -> None:
             assert graph_catalog_problems(connection=connection) == ()
     finally:
         engine.dispose()
-    assert _head_revision(database_url=database_url) == "p9_68_0089"
+    assert _head_revision(database_url=database_url) == "p9_72_0093"
 
 
 def test_citation_projection_migration_round_trips_graph_metadata() -> None:
@@ -1551,7 +1558,7 @@ def test_d122_refuses_a_populated_store() -> None:
         engine.dispose()
         reset_database(config=config)
         command.upgrade(config=config, revision="head")
-    assert _head_revision(database_url=database_url) == "p9_68_0089"
+    assert _head_revision(database_url=database_url) == "p9_72_0093"
 
 
 def test_d150_refuses_to_drop_staged_originals() -> None:
@@ -1595,7 +1602,7 @@ def test_d150_refuses_to_drop_staged_originals() -> None:
         engine.dispose()
         reset_database(config=config)
         command.upgrade(config=config, revision="head")
-    assert _head_revision(database_url=database_url) == "p9_68_0089"
+    assert _head_revision(database_url=database_url) == "p9_72_0093"
 
 
 _BACKFILL_MIMES = (
@@ -1804,7 +1811,7 @@ def test_d134_backfills_metadata_and_names_for_existing_versions() -> None:
         engine.dispose()
         reset_database(config=config)
         command.upgrade(config=config, revision="head")
-    assert _head_revision(database_url=database_url) == "p9_68_0089"
+    assert _head_revision(database_url=database_url) == "p9_72_0093"
 
 
 def test_d134_own_document_name_span_downgrade_guard() -> None:
@@ -1863,7 +1870,7 @@ def test_d134_own_document_name_span_downgrade_guard() -> None:
         engine.dispose()
         reset_database(config=config)
         command.upgrade(config=config, revision="head")
-    assert _head_revision(database_url=database_url) == "p9_68_0089"
+    assert _head_revision(database_url=database_url) == "p9_72_0093"
 
 
 def test_d138_downgrade_guard_protects_search_only_readings() -> None:
@@ -1998,7 +2005,7 @@ def test_d138_downgrade_guard_protects_search_only_readings() -> None:
         engine.dispose()
         reset_database(config=config)
         command.upgrade(config=config, revision="head")
-    assert _head_revision(database_url=database_url) == "p9_68_0089"
+    assert _head_revision(database_url=database_url) == "p9_72_0093"
 
 
 def test_d159_upgrade_turns_d74_manifests_into_forget_records() -> None:
@@ -2152,7 +2159,7 @@ def test_d159_upgrade_turns_d74_manifests_into_forget_records() -> None:
         engine.dispose()
         reset_database(config=config)
         command.upgrade(config=config, revision="head")
-    assert _head_revision(database_url=database_url) == "p9_68_0089"
+    assert _head_revision(database_url=database_url) == "p9_72_0093"
 
 
 def test_d159_upgrade_guards_a_preparing_named_upload() -> None:
@@ -2237,7 +2244,7 @@ def test_d159_upgrade_guards_a_preparing_named_upload() -> None:
         engine.dispose()
         reset_database(config=config)
         command.upgrade(config=config, revision="head")
-    assert _head_revision(database_url=database_url) == "p9_68_0089"
+    assert _head_revision(database_url=database_url) == "p9_72_0093"
 
 
 _INSERT_D162_SPLIT_CHUNK = text("""
@@ -2514,7 +2521,7 @@ def test_d166_hub_guard_index_builds_online_resumes_and_refuses_offline_sql() ->
         command.upgrade(config=config, revision="head")
     finally:
         engine.dispose()
-    assert _head_revision(database_url=database_url) == "p9_68_0089"
+    assert _head_revision(database_url=database_url) == "p9_72_0093"
 
 
 def test_d166_downgrade_refuses_persisted_identity_work() -> None:
@@ -2586,7 +2593,9 @@ def test_d166_downgrade_refuses_persisted_identity_work() -> None:
                     {"d": deployment_id, "id": uuid4(), "low": low, "high": high},
                 )
             with pytest.raises(
-                RuntimeError, match="D166 downgrade refuses.*run `upgrade head` again"
+                RuntimeError,
+                match=r"D166 downgrade refuses.*left at p9_63_0084 \(every later"
+                r" revision was already downgraded\): run `upgrade head` again",
             ):
                 command.downgrade(config=config, revision="p9_62_0083")
             # each revision commits on its own: the index revision rolled back,
@@ -2618,7 +2627,7 @@ def test_d166_downgrade_refuses_persisted_identity_work() -> None:
         engine.dispose()
         reset_database(config=config)
         command.upgrade(config=config, revision="head")
-    assert _head_revision(database_url=database_url) == "p9_68_0089"
+    assert _head_revision(database_url=database_url) == "p9_72_0093"
 
 
 def test_d166_downgrade_sees_a_request_committed_during_its_lock_wait() -> None:
@@ -2704,3 +2713,787 @@ def test_d166_downgrade_sees_a_request_committed_during_its_lock_wait() -> None:
         command.upgrade(
             config=_alembic_config(database_url=database_url), revision="head"
         )
+
+
+def _d166_seed(*, engine: Engine, slug: str) -> tuple[UUID, UUID, UUID]:
+    """Insert a deployment and two entities (low, high); return their ids."""
+    deployment_id = uuid4()
+    low, high = sorted((uuid4(), uuid4()), key=lambda value: value.int)
+    with engine.begin() as connection:
+        connection.execute(
+            text(
+                "INSERT INTO deployments (deployment_id, slug, name, raw_bucket,"
+                " artifacts_bucket, corpusfs_bucket) VALUES (:d, :slug, :slug,"
+                " 'mem://raw', 'mem://artifacts', 'mem://corpusfs')"
+            ),
+            {"d": deployment_id, "slug": slug},
+        )
+        for entity_id in (low, high):
+            connection.execute(
+                text(
+                    "INSERT INTO entities (entity_id, deployment_id,"
+                    " canonical_name, normalized_name)"
+                    " VALUES (:e, :d, 'Caroline', 'caroline')"
+                ),
+                {"e": entity_id, "d": deployment_id},
+            )
+    return deployment_id, low, high
+
+
+def _d166_column(*, engine: Engine, table: str, column: str) -> RowMapping | None:
+    """The column's not-null flag, default and comment, or None when absent."""
+    with engine.connect() as connection:
+        return (
+            connection.execute(
+                text("""
+                SELECT a.attnotnull AS not_null,
+                       pg_get_expr(d.adbin, d.adrelid) AS default_value,
+                       col_description(a.attrelid, a.attnum) AS comment
+                FROM pg_attribute a
+                LEFT JOIN pg_attrdef d ON d.adrelid = a.attrelid AND d.adnum = a.attnum
+                WHERE a.attrelid = CAST(:table AS regclass) AND a.attname = :column
+                  AND NOT a.attisdropped
+            """),
+                {"table": f"public.{table}", "column": column},
+            )
+            .mappings()
+            .one_or_none()
+        )
+
+
+def test_d166_outcome_log_and_seed_target_downgrade() -> None:
+    """The outcome columns obey the outcome/guard check; a seed target may
+    have ``seeded_at`` NULL; the downgrade deletes the generation rows,
+    restores ``seeded_at NOT NULL`` and drops the outcome log."""
+    from sqlalchemy.exc import IntegrityError
+
+    database_url = _database_url()
+    config = _alembic_config(database_url=database_url)
+    reset_database(config=config)
+    command.upgrade(config=config, revision="head")
+    engine = create_engine(database_url)
+    verdict = (
+        "INSERT INTO identity_pair_verdicts (deployment_id, entity_id_low,"
+        " entity_id_high, low_profile_hash, high_profile_hash, model,"
+        " served_model, question_version, state_fingerprint, state_hash, choice,"
+        " p_same, p_different, p_insufficient, confidence, nominated_by, outcome,"
+        " guard_kind, guard_bar, outcome_at) VALUES (:d, :low, :high, 'h', 'h',"
+        " 'jev-1.14', 'typesafe/jev-1.14', 'q', 'f', 's', 'same', 0.97, 0.02,"
+        " 0.01, 0.97, ARRAY['spelling'], :outcome, :kind, :bar, :at)"
+    )
+    try:
+        deployment_id, low, high = _d166_seed(engine=engine, slug="d166-outcomes")
+        values = {"d": deployment_id, "low": low, "high": high}
+        now = datetime.now(tz=timezone.utc)
+        for outcome, kind, bar, at in (
+            ("guard_merged", "hub", None, now),  # a guarded merge needs its bar
+            ("merged", "hub", None, now),  # a guard kind only on guard outcomes
+            ("guard_refused", None, None, now),  # a refusal names its guard
+            ("would_merge", "closure", None, now),  # guarded dry run needs a bar
+            ("guard_refused", "hub", 1.5, now),  # the bar lies in (0, 1]
+            ("no_action", None, None, None),  # a time exactly with an outcome
+            ("vetoed", None, None, now),  # not an outcome
+        ):
+            with pytest.raises(IntegrityError), engine.begin() as connection:
+                connection.execute(
+                    text(verdict),
+                    {**values, "outcome": outcome, "kind": kind, "bar": bar, "at": at},
+                )
+        with engine.begin() as connection:
+            connection.execute(
+                text(verdict),
+                {
+                    **values,
+                    "outcome": "guard_refused",
+                    "kind": "hub",
+                    "bar": None,
+                    "at": now,
+                },
+            )
+            connection.execute(
+                text(
+                    "INSERT INTO identity_convergence_generations (deployment_id,"
+                    " generation) VALUES (:d, 'target')"
+                ),
+                {"d": deployment_id},
+            )
+        command.downgrade(config=config, revision="p9_68_0089")
+        assert _head_revision(database_url=database_url) == "p9_68_0089"
+        seeded = _d166_column(
+            engine=engine, table="identity_convergence_generations", column="seeded_at"
+        )
+        assert seeded is not None
+        assert seeded["not_null"] is True
+        assert seeded["comment"] == "When the seed of this generation completed."
+        assert (
+            _d166_column(
+                engine=engine, table="identity_pair_verdicts", column="outcome"
+            )
+            is None
+        )
+        with engine.connect() as connection:
+            assert connection.execute(
+                text(
+                    "SELECT (SELECT count(*) FROM identity_convergence_generations),"
+                    " (SELECT count(*) FROM identity_pair_verdicts)"
+                )
+            ).one() == (0, 1)
+        command.upgrade(config=config, revision="head")
+        seeded = _d166_column(
+            engine=engine, table="identity_convergence_generations", column="seeded_at"
+        )
+        assert seeded is not None
+        assert seeded["not_null"] is False
+        backoffs = _d166_column(
+            engine=engine, table="identity_check_requests", column="outage_backoffs"
+        )
+        assert backoffs is not None
+        assert (backoffs["not_null"], backoffs["default_value"]) == (True, "0")
+    finally:
+        engine.dispose()
+        reset_database(config=config)
+        command.upgrade(config=config, revision="head")
+
+
+def test_d166_outcome_indexes_build_online_resume_and_refuse_offline_sql() -> None:
+    """Both partial indexes are built concurrently, an invalid leftover of an
+    interrupted build is replaced, offline ``--sql`` is refused both ways and
+    the downgrade drops them concurrently."""
+    from sqlalchemy.exc import DBAPIError
+
+    database_url = _database_url()
+    config = _alembic_config(database_url=database_url)
+    reset_database(config=config)
+    command.upgrade(config=config, revision="p9_71_0092")
+    with pytest.raises(
+        RuntimeError,
+        match="D166 identity indexes require an online migration.*offline --sql mode",
+    ):
+        command.upgrade(config=config, revision="p9_71_0092:p9_72_0093", sql=True)
+    engine = create_engine(database_url)
+    definitions = text(
+        "SELECT indexname, indexdef FROM pg_indexes WHERE schemaname = 'public'"
+        " AND indexname IN ('ix_identity_pair_verdicts_guard_refused',"
+        " 'ix_merge_events_reversed_by')"
+    )
+    validity = text(
+        "SELECT indisvalid FROM pg_index WHERE indexrelid = to_regclass(:name)"
+    )
+    try:
+        with engine.connect().execution_options(
+            isolation_level="AUTOCOMMIT"
+        ) as builder:
+            with engine.begin() as writer:
+                writer.exec_driver_sql(
+                    "LOCK TABLE public.merge_events IN ROW EXCLUSIVE MODE"
+                )
+                builder.exec_driver_sql("SET lock_timeout = '100ms'")
+                with pytest.raises(DBAPIError) as blocked:
+                    builder.exec_driver_sql(
+                        "CREATE INDEX CONCURRENTLY ix_merge_events_reversed_by"
+                        " ON public.merge_events (reversed_by)"
+                        " WHERE reversed_by IS NOT NULL"
+                    )
+                assert getattr(blocked.value.orig, "sqlstate", None) == "55P03"
+        with engine.connect() as connection:
+            assert (
+                connection.execute(
+                    validity, {"name": "public.ix_merge_events_reversed_by"}
+                ).scalar_one()
+                is False
+            )
+        command.upgrade(config=config, revision="head")
+        with engine.connect() as connection:
+            assert {
+                str(name): str(definition)
+                for name, definition in connection.execute(definitions)
+            } == {
+                "ix_identity_pair_verdicts_guard_refused": (
+                    "CREATE INDEX ix_identity_pair_verdicts_guard_refused"
+                    " ON public.identity_pair_verdicts USING btree"
+                    " (deployment_id, entity_id_low, entity_id_high)"
+                    " WHERE (outcome = 'guard_refused'::text)"
+                ),
+                "ix_merge_events_reversed_by": (
+                    "CREATE INDEX ix_merge_events_reversed_by ON public.merge_events"
+                    " USING btree (reversed_by) WHERE (reversed_by IS NOT NULL)"
+                ),
+            }
+            for name in (
+                "ix_identity_pair_verdicts_guard_refused",
+                "ix_merge_events_reversed_by",
+            ):
+                assert (
+                    connection.execute(
+                        validity, {"name": f"public.{name}"}
+                    ).scalar_one()
+                    is True
+                )
+        command.upgrade(config=config, revision="head")  # a rerun is a no-op
+        with pytest.raises(
+            RuntimeError,
+            match="D166 identity indexes require an online migration.*offline --sql",
+        ):
+            command.downgrade(config=config, revision="p9_72_0093:p9_71_0092", sql=True)
+        command.downgrade(config=config, revision="p9_71_0092")
+        with engine.connect() as connection:
+            assert connection.execute(definitions).all() == []
+        command.upgrade(config=config, revision="head")
+    finally:
+        engine.dispose()
+    assert _head_revision(database_url=database_url) == "p9_72_0093"
+
+
+# --- D166 slice 2: transactional revisions (§8.4 schema and migration) --------
+
+_D166_SLICE2_REVISIONS = (
+    # revision, its down revision, the module, the hot tables it alters
+    (
+        "p9_69_0090",
+        "p9_68_0089",
+        "p9_69_0090_identity_verdict_outcomes.py",
+        ("identity_pair_verdicts", "identity_convergence_generations"),
+    ),
+    (
+        "p9_70_0091",
+        "p9_69_0090",
+        "p9_70_0091_identity_outage_backoffs.py",
+        ("identity_check_requests",),
+    ),
+    (
+        "p9_71_0092",
+        "p9_70_0091",
+        "p9_71_0092_identity_review_comments.py",
+        (
+            "resolution_exclusions",
+            "merge_events",
+            "resolution_decisions",
+            "resolver_versions",
+            "review_queue",
+        ),
+    ),
+)
+
+_D166_OUTAGE_COMMENT = (
+    "D166 §4.3: uncounted outage exponent, reset on success, a counted failure"
+    " or a re-request"
+)
+
+
+def _revision_comments(*, module: str) -> dict[str, str | None]:
+    """The ``COMMENT ON`` targets a revision sets, with the texts it sets."""
+    import importlib.util
+
+    if module.startswith("p9_70_0091"):
+        return {"COLUMN identity_check_requests.outage_backoffs": _D166_OUTAGE_COMMENT}
+    spec = importlib.util.spec_from_file_location(
+        f"_d166_{module[:-3]}", _VERSIONS / module
+    )
+    assert spec is not None and spec.loader is not None
+    loaded = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(loaded)
+    return {target: texts[0] for target, texts in loaded._COMMENTS.items()}
+
+
+def _comment(*, engine: Engine, target: str) -> str | None:
+    """The current text of one ``TABLE t`` or ``COLUMN t.c`` comment."""
+    kind, _, name = target.partition(" ")
+    with engine.connect() as connection:
+        if kind == "TABLE":
+            return connection.execute(
+                text("SELECT obj_description(CAST(:t AS regclass), 'pg_class')"),
+                {"t": f"public.{name}"},
+            ).scalar_one()
+        table, _, column = name.partition(".")
+        return connection.execute(
+            text(
+                "SELECT col_description(a.attrelid, a.attnum) FROM pg_attribute a"
+                " WHERE a.attrelid = CAST(:t AS regclass) AND a.attname = :c"
+                " AND NOT a.attisdropped"
+            ),
+            {"t": f"public.{table}", "c": column},
+        ).scalar()
+
+
+def _relfilenodes(*, engine: Engine, tables: tuple[str, ...]) -> dict[str, int]:
+    with engine.connect() as connection:
+        return {
+            table: int(
+                connection.execute(
+                    text(
+                        "SELECT relfilenode FROM pg_class"
+                        " WHERE oid = CAST(:t AS regclass)"
+                    ),
+                    {"t": f"public.{table}"},
+                ).scalar_one()
+            )
+            for table in tables
+        }
+
+
+def _seed_identity_rows(*, engine: Engine, slug: str) -> tuple[UUID, UUID, UUID]:
+    """A deployment, two entities and one row in every hot identity table."""
+    deployment_id, low, high = _d166_seed(engine=engine, slug=slug)
+    values = {"d": deployment_id, "low": low, "high": high}
+    with engine.begin() as connection:
+        connection.execute(
+            text(
+                "INSERT INTO identity_pair_verdicts (deployment_id, entity_id_low,"
+                " entity_id_high, low_profile_hash, high_profile_hash, model,"
+                " served_model, question_version, state_fingerprint, state_hash,"
+                " choice, p_same, p_different, p_insufficient, confidence,"
+                " nominated_by) VALUES (:d, :low, :high, 'h', 'h', 'jev-1.14',"
+                " 'typesafe/jev-1.14', 'q', 'f', 's', 'different', 0.05, 0.9,"
+                " 0.05, 0.9, ARRAY['spelling'])"
+            ),
+            values,
+        )
+        connection.execute(
+            text(
+                "INSERT INTO identity_check_requests (deployment_id, entity_id)"
+                " VALUES (:d, :low)"
+            ),
+            values,
+        )
+        connection.execute(
+            text(
+                "INSERT INTO resolution_exclusions (deployment_id, entity_id_low,"
+                " entity_id_high, reason, created_by, basis, is_effective)"
+                " VALUES (:d, :low, :high, 'test', 'auto', 'pair_different', true)"
+            ),
+            values,
+        )
+        connection.execute(
+            text(
+                "INSERT INTO merge_events (merge_id, deployment_id, survivor_id,"
+                " absorbed_id, pre_merge_membership_snapshot, decided_by)"
+                " VALUES (:m, :d, :low, :high, '{}'::jsonb, 'auto')"
+            ),
+            {**values, "m": uuid4()},
+        )
+        connection.execute(
+            text(
+                "INSERT INTO identity_convergence_generations (deployment_id,"
+                " generation, seeded_at) VALUES (:d, 'g', now())"
+            ),
+            values,
+        )
+    return deployment_id, low, high
+
+
+def test_d166_slice2_revisions_rewrite_nothing_and_set_their_comments() -> None:
+    """§8.4, §15 item 16: each slice-2 transactional revision leaves the
+    relfilenode of every table it alters unchanged (no rewrite), adds the
+    verdict checks ``NOT VALID``, sets exactly its comment texts, and its
+    downgrade restores the previous ones."""
+    database_url = _database_url()
+    config = _alembic_config(database_url=database_url)
+    reset_database(config=config)
+    command.upgrade(config=config, revision="p9_68_0089")
+    engine = create_engine(database_url)
+    try:
+        _seed_identity_rows(engine=engine, slug="d166-rewrite")
+        previous: dict[str, dict[str, str | None]] = {}
+        for revision, _, module, tables in _D166_SLICE2_REVISIONS:
+            expected = _revision_comments(module=module)
+            previous[revision] = {
+                target: _comment(engine=engine, target=target) for target in expected
+            }
+            nodes = _relfilenodes(engine=engine, tables=tables)
+            command.upgrade(config=config, revision=revision)
+            assert _relfilenodes(engine=engine, tables=tables) == nodes, revision
+            assert {
+                target: _comment(engine=engine, target=target) for target in expected
+            } == expected, revision
+        with engine.connect() as connection:
+            checks = {
+                str(name): bool(validated)
+                for name, validated in connection.execute(
+                    text(
+                        "SELECT conname, convalidated FROM pg_constraint"
+                        " WHERE conrelid = 'public.identity_pair_verdicts'::regclass"
+                        " AND conname IN ('identity_pair_verdicts_outcome_check',"
+                        " 'identity_pair_verdicts_guard_kind_check',"
+                        " 'ck_identity_pair_verdicts_outcome_guard')"
+                    )
+                )
+            }
+        assert checks == {
+            "identity_pair_verdicts_outcome_check": False,
+            "identity_pair_verdicts_guard_kind_check": False,
+            "ck_identity_pair_verdicts_outcome_guard": False,
+        }
+        for revision, down, module, _ in reversed(_D166_SLICE2_REVISIONS):
+            command.downgrade(config=config, revision=down)
+            assert {
+                target: _comment(engine=engine, target=target)
+                for target in _revision_comments(module=module)
+            } == previous[revision], revision
+    finally:
+        engine.dispose()
+        reset_database(config=config)
+        command.upgrade(config=config, revision="head")
+    assert _head_revision(database_url=database_url) == "p9_72_0093"
+
+
+@pytest.mark.parametrize(
+    ("revision", "down", "waits_on"),
+    [
+        ("p9_69_0090", "p9_68_0089", "identity_pair_verdicts"),
+        ("p9_70_0091", "p9_69_0090", "identity_check_requests"),
+        ("p9_71_0092", "p9_70_0091", None),
+    ],
+)
+def test_d166_slice2_revisions_retry_behind_a_merge_without_deadlock(
+    revision: str, down: str, waits_on: str | None
+) -> None:
+    """§8.4, D161: a transaction holding row locks on every hot identity
+    table, as a merge transaction does, delays a revision that alters one of
+    them: under a low ``lock_timeout`` the revision fails with ``55P03`` and
+    the env retries it; while it waits it holds no other hot-table lock, so
+    the holder keeps writing all of them with no ``40P01``, and the retry
+    succeeds once the holder commits. The comment-only revision takes
+    ``SHARE UPDATE EXCLUSIVE``, which no row lock conflicts with: it never
+    waits for the holder."""
+    database_url = _database_url()
+    # no ini file: its logging configuration would drop the retry observer
+    config = Config()
+    config.set_main_option("script_location", str(_VERSIONS.parent))
+    config.set_main_option("sqlalchemy.url", database_url)
+    reset_database(config=config)
+    command.upgrade(config=config, revision=down)
+    config.set_main_option("migration_lock_timeout_seconds", "1")
+    engine = create_engine(database_url)
+    retried = Event()
+    resume = Event()
+    messages: list[str] = []
+
+    class ObserveRetry(logging.Handler):
+        def emit(self, record: logging.LogRecord) -> None:
+            messages.append(record.getMessage())
+            if "SQLSTATE 55P03" in record.getMessage() and not retried.is_set():
+                retried.set()
+                assert resume.wait(timeout=30)
+
+    notice = ObserveRetry()
+    logger = logging.getLogger("alembic.runtime.migration")
+    logger.addHandler(notice)
+    waiting = text("""
+        SELECT EXISTS (
+            SELECT 1 FROM pg_locks
+            WHERE relation = CAST(:table AS regclass)
+              AND mode = 'AccessExclusiveLock' AND NOT granted
+              AND :holder = ANY(pg_blocking_pids(pid))
+        )
+    """)
+    try:
+        deployment_id, low, high = _seed_identity_rows(
+            engine=engine, slug=f"d166-lock-{revision.replace('_', '-')}"
+        )
+        values = {"d": deployment_id, "low": low, "high": high}
+        with (
+            ThreadPoolExecutor(max_workers=1) as executor,
+            engine.connect() as holder,
+            engine.connect() as observer,
+        ):
+            holder_pid = holder.exec_driver_sql("SELECT pg_backend_pid()").scalar_one()
+            # a merge transaction's row locks: entities ascending, then the
+            # verdict row, the requests, merge events and exclusions
+            for statement in (
+                "SELECT entity_id FROM entities WHERE deployment_id = :d"
+                " AND entity_id IN (:low, :high) ORDER BY entity_id"
+                " FOR NO KEY UPDATE",
+                "SELECT 1 FROM identity_pair_verdicts WHERE deployment_id = :d"
+                " FOR UPDATE",
+                "SELECT 1 FROM identity_check_requests WHERE deployment_id = :d"
+                " FOR UPDATE",
+                "SELECT 1 FROM merge_events WHERE deployment_id = :d FOR UPDATE",
+                "SELECT 1 FROM resolution_exclusions WHERE deployment_id = :d"
+                " FOR UPDATE",
+            ):
+                holder.execute(text(statement), values)
+            pending = executor.submit(command.upgrade, config=config, revision=revision)
+            if waits_on is None:
+                pending.result(timeout=30)  # finished beside the open holder
+            else:
+                deadline = monotonic() + 10
+                while not observer.execute(
+                    waiting, {"table": f"public.{waits_on}", "holder": holder_pid}
+                ).scalar_one():
+                    assert not pending.done(), pending.exception()
+                    assert monotonic() < deadline, "the revision never waited"
+                    sleep(0.01)
+            # the holder keeps writing every hot identity table, as a merge
+            # does, while the revision waits (or after it finished)
+            for statement in (
+                "UPDATE entities SET mention_count = mention_count + 1"
+                " WHERE deployment_id = :d AND entity_id IN (:low, :high)",
+                "UPDATE identity_pair_verdicts SET p_same = p_same"
+                " WHERE deployment_id = :d",
+                "UPDATE identity_check_requests SET retry_after = now()"
+                " WHERE deployment_id = :d",
+                "INSERT INTO merge_events (merge_id, deployment_id, survivor_id,"
+                " absorbed_id, pre_merge_membership_snapshot, decided_by)"
+                " VALUES (gen_random_uuid(), :d, :high, :low, '{}'::jsonb, 'human')",
+                "UPDATE resolution_exclusions SET reason = 'explicit:keep_apart',"
+                " created_by = 'human', basis = 'human' WHERE deployment_id = :d",
+            ):
+                holder.execute(text(statement), values)
+            if waits_on is not None:
+                assert retried.wait(timeout=30), "the revision never timed out"
+                assert not pending.done()
+            holder.commit()
+            resume.set()
+            pending.result(timeout=60)
+        assert _head_revision(database_url=database_url) == revision
+        retries = [message for message in messages if "SQLSTATE 55P03" in message]
+        assert bool(retries) is (waits_on is not None)
+        assert not any("40P01" in message for message in messages)
+        with engine.connect() as connection:
+            assert (
+                connection.execute(
+                    text("SELECT count(*) FROM merge_events WHERE deployment_id = :d"),
+                    values,
+                ).scalar_one()
+                == 2
+            )
+    finally:
+        resume.set()
+        logger.removeHandler(notice)
+        engine.dispose()
+        reset_database(config=_alembic_config(database_url=database_url))
+        command.upgrade(
+            config=_alembic_config(database_url=database_url), revision="head"
+        )
+
+
+@pytest.mark.parametrize(
+    ("start", "target"), [("p9_68_0089", "p9_69_0090"), ("p9_69_0090", "p9_68_0089")]
+)
+def test_p9_69_0090_takes_the_generations_table_before_the_verdicts(
+    start: str, target: str
+) -> None:
+    """§8.4, §12: both directions of ``p9_69_0090`` lock the generations table
+    before the verdicts table, the order inspect reads them in. A reader that
+    read the generations table delays the revision, which then holds no
+    verdicts lock, so the reader reads the verdicts and commits with no
+    ``40P01``, and the revision completes."""
+    database_url = _database_url()
+    config = Config()
+    config.set_main_option("script_location", str(_VERSIONS.parent))
+    config.set_main_option("sqlalchemy.url", database_url)
+    reset_database(config=config)
+    command.upgrade(config=config, revision=start)
+    config.set_main_option("migration_lock_timeout_seconds", "30")
+    engine = create_engine(database_url)
+    waiting = text("""
+        SELECT EXISTS (
+            SELECT 1 FROM pg_locks
+            WHERE relation = CAST('public.identity_convergence_generations' AS regclass)
+              AND mode = 'AccessExclusiveLock' AND NOT granted
+              AND :reader = ANY(pg_blocking_pids(pid))
+        )
+    """)
+    migrate = command.upgrade if target > start else command.downgrade
+    try:
+        with (
+            ThreadPoolExecutor(max_workers=1) as executor,
+            engine.connect() as reader,
+            engine.connect() as observer,
+        ):
+            reader_pid = reader.exec_driver_sql("SELECT pg_backend_pid()").scalar_one()
+            reader.exec_driver_sql("SET lock_timeout = '10s'")
+            # inspect's order: the requests, the generations, then the verdicts
+            reader.execute(text("SELECT count(*) FROM identity_check_requests"))
+            reader.execute(
+                text("SELECT count(*) FROM identity_convergence_generations")
+            )
+            pending = executor.submit(migrate, config=config, revision=target)
+            deadline = monotonic() + 10
+            while not observer.execute(waiting, {"reader": reader_pid}).scalar_one():
+                assert not pending.done(), pending.exception()
+                assert monotonic() < deadline, "the revision never waited"
+                sleep(0.01)
+            reader.execute(text("SELECT count(*) FROM identity_pair_verdicts"))
+            reader.commit()
+            pending.result(timeout=60)
+        assert _head_revision(database_url=database_url) == target
+    finally:
+        engine.dispose()
+        reset_database(config=_alembic_config(database_url=database_url))
+        command.upgrade(
+            config=_alembic_config(database_url=database_url), revision="head"
+        )
+
+
+def test_d166_a_previous_release_worker_keeps_working_on_the_head_schema() -> None:
+    """§8.4, §15 item 16 (D160 expand-only): after upgrading to head, the
+    statements slice 1 issued still succeed: its verdict upsert without the
+    outcome columns (insert and fenced update), its request upsert, its
+    ``pair_different`` link upsert and its merge-event insert."""
+    import json
+
+    database_url = _database_url()
+    config = _alembic_config(database_url=database_url)
+    reset_database(config=config)
+    command.upgrade(config=config, revision="head")
+    engine = create_engine(database_url)
+    # slice 1's verdict write (p9_63_0084 columns only), as its apply
+    # statement's ``written`` step issued it
+    slice1_verdict_upsert = text("""
+        INSERT INTO identity_pair_verdicts (
+          deployment_id, entity_id_low, entity_id_high, low_profile_hash,
+          high_profile_hash, model, served_model, question_version,
+          state_fingerprint, state_hash, choice, p_same, p_different,
+          p_insufficient, confidence, orders_asked, nominated_by, decided_at
+        )
+        SELECT :d, :low, :high, 'h-low', 'h-high', 'jev-latest', 'typesafe/jev',
+               'identity-pair-2026.10', 'f', :state, :choice, 0.05, 0.9, 0.05,
+               0.9, 1, string_to_array('spelling,vector', ','), now()
+        ON CONFLICT (deployment_id, entity_id_low, entity_id_high) DO UPDATE SET
+          low_profile_hash = EXCLUDED.low_profile_hash,
+          high_profile_hash = EXCLUDED.high_profile_hash,
+          model = EXCLUDED.model,
+          served_model = EXCLUDED.served_model,
+          question_version = EXCLUDED.question_version,
+          state_fingerprint = EXCLUDED.state_fingerprint,
+          state_hash = EXCLUDED.state_hash,
+          choice = EXCLUDED.choice,
+          p_same = EXCLUDED.p_same,
+          p_different = EXCLUDED.p_different,
+          p_insufficient = EXCLUDED.p_insufficient,
+          confidence = EXCLUDED.confidence,
+          orders_asked = EXCLUDED.orders_asked,
+          nominated_by = EXCLUDED.nominated_by,
+          decided_at = EXCLUDED.decided_at
+        WHERE identity_pair_verdicts.decided_at = CAST(:observed AS timestamptz)
+        RETURNING decided_at
+    """)
+    slice1_request_upsert = text("""
+        INSERT INTO identity_check_requests (deployment_id, entity_id)
+        SELECT :d, ids.entity_id
+        FROM unnest(CAST(:entity_ids AS uuid[])) AS ids(entity_id)
+        ORDER BY ids.entity_id
+        ON CONFLICT (deployment_id, entity_id) DO UPDATE
+          SET request_seq = nextval('identity_check_request_seq'),
+              failed_attempts = 0, last_error_code = NULL,
+              retry_after = now(), parked_at = NULL
+    """)
+    slice1_link_upsert = text("""
+        INSERT INTO resolution_exclusions (
+          deployment_id, entity_id_low, entity_id_high, reason, created_by,
+          basis, is_effective
+        )
+        SELECT :d, :low, :high, 'pair_different', 'auto', 'pair_different', true
+        ON CONFLICT (deployment_id, entity_id_low, entity_id_high) DO UPDATE SET
+          reason = EXCLUDED.reason,
+          created_by = EXCLUDED.created_by,
+          basis = EXCLUDED.basis,
+          is_effective = true,
+          source_decision_id = NULL,
+          source_resolver_version = NULL,
+          retired_at = NULL,
+          retired_by_decision_id = NULL
+        WHERE resolution_exclusions.basis <> 'human'
+    """)
+    slice1_merge_event = text("""
+        INSERT INTO merge_events (
+            merge_id, deployment_id, survivor_id, absorbed_id, trigger_lemmas,
+            evidence, blast_radius, pre_merge_membership_snapshot, decided_by
+        ) VALUES (
+            :merge_id, :d, :survivor_id, :absorbed_id, :trigger_lemmas,
+            CAST(:evidence AS jsonb), :blast_radius, CAST(:snapshot AS jsonb),
+            :decided_by
+        )
+    """)
+    try:
+        deployment_id, low, high = _d166_seed(engine=engine, slug="d166-previous")
+        values = {"d": deployment_id, "low": low, "high": high}
+        with engine.begin() as connection:
+            inserted = connection.execute(
+                slice1_verdict_upsert,
+                {**values, "state": "s1", "choice": "different", "observed": None},
+            ).scalar_one()
+            # this release recorded an outcome on the row meanwhile
+            connection.execute(
+                text(
+                    "UPDATE identity_pair_verdicts SET outcome = 'pair_different',"
+                    " outcome_at = now() WHERE deployment_id = :d"
+                ),
+                values,
+            )
+        with engine.begin() as connection:
+            updated = connection.execute(
+                slice1_verdict_upsert,
+                {**values, "state": "s2", "choice": "same", "observed": inserted},
+            ).scalar_one_or_none()
+            assert updated is not None  # the fenced update matched the row
+            connection.execute(
+                slice1_request_upsert, {**values, "entity_ids": [low, high]}
+            )
+            connection.execute(
+                text(
+                    "UPDATE identity_check_requests SET outage_backoffs = 2"
+                    " WHERE deployment_id = :d"
+                ),
+                values,
+            )
+            connection.execute(
+                slice1_request_upsert, {**values, "entity_ids": [low, high]}
+            )
+            connection.execute(slice1_link_upsert, values)
+            connection.execute(
+                slice1_merge_event,
+                {
+                    **values,
+                    "merge_id": uuid4(),
+                    "survivor_id": low,
+                    "absorbed_id": high,
+                    "trigger_lemmas": [],
+                    "evidence": json.dumps({"basis": "identity_pair_verdict"}),
+                    "blast_radius": 1,
+                    "snapshot": json.dumps({"mentions_by_entity": {}}),
+                    "decided_by": "auto",
+                },
+            )
+        with engine.connect() as connection:
+            verdict = (
+                connection.execute(
+                    text(
+                        "SELECT state_hash, choice, outcome FROM identity_pair_verdicts"
+                        " WHERE deployment_id = :d"
+                    ),
+                    values,
+                )
+                .mappings()
+                .one()
+            )
+            # the previous release does not know the outcome columns: its
+            # replacement keeps the predecessor's outcome (§6), which this
+            # release corrects or re-asks
+            assert dict(verdict) == {
+                "state_hash": "s2",
+                "choice": "same",
+                "outcome": "pair_different",
+            }
+            backoffs = connection.execute(
+                text(
+                    "SELECT array_agg(outage_backoffs ORDER BY entity_id)"
+                    " FROM identity_check_requests WHERE deployment_id = :d"
+                ),
+                values,
+            ).scalar_one()
+            assert backoffs == [2, 2]  # a previous-release upsert does not reset it
+            assert connection.execute(
+                text(
+                    "SELECT (SELECT count(*) FROM resolution_exclusions"
+                    "        WHERE deployment_id = :d AND basis = 'pair_different'),"
+                    " (SELECT count(*) FROM merge_events WHERE deployment_id = :d"
+                    "        AND reversed_by IS NULL)"
+                ),
+                values,
+            ).one() == (1, 1)
+    finally:
+        engine.dispose()
+        reset_database(config=config)
+        command.upgrade(config=config, revision="head")

@@ -87,7 +87,7 @@ The report has these parts:
 | `poison_targets` | Items that dead-lettered under two or more component versions: an upgrade did not fix them. |
 | `latest_projections` | Historical projection metadata; live corpus readiness is checked per requested document through `/readiness`. |
 | `currency` | A consistency check between each claim's cached "current" flag and the ledger it is derived from. `mismatch_total` should be 0. |
-| `identity_convergence` | The entities queued for an identity check: `requests` (all), `due` (taken by the next run), `parked` (stopped after repeated failures) and `oldest_request_age_s`. |
+| `identity_convergence` | Identity work: `requests` (entities queued for an identity check, parked ones included), `oldest_request_age_s`, and the `remaining`, `error_codes`, `generation` and `current_guard_refusals` fields described under [Identity convergence](#read-the-state). |
 
 Lists in the report are capped at `REMEMBERSTACK_OPERATIONAL_SAMPLE_LIMIT`
 entries (default 20).
@@ -96,26 +96,95 @@ entries (default 20).
 
 Identity convergence ([Entities and identity](/docs/concepts/entities#merges-and-reversibility))
 runs as the `converge_identities` stage of the `llm` worker, once a minute
-while entity checks are queued and the facts layer is on. It asks Jev through
+while entity checks are queued and the facts layer is on. It asks the pinned
+Jev release (`REMEMBERSTACK_IDENTITY_JEV_RELEASE`, default `jev-1.14`) through
 the deployment's System One route; the optional OpenAI Decisions backup is
-never used for it. If that route cannot be resolved (no System One account or
-routing configured), each identity-convergence slot fails when the worker
-claims it, is retried, and goes to the dead letters: while checks are queued,
-one slot dead-letters per interval. `remember ops inspect` lists them under
-`dead_letters` with stage `converge_identities`. Configure the route, then
-replay one with `remember ops replay`; the queued checks are kept and run
-then.
+never used for it. It writes no merge proposals and no review items: every
+verdict it applies records its outcome on the pair. `setup` retires any
+identity review item an earlier release left pending (merge proposals, and
+the review items an undone merge raised).
 
-A check whose Jev call fails is retried later, after one interval at first
-and doubling up to six hours (`REMEMBERSTACK_IDENTITY_MAX_BACKOFF_S`); other
-checks are not held up behind it. After 8 failed attempts the check is
-**parked** and logged at ERROR with `identity_check_parked`. A parked check
-is released by the entity's next profile change, or by hand:
+### The engine checks the route at start
+
+Every engine process (`setup`, the API, the workers and `remember ops
+converge-identities`) checks when it starts that identity convergence could
+ask Jev, whichever fact engine is selected and whether or not the facts layer
+is on, because the facts layer can be switched on later. If the check fails,
+the process refuses to start: with Docker Compose, `setup` exits with an
+error that names the setting, and the API and workers do not start. It
+refuses when:
+
+- `REMEMBERSTACK_TYPESAFE_ROUTE=typesafe` and `REMEMBERSTACK_TYPESAFE_API_KEY`
+  is unset or blank. Set the key, or remove the route setting to use the
+  default `openrouter` route.
+- `REMEMBERSTACK_OPENROUTER_ZDR=true` with the `typesafe` route, or with a
+  `REMEMBERSTACK_OPENROUTER_BASE_URL` outside `https://openrouter.ai`. Use
+  the `openrouter` route and OpenRouter's own address, or turn ZDR off.
+- `REMEMBERSTACK_OPENROUTER_API_KEY` is blank.
+- `REMEMBERSTACK_IDENTITY_JEV_RELEASE` is not a pinned release of the form
+  `jev-<major>.<minor>`; a floating name such as `jev-latest` is refused.
+
+An engine composed in Python with a model provider other than OpenRouter
+must also pass `model_provider_settings`, so the zero-data-retention policy
+Jev runs under is known.
+
+### Failures and outages
+
+A failure that belongs to one entity counts an attempt: Jev refusing the
+request's content (HTTP 400, 413 or 422, code `identity_jev_rejected`), an
+invalid answer (`identity_jev_invalid_response`), or the embedding provider
+refusing a profile the job tried to repair (`identity_heal_rejected`). The
+check is retried after one interval, doubling up to six hours
+(`REMEMBERSTACK_IDENTITY_MAX_BACKOFF_S`); other checks are not held up behind
+it. After 8 failed attempts (`REMEMBERSTACK_IDENTITY_MAX_ATTEMPTS`) the check
+is **parked** and logged at ERROR with `identity_check_parked`. A merged
+entity whose profile refresh returned no usage record is parked at once
+(`identity_merge_refresh_unmetered`), so the paid call is never repeated
+automatically. A parked check is released by the entity's next profile change,
+or by hand:
 
 ```bash
 docker compose exec -T api \
   remember ops converge-identities --deployment "$DEPLOYMENT_ID" --retry-parked
 ```
+
+An outage counts no attempt and never parks anything. It is any other failed
+Jev call: no answer, a timeout, a rate limit, a server error, or a refusal
+that would hit every pair (an invalid key, exhausted credits, a missing
+route) (`identity_jev_unavailable`); a route that does not serve the pinned
+release (`identity_jev_model_unknown`); or the embedding provider being
+unavailable while the job repairs a profile (`identity_heal_unavailable`). The
+run then sends no new call, and every check it took and did not finish waits
+one interval, then twice as long after each further outage, up to six hours.
+During a lasting outage each queued entity is tried at most once every six
+hours, and the backlog resumes by itself once the route works.
+`remember ops inspect` shows how many checks carry each code under
+`error_codes`.
+
+### Settings generations
+
+The settings that decide how pairs are nominated, asked and judged make up the
+deployment's identity **generation**: automatic merging, the thresholds, the
+guards and `REMEMBERSTACK_IDENTITY_GUARDED_MERGE_ACCEPT`, the candidate
+counts and similarity, what Jev is shown, the order setting and the Jev
+release. `setup` records the generation of its own settings as the target.
+When the target changes, or an earlier seed did not finish, `setup` queues
+every entity with a published profile for one check. Cached verdicts are
+reused wherever Jev's question is unchanged, so changing a threshold or a
+guard costs no Jev calls; changing the release, what Jev is shown or the order
+setting asks each nominated pair again.
+
+A worker whose settings give another generation than the target does no
+identity work: its runs take no check, and it logs
+`identity_generation_mismatch` at ERROR once per process.
+`remember ops converge-identities` refuses in the same case (exit 1,
+`stopped_because: "generation_mismatch"`). Keep the `REMEMBERSTACK_IDENTITY_*`
+settings identical for `setup`, the workers and the container you run
+`remember ops` in: with Docker Compose, set them in the project `.env`, which
+every service reads, and run `docker compose up -d` after a change so
+`setup` records the new target.
+
+### Run it now
 
 To run convergence to the end now, for example after a large import:
 
@@ -126,19 +195,45 @@ docker compose exec -T api \
 
 The command runs in the container and refuses to start (exit 1,
 `identity_convergence_held`) while the facts layer is off, the same rule the
-worker follows. It takes checks that are still waiting out a retry, and prints
-one JSON report: `runs`, `checks`, `completed`, `healed`
-(missing or stale profiles it published), `pairs` (`nominated`, `cached`, `asked`),
-`verdicts` (`merge_worthy`, `different`, `no_action`), `merges`,
-`cannot_links`, `proposals`, `failed`, `parked`, `jev_calls`, `cost_usd`,
-`stopped_early` (a run stopped at its time budget or because Jev was
-unreachable), `released_parked` (checks `--retry-parked` released),
-`remaining` (`requests`, `due`, `parked`), `settled` and `stopped_because`.
-With `--until-settled` it exits 1 when only parked checks remain
-(`parked_requests_remain`), when a run makes no progress
-(`no_progress`, for example while Jev is unreachable) or after
-`--max-wait-s` seconds (`max_wait_exceeded`). Its Jev calls are recorded on
-the operational cost ledger.
+worker follows. It takes checks that are still waiting out a retry, and its
+Jev calls are recorded on the operational cost ledger. With `--until-settled`
+it repeats runs until the deployment is settled, and exits 1 when it stops
+unsettled: setup recorded the identity settings but did not finish queuing
+their checks (`seed_incomplete`; run setup again), only parked checks remain
+(`parked_work_remains`), a run makes no
+progress (`no_progress`: it finished, repaired and merged nothing and recorded
+no new verdict, for example during an outage), its generation is not
+the target (`generation_mismatch`), or `--max-wait-s` seconds have passed
+(`max_wait_exceeded`).
+
+### Read the state
+
+The command prints one JSON report:
+
+| Field | Contents |
+|---|---|
+| `runs`, `checks`, `completed`, `healed` | Runs made, checks taken, checks finished, and missing or stale profiles the job published. |
+| `pairs` | `nominated`, `cached` (answered from a stored verdict), `asked` and `recorded` (new verdicts stored). |
+| `merges`, `cannot_links` | Merges applied and "not the same" links written by these runs. |
+| `failed`, `parked` | Checks that failed in these runs, and those parked. |
+| `jev_calls`, `cost_usd` | Jev calls made and their cost. |
+| `stopped_early` | A run stopped at its time budget (`REMEMBERSTACK_IDENTITY_RUN_BUDGET_S`) or on an outage. |
+| `verdicts` | The deployment's pairs by their latest outcome: `merged`, `guard_merged`, `guard_refused`, `would_merge`, `pair_different`, `no_action`. A `would_merge` pair that a standing "not the same" link now separates is not counted. |
+| `released_parked` | Checks `--retry-parked` released. |
+| `current_guard_refusals` | Pairs a guard is holding apart now, by guard: `{"hub": n, "closure": n}`. A refusal stops counting when either entity's profile changes, or when its verdict no longer qualifies under the current settings. |
+| `error_codes` | Remaining checks per last failure code, for example `{"identity_jev_model_unknown": 412}`. |
+| `generation` | `target` (recorded by `setup`, or `null` before any), `seeded_at` (when its seed finished, or `null` while it runs) and `this_process`. |
+| `remaining` | The queued identity checks that keep the deployment from being settled: `{"unparked": n, "parked": n}`. |
+| `settled` | `true` when setup finished queuing the identity checks and both `remaining` counts are zero. |
+| `stopped_because` | `null` when the command ended settled or after a single run; otherwise why it stopped (above). |
+
+`remember ops inspect` reports `requests`, `oldest_request_age_s`,
+`remaining`, `error_codes`, `generation` and `current_guard_refusals` under
+`identity_convergence`, without running anything.
+
+If a `converge_identities` slot dead-letters, for example on a provider
+accounting error, the queued checks are kept. The next profile change, or the
+next `setup` (every `docker compose up`), schedules a new run.
 
 ## Retries and dead letters
 

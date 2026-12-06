@@ -676,6 +676,8 @@ on the unpartitioned registry targets. (R9; `postgres_schema_design.md` §§9, 9
 > `merge_cluster` item and unmerge-ripple `split_cluster` item, and
 > explicit pair decisions (stored actor `human`, meaning an explicit decision recorded
 > by a principal, with the caller's principal) replace `not_merge`. The queue keeps its non-identity kinds.
+> *Amended 2026-12-03 (D166 simplification):* explicit decisions record no principal;
+> `human` means "an explicit decision".
 
 **Decision.** **Build** (don't adopt as system-of-record) a thin CLI cluster-review queue over
 Postgres; no OSS tool offers cluster-queue + append-only reversible verdicts + provenance +
@@ -6335,13 +6337,15 @@ absence-based closures indefinitely.
 
 ## D118. Immutable claims, mutable facts, one world-time window
 
-> **Extended by [D166](#d166-periodic-identity-convergence-decided-by-jev-with-a-pair-decision-log) (2026-11-30).** After an identity merge, the smaller side's current
+> **Extended by [D166](#d166-periodic-identity-convergence-decided-by-jev-with-a-pair-decision-log) (2026-11-30); extension withdrawn 2026-12-03.** After an identity merge, the smaller side's current
 > facts are re-placed against the survivor's through a consolidation entry point built
 > on this writer's primitives (support-pointer moves, recounts, window updates with
 > transcript) under the same `application_block` coordination and stored-answer rule;
 > unmerge replays the transcript backwards. Outcomes `consolidated_into` and
 > `reopened_unmerge` join the close/reopen events of belief history. The streaming
-> contract is unchanged.
+> contract is unchanged. *Withdrawn by D166's 2026-12-03 simplification:* merge fact
+> consolidation is out of scope, so this writer gains no consolidation entry point and
+> belief history no new outcomes; this entry is as it was before D166.
 
 > Processing amendments D120–D123 clarify assertion identity, project concise
 > model inputs and add source-backed context nomination. D118's one world window,
@@ -6582,6 +6586,8 @@ building a managed mount/download service were also rejected. Full contract:
 > (never the availability backup, whose probabilities are not calibrated for those
 > thresholds). Consolidation adds one `succession` Choice that streaming placement does
 > not ask; the streaming question set and its generations are unchanged.
+> *Amended 2026-12-03 (D166 simplification):* merge consolidation is out of scope, so
+> Jev decides identity pair verdicts only and no `succession` Choice exists.
 
 **Scope note, 2026-11-30 ([D167](#d167-conservative-recognition-split-early-merge-late)):** identity recognition's T4 also uses System One
 through the same port, routing and ZDR rules, with the primary Jev client
@@ -9195,6 +9201,47 @@ amendment.
 > [Design §6](plan/designs/object_store_unavailable_design.md#6-ingest-after-a-commit-refused-originals-and-retries)
 
 ## D166. Periodic identity convergence decided by Jev with a pair decision log
+
+> **Amended 2026-12-03 (simplification, owner; binding when merged).** After the
+> post-merge review of the 2026-12-02 amendment found one ordering defect and four
+> major defects in reversible fact consolidation, the owner cut scope. **Fact
+> consolidation after a merge is out of scope:** a merge is a redirect, and facts
+> adjudicated separately before it are not compared again; consolidation returns only
+> if the conv-42 evaluation shows duplicate or stale facts on merged survivors cost
+> answers, and then as a new, non-reversible design. **Explicit decisions carry no
+> attribution:** they are stored as `human` ("an explicit decision") with no
+> `principal_id`. **No merge-order sequence:** merges are listed by `decided_at` for
+> display. **`keep_apart` never reverses a merge:** on two ids in different closures
+> it writes the explicit cannot-link between the named ids; on two ids already in one
+> closure it is refused with error code `already_merged`, naming the unreversed
+> forward merge events on the path between them, and the caller unmerges the one it
+> chooses. Unmerge leaves cross-identity supersessions as decided and **records
+> nothing about them** (no `kept_supersessions`; nothing read it). Every refusal
+> carries a stable error code.
+> **Downgrades are plain** (no per-table refusals); the concurrent-index revision
+> keeps its online-only refusal. **Setup publishes its target generation under the
+> identity epoch held exclusive**, and the merge transaction re-reads the target under
+> the epoch it holds through commit, skipping on a mismatch without writing an
+> outcome, so no merge under superseded settings commits after a new target is
+> published. The settle report's `remaining` is `{unparked, parked}` over identity
+> check requests. Superseded clauses, kept for the record:
+> - *superseded:* "Every merge queues **fact consolidation** …" through "forget erases
+>   (content-scrubs) items touching the forgotten document", the consolidation cost in
+>   **Consequences**, the "consolidation calls" in the paid work, the settle step that
+>   waits for consolidation, "fact consolidation after merges" in **Resolved**, and
+>   the D118/D126 consolidation amendments — no consolidation;
+> - *superseded:* the 2026-12-02 amendment's "Explicit cannot-links and merges record
+>   the caller's `principal_id`" and the entry's "with the caller's principal" — no
+>   attribution;
+> - *superseded:* the 2026-12-02 amendment's "Unmerge's fact consolidation reversal
+>   records steps a later decision changed" — nothing to reverse;
+> - *superseded:* the 2026-12-02 amendment's "unmerge records kept cross-identity
+>   supersessions" — unmerge records none;
+> - *superseded:* a `keep_apart` "which reverses the merge that put the two named
+>   entities together (the automatic one first among the merge edges on the path
+>   between them, then the newest)" — now refused with `already_merged`.
+> See the [design §16](plan/designs/periodic_identity_convergence_design.md#16-removed-in-the-2026-12-03-simplification)
+> and [analysis §13](plan/analysis/periodic_identity_convergence_analysis.md#13-simplification-2026-12-03).
 
 > **Amended 2026-12-02 (autonomous identity, binding when merged).** Following the
 > owner's direction that the system be autonomous and that no identity workflow

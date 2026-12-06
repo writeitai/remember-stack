@@ -2043,7 +2043,7 @@ def _build_parser(
         converge.add_argument(
             "--until-settled",
             action="store_true",
-            help="repeat runs until no identity check request remains",
+            help="repeat runs until no identity work remains (the deployment is settled)",
         )
         converge.add_argument(
             "--retry-parked",

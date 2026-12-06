@@ -263,6 +263,7 @@ EXPECTED_INDEXES: Final = (
     "ix_forgets_source",
     "ix_grounding_claim",
     "ix_identity_check_requests_due",
+    "ix_identity_pair_verdicts_guard_refused",
     "ix_kae_claim_coordinate",
     "ix_kae_doc",
     "ix_kae_relation",
@@ -282,6 +283,7 @@ EXPECTED_INDEXES: Final = (
     "ix_mentions_deployment_chunk",
     "ix_mentions_doc",
     "ix_merge_absorbed",
+    "ix_merge_events_reversed_by",
     "ix_merge_survivor",
     "ix_merge_trigger",
     "ix_obsadjud_live",
@@ -404,7 +406,7 @@ EMPTY_AT_HEAD: Final = ("deployments", "entity_types", "predicates")
 # pg_constraint. The catalog contract pins them with the other structural
 # constraint kinds instead of pretending the database still exposes PG16's shape.
 EXPECTED_CONSTRAINT_COUNTS: Final = {
-    "c": 133,
+    "c": 136,
     "f": 161,
     "n": 710,
     "p": 96,
@@ -485,6 +487,8 @@ DECISION_OBJECTS: Final = {
         "identity_convergence_generations",
         "ix_identity_check_requests_due",
         "ix_document_entity_bindings_entity",
+        "ix_identity_pair_verdicts_guard_refused",
+        "ix_merge_events_reversed_by",
     ),
     "D156": ("tags", "document_tags", "ux_tags_name", "ix_document_tags_tag"),
 }

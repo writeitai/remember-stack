@@ -796,6 +796,12 @@ class _Sweep:
         # while the rows that tie the work to the document still exist.
         self._exec(_SCRUB_DOCUMENT_WORK, p)
         profile_entities = self._shared_wording(p=p)
+        # Verdict rows naming an entity whose profile this sweep cleared or
+        # that it retires stand on a profile built with the document (D166
+        # §12); the retired set is known now, before any entity update.
+        p["verdict_entity_ids"] = sorted(
+            {*profile_entities, *p["exclusive_entity_ids"]}, key=str
+        )
         self._exclusive_facts(p=p)
         self._entities(p=p)
         self._mark_compiled(ids=p["compiled_artifact_ids"], p=p, collected=collected)
@@ -1766,6 +1772,58 @@ cannot-link upserts) takes them in ``(entity_id_low, entity_id_high)`` order;
 a plain ``UPDATE`` would take them in heap order and could form a cycle.
 """
 
+_DELETE_PAIR_VERDICTS = text(
+    """
+    WITH locked AS (
+      SELECT v.entity_id_low, v.entity_id_high
+      FROM identity_pair_verdicts v
+      WHERE v.deployment_id=:deployment_id
+        AND (v.entity_id_low=ANY(CAST(:verdict_entity_ids AS uuid[]))
+             OR v.entity_id_high=ANY(CAST(:verdict_entity_ids AS uuid[])))
+      ORDER BY v.entity_id_low, v.entity_id_high
+      FOR UPDATE OF v
+    )
+    DELETE FROM identity_pair_verdicts v
+    USING locked
+    WHERE v.deployment_id=:deployment_id
+      AND v.entity_id_low=locked.entity_id_low
+      AND v.entity_id_high=locked.entity_id_high
+    """
+)
+"""Delete the pair verdicts of entities the sweep retires or whose profile it
+cleared, locking them in pair order before any exclusion row (D166 §12)."""
+
+_SCRUB_MERGE_EVENTS = text(
+    """
+    WITH locked AS (
+      SELECT m.merge_id FROM merge_events m
+      WHERE m.deployment_id=:deployment_id
+        AND (m.survivor_id=ANY(CAST(:exclusive_entity_ids AS uuid[]))
+             OR m.absorbed_id=ANY(CAST(:exclusive_entity_ids AS uuid[]))
+             OR EXISTS (
+               SELECT 1 FROM unnest(CAST(:mention_ids AS uuid[])) AS ids(value)
+               WHERE m.pre_merge_membership_snapshot::text
+                     LIKE '%' || CAST(ids.value AS text) || '%'))
+        AND (cardinality(m.trigger_lemmas) > 0 OR m.evidence IS NOT NULL
+             OR m.pre_merge_membership_snapshot <> '{}'::jsonb)
+      ORDER BY m.merge_id
+      FOR UPDATE OF m
+    )
+    UPDATE merge_events m SET
+      trigger_lemmas = '{}', evidence = NULL,
+      pre_merge_membership_snapshot = '{}'::jsonb
+    FROM locked
+    WHERE m.merge_id = locked.merge_id
+    """
+)
+"""Scrub merge events that name the document (D166 §12).
+
+Clears the content of events touching a retired entity or naming a forgotten
+mention. Two sweeps hold the identity epoch shared and can run together, so
+the rows are locked ``ORDER BY merge_id`` in a locking CTE first.
+``reversed_by``, which identifies reversals, is never cleared.
+"""
+
 _ENTITY_STATEMENTS = (
     # Exclusive entities: content-free retired rows (merge logs reference them).
     text(
@@ -1850,22 +1908,8 @@ _ENTITY_STATEMENTS = (
                  SELECT 1 FROM ({_SURVIVING_FORMS.format(entity="e.entity_id")}) s))
         """
     ),
-    text(
-        """
-        UPDATE merge_events
-        SET trigger_lemmas = '{}', evidence = NULL,
-            pre_merge_membership_snapshot = '{}'::jsonb
-        WHERE deployment_id=:deployment_id
-          AND (survivor_id=ANY(CAST(:exclusive_entity_ids AS uuid[]))
-               OR absorbed_id=ANY(CAST(:exclusive_entity_ids AS uuid[]))
-               OR EXISTS (
-                 SELECT 1 FROM unnest(CAST(:mention_ids AS uuid[])) AS ids(value)
-                 WHERE pre_merge_membership_snapshot::text
-                       LIKE '%' || CAST(ids.value AS text) || '%'))
-          AND (cardinality(trigger_lemmas) > 0 OR evidence IS NOT NULL
-               OR pre_merge_membership_snapshot <> '{}'::jsonb)
-        """
-    ),
+    _DELETE_PAIR_VERDICTS,
+    _SCRUB_MERGE_EVENTS,
     _SCRUB_EXCLUSION_REASONS,
 )
 

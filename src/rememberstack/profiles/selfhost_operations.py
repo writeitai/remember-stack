@@ -15,6 +15,7 @@ from rememberstack.spine import OperationalCatalog
 from rememberstack.spine import OperationalSettings
 from rememberstack.spine import WorkLedger
 from rememberstack.spine import WorkLedgerSettings
+from rememberstack.spine.identity_convergence import IdentityConvergenceSettings
 from rememberstack.spine.identity_convergence import IdentitySettleResult
 from rememberstack.spine.settings import load_database_settings
 from rememberstack.workers import DeadLetterReplayer
@@ -41,7 +42,9 @@ class SelfHostOperations:
     def inspect(self, *, deployment_id: UUID) -> OperationalReport:
         """Build one bounded typed report."""
         return OperationalCatalog(
-            engine=self._engine, settings=OperationalSettings()
+            engine=self._engine,
+            settings=OperationalSettings(),
+            identity_settings=IdentityConvergenceSettings.model_validate({}),
         ).inspect(deployment_id=deployment_id)
 
     def resume_no_route(self, *, deployment_id: UUID) -> tuple[UUID, ...]:

@@ -675,3 +675,47 @@ def test_deployment_openrouter_settings_cannot_change_after_checks() -> None:
             setattr(settings, field, value)
     assert settings.zdr is True
     assert settings.api_key == "project-key"
+
+
+@pytest.mark.parametrize(
+    ("route", "release", "wire"),
+    [
+        ("typesafe", "jev-1.14", "jev-1.14.0"),
+        ("openrouter", "jev-1.14", "typesafe/jev-1.14"),
+        ("typesafe", "jev-2.0", "jev-2.0.0"),
+        ("openrouter", "jev-10.3", "typesafe/jev-10.3"),
+    ],
+)
+def test_a_pinned_release_maps_to_its_routes_wire_id(
+    route: str, release: str, wire: str
+) -> None:
+    """D166 §6: the release name is route-independent; the client maps it."""
+    client = TypeSafeSystemOneClient(
+        settings=TypeSafeSettings(route=route, api_key="direct-key"),  # type: ignore[arg-type]
+        openrouter=OpenRouterSettings(api_key="openrouter-key"),
+    )
+    try:
+        assert client.wire_model_id(release) == wire
+    finally:
+        client.close()
+
+
+@pytest.mark.parametrize(
+    "release",
+    [
+        "jev-latest",
+        "jev-1",
+        "jev-1.14.0",
+        "typesafe/jev-1.14",
+        "jev-01.14",
+        "Jev-1.14",
+        "",
+    ],
+)
+def test_an_unpinned_or_malformed_release_is_refused(release: str) -> None:
+    """Only ``jev-<major>.<minor>`` can be pinned; an alias never maps."""
+    from rememberstack.adapters.typesafe import jev_wire_model_id
+
+    for route in ("typesafe", "openrouter"):
+        with pytest.raises(ConfigurationError, match="jev-<major>.<minor>"):
+            jev_wire_model_id(release=release, route=route)  # type: ignore[arg-type]

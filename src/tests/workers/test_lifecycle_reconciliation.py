@@ -252,9 +252,7 @@ class _LifecycleRig:
         claim_catalog = ClaimCatalog(engine=engine)
         self.lifecycle = LifecycleCatalog(engine=engine)
         self.review = ReviewQueue(
-            identity_interval_s=60.0,
-            engine=engine,
-            profile_refresher=self.profile_refresher,
+            engine=engine, profile_refresher=self.profile_refresher
         )
         self.sync = SyncCatalog(engine=engine)
         self.finalizer = CycleFinalizer(catalog=self.lifecycle)
