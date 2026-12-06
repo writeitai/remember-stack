@@ -11591,7 +11591,9 @@ The command runs in the container and refuses to start (exit 1,
 worker follows. It takes checks that are still waiting out a retry, and its
 Jev calls are recorded on the operational cost ledger. With `--until-settled`
 it repeats runs until the deployment is settled, and exits 1 when it stops
-unsettled: only parked checks remain (`parked_work_remains`), a run makes no
+unsettled: setup recorded the identity settings but did not finish queuing
+their checks (`seed_incomplete`; run setup again), only parked checks remain
+(`parked_work_remains`), a run makes no
 progress (`no_progress`, for example during an outage), its generation is not
 the target (`generation_mismatch`), or `--max-wait-s` seconds have passed
 (`max_wait_exceeded`).
@@ -11614,7 +11616,7 @@ The command prints one JSON report:
 | `error_codes` | Remaining checks per last failure code, for example `{"identity_jev_model_unknown": 412}`. |
 | `generation` | `target` (recorded by `setup`, or `null` before any), `seeded_at` (when its seed finished, or `null` while it runs) and `this_process`. |
 | `remaining` | The queued identity checks that keep the deployment from being settled: `{"unparked": n, "parked": n}`. |
-| `settled` | `true` when both `remaining` counts are zero. |
+| `settled` | `true` when setup finished queuing the identity checks and both `remaining` counts are zero. |
 | `stopped_because` | `null` when the command ended settled or after a single run; otherwise why it stopped (above). |
 
 `remember ops inspect` reports `requests`, `oldest_request_age_s`,
@@ -25728,7 +25730,7 @@ other than OpenRouter must pass `model_provider_settings`. See
 | `REMEMBERSTACK_IDENTITY_MAX_CHARS_PER_TEXT` | `400` | int ≥ 1 | Longest text shown to Jev; longer text is cut. |
 | `REMEMBERSTACK_IDENTITY_INTERVAL_S` | `60` | float > 0 | Seconds between runs while work is queued. |
 | `REMEMBERSTACK_IDENTITY_BATCH_ENTITIES` | `256` | int ≥ 1 | Queued entities checked per batch. |
-| `REMEMBERSTACK_IDENTITY_RUN_BUDGET_S` | `900` | float > 0 | A run opens no new batch and starts no new Jev call after this many seconds; pairs it did not ask wait for the next run. |
+| `REMEMBERSTACK_IDENTITY_RUN_BUDGET_S` | `900` | float > 0 | A run's time budget. It opens no new batch and starts no new Jev call after half of it, so the rest is left to record the outcomes of the pairs it collected, and starts no merge after all of it; pairs it did not ask wait for the next run. |
 | `REMEMBERSTACK_IDENTITY_JEV_CONCURRENCY` | `8` | int ≥ 1 | Jev calls in flight per run. |
 | `REMEMBERSTACK_IDENTITY_MAX_ATTEMPTS` | `8` | int ≥ 1 | Failed checks before a queued entity is parked. Outages do not count. |
 | `REMEMBERSTACK_IDENTITY_MAX_BACKOFF_S` | `21600` | float > 0 | Longest wait before retrying a failed check, and between tries during an outage; the wait starts at the interval and doubles. |

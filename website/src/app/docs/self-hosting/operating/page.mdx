@@ -195,7 +195,9 @@ The command runs in the container and refuses to start (exit 1,
 worker follows. It takes checks that are still waiting out a retry, and its
 Jev calls are recorded on the operational cost ledger. With `--until-settled`
 it repeats runs until the deployment is settled, and exits 1 when it stops
-unsettled: only parked checks remain (`parked_work_remains`), a run makes no
+unsettled: setup recorded the identity settings but did not finish queuing
+their checks (`seed_incomplete`; run setup again), only parked checks remain
+(`parked_work_remains`), a run makes no
 progress (`no_progress`, for example during an outage), its generation is not
 the target (`generation_mismatch`), or `--max-wait-s` seconds have passed
 (`max_wait_exceeded`).
@@ -218,7 +220,7 @@ The command prints one JSON report:
 | `error_codes` | Remaining checks per last failure code, for example `{"identity_jev_model_unknown": 412}`. |
 | `generation` | `target` (recorded by `setup`, or `null` before any), `seeded_at` (when its seed finished, or `null` while it runs) and `this_process`. |
 | `remaining` | The queued identity checks that keep the deployment from being settled: `{"unparked": n, "parked": n}`. |
-| `settled` | `true` when both `remaining` counts are zero. |
+| `settled` | `true` when setup finished queuing the identity checks and both `remaining` counts are zero. |
 | `stopped_because` | `null` when the command ended settled or after a single run; otherwise why it stopped (above). |
 
 `remember ops inspect` reports `requests`, `oldest_request_age_s`,
