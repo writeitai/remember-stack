@@ -12265,7 +12265,7 @@ The main places the engine logs:
 | A corpus publication source fails to close during another error. A fixed message carries `exception_type` and `source_store`, without a traceback. | `corpus_source_close_failed` | ERROR |
 | Closing the download stream or temporary file for a staged upload also fails. The record carries the exception class without a traceback. The original error still reaches the caller. | `stored_upload_stream_close_failed` / `stored_upload_spool_close_failed` | ERROR |
 | A queued deletion of an unneeded raw object finds the object in use (possible only during a rolling upgrade). It is kept. | `discard_object_key_kept` | ERROR |
-| A queued deletion of an unneeded raw object fails for a reason other than an outage, such as a missing delete permission. Its `discard_object` item is dead-lettered on its third attempt and keeps the key, so a forget still removes the object and an operator can replay the item. | `worker_item_failed` | ERROR |
+| A queued deletion of an unneeded raw object fails for a reason other than an outage, such as a missing delete permission. Its `discard_object` item is dead-lettered from its third attempt and keeps the key, so a forget still removes the object and an operator can replay the item. | `worker_item_failed` | ERROR |
 | A forget sweep fails and schedules another sweep | `forget_sweep_failed` | ERROR |
 | Forget's profile refresh or K redaction sync fails | `forget_profile_refresh_failed` / `forget_redaction_sync_failed` | ERROR |
 | Recording an authored-page redaction failure also fails. The record stays pending for the next K sync. | `forget_redaction_bookkeeping_failed` | ERROR |

@@ -619,28 +619,18 @@ def test_a_forget_purges_abandoned_uploads_and_refused_drafts(rig: _Rig) -> None
     assert [key for _, _, key in discard_items(engine=rig.engine)] == [None, None]
 
 
-def test_a_refused_discard_dead_letters_and_a_forget_still_purges_it(
-    rig: _Rig, monkeypatch: pytest.MonkeyPatch
+def _dead_letter_discard(
+    rig: _Rig, monkeypatch: pytest.MonkeyPatch, *, key: ObjectKey
 ) -> None:
-    """D165: a permanent delete failure dead-letters on the third attempt.
-
-    It is not retried for weeks. The dead-lettered item keeps its key and
-    records only exception classes; recording the key again supersedes it,
-    and a forget still purges the bytes.
-    """
-    seeded = rig.watched(_A)
-    abandoned = ObjectKey("uploads/abandoned-plan-0000000002")
-    rig.raw.write_bytes(key=abandoned, content=_B, storage_class="hot")
-    assert rig.ingestor.discard_unregistered(
-        deployment_id=_DEPLOYMENT_ID, key=abandoned
-    )
+    """Record a discard for ``key`` and let the store refuse it until it dead-letters."""
+    assert rig.ingestor.discard_unregistered(deployment_id=_DEPLOYMENT_ID, key=key)
 
     def denied(**_: object) -> int:
         raise ClientError(
             {
                 "Error": {
                     "Code": "AccessDenied",
-                    "Message": f"cannot delete {abandoned.root}",
+                    "Message": f"cannot delete {key.root}",
                 },
                 "ResponseMetadata": {"HTTPStatusCode": 403},
             },
@@ -655,12 +645,13 @@ def test_a_refused_discard_dead_letters_and_a_forget_still_purges_it(
                 engine=rig.engine, raw_store=rig.raw, deployment_id=_DEPLOYMENT_ID
             )
             wake_discards(engine=rig.engine)
+    # Retried twice, dead-lettered on the third attempt, never claimed again.
     assert outcomes == [
         RunResultOutcome.RETRY_SCHEDULED,
         RunResultOutcome.RETRY_SCHEDULED,
         RunResultOutcome.DEAD_LETTERED,
     ]
-    assert discard_items(engine=rig.engine) == [("dead_letter", "", abandoned.root)]
+    assert discard_items(engine=rig.engine) == [("dead_letter", "", key.root)]
     with rig.engine.connect() as connection:
         last_error = connection.execute(
             text(
@@ -668,23 +659,51 @@ def test_a_refused_discard_dead_letters_and_a_forget_still_purges_it(
             )
         ).scalar_one()
     assert last_error == 'NonRetryableHandlerError: {"cause_type": "ClientError"}'
-    assert rig.raw.read_bytes(key=abandoned) == _B
+    assert rig.raw.read_bytes(key=key) == _B
 
-    # A host that re-records the key (the hosted hourly sweep of stale uploads)
-    # supersedes the dead-lettered item instead of adding one more per pass.
+
+def test_a_refused_discard_dead_letters_and_a_forget_still_purges_it(
+    rig: _Rig, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """D165: a permanent delete failure dead-letters on the third attempt.
+
+    It is not retried for weeks. The dead-lettered item keeps its key and
+    records only exception classes, and a forget purges its bytes.
+    """
+    seeded = rig.watched(_A)
+    abandoned = ObjectKey("uploads/abandoned-plan-0000000002")
+    rig.raw.write_bytes(key=abandoned, content=_B, storage_class="hot")
+    _dead_letter_discard(rig, monkeypatch, key=abandoned)
+
+    rig.forget(seeded.doc_id)
+    rig.settle()
+    with pytest.raises(FileNotFoundError):
+        rig.raw.read_bytes(key=abandoned)
+    assert discard_items(engine=rig.engine) == [("succeeded", "", None)]
+
+
+def test_a_re_recorded_key_supersedes_its_dead_lettered_discard(
+    rig: _Rig, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A host that records the key again (the hosted hourly sweep of stale
+    uploads) replaces the dead-lettered item instead of adding one per pass."""
+    abandoned = ObjectKey("uploads/abandoned-plan-0000000003")
+    rig.raw.write_bytes(key=abandoned, content=_B, storage_class="hot")
+    _dead_letter_discard(rig, monkeypatch, key=abandoned)
+
     for _ in range(2):
         assert rig.ingestor.discard_unregistered(
             deployment_id=_DEPLOYMENT_ID, key=abandoned
         )
-    defer_discards(engine=rig.engine)
     assert discard_items(engine=rig.engine) == [
         ("succeeded", "", None),
         ("succeeded", "", None),
         ("pending", "", abandoned.root),
     ]
-
-    rig.forget(seeded.doc_id)
-    rig.settle()
+    # Once the store allows the delete, the replacement item finishes it.
+    assert run_discards(
+        engine=rig.engine, raw_store=rig.raw, deployment_id=_DEPLOYMENT_ID
+    ) == [RunResultOutcome.SUCCEEDED]
     with pytest.raises(FileNotFoundError):
         rig.raw.read_bytes(key=abandoned)
     assert discard_items(engine=rig.engine) == [("succeeded", "", None)] * 3
