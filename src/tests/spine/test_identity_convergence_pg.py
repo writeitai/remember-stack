@@ -6829,7 +6829,7 @@ def test_replay_qualification_passes_and_counts_duplicate_relations(
                 text(
                     "INSERT INTO relations (relation_id, deployment_id,"
                     " subject_entity_id, predicate, object_entity_id, evidence_count,"
-                    " normalizer_version) VALUES (:r, :d, :s, 'adopted', :o, 1, 'd166')"
+                    " normalizer_version) VALUES (:r, :d, :s, 'works_for', :o, 1, 'd166')"
                 ),
                 {"r": uuid4(), "d": _DEPLOYMENT, "s": subject, "o": oscar},
             )
