@@ -25,7 +25,7 @@ run_dir=$2
 dataset_path=$3
 python_bin=${LOCOMO_PYTHON:-.venv/bin/python}
 tier=${LOCOMO_TIER:-publication}
-protocol=${LOCOMO_PROTOCOL:-full-v47}
+protocol=${LOCOMO_PROTOCOL:-full-v48}
 image_inputs=${LOCOMO_IMAGE_INPUTS:-}
 mount_root=${LOCOMO_MOUNT_ROOT:-$run_dir/.mounts}
 max_documents=${LOCOMO_MAX_DOCUMENTS:-100}
@@ -524,6 +524,29 @@ for sample_id in "${pending_samples[@]}"; do
 
   log "sample=$sample_id stage=drain status=waiting"
   wait_for_drain
+
+  # LoCoMo design §5.1: settle identity convergence under the pinned wait and
+  # record the settled report before projections, mounts and answering.
+  log "sample=$sample_id stage=identity-settle status=starting"
+  settle_max_wait_s=$("$python_bin" - "$run_dir/run.json" <<'PY'
+import json
+import sys
+
+with open(sys.argv[1], encoding="utf-8") as handle:
+    print(json.load(handle)["identity_settle_max_wait_s"])
+PY
+)
+  settle_report=$(mktemp)
+  "${compose[@]}" exec -T api remember ops converge-identities \
+    --deployment "$REMEMBERSTACK_SELFHOST_DEPLOYMENT_ID" \
+    --until-settled --max-wait-s "$settle_max_wait_s" >"$settle_report" ||
+    die "sample=$sample_id identity convergence did not settle; report: $settle_report"
+  "$python_bin" -m benchmarks.locomo settle \
+    --run "$run_dir" \
+    --sample "$sample_id" \
+    --report "$settle_report" \
+    --execute
+  rm -f "$settle_report"
 
   log "sample=$sample_id stage=projections status=starting"
   "${compose[@]}" --profile operations run --rm projections

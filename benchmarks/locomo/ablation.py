@@ -500,6 +500,7 @@ def run_retrieval_ablation(
         raise runner.ExecutionGuardError(
             "source run lacks exact checkpointed canonical readiness"
         )
+    runner._require_identity_settlement(context=context, sample_id=sample_id)  # noqa: SLF001
 
     needs_mcp = profile in {"codex-p3-mcp", "mcp", "mcp-p3"}
     needs_p3 = profile in {"codex-p3", "codex-p3-mcp", "mcp-p3", "full"}

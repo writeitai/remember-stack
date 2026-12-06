@@ -87,11 +87,14 @@ traces so they can be regraded without repeating ingestion or answering.
 
 ### How a LoCoMo run works
 
-The current Full-v47 protocol uses per-version publication markers, ready folder
-identities and frozen file inventories, including binary reader files and
-navigation. It rejects changed local bytes and requires the same evidence for
-resume and ablations. Global P3 version/timestamps are absent. This attestation
-change establishes no new score; earlier results remain tied to their recorded
+The current protocol, `RS-LoCoMo-Full-v48` (key `full-v48`), uses per-version
+publication markers, ready folder identities and frozen file inventories,
+including binary reader files and navigation. It rejects changed local bytes and
+requires the same evidence for resume and ablations. Global P3
+version/timestamps are absent. It measures the current query surface and
+identity convergence with automatic merging on: its identity settings are
+pinned, and each conversation's answers wait until convergence has settled. No
+Full-v48 run has been scored yet; earlier results remain tied to their recorded
 protocol and source revision.
 
 The harness lives in `benchmarks/locomo/` and runs as
@@ -104,16 +107,20 @@ The harness lives in `benchmarks/locomo/` and runs as
    engine build, pipeline component versions and model bindings the
    protocol requires, then uploads each session as one Markdown document
    with a stable `source_kind`/`source_ref`.
-3. **Answer**, per conversation, after processing has finished. An answer
+3. **Settle identities**, per conversation, after processing has finished.
+   `remember ops converge-identities --until-settled` runs identity
+   convergence to the end under the protocol's pinned wait, and the harness
+   `settle` command records its report, refusing one that did not settle.
+4. **Answer**, per conversation, once its identities have settled. An answer
    model gets each question and may call retrieval tools: the four assured
    operations, eight lower-level lookups (`resolve`, `lookup_relations`,
    `transcript_relation`, `lookup_observations`, `search_claims`,
    `search_chunks`, `adjacent_chunks`, `hydrate_relation`), the seven SQL
    query tools, and three tools over the live corpus with frozen run inventories. It may
    make at most 8 tool calls and 9 model calls per question.
-4. **Judge**, per conversation. A judge model labels each answer `CORRECT`
+5. **Judge**, per conversation. A judge model labels each answer `CORRECT`
    or not against the gold answer.
-5. **Summarize** (local). Scores the whole tier. A question with no answer
+6. **Summarize** (local). Scores the whole tier. A question with no answer
    or no judgement counts as wrong.
 
 Remote stages run only with `--execute`, a clean git worktree at the
@@ -410,13 +417,21 @@ uv run --extra benchmark python -m benchmarks.locomo prepare-images \
 # Then prepare offline from the resulting immutable bundle:
 uv run python -m benchmarks.locomo prepare \
   --dataset /path/to/locomo10.json --tier smoke \
-  --output .benchmark-runs/smoke --protocol full-v47 \
+  --output .benchmark-runs/smoke --protocol full-v48 \
   --images /private/locomo-image-inputs
 
 uv run python -m benchmarks.locomo ingest \
   --run .benchmark-runs/smoke --sample conv-26 \
   --max-documents 100 --max-evaluator-cost-usd 5 \
   --execute --confirm-isolated-deployment conv-26
+
+# After processing has finished, settle identity convergence and record it.
+docker compose exec -T api remember ops converge-identities \
+  --deployment "$REMEMBERSTACK_SELFHOST_DEPLOYMENT_ID" \
+  --until-settled --max-wait-s 1800 > conv-26-settle.json
+uv run python -m benchmarks.locomo settle \
+  --run .benchmark-runs/smoke --sample conv-26 \
+  --report conv-26-settle.json --execute
 
 # Wait for each served document's p3 readiness. Mount/copy the live corpus
 # read-only (see Filesystem views) and pass its directory as --p3-root below.

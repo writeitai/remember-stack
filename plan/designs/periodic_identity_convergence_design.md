@@ -1241,9 +1241,9 @@ worker that reads only effective cannot-links respects every explicit decision.
 | Setting | Starting value | Meaning |
 |---|---|---|
 | `auto_merge_enabled` | `true` | Apply qualifying merges automatically. Off: a dry run — every qualifying `same` is recorded `would_merge` or, where a guard would refuse it, `guard_refused` (§8.3), and no stored identity changes. Its thresholds come from the §11 calibration record. |
-| `ask_both_orders` | `false` | §7.2 order rule; set when calibration shows order disagreement above tolerance |
+| `ask_both_orders` | `true` | §7.2 order rule; set because the 2026-12-03 calibration record measured 6.95 % order disagreement, above the 2 % tolerance (§11 item 6) |
 | `jev_release` | `jev-1.14` | Pinned Jev release identity asks (§6); never an alias; mapped per route |
-| `merge_threshold` | 0.95 | Minimum `p_same` for a merge |
+| `merge_threshold` | 0.80 | Minimum `p_same` for a merge; the owner's choice from the 2026-12-03 calibration record, well above its passing cutoff of 0.34 (§11 item 5) |
 | `guarded_merge_accept` | unset (NULL) | Minimum `p_same` for a merge a guard refuses (§8.2 rule 5), in (0, 1] when set. Unset, every guard refusal holds; it is set only from a passing guarded-stratum record (§11 item 4). It is not validated against `merge_threshold`: a guard sees only merge-worthy verdicts |
 | `different_threshold` | 0.90 | Minimum `p_different` for a cannot-link, and for an automatic one to keep standing (§2) |
 | `hub_document_cap` | 3 | §8.2 hub guard: distinct documents per root, refused only when both roots exceed it |

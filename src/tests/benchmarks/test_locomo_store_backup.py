@@ -1348,3 +1348,20 @@ def test_restore_accepts_older_compose_without_a_route_only_for_typesafe(
     assert not store_backup._rendered_matches(
         name="REMEMBERSTACK_TYPESAFE_BACKUP", expected="none", rendered={}
     )
+
+
+def test_shard_runner_settles_identity_before_projections_and_answers() -> None:
+    """LoCoMo design §5.1: each fresh sample settles and records its report
+    under the run's pinned wait before anything reads the store."""
+    script = Path("benchmarks/locomo/sharding/run_shard.sh").read_text(encoding="utf-8")
+    loop = script[script.index('for sample_id in "${pending_samples[@]}"; do') :]
+    drain = loop.index("wait_for_drain")
+    converge = loop.index("remember ops converge-identities", drain)
+    settle = loop.index("-m benchmarks.locomo settle", converge)
+    projections = loop.index("stage=projections status=starting", settle)
+    answer = loop.index("-m benchmarks.locomo answer", projections)
+    assert drain < converge < settle < projections < answer
+    step = loop[converge:settle]
+    assert "--until-settled" in step
+    assert '--max-wait-s "$settle_max_wait_s"' in step
+    assert '["identity_settle_max_wait_s"]' in loop[drain:converge]

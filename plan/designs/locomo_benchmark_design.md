@@ -8,12 +8,11 @@ and [image-input parity analysis](../analysis/locomo_image_input_parity_20261110
 and [unpublished-branch audit](../analysis/locomo_unpublished_branch_audit_20261111.md)
 and [superseded protocol history](../analysis/locomo-protocol-history-through-v38.md).
 
-> **Amended by D166 (2026-12-02); delivery state in the [plan](../plans/periodic_identity_convergence.md).** Identity convergence
+> **Amended by D166 (2026-12-02); delivered in slice 6 ([plan](../plans/periodic_identity_convergence.md)).** Identity convergence
 > leaves the ingestion stages and becomes a periodic job whose merges change stored
-> identity when auto-merge is on. The next protocol identity after `full-v47` runs
-> with auto-merge on and adds the identity settlement step in
-> [§5.1](#51-identity-settlement-d166); `full-v47` stays the executable protocol until
-> that identity exists. When it lands is in the [plan](../plans/periodic_identity_convergence.md). Contract:
+> identity when auto-merge is on. `RS-LoCoMo-Full-v48` (`full-v48`), the protocol
+> identity after `full-v47`, runs with auto-merge on and adds the identity
+> settlement step in [§5.1](#51-identity-settlement-d166). Contract:
 > [periodic identity convergence](periodic_identity_convergence_design.md).
 
 ## 1. Acceptance boundary
@@ -498,8 +497,11 @@ while it is still working. The protocol therefore:
    `remaining` is the object D166 defines once (design §10): the `unparked` and
    `parked` counts of identity check requests;
 3. stores the settlement report (merges, cannot-links, outcomes by kind, the report's
-   `current_guard_refusals` by guard, Jev calls and cost) and its SHA-256 in
-   `run.json`, and repeats the readiness check before answering; and
+   `current_guard_refusals` by guard, Jev calls and cost) and its SHA-256 in the
+   run's checkpoint `state.json` (`run.json` is immutable once prepared), through the
+   harness `settle` command, which refuses a report that is not settled under the
+   pinned identity generation; the answer stage refuses a sample without one, and
+   repeats the readiness check before answering; and
 4. records no explicit decision: the job decides every pair itself (D166 has no
    review queue), and the identity administration operations (list merges, unmerge,
    decide a pair) are neither called by the protocol nor part of the answer catalog
@@ -743,12 +745,12 @@ uv run --extra benchmark python -m benchmarks.locomo prepare-images \
 uv run --extra benchmark python -m benchmarks.locomo prepare \
   --dataset /absolute/path/locomo10.json \
   --tier smoke \
-  --protocol full-v47 \
+  --protocol full-v48 \
   --images /private/locomo-image-inputs \
   --output .benchmark-runs/locomo-smoke
 ```
 
-`--protocol` exists only on `prepare`. Execution uses `full-v47`; later stages
+`--protocol` exists only on `prepare`. Execution uses `full-v48`; later stages
 read the immutable current choice from the saved run. Historical protocols are
 read-only and cannot be selected as an execution fallback.
 
@@ -762,6 +764,16 @@ uv run --extra benchmark python -m benchmarks.locomo ingest \
   --max-evaluator-cost-usd 1.00 \
   --execute \
   --confirm-isolated-deployment conv-26
+
+# §5.1: settle identity convergence, then record the settled report.
+docker compose exec -T api remember ops converge-identities \
+  --deployment "$REMEMBERSTACK_SELFHOST_DEPLOYMENT_ID" \
+  --until-settled --max-wait-s 1800 > conv-26-settle.json
+uv run --extra benchmark python -m benchmarks.locomo settle \
+  --run .benchmark-runs/locomo-smoke \
+  --sample conv-26 \
+  --report conv-26-settle.json \
+  --execute
 
 docker compose --profile operations run --rm projections
 
@@ -828,10 +840,10 @@ These comparison controls change no ingestion or D56 paid-reuse boundary.
 D167 makes recognition mint when unsure and relies on D166's periodic
 convergence to merge later
 ([analysis](../analysis/conservative_recognition_split_early_merge_late.md#9-locomo-qualification)).
-Full-v47 cannot measure it: Full-v47 pins the pre-D163 query-surface manifest,
-pins `document-t0-v1`, and has no convergence settle step. The qualification
+Full-v47 could not measure it: it pinned the pre-D163 query-surface manifest,
+pinned `document-t0-v1`, and had no convergence settle step. The qualification
 therefore runs under D167's protocol identity: the bump after D166's own
-identity, which keeps D166's pins (the current D163 surface, the settle step of
+identity (`full-v48`), which keeps D166's pins (the current D163 surface, the settle step of
 §5.1 with the convergence job and auto-merge enabled, and the identity
 bindings) and adds D167's recognition identity. D166's identity is never
 scored; its gate is replay qualification. The single paid `conv-42` run for

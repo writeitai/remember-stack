@@ -125,9 +125,9 @@ them one pair at a time:
      the pair is not nominated again until either entity's profile changes,
      or the threshold, the Jev release, the question or what Jev is shown
      changes.
-   - A confident `same` (probability at least 0.95) is merge-worthy. With
-     automatic merging on, the two entities merge (`merged`) unless a guard
-     stops it (below). With automatic merging off, the default, the pair is
+   - A confident `same` (probability at least 0.80) is merge-worthy. With
+     automatic merging on, the default, the two entities merge (`merged`)
+     unless a guard stops it (below). With automatic merging off, the pair is
      recorded as `would_merge` and nothing merges.
    - Anything else records `no_action` and waits until either entity's
      profile or spellings change.
@@ -152,20 +152,21 @@ candidate with the highest probability, and the rest wait for a later run.
 
 <Callout type="note">
 
-Automatic merging is off (`REMEMBERSTACK_IDENTITY_AUTO_MERGE_ENABLED=false`),
-so the job runs as a dry run: it asks Jev, records "not the same" links, and
-records each merge-worthy pair as `would_merge` or `guard_refused`, but it
-changes no entity and applies no merge. Turning automatic merging on is not
-recommended: a merge does not compare the two entities' facts with each
-other, so duplicate facts from both sides stay visible under the
-survivor. No command lists merges, undoes a merge or records your own
-decision on a pair yet.
+Automatic merging is on by default
+(`REMEMBERSTACK_IDENTITY_AUTO_MERGE_ENABLED=true`): a pair Jev judges `same`
+with a probability of at least 0.80 (`REMEMBERSTACK_IDENTITY_MERGE_THRESHOLD`),
+asked in both record orders, is merged unless a guard stops it. A merge does
+not compare the two entities' facts with each other, so duplicate facts from
+both sides stay visible under the survivor. Set the variable to `false` for a
+dry run: the job still asks Jev and records "not the same" links, but records
+each merge-worthy pair as `would_merge` or `guard_refused` and changes no
+entity.
 
 </Callout>
 
 **What it costs.** The job runs only when something is queued, and only while
-the facts layer is on. Each newly nominated pair costs one Jev call, or two
-with `REMEMBERSTACK_IDENTITY_ASK_BOTH_ORDERS` (one per record order); an
+the facts layer is on. Each newly nominated pair costs two Jev calls, one per
+record order, or one with `REMEMBERSTACK_IDENTITY_ASK_BOTH_ORDERS=false`; an
 unchanged pair costs none. In practice the calls follow the profiles that
 change: one ingested document that adds facts about 50 entities asks at most
 15 questions for each of them the first time, and only the questions whose

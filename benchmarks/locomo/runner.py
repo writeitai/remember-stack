@@ -715,6 +715,18 @@ def settled_identity_report(*, raw: bytes) -> dict[str, JsonValue]:
     return TypeAdapter(dict[str, JsonValue]).validate_python(report)
 
 
+def _require_identity_settlement(*, context: _RunContext, sample_id: str) -> None:
+    """No answer before the sample's identity settled (LoCoMo design §5.1)."""
+    if (
+        context.configuration.identity_settle_max_wait_s is not None
+        and sample_id not in context.state.identity_settlements
+    ):
+        raise ExecutionGuardError(
+            f"answering {sample_id} waits for its identity settlement; record it"
+            " with the settle command first"
+        )
+
+
 def answer_sample(
     *,
     run_dir: Path,
@@ -744,14 +756,7 @@ def answer_sample(
             f"{context.configuration.item_count}"
         )
     _require_sample_ingested(context=context, sample_id=sample_id)
-    if (
-        context.configuration.identity_settle_max_wait_s is not None
-        and sample_id not in context.state.identity_settlements
-    ):
-        raise ExecutionGuardError(
-            f"answering {sample_id} waits for its identity settlement; record it"
-            " with the settle command first"
-        )
+    _require_identity_settlement(context=context, sample_id=sample_id)
     version_ids = tuple(
         record.version_id
         for record in context.state.ingests.values()
