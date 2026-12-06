@@ -24,6 +24,7 @@ from benchmarks.locomo.protocol import PROTOCOL_REGISTRY
 from benchmarks.locomo.retrieval import RetrievalInfrastructureError
 from benchmarks.locomo.reuse import prepare_reused_run
 from benchmarks.locomo.runner import answer_sample
+from benchmarks.locomo.runner import attest_sample
 from benchmarks.locomo.runner import BenchmarkRunError
 from benchmarks.locomo.runner import ExecutionGuardError
 from benchmarks.locomo.runner import ingest_sample
@@ -132,6 +133,18 @@ def main(argv: list[str] | None = None) -> int:
             return 0
         if args.command == "identity-report-sql":
             print(identity_report_sql(deployment_id=args.deployment), end="")
+            return 0
+        if args.command == "attest":
+            with MemoryClient(
+                timeout=run_api_timeout_seconds(run_dir=args.run)
+            ) as client:
+                attest_sample(
+                    run_dir=args.run,
+                    sample_id=args.sample,
+                    execute=args.execute,
+                    p3_root=args.p3_root,
+                    client=client,
+                )
             return 0
         if args.command == "answer":
             provider = _provider(run_dir=args.run, stage="answer", recorder=recorder)
@@ -469,6 +482,20 @@ def _parser() -> argparse.ArgumentParser:
         help="print the read-only identity snapshot SQL for psql (design §8.2)",
     )
     identity_report.add_argument("--deployment", type=UUID, required=True)
+
+    attest = commands.add_parser(
+        "attest",
+        help="checkpoint a settled sample's readiness and P3 evidence without"
+        " answering, for the §8.1 comparison controls (LoCoMo design §8.2)",
+    )
+    _run_and_sample(attest)
+    attest.add_argument(
+        "--p3-root",
+        type=Path,
+        required=True,
+        help="live P3 directory whose ready folder identities must match per-version publication markers",
+    )
+    attest.add_argument("--execute", action="store_true")
 
     answer = commands.add_parser(
         "answer", help="run the bounded complete-retrieval answer agent for one sample"

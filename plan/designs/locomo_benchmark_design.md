@@ -466,11 +466,13 @@ compatibility form. The response contains:
 - every non-secret ingestion/query model binding; and
 - the non-secret `document_binding_generation`, which the protocol pins
   exactly and stores in `run.json` plus the protocol fingerprint. Full-v38
-  through Full-v47 pin `document-t0-v1`; every protocol that includes D167
+  through Full-v48 pin `document-t0-v1`; every protocol that includes D167
   recognition pins `document-t0-v2` (§8.2).
 
-The answer command refuses a false report and checkpoints a true one. The old
-`--confirm-index-ready` flag is removed.
+The answer command refuses a false report and checkpoints a true one; `attest`
+makes the same checks and checkpoints for a sample answered only through the
+§8.1 comparison controls (§8.2). The old `--confirm-index-ready` flag is
+removed.
 
 Public readiness never inserts or expects a synthetic tenant sentinel. The
 benchmark's committed-edge and invalid-short/valid-longer probes are separate
@@ -885,7 +887,10 @@ protocol's default answer model: `openai/gpt-6-luna-pro` at high reasoning and
 temperature 0 for the answerer, the native judge and the Mem0-style judge,
 retrieval `k=50` and `candidate_k=200` per channel, through the explicit
 comparison controls of §8.1. Answer prompt, tool catalogue and loop limits are
-the protocol's.
+the protocol's. Because the protocol's own `answer` step never runs, `attest`
+checkpoints the settled sample's answer-time evidence (its exact readiness,
+live ingests, query surface, P3 publications and mount inventory) without
+answering, and the comparison re-verifies it against the live deployment.
 
 The run ingests `conv-42` (29 sessions, 199 scored questions) into one fresh
 deployment from the D166-plus-D167 implementation revision, lets the settle
@@ -985,7 +990,7 @@ fresh prepared run and fresh ingestion rather than resuming over those records.
 - Public readiness is true; current serving-process model bindings are reviewed as
   configuration, not processing-time provenance.
 - Public readiness reports the protocol's pinned `document_binding_generation`
-  (`document-t0-v1` through Full-v47, `document-t0-v2` with D167), and the
+  (`document-t0-v1` through Full-v48, `document-t0-v2` with D167), and the
   checkpointed/fingerprinted value matches.
 - Public surface hash, assured-operation descriptors, live implementation-plan hashes,
   seven open-query names, and the fingerprinted complete answer catalog match.

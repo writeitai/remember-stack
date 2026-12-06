@@ -54,6 +54,7 @@ from benchmarks.locomo.retrieval import tool_catalog_sha256
 from benchmarks.locomo.runner import _answer_one
 from benchmarks.locomo.runner import _judge_one
 from benchmarks.locomo.runner import answer_sample
+from benchmarks.locomo.runner import attest_sample
 from benchmarks.locomo.runner import BenchmarkRunError
 from benchmarks.locomo.runner import ExecutionGuardError
 from benchmarks.locomo.runner import ingest_sample
@@ -89,6 +90,7 @@ from rememberstack.model import ModelRequest
 from rememberstack.model import ProviderCallUsage
 from rememberstack.model import StructuredResponseModel
 from rememberstack.model import ToolDescriptor
+from rememberstack.ports import ModelProviderPort
 from tests.benchmarks.corpus_support import publications
 from tests.benchmarks.corpus_support import write_corpus
 
@@ -2665,7 +2667,8 @@ def _settle_report(**updates: object) -> bytes:
     return json.dumps(report, sort_keys=True).encode()
 
 
-_SNAPSHOT_DEPLOYMENT = "57000000-0000-0000-0000-0000000000d7"
+_SNAPSHOT_DEPLOYMENT = "57000000-0000-0000-0000-000000000001"
+"""The deployment ``_ingested_run`` ingests ``conv-test`` into."""
 
 
 def _identity_snapshot(**updates: object) -> dict[str, object]:
@@ -4332,6 +4335,7 @@ def test_full_v49_fingerprints_the_identity_settle_step(
         ("RESOLVER_VERSION", "resolver-2027.01a"),
         ("T4_RELEASE", "jev-1.15"),
         ("ResolutionThresholds", lambda: SimpleNamespace(t4_match_accept=0.6)),
+        ("DOCUMENT_BINDING_GENERATION", "document-t0-v3"),
     ),
 )
 def test_prepare_refuses_a_checkout_with_another_recognition_identity(
@@ -4396,6 +4400,96 @@ def test_full_v49_fingerprints_recognition_identity_and_the_settle_step(
         dataset_path=tmp_path / "synthetic.json", tier="smoke", output=tmp_path / "b"
     )
     assert variant.protocol_fingerprint != baseline.protocol_fingerprint
+
+
+def test_attested_source_runs_the_qualification_comparison_without_answering(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """LoCoMo design §8.2: the qualification answers only through the §8.1
+    comparison controls. ``attest`` checkpoints the settled sample's readiness
+    and P3 evidence, which ``retrieval-ablation --profile full`` requires and
+    re-verifies live; without it the comparison refuses the source."""
+    from typing import cast
+
+    from benchmarks.locomo import ablation
+
+    run_dir, client, raw_client = _ingested_run(
+        tmp_path=tmp_path, monkeypatch=monkeypatch
+    )
+    _record_settlement(run_dir=run_dir, sample_id="conv-test")
+    p3_root = _published_p3(root=tmp_path)
+    ran: list[str] = []
+    # only answering and grading are stubbed; every source guard runs
+    monkeypatch.setattr(ablation, "_run_answers", lambda **_: ran.append("answer"))
+    monkeypatch.setattr(ablation, "_run_judges", lambda **_: ran.append("judge"))
+    monkeypatch.setattr(ablation, "_summarize", lambda **_: "summary")
+    monkeypatch.setattr(ablation, "_atomic_model", lambda **_: None)
+
+    def compare(output: Path) -> object:
+        return ablation.run_retrieval_ablation(
+            run_dir=run_dir,
+            sample_id="conv-test",
+            profile="full",
+            output=output,
+            p3_root=p3_root,
+            max_questions=1,
+            max_agent_calls=9,
+            max_judge_calls=1,
+            max_evaluator_cost_usd=Decimal("1"),
+            execute=True,
+            answer_provider=cast(ModelProviderPort, object()),
+            judge_provider=cast(ModelProviderPort, object()),
+            client=client,
+            answer_model="openai/gpt-6-luna-pro",
+            answer_workers=8,
+            judge_model="openai/gpt-6-luna-pro",
+        )
+
+    try:
+        with pytest.raises(ExecutionGuardError, match="checkpointed canonical"):
+            compare(tmp_path / "unattested")
+        attest_sample(
+            run_dir=run_dir,
+            sample_id="conv-test",
+            execute=True,
+            p3_root=p3_root,
+            client=client,
+        )
+        assert compare(tmp_path / "qualification") == "summary"
+    finally:
+        raw_client.close()
+    assert ran == ["answer", "judge"]
+    state = RunState.model_validate_json(
+        (run_dir / "state.json").read_text(encoding="utf-8")
+    )
+    assert set(state.readiness) == {"conv-test"}
+    assert set(state.corpus_publications) == {"conv-test"}
+    assert set(state.corpus_inventories) == {"conv-test"}
+    assert state.answers == {}
+
+
+def test_attest_waits_for_the_identity_settlement(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Answer-time evidence is checkpointed only for a settled identity."""
+    run_dir, client, raw_client = _ingested_run(
+        tmp_path=tmp_path, monkeypatch=monkeypatch
+    )
+    try:
+        with pytest.raises(ExecutionGuardError, match="identity settlement"):
+            attest_sample(
+                run_dir=run_dir,
+                sample_id="conv-test",
+                execute=True,
+                p3_root=_published_p3(root=tmp_path),
+                client=client,
+            )
+    finally:
+        raw_client.close()
+    state = RunState.model_validate_json(
+        (run_dir / "state.json").read_text(encoding="utf-8")
+    )
+    assert state.readiness == {} and state.corpus_publications == {}
 
 
 def test_answer_waits_for_the_identity_settlement(
@@ -4535,7 +4629,13 @@ def test_settle_refuses_a_report_that_is_not_settled_under_the_pins(
         (
             _identity_snapshot(),
             _identity_snapshot(deployment_id="57000000-0000-0000-0000-0000000000e8"),
-            "different deployments",
+            "conv-test's deployment",
+        ),
+        (
+            # one deployment, but not the one conv-test was ingested into
+            _identity_snapshot(deployment_id="57000000-0000-0000-0000-0000000000e8"),
+            _identity_snapshot(deployment_id="57000000-0000-0000-0000-0000000000e8"),
+            "conv-test's deployment",
         ),
         ({"settled": True}, _identity_snapshot(), "not an identity snapshot"),
         (
@@ -4550,14 +4650,15 @@ def test_settle_refuses_a_report_that_is_not_settled_under_the_pins(
         ),
     ),
 )
-def test_settle_refuses_snapshots_that_are_not_one_deployments(
+def test_settle_refuses_snapshots_that_are_not_the_samples_deployment(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     pre: dict[str, object],
     post: dict[str, object],
     message: str,
 ) -> None:
-    """Both snapshots must be identity-report-sql results of one deployment."""
+    """Both snapshots must be identity-report-sql results of the deployment
+    the sample was ingested into."""
     run_dir, client, raw_client = _ingested_run(
         tmp_path=tmp_path, monkeypatch=monkeypatch
     )

@@ -399,7 +399,8 @@ uv run --extra benchmark python -m benchmarks.locomo settle \
 
 `settle` accepts only a settled report (`settled = true`, no parked or
 unparked requests, `stopped_because = null`) under the protocol's pinned
-identity generation, and two snapshots of one deployment. It checkpoints the
+identity generation, and two snapshots of the deployment the sample was
+ingested into. It checkpoints the
 report, its SHA-256 and both snapshots; answering refuses a sample without
 them. `summarize` reports them per sample under `identity_settlements`:
 
@@ -628,10 +629,15 @@ uv run --extra benchmark python -m benchmarks.locomo prepare \
 
 Ingest `conv-42` alone into one fresh deployment of the prepared revision,
 drain it, record its [identity settlement](#identity-settlement), then build
-projections and the P3 mount as above. Answer and grade with the native judge,
-then grade the same answers with the Mem0-style judge:
+projections and the P3 mount as above. The protocol's own `answer` step does
+not run, so `attest` checkpoints the settled sample's readiness and P3 evidence
+without answering; the comparison re-verifies it live. Then answer and grade
+with the native judge, and grade the same answers with the Mem0-style judge:
 
 ```bash
+uv run --extra benchmark python -m benchmarks.locomo attest \
+  --run /private/d167-qualification --sample conv-42 \
+  --p3-root /private/conv-42-p3 --execute
 uv run --extra benchmark python -m benchmarks.locomo retrieval-ablation \
   --run /private/d167-qualification --sample conv-42 --profile full \
   --answer-model openai/gpt-6-luna-pro --judge-model openai/gpt-6-luna-pro \
