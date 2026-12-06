@@ -498,11 +498,25 @@ def test_contended_profile_refresh_completes_the_label_row(
             text("SELECT subject_entity_id FROM observations WHERE observation_id=:id"),
             {"id": seeded.observation},
         ).scalar_one()
-        connection.execute(  # an earlier, now stale profile of the subject
-            text("""UPDATE entities SET profile_summary='Aster: stale',
-                embedding_text_hash='stale' WHERE entity_id=:id"""),
-            {"id": subject},
+    # Publish the subject's profile, then change its evidence: the stored
+    # profile is now stale and readable, as after an earlier ingest.
+    EntityProfileRefresher(
+        engine=database_engine,
+        model_provider=_Provider(),
+        embedding_model=_MODEL,
+        identity_interval_s=60.0,
+    ).refresh_many(deployment_id=_DEPLOYMENT, entity_ids=(UUID(str(subject)),))
+    with database_engine.begin() as connection:
+        connection.execute(
+            text("UPDATE observations SET statement=:s WHERE observation_id=:id"),
+            {"s": "Aster keeps checklist 0.", "id": seeded.observation},
         )
+        stale_published = connection.execute(
+            text("""SELECT num_nonnulls(profile_summary, embedding,
+                embedding_text_hash) = 3 FROM entities WHERE entity_id=:id"""),
+            {"id": subject},
+        ).scalar_one()
+    assert stale_published is True
     edits = count(1)
 
     def concurrent_writer(request: EmbeddingRequest) -> None:
