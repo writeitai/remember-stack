@@ -36,6 +36,8 @@ from rememberstack.model import ForgetStatus
 from rememberstack.model import ObjectKey
 from rememberstack.model import PipelineStage
 from rememberstack.model import ProcessingTarget
+from rememberstack.spine.discards import finish_discards_on
+from rememberstack.spine.discards import pending_discards_on
 from rememberstack.spine.work_ledger import enqueue_on
 from rememberstack.spine.work_ledger import FORGOTTEN_WORK
 
@@ -67,6 +69,10 @@ class SweepFindings:
     fixture_keys: tuple[ObjectKey, ...] = ()
     """Plan-run transcripts deleted with the deployment's plan runs: purged,
     but never counted as the document's residue."""
+    discards: tuple[tuple[UUID, ObjectKey], ...] = ()
+    """Unfinished D165 discard items (ID, exact key) holding the record's content
+    or an unknown hash, or under the document's prefix: their keys are purged
+    in every sweep, never written to the record, and never counted as residue."""
 
 
 def sweep_work(
@@ -323,6 +329,11 @@ class ForgetCatalog:
                 },
             )
         return status
+
+    def finish_discards(self, *, processing_ids: tuple[UUID, ...]) -> None:
+        """Mark D165 discard items a sweep purged succeeded, keys cleared."""
+        with self._engine.begin() as connection:
+            finish_discards_on(connection=connection, processing_ids=processing_ids)
 
     def live_originals(self, *, forget: Forget) -> frozenset[str]:
         """Original keys under the document's prefix another lineage still uses."""
@@ -825,6 +836,15 @@ class _Sweep:
             ),
             profile_entity_ids=profile_entities,
             fixture_keys=tuple(ObjectKey(key) for key in collected["fixture_keys"]),
+            discards=tuple(
+                (processing_id, ObjectKey(key))
+                for processing_id, key in pending_discards_on(
+                    connection=self._c,
+                    deployment_id=forget.deployment_id,
+                    content_hashes=forget.content_hashes,
+                    doc_id=forget.doc_id,
+                )
+            ),
         )
 
     def _exec(

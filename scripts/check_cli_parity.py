@@ -274,7 +274,6 @@ class IssuerProbe(WireProbe):
 
     origin: str
     revoked: list[str]
-    project_create_response: dict[str, Any] | None = None
     fixtures = {
         "/account/v1/orgs/example-org/projects": {"projects": []},
         f"/account/v1/orgs/example-org/projects/{ID}": {"id": ID, "name": "fixture"},
@@ -392,29 +391,23 @@ class IssuerProbe(WireProbe):
                 "contentBase64": base64.b64encode(request.content).decode(),
                 "idempotencyKey": request.headers.get("Idempotency-Key"),
             }
+            status = 200
             if self.refuses:
+                status = 401
                 response = {"detail": "contract credential refused"}
-            elif request.method == "POST" and (
-                path.endswith("/projects") or path.endswith("/activation-checkout")
-            ):
+            elif request.method == "POST" and path.endswith("/projects"):
                 assert wire["idempotencyKey"] == "fixture-order"
-                response = {
-                    "project": {"id": ID, "name": "fixture"},
-                    "payment": "credits",
-                    "requires_human_action": False,
-                }
-                if (
-                    path.endswith("/projects")
-                    and self.project_create_response is not None
-                ):
-                    response = self.project_create_response
+                response = {"project": {"id": ID, "name": "fixture", "slug": "fixture"}}
+            elif request.method == "POST" and path.endswith("/provision"):
+                assert wire["idempotencyKey"] == "fixture-order"
+                status = 202
+                response = {"deployment_id": ID, "request_id": ID}
             elif request.method == "POST" and path.endswith("/keys"):
                 response = {"key": "new-key-returned-once", "id": ID}
             elif request.method == "DELETE":
                 response = {"revoked": True}
             else:
                 response = self.fixtures[path]
-            status = 401 if self.refuses else 200
             self.calls.append((wire, response, status))
             return httpx.Response(status, json=response)
         return httpx.Response(404, json={"detail": "unknown fixture route"})
@@ -432,7 +425,7 @@ def account_cases(commands: tuple[list[str], list[str]], directory: Path) -> Non
             f"projects show {ID}",
             "projects create --name fixture --monthly-cap 4 --idempotency-key fixture-order",
             f"projects set-cap {ID} --monthly-cap 4",
-            f"projects activate {ID} --idempotency-key fixture-order",
+            f"projects provision {ID} --idempotency-key fixture-order",
             "keys list",
             f"keys create --name fixture --project {ID} --permission memory:read --default-project {ID} --lifetime-days 30",
             f"keys revoke {ID}",
@@ -452,40 +445,17 @@ def account_cases(commands: tuple[list[str], list[str]], directory: Path) -> Non
                 )
         probe.refuses = False
         create = shlex.split(cases[2])
-        heading = f"Project: fixture ({ID})\n"
-        checkout_url = "https://checkout.example.test/project"
-        for payment_details, message in (
-            ({}, ""),
-            (
-                {"payment": "credits", "requires_human_action": False},
-                "Project activated. Paid from the organisation's credit balance.\n",
-            ),
-            (
-                {
-                    "payment": "checkout",
-                    "requires_human_action": True,
-                    "checkout": {"url": checkout_url},
-                },
-                f"Checkout: {checkout_url}\nA human must complete payment at this URL.\n",
-            ),
-        ):
-            probe.project_create_response = {
-                "project": {"id": ID, "name": "fixture"},
-                **payment_details,
-            }
-            for command in commands:
-                process = invoke(command, create, env)
-                assert process.returncode == 0, process.stderr
-                assert process.stdout == heading + message, process.stdout
-                assert not process.stderr, process.stderr
-        probe.project_create_response = {
-            "project": {"id": ID, "name": "fixture", "slug": "fixture"}
-        }
         for command in commands:
-            process = invoke(command, [*create, "--json"], env)
-            assert process.returncode == 0, process.stderr
-            assert json.loads(process.stdout) == probe.project_create_response
-            assert not process.stderr, process.stderr
+            human = invoke(command, create, env)
+            assert human.returncode == 0, human.stderr
+            assert human.stdout == f"Project: fixture ({ID})\n"
+            assert not human.stderr, human.stderr
+            machine = invoke(command, [*create, "--json"], env)
+            assert machine.returncode == 0, machine.stderr
+            assert json.loads(machine.stdout) == {
+                "project": {"id": ID, "name": "fixture", "slug": "fixture"}
+            }
+            assert not machine.stderr, machine.stderr
     print(
         f"Account CLI parity passed for {len(cases)} commands (success and HTTP 401)."
     )

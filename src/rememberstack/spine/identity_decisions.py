@@ -83,7 +83,11 @@ def decide_pair(
         raise PairDecisionError(
             "a pair decision needs two different entities", code="same_entity"
         )
-    with engine.begin() as connection:
+    # READ COMMITTED whatever the engine's default: a decision that waited on
+    # the epoch reads what the decision before it committed
+    with engine.execution_options(
+        isolation_level="READ COMMITTED"
+    ).begin() as connection:
         connection.execute(
             LOCK_IDENTITY_EXCLUSIVE, {"key": f"{deployment_id}:identity-epoch"}
         )

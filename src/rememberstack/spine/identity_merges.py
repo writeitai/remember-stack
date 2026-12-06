@@ -161,7 +161,12 @@ def unmerge(
     re-merge what the caller undid. After commit the affected roots are
     refreshed with the base refresher.
     """
-    with engine.begin() as connection:
+    # READ COMMITTED whatever the engine's default: a retry that waited on the
+    # epoch must read the reversal the first call committed, not fail with a
+    # serialization error on the event it changed
+    with engine.execution_options(
+        isolation_level="READ COMMITTED"
+    ).begin() as connection:
         connection.execute(  # exclusive: no merge or decision interleaves
             LOCK_IDENTITY_EXCLUSIVE, {"key": f"{deployment_id}:identity-epoch"}
         )
