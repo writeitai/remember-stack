@@ -734,6 +734,29 @@ def test_settle_stops_on_parked_rows_and_on_no_progress() -> None:
     assert single.exit_code == 0 and not single.settled
 
 
+def test_a_run_that_only_records_fresh_verdicts_is_progress() -> None:
+    """§10: a run whose intake share ended before any taken request finished
+    still made progress when it committed fresh verdicts: the next run answers
+    those pairs from the cache. A run that asked but recorded nothing (an
+    outage) is no progress."""
+    recorded = _settle(
+        _StubConvergence(
+            runs=[{"pairs_asked": 3, "pairs_recorded": 3}, {"completed": 2}],
+            remaining=[(2, 0), (2, 0), (0, 0)],
+        ),
+        until_settled=True,
+        retry_parked=False,
+    )
+    assert recorded.settled and recorded.report.runs == 2
+    assert recorded.as_dict()["pairs"]["recorded"] == 3  # type: ignore[index]
+    asked_only = _settle(
+        _StubConvergence(runs=[{"pairs_asked": 3, "failed": 2}], remaining=[(2, 0)]),
+        until_settled=True,
+        retry_parked=False,
+    )
+    assert asked_only.stopped_because == "no_progress"
+
+
 def test_settle_stops_after_the_run_in_progress_once_max_wait_is_spent() -> None:
     """§10: continued progress past ``--max-wait-s`` stops with
     ``max_wait_exceeded`` after the run in progress; with time left the same
@@ -894,9 +917,12 @@ def test_the_post_merge_refresh_raises_accounting_stops_on_an_outage_and_logs_ot
     None
 ):
     """§7.3/§8.2 step 5: a ProviderAccountingError in the post-merge refresh
-    reaches the worker boundary; an embedder outage is an outage of the run
-    (no further merge or refresh starts); any other failure, a rejected input
-    included, is only logged for the heal."""
+    parks the survivor's new request and reaches the worker boundary; an
+    embedder outage is an outage of the run (no further merge or refresh
+    starts) that backs off the survivor's new request; any other failure, a
+    rejected input included, is only logged for the heal."""
+    from collections.abc import Iterator
+    from contextlib import contextmanager
     from typing import Any
     from typing import cast
     from uuid import uuid4
@@ -914,6 +940,21 @@ def test_the_post_merge_refresh_raises_accounting_stops_on_an_outage_and_logs_ot
     from rememberstack.spine.identity_convergence import HEAL_UNAVAILABLE
     from rememberstack.spine.identity_convergence import IdentityConvergence
     from rememberstack.spine.identity_convergence import IdentityRunReport
+    from rememberstack.spine.identity_convergence import REFRESH_UNMETERED
+
+    parks: list[dict[str, Any]] = []
+
+    class _Connection:
+        def execute(self, statement: object, parameters: dict[str, Any]) -> None:
+            del statement
+            parks.append(parameters)
+
+    @contextmanager
+    def generation_write(*, deployment_id: UUID) -> Iterator[_Connection]:
+        del deployment_id
+        yield _Connection()
+
+    survivor = (uuid4(), 41)
 
     class _Failing:
         def __init__(self, error: Exception) -> None:
@@ -926,7 +967,7 @@ def test_the_post_merge_refresh_raises_accounting_stops_on_an_outage_and_logs_ot
             raise self.error
 
     def job(refresher: _Failing) -> IdentityConvergence:
-        return IdentityConvergence(
+        convergence = IdentityConvergence(
             engine=cast(Engine, None),
             systemone=RecordingSystemOne(script=lambda state: None),  # type: ignore[arg-type,return-value]
             wire_model="typesafe/jev-1.14",
@@ -934,6 +975,8 @@ def test_the_post_merge_refresh_raises_accounting_stops_on_an_outage_and_logs_ot
             embedding_model="embed",
             settings=IdentityConvergenceSettings(),
         )
+        convergence._generation_write = generation_write  # type: ignore[method-assign]  # pyright: ignore[reportPrivateUsage,reportAttributeAccessIssue]
+        return convergence
 
     def refresh(refresher: _Failing) -> _RunState:
         state = _RunState(
@@ -943,15 +986,25 @@ def test_the_post_merge_refresh_raises_accounting_stops_on_an_outage_and_logs_ot
             intake_deadline=math.inf,
         )
         job(refresher)._refresh_after_merge(  # pyright: ignore[reportPrivateUsage]
-            deployment_id=uuid4(), targets=(uuid4(),), merge_id=uuid4(), state=state
+            deployment_id=uuid4(),
+            targets=(survivor[0],),
+            merge_id=uuid4(),
+            survivor=survivor,
+            state=state,
         )
         return state
 
     accounting = _Failing(ProviderAccountingError("usage missing"))
     with pytest.raises(ProviderAccountingError):
         refresh(accounting)
+    assert [(p["entity_id"], p["seq"], p["code"]) for p in parks] == [
+        (survivor[0], survivor[1], REFRESH_UNMETERED)
+    ]
     outage = _Failing(ProviderCallError("embedder down", status_code=503))
-    assert refresh(outage).outage == HEAL_UNAVAILABLE
+    out = refresh(outage)
+    assert out.outage == HEAL_UNAVAILABLE
+    assert out.failed == {survivor[0]: HEAL_UNAVAILABLE}
+    assert out.seqs == {survivor[0]: survivor[1]}
     rejected = _Failing(
         ProviderEmbeddingInputRejected(code="embedding.input_rejected", status_code=400)
     )
@@ -959,6 +1012,7 @@ def test_the_post_merge_refresh_raises_accounting_stops_on_an_outage_and_logs_ot
     other = _Failing(RuntimeError("unexpected"))
     assert refresh(other).outage is None
     assert accounting.calls == outage.calls == rejected.calls == other.calls == 1
+    assert len(parks) == 1
 
 
 def test_the_refresh_after_an_explicit_change_logs_failures_and_raises_accounting(

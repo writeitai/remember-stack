@@ -6620,6 +6620,9 @@ def test_no_target_row_or_a_mismatch_takes_no_batch_and_is_reported(
     assert result.stopped_because == "generation_mismatch" and result.exit_code == 1
     assert world.requests()[caroline]["parked_at"] is not None  # not released
     assert result.as_dict()["generation"] == status.generation.as_dict()
+    # a release racing the publish (the status read before it) is fenced too
+    assert job.release_parked(deployment_id=_DEPLOYMENT) == 0
+    assert world.requests()[caroline]["parked_at"] is not None
 
 
 def test_the_settle_report_counts_outcomes_and_remaining_work(
@@ -7005,8 +7008,9 @@ def test_an_embedder_outage_in_a_post_merge_refresh_stops_the_merge_phase(
 ) -> None:
     """§4.2 end, §8.2 step 5: the first post-merge refresh meets an embedder
     outage, which is an outage of the run: the other component is not merged,
-    its fresh verdict keeps a NULL outcome, and its requests back off
-    uncounted with ``identity_heal_unavailable``."""
+    its fresh verdict keeps a NULL outcome, its requests and the survivor's
+    new request back off uncounted with ``identity_heal_unavailable``, and the
+    run reports it stopped early."""
     world = _World(database_engine)
     caroline = world.entity("Caroline")
     carolina = world.entity("Carolina")
@@ -7024,39 +7028,60 @@ def test_an_embedder_outage_in_a_post_merge_refresh_stops_the_merge_phase(
     )
     assert world.outcome(*unmerged) == (None, None, None)
     requests = world.requests()
-    for entity_id in unmerged:
+    for entity_id in (*unmerged, survivor):
         assert requests[entity_id]["last_error_code"] == "identity_heal_unavailable"
         assert requests[entity_id]["failed_attempts"] == 0
+        assert requests[entity_id]["retry_after"] > world.db_now()
+    assert report.stopped_early is True
 
 
 def test_an_accounting_error_in_a_post_merge_refresh_arms_no_slot(
     database_engine: Engine, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """§7.3, §8.2 steps 4–5: the merge queues the survivor without arming a
-    slot, and an accounting error in the post-merge refresh ends the run
-    before its final check, so nothing the job wrote re-arms the paid
-    refresh; the survivor's request stays for a later slot."""
+    slot, and an accounting error in the post-merge refresh parks the
+    survivor's new request (``identity_merge_refresh_unmetered``) and ends
+    the run before its final check. When an earlier merge's refresh of the
+    same run armed a slot, the next run still never repeats the paid refresh
+    of the parked survivor."""
     from rememberstack.model import ProviderAccountingError
+    from rememberstack.spine.identity_convergence import REFRESH_UNMETERED
 
     world = _World(database_engine)
-    caroline = world.entity("Caroline")
+    world.entity("Caroline")
     world.entity("Carolina")
+    world.entity("Nate")
+    world.entity("Nathan")
     world.publish()
     world.script.set("Caroline", "Carolina", _answer("same", 0.99))
+    world.script.set("Nate", "Nathan", _answer("same", 0.99))
     world.clear_slots()
     original = EntityProfileRefresher.refresh_many
+    merge_refreshes: list[tuple[UUID, ...]] = []
+    refreshed: list[UUID] = []
 
-    def unaccounted(self: EntityProfileRefresher, **kwargs: Any) -> Any:
+    def second_unaccounted(self: EntityProfileRefresher, **kwargs: Any) -> Any:
         if str(kwargs.get("call_key", "")).startswith("profile:identity_merge:"):
-            raise ProviderAccountingError("usage missing")
+            merge_refreshes.append(tuple(kwargs["entity_ids"]))
+            if len(merge_refreshes) == 2:
+                raise ProviderAccountingError("usage missing")
+        refreshed.extend(kwargs["entity_ids"])
         return original(self, **kwargs)
 
-    monkeypatch.setattr(EntityProfileRefresher, "refresh_many", unaccounted)
+    monkeypatch.setattr(EntityProfileRefresher, "refresh_many", second_unaccounted)
     with pytest.raises(ProviderAccountingError):
         world.run()
-    assert len(world.merges()) == 1
-    assert world.slots() == []
-    assert world.root_of(caroline) in world.requests()
+    merges = world.merges()
+    assert len(merges) == 2
+    parked_survivor = merges[1][0]
+    request = world.requests()[parked_survivor]
+    assert request["parked_at"] is not None
+    assert request["last_error_code"] == REFRESH_UNMETERED
+    refreshed.clear()
+    world.run()  # the slot the first refresh armed
+    assert len(merge_refreshes) == 2
+    assert parked_survivor not in refreshed  # no paid refresh repeated
+    assert world.requests()[parked_survivor]["parked_at"] is not None
 
 
 def test_an_interrupted_seed_never_settles(database_engine: Engine) -> None:
