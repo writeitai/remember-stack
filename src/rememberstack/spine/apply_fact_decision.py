@@ -491,7 +491,10 @@ def enqueue_fact_projection_repair(
     and vectors and only queues the repair: the profile refresher re-renders the
     deterministic profile input and re-embeds an entity only when that input's
     hash actually changed (a D140 window review uses this, so a window that is
-    not part of any profile's text costs no embedding call).
+    not part of any profile's text costs no embedding call). Because the stale
+    profile stays readable until then, the label stage retries a busy profile
+    lock for such a repair instead of completing
+    (:func:`rememberstack.workers.base.run_profile_refresh`).
 
     ``target_kind`` is ``fact_application`` for an ordinary application (the
     label stage recovers the changed facts from its receipt) or the fact's own

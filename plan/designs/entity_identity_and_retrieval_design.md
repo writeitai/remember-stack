@@ -904,8 +904,13 @@ this timeout error, so matching server error prose cannot establish the cause
 The existing wait bound is unchanged. Evidence workers have already committed the authoritative fact change
 before this disposable projection step, so they record the typed contention,
 leave the projection fail-closed, and complete without replaying paid
-normalization or adjudication. A later evidence mutation owns another refresh
-attempt. Review, forget, and other callers that require synchronous repair may
+normalization or adjudication. The evidence workers are the E3 stages, reconcile
+and the P1 fact-label stage, which refreshes the profiles of the facts it has
+just projected ([P1 §7.1](postgres_p1_search_projection_design.md#71-concurrent-fact-labeling-and-embedding)).
+A later evidence mutation owns another refresh attempt. A busy lock is typed
+`ProfileLockBusyError`, a subclass, because the refresh may have stopped before
+clearing anything. The label stage's single-fact repairs kept their stored
+profiles, so for them a busy lock fails the attempt and the row retries. Review, forget, and other callers that require synchronous repair may
 let the typed contention propagate and retry their operation. Query timeouts,
 connection failures, and all other database errors remain failures.
 
