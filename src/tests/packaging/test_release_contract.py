@@ -153,12 +153,14 @@ def test_release_publishes_immutable_image_receipts_to_umc() -> None:
         assert "github.ref == 'refs/heads/main'" in job
         assert "secrets.REMEMBER_RELEASE_AUTOMATION_APP_PRIVATE_KEY" not in job
     assert "&& needs.prepare.outputs.tag != ''" in notification
-    for tag in ("v0.22.15", "v0.22.16", "v0.22.17", "v0.22.18", "v0.22.19"):
+    for tag in ("v0.22.15", "v0.22.16", "v0.22.17", "v0.22.18", "v0.22.19", "v0.22.20"):
         assert f"&& needs.prepare.outputs.tag != '{tag}'" in notification
         assert f"needs.prepare.outputs.tag == '{tag}'" in publication
     assert "drain in-flight captures before migrating" in publication
     assert "migrating to `p9_67_0088`" in publication
     assert "implement `VerifiedUrlConverter`" in publication
+    assert "migrating to `p9_68_0089`" in publication
+    assert "unlaned `discard_object` stage" in publication
     assert "application-image-digest.json" in workflow
     assert "postgres-image-digests.json" in workflow
     assert "source_revision:$revision" in workflow

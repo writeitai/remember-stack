@@ -42,7 +42,10 @@ forgotten bytes. `StoredObjectRefusedError.raw_object_deleted` is now `True`
 when the engine has committed the discard item.
 
 **Action needed (custom worker deployments).** Workers must serve the new
-unlaned `discard_object` stage. The built-in `llm` worker class serves it.
+unlaned `discard_object` stage. The built-in `llm` worker class serves it. In a
+rolling upgrade, replace 0.22.19 processes promptly after the migration: they
+do not know discard items, and a 0.22.19 `remember ops inspect` can fail on the
+new stage label until its process is replaced.
 
 **Action needed (native storage capture operators).** Pause new captures and
 drain in-flight captures before migration `p9_68_0089`. Install the matching

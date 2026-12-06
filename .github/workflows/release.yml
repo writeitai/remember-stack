@@ -627,13 +627,14 @@ jobs:
     # v0.22.15 through v0.22.17 require a coordinated capture migration and billing rollout;
     # v0.22.18 pins with the coordinated by-URL metering rollout (D170).
     # v0.22.19 pins through a separately reviewed UMC deployment slot after D129.
+    # v0.22.20 pins with the coordinated D165 capture migration and discard_object worker stage.
     # Publish both immutable receipts for the coordinated UMC pin.
     if: >-
       always() && github.ref == 'refs/heads/main' && needs.prepare.result == 'success'
       && needs.prepare.outputs.tag != ''
       && needs.prepare.outputs.tag != 'v0.22.15' && needs.prepare.outputs.tag != 'v0.22.16'
       && needs.prepare.outputs.tag != 'v0.22.17' && needs.prepare.outputs.tag != 'v0.22.18'
-      && needs.prepare.outputs.tag != 'v0.22.19'
+      && needs.prepare.outputs.tag != 'v0.22.19' && needs.prepare.outputs.tag != 'v0.22.20'
     runs-on: ubuntu-latest
     environment: production
     permissions:
