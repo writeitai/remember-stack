@@ -684,3 +684,51 @@ def test_merge_redirect_walks_are_anchored() -> None:
         assert "v_memory_entity_survivor" not in sql
     gather = str(identity_merges.GATHER_NEIGHBORHOOD_MANY)
     assert "WITH RECURSIVE" in gather and "v_memory_entity_survivor" not in gather
+
+
+def test_a_concurrent_unmerge_retry_returns_the_existing_reversal(
+    database_engine: Engine,
+) -> None:
+    """D166 §8.4, §12: unmerge runs at READ COMMITTED whatever the engine says.
+    Two calls for one merge wait on the identity epoch under a REPEATABLE READ
+    engine; the first reverses the merge, and the second then reads that
+    reversal and returns it (``already_reversed``) instead of failing with a
+    serialization error on the merge event the first one changed."""
+    from concurrent.futures import ThreadPoolExecutor
+    import time
+
+    survivor = _entity(engine=database_engine, name="Robert Klein")
+    absorbed = _entity(engine=database_engine, name="R. Klein")
+    with database_engine.begin() as connection:
+        merge_id = _merge(connection=connection, survivor=survivor, absorbed=absorbed)
+    assert merge_id is not None
+    repeatable = create_engine(database_engine.url, isolation_level="REPEATABLE READ")
+    waiters = text(
+        "SELECT count(*) FROM pg_locks WHERE locktype = 'advisory' AND NOT granted"
+    )
+    try:
+        with (
+            database_engine.connect() as holder,
+            ThreadPoolExecutor(max_workers=2) as pool,
+        ):
+            holder.execute(
+                text("SELECT pg_advisory_xact_lock(hashtextextended(:key, 0))"),
+                {"key": f"{_DEPLOYMENT_ID}:identity-epoch"},
+            )
+            calls = [
+                pool.submit(_unmerge, engine=repeatable, merge_id=merge_id)
+                for _ in range(2)
+            ]
+            limit = time.monotonic() + 30.0
+            while True:
+                with database_engine.connect() as probe:
+                    if probe.execute(waiters).scalar_one() == 2:
+                        break
+                assert time.monotonic() < limit, "the calls never waited on the epoch"
+                time.sleep(0.02)
+            holder.commit()
+            results = [call.result(timeout=60) for call in calls]
+    finally:
+        repeatable.dispose()
+    assert sorted(result.already_reversed for result in results) == [False, True]
+    assert results[0].reversal_id == results[1].reversal_id
