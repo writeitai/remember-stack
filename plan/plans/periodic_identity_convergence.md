@@ -152,10 +152,10 @@ After this slice no identity outcome waits for review. What it ships:
   `generation_mismatch`, `seed_incomplete`, `parked_work_remains`, `no_progress`,
   `max_wait_exceeded`, and `--max-wait-s` caps the whole settle. Settled requires the
   target's seed to have completed.
-- **Migrations** (§8.4), one hot table per transactional revision: `p9_68_0089` the
+- **Migrations** (§8.4), one hot table per transactional revision: `p9_69_0090` the
   outcome log and nullable `seeded_at` (its downgrade deletes the generation rows and
-  restores `NOT NULL`); `p9_69_0090` `outage_backoffs`; `p9_70_0091` comments on five
-  tables; `p9_71_0092` the two partial indexes built `CONCURRENTLY`, refusing offline
+  restores `NOT NULL`); `p9_70_0091` `outage_backoffs`; `p9_71_0092` comments on five
+  tables; `p9_72_0093` the two partial indexes built `CONCURRENTLY`, refusing offline
   `--sql` mode. Downgrades are plain.
 - Tests (§15): the unit items for outcomes, failure precedence, in-flight metering,
   release mapping and the settle loop; PostgreSQL items 7, 8, 9, 11, 12 (including

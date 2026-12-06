@@ -133,6 +133,7 @@ _SUPPORTED_WORKER_STAGES = (
     PipelineStage.RECONCILE_CORPUS,
     PipelineStage.FORGET,
     PipelineStage.CONVERGE_IDENTITIES,
+    PipelineStage.DISCARD_OBJECT,
 )
 
 #: The worker classes (D146). ``convert`` is the one input-size-dependent,
@@ -2023,6 +2024,13 @@ class SelfHostProfile:
             from rememberstack.workers import ConvergeIdentitiesHandler
 
             return ConvergeIdentitiesHandler(build=self.identity_convergence)
+        if stage is PipelineStage.DISCARD_OBJECT:
+            from rememberstack.spine import DocumentCatalog
+            from rememberstack.workers.discard import DiscardObjectHandler
+
+            return DiscardObjectHandler(
+                catalog=DocumentCatalog(engine=self._engine), raw_store=self._raw_store
+            )
         from rememberstack.adapters.postgres_p1 import PostgresP1Index
         from rememberstack.core import chunker_version
         from rememberstack.core import ChunkerParams

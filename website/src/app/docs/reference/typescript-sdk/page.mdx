@@ -312,10 +312,10 @@ The results use the account API's snake_case JSON fields.
 | Method | Result |
 |---|---|
 | `listProjects()` | Visible projects and slot usage. |
-| `getProject({ projectId })` | A project's details, cap, activation state and deployment. |
-| `createProject({ name, monthlySubcapCredits?, idempotencyKey? })` | `ProjectActivationResult` for the new project. |
+| `getProject({ projectId })` | A project's details, cap and deployment. |
+| `createProject({ name, monthlySubcapCredits?, idempotencyKey? })` | The new project under `project`. |
 | `setProjectSpendCap({ projectId, monthlySubcapCredits })` | The updated project. Use a decimal string for credits or `null` to clear the cap. |
-| `startActivationCheckout({ projectId, idempotencyKey? })` | `ProjectActivationResult` for an unpaid project. |
+| `requestProjectProvisioning({ projectId, idempotencyKey? })` | Wallet-funded setup receipt with `request_id` and `deployment_id`. |
 | `listKeys()` | Visible key metadata. |
 | `createKey({ name, projects?, permissions?, defaultProjectId?, lifetimeDays? })` | The new key's metadata and its one-time `key` secret. |
 | `revokeKey({ keyId })` | Metadata for the revoked key. Its descendants are revoked too. |
@@ -349,16 +349,11 @@ valid bearer key. The CLI reference explains
 [mount ticket handling](/docs/reference/cli#remember-mount-sessions).
 The package exports the typed account responses.
 
-For `createProject` and `startActivationCheckout`, the client generates a UUID
-unless you pass `idempotencyKey`. Reuse the key to retry the same request.
-
-`ProjectActivationResult` includes `project`, `payment` and
-`requires_human_action`. With `"credits"` or `"saved_card"`, the issuer
-uses the organisation's credit balance or saved card and starts provisioning
-immediately.
-A payment of `"checkout"` sets `requires_human_action` to `true`. Give
-`checkout.url` to a person to complete payment. The optional `checkout`
-field may be `null` for automatic payments.
+For `createProject` and `requestProjectProvisioning`, the client generates
+a UUID unless you pass `idempotencyKey`. Use a distinct key for each operation
+and reuse it on retry. An organisation owner can add Credits under
+**Billing** to cover setup. Call `getProject` to check readiness after
+receiving the setup receipt.
 
 When an owner's **Settings → Agent permissions** switch blocks a call, catch
 `AgentPermissionDisabled` and read `action` and `settingsUrl`. See the
@@ -416,9 +411,10 @@ optional retryable/requestId diagnostics (including HTTP `503`
 `object_store_unavailable` on any route, decoded with `code: 'object_store_unavailable'`
 and `retryable` from the wire boolean). RateLimited also has retryAfter in
 seconds. Hints are carried for callers; the client does not interpret them as
-permission to retry writes. Callers may safely retry `ingest` with back-off on
-retryable `503` or network errors (a `503` can arrive after commit, in which case
-the retry converges with `created: false`). ProjectResolutionError, StoredKeyRefused,
+permission to retry writes. Callers may safely retry `ingest` with back-off after
+an `object_store_unavailable` `503`: nothing was committed. After a network error
+the outcome is unknown; a `versionKey` makes a retry of a sourced ingest
+exactly-once. ProjectResolutionError, StoredKeyRefused,
 AccountApiUnavailable, IssuerError, NumericPrecisionError and RequestTimeoutError
 extend MemoryApiError, as does LayerUnavailable (status 409, code
 `layer_unavailable`, with the missing `layer`), and UnknownTag (code

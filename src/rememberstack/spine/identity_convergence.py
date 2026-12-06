@@ -129,6 +129,12 @@ HEAL_UNAVAILABLE: Final = "identity_heal_unavailable"
 HEAL_REJECTED: Final = "identity_heal_rejected"
 """Failure code of a heal whose input the embedder refused: counts an attempt."""
 
+REFRESH_UNMETERED: Final = "identity_merge_refresh_unmetered"
+"""Park code of a survivor whose post-merge refresh had no usage (§7.3).
+
+Only an operator's ``--retry-parked`` releases it, so no later slot repeats
+the paid refresh automatically."""
+
 GENERATION_MISMATCH: Final = "identity_generation_mismatch"
 """D158 code logged once per process when a run is not of the target generation."""
 
@@ -775,6 +781,7 @@ class IdentityRunReport:
     pairs_nominated: int = 0
     pairs_cached: int = 0
     pairs_asked: int = 0
+    pairs_recorded: int = 0
     merges: int = 0
     cannot_links: int = 0
     failed: int = 0
@@ -793,6 +800,7 @@ class IdentityRunReport:
             "pairs_nominated",
             "pairs_cached",
             "pairs_asked",
+            "pairs_recorded",
             "merges",
             "cannot_links",
             "failed",
@@ -814,6 +822,7 @@ class IdentityRunReport:
                 "nominated": self.pairs_nominated,
                 "cached": self.pairs_cached,
                 "asked": self.pairs_asked,
+                "recorded": self.pairs_recorded,
             },
             "merges": self.merges,
             "cannot_links": self.cannot_links,
@@ -1883,6 +1892,7 @@ class IdentityConvergence:
                 )
             elif kind == "link":
                 state.report.cannot_links += 1
+        state.report.pairs_recorded += len(fresh.intersection(written))
         return written
 
     def _key_hash(self, *, key: tuple[UUID, UUID], roots: Mapping[UUID, _Root]) -> str:
@@ -2176,6 +2186,7 @@ class IdentityConvergence:
                 # an outage opens no merge and no refresh (§4.2): the pair
                 # stays unreached and its sources back off with the run's
                 # other requests
+                state.report.stopped_early = True
                 return "skipped"
             if time.monotonic() >= state.deadline:
                 # the budget is spent: untried pairs stay queued (§4.2)
@@ -2389,10 +2400,10 @@ class IdentityConvergence:
                 # queue the survivor without arming a slot: this run's final
                 # check arms the next one, so a refresh below whose usage is
                 # missing leaves nothing armed (§7.3, §8.2 step 4)
-                connection.execute(
+                survivor_seq = connection.execute(
                     _UPSERT_REQUESTS,
                     {"deployment_id": deployment_id, "entity_ids": [survivor]},
-                )
+                ).one()[1]
                 targets = profile_refresh_targets(
                     connection=connection,
                     deployment_id=deployment_id,
@@ -2407,7 +2418,11 @@ class IdentityConvergence:
             state.report.stopped_early = True
             return "merged"
         self._refresh_after_merge(
-            deployment_id=deployment_id, targets=targets, merge_id=merge_id, state=state
+            deployment_id=deployment_id,
+            targets=targets,
+            merge_id=merge_id,
+            survivor=(survivor, survivor_seq),
+            state=state,
         )
         return "merged"
 
@@ -2596,17 +2611,21 @@ class IdentityConvergence:
         deployment_id: UUID,
         targets: tuple[UUID, ...],
         merge_id: UUID | None,
+        survivor: tuple[UUID, int],
         state: _RunState,
     ) -> None:
         """Refresh the merged closure's profiles outside the merge (§8.2 step 5).
 
-        A failure is logged: the survivor is queued and unprofiled, so a
-        later run heals it (§4.2 step 2). An embedder outage is an outage of
+        ``survivor`` is the survivor and the ``request_seq`` the merge queued
+        it at. A failure is logged: the survivor is queued and unprofiled, so
+        a later run heals it (§4.2 step 2). An embedder outage is an outage of
         the run (``identity_heal_unavailable``): no further merge or refresh
-        starts, and the run's taken requests back off (§4.2 end). A
-        ``ProviderAccountingError`` is raised to the worker boundary: the
-        merge armed no slot and the run never reaches its final check, so
-        nothing re-arms the paid call automatically (§7.3).
+        starts, and the run's taken requests and the survivor's new request
+        back off uncounted (§4.2 end). A ``ProviderAccountingError`` parks the
+        survivor's new request (``identity_merge_refresh_unmetered``) and is
+        raised to the worker boundary: the merge armed no slot, and a slot
+        armed by an earlier refresh of this run never takes a parked request,
+        so only an operator's release repeats the paid call (§7.3).
         """
         try:
             self._profile_refresher.refresh_many(
@@ -2616,6 +2635,17 @@ class IdentityConvergence:
                 call_key=f"profile:identity_merge:{merge_id}",
             )
         except ProviderAccountingError:  # error-contract: raised later at the worker
+            with self._generation_write(deployment_id=deployment_id) as connection:
+                connection.execute(
+                    _PARK_REQUEST,
+                    {
+                        "deployment_id": deployment_id,
+                        "entity_id": survivor[0],
+                        "seq": survivor[1],
+                        "code": REFRESH_UNMETERED,
+                        "own_generation": self._generation,
+                    },
+                )
             raise
         except ProviderEmbeddingInputRejected:  # error-contract: logged, healed later
             _logger.exception(
@@ -2623,8 +2653,10 @@ class IdentityConvergence:
                 extra={"error_code": "identity_merge_refresh_failed"},
             )
         except ProviderCallError:  # error-contract: expected outage of the run
-            # an embedder outage: it stops the merge phase like a heal's (§4.2)
-            state.outage = state.outage or HEAL_UNAVAILABLE
+            # an embedder outage: it stops the merge phase like a heal's, and
+            # the survivor's new request backs off with the run's (§4.2)
+            state.fail(entity_id=survivor[0], code=HEAL_UNAVAILABLE)
+            state.seqs[survivor[0]] = survivor[1]
             _logger.exception(
                 "survivor profile refresh after an identity merge met an outage",
                 extra={"error_code": "identity_heal_unavailable"},
@@ -2814,10 +2846,14 @@ class IdentityConvergence:
                 )
 
     def release_parked(self, *, deployment_id: UUID) -> int:
-        """``--retry-parked``: release every parked request (§4.3)."""
-        with self._engine.begin() as connection:
+        """``--retry-parked``: release every parked request (§4.3).
+
+        A generation write (:meth:`_generation_write`): a process whose
+        generation stopped being the target releases nothing (§4.1)."""
+        with self._generation_write(deployment_id=deployment_id) as connection:
             released = connection.execute(
-                _RELEASE_PARKED, {"deployment_id": deployment_id}
+                _RELEASE_PARKED,
+                {"deployment_id": deployment_id, "own_generation": self._generation},
             ).rowcount
             if released:
                 enqueue_identity_slot_on(
@@ -2828,8 +2864,14 @@ class IdentityConvergence:
         return released
 
     def status(self, *, deployment_id: UUID) -> IdentityStatus:
-        """What remains, the error codes, the generation and the outcome log (§10)."""
-        with self._engine.connect() as connection:
+        """What remains, the error codes, the generation and the outcome log (§10).
+
+        Read in one REPEATABLE READ snapshot, so the seed marker and the
+        request counts are of one moment and a settle never pairs an older
+        seed with newer counts."""
+        with self._engine.execution_options(
+            isolation_level="REPEATABLE READ"
+        ).begin() as connection:
             return identity_status_on(
                 connection=connection,
                 deployment_id=deployment_id,
@@ -2913,8 +2955,8 @@ def converge_identities(
     ``until_settled`` the command stops unsettled when the seed has not
     completed (setup was interrupted: rerun it), when only parked rows remain,
     when a run makes no
-    progress (completes no request, heals no root and applies no merge)
-    while unparked requests remain, when the generation stops being the
+    progress (completes no request, heals no root, applies no merge and
+    commits no fresh verdict) while unparked requests remain, when the generation stops being the
     target, or after ``max_wait_s`` seconds.
 
     The caller checks the facts-layer hold first
@@ -2949,7 +2991,12 @@ def converge_identities(
                 stopped = "seed_incomplete"
             elif status.remaining["unparked"] == 0:
                 stopped = "parked_work_remains"
-            elif run.completed == 0 and run.merges == 0 and run.healed == 0:
+            elif (
+                run.completed == 0
+                and run.merges == 0
+                and run.healed == 0
+                and run.pairs_recorded == 0
+            ):
                 stopped = "no_progress"
             elif time.monotonic() - started >= max_wait_s:
                 stopped = "max_wait_exceeded"
@@ -3437,9 +3484,12 @@ _UPSERT_REQUESTS = text(
       SET request_seq = nextval('identity_check_request_seq'),
           failed_attempts = 0, last_error_code = NULL, outage_backoffs = 0,
           retry_after = now(), parked_at = NULL
+    RETURNING entity_id, request_seq
     """
 )
-"""The §3.2 request upsert: a new request resets both backoffs and releases a park."""
+"""The §3.2 request upsert: a new request resets both backoffs and releases a park.
+
+Returns each queued entity's new ``request_seq``."""
 
 _INSERT_REQUESTS = text(
     """
@@ -4084,6 +4134,21 @@ is taken. A run whose generation stopped being the recorded target backs
 nothing off (§4.1).
 """
 
+_PARK_REQUEST = text(
+    """
+    UPDATE identity_check_requests r
+    SET parked_at = now(), last_error_code = :code
+    WHERE r.deployment_id = :deployment_id
+      AND r.entity_id = :entity_id
+      AND r.request_seq = :seq
+      AND r.parked_at IS NULL
+      AND EXISTS (              -- only a run of the recorded target generation
+        SELECT 1 FROM identity_convergence_generations g
+        WHERE g.deployment_id = :deployment_id AND g.generation = :own_generation)
+    """
+)
+"""Park one request at the sequence read (§7.3); a newer request stays due."""
+
 _RELEASE_PARKED = text(
     """
     WITH locked AS (
@@ -4091,6 +4156,9 @@ _RELEASE_PARKED = text(
       FROM identity_check_requests r
       WHERE r.deployment_id = :deployment_id
         AND r.parked_at IS NOT NULL
+        AND EXISTS (              -- only a process of the recorded target generation
+          SELECT 1 FROM identity_convergence_generations g
+          WHERE g.deployment_id = :deployment_id AND g.generation = :own_generation)
       ORDER BY r.entity_id
       FOR UPDATE OF r
     )

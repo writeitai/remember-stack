@@ -504,8 +504,8 @@ is reachable from this machine only. To open it to others, see
 - **curl**: use curl 7.87 or later for the upload examples.
 
 The current release is
-[v0.22.18](https://github.com/writeitai/remember-stack/releases/tag/v0.22.18)
-([on PyPI](https://pypi.org/project/remember/0.22.18/)).
+[v0.22.21](https://github.com/writeitai/remember-stack/releases/tag/v0.22.21)
+([on PyPI](https://pypi.org/project/remember/0.22.21/)).
 
 ## 3. Point the client at your endpoint
 
@@ -9608,8 +9608,8 @@ Graviton, Ampere) runs them natively, without emulation:
 
 | Image | Used by |
 |---|---|
-| `ghcr.io/writeitai/remember-stack:0.22.18` | The API, the workers and `setup` |
-| `ghcr.io/writeitai/remember-stack-postgres:18-0.22.18` | PostgreSQL |
+| `ghcr.io/writeitai/remember-stack:0.22.21` | The API, the workers and `setup` |
+| `ghcr.io/writeitai/remember-stack-postgres:18-0.22.21` | PostgreSQL |
 
 Compose pulls both from GitHub Container Registry. It builds an image from
 source (`Dockerfile` or `Dockerfile.postgres`) only when the pull fails, or
@@ -9806,7 +9806,7 @@ that ship in the repository. Check [Requirements](https://remember.dev/docs/self
 ```bash
 git clone https://github.com/writeitai/remember-stack.git
 cd remember-stack
-git checkout v0.22.18
+git checkout v0.22.21
 cp .env.example .env
 printf 'REMEMBERSTACK_POSTGRES_PASSWORD=%s\nREMEMBERSTACK_MINIO_ACCESS_KEY=%s\nREMEMBERSTACK_MINIO_SECRET_KEY=%s\nREMEMBERSTACK_SELFHOST_DEPLOYMENT_ID=%s\n' \
   "$(openssl rand -hex 32)" "$(openssl rand -hex 12)" "$(openssl rand -hex 32)" \
@@ -9818,7 +9818,7 @@ credentials and the deployment id (a random UUID); `.env.example` ships
 none of them, and Compose refuses to start without them.
 
 Checking out a release tag keeps `compose.yaml` in step with the image tag
-it names (`ghcr.io/writeitai/remember-stack:0.22.18`). Each GitHub release
+it names (`ghcr.io/writeitai/remember-stack:0.22.21`). Each GitHub release
 also attaches `compose.yaml` and `.env.example`. GitHub renames the second
 one on download, so it appears as `default.env.example`.
 
@@ -11555,8 +11555,11 @@ refusing a profile the job tried to repair (`identity_heal_rejected`). The
 check is retried after one interval, doubling up to six hours
 (`REMEMBERSTACK_IDENTITY_MAX_BACKOFF_S`); other checks are not held up behind
 it. After 8 failed attempts (`REMEMBERSTACK_IDENTITY_MAX_ATTEMPTS`) the check
-is **parked** and logged at ERROR with `identity_check_parked`. A parked check
-is released by the entity's next profile change, or by hand:
+is **parked** and logged at ERROR with `identity_check_parked`. A merged
+entity whose profile refresh returned no usage record is parked at once
+(`identity_merge_refresh_unmetered`), so the paid call is never repeated
+automatically. A parked check is released by the entity's next profile change,
+or by hand:
 
 ```bash
 docker compose exec -T api \
@@ -11616,7 +11619,8 @@ it repeats runs until the deployment is settled, and exits 1 when it stops
 unsettled: setup recorded the identity settings but did not finish queuing
 their checks (`seed_incomplete`; run setup again), only parked checks remain
 (`parked_work_remains`), a run makes no
-progress (`no_progress`, for example during an outage), its generation is not
+progress (`no_progress`: it finished, repaired and merged nothing and recorded
+no new verdict, for example during an outage), its generation is not
 the target (`generation_mismatch`), or `--max-wait-s` seconds have passed
 (`max_wait_exceeded`).
 
@@ -11627,7 +11631,7 @@ The command prints one JSON report:
 | Field | Contents |
 |---|---|
 | `runs`, `checks`, `completed`, `healed` | Runs made, checks taken, checks finished, and missing or stale profiles the job published. |
-| `pairs` | `nominated`, `cached` (answered from a stored verdict) and `asked`. |
+| `pairs` | `nominated`, `cached` (answered from a stored verdict), `asked` and `recorded` (new verdicts stored). |
 | `merges`, `cannot_links` | Merges applied and "not the same" links written by these runs. |
 | `failed`, `parked` | Checks that failed in these runs, and those parked. |
 | `jev_calls`, `cost_usd` | Jev calls made and their cost. |
@@ -12425,8 +12429,9 @@ The main places the engine logs:
 | Closing an upload source or download body also fails. The original error still reaches the caller. | `object_store_stream_close_failed` | ERROR |
 | Cleanup during a failed local write also fails. A fixed message carries `exception_type` and `operation`, without a traceback. | `local_object_cleanup_failed` | ERROR |
 | A corpus publication source fails to close during another error. A fixed message carries `exception_type` and `source_store`, without a traceback. | `corpus_source_close_failed` | ERROR |
-| Refused upload cleanup fails after a direct-upload refusal or a byte-ingest forget race. The refusal still reaches the caller. | `stored_upload_cleanup_failed` | ERROR |
 | Closing the download stream or temporary file for a staged upload also fails. The record carries the exception class without a traceback. The original error still reaches the caller. | `stored_upload_stream_close_failed` / `stored_upload_spool_close_failed` | ERROR |
+| A queued deletion of an unneeded raw object finds the object in use (possible only during a rolling upgrade). It is kept. | `discard_object_key_kept` | ERROR |
+| A queued deletion of an unneeded raw object fails for a reason other than an outage, such as a missing delete permission. Its `discard_object` item is dead-lettered from its third attempt and keeps the key, so a forget still removes the object and an operator can replay the item. | `worker_item_failed` | ERROR |
 | A forget sweep fails and schedules another sweep | `forget_sweep_failed` | ERROR |
 | Forget's profile refresh or K redaction sync fails | `forget_profile_refresh_failed` / `forget_redaction_sync_failed` | ERROR |
 | Recording an authored-page redaction failure also fails. The record stays pending for the next K sync. | `forget_redaction_bookkeeping_failed` | ERROR |
@@ -12994,7 +12999,10 @@ pairs without review. Two things change on the upgrade:
   pinned release, so each nominated pair is asked again: one Jev call per
   pair, two with `REMEMBERSTACK_IDENTITY_ASK_BOTH_ORDERS`. If
   `REMEMBERSTACK_TYPESAFE_MODEL` was already `jev-1.14`, the earlier verdicts
-  are reused and the re-check makes no Jev call. See
+  are reused, except that a pair shown linking facts (relations between the two
+  entities) is asked once more, because those facts are now part of the
+  state a verdict is reused for. Turning on
+  `REMEMBERSTACK_IDENTITY_ASK_BOTH_ORDERS` later re-asks every pair once. See
   `REMEMBERSTACK_IDENTITY_JEV_RELEASE` in the
   [configuration reference](https://remember.dev/docs/reference/configuration#identity-convergence).
 
@@ -13451,7 +13459,7 @@ space, `memory_v1`, a fixed set of prepared, read-only views and functions.
 The engine validates every statement against the query space before running it.
 
 The machine-readable schema is attached to every GitHub release:
-[openapi.json](https://github.com/writeitai/remember-stack/releases/download/v0.22.18/openapi.json).
+[openapi.json](https://github.com/writeitai/remember-stack/releases/download/v0.22.21/openapi.json).
 
 ## Base URL
 
@@ -13639,7 +13647,7 @@ do about it.
 | `422` | validation list | A parameter or body is missing, has the wrong type, or is out of bounds. |
 | `429` | `{"code": "rate_limited", …}` / `{"code": "concurrency_limited", …}` | An [admission limit](#admission-limits) was reached. Wait the `Retry-After` seconds, then retry. |
 | `500` | `Internal Server Error` | An unhandled failure: a defect. Report it. |
-| `503` | `{"code": "object_store_unavailable", "message": "object store temporarily unavailable", "retryable": true}` | Transient failure talking to the S3-compatible object store. Retry with back-off; see [Idempotency](#idempotency) (a `503` on `POST /ingest` can arrive after commit, in which case retrying still converges and may answer `created: false`). |
+| `503` | `{"code": "object_store_unavailable", "message": "object store temporarily unavailable", "retryable": true}` | Transient failure talking to the S3-compatible object store. Retry with back-off; see [Idempotency](#idempotency). On `POST /ingest` it means nothing was committed. |
 
 ## Admission limits
 
@@ -13695,7 +13703,12 @@ identical to its latest version are the same no-op; changed bytes become a new
 version of the same document, and so do bytes that match only an older
 version (a revert). A `version_key` new to the document always creates a
 version, even for identical bytes; sending the latest version's key again
-with the same bytes is the same no-op, so a retry stays safe. See
+with the same bytes is the same no-op, so a retry stays safe. A `503`
+`object_store_unavailable` from an ingest means nothing was committed. When an
+ingest's outcome is unknown (a timeout or a lost answer) and another writer
+may have changed the document since, a retry without a `version_key` can add a
+version; with one it is exactly-once (a used key answers `409`
+`version_key_conflict` naming its version). See
 [Ingest](https://remember.dev/docs/reference/http-api/ingest#post-ingest).
 
 The two `PUT` routes replace a version's complete set of effective periods
@@ -14035,10 +14048,8 @@ never the forgotten one.
 
 The engine checks for both refusals before writing bytes and again during
 version registration. If a forget wins the race after the write, the engine
-refuses registration and attempts to remove the unregistered bytes. A failed
-cleanup can leave those bytes in raw object storage. If this was a first
-ingest and the attempted document has no catalog entry, forgetting its ID
-returns `404 document_not_found`. Removing the bytes requires access to raw storage.
+refuses registration and queues the unregistered bytes for deletion, which it
+retries through any storage outage; the forget's own sweeps also remove them.
 
 The flag applies to that one request and releases, on the forgotten document
 being added back, only what the request matched: these bytes, and this
@@ -14110,7 +14121,7 @@ for it; it will not become ready on its own.
 | `422` | `content_type_mismatch` | The declared MIME contradicts a content class identified from the bytes. No original or catalog row is written. |
 | `422` | `ambiguous_office_format` | Legacy Office container bytes name no single Word, Excel or PowerPoint document. |
 | `422` | validation list | `filename` or `mime` missing or empty, or another parameter malformed. |
-| `503` | `{"code": "object_store_unavailable", "message": "object store temporarily unavailable", "retryable": true}` | Transient failure talking to the object store. Retrying an identical ingest with back-off is safe because ingest is idempotent by content; a `503` can arrive after commit, in which case the retry still converges and may answer `created: false`. |
+| `503` | `{"code": "object_store_unavailable", "message": "object store temporarily unavailable", "retryable": true}` | Transient failure talking to the object store. Nothing was committed, so retrying the ingest with back-off is safe. A committed ingest always answers its receipt. After a timeout or a lost answer, send a `version_key` to make a retry of a sourced ingest exactly-once. |
 
 A self-hosted deployment has no body cap unless you set
 `REMEMBERSTACK_SELFHOST_INGEST_BODY_MAX_BYTES`, and accepts any file its
@@ -23204,7 +23215,7 @@ Raised by every memory-client method when a request fails.
 
 | Attribute | Meaning |
 |---|---|
-| `retryable`, `request_id` | Optional typed server diagnostics; they do not authorize automatic replay. On HTTP `503` `object_store_unavailable`, `retryable` is decoded from the wire boolean. The SDK does not auto-retry writes, and callers may safely retry `ingest` with back-off on retryable `503` or network errors (a `503` can arrive after commit, in which case the retry converges with `created=False`). |
+| `retryable`, `request_id` | Optional typed server diagnostics; they do not authorize automatic replay. On HTTP `503` `object_store_unavailable`, `retryable` is decoded from the wire boolean. The SDK does not auto-retry writes. After an `object_store_unavailable` `503` nothing was committed, so callers may safely retry `ingest` with back-off; after a network error the outcome is unknown, and a `version_key` makes a retry of a sourced ingest exactly-once. |
 | `status_code` | HTTP status. `0` means the request never got an answer (connection refused, timeout, DNS). `200` means the answer did not match the expected shape. |
 | `detail` | The error text from the deployment. |
 | `code` | A machine code for a valid `object_store_unavailable` envelope, for SQL and saved-query routes (for example `parse_error`, `quota_exceeded`, `saved_query_not_found`), for admission `429` (`rate_limited` or `concurrency_limited`), and for the tag refusals `unknown_tag`, `conflict` and `tag_limit_exceeded`. |
@@ -23703,9 +23714,10 @@ optional retryable/requestId diagnostics (including HTTP `503`
 `object_store_unavailable` on any route, decoded with `code: 'object_store_unavailable'`
 and `retryable` from the wire boolean). RateLimited also has retryAfter in
 seconds. Hints are carried for callers; the client does not interpret them as
-permission to retry writes. Callers may safely retry `ingest` with back-off on
-retryable `503` or network errors (a `503` can arrive after commit, in which case
-the retry converges with `created: false`). ProjectResolutionError, StoredKeyRefused,
+permission to retry writes. Callers may safely retry `ingest` with back-off after
+an `object_store_unavailable` `503`: nothing was committed. After a network error
+the outcome is unknown; a `versionKey` makes a retry of a sourced ingest
+exactly-once. ProjectResolutionError, StoredKeyRefused,
 AccountApiUnavailable, IssuerError, NumericPrecisionError and RequestTimeoutError
 extend MemoryApiError, as does LayerUnavailable (status 409, code
 `layer_unavailable`, with the missing `layer`), and UnknownTag (code
@@ -23808,7 +23820,7 @@ agents.
   before publication, use the [SDK tarball instructions](https://remember.dev/docs/reference/typescript-sdk#build-and-install)
   and run `npx @rememberdev/client --help` in the project where you installed it.
 - **Python 3.12 or later.** Run `uvx remember --help` to use the published
-  `remember` CLI (v0.22.18). To keep a `remember` executable on PATH, use
+  `remember` CLI (v0.22.21). To keep a `remember` executable on PATH, use
   `uv tool install remember` or `pip install remember`.
 
 The examples use the executable name `remember`. Substitute
@@ -26757,6 +26769,46 @@ published as `rememberstack`.
 
 The engine is pre-1.0. A minor version can change the API; changes that
 need action from you are marked **Action needed**.
+
+## 0.22.21 (December 2026)
+
+This release uses the same engine schema as 0.22.20. Apply the 0.22.20
+migration instructions below when upgrading from 0.22.19 or earlier.
+
+## 0.22.20 (December 2026)
+
+**No `503` after an ingest commits (D165).** E0 no longer deletes objects
+during a request, so a committed ingest always answers with its receipt. A
+`503 object_store_unavailable` from an ingest now means no version was
+committed, and retrying is safe. A byte ingest writes its original only when
+no live copy of the content is already stored. When registration finds an
+original redundant, or a refusal leaves one behind, the engine records a
+durable `discard_object` work item. The `llm` worker class deletes it,
+however long the object store is unavailable. If the store refuses the delete
+for good (a missing `DeleteObjectVersion` permission, for example), the item
+is dead-lettered from its third attempt with one `worker_item_failed` ERROR.
+`remember ops replay` retries it once the store is fixed. A forget also
+removes the bytes of matching discard items, so refused uploads leave no
+forgotten bytes. `StoredObjectRefusedError.raw_object_deleted` is now `True`
+when the engine has committed the discard item.
+
+**Action needed (custom worker deployments).** Workers must serve the new
+unlaned `discard_object` stage. The built-in `llm` worker class serves it. In a
+rolling upgrade, replace 0.22.19 processes promptly after the migration: they
+do not know discard items, and a 0.22.19 `remember ops inspect` can fail on the
+new stage label until its process is replaced.
+
+**Action needed (native storage capture operators).** Pause new captures and
+drain in-flight captures before migration `p9_68_0089`. Install the matching
+guard and catalog helpers and register the regenerated capture profile before
+resuming.
+
+## 0.22.19 (December 2026)
+
+**Read cost receipts.** Interactive reads release their database session
+before writing provider-cost receipts. This prevents a read from needing a
+second session for its receipt when the database pool is at capacity. The
+receipt identity and cost fields are unchanged. No migration.
 
 ## 0.22.18 (December 2026)
 

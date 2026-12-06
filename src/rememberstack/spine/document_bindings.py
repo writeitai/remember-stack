@@ -535,7 +535,7 @@ _UPSERT_BINDING = text(
     bindparam("anchor_decision_id", type_=Uuid()),
     bindparam("anchor_decided_at", type_=DateTime(timezone=True)),
 )
-"""The shared derivation upsert (migration p9_72_0093), also used by the trigger."""
+"""The shared derivation upsert (migration p9_73_0094), also used by the trigger."""
 
 _EXPLICIT_PAGE = text(
     f"""

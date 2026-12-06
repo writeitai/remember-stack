@@ -223,7 +223,10 @@ pairs without review. Two things change on the upgrade:
   pinned release, so each nominated pair is asked again: one Jev call per
   pair, two with `REMEMBERSTACK_IDENTITY_ASK_BOTH_ORDERS`. If
   `REMEMBERSTACK_TYPESAFE_MODEL` was already `jev-1.14`, the earlier verdicts
-  are reused and the re-check makes no Jev call. See
+  are reused, except that a pair shown linking facts (relations between the two
+  entities) is asked once more, because those facts are now part of the
+  state a verdict is reused for. Turning on
+  `REMEMBERSTACK_IDENTITY_ASK_BOTH_ORDERS` later re-asks every pair once. See
   `REMEMBERSTACK_IDENTITY_JEV_RELEASE` in the
   [configuration reference](/docs/reference/configuration#identity-convergence).
 

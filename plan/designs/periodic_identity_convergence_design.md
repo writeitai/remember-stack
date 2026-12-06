@@ -454,7 +454,8 @@ healthy work behind it:
   (`parked_at` set) and logged once at ERROR with code `identity_check_parked` (D158).
   Runs never take parked requests. The next profile change of its entity (the §3.2
   upsert), a generation reseed (§9) or `remember ops converge-identities
-  --retry-parked` releases it.
+  --retry-parked` releases it. A survivor whose post-merge refresh met an accounting
+  error is parked the same way, with `identity_merge_refresh_unmetered` (§8.2 step 5).
 - **Scheduling.** The final check's branches (§4.1) decide, so `not_before` is never
   earlier than the earliest `retry_after` and a run never wakes to find nothing due.
   Parked requests count in no branch, so an idle deployment, or one whose only failing
@@ -681,9 +682,14 @@ high one.
   refresh re-queue the entity. The check reuses the source query, so it costs no extra
   statement in the batch. The merge transaction runs the same check again for its two
   roots (§8.2 step 2), so an archive marked after the batch collected a cached `same`
-  leaves the pair unmerged. **Residual:** an archive mark that commits after that check
-  and before the merge commits is not seen; the merge is reversible, and the
-  withdrawal's recount and refresh re-queue the survivor.
+  leaves the pair unmerged. **Residuals:** an archive mark that commits after that
+  check and before the merge commits is not seen. Nor is a withdrawal that already
+  committed while its profile refresh is still pending: the withdrawn fact no longer
+  awaits withdrawal and the published hashes still match the cached verdict, so the
+  merge can act on a verdict that saw the withdrawn fact. Both windows are short, the
+  merge is reversible by unmerge, and the withdrawal's recount and refresh re-queue
+  the survivor; closing them would mean recomputing profile inputs in the merge
+  transaction.
 - `sources`: for each of the first `sources_per_entity` (starting 3) salient facts, its
   first current supporting claim by `claim_id` (an index-ordered `LIMIT 1` per fact),
   with the document title and the claim's text-origin date. Only claims that are
@@ -977,10 +983,14 @@ Each merge is one transaction:
    never a stale hash that cached verdicts or a standing link would match. An embedder
    outage in this refresh is an outage of the run (`identity_heal_unavailable`, §4.2):
    no further merge or refresh starts, the other components' pairs stay unreached, and
-   the run's taken requests back off uncounted. A `ProviderAccountingError` from this
-   refresh reaches the worker boundary (§7.3) before the run's final check, so no slot
-   is armed for the survivor's heal; like any request a dead-lettered run leaves, it is
-   taken again only when a later writer or setup arms a slot (§4.1 residual).
+   the run's taken requests and the survivor's new request (at the sequence step 4
+   gave it) back off uncounted; the run reports `stopped_early`. A
+   `ProviderAccountingError` from this refresh first parks the survivor's new request
+   (`identity_merge_refresh_unmetered`, at that sequence, in a generation write) and
+   then reaches the worker boundary (§7.3) before the run's final check. Runs never
+   take a parked request, so neither a slot an earlier refresh of the same run armed
+   nor a later one repeats the paid refresh; `--retry-parked`, a profile change of the
+   survivor (the §3.2 upsert) or a reseed releases it.
 
 ### 8.3 The outcome log and the dry run
 
@@ -1040,7 +1050,16 @@ roots each merge produces: every merge-worthy pair is evaluated on its own, so a
 component the job would merge over several runs shows all its pairs at once. The
 outcome log previews what auto-merge would merge and what the guards would refuse.
 Switching auto-merge on changes the generation (§9), so the reseed re-checks every root
-and the merge phase acts on the cached `same` verdicts with zero provider calls.
+and the merge phase acts on the cached `same` verdicts, with no provider call for a
+pair whose cached verdict still matches. The documented flip (§11 item 5) also turns
+`ask_both_orders` on, which re-asks every pair cached with one order once.
+
+**Residual: dry-run throughput.** The dry run writes one short transaction per pair,
+in pair order. On a very large cached backlog the intake share can collect more pairs
+than the rest of the budget writes; the unwritten pairs stay unreached and their
+requests due, and the next run takes the oldest requests again, so the same prefix
+can repeat. This only delays the preview: nothing is merged or lost, and a larger
+`run_budget_s` drains it.
 
 ### 8.4 Explicit decisions
 
@@ -1200,7 +1219,7 @@ revision waiting for its lock holds no other hot-table lock and cannot close a c
 with the live writers, which take `resolution_exclusions`, `merge_events` and
 `identity_pair_verdicts` in differing orders at table grain:
 
-1. `p9_68_0089` — the outcome log: `identity_pair_verdicts` gains `outcome`,
+1. `p9_69_0090` — the outcome log: `identity_pair_verdicts` gains `outcome`,
    `guard_kind`, `guard_bar` and `outcome_at` (nullable, no default: no row rewritten),
    their checks and `ck_identity_pair_verdicts_outcome_guard`, all `NOT VALID` and never
    validated (existing rows hold NULL, which every check accepts); and
@@ -1211,13 +1230,13 @@ with the live writers, which take `resolution_exclusions`, `merge_events` and
    cycle. The downgrade locks the generations table, then the verdicts table, deletes
    the generation rows (a NULL `seeded_at` means nothing to the previous release), restores
    `seeded_at NOT NULL` and drops the outcome log.
-2. `p9_69_0090` — `identity_check_requests.outage_backoffs smallint NOT NULL DEFAULT 0`
+2. `p9_70_0091` — `identity_check_requests.outage_backoffs smallint NOT NULL DEFAULT 0`
    (metadata only). A previous-release upsert does not reset it.
-3. `p9_70_0091` — comments only, on `resolution_exclusions`, `merge_events`,
+3. `p9_71_0092` — comments only, on `resolution_exclusions`, `merge_events`,
    `resolution_decisions`, `resolver_versions` and `review_queue`, exactly the schema
    design's inline texts; `COMMENT ON` takes `SHARE UPDATE EXCLUSIVE`, which blocks no
    row writer, so five tables close no cycle. The downgrade restores the old texts.
-4. `p9_71_0092` — `ix_identity_pair_verdicts_guard_refused` and
+4. `p9_72_0093` — `ix_identity_pair_verdicts_guard_refused` and
    `ix_merge_events_reversed_by` built `CONCURRENTLY` in an autocommit block, resuming an
    interrupted build (an invalid leftover is rebuilt). A concurrent build cannot run in
    a transaction, so the revision refuses offline `--sql` mode both ways; the downgrade
@@ -1318,24 +1337,30 @@ Operations (`remember ops`, D159 pattern):
   the check the work ledger applies before claiming a slot. When its own generation is
   not the recorded target, or none is recorded, it refuses before releasing or taking
   any request, with `stopped_because = generation_mismatch` and a non-zero exit.
-  `--retry-parked` first releases parked requests. Without `--until-settled` it makes
-  one run. With it, the deployment is **settled** when the target's seed completed
-  (`seeded_at` set) and no identity check request remains, parked or not; the status
-  reads the generation row before the request counts, so a seed marked complete is
-  counted with every request it queued. After each unsettled run the command stops
+  `--retry-parked` first releases parked requests, in a generation write (§4.1), so a
+  process whose generation stopped being the target releases nothing. Without
+  `--until-settled` it makes one run. With it, the deployment is **settled** when the
+  target's seed completed (`seeded_at` set) and no identity check request remains,
+  parked or not; the status reads the generation row and the request counts in one
+  REPEATABLE READ snapshot, the generation first, so a seed marked complete is counted
+  with every request it queued and never paired with counts of a later target. After each unsettled run the command stops
   with the first of these that applies, and otherwise runs again:
   1. `generation_mismatch` — the target generation changed during the settle;
   2. `seed_incomplete` — setup recorded the target but did not finish its seed (it
      was interrupted; rerun setup), so the counts may miss requests it never queued;
   3. `parked_work_remains` — only parked requests remain;
-  4. `no_progress` — the run completed no request, healed no root and applied no merge;
+  4. `no_progress` — the run completed no request, healed no root, applied no merge
+     and recorded no fresh verdict (a run whose intake share ended before its taken
+     requests finished still progresses when it recorded fresh verdicts the next run
+     answers from);
   5. `max_wait_exceeded` — `--max-wait-s` seconds (default 1,800) have passed since the
      settle started. The cap covers the whole settle and is checked after each run, so
      a settle overruns it by at most one run (one `run_budget_s` plus in-flight calls).
 
   The command exits zero exactly when `stopped_because` is null: settled, or one run
   that was not asked to settle. Its JSON report holds `runs`, `checks`, `completed`,
-  `healed`, `pairs` (`nominated`, `cached`, `asked`), `merges`, `cannot_links`,
+  `healed`, `pairs` (`nominated`, `cached`, `asked`, `recorded` — fresh verdicts
+  committed), `merges`, `cannot_links`,
   `failed`, `parked`, `jev_calls`, `cost_usd`, `stopped_early` (a run stopped at its
   budget or on an outage), `verdicts` (the outcome log by kind, §8.3, as last applied,
   except that `would_merge` counts only pairs no standing explicit or
@@ -1485,7 +1510,7 @@ kind, including `guard_merged` and current `guard_refused` pairs by guard.
   two serialize on the epoch alone. At table grain every identity transaction that
   reads both reads `identity_convergence_generations` before `identity_pair_verdicts`
   (inspect, the merge transaction, the dry run, the apply statement), the order
-  `p9_68_0089` locks them in both directions. This is a **row**-grain order; at table grain the
+  `p9_69_0090` locks them in both directions. This is a **row**-grain order; at table grain the
   writers differ (a merge reads exclusions before inserting its merge event, unmerge
   and forget take merge events first), which is safe because their table modes do not
   conflict, but is why each identity revision alters one hot table (§8.4). Forget's

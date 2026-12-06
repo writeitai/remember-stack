@@ -104,8 +104,10 @@ needs.
 
 **remember.dev** runs the same engine for you. Each project gets its own
 isolated deployment with its own database, storage and HTTPS endpoint. You
-install the client and start sending documents. Reading from memory is not
-charged. Nothing is held back for the managed service, and nothing about how
+install the client and start sending documents. Reads that use AI models are
+charged at recorded provider cost plus the markup in the
+[hosted pricing guide](/docs/cloud/pricing#reads). Reads without model costs
+are free. Nothing is held back for the managed service, and nothing about how
 memory works changes between the two.
 
 [Compare remember.dev and self-hosted](/docs/start/choose)
