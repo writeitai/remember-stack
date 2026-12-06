@@ -309,9 +309,8 @@ def _recognition_score(args: argparse.Namespace) -> dict[str, Any]:
     from rememberstack.adapters.openrouter import OpenRouterSettings  # noqa: PLC0415
     from rememberstack.model import EmbeddingRequest  # noqa: PLC0415
     from rememberstack.ports.p1_index import P1_VECTOR_DIMENSIONS  # noqa: PLC0415
-    from rememberstack.workers.p1 import P1Settings  # noqa: PLC0415
 
-    model = P1Settings.model_validate({}).embedding_model
+    model = recognition.EMBEDDING_MODEL
     provider = OpenRouterModelProvider(settings=OpenRouterSettings())  # pyright: ignore[reportCallIssue]
     spent: list[str] = []
 
