@@ -57,6 +57,7 @@ from rememberstack.spine.recognition_question import recognition_question
 from rememberstack.spine.recognition_question import recognition_request
 from rememberstack.spine.recognition_question import RecognitionAnswer
 from rememberstack.spine.recognition_question import RecognitionCandidate
+from rememberstack.spine.recognition_question import t3_accepts
 from rememberstack.spine.recognition_question import validate_recognition_answer
 
 
@@ -541,7 +542,7 @@ class CascadeResolver:
                 )
             ).vectors
             score = _cosine(vectors[0], vectors[1])
-            if score >= self._config.thresholds.t3_accept:
+            if t3_accepts(scores=[score], t3_accept=self._config.thresholds.t3_accept):
                 return PairJudgement(tier="T3", t3_score=score)
             gate = "scored"
         request = recognition_request(
@@ -770,9 +771,10 @@ class CascadeResolver:
         ]
         only = ordered[0]
         if (
-            len(candidates) == 1
-            and only.score is not None
-            and only.score >= thresholds.t3_accept
+            t3_accepts(
+                scores=[item.score for item in scored], t3_accept=thresholds.t3_accept
+            )
+            and only.score is not None  # implied; narrows the type
         ):
             return _DecisionOutcome(
                 accepted=(

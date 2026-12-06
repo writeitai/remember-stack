@@ -96,6 +96,11 @@ class RecognitionRequest:
     handles: dict[str, str]
     """Handle (``C1`` ...) to the candidate's ``key``, selectable or not."""
 
+    @property
+    def names_only(self) -> bool:
+        """No candidate carries evidence: production mints with no call (§3.1)."""
+        return all(option in (NEW, UNSURE) for option in self.options)
+
 
 @dataclass(frozen=True)
 class RecognitionAnswer:
@@ -152,6 +157,18 @@ def recognition_request(
         options=(*options, NEW, UNSURE),
         handles=handles,
     )
+
+
+def t3_accepts(*, scores: Sequence[float | None], t3_accept: float) -> bool:
+    """T3's only decision (§3.1): accept the sole candidate at ``t3_accept``.
+
+    ``scores`` holds one T3 cosine per candidate in the snapshot (``None``
+    when T3 could not score it). T3 accepts only when the snapshot has exactly
+    one candidate and its cosine reaches the bar, at full precision; a low
+    cosine rejects nothing. The resolver and the calibration harness both
+    route through this predicate.
+    """
+    return len(scores) == 1 and scores[0] is not None and scores[0] >= t3_accept
 
 
 def recognition_question(*, options: Sequence[str]) -> dict[str, object]:
@@ -211,6 +228,10 @@ def validate_recognition_answer(
         if isinstance(value, bool) or not isinstance(value, (int, float)):
             raise ProviderInvalidResponseError(
                 f"Jev recognition probability of {option} is not a number"
+            )
+        if isinstance(value, int) and not 0 <= value <= 1:
+            raise ProviderInvalidResponseError(
+                f"Jev recognition probability of {option} is outside [0, 1]"
             )
         number = float(value)
         if not math.isfinite(number) or not 0.0 <= number <= 1.0:

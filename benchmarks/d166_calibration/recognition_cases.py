@@ -11,10 +11,11 @@ Real cases reuse the real LoCoMo entity records already in the D166 fixture
 (``candidates.jsonl.gz``), so no store is restored:
 
 - ``real_root`` (expected ``same``): one source claim of a real root as the
-  mention, and the root's other facts as the one candidate;
+  mention, and the root's facts sourced from its other claims as the one
+  candidate;
 - ``real_pair`` (expected ``different``): a source claim of one record of a
   nominated real pair that D166 labelled ``different``, against the other
-  record as the one candidate.
+  record's facts sourced from other claims as the one candidate.
 
 Their labels come from the labelling procedure (two Claude labellers, an
 adjudicator for disagreements, and GPT-6.2 sol as cross-check), because a
@@ -48,6 +49,7 @@ from benchmarks.d166_calibration.synthesize import _PETS
 from benchmarks.d166_calibration.synthesize import _RELATIONS
 from benchmarks.d166_calibration.synthesize import _SPEAKERS
 from benchmarks.d166_calibration.synthesize import _SURNAME
+from rememberstack.eval.resolution import numbered_variants
 from rememberstack.model import ResolverConfig
 from rememberstack.spine.entity_eligibility import surface_appears_in_claim
 from rememberstack.spine.entity_registry import normalized_lemma
@@ -146,6 +148,23 @@ def candidate(
     }
 
 
+def is_canary(*, mention: str, candidates: Sequence[Mapping[str, Any]]) -> bool:
+    """A hard canary (identity design §8): a same-lemma (T0) snapshot, or a
+    candidate whose name differs from the mention only in its numbers.
+
+    Any committed match on a canary that misses the labelled candidate is a
+    canary false match (§3.4). Decided from the names, never from a class.
+    """
+    tiers = blocking(mention=mention, candidates=candidates)
+    if tiers is not None and tiers[0][0] == "T0":
+        return True
+    return any(
+        numbered_variants(surface_a=name, surface_b=mention)
+        for item in candidates
+        for name in (item["canonical_name"], *item["aliases"])
+    )
+
+
 def case(
     *,
     pair_id: str,
@@ -155,30 +174,26 @@ def case(
     claim: str,
     candidates: list[dict[str, Any]],
     correct: str | None,
-    canary: bool = False,
     context: dict[str, Any] | None = None,
 ) -> dict[str, Any] | None:
-    """One fixture record, or ``None`` when blocking would not show it so.
-
-    ``canary`` marks a numbered-item class; every same-lemma (T0) snapshot is
-    a canary as well.
-    """
+    """One fixture record, or ``None`` when blocking would not show it so."""
     if not surface_appears_in_claim(surface=mention, claim_text=claim):
         raise ValueError(f"{pair_id}: mention {mention!r} is not in its claim")
     ordered = _ordered(mention=mention, candidates=candidates)
     if ordered is None:
         return None
-    # A hard canary: a same-lemma snapshot, or a numbered-item class. Any
-    # committed match on it that misses the labelled candidate is a canary
-    # false match (identity design §3.4, §8).
-    canary = canary or ordered[0]["blocking_tier"] == "T0"
     return {
         "pair_id": pair_id,
         "source": source,
         "expected": expected,
         "correct": correct,
-        "canary": canary,
-        "multi": len(ordered) > 1,
+        "canary": is_canary(mention=mention, candidates=ordered),
+        # more than one candidate Jev may choose (evidence-bearing, §3.2)
+        "multi": sum(
+            bool((c["profile"] or "").strip()) or any(f.strip() for f in c["facts"])
+            for c in ordered
+        )
+        > 1,
         "mention": {"name": mention, "claim": claim},
         "candidates": ordered,
         "context": context,
@@ -191,25 +206,30 @@ def case(
 
 # --- real cases from the D166 fixture -------------------------------------------
 
-_TOKEN = re.compile(r"[a-z0-9]+")
-_STOP = frozenset(
-    "a an and are as at be by for from has have he her his in is it its of on or "
-    "she said that the their they this to was were with".split()
-)
+SOURCED_FACTS = 3
+"""D166 renders one source per fact, in fact order, for the first
+``sources_per_entity`` (3) facts; later facts carry no source."""
 
 
-def _content(text: str) -> set[str]:
-    return {token for token in _TOKEN.findall(text.lower()) if token not in _STOP}
+def _evidence(
+    *, record: Mapping[str, Any], excluding: str
+) -> tuple[list[str], list[Mapping[str, Any]]] | None:
+    """The record's facts whose source is known and is not the claim ``excluding``.
 
-
-def _restates(*, fact: str, claim: str) -> bool:
-    """Whether a fact is (nearly) the claim itself: most of its words are in it.
-
-    A candidate keeps no fact taken from the mention's own claim, or the
-    case would test string overlap rather than recognition.
+    In production the mention's own claim has not yet given its candidate any
+    fact, so a fact sourced from it would let the claim vouch for itself.
+    Only facts with a known source are kept; ``None`` when the record's facts
+    and sources do not line up as D166 renders them.
     """
-    words = _content(fact)
-    return bool(words) and len(words & _content(claim)) / len(words) >= 0.6
+    facts, sources = list(record["facts"]), list(record["sources"])
+    if len(sources) != min(len(facts), SOURCED_FACTS):
+        return None
+    kept = [
+        (fact, source)
+        for fact, source in zip(facts, sources, strict=False)
+        if source["claim"] != excluding
+    ]
+    return [fact for fact, _ in kept], [source for _, source in kept]
 
 
 def _mention_from(
@@ -243,10 +263,12 @@ def real_cases(*, d166: Sequence[Mapping[str, Any]]) -> list[dict[str, Any]]:
 
     ``real_root``: every distinct real root (a record of a real nominated
     pair) with a source claim naming it gives one case, the claim against
-    the root's facts minus any that restate the claim. ``real_pair``: every
-    real pair D166 labelled ``different`` gives one case, a source claim of
-    one record (chosen deterministically) against the other record. Cases
-    that blocking would not show are dropped.
+    the root's sourced facts from other claims. ``real_pair``: every real
+    pair D166 labelled ``different`` gives one case, a source claim of one
+    record (chosen deterministically) against the other record's sourced
+    facts from other claims. A candidate never keeps a fact sourced from the
+    mention's own claim, or one whose source is unknown (``_evidence``). Cases
+    with no such fact, or that blocking would not show, are dropped.
     """
     records: list[dict[str, Any]] = []
     roots: dict[str, tuple[str, Mapping[str, Any]]] = {}
@@ -268,6 +290,9 @@ def real_cases(*, d166: Sequence[Mapping[str, Any]]) -> list[dict[str, Any]]:
             if found is None:
                 continue
             name, source = found
+            evidence = _evidence(record=other, excluding=source["claim"])
+            if evidence is None or not evidence[0]:
+                continue
             other_id = high if root_id == low else low
             derived = f"real_pair:{store}:{root_id}:{other_id}"
             built = case(
@@ -286,13 +311,13 @@ def real_cases(*, d166: Sequence[Mapping[str, Any]]) -> list[dict[str, Any]]:
                         key="candidate",
                         name=other["names"][0],
                         aliases=other["names"],
-                        facts=other["facts"],
+                        facts=evidence[0],
                     )
                 ],
                 correct=None,
                 context={
                     "claim_source": source,
-                    "candidate_sources": {"candidate": other["sources"]},
+                    "candidate_sources": {"candidate": evidence[1]},
                 },
             )
             if built is not None:
@@ -304,12 +329,8 @@ def real_cases(*, d166: Sequence[Mapping[str, Any]]) -> list[dict[str, Any]]:
         if found is None:
             continue
         name, source = found
-        facts = [
-            fact
-            for fact in root["facts"]
-            if not _restates(fact=fact, claim=source["claim"])
-        ]
-        if not facts:
+        evidence = _evidence(record=root, excluding=source["claim"])
+        if evidence is None or not evidence[0]:
             continue
         derived = f"real_root:{root_key}"
         built = case(
@@ -328,15 +349,13 @@ def real_cases(*, d166: Sequence[Mapping[str, Any]]) -> list[dict[str, Any]]:
                     key="candidate",
                     name=root["names"][0],
                     aliases=root["names"],
-                    facts=facts,
+                    facts=evidence[0],
                 )
             ],
             correct="candidate",
             context={
                 "claim_source": source,
-                "candidate_sources": {
-                    "candidate": [s for s in root["sources"] if s is not source]
-                },
+                "candidate_sources": {"candidate": evidence[1]},
             },
         )
         if built is not None:
@@ -675,7 +694,6 @@ def _numbered(rng: Random, expected: str, index: int) -> dict[str, Any] | None:
         claim=claim,
         candidates=[candidate(key="item", name=name, aliases=[name], facts=facts)],
         correct="item" if expected == "same" else None,
-        canary=True,
     )
 
 
@@ -831,7 +849,6 @@ def _multi_numbered(rng: Random, expected: str, index: int) -> dict[str, Any] | 
         claim=claim,
         candidates=built,
         correct=None,
-        canary=True,
     )
 
 

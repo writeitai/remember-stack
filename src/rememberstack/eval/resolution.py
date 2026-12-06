@@ -11,6 +11,7 @@ LoCoMo qualification. The T4 threshold itself is calibrated separately, from
 the cases that reach T4 only (``benchmarks/d167.md``).
 """
 
+import re
 from typing import Final
 from typing import TypedDict
 from uuid import UUID
@@ -73,6 +74,7 @@ class ResolutionGateGuards(TypedDict):
     negative_labels_measured: bool
     t0_negative_canary_measured: bool
     t0_false_merge_free: bool
+    numbered_false_merge_free: bool
 
 
 class ResolutionSuiteReport(TypedDict):
@@ -82,6 +84,7 @@ class ResolutionSuiteReport(TypedDict):
     curve: ResolutionCurve
     tier_diagnostics: TierDiagnostics
     gate_guards: ResolutionGateGuards
+    served_models: list[str]
     passed: bool
 
 
@@ -166,6 +169,26 @@ SYNTHETIC_GOLDEN_PAIRS: Final[tuple[dict[str, object], ...]] = (
 )
 
 
+_DIGITS = re.compile(r"\d+")
+
+
+def numbered_variants(*, surface_a: str, surface_b: str) -> bool:
+    """Two names that differ only in their numbers ("decision 12", "decision 13").
+
+    Together with a same-lemma pair this is the hard recognition canary of
+    identity design §8: a match between two numbered variants is a false merge
+    whatever the precision. Decided from the normalized surfaces, never from
+    an annotation.
+    """
+    lemma_a = normalized_lemma(surface=surface_a)
+    lemma_b = normalized_lemma(surface=surface_b)
+    return (
+        lemma_a != lemma_b
+        and _DIGITS.search(lemma_a) is not None
+        and _DIGITS.sub("#", lemma_a) == _DIGITS.sub("#", lemma_b)
+    )
+
+
 def seed_synthetic_golden_pairs(*, engine: Engine, deployment_id: UUID) -> None:
     """Insert or refresh the synthetic starter pairs (stable ids).
 
@@ -219,6 +242,8 @@ def run_resolution_suite(
         )
     global_counts = _empty_counts()
     same_lemma_negative_counts = _empty_counts()
+    numbered_negative_counts = _empty_counts()
+    served_models: set[str] = set()
     by_deciding_tier: dict[str, dict[str, int]] = {}
     by_blocking_tier: dict[str, dict[str, int]] = {}
     for pair in pairs:
@@ -232,6 +257,8 @@ def run_resolution_suite(
         )
         matched = judgement.matched(t4_match_accept=t4_match_accept)
         tier = judgement.tier
+        if judgement.served_model is not None:
+            served_models.add(judgement.served_model)
         actual = pair["label"] == "match"
         blocking_tier = str(pair["expected_blocking_tier"] or "unreachable")
         deciding_counts = by_deciding_tier.setdefault(tier, _empty_counts())
@@ -243,6 +270,12 @@ def run_resolution_suite(
         ) == normalized_lemma(surface=str(pair["surface_b"])):
             _record_outcome(
                 counts=same_lemma_negative_counts, matched=matched, actual=actual
+            )
+        if not actual and numbered_variants(
+            surface_a=str(pair["surface_a"]), surface_b=str(pair["surface_b"])
+        ):
+            _record_outcome(
+                counts=numbered_negative_counts, matched=matched, actual=actual
             )
     curve = _curve(counts=global_counts)
     tier_diagnostics: TierDiagnostics = {
@@ -258,6 +291,7 @@ def run_resolution_suite(
     gate_guards = _gate_guards(
         global_counts=global_counts,
         same_lemma_negative_counts=same_lemma_negative_counts,
+        numbered_negative_counts=numbered_negative_counts,
     )
     # Undefined precision and absent label classes block the suite. The D95
     # T0 negative canary is also zero-tolerance: its false merges cannot be
@@ -278,6 +312,7 @@ def run_resolution_suite(
                 "component_version": component_version,
                 "metrics": {
                     "t4_match_accept": t4_match_accept,
+                    "served_models": sorted(served_models),
                     "curve": curve,
                     "tier_diagnostics": tier_diagnostics,
                     "gate_guards": gate_guards,
@@ -293,6 +328,7 @@ def run_resolution_suite(
                 "resolver_version": component_version,
                 "notes": {
                     "t4_match_accept": t4_match_accept,
+                    "served_models": sorted(served_models),
                     "curve": curve,
                     "tier_diagnostics": tier_diagnostics,
                     "gate_guards": gate_guards,
@@ -310,6 +346,7 @@ def run_resolution_suite(
         "curve": curve,
         "tier_diagnostics": tier_diagnostics,
         "gate_guards": gate_guards,
+        "served_models": sorted(served_models),
         "passed": passed,
     }
 
@@ -353,9 +390,13 @@ def _tier_diagnostic(*, counts: dict[str, int]) -> TierDiagnostic:
 
 
 def _gate_guards(
-    *, global_counts: dict[str, int], same_lemma_negative_counts: dict[str, int]
+    *,
+    global_counts: dict[str, int],
+    same_lemma_negative_counts: dict[str, int],
+    numbered_negative_counts: dict[str, int],
 ) -> ResolutionGateGuards:
-    """Require both label classes and a measured, false-merge-free T0 canary."""
+    """Require both label classes, a measured, false-merge-free T0 canary, and
+    no false merge of numbered variants (identity design §8)."""
     return {
         "positive_labels_measured": global_counts["tp"] + global_counts["fn"] > 0,
         "negative_labels_measured": global_counts["tn"] + global_counts["fp"] > 0,
@@ -363,6 +404,7 @@ def _gate_guards(
             same_lemma_negative_counts["tn"] + same_lemma_negative_counts["fp"] > 0
         ),
         "t0_false_merge_free": same_lemma_negative_counts["fp"] == 0,
+        "numbered_false_merge_free": numbered_negative_counts["fp"] == 0,
     }
 
 

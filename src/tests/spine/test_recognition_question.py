@@ -14,6 +14,7 @@ from rememberstack.spine.recognition_question import recognition_question
 from rememberstack.spine.recognition_question import recognition_request
 from rememberstack.spine.recognition_question import RecognitionAnswer
 from rememberstack.spine.recognition_question import RecognitionCandidate
+from rememberstack.spine.recognition_question import t3_accepts
 from rememberstack.spine.recognition_question import UNSURE
 from rememberstack.spine.recognition_question import validate_recognition_answer
 
@@ -124,6 +125,7 @@ def test_a_valid_answer_keeps_the_full_distribution() -> None:
         ("C2", {"C1": 0.1, "C2": 0.7, NEW: 0.05, UNSURE: 0.16}),  # sum off one
         ("C1", {"C1": 0.1, "C2": 0.7, NEW: 0.05, UNSURE: 0.15}),  # not argmax
         ("C2", {"C1": False, "C2": 0.85, NEW: 0.0, UNSURE: 0.15}),  # a boolean
+        ("C2", {"C1": 10**400, "C2": 0.85, NEW: 0.0, UNSURE: 0.15}),  # huge int
     ],
 )
 def test_invalid_answers_are_provider_errors(
@@ -167,3 +169,23 @@ def test_basis_matches_only_a_candidate_at_the_bar() -> None:
     assert basis("C1", 0.89) == "t4_unsure"
     assert basis(NEW, 0.99) == "t4_new"
     assert basis(UNSURE, 0.99) == "t4_unsure"
+
+
+def test_t3_accepts_only_a_sole_candidate_at_the_bar() -> None:
+    assert t3_accepts(scores=[0.88], t3_accept=0.88)
+    assert not t3_accepts(scores=[math.nextafter(0.88, 0.0)], t3_accept=0.88)
+    assert not t3_accepts(scores=[None], t3_accept=0.88)
+    assert not t3_accepts(scores=[0.99, 0.2], t3_accept=0.88)
+    assert not t3_accepts(scores=[], t3_accept=0.88)
+
+
+def test_a_snapshot_without_evidence_is_names_only() -> None:
+    bare = recognition_request(
+        mention="Jan",
+        claim="Jan called.",
+        candidates=(_candidate("bare", score=None, facts=()),),
+    )
+    assert bare.names_only and bare.options == (NEW, UNSURE)
+    assert not recognition_request(
+        mention="Jan", claim="Jan called.", candidates=(_candidate("one", score=None),)
+    ).names_only

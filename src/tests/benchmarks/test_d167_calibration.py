@@ -26,6 +26,8 @@ import pytest
 
 from rememberstack.adapters.testing.systemone import recognition_answer
 from rememberstack.adapters.testing.systemone import RecordingSystemOne
+from rememberstack.eval.resolution import _gate_guards
+from rememberstack.eval.resolution import numbered_variants
 from rememberstack.spine.recognition_question import NEW
 from rememberstack.spine.recognition_question import recognition_question
 from rememberstack.spine.recognition_question import RECOGNITION_QUESTION_VERSION
@@ -82,7 +84,7 @@ def _case(**overrides: Any) -> dict[str, Any]:
     return built
 
 
-def test_a_same_lemma_snapshot_is_a_canary_and_a_loose_one_is_not() -> None:
+def test_canaries_are_same_lemma_snapshots_and_numbered_variants() -> None:
     assert _case()["canary"] is True
     loose = _case(
         mention="Jan Novacek",
@@ -92,13 +94,34 @@ def test_a_same_lemma_snapshot_is_a_canary_and_a_loose_one_is_not() -> None:
         expected="different",
     )
     assert loose["canary"] is False and loose["candidates"][0]["blocking_tier"] == "T1"
-    assert _case(
-        mention="Jan Novacek",
-        claim="Jan Novacek moved house.",
-        candidates=[candidate(key="x", name="Jan Novak", aliases=[], facts=["f"])],
+    numbered = _case(
+        mention="decision 13",
+        claim="Decision 13 was reversed.",
+        candidates=[candidate(key="x", name="decision 12", aliases=[], facts=["f"])],
         correct=None,
-        canary=True,
-    )["canary"]
+        expected="different",
+    )
+    assert numbered["canary"] is True
+    assert numbered["candidates"][0]["blocking_tier"] == "T1"
+
+
+def test_numbered_variants_differ_only_in_their_numbers() -> None:
+    assert numbered_variants(surface_a="Decision 12", surface_b="decision 13")
+    assert numbered_variants(surface_a="RFC 314", surface_b="RFC 3140")
+    assert not numbered_variants(surface_a="decision 12", surface_b="Decision 12")
+    assert not numbered_variants(surface_a="decision 12", surface_b="ticket 12")
+    assert not numbered_variants(surface_a="Acme", surface_b="Acme Corp")
+
+
+def test_the_suite_gates_a_numbered_false_merge() -> None:
+    clean = {"tp": 1, "fp": 0, "fn": 0, "tn": 1}
+    guards = _gate_guards(
+        global_counts=clean,
+        same_lemma_negative_counts={"tp": 0, "fp": 0, "fn": 0, "tn": 1},
+        numbered_negative_counts={"tp": 0, "fp": 1, "fn": 0, "tn": 0},
+    )
+    assert guards["numbered_false_merge_free"] is False
+    assert guards["t0_false_merge_free"] is True
 
 
 def test_a_mention_must_occur_in_its_claim() -> None:
@@ -116,6 +139,7 @@ def test_synthetic_cases_are_deterministic_distinct_and_meet_the_plan() -> None:
     assert len(contents) == len(cases)
     multi = [c for c in cases if c["multi"]]
     assert len(multi) >= 50
+    assert {c["expected"] for c in multi} == {"same", "different"}
     # every multi-candidate same case names one of its candidates
     for c in multi:
         keys = {item["key"] for item in c["candidates"]}
@@ -153,18 +177,45 @@ def test_score_routes_as_production_decides() -> None:
     assert t3["routing"] == "T3" and t3["t3"]["scores"] == {"leeds": 1.0}
     assert t4_low["routing"] == "T4" and t4_low["t3"]["scores"] == {"york": 0.0}
     # a perfect cosine does not decide a multi-candidate snapshot at T3
-    assert t4_multi["routing"] == "T4"
-    assert t4_multi["handles"] == {"C1": "leeds", "C2": "york"}
-    assert t4_multi["options"] == ["C1", "C2", NEW, UNSURE]
-    assert t4_multi["state"] == recognition.render(t4_multi).state
+    assert t4_multi["routing"] == "T4" and t4_multi["multi"] is True
+    request = recognition.render(t4_multi)
+    assert request.handles == {"C1": "leeds", "C2": "york"}
+    assert request.options == ("C1", "C2", NEW, UNSURE)
+    assert t4_multi["state"] == request.state
     assert recognition.stale_cases(records=[names_only, t3, t4_low, t4_multi]) == []
 
 
-def test_a_changed_render_or_question_version_is_stale() -> None:
+def test_any_stored_field_the_case_does_not_give_is_stale() -> None:
     (record,) = _scored([_case(pair_id="low", candidates=_york())])
-    changed = {**record, "state": {**record["state"], "mention": {"name": "x"}}}
-    old = {**record, "question_version": "recognition-t4-retired"}
-    assert recognition.stale_cases(records=[record, changed, old]) == ["low", "low"]
+    tampered = [
+        {**record, "state": {**record["state"], "mention": {"name": "x"}}},
+        {**record, "question_version": "recognition-t4-retired"},
+        {**record, "routing": "T3"},
+        {**record, "canary": False},
+        {**record, "multi": True},
+        {**record, "candidates": [{**record["candidates"][0], "blocking_tier": "T1"}]},
+    ]
+    assert recognition.stale_cases(records=[record]) == []
+    assert recognition.stale_cases(records=tampered) == ["low"] * len(tampered)
+
+
+def test_t3_routing_uses_the_full_precision_cosine(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    (record,) = _scored([_case(pair_id="edge")])
+    below = math.nextafter(recognition.T3_ACCEPT, 0.0)
+    record["t3"]["scores"] = {"leeds": below}
+    # rounded to three places this would be 0.88 and accepted
+    assert round(below, 3) == recognition.T3_ACCEPT
+    assert recognition.routing(record=record) == "T4"
+    record["t3"]["scores"] = {"leeds": recognition.T3_ACCEPT}
+    assert recognition.routing(record=record) == "T3"
+
+
+def test_a_candidate_with_evidence_but_no_score_still_reaches_t4() -> None:
+    (record,) = _scored([_case(pair_id="stale")])
+    record["t3"]["scores"] = {}  # T3 could not score it (missing or stale vector)
+    assert recognition.routing(record=record) == "T4"
 
 
 def _york() -> list[dict[str, Any]]:
@@ -209,6 +260,7 @@ def _run(path: Path, client: Any, **overrides: Any) -> dict[str, Any]:
         "release": RELEASE,
         "max_calls": 100,
         "answers_path": path,
+        "provider_model": lambda: "jev-1.14.0",
     }
     return recognition.run(**{**arguments, **overrides})
 
@@ -229,6 +281,7 @@ def test_run_asks_each_t4_case_once_with_the_shared_question(tmp_path: Path) -> 
     assert {call.model for call in double.calls} == {"jev-1.14.0"}
     rows = read_jsonl(path=path)
     assert [row["pair_id"] for row in rows] == ["a", "b"]
+    assert {row["provider_model"] for row in rows} == {"jev-1.14.0"}
     assert rows[0]["choice"] == NEW and rows[0]["probabilities"][NEW] == 0.8
     assert rows[0]["state_sha256"] == state_sha256(records[0]["state"])
     assert rows[0]["question_version"] == RECOGNITION_QUESTION_VERSION
@@ -396,11 +449,54 @@ def test_the_cascade_pools_t3_accepts_and_counts_their_canaries() -> None:
     assert point.pooled_canary_false == 1 and point.recognition_recall == 0.75
 
 
+def test_a_t3_canary_false_merge_blocks_every_threshold() -> None:
+    asked = _asked(label="same", choice="C1", p=0.95, n=200)
+    t3 = [{"label": "different", "correct": None, "canary": True, "candidates": []}]
+    assert (
+        recognition.select_t4_match_accept(asked=asked, t3=t3, same_total=200) is None
+    )
+
+
+def test_the_pooled_precision_floor_blocks_every_threshold() -> None:
+    asked = _asked(label="same", choice="C1", p=0.95, n=200)
+    wrong = {"label": "different", "correct": None, "canary": False, "candidates": []}
+    point = recognition.at_threshold(
+        asked=asked, t3=[wrong] * 30, same_total=200, threshold=0.95
+    )
+    # T4 alone qualifies; the cascade is 200 of 230
+    assert point.lower_bound >= 0.97 and point.canary_false == 0
+    assert point.pooled_precision == pytest.approx(200 / 230)
+    assert point.qualifies is False
+    assert (
+        recognition.select_t4_match_accept(asked=asked, t3=[wrong] * 30, same_total=200)
+        is None
+    )
+
+
 # --- analysis ---------------------------------------------------------------------
 
 
-def _labelled(records: Sequence[Mapping[str, Any]]) -> list[dict[str, Any]]:
-    return [{**record, "label": record["expected"]} for record in records]
+def _fixture() -> list[dict[str, Any]]:
+    """Labelled cases: two single-candidate negatives, a multi-candidate same
+    case targeting ``leeds`` and a multi-candidate negative."""
+    both = [_york()[0], _case()["candidates"][0]]
+    return [
+        {**record, "label": record["expected"]}
+        for record in _scored(
+            [
+                _case(
+                    pair_id="a", candidates=_york(), correct=None, expected="different"
+                ),
+                _case(
+                    pair_id="b", candidates=_york(), correct=None, expected="different"
+                ),
+                _case(pair_id="m1", candidates=both, correct="leeds"),
+                _case(
+                    pair_id="m2", candidates=both, correct=None, expected="different"
+                ),
+            ]
+        )
+    ]
 
 
 def _rows(
@@ -410,7 +506,8 @@ def _rows(
     for record in records:
         if record["routing"] != "T4":
             continue
-        rest = (1.0 - p) / (len(record["options"]) - 1)
+        options = recognition.render(record).options
+        rest = (1.0 - p) / (len(options) - 1)
         rows.append(
             {
                 "pair_id": record["pair_id"],
@@ -418,56 +515,110 @@ def _rows(
                 "release": RELEASE,
                 "question_version": RECOGNITION_QUESTION_VERSION,
                 "served_model": "typesafe/jev-1.14.0",
+                "provider_model": "jev-1.14.0",
                 "choice": choice,
-                "probabilities": dict.fromkeys(record["options"], rest) | {choice: p},
+                "probabilities": dict.fromkeys(options, rest) | {choice: p},
             }
         )
     return rows
 
 
+def _analyze(fixture: Any, rows: Any, release: str = RELEASE) -> dict[str, Any]:
+    return recognition.analyze(fixture=fixture, rows=rows, release=release)
+
+
 def test_analyze_is_provisional_below_the_quotas() -> None:
-    fixture = _labelled(_t4_records())
-    report = recognition.analyze(fixture=fixture, rows=_rows(fixture, NEW, 0.8))
+    fixture = _fixture()
+    report = _analyze(fixture, _rows(fixture, NEW, 0.8))
     assert report["provisional"] is True
     assert any("300 needed" in reason for reason in report["reasons"])
     assert "selected" not in report
+
+
+def test_analyze_needs_multi_candidate_cases_of_both_labels(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(
+        recognition, "QUOTAS", {"cases": 1, "same": 0, "different": 0, "multi": 0}
+    )
+    fixture = [record for record in _fixture() if record["pair_id"] != "m2"]
+    report = _analyze(fixture, _rows(fixture, NEW, 0.8))
+    assert report["reasons"] == [
+        "no labelled T4-reaching multi-candidate different case"
+    ]
 
 
 def test_analyze_selects_and_publishes_once_the_quotas_hold(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setattr(
-        recognition, "QUOTAS", {"cases": 2, "same": 0, "different": 2, "multi": 0}
+        recognition, "QUOTAS", {"cases": 4, "same": 1, "different": 3, "multi": 2}
     )
-    fixture = _labelled(_t4_records())
-    rows = _rows(fixture, NEW, 0.8)
-    report = recognition.analyze(fixture=fixture, rows=rows)
+    fixture = _fixture()
+    report = _analyze(fixture, _rows(fixture, NEW, 0.8))
     assert report["provisional"] is False and report["selected"] is None
     assert report["served_model"] == "typesafe/jev-1.14.0"
+    assert report["multi_labels"] == {"different": 1, "same": 1}
     text = recognition.markdown(report=report, fixture_sha256="f", answers_sha256="a")
     assert "No threshold qualifies" in text and "| `0.9` |" in text
+    assert "| test, different |" in text
+
+
+def test_analyze_grades_against_the_rendered_handles(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(
+        recognition, "QUOTAS", {"cases": 4, "same": 1, "different": 3, "multi": 2}
+    )
+    fixture = _fixture()
+    rows = _rows(fixture, NEW, 0.8)
+    # m1's C1 is leeds (the higher T3 score) whatever a stored map would say
+    fixture[2] = {**fixture[2], "handles": {"C1": "york", "C2": "leeds"}}
+    rows[2] = {**_rows([fixture[2]], "C1", 0.99)[0]}
+    report = _analyze(fixture, rows)
+    assert report["choices"]["same, candidate"] == 1
+    assert report["false_matches"] == []
 
 
 def test_analyze_refuses_answers_it_cannot_trust() -> None:
-    fixture = _labelled(_t4_records())
+    fixture = _fixture()
     rows = _rows(fixture, NEW, 0.8)
     for bad, message in [
         ([rows[0], rows[0]], "more than once"),
-        ([{**rows[0], "pair_id": "t3"}], "not a T4 case"),
         ([{**rows[0], "state_sha256": "0" * 64}], "another state"),
         ([{**rows[0], "question_version": "old"}], "question"),
         ([rows[0], {**rows[1], "served_model": "typesafe/jev-1.15.0"}], "several"),
         ([{**rows[0], "served_model": "typesafe/jev-1.15.0"}], "pinned release"),
+        ([{**rows[0], "release": "jev-1.15"}], "not the pinned"),
+        ([{**rows[0], "provider_model": None}], "did not report"),
+        ([{**rows[0], "provider_model": "jev-1.15.0"}], "did not report"),
     ]:
         with pytest.raises(RecognitionRefusedError, match=message):
-            recognition.analyze(fixture=fixture, rows=bad)
+            _analyze(fixture, bad)
+    with pytest.raises(RecognitionRefusedError, match="pinned"):
+        _analyze(fixture, rows, release="jev-latest")
+    t3_case = _scored([_case(pair_id="t3")])[0]
+    with pytest.raises(RecognitionRefusedError, match="not a T4 case"):
+        _analyze(
+            [*fixture, {**t3_case, "label": "same"}], [{**rows[0], "pair_id": "t3"}]
+        )
+
+
+def test_a_multi_candidate_same_case_must_name_its_target() -> None:
+    fixture = _fixture()
+    untargeted = {**fixture[2], "correct": None}
+    with pytest.raises(RecognitionRefusedError, match="names no candidate"):
+        recognition.correct_key(untargeted)
+    with pytest.raises(RecognitionRefusedError, match="names no candidate"):
+        recognition.correct_key({**fixture[2], "correct": "elsewhere"})
+    assert recognition.correct_key(fixture[2]) == "leeds"
 
 
 def test_an_answer_that_fails_validation_is_counted_invalid() -> None:
-    fixture = _labelled(_t4_records())
+    fixture = _fixture()
     rows = _rows(fixture, NEW, 0.8)
     rows[0] = {**rows[0], "probabilities": {**rows[0]["probabilities"], NEW: 0.5}}
-    report = recognition.analyze(fixture=fixture, rows=rows)
+    report = _analyze(fixture, rows)
     assert report["invalid"] == 1
     assert any("lack a valid answer" in reason for reason in report["reasons"])
 
@@ -479,7 +630,10 @@ def test_votes_on_a_real_case_carry_the_hash_of_what_the_labeller_saw() -> None:
     real = _case(
         pair_id="real:x",
         source={"kind": "store", "class": "real_root", "store": "conv-1"},
-        context={"claim_source": {}, "candidate_sources": {}},
+        context={
+            "claim_source": {"claim": "Jan, the Leeds nurse, moved house."},
+            "candidate_sources": {"leeds": [{"claim": "Jan works in Leeds."}]},
+        },
     )
     synthetic = _case(pair_id="syn")
     seen = labelling_state_sha256(recognition.labelling_view(real))
@@ -513,7 +667,15 @@ def test_votes_on_a_real_case_carry_the_hash_of_what_the_labeller_saw() -> None:
             cross_check=[],
             allowed_states=recognition.labelling_states,
         )
-    assert recognition.packets(records=[real, synthetic])[0]["state_sha256"] == seen
+    (packet,) = recognition.packets(records=[real, synthetic])
+    assert packet["state_sha256"] == seen
+    assert packet["conversation"]["store"] == "conv-1"
+    # the hash covers the sources shown, so a changed excerpt needs new votes
+    moved = {
+        **real,
+        "context": {**real["context"], "claim_source": {"claim": "elsewhere"}},
+    }
+    assert recognition.labelling_states(record=moved) != {seen}
 
 
 # --- the checked-in fixture -------------------------------------------------------
@@ -550,15 +712,16 @@ def test_checked_in_answers_reproduce_the_recorded_threshold() -> None:
         rows=read_jsonl(
             path=FIXTURE.with_name("recognition-answers-2026-12-06.jsonl.gz")
         ),
+        release=RELEASE,
     )
     assert report["provisional"] is False and report["invalid"] == 0
     assert report["served_model"] == "typesafe/jev-1.14.0"
     selected = report["selected"]
-    assert selected is not None and selected.threshold == 0.51
+    assert selected is not None and selected.threshold == 0.5
     assert (selected.committed, selected.correct, selected.canary_false) == (
-        166,
-        166,
+        155,
+        155,
         0,
     )
     assert selected.lower_bound >= recognition.MATCH_PRECISION_FLOOR
-    assert selected.pooled_canary_false == 0
+    assert selected.qualifies and selected.pooled_canary_false == 0

@@ -1525,7 +1525,9 @@ def test_resolution_suite_records_curves_and_blocks_on_regression(
         "negative_labels_measured": True,
         "t0_negative_canary_measured": True,
         "t0_false_merge_free": True,
+        "numbered_false_merge_free": True,
     }
+    assert report["served_models"] == ["typesafe/jev-test"]
 
     # Recall is reported, never gated: with only one of three positives
     # clearing the bar, recall is a third and the run still passes.

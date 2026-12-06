@@ -22,6 +22,8 @@ from pathlib import Path
 from typing import Any
 from uuid import UUID
 
+import httpx
+
 from benchmarks.d166_calibration import recognition
 from benchmarks.d166_calibration.analyze import AnalysisRefusedError
 from benchmarks.d166_calibration.analyze import analyze
@@ -129,6 +131,7 @@ def main() -> None:
     command = commands.add_parser("recognition-analyze", help="t4_match_accept")
     command.add_argument("--fixture", type=Path, default=recognition.FIXTURE)
     command.add_argument("--answers", required=True, type=Path)
+    command.add_argument("--release", default="jev-1.14")
 
     args = parser.parse_args()
     if args.command.startswith("recognition-"):
@@ -275,6 +278,7 @@ def _recognition(args: argparse.Namespace) -> None:
             result = recognition.analyze(
                 fixture=read_jsonl(path=args.fixture),
                 rows=read_jsonl(path=args.answers),
+                release=args.release,
             )
         except recognition.RecognitionRefusedError as error:
             raise SystemExit(f"refusing the analysis: {error}") from error
@@ -356,7 +360,23 @@ def _recognition_run(args: argparse.Namespace) -> dict[str, Any]:
             release=args.release,
             max_calls=args.max_calls,
         )
-        client = TypeSafeSystemOneClient(settings=settings)
+        reported: list[str | None] = [None]
+
+        def remember_model(response: httpx.Response) -> None:
+            response.read()
+            try:
+                body = response.json()
+            except ValueError:
+                body = None
+            model = body.get("model") if isinstance(body, dict) else None
+            reported[0] = str(model) if model is not None else None
+
+        client = TypeSafeSystemOneClient(
+            settings=settings,
+            client=httpx.Client(
+                timeout=settings.timeout_s, event_hooks={"response": [remember_model]}
+            ),
+        )
         try:
             return recognition.run(
                 records=records,
@@ -365,6 +385,7 @@ def _recognition_run(args: argparse.Namespace) -> dict[str, Any]:
                 release=args.release,
                 max_calls=args.max_calls,
                 answers_path=args.answers,
+                provider_model=lambda: reported[0],
             )
         finally:
             client.close()

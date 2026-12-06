@@ -35,12 +35,15 @@ from benchmarks.d166_calibration.fixture import duplicate_pair_ids
 from benchmarks.d166_calibration.fixture import labelling_state_sha256
 from benchmarks.d166_calibration.fixture import OVERHEAD_TOKENS
 from benchmarks.d166_calibration.fixture import TYPESAFE_USD_PER_INPUT_TOKEN
+from benchmarks.d166_calibration.recognition_cases import blocking
+from benchmarks.d166_calibration.recognition_cases import is_canary
 from benchmarks.d166_calibration.run import PAID_ROUTE
 from benchmarks.d166_calibration.run import Route
 from benchmarks.d166_calibration.run import RunRefusedError
 from benchmarks.d166_calibration.run import served_by_release
 from benchmarks.d166_calibration.run import state_sha256
 from benchmarks.d166_calibration.run import wire_model
+from benchmarks.locomo.dataset import DATASET_SHA256
 from rememberstack.core.entity_profile_input import entity_profile_embedding_input
 from rememberstack.core.entity_profile_input import mention_profile_embedding_input
 from rememberstack.eval.resolution import PRECISION_FLOOR
@@ -56,6 +59,7 @@ from rememberstack.spine.recognition_question import recognition_request
 from rememberstack.spine.recognition_question import RecognitionAnswer
 from rememberstack.spine.recognition_question import RecognitionCandidate
 from rememberstack.spine.recognition_question import RecognitionRequest
+from rememberstack.spine.recognition_question import t3_accepts
 from rememberstack.spine.recognition_question import UNSURE
 from rememberstack.spine.recognition_question import validate_recognition_answer
 
@@ -113,15 +117,10 @@ def score(
             mention = vectors[_mention_input(record)]
             for c in record["candidates"]:
                 if c["facts"]:
-                    scores[c["key"]] = round(
-                        _cosine(vectors[_profile_input(c)], mention), 6
-                    )
+                    scores[c["key"]] = _cosine(vectors[_profile_input(c)], mention)
         updated = {**record, "t3": {"model": model, "scores": scores}}
-        request = render(updated)
         updated["routing"] = routing(record=updated)
-        updated["state"] = request.state
-        updated["options"] = list(request.options)
-        updated["handles"] = request.handles
+        updated["state"] = render(updated).state
         scored.append(updated)
     return scored
 
@@ -169,32 +168,64 @@ def render(record: Mapping[str, Any]) -> RecognitionRequest:
 
 
 def routing(*, record: Mapping[str, Any]) -> str:
-    """Where production decides the case: ``names_only``, ``T3`` or ``T4``."""
-    scores: Mapping[str, float] = record["t3"]["scores"]
-    if not scores:
+    """Where production decides the case: ``names_only``, ``T3`` or ``T4``.
+
+    Production's order (§3.1): no evidence-bearing candidate mints with no
+    call; T3 accepts a sole candidate at ``t3_accept`` (the shared
+    ``t3_accepts``, full-precision cosine); everything else asks Jev.
+    """
+    if render(record).names_only:
         return "names_only"
-    if len(record["candidates"]) == 1 and next(iter(scores.values())) >= T3_ACCEPT:
+    scores: Mapping[str, float] = record["t3"]["scores"]
+    if t3_accepts(
+        scores=[scores.get(c["key"]) for c in record["candidates"]], t3_accept=T3_ACCEPT
+    ):
         return "T3"
     return "T4"
 
 
+def is_multi(record: Mapping[str, Any]) -> bool:
+    """A multi-candidate snapshot: more than one candidate Jev may choose."""
+    return len([o for o in render(record).options if o not in (NEW, UNSURE)]) > 1
+
+
 def stale_cases(*, records: Sequence[Mapping[str, Any]]) -> list[str]:
-    """Cases whose stored state is not what the shared question renders now."""
-    return [
-        str(record["pair_id"])
-        for record in records
-        if record.get("question_version") != RECOGNITION_QUESTION_VERSION
-        or record.get("state") is None
-        or json.dumps(render(record).state) != json.dumps(record["state"])
-        or record.get("routing") != routing(record=record)
-    ]
+    """Cases whose stored fields are not what the case itself gives now.
+
+    The state must be what the shared question renders, and the routing,
+    blocking tiers, canary and multi-candidate flags what production's rules
+    derive from the mention and candidates; the analysis relies on them.
+    """
+    stale = []
+    for record in records:
+        tiers = blocking(
+            mention=record["mention"]["name"], candidates=record["candidates"]
+        )
+        if (
+            record.get("question_version") != RECOGNITION_QUESTION_VERSION
+            or record.get("state") is None
+            or tiers is None
+            or [c["blocking_tier"] for c in record["candidates"]]
+            != [tier for tier, _ in tiers]
+            or json.dumps(render(record).state) != json.dumps(record["state"])
+            or record.get("routing") != routing(record=record)
+            or record.get("canary")
+            != is_canary(
+                mention=record["mention"]["name"], candidates=record["candidates"]
+            )
+            or record.get("multi") != is_multi(record)
+        ):
+            stale.append(str(record["pair_id"]))
+    return stale
 
 
 # --- labelling -------------------------------------------------------------------
 
 
 def labelling_view(record: Mapping[str, Any]) -> dict[str, Any]:
-    """What a labeller is shown: the mention and the candidates' evidence."""
+    """Everything a labeller of a real case is shown, and so what its vote's
+    hash covers: the mention, the candidates' evidence, the source of each
+    claim and fact, and the pinned LoCoMo conversation they come from."""
     return {
         "mention": record["mention"],
         "candidates": [
@@ -206,6 +237,12 @@ def labelling_view(record: Mapping[str, Any]) -> dict[str, Any]:
             }
             for c in record["candidates"]
         ],
+        "claim_source": record["context"]["claim_source"],
+        "candidate_sources": record["context"]["candidate_sources"],
+        "conversation": {
+            "store": record["source"]["store"],
+            "dataset_sha256": DATASET_SHA256,
+        },
     }
 
 
@@ -219,10 +256,7 @@ def packets(*, records: Sequence[Mapping[str, Any]]) -> list[dict[str, Any]]:
     return [
         {
             "pair_id": record["pair_id"],
-            "store": record["source"]["store"],
             **labelling_view(record),
-            "claim_source": record["context"]["claim_source"],
-            "candidate_sources": record["context"]["candidate_sources"],
             "state_sha256": labelling_state_sha256(labelling_view(record)),
         }
         for record in records
@@ -231,16 +265,24 @@ def packets(*, records: Sequence[Mapping[str, Any]]) -> list[dict[str, Any]]:
 
 
 def correct_key(record: Mapping[str, Any]) -> str | None:
-    """The labelled candidate: the case's ``correct`` one when labelled ``same``.
+    """The labelled candidate of a ``same`` case; ``None`` for any other label.
 
-    A real case is built with one candidate, so a real case labelled ``same``
-    names that candidate whatever its construction expected.
+    The case's ``correct`` key must name one of its candidates. A real case
+    has one candidate, so when it is labelled ``same`` against its
+    construction that candidate is the target; a multi-candidate ``same``
+    case without an explicit target is refused.
     """
     if record.get("label") != "same":
         return None
-    if record.get("correct") is not None:
-        return str(record["correct"])
-    return str(record["candidates"][0]["key"])
+    keys = [str(c["key"]) for c in record["candidates"]]
+    target = record.get("correct")
+    if target is None and len(keys) == 1:
+        return keys[0]
+    if target is None or str(target) not in keys:
+        raise RecognitionRefusedError(
+            f"{record['pair_id']} is labelled same but names no candidate of its own"
+        )
+    return str(target)
 
 
 # --- the paid run ---------------------------------------------------------------
@@ -281,12 +323,16 @@ def run(
     release: str,
     max_calls: int | None,
     answers_path: Path,
+    provider_model: Callable[[], str | None] = lambda: None,
 ) -> dict[str, Any]:
     """Ask Jev once for every T4-reaching case, at most ``max_calls``, from scratch.
 
     An invalid answer is recorded and the run goes on; any other failure is
     raised after the answers already received are written, with the failed
-    call's receipt when the provider billed it.
+    call's receipt when the provider billed it. ``provider_model`` gives the
+    model the provider's last response body named (``None`` when it named
+    none): the adapter's ``served_model`` falls back to the requested id, so
+    only this shows which build answered.
     """
     model = check_run(
         records=records, route=route, release=release, max_calls=max_calls
@@ -337,6 +383,7 @@ def run(
                     **key,
                     **_answer(answers=answers, options=request.options),
                     **_usage(usage=usage),
+                    "provider_model": provider_model(),
                 },
             )
     return {"calls": calls, "spent_usd": str(spent), "stopped": None}
@@ -445,8 +492,18 @@ class AtThreshold:
 
     @property
     def qualifies(self) -> bool:
-        """§3.4: Wilson lower bound at least 0.97 and no hard-canary false match."""
-        return self.lower_bound >= MATCH_PRECISION_FLOOR and self.canary_false == 0
+        """§3.4: committed T4 matches have a Wilson lower bound of at least 0.97
+        and no hard-canary false match, and the whole cascade (T3 accepts and
+        T4 matches) keeps the pooled precision floor with no canary false merge.
+        """
+        pooled = self.pooled_precision
+        return (
+            self.lower_bound >= MATCH_PRECISION_FLOOR
+            and self.canary_false == 0
+            and pooled is not None
+            and pooled >= PRECISION_FLOOR
+            and self.pooled_canary_false == 0
+        )
 
     @property
     def pooled_precision(self) -> float | None:
@@ -519,9 +576,22 @@ def select_t4_match_accept(
 
 
 def analyze(
-    *, fixture: Sequence[Mapping[str, Any]], rows: Sequence[Mapping[str, Any]]
+    *,
+    fixture: Sequence[Mapping[str, Any]],
+    rows: Sequence[Mapping[str, Any]],
+    release: str,
 ) -> dict[str, Any]:
-    """Apply §3.4 to the labelled fixture and the run's answers."""
+    """Apply §3.4 to the labelled fixture and the run's answers.
+
+    ``release`` is the pinned Jev release the record is for: every answer
+    must have asked it, and the provider must report a build of it. Answers
+    are validated and graded against the request the case renders now, never
+    against stored options or handles.
+    """
+    try:
+        wire_model(release=release, route=PAID_ROUTE)
+    except RunRefusedError as error:
+        raise RecognitionRefusedError(str(error)) from error
     duplicates = duplicate_pair_ids(records=fixture)
     if duplicates:
         raise RecognitionRefusedError(f"duplicate case ids, first {duplicates[0]}")
@@ -555,16 +625,31 @@ def analyze(
                 f"answers come from several {field}s: {found}"
             )
     for row in rows:
-        if not served_by_release(
-            served_model=str(row["served_model"]), release=str(row["release"])
+        if row["release"] != release:
+            raise RecognitionRefusedError(
+                f"{row['pair_id']} asked {row['release']!r}, not the pinned {release!r}"
+            )
+        reported = row.get("provider_model")
+        if reported is None or not served_by_release(
+            served_model=str(reported), release=release
         ):
             raise RecognitionRefusedError(
-                f"{row['served_model']!r} did not serve the pinned release {row['release']!r}"
+                f"{row['pair_id']}: the provider did not report a build of {release!r}"
             )
+        if not served_by_release(
+            served_model=str(row["served_model"]), release=release
+        ):
+            raise RecognitionRefusedError(
+                f"{row['served_model']!r} did not serve the pinned release {release!r}"
+            )
+    requests = {
+        str(record["pair_id"]): render(record)
+        for record in fixture
+        if record["routing"] == "T4"
+    }
     answers: dict[str, RecognitionAnswer] = {}
     invalid = 0
     for row in rows:
-        record = by_id[str(row["pair_id"])]
         if "choice" not in row:
             invalid += 1
             continue
@@ -576,14 +661,20 @@ def analyze(
                         "probabilities": row["probabilities"],
                     }
                 },
-                options=record["options"],
+                options=requests[str(row["pair_id"])].options,
             )
         except ProviderInvalidResponseError:
             invalid += 1
     labelled = [r for r in fixture if r.get("label") in ("same", "different")]
     t4_cases = [r for r in labelled if r["routing"] == "T4"]
+    for record in labelled:
+        correct_key(record)  # a same case must name one of its own candidates
     asked = [
-        Asked(record=r, answer=answers[str(r["pair_id"])], handles=r["handles"])
+        Asked(
+            record=r,
+            answer=answers[str(r["pair_id"])],
+            handles=requests[str(r["pair_id"])].handles,
+        )
         for r in t4_cases
         if str(r["pair_id"]) in answers
     ]
@@ -595,6 +686,7 @@ def analyze(
         "different": sum(r["label"] == "different" for r in t4_cases),
         "multi": sum(bool(r["multi"]) for r in t4_cases),
     }
+    multi_labels = Counter(str(r["label"]) for r in t4_cases if r["multi"])
     reasons = []
     pending = sum(r.get("label") is None for r in fixture)
     if pending:
@@ -604,12 +696,15 @@ def analyze(
             reasons.append(
                 f"{counts[quota]} labelled T4-reaching {quota} case(s); {minimum} needed"
             )
+    for label in ("same", "different"):
+        if not multi_labels[label]:
+            reasons.append(f"no labelled T4-reaching multi-candidate {label} case")
     if len(asked) < len(t4_cases):
         reasons.append(
             f"{len(t4_cases) - len(asked)} labelled T4 case(s) lack a valid answer"
         )
     report: dict[str, Any] = {
-        "release": rows[0]["release"] if rows else None,
+        "release": release,
         "served_model": rows[0]["served_model"] if rows else None,
         "rows": len(rows),
         "invalid": invalid,
@@ -617,10 +712,11 @@ def analyze(
             str(row["served_model"]) == f"typesafe/{row['release']}.0" for row in rows
         ),
         "routing": dict(
-            sorted(Counter(f"{r['routing']}|{r['label']}" for r in labelled).items())
+            sorted(Counter(f"{r['routing']}, {r['label']}" for r in labelled).items())
         ),
         "labels": dict(sorted(Counter(str(r.get("label")) for r in fixture).items())),
         "quotas": counts,
+        "multi_labels": dict(sorted(multi_labels.items())),
         "provisional": bool(reasons),
         "reasons": reasons,
         "same_total": same_total,
@@ -657,7 +753,7 @@ def analyze(
 
 def _choice_kind(item: Asked) -> str:
     kind = "candidate" if item.committed is not None else item.answer.choice
-    return f"{item.record['label']}|{kind}"
+    return f"{item.record['label']}, {kind}"
 
 
 def _by_class(
@@ -667,7 +763,7 @@ def _by_class(
     threshold = selected.threshold if selected is not None else math.inf
     table: dict[str, dict[str, int]] = {}
     for item in asked:
-        key = f"{item.record['source']['class']}|{item.record['label']}"
+        key = f"{item.record['source']['class']}, {item.record['label']}"
         row = table.setdefault(key, {"cases": 0, "committed": 0, "correct": 0})
         row["cases"] += 1
         if item.committed is not None and item.answer.probability >= threshold:
