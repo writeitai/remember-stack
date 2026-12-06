@@ -18,8 +18,8 @@ from sqlalchemy import Connection
 from sqlalchemy import text
 from sqlalchemy.engine import RowMapping
 
-revision: str = "p9_71_0092"
-down_revision: str | None = "p9_70_0091"
+revision: str = "p9_72_0093"
+down_revision: str | None = "p9_71_0092"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 
@@ -134,7 +134,7 @@ def _ensure_index(*, connection: Connection, spec: _IndexSpec) -> None:
 
 
 _OFFLINE_REFUSAL = (
-    "D166 identity indexes require an online migration: p9_71_0092 builds and"
+    "D166 identity indexes require an online migration: p9_72_0093 builds and"
     " drops ix_identity_pair_verdicts_guard_refused and"
     " ix_merge_events_reversed_by with CREATE/DROP INDEX CONCURRENTLY, which"
     " cannot run inside the single transaction of offline --sql mode; run"

@@ -1219,7 +1219,7 @@ revision waiting for its lock holds no other hot-table lock and cannot close a c
 with the live writers, which take `resolution_exclusions`, `merge_events` and
 `identity_pair_verdicts` in differing orders at table grain:
 
-1. `p9_68_0089` — the outcome log: `identity_pair_verdicts` gains `outcome`,
+1. `p9_69_0090` — the outcome log: `identity_pair_verdicts` gains `outcome`,
    `guard_kind`, `guard_bar` and `outcome_at` (nullable, no default: no row rewritten),
    their checks and `ck_identity_pair_verdicts_outcome_guard`, all `NOT VALID` and never
    validated (existing rows hold NULL, which every check accepts); and
@@ -1230,13 +1230,13 @@ with the live writers, which take `resolution_exclusions`, `merge_events` and
    cycle. The downgrade locks the generations table, then the verdicts table, deletes
    the generation rows (a NULL `seeded_at` means nothing to the previous release), restores
    `seeded_at NOT NULL` and drops the outcome log.
-2. `p9_69_0090` — `identity_check_requests.outage_backoffs smallint NOT NULL DEFAULT 0`
+2. `p9_70_0091` — `identity_check_requests.outage_backoffs smallint NOT NULL DEFAULT 0`
    (metadata only). A previous-release upsert does not reset it.
-3. `p9_70_0091` — comments only, on `resolution_exclusions`, `merge_events`,
+3. `p9_71_0092` — comments only, on `resolution_exclusions`, `merge_events`,
    `resolution_decisions`, `resolver_versions` and `review_queue`, exactly the schema
    design's inline texts; `COMMENT ON` takes `SHARE UPDATE EXCLUSIVE`, which blocks no
    row writer, so five tables close no cycle. The downgrade restores the old texts.
-4. `p9_71_0092` — `ix_identity_pair_verdicts_guard_refused` and
+4. `p9_72_0093` — `ix_identity_pair_verdicts_guard_refused` and
    `ix_merge_events_reversed_by` built `CONCURRENTLY` in an autocommit block, resuming an
    interrupted build (an invalid leftover is rebuilt). A concurrent build cannot run in
    a transaction, so the revision refuses offline `--sql` mode both ways; the downgrade
@@ -1510,7 +1510,7 @@ kind, including `guard_merged` and current `guard_refused` pairs by guard.
   two serialize on the epoch alone. At table grain every identity transaction that
   reads both reads `identity_convergence_generations` before `identity_pair_verdicts`
   (inspect, the merge transaction, the dry run, the apply statement), the order
-  `p9_68_0089` locks them in both directions. This is a **row**-grain order; at table grain the
+  `p9_69_0090` locks them in both directions. This is a **row**-grain order; at table grain the
   writers differ (a merge reads exclusions before inserting its merge event, unmerge
   and forget take merge events first), which is safe because their table modes do not
   conflict, but is why each identity revision alters one hot table (§8.4). Forget's
