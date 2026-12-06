@@ -25,9 +25,8 @@ or substitute `uvx remember` for `remember`. Both accept the same flags.
 
 Use the [Quickstart](/docs/start/quickstart) to initialise the SDK client.
 For curl, set `REMEMBER_API_KEY` to an organisation-wide key with the
-permissions below and set `ORG_ID` to its organisation ID. Generate a new
-UUID in `IDEMPOTENCY_KEY` for each create attempt and reuse
-it when retrying that same request.
+permissions below and set `ORG_ID` to its organisation ID. In each example,
+set `CREATE_KEY` to a new UUID and keep it to retry the same create request.
 
 ```bash
 remember login
@@ -44,7 +43,8 @@ Both switches are required when creating a project with a cap.
 <ClientTab client="cli">
 
 ```bash
-remember projects create --json --name "Billing migration" --monthly-cap 25.00
+remember projects create --json --name "Billing migration" \
+  --monthly-cap 25.00 --idempotency-key "$CREATE_KEY"
 ```
 
 </ClientTab>
@@ -53,7 +53,9 @@ remember projects create --json --name "Billing migration" --monthly-cap 25.00
 
 ```python
 result = client.account.create_project(
-    name="Billing migration", monthly_subcap_credits="25.00"
+    name="Billing migration",
+    monthly_subcap_credits="25.00",
+    idempotency_key="CREATE_KEY",
 )
 print(result["project"])
 ```
@@ -66,6 +68,7 @@ print(result["project"])
 const result = await client.account.createProject({
   name: 'Billing migration',
   monthlySubcapCredits: '25.00',
+  idempotencyKey: 'CREATE_KEY',
 });
 console.log(result.project);
 ```
@@ -77,7 +80,7 @@ console.log(result.project);
 ```bash
 curl -fsS "https://remember.dev/app/api/v1/orgs/$ORG_ID/projects" \
   -H "Authorization: Bearer $REMEMBER_API_KEY" \
-  -H "Idempotency-Key: $IDEMPOTENCY_KEY" \
+  -H "Idempotency-Key: $CREATE_KEY" \
   -H 'Content-Type: application/json' \
   -d '{"name": "Billing migration", "monthly_subcap_credits": "25.00"}'
 ```
