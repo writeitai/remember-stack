@@ -5,6 +5,7 @@ from collections.abc import Iterator
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from dataclasses import dataclass
+from itertools import count
 from pathlib import Path
 from threading import Barrier
 from threading import Lock
@@ -29,15 +30,24 @@ from rememberstack.model import ClaimedWork
 from rememberstack.model import DeploymentBootstrapInput
 from rememberstack.model import EmbeddingRequest
 from rememberstack.model import EmbeddingResponse
+from rememberstack.model import EnqueueWork
 from rememberstack.model import PipelineStage
+from rememberstack.model import ProcessingLane
 from rememberstack.model import ProcessingTarget
+from rememberstack.model import RunResultOutcome
 from rememberstack.ports.cost_meter import CostMeterPort
 from rememberstack.ports.profile_refresher import ProfileRefreshContendedError
 from rememberstack.spine import DeploymentBootstrapper
+from rememberstack.spine import EntityProfileRefresher
 from rememberstack.spine import FactCatalog
+from rememberstack.spine import WorkLedger
+from rememberstack.spine import WorkLedgerSettings
+from rememberstack.spine.profile_refresher import PROFILE_REFRESH_MAX_ATTEMPTS
 from rememberstack.spine.settings import load_database_settings
+from rememberstack.workers import HandlerRegistry
 from rememberstack.workers import LabelFactsHandler
 from rememberstack.workers import P1Settings
+from rememberstack.workers import Worker
 from rememberstack.workers.p1 import label_relation_component_version
 from tests.database_reset import reset_database
 from tests.surfaces.lineage_seed import LiveDocumentLineage
@@ -421,13 +431,18 @@ def test_failed_batch_releases_reservations_and_reuses_completed_vectors(
         retry_engine.dispose()
 
 
-def test_profile_only_retry_does_not_repeat_paid_fact_work(
+def test_profile_contention_completes_without_repeating_paid_fact_work(
     database_engine: Engine, seeded: _Seed
 ) -> None:
-    """The original work scope is refreshed even when every vector is a cache hit."""
+    """Profile contention completes the stage; a rerun refreshes the whole scope.
+
+    The original work scope is refreshed even when every vector is a cache
+    hit, so a later run of the same scope repairs the profile without paying
+    for the facts again.
+    """
 
     class ContendedOnce(RecordingProfileRefresher):
-        """Model the bounded profile retry observed in the live ingestion run."""
+        """Contend on the first refresh only."""
 
         def refresh_for_facts(
             self,
@@ -453,13 +468,127 @@ def test_profile_only_retry_does_not_repeat_paid_fact_work(
     refresher = ContendedOnce()
     handler = _handler(engine=database_engine, provider=provider, refresher=refresher)
     job = _work(kind=ProcessingTarget.DOCUMENT, target_id=seeded.documents[0].doc_id)
-    with pytest.raises(ProfileRefreshContendedError):
-        handler.handle(work=job, meter=NoopCostMeter())
+    handler.handle(work=job, meter=NoopCostMeter())  # contention is not a failure
     handler.handle(work=job, meter=NoopCostMeter())
     assert len(provider.requests) == 1
     assert len(refresher.fact_refreshes) == 2
     assert set(refresher.fact_refreshes[1][0]) == set(seeded.relations)
     assert refresher.fact_refreshes[1][1] == (seeded.observation,)
+
+
+def test_contended_profile_refresh_completes_the_label_row(
+    database_engine: Engine, seeded: _Seed
+) -> None:
+    """A real optimistic profile exhaustion leaves the label row succeeded.
+
+    A concurrent writer changes the shared subject's evidence while each of
+    its profile embeddings is in flight, so the production refresher raises
+    ``ProfileRefreshContendedError`` after its bounded attempts. The ledger row
+    still succeeds on its first attempt, with no retry and no dead letter.
+    The contended profile stays fail-closed; the others are published.
+    """
+    with database_engine.begin() as connection:
+        for table in ("relations", "observations"):
+            connection.execute(
+                text(f"UPDATE {table} SET evidence_count=1 WHERE deployment_id=:dep"),
+                {"dep": _DEPLOYMENT},
+            )
+        subject = connection.execute(
+            text("SELECT subject_entity_id FROM observations WHERE observation_id=:id"),
+            {"id": seeded.observation},
+        ).scalar_one()
+    edits = count(1)
+
+    def concurrent_writer(request: EmbeddingRequest) -> None:
+        """Commit a new statement about the subject during its profile embed."""
+        if not any("checklist" in item for item in request.texts):
+            return
+        with database_engine.begin() as connection:
+            connection.execute(
+                text("UPDATE observations SET statement=:s WHERE observation_id=:id"),
+                {
+                    "s": f"Aster keeps checklist {next(edits)}.",
+                    "id": seeded.observation,
+                },
+            )
+
+    profile_provider = _Provider(callback=concurrent_writer)
+    registry = HandlerRegistry()
+    registry.register(
+        stage=PipelineStage.LABEL_RELATION,
+        handler=LabelFactsHandler(
+            facts=FactCatalog(engine=database_engine),
+            model_provider=_Provider(),
+            fact_index=PostgresP1Index(engine=database_engine, embedding_model=_MODEL),
+            settings=P1Settings(embedding_model=_MODEL),
+            profile_refresher=EntityProfileRefresher(
+                engine=database_engine,
+                model_provider=profile_provider,
+                embedding_model=_MODEL,
+                identity_interval_s=60.0,
+            ),
+        ),
+    )
+    ledger = WorkLedger(
+        engine=database_engine,
+        settings=WorkLedgerSettings(retry_backoff_base_s=0.0, retry_backoff_max_s=0.0),
+    )
+    document = seeded.documents[0]
+    ledger.enqueue(
+        work=EnqueueWork(
+            deployment_id=_DEPLOYMENT,
+            target_kind=ProcessingTarget.DOCUMENT_VERSION,
+            target_id=document.version_id,
+            stage=PipelineStage.LABEL_RELATION,
+            component_version=label_relation_component_version(embedding_model=_MODEL),
+            content_hash="fact-concurrency-test",
+            lane=ProcessingLane.STEADY,
+            payload={
+                "version_id": str(document.version_id),
+                "representation_id": str(document.representation_id),
+                "doc_id": str(document.doc_id),
+            },
+        )
+    )
+    worker = Worker(ledger=ledger, registry=registry)
+    outcomes: list[RunResultOutcome] = []
+    for _ in range(PROFILE_REFRESH_MAX_ATTEMPTS + 1):  # enough to dead-letter
+        result = worker.run_one(
+            deployment_id=_DEPLOYMENT,
+            stage=PipelineStage.LABEL_RELATION,
+            lane=ProcessingLane.STEADY,
+        )
+        if result.outcome is RunResultOutcome.NO_WORK:
+            break
+        outcomes.append(result.outcome)
+    assert outcomes == [RunResultOutcome.SUCCEEDED]
+    subject_attempts = [
+        request
+        for request in profile_provider.requests
+        if any("checklist" in item for item in request.texts)
+    ]
+    assert len(subject_attempts) == PROFILE_REFRESH_MAX_ATTEMPTS
+    with database_engine.connect() as connection:
+        row = (
+            connection.execute(
+                text("""SELECT status, attempts FROM processing_state
+                    WHERE deployment_id=:dep AND stage='label_relation'"""),
+                {"dep": _DEPLOYMENT},
+            )
+            .mappings()
+            .one()
+        )
+        published = {
+            UUID(str(entity_id)): bool(has_profile)
+            for entity_id, has_profile in connection.execute(
+                text("""SELECT entity_id, embedding IS NOT NULL FROM entities
+                    WHERE deployment_id=:dep"""),
+                {"dep": _DEPLOYMENT},
+            ).all()
+        }
+    assert (row["status"], row["attempts"]) == ("succeeded", 1)
+    assert published.pop(UUID(str(subject))) is False
+    assert set(published.values()) == {True}
 
 
 def _wait_for_advisory_wait(*, engine: Engine, application_name: str) -> None:

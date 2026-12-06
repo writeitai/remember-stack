@@ -9,7 +9,6 @@ Entities resolve through T0; the fact catalog collapses redundancy (D2) and
 keeps the D54 lineage-distinct evidence counts.
 """
 
-from collections.abc import Callable
 import logging
 from typing import Final
 from uuid import UUID
@@ -36,7 +35,6 @@ from rememberstack.model import RelationCandidate
 from rememberstack.model.fact_application import AssertionKind
 from rememberstack.ports.cost_meter import CostMeterPort
 from rememberstack.ports.model_provider import ModelProviderPort
-from rememberstack.ports.profile_refresher import ProfileRefreshContendedError
 from rememberstack.ports.profile_refresher import ProfileRefresherPort
 from rememberstack.spine.chunk_catalog import ChunkCatalog
 from rememberstack.spine.claim_catalog import ClaimCatalog
@@ -60,6 +58,7 @@ from rememberstack.spine.supersession import SupersessionAdjudicator
 from rememberstack.workers.base import ClaimNormalizeBarrier
 from rememberstack.workers.base import EntityObsFlushBarrier
 from rememberstack.workers.base import HandlerOutcome
+from rememberstack.workers.base import run_profile_refresh
 from rememberstack.workers.reconcile import RECONCILE_VERSION
 
 __all__ = (
@@ -78,23 +77,6 @@ _logger = logging.getLogger(__name__)
 
 _OTHER_PREDICATE: Final = OTHER_PREDICATE_GRAMMAR
 """The escape-value routing check (the spine re-validates authoritatively)."""
-
-
-def _run_profile_refresh(*, action: Callable[[], object], call_key: str) -> None:
-    """Keep safe contention from replaying paid normalization work.
-
-    A busy initial evidence lock has not snapshotted provider input; a later
-    evidence mutation owns another refresh attempt. Optimistic exhaustion after
-    a snapshot has already cleared stale input. Both remain fail-closed and may
-    safely under-recall instead of replaying this paid work.
-    """
-    try:
-        action()
-    except ProfileRefreshContendedError:
-        _logger.warning(
-            "profile.refresh_contended call_key=%s; profile remains fail-closed",
-            call_key,
-        )
 
 
 E3_NORMALIZER_VERSION: Final = FACT_NORMALIZER_VERSION
@@ -644,7 +626,7 @@ class AdjudicateObservationsHandler:
         )
         profile_call_key = f"profile:observation_flush:{entity_id}"
         with operator_provider_work():
-            _run_profile_refresh(
+            run_profile_refresh(
                 action=lambda: self._profile_refresher.refresh_many(
                     deployment_id=work.deployment_id,
                     entity_ids=(entity_id,),
@@ -752,7 +734,7 @@ class AdjudicateSupersessionHandler:
         stable_affected_ids = tuple(sorted(affected_relation_ids, key=str))
         profile_call_key = f"profile:supersession:{work.target_id}"
         with operator_provider_work():
-            _run_profile_refresh(
+            run_profile_refresh(
                 action=lambda: self._profile_refresher.refresh_for_facts(
                     deployment_id=work.deployment_id,
                     relation_ids=stable_affected_ids,

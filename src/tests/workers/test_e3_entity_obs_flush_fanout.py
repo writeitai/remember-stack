@@ -17,6 +17,7 @@ from rememberstack.spine import work_ledger
 from rememberstack.workers import AdjudicateSupersessionHandler
 from rememberstack.workers import e3
 from rememberstack.workers.base import EntityObsFlushBarrier
+from rememberstack.workers.base import run_profile_refresh
 from rememberstack.workers.e3 import OBS_FLUSH_VERSION
 
 
@@ -108,7 +109,7 @@ def test_profile_contention_does_not_fail_paid_e3_work() -> None:
         calls += 1
         raise ProfileRefreshContendedError("changed during 3 refresh attempts")
 
-    e3._run_profile_refresh(action=contend, call_key="profile:test")
+    run_profile_refresh(action=contend, call_key="profile:test")
 
     assert calls == 1
 

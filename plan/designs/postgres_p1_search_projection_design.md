@@ -270,6 +270,21 @@ the original work scope even if no fact vector remains to embed. It keeps
 its own optimistic input/identity checks. This change does not remove that
 separate source of contention or guarantee linear speedup with worker count.
 
+Profile contention does not fail the stage. Contention means
+`ProfileRefreshContendedError`: either an identity/evidence lock stayed busy
+past its wait bound, or the profile input kept changing through the refresher's
+bounded attempts. The stage handles it as the E3 evidence workers do
+([entity identity §3.3.1](entity_identity_and_retrieval_design.md#331-profile-publication-queues-identity-convergence-d166)).
+It logs `profile.refresh_contended`, leaves the profile fail-closed and
+completes. An exhausted refresh has already cleared the stale profile, and a
+later evidence mutation owns the next refresh.
+
+Failing the row would be worse. Each retry pays for the profile embeddings
+again, and under sustained contention the row dead-letters after its last
+attempt, although its labels and vectors are already durable. Version 0.22.18
+showed this: 52 of 921 label rows dead-lettered on one conversation ingest,
+and 228 of 2,667 on a batch of notes.
+
 Real PostgreSQL acceptance covers concurrent provider entry for disjoint facts
 in one project, one paid embedding for an overlap, stable lock ordering,
 failure cleanup, unchanged generation/reuse behavior and rejection of stale
@@ -909,6 +924,9 @@ Expected failures are:
   ready;
 - extension/index unavailable: readiness fails for that channel;
 - stale/missing derived row: recall decreases and repair is scheduled;
+- entity-profile refresh contention after fact projection: the profile stays
+  fail-closed, so entity recall decreases until a later evidence mutation
+  refreshes it. The label stage still completes (§7.1);
 - stale extra derived row: authority confirmation in the ranked-read context rejects it;
 - PostgreSQL unavailable: P1 and authority are unavailable together and recover
   through one database procedure.

@@ -39,6 +39,7 @@ from rememberstack.spine.fact_catalog import FactCatalog
 from rememberstack.spine.provider_cost import has_chargeable_projection
 from rememberstack.spine.provider_cost import operator_provider_work
 from rememberstack.workers.base import HandlerOutcome
+from rememberstack.workers.base import run_profile_refresh
 
 P1_EMBED_CLAIMS_VERSION: Final = "p1-embed-claims-2026.07"
 """The claim-embed stage's component version (the model rides settings)."""
@@ -153,7 +154,10 @@ class LabelFactsHandler:
 
     Phase L stamps each relation label immediately (CPU, resumable). Phase E
     embeds labeled relations and observations in batches. PostgreSQL vector
-    attestation is the durable checkpoint written by the index adapter.
+    attestation is the durable checkpoint written by the index adapter. The
+    entity-profile refresh that follows treats contention as E3 does
+    (:func:`run_profile_refresh`): the profile stays fail-closed and the stage
+    completes.
     """
 
     def __init__(
@@ -274,18 +278,23 @@ class LabelFactsHandler:
                             meter=meter,
                             call_offset=batch_start,
                         )
-        if self._profile_refresher is not None:
+        refresher = self._profile_refresher
+        if refresher is not None:
             if doc_id is not None:
                 relation_ids, observation_ids = self._facts.document_fact_ids(
                     deployment_id=work.deployment_id, doc_id=doc_id
                 )
+            profile_call_key = f"profile:application:{work.target_id}"
             with operator_provider_work():
-                self._profile_refresher.refresh_for_facts(
-                    deployment_id=work.deployment_id,
-                    relation_ids=relation_ids,
-                    observation_ids=observation_ids,
-                    meter=meter,
-                    call_key=f"profile:application:{work.target_id}",
+                run_profile_refresh(
+                    action=lambda: refresher.refresh_for_facts(
+                        deployment_id=work.deployment_id,
+                        relation_ids=relation_ids,
+                        observation_ids=observation_ids,
+                        meter=meter,
+                        call_key=profile_call_key,
+                    ),
+                    call_key=profile_call_key,
                 )
         return HandlerOutcome()
 
