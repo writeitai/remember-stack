@@ -88,17 +88,20 @@ curl -fsS "https://remember.dev/app/api/v1/orgs/$ORG_ID/projects" \
 
 The response identifies the new project. Use its ID as `PROJECT_ID` below.
 
-## Check the deployment
+## Request setup and check the deployment
 
-Ask an organisation owner to open the project under **Projects** and
-request setup. The owner can add Credits under **Billing** if needed.
-Use `show` to check the deployment as it comes online.
+Wallet-funded setup requires an owner credential that covers the Project and
+has the **Create Projects** agent permission. The organisation owner can
+add Credits under **Billing** if needed. Set `SETUP_KEY` to a new UUID and
+keep it to retry this setup request. The setup receipt contains a request ID
+and deployment ID. Check Project detail until the deployment is active.
 
 <ClientTabs>
 
 <ClientTab client="cli">
 
 ```bash
+remember projects provision "$PROJECT_ID" --idempotency-key "$SETUP_KEY"
 remember projects show "$PROJECT_ID"
 ```
 
@@ -107,6 +110,10 @@ remember projects show "$PROJECT_ID"
 <ClientTab client="python">
 
 ```python
+receipt = client.account.request_project_provisioning(
+    project_id="PROJECT_ID", idempotency_key="SETUP_KEY"
+)
+print(receipt)
 print(client.account.get_project(project_id="PROJECT_ID"))
 ```
 
@@ -115,6 +122,11 @@ print(client.account.get_project(project_id="PROJECT_ID"))
 <ClientTab client="typescript">
 
 ```typescript
+const receipt = await client.account.requestProjectProvisioning({
+  projectId: 'PROJECT_ID',
+  idempotencyKey: 'SETUP_KEY',
+});
+console.log(receipt);
 console.log(await client.account.getProject({ projectId: 'PROJECT_ID' }));
 ```
 
@@ -123,6 +135,9 @@ console.log(await client.account.getProject({ projectId: 'PROJECT_ID' }));
 <ClientTab client="curl">
 
 ```bash
+curl -fsS -X POST "https://remember.dev/app/api/v1/orgs/$ORG_ID/projects/$PROJECT_ID/provision" \\
+  -H "Authorization: Bearer $REMEMBER_API_KEY" \\
+  -H "Idempotency-Key: $SETUP_KEY"
 curl -fsS "https://remember.dev/app/api/v1/orgs/$ORG_ID/projects/$PROJECT_ID" \
   -H "Authorization: Bearer $REMEMBER_API_KEY"
 ```

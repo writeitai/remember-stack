@@ -132,6 +132,7 @@ takes a user ID or email.
 | `POST` | `/v1/orgs/{org_id}/projects` | session owner, owner key `account:manage` | Create a project. Body `name` (≤100) and optional `monthly_subcap_credits` (decimal string ≥0 or `null`) |
 | `GET` | `/v1/orgs/{org_id}/projects/{project_id}` | session member, key `account:read` | One project, with its deployment, member count and monthly sub-cap |
 | `PATCH` | `/v1/orgs/{org_id}/projects/{project_id}` | session owner | Rename. Body `name` (1–100). The slug does not change |
+| `POST` | `/v1/orgs/{org_id}/projects/{project_id}/provision` | session owner, covered owner key `account:manage` | Request wallet-funded setup. A `202` response contains `request_id` and `deployment_id` |
 | `POST` | `/v1/orgs/{org_id}/projects/{project_id}/archive` | session owner | Archive a project with no deployment or setup in progress |
 | `POST` | `/v1/orgs/{org_id}/projects/{project_id}/members` | session owner | Assign a member. Body `user_id` |
 | `DELETE` | `/v1/orgs/{org_id}/projects/{project_id}/members/{membership_id}` | session owner | Revoke an assignment |
@@ -159,14 +160,20 @@ depends on the balance and caps. If the API returns `409` with
 `quote_changed`, `quote_superseded`, or `quote_expired`, read the current
 quotes again before accepting a new one.
 
-For project creation, use `Idempotency-Key` (1–160 characters) and reuse it
-for a retry of the same request. An organisation owner can separately fund
-the Credits wallet and request the project's deployment in the console.
-Project creation returns `409` when the organisation's Project slots are full.
+Project creation returns `200` with Project metadata under `project`.
+It returns `409` when the organisation's Project slots are full. Session
+clients send `X-Remember-Project-Contract: metadata-v1` when creating a
+Project.
+
+Use a separate `Idempotency-Key` (1–160 characters) for creation and the
+bodyless setup request. Reuse the original key when retrying either request.
+If setup returns `402`, ask an owner to add Credits under **Billing**. After
+setup is accepted, check Project detail for deployment readiness.
 
 Owners can control project creation and spend cap changes in
 **Settings → Agent permissions**. A key creating a project with a cap
-needs both switches enabled. See the [project setup guide](/docs/cloud/setup-project-from-agent).
+needs both switches enabled. Setup also requires the Create Projects switch.
+See the [project setup guide](/docs/cloud/setup-project-from-agent).
 
 ## Deployments
 

@@ -65,7 +65,7 @@ For remember.dev:
 | | [`logout`](#remember-logout) | Revoke the stored key and delete the credential file. |
 | | [`whoami`](#remember-whoami) | Show the stored key's projects, permissions and expiry. |
 | | [`switch`](#remember-switch) | Choose the default project for the stored key. |
-| | [`projects`](#remember-projects) | List and create Projects, set spending caps and review processing quotes. |
+| | [`projects`](#remember-projects) | Create and set up Projects, set spending caps and review processing quotes. |
 | | [`keys`](#remember-keys) | List, create and revoke API keys. |
 | | [`organisation`](#remember-organisation) | Show the organisation bound to your key. |
 | | [`billing`](#remember-billing) | Read the balance, credit grants, ledger, statements and purchase options. |
@@ -974,6 +974,7 @@ does not cover the project.
 | `remember projects show PROJECT_ID` | One project's details, including its monthly cap and deployment. |
 | `remember projects create --json --name NAME [--monthly-cap CREDITS] [--idempotency-key KEY]` | The new project under `project`. Omit the cap for no project limit. |
 | `remember projects set-cap PROJECT_ID (--monthly-cap CREDITS \| --clear)` | The project with its new cap or with the cap cleared. |
+| `remember projects provision PROJECT_ID [--idempotency-key KEY]` | Request wallet-funded setup. Returns `request_id` and `deployment_id`. |
 | `remember projects quotes PROJECT_ID` | Open processing quotes with their maximum charges, digests and frozen cost-plus terms when available. |
 | `remember projects quotes PROJECT_ID --quote-id QUOTE_ID` | Fetch the frozen terms for the pending quote named by one upload's polling response. |
 | `remember projects continue-quote PROJECT_ID QUOTE_ID --quote-digest DIGEST` | Accept the quoted terms. Processing starts when Credits and caps allow. |
@@ -982,9 +983,11 @@ Use `account:read` for `list` and `show`. Writes require an organisation
 owner's key with `account:manage`. The key must cover an existing project
 to change its cap. Pass credit amounts as decimals such as `25.00`.
 
-Use the same `--idempotency-key` to retry the same create request. Each
-invocation without it generates a fresh key. Fund the organisation's wallet
-under **Billing**. An owner requests deployment separately under **Projects**.
+Create returns Project metadata. Fund the organisation's wallet under
+**Billing**, then run `provision` with an owner key that covers the Project.
+Use a different `--idempotency-key` for each operation and reuse it when
+retrying that operation. Each invocation without a key generates one.
+Check the deployment with `projects show`.
 
 An organisation owner controls project creation and cap changes in
 **Settings → Agent permissions**. Creating with a cap requires both
