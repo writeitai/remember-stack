@@ -764,7 +764,11 @@ def test_t4_is_one_jev_choice_over_candidates_with_evidence(
 @pytest.mark.parametrize(
     ("script", "basis", "confidence"),
     (
-        (_answer("C1", probability=0.6), "t4_unsure", 0.6),
+        (
+            _answer("C1", probability=T4_MATCH_ACCEPT - 0.05),
+            "t4_unsure",
+            T4_MATCH_ACCEPT - 0.05,
+        ),
         (_answer("NEW"), "t4_new", 0.95),
         (_answer("UNSURE"), "t4_unsure", 0.95),
     ),
@@ -796,6 +800,32 @@ def test_every_answer_but_a_confident_match_mints_without_cannot_link(
     assert decision["method"] == "T4_small"
     assert float(decision["confidence"]) == pytest.approx(confidence)
     assert _count(database_engine, "resolution_exclusions") == 0
+
+
+def test_a_candidate_exactly_at_the_bar_matches(database_engine: Engine) -> None:
+    """``probabilities[choice] >= t4_match_accept`` commits the match (§3.2)."""
+    provider = FakeModelProvider()
+    existing = _seed_profiled_entity(
+        engine=database_engine,
+        provider=provider,
+        name="John Smith",
+        statement="John Smith is the retired father in Bristol.",
+    )
+    resolver = _resolver(
+        engine=database_engine,
+        provider=provider,
+        systemone=_jev(_answer("C1", probability=T4_MATCH_ACCEPT)),
+    )
+    matched = _resolve(
+        resolver,
+        database_engine,
+        "John Smith",
+        claim_text="John Smith, retired, still lives in Bristol.",
+    )
+    assert matched.entity_id == existing and not matched.created
+    decision = _decisions(database_engine)[-1]
+    assert decision["features"]["recognition_basis"] == "t4_match"
+    assert float(decision["confidence"]) == pytest.approx(T4_MATCH_ACCEPT)
 
 
 def test_sole_profiled_candidate_can_t3_accept(database_engine: Engine) -> None:
@@ -1027,27 +1057,30 @@ def test_jev_failures_are_classified_and_never_mint(
     assert _count(database_engine, "resolution_decisions") == 0
 
 
-@pytest.mark.parametrize("rejected_tariff", [False, True])
+@pytest.mark.parametrize("case", ["incomplete_usage", "no_request_id", "rejected"])
 def test_an_unaccountable_managed_jev_error_is_terminal(
-    database_engine: Engine, monkeypatch: pytest.MonkeyPatch, rejected_tariff: bool
+    database_engine: Engine, monkeypatch: pytest.MonkeyPatch, case: str
 ) -> None:
     """A managed Jev 503 whose cost cannot be recorded, through the primary
-    client: incomplete usage, or cost evidence the custody slot refuses. The
-    adapter wraps the accounting failure; recognition raises it, so the worker
-    ends the item instead of paying for the same recognition again."""
+    client: incomplete usage, usage without a native request id, or cost
+    evidence the custody slot refuses. The adapter wraps the accounting
+    failure; recognition raises it, so the worker ends the item instead of
+    paying for the same recognition again."""
     from rememberstack.adapters.typesafe import TypeSafeSettings
     from rememberstack.adapters.typesafe import TypeSafeSystemOneClient
 
     call = Mock()
-    if rejected_tariff:
-        call.record.side_effect = ProviderCostEvidenceRejected("wrong serving model")
-        body = b'{"model":"jev-1.14","usage":{"input_tokens":30}}'
-    else:
+    headers = {}
+    body = b'{"model":"jev-1.14.0","usage":{"input_tokens":30}}'
+    if case == "incomplete_usage":
         body = b'{"usage":{"input_tokens":30,"input_tokens":3}}'
+    elif case == "rejected":
+        headers = {"x-request-id": "jev-503"}
+        call.record.side_effect = ProviderCostEvidenceRejected("wrong serving model")
     monkeypatch.setattr(
         "rememberstack.adapters.typesafe.issue_provider_call", Mock(return_value=call)
     )
-    respond = Mock(return_value=httpx.Response(503, content=body))
+    respond = Mock(return_value=httpx.Response(503, content=body, headers=headers))
     provider = FakeModelProvider()
     _seed_profiled_entity(
         engine=database_engine,
@@ -1062,12 +1095,16 @@ def test_an_unaccountable_managed_jev_error_is_terminal(
     try:
         resolver = _resolver(engine=database_engine, provider=provider, systemone=jev)
         with pytest.raises(
-            ProviderCostEvidenceRejected if rejected_tariff else ProviderAccountingError
+            ProviderCostEvidenceRejected
+            if case == "rejected"
+            else ProviderAccountingError
         ) as error:
             _resolve(resolver, database_engine, "Jan Novak")
     finally:
         jev.close()
     respond.assert_called_once()  # never retried within the call either
+    if case == "rejected":
+        call.record.assert_called_once()
     # the worker's terminal classes (workers/base.py _fail_claimed)
     assert isinstance(error.value, (NonRetryableHandlerError, ProviderAccountingError))
     chain: list[BaseException] = []
@@ -1886,7 +1923,7 @@ def test_resolver_version_definitions_are_immutable(database_engine: Engine) -> 
     assert thresholds["t4_match_accept"] == T4_MATCH_ACCEPT
     for changed in (
         config.model_copy(
-            update={"thresholds": ResolutionThresholds(t4_match_accept=0.5)}
+            update={"thresholds": ResolutionThresholds(t4_match_accept=0.99)}
         ),
         config.model_copy(update={"t4_release": "jev-1.15"}),
     ):
@@ -2542,18 +2579,40 @@ def test_rule_two_joins_exclusions_by_endpoint(database_engine: Engine) -> None:
         assert (
             connection.execute(_EXPLICITLY_SEPARATED, parameters).scalar_one() is False
         )
-        plan = connection.execute(
-            text("EXPLAIN (ANALYZE, FORMAT JSON) " + _EXPLICITLY_SEPARATED.text),
-            parameters,
-        ).scalar_one()[0]["Plan"]
-    widest = 0
-    stack = [plan]
-    while stack:
-        node = stack.pop()
-        if node["Node Type"] in ("Nested Loop", "Hash Join", "Merge Join"):
-            widest = max(widest, node["Actual Rows"] * node["Actual Loops"])
-        stack.extend(node.get("Plans", ()))
-    assert widest < 36  # 6 x 6 member pairs would be the product
+
+        def widest_join(sql: str) -> float:
+            """The most member pairs any join formed, emitted or filtered out."""
+            plan = connection.execute(
+                text("EXPLAIN (ANALYZE, FORMAT JSON) " + sql), parameters
+            ).scalar_one()[0]["Plan"]
+            widest = 0.0
+            stack = [plan]
+            while stack:
+                node = stack.pop()
+                if node["Node Type"] in ("Nested Loop", "Hash Join", "Merge Join"):
+                    formed = node["Actual Rows"] + node.get(
+                        "Rows Removed by Join Filter", 0
+                    )
+                    widest = max(widest, formed * node["Actual Loops"])
+                stack.extend(node.get("Plans", ()))
+            return widest
+
+        members = _EXPLICITLY_SEPARATED.text[
+            : _EXPLICITLY_SEPARATED.text.index("SELECT EXISTS")
+        ]
+        pairwise = members + (  # the earlier least/greatest form, as a control
+            "SELECT EXISTS (SELECT 1 FROM members anchored_member"
+            " JOIN members other_member ON other_member.root_id <> :anchored"
+            " JOIN resolution_exclusions x ON x.deployment_id = :deployment_id"
+            " AND x.entity_id_low = least(anchored_member.entity_id,"
+            " other_member.entity_id)"
+            " AND x.entity_id_high = greatest(anchored_member.entity_id,"
+            " other_member.entity_id)"
+            " WHERE anchored_member.root_id = :anchored"
+            " AND x.basis = 'human' AND x.is_effective)"
+        )
+        assert widest_join(pairwise) >= 36  # the measurement sees the product
+        assert widest_join(_EXPLICITLY_SEPARATED.text) < 36
 
 
 def test_verifiers_refuse_a_row_under_another_lemma(database_engine: Engine) -> None:

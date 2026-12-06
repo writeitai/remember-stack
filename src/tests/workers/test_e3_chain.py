@@ -31,6 +31,7 @@ from rememberstack.model import ProcessingLane
 from rememberstack.model import ReadinessRequirements
 from rememberstack.model import ResolverConfig
 from rememberstack.model import RunResultOutcome
+from rememberstack.ports.systemone import SystemOnePort
 from rememberstack.spine import CascadeResolver
 from rememberstack.spine import ChunkCatalog
 from rememberstack.spine import ClaimCatalog
@@ -192,7 +193,7 @@ class _E3Rig:
     """The composed walking-skeleton chain through normalization."""
 
     def __init__(
-        self, *, engine: Engine, root: Path, systemone: RecordingSystemOne | None = None
+        self, *, engine: Engine, root: Path, systemone: SystemOnePort | None = None
     ) -> None:
         """Compose E0 + E1 + E2 + E3 with canned payloads."""
         self.engine = engine
@@ -861,6 +862,78 @@ def test_resumed_normalization_keeps_its_committed_recognitions(
     assert len(recognized()) == 3
     assert len(jev.calls) == 4  # only the failed reference was asked again
     assert len(rig.provider.generated_prompts) == normalized_once  # no re-normalize
+
+
+@pytest.mark.parametrize("case", ["no_request_id", "rejected"])
+def test_an_unaccountable_recognition_failure_is_dead_lettered(
+    database_engine: Engine, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, case: str
+) -> None:
+    """A managed Jev 503 whose cost cannot be recorded (no native request id,
+    or cost evidence the custody slot refuses) reaches the worker through the
+    primary client as a terminal accounting failure: the item is dead-lettered,
+    never retried, so the possibly billed call is not paid for twice."""
+    from unittest.mock import Mock
+
+    import httpx
+
+    from rememberstack.adapters.typesafe import TypeSafeSettings
+    from rememberstack.adapters.typesafe import TypeSafeSystemOneClient
+    from rememberstack.model.provider_cost import ProviderCostEvidenceRejected
+
+    call = Mock()
+    headers: dict[str, str] = {}
+    if case == "rejected":
+        headers = {"x-request-id": "jev-503"}
+        call.record.side_effect = ProviderCostEvidenceRejected("wrong serving model")
+    monkeypatch.setattr(
+        "rememberstack.adapters.typesafe.issue_provider_call", Mock(return_value=call)
+    )
+    respond = Mock(
+        return_value=httpx.Response(
+            503,
+            json={"model": "jev-1.14.0", "usage": {"input_tokens": 30}},
+            headers=headers,
+        )
+    )
+    jev = TypeSafeSystemOneClient(
+        settings=TypeSafeSettings(route="typesafe", api_key="test-key"),
+        client=httpx.Client(transport=httpx.MockTransport(respond)),
+    )
+    try:
+        rig = _E3Rig(engine=database_engine, root=tmp_path, systemone=jev)
+        _seed_profiled_entity(
+            engine=database_engine,
+            name="Alice Novak",
+            statement="Alice Novak leads the platform team.",
+        )
+        rig.ingestor.ingest(
+            deployment_id=_DEPLOYMENT_ID,
+            upload=DocumentUpload(
+                filename="staffing.md",
+                mime="text/markdown",
+                content=_SOURCE.encode("utf-8"),
+            ),
+        )
+        rig.run_chain(through=PipelineStage.GROUND_CLAIMS)
+        outcome = rig.worker.run_one(
+            deployment_id=_DEPLOYMENT_ID,
+            stage=PipelineStage.NORMALIZE_RELATIONS,
+            lane=ProcessingLane.STEADY,
+        ).outcome
+    finally:
+        jev.close()
+    assert outcome is RunResultOutcome.DEAD_LETTERED
+    respond.assert_called_once()
+    with database_engine.connect() as connection:
+        statuses = connection.execute(
+            text(
+                "SELECT status, count(*) FROM processing_state"
+                " WHERE stage = 'normalize_relations' GROUP BY status"
+            )
+        ).all()
+    # the claimed item is dead-lettered; none waits to retry
+    assert dict(statuses).get("dead_letter") == 1
+    assert "failed" not in dict(statuses)
 
 
 def test_works_for_persists_without_a_type_gate(rig: _E3Rig) -> None:

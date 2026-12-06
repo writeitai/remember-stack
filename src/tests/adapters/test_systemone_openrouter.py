@@ -248,6 +248,36 @@ def test_direct_jev_keeps_tariff_usage_on_a_nonretryable_error(
     )
 
 
+@pytest.mark.parametrize("status", [422, 503])
+def test_a_managed_jev_failure_without_a_native_id_is_unaccountable(
+    monkeypatch: pytest.MonkeyPatch, status: int
+) -> None:
+    """A managed error response that carries usage but no request id cannot
+    resolve its cost slot: the adapter raises it from an accounting failure,
+    so no caller repeats a possibly billed call as an outage."""
+    call = Mock()
+    monkeypatch.setattr(
+        "rememberstack.adapters.typesafe.issue_provider_call", Mock(return_value=call)
+    )
+    respond = Mock(
+        return_value=httpx.Response(
+            status, json={"model": "jev-1.14.0", "usage": {"input_tokens": 30}}
+        )
+    )
+    provider = TypeSafeSystemOneClient(
+        settings=TypeSafeSettings(route="typesafe", api_key="test-key")
+    )
+    provider.close()
+    with httpx.Client(transport=httpx.MockTransport(respond)) as client:
+        provider._client = client
+        with pytest.raises(TypeSafeProviderError) as failure:
+            provider.evaluate(state={}, questions={})
+    respond.assert_called_once()
+    assert failure.value.status_code == status
+    assert isinstance(failure.value.__cause__, ProviderAccountingError)
+    call.record.assert_not_called()
+
+
 @pytest.mark.parametrize("route", ["openrouter", "typesafe"])
 def test_managed_jev_ambiguous_completion_does_not_retry(
     monkeypatch: pytest.MonkeyPatch, route: Literal["openrouter", "typesafe"]

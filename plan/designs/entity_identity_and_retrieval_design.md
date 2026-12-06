@@ -458,7 +458,10 @@ is stopped, in this order:
 2. The previous release's workers keep running until the work ledger
    (`processing_state`) holds no pending, running or retrying item of any
    kind, so in-flight extraction finishes and the normalize work it enqueues
-   completes on the previous release too.
+   completes on the previous release too. The one exception is the pending
+   corpus verification (`reconcile_corpus`): each verification books the next
+   cadence slot before it completes, so one is always pending. It takes no
+   part in recognition and carries over to the new release.
 3. Every dead-lettered normalize item is replayed on the previous release
    (the existing dead-letter replay) and drained as in step 2. An item that
    still fails is repaired at its cause and replayed again; the cutover does

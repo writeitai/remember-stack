@@ -58,7 +58,9 @@ hosted deployment):
 1. Stop every producer: stop the API, run no CLI ingestion or lifecycle
    command, and schedule no new reconciliation or convergence run.
 2. Let the previous release's workers drain the whole work ledger until
-   `processing_state` has no pending, running or retrying item of any kind.
+   `processing_state` has no pending, running or retrying item of any kind,
+   except the pending corpus verification (`reconcile_corpus`), which books
+   its next slot before it completes and carries over.
 3. Replay every dead-lettered normalize item on the previous release and drain
    again; an item that still fails is repaired and replayed. The cutover does
    not start while any normalize item is dead-lettered.

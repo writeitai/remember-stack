@@ -107,6 +107,8 @@ _DEPLOYMENT_ID = UUID("e5000000-0000-0000-0000-000000000001")
 _PARAMS = ChunkerParams(token_budget=400)
 _FACT_SENTENCE = "Alice Novak works for Acme."
 _FILLER_SENTENCE = "The office plants are thriving this month."
+_ANCHOR_SENTENCE = "Alice Novak leads the Acme platform team."
+"""Profile evidence for both names in a lineage of its own (D167)."""
 _STAGES = (
     PipelineStage.CONVERT,
     PipelineStage.STRUCTURE,
@@ -168,6 +170,17 @@ def _canned(prompt: str, type_name: str) -> dict[str, object]:
                     "entailment_self_verdict": True,
                 }
             ]
+        }
+    if type_name == "NormalizationResponse" and _ANCHOR_SENTENCE in prompt:
+        return {
+            "relations": [],
+            "observations": [
+                {"subject": {"name": "Alice Novak"}, "statement": _ANCHOR_SENTENCE},
+                {
+                    "subject": {"name": "Acme"},
+                    "statement": "Acme has a platform team led by Alice Novak.",
+                },
+            ],
         }
     if type_name == "NormalizationResponse":
         if _FACT_SENTENCE in prompt:
@@ -626,6 +639,7 @@ def test_intra_cycle_move_is_a_support_swap_never_a_retract(rig: _LifecycleRig) 
     """The §5 barrier: within one sync cycle a section moves from document A
     to document B. At finalization the fact stands on B's support — no
     closure, no retract-then-reassert flicker, no adjudication."""
+    _anchor_identities(rig)
     cycle_1 = rig.sync.open_cycle(
         deployment_id=_DEPLOYMENT_ID, source_kind="watched_directory"
     )
@@ -670,6 +684,22 @@ def test_intra_cycle_move_is_a_support_swap_never_a_retract(rig: _LifecycleRig) 
         )
         is not None
     )
+
+
+def _anchor_identities(rig: _LifecycleRig) -> None:
+    """D167 §3.1: a name alone never matches across documents, so the moved
+    fact keeps its entities only if they carry profile evidence that the move
+    leaves standing. An upload outside the watched source gives Alice Novak
+    and Acme that evidence; each later mention is recognized by one Jev call."""
+    rig.ingestor.ingest(
+        deployment_id=_DEPLOYMENT_ID,
+        upload=DocumentUpload(
+            filename="anchor.md",
+            mime="text/markdown",
+            content=f"{_ANCHOR_SENTENCE}\n".encode(),
+        ),
+    )
+    rig.drain()
 
 
 def _swap_b_to_c_with_c_queued(rig: _LifecycleRig) -> UUID:
@@ -718,6 +748,7 @@ def test_a_settled_archive_leaves_a_later_support_swap_to_its_cycle(
     cycle the fact moves from B to C; B's reconcile has dropped its support
     while C's version is still queued. Neither A's settled archive nor a
     repeated archive of A closes the fact: the swap is the cycle's."""
+    _anchor_identities(rig)
     archived = rig.observe(source_ref="archived.md", content=f"{_FACT_SENTENCE}\n")
     _supported_by_b(rig)
     _archive(rig, archived.doc_id)
@@ -736,6 +767,7 @@ def test_late_evidence_from_an_archived_document_leaves_a_swap_to_its_cycle(
     """A's fact work was still queued when A was archived; it links A's
     retired claim to the fact B supports. B's later swap to C stays the
     cycle's: A's late link does not make the fact A's to close."""
+    _anchor_identities(rig)
     _supported_by_b(rig)
     archived = rig.observe(source_ref="late.md", content=f"{_FACT_SENTENCE}\n")
     _drain_only(rig, _STAGES[:6])  # through extraction and grounding only
@@ -752,6 +784,7 @@ def test_an_idle_source_archive_settles_at_its_cycle_and_not_later(
     """A source archive with no claim work left (its fact claim already
     superseded) is settled once its cycle finalizes; a later swap of the
     fact's other support is not its first cascade."""
+    _anchor_identities(rig)
     _supported_by_b(rig)
     added: IngestedVersion | None = None
     for content in (f"{_FACT_SENTENCE}\n", f"{_FILLER_SENTENCE}\n"):
@@ -902,12 +935,14 @@ def test_delete_version_repoints_and_scopes_the_cascade(rig: _LifecycleRig) -> N
         )
         is not None
     )
+    # D167 §3.1.2: the removal rebuilt the lineage's bindings from v1, the
+    # live testimony, in its own transaction: v1's two names stay bound
     assert (
         rig.scalar(
             "SELECT count(*) FROM document_entity_bindings WHERE doc_id = :d",
             d=first.doc_id,
         )
-        == 0
+        == 2
     )
 
 

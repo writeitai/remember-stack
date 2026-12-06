@@ -175,6 +175,17 @@ def _route(prompt: str, type_name: str) -> dict[str, object]:
                 }
             ]
         }
+    if type_name == "NormalizationResponse" and _ANCHOR_SENTENCE in prompt:
+        return {
+            "relations": [],
+            "observations": [
+                {"subject": {"name": "Alice Novak"}, "statement": _ANCHOR_SENTENCE},
+                {
+                    "subject": {"name": "Acme"},
+                    "statement": "Acme has a platform team led by Alice Novak.",
+                },
+            ],
+        }
     if type_name == "NormalizationResponse":
         return {
             "relations": [
@@ -300,6 +311,7 @@ class _LayerRig:
                 type_name == "NormalizationResponse"
                 and self.fact_sentence is not None
                 and self.fact_sentence not in prompt
+                and _ANCHOR_SENTENCE not in prompt
             ):
                 return {"relations": [], "observations": []}
             return _route(prompt, type_name)
@@ -2728,6 +2740,8 @@ def test_setup_does_not_sweep_the_gaps_of_disabled_layers(
 # --- D143 review r2 F1: connector cycles and deferred layer entry -----------
 
 _FACT_SENTENCE = "Alice Novak works for Acme."
+_ANCHOR_SENTENCE = "Alice Novak leads the Acme platform team."
+"""Profile evidence for both names in a lineage of its own (D167)."""
 _FILLER_SENTENCE = "The office plants are thriving this month."
 
 
@@ -2975,6 +2989,22 @@ def test_a_deferred_claims_boundary_holds_its_cycle(rig: _LayerRig) -> None:
     assert _cycle(rig, cycle_id=cycle)["layers_reopened_at"] is None
 
 
+def _anchor_identities(rig: _LayerRig) -> None:
+    """D167 §3.1: a name alone never matches across documents, so the moved
+    fact keeps its entities only if they carry profile evidence that the move
+    leaves standing. An upload outside the watched source gives Alice Novak
+    and Acme that evidence; each later mention is recognized by one Jev call."""
+    rig.ingestor.ingest(
+        deployment_id=_DEPLOYMENT_ID,
+        upload=DocumentUpload(
+            filename="anchor.md",
+            mime="text/markdown",
+            content=f"{_ANCHOR_SENTENCE}\n".encode(),
+        ),
+    )
+    rig.drain()
+
+
 def _cross_lineage_move(
     rig: _LayerRig, *, initially_configured: bool = True
 ) -> tuple[UUID, IngestedVersion, IngestedVersion]:
@@ -2988,6 +3018,7 @@ def _cross_lineage_move(
     rig.fact_sentence = _FACT_SENTENCE
     if initially_configured:
         rig.configure_all_on()
+    _anchor_identities(rig)
     c0 = _open_cycle(rig)
     for source_ref, sentence in (
         ("notes/move-a.md", _FACT_SENTENCE),
