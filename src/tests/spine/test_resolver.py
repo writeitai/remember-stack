@@ -88,6 +88,9 @@ _CHUNKS: dict[UUID, UUID] = {}
 
 Script = Callable[[Mapping[str, Any]], ScriptedAnswer]
 
+_SERVED = "typesafe/jev-1.14.0"
+"""What the direct route records for the requested ``jev-1.14.0``."""
+
 
 def _match_first(state: Mapping[str, Any]) -> ScriptedAnswer:
     """Confidently choose the first selectable candidate."""
@@ -826,6 +829,67 @@ def test_a_candidate_exactly_at_the_bar_matches(database_engine: Engine) -> None
     decision = _decisions(database_engine)[-1]
     assert decision["features"]["recognition_basis"] == "t4_match"
     assert float(decision["confidence"]) == pytest.approx(T4_MATCH_ACCEPT)
+
+
+def test_judge_pair_scores_t3_as_production_does_on_a_current_vector(
+    database_engine: Engine,
+) -> None:
+    """judge_pair embeds a golden pair's candidate profile afresh; production
+    scores the stored vector only when its generation and input hash are
+    current. On a current vector both give one score and one route. A stale
+    vector withholds T3 in production alone: the pair judge holds no stored
+    vector and models the current one (a residual stated in benchmarks/d167.md).
+    """
+    provider = FakeModelProvider()
+    name = "James Bell"
+    statement = "James Bell leads the Prague engineering office."
+    claim_text = "James Bell leads engineering from Prague."
+    james = _seed_profiled_entity(
+        engine=database_engine, provider=provider, name=name, statement=statement
+    )
+    resolver = _resolver(
+        engine=database_engine,
+        provider=provider,
+        thresholds=ResolutionThresholds(t3_accept=-1.0, t3_reject=-1.0),
+    )
+    judged = resolver.judge_pair(
+        surface_a=name,
+        surface_b=name,
+        context_a=statement,
+        context_b=claim_text,
+        system_one=RecordingSystemOne(script=_first_token_jev, served_model=_SERVED),
+        t4_model="jev-1.14.0",
+    )
+    assert judged.tier == "T3" and judged.t3_score is not None
+
+    def decide() -> tuple[str, dict[str, Any]]:
+        _resolve(
+            resolver,
+            database_engine,
+            name,
+            doc_id=_new_document(database_engine),
+            claim_text=claim_text,
+        )
+        decision = _decisions(database_engine)[-1]
+        return str(decision["method"]), dict(decision["features"])
+
+    method, features = decide()
+    assert method == "T3"
+    (scored,) = features["candidates"]
+    assert scored["entity_id"] == str(james) and scored["t3_gate"] == "scored"
+    assert scored["embedding_score"] == pytest.approx(judged.t3_score, abs=1e-6)
+
+    with database_engine.begin() as connection:
+        connection.execute(
+            text(
+                "UPDATE entities SET embedding_text_hash = 'stale'"
+                " WHERE entity_id = :entity_id"
+            ),
+            {"entity_id": james},
+        )
+    method, features = decide()
+    assert method != "T3"
+    assert features["candidates"][0]["t3_gate"] == "embedding_hash_mismatch"
 
 
 def test_sole_profiled_candidate_can_t3_accept(database_engine: Engine) -> None:
@@ -1638,7 +1702,8 @@ def _suite(
     return run_resolution_suite(
         engine=engine,
         resolver=resolver,
-        system_one=jev or RecordingSystemOne(script=_first_token_jev),
+        system_one=jev
+        or RecordingSystemOne(script=_first_token_jev, served_model=_SERVED),
         t4_model="jev-1.14.0",
         t4_match_accept=0.9,
         deployment_id=_DEPLOYMENT_ID,
@@ -1661,7 +1726,7 @@ def test_resolution_suite_records_curves_and_blocks_on_regression(
         ),
     )
     seed_synthetic_golden_pairs(engine=database_engine, deployment_id=_DEPLOYMENT_ID)
-    jev = RecordingSystemOne(script=_first_token_jev)
+    jev = RecordingSystemOne(script=_first_token_jev, served_model=_SERVED)
     report = _suite(engine=database_engine, resolver=resolver, jev=jev)
     assert report["passed"], report["curve"]
     assert report["t4_match_accept"] == 0.9
@@ -1690,8 +1755,9 @@ def test_resolution_suite_records_curves_and_blocks_on_regression(
         "t0_negative_canary_measured": True,
         "t0_false_merge_free": True,
         "numbered_false_merge_free": True,
+        "served_as_requested": True,
     }
-    assert report["served_models"] == ["typesafe/jev-test"]
+    assert report["served_models"] == [_SERVED]
 
     # Recall is reported, never gated: with only one of three positives
     # clearing the bar, recall is a third and the run still passes.
@@ -1708,7 +1774,7 @@ def test_resolution_suite_records_curves_and_blocks_on_regression(
     partial = _suite(
         engine=database_engine,
         resolver=resolver,
-        jev=RecordingSystemOne(script=partial_jev),
+        jev=RecordingSystemOne(script=partial_jev, served_model=_SERVED),
     )
     assert partial["curve"]["recall"] == pytest.approx(1 / 3)
     assert partial["curve"]["precision"] == 1.0
@@ -1800,6 +1866,18 @@ def test_resolution_suite_records_curves_and_blocks_on_regression(
     assert "tier_diagnostics" in str(notes)
     assert recorded.passed is True  # the partial-recall run above
     assert recorded.metrics["floors"] == {"precision": PRECISION_FLOOR}
+
+    # Answers from a build other than the requested t4_model never pass.
+    elsewhere = _suite(
+        engine=database_engine,
+        resolver=resolver,
+        jev=RecordingSystemOne(
+            script=_first_token_jev, served_model="typesafe/jev-1.15.0"
+        ),
+    )
+    assert elsewhere["curve"]["precision"] == 1.0
+    assert elsewhere["gate_guards"]["served_as_requested"] is False
+    assert not elsewhere["passed"]
 
     broken = _resolver(engine=database_engine, provider=FakeModelProvider())
     regression = _suite(

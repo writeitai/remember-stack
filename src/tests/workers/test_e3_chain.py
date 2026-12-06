@@ -925,15 +925,18 @@ def test_an_unaccountable_recognition_failure_is_dead_lettered(
     assert outcome is RunResultOutcome.DEAD_LETTERED
     respond.assert_called_once()
     with database_engine.connect() as connection:
-        statuses = connection.execute(
-            text(
-                "SELECT status, count(*) FROM processing_state"
-                " WHERE stage = 'normalize_relations' GROUP BY status"
+        statuses: dict[str, int] = {
+            str(status): int(count)
+            for status, count in connection.execute(
+                text(
+                    "SELECT status, count(*) FROM processing_state"
+                    " WHERE stage = 'normalize_relations' GROUP BY status"
+                )
             )
-        ).all()
+        }
     # the claimed item is dead-lettered; none waits to retry
-    assert dict(statuses).get("dead_letter") == 1
-    assert "failed" not in dict(statuses)
+    assert statuses.get("dead_letter") == 1
+    assert "failed" not in statuses
 
 
 def test_works_for_persists_without_a_type_gate(rig: _E3Rig) -> None:

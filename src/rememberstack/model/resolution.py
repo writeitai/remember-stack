@@ -22,7 +22,7 @@ _NonEmpty = Annotated[str, Field(min_length=1)]
 _Unit = Annotated[float, Field(ge=-1.0, le=1.0)]
 _Probability = Annotated[float, Field(ge=0.0, le=1.0)]
 
-T4_MATCH_ACCEPT: Final = 0.50
+T4_MATCH_ACCEPT: Final = 0.52
 """The calibrated T4 match bar (§3.4, ``benchmarks/d167.md``).
 
 Measured for Jev ``jev-1.14`` on recognition question

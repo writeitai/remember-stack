@@ -23,6 +23,7 @@ from sqlalchemy import JSON
 from sqlalchemy import text
 from sqlalchemy.engine import Engine
 
+from rememberstack.ports.systemone import jev_served_as_requested
 from rememberstack.ports.systemone import SystemOnePort
 from rememberstack.spine.entity_registry import normalized_lemma
 from rememberstack.spine.resolver import CascadeResolver
@@ -75,6 +76,7 @@ class ResolutionGateGuards(TypedDict):
     t0_negative_canary_measured: bool
     t0_false_merge_free: bool
     numbered_false_merge_free: bool
+    served_as_requested: bool
 
 
 class ResolutionSuiteReport(TypedDict):
@@ -227,8 +229,8 @@ def run_resolution_suite(
     Jev T4 call on ``t4_model`` through ``system_one``); a T4 answer matches
     when it chose the candidate with at least ``t4_match_accept``. Passing
     means the global precision floor holds, both label classes and a
-    same-lemma negative canary are measured, and the canary is never merged.
-    Recall is reported, not gated. Diagnostics preserve the expected blocking
+    same-lemma negative canary are measured, the canary is never merged, and
+    every T4 answer came from one build of ``t4_model``. Recall is reported, not gated. Diagnostics preserve the expected blocking
     stratum and actual deciding tier for every outcome, so a T0-reachable
     same-name pair can still blame a false merge on T3 or T4. The report
     lands on the resolver_versions row (notes) — the D22 record the exit
@@ -292,6 +294,8 @@ def run_resolution_suite(
         global_counts=global_counts,
         same_lemma_negative_counts=same_lemma_negative_counts,
         numbered_negative_counts=numbered_negative_counts,
+        served_models=served_models,
+        t4_model=t4_model,
     )
     # Undefined precision and absent label classes block the suite. The D95
     # T0 negative canary is also zero-tolerance: its false merges cannot be
@@ -394,9 +398,13 @@ def _gate_guards(
     global_counts: dict[str, int],
     same_lemma_negative_counts: dict[str, int],
     numbered_negative_counts: dict[str, int],
+    served_models: set[str],
+    t4_model: str,
 ) -> ResolutionGateGuards:
-    """Require both label classes, a measured, false-merge-free T0 canary, and
-    no false merge of numbered variants (identity design §8)."""
+    """Require both label classes, a measured, false-merge-free T0 canary, no
+    false merge of numbered variants (identity design §8), and every T4 answer
+    from one build of the requested ``t4_model`` (§3.4: the curve belongs to
+    the served model)."""
     return {
         "positive_labels_measured": global_counts["tp"] + global_counts["fn"] > 0,
         "negative_labels_measured": global_counts["tn"] + global_counts["fp"] > 0,
@@ -405,6 +413,11 @@ def _gate_guards(
         ),
         "t0_false_merge_free": same_lemma_negative_counts["fp"] == 0,
         "numbered_false_merge_free": numbered_negative_counts["fp"] == 0,
+        "served_as_requested": len(served_models) <= 1
+        and all(
+            jev_served_as_requested(served_model=served, wire_model=t4_model)
+            for served in served_models
+        ),
     }
 
 
