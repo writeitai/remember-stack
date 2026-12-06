@@ -7,6 +7,8 @@ currency flip). Proven against real PostgreSQL and a local-FS object store.
 
 from collections.abc import Callable
 from collections.abc import Iterator
+from datetime import datetime
+from datetime import UTC
 from decimal import Decimal
 import hashlib
 import json
@@ -43,6 +45,9 @@ from rememberstack.model import DeploymentBootstrapInput
 from rememberstack.model import DerivationRange
 from rememberstack.model import DerivedAsset
 from rememberstack.model import DocumentUpload
+from rememberstack.model import EffectivePeriodConflictError
+from rememberstack.model import EffectiveTimeNotSupportedError
+from rememberstack.model import IngestedVersion
 from rememberstack.model import ManifestComponent
 from rememberstack.model import ObjectKey
 from rememberstack.model import ObjectStoreUnavailableError
@@ -59,6 +64,7 @@ from rememberstack.model import SkeletonStats
 from rememberstack.model import SnappedSection
 from rememberstack.model import SourceMapEntry
 from rememberstack.model import StructureRouteTag
+from rememberstack.model import VersionKeyConflictError
 from rememberstack.spine import ChunkCatalog
 from rememberstack.spine import DeploymentBootstrapper
 from rememberstack.spine import DocumentCatalog
@@ -77,6 +83,8 @@ from rememberstack.workers import SummarySettings
 from rememberstack.workers import UploadIngestor
 from rememberstack.workers import Worker
 from tests.database_reset import reset_database
+from tests.discards import discard_items
+from tests.discards import run_discards
 
 _ROOT = Path(__file__).resolve().parents[3]
 _DEPLOYMENT_ID = UUID("60000000-0000-0000-0000-000000000001")
@@ -2308,13 +2316,14 @@ def test_upload_ingestor_retry_after_write_bytes_unavailable(
     assert raw.read_bytes(key=landed_keys[0]) == body
 
 
-def test_upload_ingestor_retry_after_post_commit_purge_unavailable(
-    database_engine: Engine, tmp_path: Path
+def test_a_redundant_copy_is_discarded_durably_and_never_fails_the_ingest(
+    database_engine: Engine, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """D165 §6: purge_objects fails after commit; retry gives created=False with no duplicates."""
+    """D165 §6: the receipt answers; the discard item survives a failed delete."""
     raw = _FlakyObjectStore(root=tmp_path / "raw-purge-retry", fail_purge_once=True)
+    catalog = DocumentCatalog(engine=database_engine)
     ingestor = UploadIngestor(
-        catalog=DocumentCatalog(engine=database_engine),
+        catalog=catalog,
         raw_store=raw,
         admission=ForgetCatalog(engine=database_engine),
         routable_mimes=frozenset({"text/markdown"}),
@@ -2322,65 +2331,267 @@ def test_upload_ingestor_retry_after_post_commit_purge_unavailable(
     body = _MARKDOWN_SOURCE.encode()
     upload = DocumentUpload(filename="report.md", mime="text/markdown", content=body)
 
-    # First lineage establishes the kept raw key for this content_hash.
-    first = ingestor.ingest_observed(
-        deployment_id=_DEPLOYMENT_ID,
-        source_kind="drive",
-        source_ref="doc-kept",
-        upload=upload,
-        versioning_mode="snapshot",
-        source_modified_at=None,
-        source_version_ref=None,
-        sync_cycle_id=None,
-    )
-    assert first.created is True
-    assert raw.purge_attempts == 0
-    kept_keys = list(raw.iter_keys(prefix=""))
-    assert len(kept_keys) == 1
-
-    # Second lineage with identical bytes writes an unretained duplicate key,
-    # commits its rows, then fails in post-commit _release_unretained -> purge_objects.
-    with pytest.raises(ObjectStoreUnavailableError) as raised:
-        ingestor.ingest_observed(
+    def observe(source_ref: str) -> IngestedVersion:
+        return ingestor.ingest_observed(
             deployment_id=_DEPLOYMENT_ID,
             source_kind="drive",
-            source_ref="doc-second",
+            source_ref=source_ref,
             upload=upload,
             versioning_mode="snapshot",
             source_modified_at=None,
             source_version_ref=None,
             sync_cycle_id=None,
         )
-    assert raised.value.operation == "DeleteObject"
-    assert raw.purge_attempts == 1
-    counts_after_commit = _e0_row_counts(database_engine)
-    assert counts_after_commit["documents"] == 2
-    assert counts_after_commit["document_versions"] == 2
-    assert counts_after_commit["content_objects"] == 1
-    assert len(list(raw.iter_keys(prefix=""))) == 2
-    with database_engine.connect() as connection:
-        committed_row = connection.execute(
-            text(
-                "SELECT d.doc_id, v.version_id FROM documents d "
-                "JOIN document_versions v ON v.doc_id = d.doc_id "
-                "WHERE d.source_ref = 'doc-second'"
-            )
-        ).one()
 
-    # Retrying converges with created=False, no duplicate rows, and purges the unretained key.
-    retried = ingestor.ingest_observed(
+    # First lineage establishes the kept raw key for this content_hash.
+    assert observe("doc-kept").created is True
+    kept_keys = list(raw.iter_keys(prefix=""))
+    assert len(kept_keys) == 1
+
+    # A second lineage that lost the first-write race writes its own copy.
+    lookup = catalog.raw_object_key
+    misses = iter([None])
+    monkeypatch.setattr(
+        catalog, "raw_object_key", lambda **kwargs: next(misses, lookup(**kwargs))
+    )
+    second = observe("doc-second")
+    assert second.created is True
+    assert raw.purge_attempts == 0  # the request deletes nothing
+    counts = _e0_row_counts(database_engine)
+    assert (counts["documents"], counts["document_versions"]) == (2, 2)
+    assert counts["content_objects"] == 1
+    redundant = [key for key in raw.iter_keys(prefix="") if key not in kept_keys]
+    assert len(redundant) == 1
+    assert discard_items(engine=database_engine) == [
+        ("pending", second.content_hash, redundant[0].root)
+    ]
+
+    # The item's first attempt meets an outage and is retried later.
+    assert run_discards(
+        engine=database_engine, raw_store=raw, deployment_id=_DEPLOYMENT_ID
+    ) == [RunResultOutcome.RETRY_SCHEDULED]
+    with database_engine.begin() as connection:
+        connection.execute(
+            text(
+                "UPDATE processing_state SET not_before = now()"
+                " WHERE stage = 'discard_object'"
+            )
+        )
+    assert run_discards(
+        engine=database_engine, raw_store=raw, deployment_id=_DEPLOYMENT_ID
+    ) == [RunResultOutcome.SUCCEEDED]
+    assert list(raw.iter_keys(prefix="")) == kept_keys
+    assert raw.read_bytes(key=kept_keys[0]) == body
+
+    # An identical retry is the D55 no-op and touches no store.
+    writes = raw.write_attempts
+    retried = observe("doc-second")
+    assert retried.created is False
+    assert (retried.doc_id, retried.version_id) == (second.doc_id, second.version_id)
+    assert raw.write_attempts == writes
+    assert [status for status, _, _ in discard_items(engine=database_engine)] == [
+        "succeeded"
+    ]
+
+
+def test_a_refused_original_is_discarded_and_its_key_never_kept(
+    database_engine: Engine, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """D165 §6.3: a refusal after the write records a discard item; the retry
+    writes a fresh key, because a discarded key is never made a kept object."""
+    raw = LocalFSObjectStore(root=tmp_path / "raw-refused")
+    ingestor = UploadIngestor(
+        catalog=DocumentCatalog(engine=database_engine),
+        raw_store=raw,
+        admission=ForgetCatalog(engine=database_engine),
+        routable_mimes=frozenset({"text/markdown"}),
+    )
+    first_body = _MARKDOWN_SOURCE.encode()
+    second_body = first_body + b"\nRevised.\n"
+
+    def observe(body: bytes, version_key: str) -> IngestedVersion:
+        return ingestor.ingest_observed(
+            deployment_id=_DEPLOYMENT_ID,
+            source_kind="drive",
+            source_ref="doc-keyed",
+            upload=DocumentUpload(
+                filename="report.md",
+                mime="text/markdown",
+                content=body,
+                version_key=version_key,
+            ),
+            versioning_mode="snapshot",
+            source_modified_at=None,
+            source_version_ref=None,
+            sync_cycle_id=None,
+        )
+
+    first = observe(first_body, "k1")
+    second_hash = hashlib.sha256(second_body).hexdigest()
+    refused_key = ObjectKey(f"{first.doc_id}/{second_hash}/original.md")
+    # Refused before any write: a resend of a refused request writes nothing.
+    with pytest.raises(VersionKeyConflictError):
+        observe(second_body, "k1")
+    with pytest.raises(FileNotFoundError):
+        raw.read_bytes(key=refused_key)
+    assert discard_items(engine=database_engine) == []
+    # A writer that takes the key between that check and registration makes
+    # registration refuse it, after the original was written.
+    with monkeypatch.context() as race:
+        race.setattr(DocumentCatalog, "check_registration", lambda self, **_: None)
+        with pytest.raises(VersionKeyConflictError):
+            observe(second_body, "k1")
+    assert raw.read_bytes(key=refused_key) == second_body
+    assert discard_items(engine=database_engine) == [
+        ("pending", second_hash, refused_key.root)
+    ]
+
+    second = observe(second_body, "k2")
+    assert second.created is True
+    with database_engine.connect() as connection:
+        kept = connection.execute(
+            text("SELECT raw_uri FROM content_objects WHERE content_hash = :h"),
+            {"h": second_hash},
+        ).scalar_one()
+    assert kept != refused_key.root
+    assert kept.startswith(f"{first.doc_id}/{second_hash}/")
+    assert run_discards(
+        engine=database_engine, raw_store=raw, deployment_id=_DEPLOYMENT_ID
+    ) == [RunResultOutcome.SUCCEEDED]
+    with pytest.raises(FileNotFoundError):
+        raw.read_bytes(key=refused_key)
+    assert raw.read_bytes(key=ObjectKey(kept)) == second_body
+
+
+@pytest.mark.parametrize("race", ["retired", "discarded"])
+def test_registration_starts_over_when_the_lookup_was_overtaken(
+    database_engine: Engine, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, race: str
+) -> None:
+    """D165 §6.2/§6.3: a stale lookup costs another round, never a lost original.
+
+    ``retired``: the content looked kept, so nothing was written, but no live
+    row keeps it by registration (a forget retired it): E0 writes and
+    registers again. ``discarded``: the key looked clean, but an item for it
+    committed before registration: E0 records a new item for what it wrote
+    and registers a fresh key.
+    """
+    raw = LocalFSObjectStore(root=tmp_path / f"raw-{race}")
+    catalog = DocumentCatalog(engine=database_engine)
+    ingestor = UploadIngestor(
+        catalog=catalog,
+        raw_store=raw,
+        admission=ForgetCatalog(engine=database_engine),
+        routable_mimes=frozenset({"text/markdown"}),
+    )
+    body = f"# Raced {race}\n".encode()
+    content_hash = hashlib.sha256(body).hexdigest()
+    doc_id = ingestor._admission.lineage_doc_id(  # noqa: SLF001
+        deployment_id=_DEPLOYMENT_ID, source_kind="drive", source_ref=f"doc-{race}"
+    )
+    base = f"{doc_id}/{content_hash}/original.md"
+    if race == "retired":
+        lookup = catalog.raw_object_key
+        stale = iter(["elsewhere/original.md"])
+        monkeypatch.setattr(
+            catalog, "raw_object_key", lambda **kw: next(stale, lookup(**kw))
+        )
+    else:
+        assert catalog.record_discard(
+            deployment_id=_DEPLOYMENT_ID, key=base, content_hash=content_hash
+        )
+        discarded = catalog.discarded_keys
+        misses = iter([frozenset[str]()])
+        monkeypatch.setattr(
+            catalog, "discarded_keys", lambda **kw: next(misses, discarded(**kw))
+        )
+
+    version = ingestor.ingest_observed(
         deployment_id=_DEPLOYMENT_ID,
         source_kind="drive",
-        source_ref="doc-second",
-        upload=upload,
+        source_ref=f"doc-{race}",
+        upload=DocumentUpload(filename="raced.md", mime="text/markdown", content=body),
         versioning_mode="snapshot",
         source_modified_at=None,
         source_version_ref=None,
         sync_cycle_id=None,
     )
-    assert retried.created is False
-    assert (retried.doc_id, retried.version_id) == (committed_row[0], committed_row[1])
-    assert raw.purge_attempts == 2
-    assert _e0_row_counts(database_engine) == counts_after_commit
-    assert list(raw.iter_keys(prefix="")) == kept_keys
-    assert raw.read_bytes(key=kept_keys[0]) == body
+
+    assert version.created is True
+    with database_engine.connect() as connection:
+        kept = connection.execute(
+            text("SELECT raw_uri FROM content_objects WHERE content_hash = :h"),
+            {"h": content_hash},
+        ).scalar_one()
+    assert raw.read_bytes(key=ObjectKey(kept)) == body
+    items = discard_items(engine=database_engine)
+    if race == "retired":
+        assert kept == base
+        assert items == []
+    else:
+        assert kept != base and kept.startswith(f"{doc_id}/{content_hash}/")
+        # What this request wrote there gets a new item; the earlier waiting
+        # one is superseded.
+        assert items == [
+            ("succeeded", content_hash, None),
+            ("pending", content_hash, base),
+        ]
+
+
+def test_a_period_conflict_is_refused_before_the_write(
+    database_engine: Engine, tmp_path: Path
+) -> None:
+    """D165 §6.2: a resent request holding another version's start writes nothing."""
+    raw = LocalFSObjectStore(root=tmp_path / "raw-period")
+    ingestor = UploadIngestor(
+        catalog=DocumentCatalog(engine=database_engine),
+        raw_store=raw,
+        admission=ForgetCatalog(engine=database_engine),
+        routable_mimes=frozenset({"text/markdown"}),
+    )
+    start = datetime(2026, 1, 1, tzinfo=UTC)
+
+    def observe(body: bytes) -> IngestedVersion:
+        return ingestor.ingest_observed(
+            deployment_id=_DEPLOYMENT_ID,
+            source_kind="drive",
+            source_ref="doc-period",
+            upload=DocumentUpload(
+                filename="policy.md",
+                mime="text/markdown",
+                content=body,
+                effective_from=start,
+            ),
+            versioning_mode="snapshot",
+            source_modified_at=None,
+            source_version_ref=None,
+            sync_cycle_id=None,
+        )
+
+    first = observe(b"# Policy\n\nFirst text.\n")
+    keys = list(raw.iter_keys(prefix=""))
+    assert observe(b"# Policy\n\nFirst text.\n").created is False  # same holder
+    for _ in range(2):
+        with pytest.raises(EffectivePeriodConflictError) as refused:
+            observe(b"# Policy\n\nSecond text.\n")
+        assert refused.value.version_id == first.version_id
+    assert list(raw.iter_keys(prefix="")) == keys
+    assert discard_items(engine=database_engine) == []
+    # A new living lineage cannot take a period either: refused before writing.
+    with pytest.raises(EffectiveTimeNotSupportedError):
+        ingestor.ingest_observed(
+            deployment_id=_DEPLOYMENT_ID,
+            source_kind="drive",
+            source_ref="doc-living",
+            upload=DocumentUpload(
+                filename="wiki.md",
+                mime="text/markdown",
+                content=b"# Wiki\n",
+                effective_from=start,
+            ),
+            versioning_mode="living",
+            source_modified_at=None,
+            source_version_ref=None,
+            sync_cycle_id=None,
+        )
+    assert list(raw.iter_keys(prefix="")) == keys
+    assert discard_items(engine=database_engine) == []

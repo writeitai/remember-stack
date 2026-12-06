@@ -1,17 +1,15 @@
 export const metadata = {
   title: "Set up a Project from your agent",
-  description: "Use the remember CLI to create and activate a project with a spend cap and issue a project-scoped memory key.",
+  description: "Use the remember CLI to create a project with a spend cap and issue a project-scoped memory key.",
 };
 
 # Set up a Project from your agent
 
 <AppliesTo products={["remember.dev"]} />
 
-Your agent can create and activate a project, set its monthly cap and issue
-a memory key using the `remember` CLI. A person approves sign-in. Your agent
-normally completes activation using the organisation's credit balance or
-saved card. To add a project, you need an organisation owner, active billing,
-a paid Default project activation and a free project slot.
+Your agent can create a project, set its monthly cap and issue a memory key
+using the `remember` CLI. An organisation owner approves sign-in and funds
+the shared wallet under **Billing** before requesting setup for the project.
 
 ## Sign in and create the project
 
@@ -27,9 +25,8 @@ or substitute `uvx remember` for `remember`. Both accept the same flags.
 
 Use the [Quickstart](/docs/start/quickstart) to initialise the SDK client.
 For curl, set `REMEMBER_API_KEY` to an organisation-wide key with the
-permissions below and set `ORG_ID` to its organisation ID. Generate a new
-UUID in `IDEMPOTENCY_KEY` for each create or activation attempt and reuse
-it when retrying that same request.
+permissions below and set `ORG_ID` to its organisation ID. In each example,
+set `CREATE_KEY` to a new UUID and keep it to retry the same create request.
 
 ```bash
 remember login
@@ -46,7 +43,8 @@ Both switches are required when creating a project with a cap.
 <ClientTab client="cli">
 
 ```bash
-remember projects create --name "Billing migration" --monthly-cap 25.00
+remember projects create --json --name "Billing migration" \
+  --monthly-cap 25.00 --idempotency-key "$CREATE_KEY"
 ```
 
 </ClientTab>
@@ -55,7 +53,9 @@ remember projects create --name "Billing migration" --monthly-cap 25.00
 
 ```python
 result = client.account.create_project(
-    name="Billing migration", monthly_subcap_credits="25.00"
+    name="Billing migration",
+    monthly_subcap_credits="25.00",
+    idempotency_key="CREATE_KEY",
 )
 print(result["project"])
 ```
@@ -68,6 +68,7 @@ print(result["project"])
 const result = await client.account.createProject({
   name: 'Billing migration',
   monthlySubcapCredits: '25.00',
+  idempotencyKey: 'CREATE_KEY',
 });
 console.log(result.project);
 ```
@@ -79,7 +80,7 @@ console.log(result.project);
 ```bash
 curl -fsS "https://remember.dev/app/api/v1/orgs/$ORG_ID/projects" \
   -H "Authorization: Bearer $REMEMBER_API_KEY" \
-  -H "Idempotency-Key: $IDEMPOTENCY_KEY" \
+  -H "Idempotency-Key: $CREATE_KEY" \
   -H 'Content-Type: application/json' \
   -d '{"name": "Billing migration", "monthly_subcap_credits": "25.00"}'
 ```
@@ -90,66 +91,20 @@ curl -fsS "https://remember.dev/app/api/v1/orgs/$ORG_ID/projects" \
 
 The response identifies the new project. Use its ID as `PROJECT_ID` below.
 
-## Check activation
+## Request setup and check the deployment
 
-When `create` pays from the credit balance or saved card, it reports the
-payment method and remember.dev starts provisioning immediately. If the
-organisation has neither enough credits nor a saved card, `create` prints a
-Checkout URL. Give the URL to a person to open in a browser and complete
-payment.
-
-Use `activate` to retry payment for a project that's still unpaid.
+Wallet-funded setup requires an owner credential that covers the Project and
+has the **Create Projects** agent permission. The organisation owner can
+add Credits under **Billing** if needed. Set `SETUP_KEY` to a new UUID and
+keep it to retry this setup request. The setup receipt contains a request ID
+and deployment ID. Check Project detail until the deployment is active.
 
 <ClientTabs>
 
 <ClientTab client="cli">
 
 ```bash
-remember projects activate "$PROJECT_ID"
-```
-
-</ClientTab>
-
-<ClientTab client="python">
-
-```python
-result = client.account.start_activation_checkout(project_id="PROJECT_ID")
-checkout = result.get("checkout")
-if checkout is not None:
-    print(checkout["url"])
-```
-
-</ClientTab>
-
-<ClientTab client="typescript">
-
-```typescript
-const result = await client.account.startActivationCheckout({ projectId: 'PROJECT_ID' });
-if (result.checkout) console.log(result.checkout.url);
-```
-
-</ClientTab>
-
-<ClientTab client="curl">
-
-```bash
-curl -fsS -X POST "https://remember.dev/app/api/v1/orgs/$ORG_ID/projects/$PROJECT_ID/activation-checkout" \
-  -H "Authorization: Bearer $REMEMBER_API_KEY" \
-  -H "Idempotency-Key: $IDEMPOTENCY_KEY"
-```
-
-</ClientTab>
-
-</ClientTabs>
-
-If `activate` prints a new Checkout URL, it replaces the previous unpaid
-link. After payment, use `show` to check `activation_state` and `deployment`.
-
-<ClientTabs>
-
-<ClientTab client="cli">
-
-```bash
+remember projects provision "$PROJECT_ID" --idempotency-key "$SETUP_KEY"
 remember projects show "$PROJECT_ID"
 ```
 
@@ -158,6 +113,10 @@ remember projects show "$PROJECT_ID"
 <ClientTab client="python">
 
 ```python
+receipt = client.account.request_project_provisioning(
+    project_id="PROJECT_ID", idempotency_key="SETUP_KEY"
+)
+print(receipt)
 print(client.account.get_project(project_id="PROJECT_ID"))
 ```
 
@@ -166,6 +125,11 @@ print(client.account.get_project(project_id="PROJECT_ID"))
 <ClientTab client="typescript">
 
 ```typescript
+const receipt = await client.account.requestProjectProvisioning({
+  projectId: 'PROJECT_ID',
+  idempotencyKey: 'SETUP_KEY',
+});
+console.log(receipt);
 console.log(await client.account.getProject({ projectId: 'PROJECT_ID' }));
 ```
 
@@ -174,6 +138,9 @@ console.log(await client.account.getProject({ projectId: 'PROJECT_ID' }));
 <ClientTab client="curl">
 
 ```bash
+curl -fsS -X POST "https://remember.dev/app/api/v1/orgs/$ORG_ID/projects/$PROJECT_ID/provision" \
+  -H "Authorization: Bearer $REMEMBER_API_KEY" \
+  -H "Idempotency-Key: $SETUP_KEY"
 curl -fsS "https://remember.dev/app/api/v1/orgs/$ORG_ID/projects/$PROJECT_ID" \
   -H "Authorization: Bearer $REMEMBER_API_KEY"
 ```
@@ -262,3 +229,9 @@ Set `REMEMBER_API_URL` to the project's deployment URL from the project response
 The issuer returns the secret once. Store it where the agent reads its
 credentials and use `REMEMBER_API_KEY` for subsequent memory commands.
 See the [CLI reference](/docs/reference/cli#remember-keys).
+
+After the upload, switch back to the owner key with `account:manage` that
+covers the Project. Review and accept the processing quote for funded work
+to start. See the [Projects CLI](/docs/reference/cli#remember-projects)
+and the [Project API](/docs/reference/cloud-api#projects) for the quote
+list and acceptance commands.

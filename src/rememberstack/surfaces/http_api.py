@@ -3200,9 +3200,15 @@ async def _announce_new_work(deployment: _Deployment) -> AsyncIterator[None]:
         yield
         return
     with collect_new_work() as created:
-        yield
-    if created:
-        await run_in_threadpool(announce_new_work, queue=queue, work=tuple(created))
+        try:
+            yield
+        finally:
+            # A refusal can commit work (a D165 discard item) and then raise;
+            # announcing a row whose transaction rolled back is harmless.
+            if created:
+                await run_in_threadpool(
+                    announce_new_work, queue=queue, work=tuple(created)
+                )
 
 
 _ADMISSION_MESSAGES: Final = {

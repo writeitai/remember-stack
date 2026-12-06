@@ -382,7 +382,7 @@ export async function checkedResponse({response, path, authorization = ''}: {
       } else if ((detailObject.code === 'conflict' || detailObject.code === 'tag_limit_exceeded') && typeof detailObject.message === 'string') {
         // D156 refusals keep their code: a duplicate tag name and a tag limit.
         code = detailObject.code; detail = detailObject.message;
-      } else if (path.startsWith('/identity/') && identityErrorCodes.has(String(detailObject.code)) && typeof detailObject.message === 'string') {
+      } else if (path.startsWith('/identity/') && typeof detailObject.code === 'string' && identityErrorCodes.has(detailObject.code) && typeof detailObject.message === 'string') {
         // D166: every identity refusal keeps its code; already_merged keeps its merge ids.
         const raw = 'merge_ids' in detailObject ? detailObject.merge_ids : [];
         const mergeIds = Array.isArray(raw) ? raw.map(value => String(value)) : null;

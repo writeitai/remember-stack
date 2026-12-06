@@ -22,7 +22,7 @@ route (raster images such as PNG and JPEG, audio, video, archives and other
 binary files) are stored and described by a file card; they are not read
 and carry no processing charge. An SVG is read as text and charged like
 text. Every file is stored first; processing starts
-once its measurement is approved against your balance and caps.
+after the processing quote is accepted and its hold is funded.
 
 | Check | Limit | Refusal |
 |---|---|---|
@@ -57,8 +57,9 @@ Over a limit it answers `429` (`rate_limited` or `concurrency_limited`)
 with `Retry-After`; see
 [Admission limits](/docs/reference/http-api#admission-limits).
 
-Reads are charged and stop when the balance reaches zero or a cap is
-reached; see [Spend caps and auto top-up](/docs/cloud/spend-controls#what-stops-when-money-or-a-cap-runs-out).
+Reads that incur model costs are [charged](/docs/cloud/pricing#reads).
+Reads stop when the balance reaches zero or a cap is reached. See
+[Spend caps and auto top-up](/docs/cloud/spend-controls#what-stops-when-money-or-a-cap-runs-out).
 
 ## API keys
 

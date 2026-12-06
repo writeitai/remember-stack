@@ -107,7 +107,7 @@ test('account writes validate the idempotency header and path segment before tra
     for (const idempotencyKey of ['', 'x'.repeat(161), 'bad\nheader', ' attempt ']) {
       await assert.rejects(client.account.createProject({name: 'Research', idempotencyKey}), InputValidationError);
     }
-    await assert.rejects(client.account.startActivationCheckout({projectId: '..'}), InputValidationError);
+    await assert.rejects(client.account.requestProjectProvisioning({projectId: '..'}), InputValidationError);
     assert.equal(calls, 0);
   } finally {client.close();}
 });

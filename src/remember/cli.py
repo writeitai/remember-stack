@@ -576,7 +576,7 @@ def _run_projects(args: argparse.Namespace) -> int:
                 monthly_subcap_credits=args.monthly_cap,
                 idempotency_key=args.idempotency_key,
             )
-            _print_project_result(created, machine=args.json, require_payment=False)
+            _print_created_project(created, machine=args.json)
             return 0
         elif args.projects_command == "set-cap":
             result = account.set_project_spend_cap(
@@ -593,23 +593,18 @@ def _run_projects(args: argparse.Namespace) -> int:
                 quote_digest=args.quote_digest,
             )
         else:
-            activation = account.start_activation_checkout(
+            result = account.request_project_provisioning(
                 project_id=args.project_id, idempotency_key=args.idempotency_key
             )
-            _print_project_result(activation, machine=args.json, require_payment=True)
-            return 0
     print(json.dumps(result, indent=None if args.json else 2))
     return 0
 
 
-def _print_project_result(
-    result: Mapping[str, object], *, machine: bool, require_payment: bool
-) -> None:
-    """Report the Project and any activation payment returned by its issuer."""
+def _print_created_project(result: Mapping[str, object], *, machine: bool) -> None:
+    """Print the created Project's identity or the full issuer response."""
     if machine:
         print(json.dumps(result))
         return
-
     project = result.get("project")
     if not (
         isinstance(project, dict)
@@ -619,45 +614,7 @@ def _print_project_result(
         raise MemoryApiError(
             status_code=200, detail="Account API returned an invalid project"
         )
-
-    heading = f"Project: {project['name']} ({project['id']})"
-    if not require_payment and {
-        "payment",
-        "requires_human_action",
-        "checkout",
-    }.isdisjoint(result):
-        print(heading)
-        return
-
-    requires_human_action = result.get("requires_human_action")
-    if requires_human_action is True:
-        checkout = result.get("checkout")
-        url = checkout.get("url") if isinstance(checkout, dict) else None
-        if not isinstance(url, str) or not url:
-            raise MemoryApiError(
-                status_code=200,
-                detail="Account API returned an invalid project Checkout",
-            )
-        message = f"Checkout: {url}\nA human must complete payment at this URL."
-    else:
-        payment = result.get("payment")
-        if requires_human_action is not False or payment not in (
-            "credits",
-            "saved_card",
-        ):
-            raise MemoryApiError(
-                status_code=200,
-                detail="Account API returned an invalid project activation payment",
-            )
-        source = (
-            "from the organisation's credit balance"
-            if payment == "credits"
-            else "with the organisation's saved card"
-        )
-        message = f"Project activated. Paid {source}."
-
-    print(heading)
-    print(message)
+    print(f"Project: {project['name']} ({project['id']})")
 
 
 def _run_keys(args: argparse.Namespace) -> int:
@@ -1909,7 +1866,7 @@ def _add_account_commands(commands: argparse._SubParsersAction) -> None:
     show = project_commands.add_parser("show", parents=parents, help="show a project")
     show.add_argument("project_id", metavar="PROJECT_ID")
     create = project_commands.add_parser(
-        "create", parents=parents, help="create a project and pay for activation"
+        "create", parents=parents, help="create a project"
     )
     create.add_argument("--name", required=True)
     create.add_argument("--monthly-cap", metavar="CREDITS")
@@ -1920,11 +1877,11 @@ def _add_account_commands(commands: argparse._SubParsersAction) -> None:
     cap = set_cap.add_mutually_exclusive_group(required=True)
     cap.add_argument("--monthly-cap", metavar="CREDITS")
     cap.add_argument("--clear", action="store_const", const=None, dest="monthly_cap")
-    activate = project_commands.add_parser(
-        "activate", parents=parents, help="activate an unpaid project"
+    provision = project_commands.add_parser(
+        "provision", parents=parents, help="request wallet-funded Project setup"
     )
-    activate.add_argument("project_id", metavar="PROJECT_ID")
-    for command in (create, activate):
+    provision.add_argument("project_id", metavar="PROJECT_ID")
+    for command in (create, provision):
         command.add_argument(
             "--idempotency-key", help="reuse this value to retry the same request"
         )

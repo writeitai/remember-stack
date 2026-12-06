@@ -459,21 +459,11 @@ export class Client extends MemoryClient {
 
 type AccountObject = Record<string, Models.JsonValue>;
 
-/** Hosted payment details for a project that needs human action. */
-export interface ProjectActivationCheckout extends AccountObject {
-  checkout_session_id: string;
-  url: string;
-  amount_credits: string;
-  client_secret: string | null;
-}
+/** Issuer response containing the newly created Project metadata. */
+export type ProjectCreateResult = AccountObject & {project: AccountObject};
 
-/** Issuer JSON from creating a project or paying for activation. */
-export type ProjectActivationResult = AccountObject & {
-  project: AccountObject;
-  payment: 'credits' | 'saved_card' | 'checkout';
-  requires_human_action: boolean;
-  checkout?: ProjectActivationCheckout | null;
-};
+/** Issuer receipt for an authorised wallet-funded setup request. */
+export type ProjectProvisionResult = AccountObject & {deployment_id: string; request_id: string};
 
 type AccountRequest = RequestOptions & {
   method: 'GET' | 'POST' | 'PUT' | 'DELETE';
@@ -531,17 +521,17 @@ export class AccountApi {
     return this.#object({method: 'GET', path: this.#projectPath(projectId), signal});
   }
 
-  /** Create a project and return its activation payment outcome. */
+  /** Create Project metadata and return the issuer response. */
   async createProject({name, monthlySubcapCredits = null, idempotencyKey, signal}: RequestOptions & {
     name: string;
     monthlySubcapCredits?: string | null;
     idempotencyKey?: string | null;
-  }): Promise<ProjectActivationResult> {
+  }): Promise<ProjectCreateResult> {
     return this.#object({
       method: 'POST', path: this.#orgPath('projects'), signal,
       body: {name, monthly_subcap_credits: monthlySubcapCredits},
       idempotencyKey: projectIdempotencyKey(idempotencyKey),
-    }) as Promise<ProjectActivationResult>;
+    }) as Promise<ProjectCreateResult>;
   }
 
   /** Set a project's monthly cap in credits, or pass null to clear it. */
@@ -555,15 +545,15 @@ export class AccountApi {
     });
   }
 
-  /** Pay for an unpaid project's activation or return a hosted Checkout. */
-  async startActivationCheckout({projectId, idempotencyKey, signal}: RequestOptions & {
+  /** Request wallet-funded setup for an existing Project. */
+  async requestProjectProvisioning({projectId, idempotencyKey, signal}: RequestOptions & {
     projectId: string;
     idempotencyKey?: string | null;
-  }): Promise<ProjectActivationResult> {
+  }): Promise<ProjectProvisionResult> {
     return this.#object({
-      method: 'POST', path: this.#projectPath(projectId) + '/activation-checkout',
+      method: 'POST', path: this.#projectPath(projectId) + '/provision',
       idempotencyKey: projectIdempotencyKey(idempotencyKey), signal,
-    }) as Promise<ProjectActivationResult>;
+    }) as Promise<ProjectProvisionResult>;
   }
 
   /** List key metadata visible to the caller, without the secrets. */

@@ -12,8 +12,8 @@ from collections.abc import Sequence
 
 from rememberstack.spine.migrations._helpers import set_comment
 
-revision: str = "p9_70_0091"
-down_revision: str | None = "p9_69_0090"
+revision: str = "p9_71_0092"
+down_revision: str | None = "p9_70_0091"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 

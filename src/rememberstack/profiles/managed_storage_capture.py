@@ -90,7 +90,9 @@ _SHA = r"[0-9a-f]{64}"
 _CHECKPOINT = re.compile(
     rf"{_UUID}/{_SHA}/conversion-checkpoints/[A-Za-z0-9._-]+/[0-9a-f]{{32}}\.json"
 )
-_RAW_ATTEMPT = re.compile(rf"{_UUID}/{_SHA}/original(?:\.[^/\x00]+)?")
+_RAW_ATTEMPT = re.compile(
+    rf"{_UUID}/{_SHA}/(?:[0-9a-f]{{32}}/)?original(?:\.[^/\x00]+)?"
+)
 _REP_ATTEMPT = re.compile(
     rf"{_UUID}/{_SHA}/{_UUID}/(?:document\.md|blocks\.json|conversion\.json|meta\.json|source_map\.json|media/.+)"
 )

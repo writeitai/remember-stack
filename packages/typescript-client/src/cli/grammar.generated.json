@@ -1,5 +1,5 @@
 {
-  "pythonVersion": "0.22.18",
+  "pythonVersion": "0.22.21",
   "actions": [
     {"name": "help", "flags": ["-h", "--help"], "mode": "help", "help": "show this help message and exit"},
     {"name": "json", "flags": ["--json"], "mode": "constant", "constant": true, "help": "emit machine-readable results and errors"},
@@ -961,7 +961,7 @@
           ]
         },
         "create": {
-          "summary": "create a project and pay for activation",
+          "summary": "create a project",
           "actions": [
             {"name": "help", "flags": ["-h", "--help"], "mode": "help", "help": "show this help message and exit"},
             {"name": "api_key", "flags": ["--api-key"], "mode": "value", "help": "signed account key (overrides REMEMBER_API_KEY and stored key)"},
@@ -985,8 +985,8 @@
             {"required": true, "flags": ["--monthly-cap", "--clear"]}
           ]
         },
-        "activate": {
-          "summary": "activate an unpaid project",
+        "provision": {
+          "summary": "request wallet-funded Project setup",
           "actions": [
             {"name": "help", "flags": ["-h", "--help"], "mode": "help", "help": "show this help message and exit"},
             {"name": "api_key", "flags": ["--api-key"], "mode": "value", "help": "signed account key (overrides REMEMBER_API_KEY and stored key)"},
