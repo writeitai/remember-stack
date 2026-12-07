@@ -512,6 +512,7 @@ def test_d162_requests_stay_within_the_request_token_budget(
     """A document whose chunks exceed the budget in total is sent in several requests."""
     from rememberstack.model import EmbeddingRequest
 
+    monkeypatch.delenv("REMEMBERSTACK_E1_EMBED_REQUEST_TOKENS", raising=False)
     _large_chunks(rig)
     original = rig.provider.embed
     request_tokens: list[int] = []
@@ -538,6 +539,7 @@ def test_self_host_oversized_request_no_longer_dead_letters(
     hit it on every attempt and the worker reads it as an outage, so the item
     dead-letters. Token-bounded requests embed every chunk.
     """
+    monkeypatch.delenv("REMEMBERSTACK_E1_EMBED_REQUEST_TOKENS", raising=False)
     _large_chunks(rig)
     adapter = OpenRouterModelProvider(
         settings=OpenRouterSettings(api_key="offline", embedding_provider="nebius")
@@ -579,8 +581,18 @@ def test_self_host_oversized_request_no_longer_dead_letters(
             _run_hosted(_hosted_worker(rig, hosted=False, settings=unbounded))
             is RunResultOutcome.RETRY_SCHEDULED
         )
+        # One request of every chunk, refused on each in-call retry.
+        assert len(request_tokens) == openrouter._IN_FLIGHT_BUDGET_RETRIES + 1
         assert min(request_tokens) > 20_000
         with rig.engine.begin() as connection:
+            assert (
+                "returned 429"
+                in connection.execute(
+                    text(
+                        "SELECT last_error FROM processing_state WHERE stage='embed_chunk'"
+                    )
+                ).scalar_one()
+            )
             connection.execute(
                 text(
                     "UPDATE processing_state SET not_before=now() WHERE stage='embed_chunk'"

@@ -9,7 +9,8 @@ CHUNK and EMBED_CHUNK apply the ceiling only for the hosted E1 passage binding
 `allow_fallbacks: false`, `zdr: true` and `data_collection: deny`. The binding also
 allows `order: ["nebius/bf16"]` alongside this allowlist because it selects the
 same sole endpoint. Self-host and custom bindings use their existing packing,
-embedding and failure paths. Match the normalized embedding request URL
+embedding and failure paths, apart from the request budget below, which applies to every
+binding. Match the normalized embedding request URL
 `https://openrouter.ai/api/v1/embeddings`. An explicit default HTTPS port or
 upper-case hostname resolves to the same endpoint. [Adapter routing](../../src/rememberstack/adapters/openrouter.py#L1005-L1053).
 
@@ -20,24 +21,19 @@ spans and rechecks them after cuts because the final chunk count can change the 
 EMBED_CHUNK checks before new carry-forward or dispatch. Keep ordered batching, attestations
 and same-chunk replay. [Pinned Qwen tokenizer](https://huggingface.co/Qwen/Qwen3-Embedding-8B/blob/1d8ad4ca9b3dd8059ad90a75d4983776a23d44af/tokenizer.json).
 
-**Request budget (amendment, 2026-11-28).** The hosted endpoint also rejects a whole request above a
-total token size with a non-retryable HTTP 429. In a live probe, 64 inputs totalling 49,137 tokens were
-accepted and six inputs totalling about 69k tokens were rejected on every attempt. On the hosted binding,
-EMBED_CHUNK therefore splits its ordered provider requests so that each holds at most
-`embed_batch_size` inputs and at most **32,768 tokens** in total, counted with the same pinned
-tokenizer. Batching changes only which inputs share a request, never an input's text, vector or
-identity.
-
-**Request budget on every binding (amendment, 2026-12-07).** A self-host deployment that routed the same
-model to plain `nebius` was refused with HTTP 429 at about 28k tokens per request while 18,752 passed.
-Count-only batches of 64 chunks crossed that line on every attempt. The worker read the refusal as a
-dependency outage, so the item backed off and dead-lettered. The 429 carries the host's rate-limit text
-and no size field, so the worker keeps its outage path and does not split on it. Instead, EMBED_CHUNK
-bounds every provider request, on every binding, by `embed_batch_size` inputs and by
-`REMEMBERSTACK_E1_EMBED_REQUEST_TOKENS` tokens in total (default **16,384**), counted with the pinned
-tokenizer. The count is exact for the default model and an estimate for others. An input above the budget
-is sent on its own. The hosted binding uses the same budget, which is the per-input ceiling, so it
-replaces the 32,768-token constant above.
+**Request budget (amended 2026-12-07).** Embedding hosts also refuse a whole request above a total
+token size with HTTP 429, even when every input fits on its own. EMBED_CHUNK therefore splits its
+ordered provider requests, on every binding, so that each holds at most `embed_batch_size` inputs and
+at most `REMEMBERSTACK_E1_EMBED_REQUEST_TOKENS` tokens in total (default **16,384**, the per-input
+ceiling), counted with the pinned tokenizer. The count is exact for the default model and an estimate
+for others. An input above the budget is sent in a request of its own. Batching changes only which
+inputs share a request, never an input's text, vector or identity, so the budget stays outside work
+and embedding identities. The 429 carries the host's rate-limit text and no size field, so it keeps the
+adapter's bounded retries and the worker's dependency-outage backoff under the ordinary attempt limit.
+The worker does not split on it. The hosted binding used a 32,768-token budget from 2026-11-28, when 64
+inputs totalling 49,137 tokens were accepted. On 2026-12-07 a self-host binding that routed the same
+model to plain `nebius` accepted 18,752 tokens and refused about 28k, after count-only batches of 64
+chunks had dead-lettered an item.
 [Measurements](../analysis/split_oversized_chunks_analysis.md#self-host-request-token-cap-2026-12-07).
 
 ## 2. Split only failing candidates

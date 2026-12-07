@@ -32,6 +32,7 @@ from rememberstack.model import PackedChunk
 from rememberstack.model import SectionSpan
 from rememberstack.model.conversion import PageLocator
 from rememberstack.model.conversion import SourceMapEntry
+from rememberstack.workers import E1Settings
 from rememberstack.workers.extraction_references import render_selection_passages
 
 _SECTION = UUID(int=1)
@@ -586,3 +587,7 @@ def test_request_batches_keep_the_item_cap_and_send_lone_inputs() -> None:
         [small, large, small], max_items=64, max_tokens=100, text=lambda i: i
     )
     assert batches == [(small,), (large,), (small,)]
+    # The default budget admits any input that fits the hosted per-input ceiling.
+    assert E1Settings.model_fields["embed_request_tokens"].default >= (
+        HOSTED_EMBEDDING_TOKEN_CEILING
+    )

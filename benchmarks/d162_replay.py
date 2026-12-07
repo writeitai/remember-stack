@@ -134,6 +134,18 @@ def _replay_claim_embeddings(
         )
 
 
+def _count_only_e1_settings(*, batch_size: int) -> E1Settings:
+    """Frozen tapes predate the E1 request token budget: count-only batches.
+
+    The archived pre-D162 baseline's ``E1Settings`` has no budget field.
+    """
+    if "embed_request_tokens" in E1Settings.model_fields:
+        return E1Settings(
+            embed_batch_size=batch_size, embed_request_tokens=_UNBOUNDED_TOKENS
+        )
+    return E1Settings(embed_batch_size=batch_size)
+
+
 @contextmanager
 def _clone(database_url: str) -> Iterator[tuple[Engine, Engine]]:
     url = make_url(database_url)
@@ -458,10 +470,7 @@ def replay(
         catalog=chunks,
         model_provider=provider,
         chunk_index=PostgresP1Index(engine=candidate, embedding_model=args.model),
-        # Frozen tapes predate the request token budget: count-only batches.
-        settings=E1Settings(
-            embed_batch_size=args.batch_size, embed_request_tokens=_UNBOUNDED_TOKENS
-        ),
+        settings=_count_only_e1_settings(batch_size=args.batch_size),
         embedding_model=args.model,
     )
     extract = ExtractClaimsHandler(

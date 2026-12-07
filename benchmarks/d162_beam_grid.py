@@ -22,6 +22,7 @@ from sqlalchemy import text
 from sqlalchemy.engine import Engine
 
 from benchmarks.d162_replay import _clone
+from benchmarks.d162_replay import _count_only_e1_settings
 from benchmarks.d162_replay import _rows
 from benchmarks.d162_replay import _subset
 from benchmarks.d162_replay import _work
@@ -45,7 +46,6 @@ from rememberstack.workers import ChunkHandler
 from rememberstack.workers import e1
 from rememberstack.workers import E1_CHUNK_VERSION
 from rememberstack.workers import E1_EMBED_VERSION
-from rememberstack.workers import E1Settings
 from rememberstack.workers import E2_EXTRACTOR_VERSION
 from rememberstack.workers import E2Settings
 from rememberstack.workers import EmbedChunksHandler
@@ -296,7 +296,7 @@ def check(
         params=params,
         model_provider=provider,
         chunk_index=PostgresP1Index(engine=candidate, embedding_model=_MODEL),
-        settings=E1Settings(embed_batch_size=_BATCH),
+        settings=_count_only_e1_settings(batch_size=_BATCH),
         embedding_model=_MODEL,
     )
     extract = ExtractClaimsHandler(
