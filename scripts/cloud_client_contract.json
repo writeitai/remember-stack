@@ -31,5 +31,5 @@
     "POST /v1/orgs/{org_id}/projects/{project_id}/provision": "27ceb640e135f53e91da884f9bedfd7ef7e4321188b918eef7ce6446507760ae",
     "PUT /v1/orgs/{org_id}/projects/{project_id}/spend-cap": "0079997b0e15dd586b1a8256e2c73332460473d2cbbdd550218880190d7692ee"
   },
-  "umc_revision": "c607caa5ed7d92dc3896e95576764ef9295d8074"
+  "umc_revision": "d7953b6b558e072c45d7e847a3489277c6713755"
 }
