@@ -101,10 +101,11 @@ parallel ingestion.
 
 ## 4. What the fix must guarantee
 
-> While a (document, canonical name) pair has an entity, no automatic
-> decision gives it another: every automatic decision for the pair resolves
-> to one of the pair's entities. An automatic decision adds an entity to a
-> pair only when the pair has none.
+> A recognition decision (an automatic decision for one mention) for a
+> (document, canonical name) pair that has an entity resolves to one of the
+> pair's entities, creates no entity and leaves the pair's entities as they
+> were. A recognition decision gives a pair an entity only when the pair has
+> none.
 
 It must hold whatever the timing of concurrent mentions, merges, removals
 and commits, so it has to be enforced where the decision commits, under the
@@ -130,7 +131,7 @@ testimony for the name.
 | D | A unique constraint on (document, name) | Rejected | An explicit decision may legitimately give a document two entities with one name, and it is a schema change. |
 | E | Mint in a conflict as today, and let D166 merge the fragments | Rejected | This is the measured failure: 87 entities for one speaker. |
 | F | **Decide every mention from the pair's entities, and commit only against the state the decision was made from** | **Chosen** | One comparison at commit, under the existing lock; no new state. |
-| G | F, with the archive and version-removal races of §6.6 stated as residuals | Rejected | Both give a pair a second entity without any explicit act, in ordinary operation, and one predicate under a lock the resolver already holds closes them. |
+| G | F, with the archive and version-removal races of §6.6 stated as residuals | Rejected | The archive race gives a pair a second entity without any explicit act, and the removal race lets withdrawn testimony choose a pair's entity. One predicate under a lock the resolver already holds closes both. |
 
 ## 6. The chosen rule
 
@@ -173,8 +174,10 @@ restores an absorbed entity beside the survivor) or from decisions recorded by
 - Nothing is minted.
 - The model is still asked, about the pair's own entities: they are the
   candidates, with their current profile evidence, and the question is the
-  ordinary T4 question. If it confidently matches one of them, that match is
-  committed. A document with two people called Jan keeps telling them apart
+  ordinary T4 question. The list is the default, then the entities with
+  profile evidence, then the rest, cut at the blocking limit but never below
+  two, so an entity with evidence is in it whenever one exists. If the model
+  confidently matches one of them, that match is committed. A document with two people called Jan keeps telling them apart
   when the evidence allows it.
 - Any other answer (unsure, new, below the threshold) commits the pair's
   **default** entity, recorded with the new basis `document_default`.
@@ -293,24 +296,35 @@ bound to the document and name under any contract, including an uncounted
 `document-t0-v1` history row. It exists for an unmerge that wrote no decision
 in the document. Its fallback was the cascade, which may mint.
 
-The rule stays, restated as part of the definition: the live root of a
-history row is one of the pair's entities when an explicit cannot-link
-separates its closure from the closure of one of the entities the counted
-rows give. The pair then has several entities and §6.2 applies: the model is
-asked, which is what the rule is for, and nothing is minted.
+The rule stays, restated as part of the definition: when the counted rows
+give the pair an entity, the live root of a history row is one of the pair's
+entities if an explicit cannot-link separates its closure from the closure
+of another entity bound to the pair, counted or not. The pair then has
+several entities and §6.2 applies: the model is asked, which is what the
+rule is for, and nothing is minted.
 
-The test is against every counted entity, not only a sole one. With a
-counted entity A and history rows for B and C, each explicitly separated
-from A, a match to B gives B a counted row. A test that ran only while the
-pair had one counted entity would then stop, and C would silently leave the
-pair. A pair without a counted row has no entities: its next mention makes a
-first decision through the cascade, where the history entities are ordinary
-candidates, and the test applies from then on.
+The test must not depend on which rows are counted, because a recognition
+decision can change that: a match to a history row's entity raises its row
+to a counted one. Two earlier forms of the test failed on this. A test that
+ran only while the pair had one counted entity dropped a second separated
+entity as soon as the first was matched. A test against the counted
+entities only let a match add an entity: with a counted A, history rows for
+B and C, a link between A and B and one between B and C, the pair was A and
+B, and a match to B made C separated from a counted entity and so a third
+member. Tested against every other bound entity, the pair is A, B and C
+from the start. The price is that a split between two history entities
+makes both count even when neither is separated from the counted one, so
+such a document asks the model where D167 would have replayed. A pair
+without a counted row has no entities: its next mention makes a first
+decision through the cascade, where the history entities are ordinary
+candidates.
 
 ### 6.6 Only live testimony decides
 
-The first review of this design found two ways in which a pair gets a second
-entity with no explicit act, both through the document's life cycle.
+The first review of this design found two ways in which a late decision
+breaks the rule with no explicit act, both through the document's life
+cycle. The first gives a pair a second entity; the second lets withdrawn
+testimony choose a pair's entity.
 
 - **Archive.** Archiving a document clears its binding rows. The resolver
   checked only that the lineage was not removed, so a mention resolved after
@@ -330,15 +344,45 @@ use, evaluated under the lineage row lock that the resolver already takes
 in shared mode and that version removal, archive and forget take
 exclusively. Either the life-cycle change committed first and the mention is
 refused, or it waits for the decision and then clears or rebuilds the rows
-with that decision visible.
+with that decision visible. The carriage test has to be a statement of its
+own after the lock is granted: at `READ COMMITTED` the locking statement
+reads a snapshot taken before it waited, and would miss a removal that
+committed during the wait.
 
 A refused mention writes nothing; the resolver raises the error it already
-raises for a removed lineage, and the normalize attempt fails and is retried
-within its ordinary budget. Unarchive already reopens the work that an
-archive cut short, so the claim is recognized when the document is live
-again. The alternative, deciding for an archived document against rows
-rebuilt on the fly, would need the cleared rows back, which is what archive
-removes on purpose (D166's hub count must not include archived documents).
+raises for a removed lineage, and the normalize item fails, is retried
+within its ordinary budget, and is dead-lettered when that runs out. This
+makes recognition the one stage that does not finish for an archived
+document, where D159 let all in-flight work finish. Three consequences were
+checked, the second and third found by the second review:
+
+- The version's chain stops at normalization. No fact of that version is
+  applied, because the stages that apply facts start only when all its
+  claims are normalized, so there is no late work that a reconcile would
+  have to retire.
+- A sync cycle's finalization waits for unfinished normalize rows, and a
+  dead-lettered one counts as unfinished. An archived document, or a removed
+  version, would hold its cycle open for good. The finalization check now
+  ignores normalize rows of a removed version or of a removed or archived
+  lineage, as its neighbouring checks already ignore their other work.
+- Unarchive reopens work that dead-lettered since the archive, in a
+  statement that runs before it takes the lineage lock. An item refused just
+  before the unarchive that records its last failure just after that
+  statement would stay dead-lettered on a live document. The statement
+  therefore also gives every unfinished normalize item of the document one
+  more attempt and holds those rows until the unarchive commits: a failure
+  recorded later is not a last one, and an item nobody had claimed cannot
+  be claimed while the document is still archived.
+
+Archiving a document in the middle of its ingestion therefore leaves
+dead-lettered normalize items until the document is unarchived or
+forgotten. The alternatives were weighed against that. Letting the item
+succeed without recognizing would let the chain run on with part of the
+version missing, and a success recorded after the unarchive would be lost
+silently, where a dead letter is visible. Deciding for an archived document
+against rows rebuilt on the fly would need the cleared rows back, which is
+what archive removes on purpose (D166's hub count must not include archived
+documents).
 
 What remains is stated in the design: an explicit decision (an unmerge
 restoring a snapshot mention) is written without this check and can leave a
@@ -356,6 +400,15 @@ a retryable error at any generation other than `document-t0-v2`, so the
 guarantee does not depend on how a deployment tool orders setup and workers.
 New deployments are created at `document-t0-v2`, so this affects only a
 deployment that is being repaired.
+
+The generation is read under the document's lineage row lock. A repair
+clears it first and then replaces each document's rows under that document's
+lineage lock, taken exclusively. A resolver transaction that read
+`document-t0-v2` just before the clear therefore commits before its
+document is replaced, and the replacement sees its decision; a later
+transaction, including the second one of an attempt that straddles the
+clear, is refused. The check comes before the lookup of an already committed
+decision, so nothing at all is returned at an unready generation.
 
 ## 7. Identity strings
 
@@ -384,10 +437,13 @@ deployment that is being repaired.
   `resolver-2026.12b` starts with none and the resolution suite is recorded
   under it before its numbers gate anything. The suite scores the pairwise
   recognition answer (`judge_pair`), which has no document state and does
-  not change. It cannot see defaults or discarded answers; the LoCoMo
-  identity snapshot therefore gains a per-document check (first decisions
-  and entities created per document and name), read before the settle step
-  so that merges cannot hide a regression of the rule.
+  not change. It cannot see defaults or discarded answers, and nothing
+  measures those separately. The LoCoMo identity snapshot gains a
+  per-document regression check for the measured failure (first decisions
+  and entities created per document and name, with the coverage of the
+  decisions it counted), read before the settle step so that merges cannot
+  hide it. It does not prove the rule: a replay to a wrong entity would pass
+  it. The resolver's tests assert the committed targets and the rows.
 
 No reuse boundary of CLAUDE.md Rule 4 is crossed: no extraction, chunking,
 embedding or normalizer identity changes, existing decisions stay in force,
@@ -414,4 +470,13 @@ and nothing is re-run on an existing store.
   pair's next mention makes a first decision. The window is one sweep
   transaction, the race exists without this change, and closing it means
   changing the sweep, not the resolver.
-- **An explicit decision for testimony that is no longer live** (§6.6).
+- **An explicit decision for testimony that is no longer live.** An unmerge
+  restores a snapshot mention by writing an explicit decision, without the
+  check of §6.6. When the mention's claim was withdrawn by a version removal,
+  or its document is archived, the decision's binding row stays until the
+  document's next rebuild. If it is then the pair's only row, a later live
+  mention of the name replays its entity, and that replay keeps the entity
+  through later rebuilds; the row also counts toward the hub guard. No
+  entity is created and the pair still has one. Closing it needs the unmerge
+  ordered against each document's lineage lock, which the global lock order
+  (lineage row before identity epoch) does not allow as unmerge is built.

@@ -59,12 +59,19 @@ Answer: `DocumentArchive` (`doc_id`, `archived_at`, `claims_retired`, `relations
 `observations_closed`). A repeat answers the same record with zero counts. Archive starts no
 pipeline work and is not spend-gated; entity profiles whose facts changed are refreshed after
 commit, metered as `profile_archive`. Work still in flight for the document finishes and is
-retired at reconcile exactly as D135 retired late work for a deleted document. Entity
-recognition is the one stage that publishes nothing for an archived lineage (D171,
-[entity identity §3.3.2](entity_identity_and_retrieval_design.md#332-parallel-resolution-commits-a-match-against-its-decision-snapshot-d151)):
-archive clears the document's name bindings, so a mention recognized afterwards would be
-decided without them. A normalize attempt that reaches recognition after the archive fails as
-it does for a removed lineage, and unarchive reopens that work (§2.3).
+retired at reconcile exactly as D135 retired late work for a deleted document.
+
+Entity recognition is the one stage that does not finish for an archived lineage (D171,
+[entity identity §3.3.2](entity_identity_and_retrieval_design.md#332-parallel-resolution-commits-a-match-against-its-decision-snapshot-d151)).
+Archive clears the document's name bindings, so a mention recognized afterwards would be
+decided without them and could give the name a second entity, which unarchive would restore
+beside the first. A normalize item that reaches recognition after the archive therefore fails
+as it does for a removed lineage, and is dead-lettered when its attempts run out. Nothing of
+that version is applied as a fact, because the stages that apply facts start only when all of
+its claims are normalized (D88). The version's chain stops there until the document is
+unarchived (§2.3) or forgotten. The same holds for a claim that only removed versions carry.
+A sync cycle's finalization does not wait for such normalize work, as it does not wait for the
+other work of an archived or removed source.
 
 Archive takes effect when it is called; it never back-dates or schedules. Editions in force for
 declared periods use D140 effective periods instead.
@@ -95,7 +102,12 @@ undo a caller's archive; a changed version does (§2.3).
   so a read inside the archive interval still sees the fact closed. A fact that something else
   has changed since (closed for another reason, superseded) is left as it is. For versions
   whose processing the archive cut short, it enqueues the next stage that did not run;
-  completed work is reused (D56).
+  completed work is reused (D56). Normalize items that recognition refused while the
+  document was archived (§2.1) run again: those that dead-lettered are reopened with the
+  rest of the cut-short work, and every normalize item of the document that is not finished
+  gets one more attempt in that same statement, which holds those rows until the unarchive
+  commits. An item whose refusal is recorded only after the unarchive is therefore retried,
+  not dead-lettered (D171).
   Unarchive makes no model call except the profile refresh. Answer: `doc_id`,
   `claims_restored`, `facts_reopened`.
 - **Identical bytes re-sent** to a caller-archived lineage are a no-op (whatever is a no-op for

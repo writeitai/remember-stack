@@ -31,7 +31,7 @@
 > generation `document-t0-v2`
 > ([entity identity §3.1.2](entity_identity_and_retrieval_design.md#312-document-local-t0-anchor-d102-amended-by-d167)).
 
-> **D102 amendment (2026-08-31; superseded in part by D167).** T0 remains
+> **D102 amendment (2026-08-31; superseded in part by D167 and D171).** T0 remains
 > candidate-only globally. The first decision for a name inside a catalog
 > document may establish a derived exact-name binding; later exact
 > canonical-name occurrences replay it as auditable T0 decisions without T3/T4.
@@ -235,7 +235,7 @@ recognition is unsure it mints, and D166's periodic convergence merges later
 
 | Tier | Mechanism | Role | Where |
 |---|---|---|---|
-| **T0** | exact match on the canonical name form (LLM-emitted, §5) | candidate generation globally; exact replay of the document's anchor (D102/D167) | Postgres |
+| **T0** | exact match on the canonical name form (LLM-emitted, §5) | candidate generation globally; replay of the entity the document already holds for the exact name (D102/D167/D171) | Postgres |
 | **T1** | fuzzy blocking — `pg_trgm` GIN, recall-first low floor | **candidate generation, NOT a decision** | Postgres |
 | **T2** | phonetic — Daitch-Mokotoff (`fuzzystrmatch`), **not Soundex** | candidate generation | Postgres |
 | **T3** | embedding similarity, residue only | decision (mid band) | PostgreSQL P1 (D94) |
@@ -271,15 +271,17 @@ recognition is unsure it mints, and D166's periodic convergence merges later
   decisions (stored with `decided_by = human`) store membership only.
   A document's entities for a name are the live roots of its
   `document-t0-v2` and `explicit` rows (a merged entity counts as its
-  survivor), plus the live root of any other entity bound to the document and
-  name (under any contract) whose closure an effective explicit cannot-link
-  separates from the closure of one of them (D171). With none, the mention
+  survivor), plus, when they give one, the live root of any other entity
+  bound to the document and name (under any contract) whose closure an
+  effective explicit cannot-link separates from the closure of another
+  entity bound there (D171). With none, the mention
   makes the document's first decision through the cascade. With one, it is
   replayed, whether or not the row's anchor is still valid. With several,
   which only an explicit act or decisions recorded by `resolver-2026.12a`
-  produce, T4 is asked about those entities: its confident match is
-  committed, otherwise the document's default (`document_default`), and
-  nothing is minted. A decision reached outside the lemma lock commits only
+  produce, T4 is asked about those entities (the default, then those with
+  profile evidence, cut at the blocking limit but never below two): its
+  confident match is committed, otherwise the document's default
+  (`document_default`), and nothing is minted. A decision reached outside the lemma lock commits only
   if those entities are unchanged, so concurrent mentions of a new name end
   on one entity. Each row records the contract that last wrote it;
   `document-t0-v1` rows give a document no entity on their own and count only

@@ -8302,8 +8302,9 @@ version before measurement, download or any provider call, as an over-limit PDF 
 > "A peer anchor" is no longer among the changes a completed match ignores
 > when that anchor is in the mention's own document and name: every outcome
 > reached outside the lemma lock commits only if the document's entities for
-> the name are unchanged, and otherwise the next attempt replays the peer's
-> entity without another model call. The new-entity check keeps its candidate
+> the name are unchanged. Otherwise the next attempt decides from the current
+> state; when a peer made the first decision for that document and name, it
+> replays the peer's entity without another model call. The new-entity check keeps its candidate
 > comparison; its document-membership part is that same common check. Both
 > transactions also require that the mention's claim is still live testimony.
 > Still binding: matches survive profile, alias and candidate changes and decisions
@@ -8853,6 +8854,14 @@ every failure; a central code registry.
 
 
 ## D159. Archive and forget replace delete; forget hides at once and sweeps until clean
+
+> **Amended by [D171](#d171-one-entity-per-document-and-name) (2026-12-07).**
+> In-flight work for an archived document no longer all finishes. Entity
+> recognition refuses a claim of an archived lineage, so its normalize items
+> fail and the version's chain stops before any fact is applied. Unarchive
+> runs that work again, and cycle finalization does not wait for it
+> ([archive and forget §2.1 and §2.3](plan/designs/archive_and_forget_design.md#21-what-archive-does)).
+> Everything else in this entry stands.
 
 **Decision (2026-11-24, owner).** A caller has exactly two ways to remove a document's
 contribution, on the API, SDK, CLI and MCP; the public delete is removed outright (pre-launch,
@@ -9853,8 +9862,9 @@ binding when merged.
 **Amends:** D167 (the two replay conditions, the cascade fallback in a
 same-name conflict, deciding without replay below `document-t0-v2`), D151 (a
 match's exemption from a peer anchor in its own document), D102 (a merged
-entity's row is ignored; replay needs a valid source), D159 (entity
-recognition for an archived lineage).
+entity's row is ignored; replay needs a valid source), D159 (in-flight entity
+recognition for an archived lineage no longer finishes; what unarchive
+reopens; what cycle finalization waits for).
 
 **Context.** D167 mints when recognition is unsure and bounds the cost with
 one rule: inside one document, once a name has an entity, every later mention
@@ -9871,16 +9881,20 @@ whenever it was unsure.
 **Decision.** Every automatic decision for a (document, canonical name) pair
 is made from the pair's **entities**: the active entities that its counted
 binding rows (`document-t0-v2` or `explicit`) lead to, following merge
-redirects to the live root; plus the live root of any other entity bound to
-the pair whose closure an effective explicit cannot-link separates from the
-closure of one of them.
+redirects to the live root; plus, when they give one, the live root of any
+other entity bound to the pair whose closure an effective explicit
+cannot-link separates from the closure of another entity bound to it. The
+second part does not depend on which rows are counted, so a decision that
+raises a history row to a counted one leaves the pair's entities as they
+were.
 
 1. **None: first decision.** The ordinary cascade; it may match or mint.
 2. **One: replay**, with no provider call. A valid anchor is no longer
    required; it is cited as the source decision when there is one.
 3. **Several: a choice among them, never a mint.** The pair's entities are
-   the candidates. T4 is asked when one of them other than the default has
-   profile evidence. Its confident match is committed. `NEW`, `UNSURE` and a
+   the candidates: the default, then those with profile evidence, then the
+   rest, cut at the blocking limit but never below two. T4 is asked when one
+   of them other than the default has profile evidence. Its confident match is committed. `NEW`, `UNSURE` and a
    below-threshold answer, and the case where the model is not asked, commit
    the pair's default entity with the new `recognition_basis`
    `document_default` and confidence 0.0. The default is the entity with the
@@ -9891,21 +9905,33 @@ closure of one of them.
    wins and concurrent mentions replay it.
 5. **Only live testimony decides.** In both transactions, under the lineage
    row lock, the mention's claim must still be carried by a live version of a
-   lineage that is neither removed nor archived. Otherwise the mention is
-   refused and nothing is written.
+   lineage that is neither removed nor archived. The carriage test is a
+   statement of its own, issued after the lock is granted. Otherwise the
+   mention is refused and nothing is written: the normalize item fails and is
+   retried. Unarchive runs such work again and gives every unfinished
+   normalize item of the document one more attempt, so that a refusal
+   recorded after it strands nothing, and cycle finalization does not wait
+   for such work.
 6. **Only a ready projection decides.** At a binding generation other than
-   `document-t0-v2` the resolver refuses with a retryable error.
+   `document-t0-v2` the resolver refuses with a retryable error, before it
+   looks up an already committed decision.
 
-The invariant: while a pair has an entity, no automatic decision gives it
-another; an automatic decision adds an entity to a pair only when the pair
-has none. A pair is empty again only when a version removal took away every
-claim that mentioned the name, or forget retired its entity.
+The invariant: a recognition decision (an automatic decision for one mention)
+for a pair that has an entity resolves to one of the pair's entities, creates
+no entity and leaves the pair's entities as they were; it gives a pair an
+entity only when the pair has none. Explicit decisions, merges and unmerges,
+rebuilds, archive and forget also change a pair's entities; each is ordered
+against the resolver by the lineage row lock or the identity epoch. A pair is
+empty again when a version removal leaves no decision of a surviving version
+for the name, or when forget retired its entity. One exception is accepted:
+forget's own race (Consequences).
 
 **Why.** The checks run where the decision commits, under the locks that
 already serialize commits for the name and changes to the document, so the
 invariant holds for any timing. They do not bring back the repeated inference
 D151 removed: only a change to the mention's own pair discards a match, and
-the attempt that follows replays without a model call. A merged entity counts
+when a peer made the pair's first decision, the attempt that follows replays
+without a model call. A merged entity counts
 as its survivor because under D167 a merge is the expected fate of a
 document's entity; ignoring the row would make each document decide, and
 possibly mint, again after every merge, depending on when the merge job ran.
@@ -9914,8 +9940,8 @@ anchor (the anchoring claim's version was removed while replays stay live)
 would take the cascade, mint, and put the pair in conflict for good. Point 5
 is needed because archive clears a document's rows and a version removal
 rebuilds them: a decision for withdrawn testimony that commits afterwards
-would give the emptied pair an entity, which unarchive or a later replay
-would then keep beside the right one. Point 6 is needed because a resolver
+would give the emptied pair an entity, which unarchive would then restore
+beside the earlier one, or which a later live mention would replay. Point 6 is needed because a resolver
 that decided without the projection would have no rule at all.
 
 **Alternatives.** Checking only the match path at commit (leaves every other
@@ -9936,7 +9962,11 @@ gives the name at most one entity there. Model calls of mentions that were in
 flight when a pair's entities changed are paid and discarded. A normalize
 attempt that reaches recognition for an archived lineage, or for a claim that
 only a removed version carried, now fails as it already does for a removed
-lineage; unarchive reopens the work an archive cut short. In a document that
+lineage, and is dead-lettered when its attempts run out. For an archived
+document the version's chain then stops before any fact is applied, until
+unarchive runs the work again. Archiving a document while it is being
+ingested therefore leaves dead-lettered normalize items until it is
+unarchived or forgotten. In a document that
 holds a split, a mention the model cannot place goes to the default, which
 can be the wrong one of the two; such decisions are `document_default` with
 confidence 0.0 and are reported with D102's false-replay diagnostic. Two
@@ -9944,7 +9974,13 @@ different people with one exact name in one document still end on the first
 entity (D102's accepted cost). How often a first mention is answered "unsure"
 is unchanged and measured separately. Not closed here: a forget sweep can
 retire an entity that a match committed during the sweep has just named
-(forget's own race, D159); that pair is then empty and decides again.
+(forget's own race, D159); that pair is then empty and decides again. Also
+not closed: an explicit decision written for withdrawn testimony (an
+unmerge's restored mention whose version was removed or whose document is
+archived) leaves a binding row until the document's next rebuild. That row
+can make its entity the pair's, which a later live mention then replays, and
+it counts toward the hub guard; it creates no entity
+([identity design §3.1.2](plan/designs/entity_identity_and_retrieval_design.md#312-document-local-t0-anchor-d102-amended-by-d167)).
 
 **Identity and reuse boundaries (Rule 4).** `RESOLVER_VERSION` becomes
 `resolver-2026.12b` (a commit-policy change, as in D151); the registered
@@ -9961,10 +9997,14 @@ under it before its numbers gate anything, and `12a`'s curves are not carried
 across. The suite scores `judge_pair`, which takes no document state and is
 unchanged, and `t4_match_accept` was calibrated on that same question and
 release, so the threshold stands. The suite does not measure
-`document_default` assignments or discarded answers. Those are measured on
-real ingestion: the LoCoMo identity snapshot reports, per document and name,
-the first decisions and the entities created, and the qualification requires
-at most one of each. LoCoMo Full-v49 keeps its name with the
+`document_default` assignments or discarded answers, and nothing measures
+them separately: discarded answers are bounded by the mentions in flight
+when a pair's entities change, and defaults occur only in a document that
+holds a split. Real ingestion checks the measured failure: the LoCoMo
+identity snapshot reports, per document and name, the first decisions and the
+entities created, and the qualification requires at most one of each. That is
+a regression check, not a proof of the rule; the resolver's tests assert the
+committed targets and the binding rows. LoCoMo Full-v49 keeps its name with the
 `resolver_version` pin corrected, a stated one-time exception to its naming
 rule: a Full-v49 artifact is identified by the name together with its
 protocol fingerprint, which contains the pin.

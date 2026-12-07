@@ -468,7 +468,12 @@ meets it:
   archive and is refused, or the archive sees the restored claim and retires it.
 - **Work still in flight.** Archiving a document never waits for or cancels its pipeline.
   Claim publication treats an archived lineage as it treats a deleted one: new claims for it are
-  not published as current testimony. Work past that point is retired where every version's
+  not published as current testimony. Entity recognition refuses a claim of an archived
+  lineage, and one that only removed versions carry (D171,
+  [archive and forget §2.1](archive_and_forget_design.md#21-what-archive-does)): a version
+  whose claims were still being normalized stops before any of its facts is applied, its
+  refused normalize items run again at unarchive, and cycle finalization does not wait for
+  them. Work past that point is retired where every version's
   chain converges: when
   the reconcile stage finds its version's lineage archived or the version itself removed —
   scoping that version's own claims for recount and closure even when the lineage is live
