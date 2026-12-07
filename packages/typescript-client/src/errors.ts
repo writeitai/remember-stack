@@ -60,6 +60,15 @@ export class UnknownTag extends MemoryApiError {
     this.tags = Object.freeze([...tags]);
   }
 }
+/** An identity operation was refused and changed nothing (D166); mergeIds lists, for already_merged, the merges one of which to unmerge first. */
+export class IdentityRefused extends MemoryApiError {
+  readonly mergeIds: readonly string[];
+  /** Bind the refusal code and, for already_merged, its merge ids. */
+  constructor({ detail, statusCode, code, mergeIds = [] }: { detail: string; statusCode: number; code: string; mergeIds?: readonly string[] }) {
+    super({ detail, statusCode, code });
+    this.mergeIds = Object.freeze([...mergeIds]);
+  }
+}
 /** Project resolution failed; a signed key never falls back to localhost. */
 export class ProjectResolutionError extends MemoryApiError {}
 /** The recorded origin does not permit sending a file-loaded key here. */

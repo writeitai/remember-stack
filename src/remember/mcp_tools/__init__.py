@@ -16,9 +16,12 @@ from __future__ import annotations
 from remember.mcp_tools._definitions import ADJACENT_CHUNKS_TOOL_NAME
 from remember.mcp_tools._definitions import ARCHIVE_DOCUMENT_TOOL_NAME
 from remember.mcp_tools._definitions import ARCHIVE_TOOL_NAMES
+from remember.mcp_tools._definitions import DECIDE_IDENTITY_PAIR_TOOL_NAME
 from remember.mcp_tools._definitions import DOCUMENT_REFERENCES_TOOL_NAME
 from remember.mcp_tools._definitions import FORGET_DOCUMENT_TOOL_NAME
+from remember.mcp_tools._definitions import IDENTITY_TOOL_NAMES
 from remember.mcp_tools._definitions import INGEST_TOOL_NAME
+from remember.mcp_tools._definitions import LIST_IDENTITY_MERGES_TOOL_NAME
 from remember.mcp_tools._definitions import memory_tools
 from remember.mcp_tools._definitions import MEMORY_WRITE_TOOL_NAMES
 from remember.mcp_tools._definitions import OPEN_QUERY_TOOL_NAMES
@@ -35,6 +38,7 @@ from remember.mcp_tools._definitions import TAG_WRITE_TOOL_NAMES
 from remember.mcp_tools._definitions import tool
 from remember.mcp_tools._definitions import ToolDefinition
 from remember.mcp_tools._definitions import UNARCHIVE_DOCUMENT_TOOL_NAME
+from remember.mcp_tools._definitions import UNMERGE_IDENTITY_TOOL_NAME
 from remember.mcp_tools._documents import DocumentSearchBackend
 from remember.mcp_tools._documents import handle_search_documents_tool
 from remember.mcp_tools._errors import error_result
@@ -43,6 +47,8 @@ from remember.mcp_tools._errors import layer_unavailable
 from remember.mcp_tools._errors import map_error
 from remember.mcp_tools._errors import ToolArgumentError
 from remember.mcp_tools._errors import ToolError
+from remember.mcp_tools._identity import handle_identity_tool
+from remember.mcp_tools._identity import IdentityBackend
 from remember.mcp_tools._memory import DocumentArchiveBackend
 from remember.mcp_tools._memory import DocumentForgetBackend
 from remember.mcp_tools._memory import handle_archive_tool
@@ -66,6 +72,12 @@ __all__ = (
     "UNARCHIVE_DOCUMENT_TOOL_NAME",
     "DOCUMENT_REFERENCES_TOOL_NAME",
     "FORGET_DOCUMENT_TOOL_NAME",
+    "DECIDE_IDENTITY_PAIR_TOOL_NAME",
+    "IDENTITY_TOOL_NAMES",
+    "IdentityBackend",
+    "LIST_IDENTITY_MERGES_TOOL_NAME",
+    "UNMERGE_IDENTITY_TOOL_NAME",
+    "handle_identity_tool",
     "DocumentReferencesBackend",
     "INGEST_TOOL_NAME",
     "MEMORY_WRITE_TOOL_NAMES",

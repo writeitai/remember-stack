@@ -271,6 +271,11 @@ export const memoryCommands: Readonly<Record<string, MemoryCommand>> = {
   'documents clear-effective-periods': async (c, a) => json(await c.clearEffectiveTime({ docId: a.get('doc_id') })),
   'forget list': async c => json(await c.listForgets()),
   'forget status': async (c, a) => json(await c.getForget({ forgetId: a.get('forget_id') })),
+  'identity merges': async (c, a) => page(await c.listIdentityMerges({ limit: a.get('limit'), cursor: a.get('cursor') })),
+  'identity unmerge': async (c, a) => json(await c.unmergeIdentity({ mergeId: a.get('merge_id') })),
+  'identity decide': async (c, a) => json(await c.decideIdentityPair({
+    entityA: a.get('entity_a'), entityB: a.get('entity_b'), decision: a.get<boolean>('merge') ? 'merge' : 'keep_apart',
+  })),
   'tags list': async (c, a) => json(await c.listTags({ query: a.get('query') })),
   'tags create': async (c, a) => json(await c.createTag({ name: a.get('name'), description: a.get('description') })),
   'tags update': async (c, a) => {

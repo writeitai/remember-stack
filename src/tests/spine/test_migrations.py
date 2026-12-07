@@ -184,6 +184,7 @@ def test_revision_graph_is_one_linear_structural_chain() -> None:
         "p9_70_0091",
         "p9_71_0092",
         "p9_72_0093",
+        "p9_73_0094",
     )
     assert len(script.get_heads()) == 1
 
@@ -305,7 +306,7 @@ def test_upgrade_retries_contended_revision_after_autocommit() -> None:
                 reader.rollback()
                 resume.set()
             pending.result(timeout=15)
-        assert _head_revision(database_url=database_url) == "p9_72_0093"
+        assert _head_revision(database_url=database_url) == "p9_73_0094"
     finally:
         logger.removeHandler(notice)
         engine.dispose()
@@ -787,7 +788,7 @@ def test_postgresql_fresh_downgrade_reupgrade_mutation_and_noop_lifecycle() -> N
     head_before_noop = _head_revision(database_url=database_url)
     command.upgrade(config=config, revision="head")
     head_after_noop = _head_revision(database_url=database_url)
-    assert head_before_noop == head_after_noop == "p9_72_0093"
+    assert head_before_noop == head_after_noop == "p9_73_0094"
     assert _inventory(database_url=database_url) == restored_inventory
 
 
@@ -1405,7 +1406,7 @@ def test_fresh_setup_runs_on_a_server_without_sql_pgq() -> None:
             assert graph_catalog_problems(connection=connection) == ()
     finally:
         engine.dispose()
-    assert _head_revision(database_url=database_url) == "p9_72_0093"
+    assert _head_revision(database_url=database_url) == "p9_73_0094"
 
 
 def test_citation_projection_migration_round_trips_graph_metadata() -> None:
@@ -1558,7 +1559,7 @@ def test_d122_refuses_a_populated_store() -> None:
         engine.dispose()
         reset_database(config=config)
         command.upgrade(config=config, revision="head")
-    assert _head_revision(database_url=database_url) == "p9_72_0093"
+    assert _head_revision(database_url=database_url) == "p9_73_0094"
 
 
 def test_d150_refuses_to_drop_staged_originals() -> None:
@@ -1602,7 +1603,7 @@ def test_d150_refuses_to_drop_staged_originals() -> None:
         engine.dispose()
         reset_database(config=config)
         command.upgrade(config=config, revision="head")
-    assert _head_revision(database_url=database_url) == "p9_72_0093"
+    assert _head_revision(database_url=database_url) == "p9_73_0094"
 
 
 _BACKFILL_MIMES = (
@@ -1811,7 +1812,7 @@ def test_d134_backfills_metadata_and_names_for_existing_versions() -> None:
         engine.dispose()
         reset_database(config=config)
         command.upgrade(config=config, revision="head")
-    assert _head_revision(database_url=database_url) == "p9_72_0093"
+    assert _head_revision(database_url=database_url) == "p9_73_0094"
 
 
 def test_d134_own_document_name_span_downgrade_guard() -> None:
@@ -1870,7 +1871,7 @@ def test_d134_own_document_name_span_downgrade_guard() -> None:
         engine.dispose()
         reset_database(config=config)
         command.upgrade(config=config, revision="head")
-    assert _head_revision(database_url=database_url) == "p9_72_0093"
+    assert _head_revision(database_url=database_url) == "p9_73_0094"
 
 
 def test_d138_downgrade_guard_protects_search_only_readings() -> None:
@@ -2005,7 +2006,7 @@ def test_d138_downgrade_guard_protects_search_only_readings() -> None:
         engine.dispose()
         reset_database(config=config)
         command.upgrade(config=config, revision="head")
-    assert _head_revision(database_url=database_url) == "p9_72_0093"
+    assert _head_revision(database_url=database_url) == "p9_73_0094"
 
 
 def test_d159_upgrade_turns_d74_manifests_into_forget_records() -> None:
@@ -2159,7 +2160,7 @@ def test_d159_upgrade_turns_d74_manifests_into_forget_records() -> None:
         engine.dispose()
         reset_database(config=config)
         command.upgrade(config=config, revision="head")
-    assert _head_revision(database_url=database_url) == "p9_72_0093"
+    assert _head_revision(database_url=database_url) == "p9_73_0094"
 
 
 def test_d159_upgrade_guards_a_preparing_named_upload() -> None:
@@ -2244,7 +2245,7 @@ def test_d159_upgrade_guards_a_preparing_named_upload() -> None:
         engine.dispose()
         reset_database(config=config)
         command.upgrade(config=config, revision="head")
-    assert _head_revision(database_url=database_url) == "p9_72_0093"
+    assert _head_revision(database_url=database_url) == "p9_73_0094"
 
 
 _INSERT_D162_SPLIT_CHUNK = text("""
@@ -2521,7 +2522,7 @@ def test_d166_hub_guard_index_builds_online_resumes_and_refuses_offline_sql() ->
         command.upgrade(config=config, revision="head")
     finally:
         engine.dispose()
-    assert _head_revision(database_url=database_url) == "p9_72_0093"
+    assert _head_revision(database_url=database_url) == "p9_73_0094"
 
 
 def test_d166_downgrade_refuses_persisted_identity_work() -> None:
@@ -2627,7 +2628,7 @@ def test_d166_downgrade_refuses_persisted_identity_work() -> None:
         engine.dispose()
         reset_database(config=config)
         command.upgrade(config=config, revision="head")
-    assert _head_revision(database_url=database_url) == "p9_72_0093"
+    assert _head_revision(database_url=database_url) == "p9_73_0094"
 
 
 def test_d166_downgrade_sees_a_request_committed_during_its_lock_wait() -> None:
@@ -2941,7 +2942,70 @@ def test_d166_outcome_indexes_build_online_resume_and_refuse_offline_sql() -> No
         command.upgrade(config=config, revision="head")
     finally:
         engine.dispose()
-    assert _head_revision(database_url=database_url) == "p9_72_0093"
+    assert _head_revision(database_url=database_url) == "p9_73_0094"
+
+
+def test_d166_merge_list_index_builds_online_resumes_and_refuses_offline_sql() -> None:
+    """``ix_merge_events_recent`` is built concurrently, an invalid leftover is
+    replaced, offline ``--sql`` is refused both ways and the downgrade drops it."""
+    from sqlalchemy.exc import DBAPIError
+
+    database_url = _database_url()
+    config = _alembic_config(database_url=database_url)
+    reset_database(config=config)
+    command.upgrade(config=config, revision="p9_72_0093")
+    with pytest.raises(
+        RuntimeError,
+        match="D166 merge list index requires an online migration.*offline --sql",
+    ):
+        command.upgrade(config=config, revision="p9_72_0093:p9_73_0094", sql=True)
+    engine = create_engine(database_url)
+    definition = text(
+        "SELECT indexdef FROM pg_indexes WHERE schemaname = 'public'"
+        " AND indexname = 'ix_merge_events_recent'"
+    )
+    validity = text(
+        "SELECT indisvalid FROM pg_index"
+        " WHERE indexrelid = to_regclass('public.ix_merge_events_recent')"
+    )
+    try:
+        with engine.connect().execution_options(
+            isolation_level="AUTOCOMMIT"
+        ) as builder:
+            with engine.begin() as writer:
+                writer.exec_driver_sql(
+                    "LOCK TABLE public.merge_events IN ROW EXCLUSIVE MODE"
+                )
+                builder.exec_driver_sql("SET lock_timeout = '100ms'")
+                with pytest.raises(DBAPIError) as blocked:
+                    builder.exec_driver_sql(
+                        "CREATE INDEX CONCURRENTLY ix_merge_events_recent"
+                        " ON public.merge_events"
+                        " (deployment_id, decided_at DESC, merge_id DESC)"
+                    )
+                assert getattr(blocked.value.orig, "sqlstate", None) == "55P03"
+        with engine.connect() as connection:
+            assert connection.execute(validity).scalar_one() is False
+        command.upgrade(config=config, revision="head")
+        with engine.connect() as connection:
+            assert connection.execute(definition).scalar_one() == (
+                "CREATE INDEX ix_merge_events_recent ON public.merge_events"
+                " USING btree (deployment_id, decided_at DESC, merge_id DESC)"
+            )
+            assert connection.execute(validity).scalar_one() is True
+        command.upgrade(config=config, revision="head")  # a rerun is a no-op
+        with pytest.raises(
+            RuntimeError,
+            match="D166 merge list index requires an online migration.*offline --sql",
+        ):
+            command.downgrade(config=config, revision="p9_73_0094:p9_72_0093", sql=True)
+        command.downgrade(config=config, revision="p9_72_0093")
+        with engine.connect() as connection:
+            assert connection.execute(definition).all() == []
+        command.upgrade(config=config, revision="head")
+    finally:
+        engine.dispose()
+    assert _head_revision(database_url=database_url) == "p9_73_0094"
 
 
 # --- D166 slice 2: transactional revisions (§8.4 schema and migration) --------
@@ -3133,7 +3197,7 @@ def test_d166_slice2_revisions_rewrite_nothing_and_set_their_comments() -> None:
         engine.dispose()
         reset_database(config=config)
         command.upgrade(config=config, revision="head")
-    assert _head_revision(database_url=database_url) == "p9_72_0093"
+    assert _head_revision(database_url=database_url) == "p9_73_0094"
 
 
 @pytest.mark.parametrize(

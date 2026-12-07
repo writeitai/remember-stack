@@ -17,6 +17,7 @@ from remember.connection import resolve_connection
 from remember.errors import AccountApiUnavailable
 from remember.errors import AgentPermissionDisabled
 from remember.errors import ConnectorNotFoundError
+from remember.errors import IdentityRefused
 from remember.errors import LayerUnavailable
 from remember.errors import MemoryApiError
 from remember.errors import PipelineDeadLettered
@@ -56,6 +57,12 @@ from remember.models import EffectiveTimeCleared
 from remember.models import Envelope
 from remember.models import Forget
 from remember.models import ForgetList
+from remember.models import IdentityMerge
+from remember.models import IdentityMergeGuard
+from remember.models import IdentityMergePage
+from remember.models import IdentityMergeReversal
+from remember.models import IdentityPairDecision
+from remember.models import IdentityUnmerge
 from remember.models import IngestedVersion
 from remember.models import MatchingEdition
 from remember.models import NamedReferenceTarget
@@ -150,6 +157,13 @@ __all__ = (
     "Envelope",
     "Forget",
     "ForgetList",
+    "IdentityMerge",
+    "IdentityMergeGuard",
+    "IdentityMergePage",
+    "IdentityMergeReversal",
+    "IdentityPairDecision",
+    "IdentityRefused",
+    "IdentityUnmerge",
     "IngestedVersion",
     "LayerUnavailable",
     "MemoryApiError",

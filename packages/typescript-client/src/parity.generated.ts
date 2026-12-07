@@ -223,6 +223,11 @@ export default {
         "property": false,
         "returns": "Tag"
       },
+      "decide_identity_pair": {
+        "arguments": "self, *, entity_a: UUID | str, entity_b: UUID | str, decision: IdentityPairDecisionKind",
+        "property": false,
+        "returns": "IdentityPairDecision"
+      },
       "delete_tag": {
         "arguments": "self, *, tag: UUID | str",
         "property": false,
@@ -312,6 +317,11 @@ export default {
         "arguments": "self",
         "property": false,
         "returns": "ForgetList"
+      },
+      "list_identity_merges": {
+        "arguments": "self, *, limit: int=50, cursor: str | None=None",
+        "property": false,
+        "returns": "IdentityMergePage"
       },
       "list_operations": {
         "arguments": "self",
@@ -443,6 +453,11 @@ export default {
         "property": false,
         "returns": "DocumentUnarchive"
       },
+      "unmerge_identity": {
+        "arguments": "self, *, merge_id: UUID | str",
+        "property": false,
+        "returns": "IdentityUnmerge"
+      },
       "update_document_tags": {
         "arguments": "self, *, doc_id: UUID | str, add: Sequence[str] | None=None, remove: Sequence[str] | None=None, set: Sequence[str] | None=None",
         "property": false,
@@ -498,6 +513,13 @@ export default {
     "Envelope",
     "Forget",
     "ForgetList",
+    "IdentityMerge",
+    "IdentityMergeGuard",
+    "IdentityMergePage",
+    "IdentityMergeReversal",
+    "IdentityPairDecision",
+    "IdentityRefused",
+    "IdentityUnmerge",
     "IngestedVersion",
     "LayerUnavailable",
     "MatchingEdition",
@@ -703,6 +725,10 @@ export default {
           "disposition": "public client support export",
           "typescript": "ARCHIVE_TOOL_NAMES"
         },
+        "DECIDE_IDENTITY_PAIR_TOOL_NAME": {
+          "disposition": "public client support export",
+          "typescript": "DECIDE_IDENTITY_PAIR_TOOL_NAME"
+        },
         "DOCUMENT_REFERENCES_TOOL_NAME": {
           "disposition": "public client support export",
           "typescript": "DOCUMENT_REFERENCES_TOOL_NAME"
@@ -723,9 +749,20 @@ export default {
           "disposition": "public client support export",
           "typescript": "FORGET_DOCUMENT_TOOL_NAME"
         },
+        "IDENTITY_TOOL_NAMES": {
+          "disposition": "public client support export",
+          "typescript": "IDENTITY_TOOL_NAMES"
+        },
         "INGEST_TOOL_NAME": {
           "disposition": "public client support export",
           "typescript": "INGEST_TOOL_NAME"
+        },
+        "IdentityBackend": {
+          "disposition": "separate MCP library: host/backend execution contract; no base-client export"
+        },
+        "LIST_IDENTITY_MERGES_TOOL_NAME": {
+          "disposition": "public client support export",
+          "typescript": "LIST_IDENTITY_MERGES_TOOL_NAME"
         },
         "MEMORY_WRITE_TOOL_NAMES": {
           "disposition": "public client support export",
@@ -799,6 +836,10 @@ export default {
           "disposition": "public client support export",
           "typescript": "UNARCHIVE_DOCUMENT_TOOL_NAME"
         },
+        "UNMERGE_IDENTITY_TOOL_NAME": {
+          "disposition": "public client support export",
+          "typescript": "UNMERGE_IDENTITY_TOOL_NAME"
+        },
         "error_result": {
           "disposition": "public client support export",
           "typescript": "errorResult"
@@ -810,6 +851,9 @@ export default {
           "disposition": "separate MCP library: host/backend execution contract; no base-client export"
         },
         "handle_forget_document_tool": {
+          "disposition": "separate MCP library: host/backend execution contract; no base-client export"
+        },
+        "handle_identity_tool": {
           "disposition": "separate MCP library: host/backend execution contract; no base-client export"
         },
         "handle_memory_write_tool": {

@@ -174,7 +174,7 @@ come first, and only then a slice.
 
 ## 4. Agent surface
 
-**Delivery state:** not started. Requires slice 2 merged.
+**Delivery state:** implemented in this pull request, stacked on slice 2 (#743).
 
 - `GET /identity/merges`, `POST /identity/merges/{merge_id}/unmerge` and
   `POST /identity/pairs/decision` (`{entity_a, entity_b, decision: merge |

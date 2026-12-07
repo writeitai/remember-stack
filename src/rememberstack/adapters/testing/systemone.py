@@ -86,3 +86,17 @@ def identity_answer(
             "probabilities": probabilities,
         }
     }
+
+
+def recognition_answer(
+    *, choice: str, probabilities: Mapping[str, float]
+) -> dict[str, Any]:
+    """The answers mapping of one recognition T4 Choice question (D167 §3.2)."""
+    return {
+        "recognition": {
+            "type": "choice",
+            "choice": choice,
+            "confidence": probabilities[choice],
+            "probabilities": dict(probabilities),
+        }
+    }

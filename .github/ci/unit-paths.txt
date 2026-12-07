@@ -26,6 +26,7 @@ src/tests/benchmarks/test_beam_official_score.py
 src/tests/benchmarks/test_d163_qualification.py
 src/tests/benchmarks/test_d166_calibration.py
 src/tests/benchmarks/test_d166_replay.py
+src/tests/benchmarks/test_d167_calibration.py
 src/tests/benchmarks/test_locomo_ablation.py
 src/tests/benchmarks/test_locomo_dataset.py
 src/tests/benchmarks/test_locomo_images.py
@@ -91,6 +92,7 @@ src/tests/spine/test_entity_eligibility.py
 src/tests/spine/test_jev_adjudication.py
 src/tests/spine/test_query_space_manifest.py
 src/tests/spine/test_rank_embed_cache.py
+src/tests/spine/test_recognition_question.py
 src/tests/spine/test_section_history_rules.py
 src/tests/surfaces/test_adjacent_chunks.py
 src/tests/surfaces/test_assured_operation_authorities.py
@@ -108,6 +110,7 @@ src/tests/surfaces/test_document_archive_clients.py
 src/tests/surfaces/test_document_forget_clients.py
 src/tests/surfaces/test_document_search_clients.py
 src/tests/surfaces/test_document_tags_surfaces.py
+src/tests/surfaces/test_identity_surfaces.py
 src/tests/surfaces/test_document_tag_context_surfaces.py
 src/tests/surfaces/test_document_archive_http.py
 src/tests/surfaces/test_document_inventory_http.py

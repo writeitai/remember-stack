@@ -11,6 +11,7 @@ from remember.mcp_tools._definitions import ADJACENT_CHUNKS_TOOL_NAME
 from remember.mcp_tools._definitions import ARCHIVE_TOOL_NAMES
 from remember.mcp_tools._definitions import DOCUMENT_REFERENCES_TOOL_NAME
 from remember.mcp_tools._definitions import FORGET_DOCUMENT_TOOL_NAME
+from remember.mcp_tools._definitions import IDENTITY_TOOL_NAMES
 from remember.mcp_tools._definitions import INGEST_TOOL_NAME
 from remember.mcp_tools._definitions import OPEN_QUERY_TOOL_NAMES
 from remember.mcp_tools._definitions import PIPELINE_READINESS_TOOL_NAME
@@ -21,6 +22,7 @@ from remember.mcp_tools._definitions import tool
 from remember.mcp_tools._documents import parse_search_documents_arguments
 from remember.mcp_tools._errors import invalid_arguments
 from remember.mcp_tools._errors import ToolArgumentError
+from remember.mcp_tools._identity import parse_identity_tool_arguments
 from remember.mcp_tools._memory import load_mcp_memory_settings
 from remember.mcp_tools._memory import McpMemorySettings
 from remember.mcp_tools._memory import parse_doc_id_arguments
@@ -91,7 +93,8 @@ def validate_arguments(
     also requires ``confirm: true``) return ``doc_id`` as a UUID;
     ``search_documents``, ``section_history`` and ``document_references``
     return their ``request`` model; the tag tools return their parsed
-    ``tag``/``doc_id``/``query`` and ``request`` model.
+    ``tag``/``doc_id``/``query`` and ``request`` model; the identity tools
+    return ``limit`` and ``cursor``, ``merge_id``, or their ``request`` model.
 
     Raises :class:`ToolArgumentError` for the memory write tools and the
     assured operations, and ``SandboxRejection`` (the open-query error
@@ -125,6 +128,8 @@ def validate_arguments(
         return {"request": parse_document_references_arguments(arguments=arguments)}
     if name in TAG_TOOL_NAMES:
         return parse_tag_tool_arguments(name=name, arguments=arguments)
+    if name in IDENTITY_TOOL_NAMES:
+        return parse_identity_tool_arguments(name=name, arguments=arguments)
     if name in OPEN_QUERY_TOOL_NAMES:
         return validate_open_query_arguments(name=name, arguments=arguments)
     if name == ADJACENT_CHUNKS_TOOL_NAME:
