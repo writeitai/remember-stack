@@ -44,6 +44,7 @@ class ChunkSource(BaseModel):
     representation_id: UUID
     markdown_uri: str
     blocks_uri: str
+    converter_name: str | None = None
     conversion_uri: _NonEmpty | None = None
     """URI of conversion.json when the representation recorded one.
 
@@ -233,7 +234,7 @@ class ContextPrefix(BaseModel):
 
 
 class P1ChunkRow(BaseModel):
-    """One row of the P1 chunk table: text + vector + filter scalars (D8/D80).
+    """One P1 chunk row: lexical text and an optional semantic vector (D8/D80).
 
     Generation-safe key is ``(chunk_id, policy_generation, embedder_generation)``.
     Legacy constructors may omit D80 fields; production E1 always stamps them.
@@ -247,7 +248,7 @@ class P1ChunkRow(BaseModel):
     version_id: UUID
     section_role: str
     text: _NonEmpty
-    vector: Annotated[tuple[float, ...], Field(min_length=1)]
+    vector: Annotated[tuple[float, ...], Field(min_length=1)] | None
     policy_generation: str = "legacy"
     embedder_generation: str = "legacy"
     embedding_text_hash: str = ""

@@ -347,6 +347,7 @@ class EmbedChunksHandler:
         embedding_model: str,
         params: ChunkerParams,
         hosted_embedding: bool = False,
+        lexical_only_cards: bool = False,
     ) -> None:
         """Bind the handler to its catalog, stores, provider, and P1 index.
 
@@ -361,9 +362,10 @@ class EmbedChunksHandler:
         self._embedding_model = embedding_model
         self._chunker_version = chunker_version(params=params)
         self._hosted_embedding = hosted_embedding
+        self._lexical_only_cards = lexical_only_cards
 
     def handle(self, *, work: ClaimedWork, meter: CostMeterPort) -> HandlerOutcome:
-        """Prepare embedding text, embed missing chunks in batches, stamp spine."""
+        """Index prepared chunks and close their embedding stage."""
         source = self._catalog.chunk_source(
             representation_id=_payload_uuid(work=work, field="representation_id")
         )
@@ -389,6 +391,41 @@ class EmbedChunksHandler:
             facts = _location_facts(source=source, chunk=chunk, chunk_count=len(chunks))
             rendered = render_embedding_input(facts=facts, body=body)
             prepared.append((chunk, rendered))
+
+        if self._lexical_only_cards and source.converter_name == "card":
+            # The managed profile admits no provider work for a card. Publish
+            # its real chunk text to BM25 and record an intentional vector skip.
+            self._chunk_index.upsert_chunks(
+                rows=tuple(
+                    P1ChunkRow(
+                        chunk_id=chunk.chunk_id,
+                        deployment_id=source.deployment_id,
+                        doc_id=chunk.doc_id,
+                        version_id=chunk.version_id,
+                        section_role=chunk.section_role,
+                        text=rendered.body,
+                        vector=None,
+                        source_kind=source.source_kind,
+                        source_shape=source.source_shape,
+                    )
+                    for chunk, rendered in prepared
+                    if rendered.body
+                )
+            )
+            self._stamp_skips(
+                batch=tuple(prepared),
+                policy_generation=policy_generation,
+                embedder_generation=embedder_generation,
+                source=source,
+                chunk_count=len(chunks),
+                skip_code="metadata_card",
+            )
+            return _extract_follow_up(
+                work=work,
+                source=source,
+                chunks=chunks,
+                chunker_version=self._chunker_version,
+            )
 
         skipped = tuple(
             (chunk, rendered)
