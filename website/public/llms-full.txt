@@ -26758,7 +26758,7 @@ The harness lives in `benchmarks/locomo/` and runs as
    convergence to the end under the protocol's pinned wait. An identity
    snapshot is taken just before and just after it: one read-only SQL
    statement, printed by `identity-report-sql`, that reports entity counts,
-   merges, guard pairs, how each entity was recognized, and provider calls.
+   merges, guard pairs, recognition decisions by basis, and provider calls.
    The harness `settle` command records the report and both snapshots,
    refusing a report that did not settle.
 4. **Answer**, per conversation, once its identities have settled. An answer
@@ -26815,14 +26815,15 @@ when their serving identities and original processing revision/fingerprint match
 Its summary retains all per-sample origins; mixing ordinary and retained runs fails.
 
 Keep the matching P3 mount root and frozen dataset available to the new run;
-this command does not republish or copy the mount. Use normal answer/judge or
-`retrieval-ablation --profile full` with that run. Native store backups then name
+this command does not republish or copy the mount. Record the conversation's
+identity settlement on the live store with `settle`, then use normal
+answer/judge or `retrieval-ablation --profile full` with that run. Native store backups then name
 the actual serving revision for restoration, while retaining the paid processing
 origin. A partially prepared output is inspected and removed explicitly before
 retrying; the command refuses a nonempty output. No automatic paid retry occurs.
 
 `retrieval-ablation` needs the readiness and corpus evidence that `answer`
-records before its first question. For a conversation the run has not
+records before its first question. For a settled conversation the run has not
 answered, record the same evidence without answering first:
 
 ```bash
@@ -26837,15 +26838,16 @@ Reader refinements have distinct saved prompt hashes and protocol fingerprints.
 Reports must identify that fingerprint, not only the family name. A prior-prompt
 run remains inspectable but cannot resume with changed instructions.
 
-Full-v46 changes the image-description fingerprint to preserve bounded legible
-identity labels alongside OCR. It needs matching new visual readings; historical
+Full-v46 changed the image-description fingerprint to preserve bounded legible
+identity labels alongside OCR. It needed matching new visual readings; historical
 bundles and published results remain frozen. For reader-only retained v45
-comparisons use the PR593 revision; current v46 code does not execute retired
+comparisons use the PR593 revision; current code does not execute retired
 protocol names. No v46 score is claimed.
 
-Execution uses one profile, `RS-LoCoMo-Full-v46` (key `full-v46`). It selects
-Luna 6 with low reasoning for ingestion and visual descriptions,
-Jev (`jev-latest`) for adjudication, and Luna 6 with high reasoning for
+Execution uses one profile, `RS-LoCoMo-Full-v49` (key `full-v49`). It selects
+Luna 6 with low reasoning for ingestion and visual descriptions, Jev for
+entity recognition and identity convergence (`jev-1.14`) and for fact
+adjudication (`jev-latest`), and Luna 6 with high reasoning for
 answering and judging. All these Luna seats prefer OpenAI Flex and permit
 normal OpenAI Luna as the only fallback. Standard processing can cost more;
 provider-returned usage determines the recorded cost. Embeddings remain Qwen
