@@ -116,6 +116,7 @@ export const docsNavigation: NavItem[] = [
       { title: "Section history and references", href: "/docs/reference/http-api/sections-and-references" },
       { title: "Assured operation routes", href: "/docs/reference/http-api/operations" },
       { title: "Entities and facts", href: "/docs/reference/http-api/entities-and-facts" },
+      { title: "Entity merges and decisions", href: "/docs/reference/http-api/identity" },
       { title: "Search and adjacent chunks", href: "/docs/reference/http-api/search" },
       { title: "Graph", href: "/docs/reference/http-api/graph" },
       { title: "SQL queries", href: "/docs/reference/http-api/query" },

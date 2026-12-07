@@ -3958,6 +3958,269 @@ export default {
       "type": "object",
       "x-extra": "forbid"
     },
+    "IdentityMerge": {
+      "additionalProperties": false,
+      "description": "One merge of two entities: ids, names, who decided it, and its reversal.\n\n``decided_by`` is ``auto`` for the identity job and ``human`` for an\nexplicit decision. ``p_same`` and ``guard`` describe an automatic merge\nand are null for an explicit one. ``reversal`` is set once the merge was\nunmerged.",
+      "properties": {
+        "absorbed_id": {
+          "format": "uuid",
+          "title": "Absorbed Id",
+          "type": "string"
+        },
+        "absorbed_name": {
+          "title": "Absorbed Name",
+          "type": "string"
+        },
+        "decided_at": {
+          "format": "date-time",
+          "title": "Decided At",
+          "type": "string"
+        },
+        "decided_by": {
+          "enum": [
+            "auto",
+            "human"
+          ],
+          "title": "Decided By",
+          "type": "string"
+        },
+        "guard": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/IdentityMergeGuard"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "merge_id": {
+          "format": "uuid",
+          "title": "Merge Id",
+          "type": "string"
+        },
+        "p_same": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "P Same"
+        },
+        "reversal": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/IdentityMergeReversal"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "survivor_id": {
+          "format": "uuid",
+          "title": "Survivor Id",
+          "type": "string"
+        },
+        "survivor_name": {
+          "title": "Survivor Name",
+          "type": "string"
+        }
+      },
+      "required": [
+        "merge_id",
+        "survivor_id",
+        "survivor_name",
+        "absorbed_id",
+        "absorbed_name",
+        "decided_by",
+        "decided_at"
+      ],
+      "title": "IdentityMerge",
+      "type": "object",
+      "x-extra": "forbid"
+    },
+    "IdentityMergeGuard": {
+      "additionalProperties": false,
+      "description": "The guard that fired on an automatic merge (D166 \u00a78.2).\n\n``kind`` is ``hub`` (independent documents mentioning each side) or\n``closure`` (members of each side). ``survivor_value`` and\n``absorbed_value`` are those counts, ``cap`` the guard's limit and ``bar``\nthe ``p_same`` a guarded pair needed to merge.",
+      "properties": {
+        "absorbed_value": {
+          "title": "Absorbed Value",
+          "type": "integer"
+        },
+        "bar": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Bar"
+        },
+        "cap": {
+          "title": "Cap",
+          "type": "integer"
+        },
+        "kind": {
+          "enum": [
+            "hub",
+            "closure"
+          ],
+          "title": "Kind",
+          "type": "string"
+        },
+        "survivor_value": {
+          "title": "Survivor Value",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "kind",
+        "survivor_value",
+        "absorbed_value",
+        "cap"
+      ],
+      "title": "IdentityMergeGuard",
+      "type": "object",
+      "x-extra": "forbid"
+    },
+    "IdentityMergePage": {
+      "additionalProperties": false,
+      "description": "One page of merges, newest first; pass ``next_cursor`` for the next.",
+      "properties": {
+        "merges": {
+          "items": {
+            "$ref": "#/$defs/IdentityMerge"
+          },
+          "title": "Merges",
+          "type": "array"
+        },
+        "next_cursor": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Next Cursor"
+        }
+      },
+      "required": [
+        "merges"
+      ],
+      "title": "IdentityMergePage",
+      "type": "object",
+      "x-extra": "forbid"
+    },
+    "IdentityMergeReversal": {
+      "additionalProperties": false,
+      "description": "The unmerge that reversed a merge (D166 \u00a78.4).",
+      "properties": {
+        "reversal_id": {
+          "format": "uuid",
+          "title": "Reversal Id",
+          "type": "string"
+        },
+        "reversed_at": {
+          "format": "date-time",
+          "title": "Reversed At",
+          "type": "string"
+        }
+      },
+      "required": [
+        "reversal_id",
+        "reversed_at"
+      ],
+      "title": "IdentityMergeReversal",
+      "type": "object",
+      "x-extra": "forbid"
+    },
+    "IdentityPairDecision": {
+      "additionalProperties": false,
+      "description": "The state a pair decision left: the current roots of the two ids.\n\nOne root after ``merge``, two after ``keep_apart``. ``merge_id`` is the\nmerge this call made; null when there was nothing to merge.",
+      "properties": {
+        "decision": {
+          "enum": [
+            "merge",
+            "keep_apart"
+          ],
+          "title": "Decision",
+          "type": "string"
+        },
+        "merge_id": {
+          "anyOf": [
+            {
+              "format": "uuid",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Merge Id"
+        },
+        "roots": {
+          "items": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "title": "Roots",
+          "type": "array"
+        }
+      },
+      "required": [
+        "decision",
+        "roots"
+      ],
+      "title": "IdentityPairDecision",
+      "type": "object",
+      "x-extra": "forbid"
+    },
+    "IdentityPairDecisionRequest": {
+      "additionalProperties": false,
+      "description": "An explicit decision that two entities are, or are not, the same.\n\nNo other field is accepted: an explicit decision carries no free text.",
+      "properties": {
+        "decision": {
+          "enum": [
+            "merge",
+            "keep_apart"
+          ],
+          "title": "Decision",
+          "type": "string"
+        },
+        "entity_a": {
+          "format": "uuid",
+          "title": "Entity A",
+          "type": "string"
+        },
+        "entity_b": {
+          "format": "uuid",
+          "title": "Entity B",
+          "type": "string"
+        }
+      },
+      "required": [
+        "entity_a",
+        "entity_b",
+        "decision"
+      ],
+      "title": "IdentityPairDecisionRequest",
+      "type": "object",
+      "x-extra": "forbid"
+    },
     "IdentityRegime": {
       "enum": [
         "current",
@@ -3965,6 +4228,33 @@ export default {
       ],
       "title": "IdentityRegime",
       "type": "string"
+    },
+    "IdentityUnmerge": {
+      "additionalProperties": false,
+      "description": "What one unmerge left in place (D166 \u00a78.4).\n\n``already_reversed`` is true when the merge had been reversed before; the\nreversal is then the existing one. ``snapshot_erased`` is true when a\nforget had erased the merge's membership snapshot, so mentions decided\nelsewhere after the merge stayed there.",
+      "properties": {
+        "already_reversed": {
+          "title": "Already Reversed",
+          "type": "boolean"
+        },
+        "reversal_id": {
+          "format": "uuid",
+          "title": "Reversal Id",
+          "type": "string"
+        },
+        "snapshot_erased": {
+          "title": "Snapshot Erased",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "reversal_id",
+        "already_reversed",
+        "snapshot_erased"
+      ],
+      "title": "IdentityUnmerge",
+      "type": "object",
+      "x-extra": "forbid"
     },
     "IngestedVersion": {
       "additionalProperties": false,

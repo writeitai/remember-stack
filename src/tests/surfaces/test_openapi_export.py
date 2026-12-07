@@ -175,6 +175,10 @@ _SURFACE: frozenset[tuple[str, str]] = frozenset(
         ("POST", "/documents/{doc_id}/forget"),
         ("GET", "/forgets"),
         ("GET", "/forgets/{forget_id}"),
+        # D166: the identity agent surface.
+        ("GET", "/identity/merges"),
+        ("POST", "/identity/merges/{merge_id}/unmerge"),
+        ("POST", "/identity/pairs/decision"),
     )
 )
 
@@ -206,6 +210,7 @@ _CAPABILITY_PORTS = frozenset(
         "archive",
         "forget",
         "effective_time",
+        "identity",
         "tags",
         "graph",
         "build_info",

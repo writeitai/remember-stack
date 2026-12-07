@@ -1,6 +1,6 @@
 """D167 §3.1.2: the ``document-t0-v2`` binding contract.
 
-revision: p9_73_0094
+revision: p9_74_0095
 
 Adds ``document_entity_bindings.recorded_contract`` with the constant default
 ``document-t0-v1`` (metadata-only), one upsert function that every writer
@@ -19,8 +19,8 @@ from sqlalchemy import Connection
 from sqlalchemy import text
 from sqlalchemy.engine import RowMapping
 
-revision: str = "p9_73_0094"
-down_revision: str | None = "p9_72_0093"
+revision: str = "p9_74_0095"
+down_revision: str | None = "p9_73_0094"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 
@@ -410,7 +410,7 @@ def upgrade() -> None:
     """
     if op.get_context().as_sql:
         raise RuntimeError(
-            "D167 p9_73_0094 builds ix_resdec_explicit concurrently per partition"
+            "D167 p9_74_0095 builds ix_resdec_explicit concurrently per partition"
             " and cannot run in offline --sql mode; run `upgrade` against the"
             " database instead"
         )
@@ -423,7 +423,7 @@ def upgrade() -> None:
 def downgrade() -> None:
     """Restore the v1 derivation and drop the column, function and index."""
     if op.get_context().as_sql:
-        raise RuntimeError("D167 p9_73_0094 requires an online downgrade")
+        raise RuntimeError("D167 p9_74_0095 requires an online downgrade")
     op.execute(f"DROP INDEX IF EXISTS public.{_PARENT}")
     op.execute(_V1_TRIGGER_FUNCTION)
     op.execute(

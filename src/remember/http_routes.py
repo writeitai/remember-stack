@@ -63,6 +63,8 @@ _READ_ROUTES: tuple[tuple[str, re.Pattern[str]], ...] = tuple(
         ("GET", r"^/processing-layers$"),
         # D156: the tag registry. Every tag write requires WRITE.
         ("GET", r"^/tags$"),
+        # D166: the merge list. Unmerge and pair decisions require WRITE.
+        ("GET", r"^/identity/merges$"),
     )
 )
 

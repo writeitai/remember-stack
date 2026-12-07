@@ -51,7 +51,11 @@ retry hint, before host rediscovery or readiness polling. An ordinary admission 
 `concurrency_limited` and whose `retry_after` holds the `Retry-After`
 seconds. An `unknown_tag` raises its subclass `remember.UnknownTag`, whose
 `tags` lists the unregistered tags; `conflict` and `tag_limit_exceeded` keep
-their code in `code`. `wait_for_readiness` raises
+their code in `code`. A refusal of an
+[identity route](/docs/reference/http-api/identity) raises its subclass
+`remember.IdentityRefused`, whose `code` names the refusal and whose
+`merge_ids` lists, for `already_merged`, the merges to undo first.
+`wait_for_readiness` raises
 `remember.PipelineDeadLettered` when a stage it waits on is `dead_letter`
 ([Python SDK](/docs/reference/python-sdk#pipelinedeadlettered)).
 
@@ -69,6 +73,8 @@ their code in `code`. `wait_for_readiness` raises
 | `404` | `Not Found` | No such route (includes `/connectors*` and `/openapi.json`, which a stock deployment does not serve). | Check the path. |
 | `404` | `document_not_found` | `POST /documents/{doc_id}/archive` or `/unarchive` for a document that does not exist, or a period, reference or section route for a document that does not exist or is forgotten. `POST /documents/{doc_id}/forget` returns this for an unknown catalog ID. A repeat forget answers `200` with its existing record. | Check the ID with `GET /documents`. |
 | `404` | `forget_not_found` | `GET /forgets/{forget_id}` for a forget record that does not exist. | Check the id with `GET /forgets`. |
+| `404` | `{"code": "unknown_merge", "message": …}` | `POST /identity/merges/{merge_id}/unmerge` for an id that names no merge. | Check the id with `GET /identity/merges`. |
+| `404` | `{"code": "unknown_entity", "message": …}` | `POST /identity/pairs/decision` names an entity the deployment does not hold. | Check the entity ids. |
 | `404` | `version_not_found` | A period or reference route for a version that is not a live version of the document. | Check the `version_id`. |
 | `404` | `chunk_not_found` | `POST /documents/references` with a `chunk_id` that does not exist or whose document is deleted. | Check the id. |
 | `404` | `{"code": "unknown_tag", "message": …, "tags": […]}` | `PATCH` or `DELETE /tags/{tag_id}` for a tag id that is not registered, or was deleted. | Check the id with `GET /tags`. |
@@ -82,6 +88,11 @@ their code in `code`. `wait_for_readiness` raises
 | `409` | `{"code": "effective_period_conflict", …}` | `POST /ingest` or `PUT …/effective-periods` with a start another version of the document already declares (`version_id`). Nothing was changed. | Correct the other version's periods first, or choose another start. |
 | `409` | `{"code": "conflict", "message": …}` | `POST /tags` or `PATCH /tags/{tag_id}` with a name another tag already has, in any letter case. | Use the existing tag, or choose another name. |
 | `409` | `{"code": "tag_limit_exceeded", "message": …}` | A tag write would leave the deployment with more than 10,000 tags or a document with more than 64. Nothing changed. | Delete tags you no longer use, or remove some from the document. |
+| `409` | `{"code": "is_reversal", "message": …}` | `POST /identity/merges/{merge_id}/unmerge` with the id of an unmerge, not a merge. | Use the merge's id from `GET /identity/merges`. |
+| `409` | `{"code": "absorbed_not_merged_into_survivor", "message": …}`, `{"code": "survivor_unrooted", …}` | An unmerge of a merge whose absorbed entity no longer redirects to the survivor, or whose survivor no longer leads to an active entity. Nothing changed. | Read `GET /identity/merges`; the merge cannot be undone. |
+| `409` | `{"code": "reversed_concurrently", "message": …}` | Another call undid the same merge at the same moment. | Call again: it answers the existing unmerge. |
+| `409` | `{"code": "already_merged", "message": …, "merge_ids": […]}` | `POST /identity/pairs/decision` with `keep_apart` for two entities that are already merged. Nothing changed. | Undo one of the `merge_ids`, then decide again. |
+| `409` | `{"code": "retired_entity", …}`, `{"code": "unrooted_entity", …}`, `{"code": "merge_failed", …}` | A pair decision names a retired or forgotten entity, an entity that no longer leads to an active one, or a merge that could not be applied. Nothing changed. | Check the entity ids. |
 | `409` | `{"code": "saved_query_…", …}` | A saved query cannot run. See [SQL query codes](#sql-query-codes). | See the code. |
 | `411` | `length_required` | `POST /ingest` without `Content-Length` on a deployment that caps bodies. | Send the length (curl and the `remember` client do). |
 | `413` | `{"code": "reference_set_too_large", "limit_bytes": 67108864}` | A `PUT …/references` body over 64 MiB. | Send a smaller set: the limit applies to one version's complete set. |
@@ -96,6 +107,7 @@ their code in `code`. `wait_for_readiness` raises
 | `422` | `effective_until requires an earlier effective_from` | Ingest with an end but no start, or an end not after the start. | Send a start, and an end after it. |
 | `422` | `{"code": "effective_time_requires_snapshot", …}` | An effective period for a `living` document. | Periods apply to `snapshot` documents only. |
 | `422` | `{"code": "unknown_tag", "message": …, "tags": […]}` | `POST /ingest` or `POST /documents/{doc_id}/tags` names a tag that is not registered, or a `tags` filter on `POST /documents/search`, `POST /search/claims` or `POST /search/chunks` does; `tags` lists every one. Nothing was stored, changed or searched. | Register the tag with `POST /tags`, or fix the spelling (check `GET /tags`). |
+| `422` | `{"code": "same_entity", "message": …}` | `POST /identity/pairs/decision` names the same entity twice. | Name two different entities. |
 | `422` | `{"code": "invalid_reference_set", "line": …, "message": …}` | A line of a `PUT …/references` body is not a valid reference. Nothing was recorded. | Fix the named line. |
 | `422` | `X-Ingest-Principal-Kind and X-Ingest-Principal-Ref must be supplied together` | Trusted attribution with one header. | Send both or neither. |
 | `422` | `invalid_ingest_principal` | Trusted attribution with an unknown kind or bad reference. | Kind is `user`, `api_credential` or `service`; reference is 1–255 printable ASCII characters. |
@@ -233,6 +245,7 @@ deployment sent its own code — a SQL query code from the tables above, or
 | `document_not_found` | 404 | no | `archive_document`, `unarchive_document`, `forget_document`: Do not retry. Check the doc_id with the user. (`section_history`, `update_document_tags`: Do not retry. Check the doc_id.) |
 | `document_forgotten`, `forget_not_complete` | 409 | no | Read the detail; fix the call. Do not retry it unchanged. (`ingest` of forgotten content; see [Adding forgotten content back](/docs/reference/http-api/ingest#adding-forgotten-content-back).) |
 | `unknown_tag`, `conflict`, `tag_limit_exceeded` | as sent (422 or 404; 409) | no | Read the detail; fix the call. Do not retry it unchanged. |
+| `unknown_merge`, `is_reversal`, `absorbed_not_merged_into_survivor`, `survivor_unrooted`, `reversed_concurrently`, `same_entity`, `unknown_entity`, `retired_entity`, `unrooted_entity`, `already_merged`, `merge_failed` | as sent (404, 409 or 422) | no | Read the detail; fix the call. Do not retry it unchanged. (`unmerge_identity`, `decide_identity_pair`; for `already_merged` the detail lists the merges to undo first.) |
 | `chunk_not_found` | 404 | no | Do not retry. Check the id. (`document_references` with a `chunk_id`.) |
 | `layer_unavailable` | 409 | no | This deployment does not process the `<layer>` layer. Use the tools tools/list offers, such as claims_and_sources_context. |
 | `body_too_large` | 413 | no | Split or shorten the document; do not retry the same payload. |

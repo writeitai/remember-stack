@@ -5,14 +5,19 @@ import {readFileSync} from 'node:fs';
 import {memoryTools,renderToolsList,validateArguments,ToolArgumentError,ToolError,mapError,errorResult,NumericPrecisionError,RequestTimeoutError,AbortError,InputValidationError,MemoryApiError,modelDump} from '../.test-build/internal.js';
 const source=JSON.parse(readFileSync(new URL('../contracts/catalogue.json',import.meta.url)));
 
-test('all twenty-five definitions preserve metadata, schemas and rendering behavior',()=>{
-  const tools=memoryTools();assert.equal(tools.length,25);
+test('all twenty-eight definitions preserve metadata, schemas and rendering behavior',()=>{
+  const tools=memoryTools();assert.equal(tools.length,28);
   assert.deepEqual(tools.map(t=>({name:t.name,description:t.description,permission:t.permission,tool_version:t.toolVersion,http_route:t.httpRoute,input_schema:t.inputSchema,destructive:t.destructive,annotations:t.annotations})),source.tools);
   const listed=renderToolsList({readOnly:true,project:true});
-  assert.equal(listed.length,17);
+  assert.equal(listed.length,18);
   for(const entry of listed)assert.deepEqual(entry.inputSchema.properties.project,source.projectArgument);
   const wire=renderToolsList();assert.deepEqual(wire.find(t=>t.name==='ingest').inputSchema,source.ingestWithoutPath);
   wire[0].inputSchema.properties.filename.type='number';assert.equal(memoryTools()[0].inputSchema.properties.filename.type,'string');
+});
+
+test('list_identity_merges takes the default limit only when limit is absent, as Python does',async()=>{
+  assert.deepEqual(await validateArguments({name:'list_identity_merges',arguments:{}}),{limit:50,cursor:null});
+  await assert.rejects(validateArguments({name:'list_identity_merges',arguments:{limit:null}}),error=>error instanceof ToolArgumentError&&error.error.code==='invalid_arguments');
 });
 
 test('path is refused before any body-mode ambiguity unless a host injects a resolver',async()=>{

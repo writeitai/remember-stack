@@ -30,6 +30,7 @@ from remember.connection import clear_host_cache
 from remember.connection import Connection
 from remember.connection import resolve_project
 from remember.errors import AgentPermissionDisabled
+from remember.errors import IdentityRefused
 from remember.errors import LayerUnavailable
 from remember.errors import MemoryApiError
 from remember.errors import RateLimited
@@ -413,6 +414,13 @@ def scenarios() -> list[dict[str, Any]]:
         ("forget_document", {"doc_id": ID}, {"doc_id": OTHER_ID}),
         ("list_forgets", {}, {}),
         ("get_forget", {"forget_id": ID}, {"forget_id": OTHER_ID}),
+        ("list_identity_merges", {}, {"limit": 7, "cursor": "fixture-cursor"}),
+        ("unmerge_identity", {"merge_id": ID}, {"merge_id": OTHER_ID}),
+        (
+            "decide_identity_pair",
+            {"entity_a": ID, "entity_b": OTHER_ID, "decision": "merge"},
+            {"entity_a": OTHER_ID, "entity_b": ID, "decision": "keep_apart"},
+        ),
         ("list_tags", {}, {"query": "Fixture"}),
         (
             "create_tag",
@@ -749,7 +757,32 @@ def responses() -> dict[str, Any]:
         created_at=now,
         updated_at=now,
     )
+    identity_merge = models.IdentityMerge(
+        merge_id=UUID(ID),
+        survivor_id=UUID(ID),
+        survivor_name="Dana Example",
+        absorbed_id=UUID(OTHER_ID),
+        absorbed_name="D. Example",
+        decided_by="auto",
+        decided_at=now,
+        p_same=0.97,
+        guard=models.IdentityMergeGuard(
+            kind="hub", survivor_value=40, absorbed_value=3, cap=25, bar=0.99
+        ),
+        reversal=models.IdentityMergeReversal(
+            reversal_id=UUID(OTHER_ID), reversed_at=now
+        ),
+    )
     return {
+        "identity_merges": models.IdentityMergePage(
+            merges=(identity_merge,), next_cursor="fixture-cursor"
+        ).model_dump(mode="json"),
+        "identity_unmerge": models.IdentityUnmerge(
+            reversal_id=UUID(OTHER_ID), already_reversed=False, snapshot_erased=False
+        ).model_dump(mode="json"),
+        "identity_decision": models.IdentityPairDecision(
+            decision="merge", roots=(UUID(ID),), merge_id=UUID(OTHER_ID)
+        ).model_dump(mode="json"),
         "section_history": models.SectionHistoryPage(
             doc_id=UUID(ID),
             section_key="part/4:per-diem",
@@ -922,6 +955,12 @@ def select_response(*, request: httpx.Request, fixtures: dict[str, Any]) -> Any:
         return fixtures["forget_list"]
     if path.startswith("/forgets/"):
         return fixtures["forget"]
+    if path == "/identity/merges":
+        return fixtures["identity_merges"]
+    if path.startswith("/identity/merges/"):
+        return fixtures["identity_unmerge"]
+    if path == "/identity/pairs/decision":
+        return fixtures["identity_decision"]
     if path == "/connectors" and request.method == "GET":
         return []
     if path.startswith("/connectors"):
@@ -1140,6 +1179,13 @@ def failure_fixtures() -> list[dict[str, Any]]:
         ("forget_document", {"doc_id": ID}, {}),
         ("list_forgets", {}, {}),
         ("get_forget", {"forget_id": ID}, {}),
+        ("list_identity_merges", {}, {}),
+        ("unmerge_identity", {"merge_id": ID}, {}),
+        (
+            "decide_identity_pair",
+            {"entity_a": ID, "entity_b": OTHER_ID, "decision": "merge"},
+            {},
+        ),
         ("connectors", {}, [{}]),
         ("list_tags", {}, {}),
         ("create_tag", {"name": "project:fixture", "description": ""}, {}),
@@ -1276,6 +1322,64 @@ def failure_fixtures() -> list[dict[str, Any]]:
                 "status": status,
                 "body": {"detail": detail},
                 "variant": "tag-refusal",
+            }
+        )
+    # D166: every identity refusal keeps its code; already_merged its merges.
+    for method, options, status, detail in [
+        (
+            "unmerge_identity",
+            {"merge_id": ID},
+            404,
+            {"code": "unknown_merge", "message": f"merge event {ID} does not exist"},
+        ),
+        (
+            "unmerge_identity",
+            {"merge_id": ID},
+            409,
+            {"code": "survivor_unrooted", "message": "survivor does not end in a root"},
+        ),
+        (
+            "decide_identity_pair",
+            {"entity_a": ID, "entity_b": OTHER_ID, "decision": "keep_apart"},
+            409,
+            {
+                "code": "already_merged",
+                "message": "already merged",
+                "merge_ids": [ID, OTHER_ID],
+            },
+        ),
+        (
+            "decide_identity_pair",
+            {"entity_a": ID, "entity_b": OTHER_ID, "decision": "keep_apart"},
+            409,
+            {"code": "already_merged", "message": "malformed", "merge_ids": ["x"]},
+        ),
+        (
+            "decide_identity_pair",
+            {"entity_a": ID, "entity_b": OTHER_ID, "decision": "keep_apart"},
+            409,
+            {"code": "already_merged", "message": "malformed", "merge_ids": ID},
+        ),
+        (
+            "decide_identity_pair",
+            {"entity_a": ID, "entity_b": OTHER_ID, "decision": "keep_apart"},
+            409,
+            {"code": "already_merged", "message": "malformed", "merge_ids": None},
+        ),
+        (
+            "decide_identity_pair",
+            {"entity_a": ID, "entity_b": ID, "decision": "merge"},
+            422,
+            {"code": "same_entity", "message": "two different entities needed"},
+        ),
+    ]:
+        cases.append(
+            {
+                "method": method,
+                "options": options,
+                "status": status,
+                "body": {"detail": detail},
+                "variant": "identity-refusal",
             }
         )
     # D159: an ingest a forget record refuses keeps its code.
@@ -1416,6 +1520,10 @@ def failure_fixtures() -> list[dict[str, Any]]:
                         case["error"]["retryAfter"] = error.retry_after
                     if isinstance(error, LayerUnavailable):
                         case["error"]["layer"] = error.layer
+                    if isinstance(error, IdentityRefused):
+                        case["error"]["mergeIds"] = [
+                            str(merge_id) for merge_id in error.merge_ids
+                        ]
                 else:
                     raise AssertionError(
                         f"malformed fixture unexpectedly succeeded: {case}"
@@ -1707,6 +1815,13 @@ def tool_fixtures() -> list[dict[str, Any]]:
         "update_tag": {"tag": "project:fixture", "description": "Renamed."},
         "delete_tag": {"tag": ID},
         "update_document_tags": {"doc_id": ID.upper(), "add": ["a"], "remove": ["b"]},
+        "list_identity_merges": {"limit": 7, "cursor": "fixture-cursor"},
+        "unmerge_identity": {"merge_id": ID.upper()},
+        "decide_identity_pair": {
+            "entity_a": ID,
+            "entity_b": OTHER_ID,
+            "decision": "keep_apart",
+        },
         "resolve_entity": {"name": "fixture"},
         "claims_and_sources_context": {"query": "fixture"},
         "facts_context": {"query": "fixture"},
@@ -1870,6 +1985,23 @@ def tool_fixtures() -> list[dict[str, Any]]:
                 "variant": "set-clears",
                 "arguments": {"doc_id": ID, "set": []},
             },
+            {"name": "list_identity_merges", "variant": "defaults", "arguments": {}},
+            *(
+                {"name": "list_identity_merges", "variant": "invalid", "arguments": a}
+                for a in ({"limit": 0}, {"limit": 201}, {"limit": True}, {"cursor": 7})
+            ),
+            *(
+                {"name": "unmerge_identity", "variant": "invalid", "arguments": a}
+                for a in ({}, {"merge_id": "nope"}, {"merge_id": 7})
+            ),
+            *(
+                {"name": "decide_identity_pair", "variant": "invalid", "arguments": a}
+                for a in (
+                    {"entity_a": ID, "entity_b": OTHER_ID, "decision": "maybe"},
+                    {"entity_a": ID, "entity_b": "nope", "decision": "merge"},
+                    {"entity_a": ID, "decision": "merge"},
+                )
+            ),
         ]
     )
     cases.extend(

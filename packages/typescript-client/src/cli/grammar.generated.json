@@ -1,5 +1,5 @@
 {
-  "pythonVersion": "0.22.21",
+  "pythonVersion": "0.22.22",
   "actions": [
     {"name": "help", "flags": ["-h", "--help"], "mode": "help", "help": "show this help message and exit"},
     {"name": "json", "flags": ["--json"], "mode": "constant", "constant": true, "help": "emit machine-readable results and errors"},
@@ -729,6 +729,59 @@
         }
       },
       "subcommandDestination": "tags_command"
+    },
+    "identity": {
+      "summary": "review entity merges, unmerge one or decide a pair",
+      "actions": [
+        {"name": "help", "flags": ["-h", "--help"], "mode": "help", "help": "show this help message and exit"},
+        {"name": "json", "flags": ["--json"], "mode": "constant", "constant": true, "help": "emit machine-readable results and errors"}
+      ],
+      "children": {
+        "merges": {
+          "summary": "one page of entity merges, newest first, as JSON",
+          "actions": [
+            {"name": "help", "flags": ["-h", "--help"], "mode": "help", "help": "show this help message and exit"},
+            {"name": "api_url", "flags": ["--api-url"], "mode": "value", "help": "engine URL (overrides REMEMBER_API_URL and the stored file)"},
+            {"name": "api_key", "flags": ["--api-key"], "mode": "value", "help": "API key (overrides REMEMBER_API_KEY and the stored file)"},
+            {"name": "project", "flags": ["--project"], "mode": "value", "help": "project id or name for a signed key (overrides REMEMBER_PROJECT)"},
+            {"name": "timeout", "flags": ["--timeout"], "mode": "value", "type": "number", "help": "HTTP request timeout in seconds (overrides REMEMBER_TIMEOUT; default 300)"},
+            {"name": "json", "flags": ["--json"], "mode": "constant", "constant": true, "help": "emit machine-readable results and errors"},
+            {"name": "limit", "flags": ["--limit"], "mode": "value", "type": "integer", "default": 50, "help": "merges per page (1-200, default 50)"},
+            {"name": "cursor", "flags": ["--cursor"], "mode": "value", "help": "the cursor a previous page returned, to read the next"}
+          ]
+        },
+        "unmerge": {
+          "summary": "undo one merge; the absorbed entity becomes its own entity again",
+          "actions": [
+            {"name": "help", "flags": ["-h", "--help"], "mode": "help", "help": "show this help message and exit"},
+            {"name": "api_url", "flags": ["--api-url"], "mode": "value", "help": "engine URL (overrides REMEMBER_API_URL and the stored file)"},
+            {"name": "api_key", "flags": ["--api-key"], "mode": "value", "help": "API key (overrides REMEMBER_API_KEY and the stored file)"},
+            {"name": "project", "flags": ["--project"], "mode": "value", "help": "project id or name for a signed key (overrides REMEMBER_PROJECT)"},
+            {"name": "timeout", "flags": ["--timeout"], "mode": "value", "type": "number", "help": "HTTP request timeout in seconds (overrides REMEMBER_TIMEOUT; default 300)"},
+            {"name": "json", "flags": ["--json"], "mode": "constant", "constant": true, "help": "emit machine-readable results and errors"},
+            {"name": "merge_id", "flags": [], "mode": "value", "type": "uuid", "required": true}
+          ]
+        },
+        "decide": {
+          "summary": "decide that two entities are the same or different",
+          "actions": [
+            {"name": "help", "flags": ["-h", "--help"], "mode": "help", "help": "show this help message and exit"},
+            {"name": "api_url", "flags": ["--api-url"], "mode": "value", "help": "engine URL (overrides REMEMBER_API_URL and the stored file)"},
+            {"name": "api_key", "flags": ["--api-key"], "mode": "value", "help": "API key (overrides REMEMBER_API_KEY and the stored file)"},
+            {"name": "project", "flags": ["--project"], "mode": "value", "help": "project id or name for a signed key (overrides REMEMBER_PROJECT)"},
+            {"name": "timeout", "flags": ["--timeout"], "mode": "value", "type": "number", "help": "HTTP request timeout in seconds (overrides REMEMBER_TIMEOUT; default 300)"},
+            {"name": "json", "flags": ["--json"], "mode": "constant", "constant": true, "help": "emit machine-readable results and errors"},
+            {"name": "entity_a", "flags": [], "mode": "value", "type": "uuid", "required": true},
+            {"name": "entity_b", "flags": [], "mode": "value", "type": "uuid", "required": true},
+            {"name": "merge", "flags": ["--merge"], "mode": "constant", "default": false, "constant": true, "help": "they are the same entity: merge them"},
+            {"name": "keep_apart", "flags": ["--keep-apart"], "mode": "constant", "default": false, "constant": true, "help": "they are different entities: never merge them"}
+          ],
+          "groups": [
+            {"required": true, "flags": ["--merge", "--keep-apart"]}
+          ]
+        }
+      },
+      "subcommandDestination": "identity_command"
     },
     "connectors": {
       "summary": "manage deployment-side connectors",

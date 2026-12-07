@@ -153,6 +153,9 @@ objects and arrays, with validated defaults.
 | `unarchiveDocument` | `DocumentUnarchive` |
 | `forgetDocument`, `getForget` | `Forget` |
 | `listForgets` | `ForgetList` |
+| `listIdentityMerges` | `IdentityMergePage` |
+| `unmergeIdentity` | `IdentityUnmerge` |
+| `decideIdentityPair` | `IdentityPairDecision` |
 | `listTags` | `TagList` |
 | `createTag`, `updateTag`, `deleteTag` | `Tag` |
 | `updateDocumentTags` | `DocumentTags` |
@@ -167,7 +170,7 @@ transport is never closed by the SDK.
 
 The complete schema-derived model and support-type vocabulary is:
 
-`AdjacentChunksRequest`, `AggregateBucket`, `AggregateReport`, `AsOfTemporalScope`, `AtTemporalScope`, `CapabilityReadiness`, `ChangeRecord`, `ChunkEvidenceResult`, `ClaimValidPrecision`, `CoMember`, `ConnectorCreate`, `ConnectorDescriptor`, `ContextBundleV2`, `Contradiction`, `CurrentTemporalScope`, `DeploymentBuildInfo`, `DeviceAuthorization`, `DiscoveryHit`, `DocumentArchive`, `DocumentPage`, `DocumentPeopleMatch`, `DocumentSearchFilters`, `DocumentSearchPage`, `DocumentSearchPerson`, `DocumentSearchRequest`, `DocumentSearchResult`, `DocumentStatusFilter`, `DocumentSummary`, `DocumentTagFilter`, `DocumentTags`, `DocumentTagsUpdate`, `DocumentUnarchive`, `DocumentVersionSummary`, `EntityCandidate`, `Envelope`, `EvidenceResult`, `EvidenceSpan`, `EvidenceTotal`, `FactEvidence`, `FactResult`, `FactSupport`, `Forget`, `ForgetList`, `Freshness`, `Grain`, `GraphEdge`, `GraphInvocation`, `GraphNode`, `GraphPath`, `HistoryTemporalScope`, `IdentityRegime`, `IngestedVersion`, `IssuedKey`, `IssuerMetadata`, `JsonValue`, `KFreshness`, `KeyClaims`, `Negative`, `NegativeKind`, `OverlapTemporalScope`, `PageRef`, `PendingProcessingQuote`, `PendingRevocation`, `PendingRevocations`, `PipelineReadinessReport`, `PipelineStageReadiness`, `ProcessingLayer`, `ProcessingLayerStates`, `QueryErrorCode`, `QueryResult`, `RankedItem`, `ReadinessRequirements`, `ResolvedProject`, `ResultColumn`, `ResultLimits`, `SavedQuerySummary`, `ScanRow`, `SearchRequest`, `SemanticInvocation`, `SourceRecord`, `StoredCredentials`, `Tag`, `TagCreate`, `TagList`, `TagUpdate`, `TemporalMatch`, `TokenResponse`, `ToolDescriptor`, `TranscriptEntry`, `Truncation`, `Validity`, `VersionPipelineReadiness`.
+`AdjacentChunksRequest`, `AggregateBucket`, `AggregateReport`, `AsOfTemporalScope`, `AtTemporalScope`, `CapabilityReadiness`, `ChangeRecord`, `ChunkEvidenceResult`, `ClaimValidPrecision`, `CoMember`, `ConnectorCreate`, `ConnectorDescriptor`, `ContextBundleV2`, `Contradiction`, `CurrentTemporalScope`, `DeploymentBuildInfo`, `DeviceAuthorization`, `DiscoveryHit`, `DocumentArchive`, `DocumentPage`, `DocumentPeopleMatch`, `DocumentSearchFilters`, `DocumentSearchPage`, `DocumentSearchPerson`, `DocumentSearchRequest`, `DocumentSearchResult`, `DocumentStatusFilter`, `DocumentSummary`, `DocumentTagFilter`, `DocumentTags`, `DocumentTagsUpdate`, `DocumentUnarchive`, `DocumentVersionSummary`, `EntityCandidate`, `Envelope`, `EvidenceResult`, `EvidenceSpan`, `EvidenceTotal`, `FactEvidence`, `FactResult`, `FactSupport`, `Forget`, `ForgetList`, `Freshness`, `Grain`, `GraphEdge`, `GraphInvocation`, `GraphNode`, `GraphPath`, `HistoryTemporalScope`, `IdentityMerge`, `IdentityMergeGuard`, `IdentityMergePage`, `IdentityMergeReversal`, `IdentityPairDecision`, `IdentityPairDecisionRequest`, `IdentityRegime`, `IdentityUnmerge`, `IngestedVersion`, `IssuedKey`, `IssuerMetadata`, `JsonValue`, `KFreshness`, `KeyClaims`, `Negative`, `NegativeKind`, `OverlapTemporalScope`, `PageRef`, `PendingProcessingQuote`, `PendingRevocation`, `PendingRevocations`, `PipelineReadinessReport`, `PipelineStageReadiness`, `ProcessingLayer`, `ProcessingLayerStates`, `QueryErrorCode`, `QueryResult`, `RankedItem`, `ReadinessRequirements`, `ResolvedProject`, `ResultColumn`, `ResultLimits`, `SavedQuerySummary`, `ScanRow`, `SearchRequest`, `SemanticInvocation`, `SourceRecord`, `StoredCredentials`, `Tag`, `TagCreate`, `TagList`, `TagUpdate`, `TemporalMatch`, `TokenResponse`, `ToolDescriptor`, `TranscriptEntry`, `Truncation`, `Validity`, `VersionPipelineReadiness`.
 Schema-owned public models have `Input` variants for inputs; connection and issuer
 types expose the SDK support contracts. CLI credential-response types are data
 contracts only and do not add login or key-writing operations to this package.
@@ -234,6 +237,19 @@ On `factsContext`, contradicting evidence from non-matching documents stays
 in the answer, marked `in_documents_filter: false`; see
 [The documents filter](/docs/reference/assured-operations#the-documents-filter).
 What tags are: [Tag documents](/docs/guides/tag-documents).
+
+### Entity merges and decisions
+
+`listIdentityMerges({ limit, cursor })` lists merges newest first, each with
+the survivor and absorbed entity and their canonical names, `decided_by`,
+`decided_at`, the job's `p_same` and `guard`, and its `reversal` once undone;
+pass `next_cursor` back as `cursor`. `unmergeIdentity({ mergeId })` undoes one
+merge; undoing it again returns the earlier unmerge with
+`already_reversed: true`. `decideIdentityPair({ entityA, entityB, decision })`
+records `'merge'` or `'keep_apart'`; repeating it returns the state it already
+produced. A refusal raises `IdentityRefused` with its `code`; `already_merged`
+carries the `mergeIds` to undo first. See
+[Entity merges and decisions](/docs/reference/http-api/identity).
 
 ### Archive
 
@@ -418,7 +434,9 @@ exactly-once. ProjectResolutionError, StoredKeyRefused,
 AccountApiUnavailable, IssuerError, NumericPrecisionError and RequestTimeoutError
 extend MemoryApiError, as does LayerUnavailable (status 409, code
 `layer_unavailable`, with the missing `layer`), and UnknownTag (code
-`unknown_tag`, status 422 or 404, with every unregistered tag in `tags`). The
+`unknown_tag`, status 422 or 404, with every unregistered tag in `tags`), and
+IdentityRefused (an identity route's refusal `code`, with `mergeIds` for
+`already_merged`). The
 tag refusals `conflict` and `tag_limit_exceeded` keep their code on
 MemoryApiError. InputValidationError and CredentialError are TypeErrors.
 PipelineDeadLettered, TimeoutError, ConnectorNotFoundError and AbortError are

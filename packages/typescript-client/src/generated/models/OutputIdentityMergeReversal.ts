@@ -1,0 +1,12 @@
+/* generated using openapi-typescript-codegen -- do not edit */
+/* istanbul ignore file */
+/* tslint:disable */
+/* eslint-disable */
+/**
+ * The unmerge that reversed a merge (D166 §8.4).
+ */
+export type OutputIdentityMergeReversal = {
+    reversal_id: string;
+    reversed_at: string;
+};
+

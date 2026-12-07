@@ -179,6 +179,28 @@ class UnknownTag(MemoryApiError):
         self.tags = tags
 
 
+class IdentityRefused(MemoryApiError):
+    """An identity operation was refused and changed nothing (D166 §8.4).
+
+    ``code`` names the refusal, for example ``unknown_merge``,
+    ``survivor_unrooted``, ``same_entity`` or ``already_merged``.
+    ``merge_ids`` is set for ``already_merged``: the merges between the two
+    entities, one of which to unmerge before keeping them apart.
+    """
+
+    def __init__(
+        self,
+        *,
+        status_code: int,
+        code: str,
+        detail: str,
+        merge_ids: tuple[UUID, ...] = (),
+    ) -> None:
+        """Bind the refusal code and, for ``already_merged``, its merges."""
+        super().__init__(status_code=status_code, detail=detail, code=code)
+        self.merge_ids = merge_ids
+
+
 class ProjectResolutionError(MemoryApiError):
     """A signed key's project could not be resolved to a deployment.
 
