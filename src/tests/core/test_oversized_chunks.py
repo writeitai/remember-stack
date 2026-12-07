@@ -15,13 +15,10 @@ from rememberstack.core.embedding_input_policy import LocationFacts
 from rememberstack.core.embedding_input_policy import normalize_body
 from rememberstack.core.embedding_input_policy import render_embedding_input
 from rememberstack.core.extraction_eligibility import block_eligibility
+from rememberstack.core.hosted_embedding_ceiling import embedding_request_batches
 from rememberstack.core.hosted_embedding_ceiling import hosted_embedding_fits
-from rememberstack.core.hosted_embedding_ceiling import (
-    HOSTED_EMBEDDING_REQUEST_TOKEN_BUDGET,
-)
 from rememberstack.core.hosted_embedding_ceiling import HOSTED_EMBEDDING_TOKEN_CEILING
 from rememberstack.core.hosted_embedding_ceiling import hosted_embedding_tokens
-from rememberstack.core.hosted_embedding_ceiling import hosted_request_batches
 from rememberstack.core.oversized_chunks import _size_cut
 from rememberstack.core.oversized_chunks import split_oversized_chunks
 from rememberstack.core.source_passages import build_passage_catalog
@@ -35,6 +32,7 @@ from rememberstack.model import PackedChunk
 from rememberstack.model import SectionSpan
 from rememberstack.model.conversion import PageLocator
 from rememberstack.model.conversion import SourceMapEntry
+from rememberstack.workers import E1Settings
 from rememberstack.workers.extraction_references import render_selection_passages
 
 _SECTION = UUID(int=1)
@@ -556,26 +554,40 @@ def _text_of_tokens(target: int) -> str:
     return text
 
 
-def test_hosted_request_batches_respect_the_request_token_budget() -> None:
+def test_request_batches_respect_the_request_token_budget() -> None:
+    budget = 32_768
     near_ceiling = _text_of_tokens(HOSTED_EMBEDDING_TOKEN_CEILING)
     small = _text_of_tokens(50)
     items = [near_ceiling, near_ceiling, small, near_ceiling, small]
 
-    batches = hosted_request_batches(items, max_items=64, text=lambda item: item)
+    batches = embedding_request_batches(
+        items, max_items=64, max_tokens=budget, text=lambda item: item
+    )
 
     assert [item for batch in batches for item in batch] == items
     for batch in batches:
-        total = sum(hosted_embedding_tokens(item) for item in batch)
-        assert total <= HOSTED_EMBEDDING_REQUEST_TOKEN_BUDGET
+        assert sum(hosted_embedding_tokens(item) for item in batch) <= budget
     # Two inputs at the ceiling fill one request; the rest fit the next one.
     assert [len(batch) for batch in batches] == [2, 3]
 
 
-def test_hosted_request_batches_keep_the_item_cap_and_send_lone_inputs() -> None:
+def test_request_batches_keep_the_item_cap_and_send_lone_inputs() -> None:
     small = _text_of_tokens(10)
-    batches = hosted_request_batches([small] * 5, max_items=2, text=lambda i: i)
+    batches = embedding_request_batches(
+        [small] * 5, max_items=2, max_tokens=1_000, text=lambda i: i
+    )
     assert [len(batch) for batch in batches] == [2, 2, 1]
     no_items: list[str] = []
-    assert hosted_request_batches(no_items, max_items=64, text=lambda i: i) == []
-    # The budget admits any single input that fits the per-input ceiling.
-    assert HOSTED_EMBEDDING_REQUEST_TOKEN_BUDGET >= HOSTED_EMBEDDING_TOKEN_CEILING
+    assert (
+        embedding_request_batches(no_items, max_items=64, max_tokens=1, text=str) == []
+    )
+    # An input over the budget is still sent, alone.
+    large = _text_of_tokens(500)
+    batches = embedding_request_batches(
+        [small, large, small], max_items=64, max_tokens=100, text=lambda i: i
+    )
+    assert batches == [(small,), (large,), (small,)]
+    # The default budget admits any input that fits the hosted per-input ceiling.
+    assert E1Settings.model_fields["embed_request_tokens"].default >= (
+        HOSTED_EMBEDDING_TOKEN_CEILING
+    )
