@@ -21,7 +21,9 @@ and [superseded protocol history](../analysis/locomo-protocol-history-through-v3
 >
 > **Amended by D171 (2026-12-07).** Full-v49's `resolver_version` pin is
 > `resolver-2026.12b`, the generation that keeps one entity per document and
-> name; the protocol name is unchanged ([§8.2](#82-d167-recognition-qualification)).
+> name; the protocol name is unchanged, and the identity snapshot and the
+> pass criteria gain the per-document check
+> ([§8.2](#82-d167-recognition-qualification)).
 
 ## 1. Acceptance boundary
 
@@ -892,11 +894,17 @@ did not hold D167's bound of one entity per document and name
 ([analysis](../analysis/one_entity_per_document_and_name.md)). A run on it
 measures that defect, not D167, so it is not a baseline, and no Full-v49
 result is published. D171's generation `resolver-2026.12b` replaces the pin
-without a new protocol name. Nothing can be confused by that: `run.json` stores and fingerprints
-`resolver_version`, so a run started on the earlier pin cannot be resumed on
-this one, and `prepare` and `ingest` refuse a checkout or deployment that
-reports the earlier value. The rule above applies again from here: any later
-change to these values is a new protocol identity.
+without a new protocol name. This is a stated exception to the rule above,
+made once, and it changes how a Full-v49 artifact is identified: by the
+protocol name **together with** its `protocol_fingerprint`, never by the name
+alone. The fingerprint hashes the recognition bindings, `resolver_version`
+included. `prepare` and `ingest` refuse a checkout or deployment that reports
+another value, and every command that resumes, answers, attests, judges,
+reuses or compares a run refuses one whose fingerprint differs from the
+current pins, so a run started on the earlier pin can be neither continued
+nor compared as a current one. Wherever a Full-v49 result is reported, its
+`resolver_version` is stated with the protocol name. The rule above applies
+again from here: any later change to these values is a new protocol identity.
 
 **Models and depths.** Ingestion uses the protocol's ingestion bindings
 unchanged except recognition: T4 uses the pinned Jev release instead of the
@@ -933,8 +941,17 @@ It passes when all of these hold:
    current `guard_refused` outcome, a pair a hub or closure guard tripped that
    stayed below `guarded_merge_accept`) involves a speaker.
    `guard_merged` pairs (a guard tripped, merged at the stricter bar) are
-   reported, not gated; and
-4. the D22 same-name canaries stay at zero false merges.
+   reported, not gated;
+4. the D22 same-name canaries stay at zero false merges; and
+5. recognition kept one entity per document and name (D171): in the snapshot
+   taken before settle, no (document, canonical name) pair has more than one
+   first decision and none has more than one entity created
+   (`document_names.several_first_decisions = 0` and
+   `document_names.max_created <= 1`). The check reads the recognition
+   decisions themselves, before the settle step, because merges make a
+   regression of this rule invisible in the entity counts: the first
+   `conv-42` ingestion on `resolver-2026.12a` created up to 14 entities for
+   one name in one document.
 
 The run also reports active entities before and after settle, merges applied,
 guard refusals by kind, the `recognition_basis` distribution, Jev T4 and
@@ -944,9 +961,15 @@ and current guard refusals by kind; two read-only identity snapshots of the
 deployment, taken just before and just after the settle command and
 checkpointed with it, give the entity counts, the `recognition_basis`
 distribution, every merge, the `guard_merged` and current guard refusal pairs
-with both canonical names, and provider calls by ledger, stage and metering
+with both canonical names, provider calls by ledger, stage and metering
 tier (calls, calls on a retried work attempt, failures, spend, median and 95th
-percentile latency). A provider's own retries within one call show only in its
+percentile latency), and `document_names`. `document_names` summarizes the
+automatic recognition decisions per (document, canonical name) pair, grouped
+by the `document_t0` coordinate each decision carries: `pairs` (how many
+pairs were decided), `several_first_decisions` (how many of them have more
+than one decision whose `recognition_basis` is neither `document_replay` nor
+`document_default`) and `max_created` (the largest number of entities
+created for one pair). A provider's own retries within one call show only in its
 latency. A failure is a defect in the shipped
 system: it is fixed by a reviewed design or code change and a fresh run, never
 by a switch back to match-biased recognition. The paid run needs the usual

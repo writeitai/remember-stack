@@ -26,7 +26,9 @@
 > a document's entities for an exact name are the live roots of its counted
 > binding rows. None means a first decision, one means a replay, several mean
 > a choice among them that never mints, and a decision reached outside the
-> lemma lock commits only if they are unchanged
+> lemma lock commits only if they are unchanged. The resolver decides only
+> for a claim that live testimony still carries and only at binding
+> generation `document-t0-v2`
 > ([entity identity §3.1.2](entity_identity_and_retrieval_design.md#312-document-local-t0-anchor-d102-amended-by-d167)).
 
 > **D102 amendment (2026-08-31; superseded in part by D167).** T0 remains
@@ -253,7 +255,9 @@ recognition is unsure it mints, and D166's periodic convergence merges later
   with profile evidence are selectable. A match commits only when the chosen
   candidate's probability reaches `t4_match_accept` (calibrated
   on D22); `NEW`, `UNSURE` and below-threshold answers mint an ordinary,
-  merge-eligible entity. Recognition writes no cannot-link. Every decision
+  merge-eligible entity. These outcomes are a document's first decision for a
+  name; once the document has an entity for it, the next bullet decides
+  instead and nothing is minted. Recognition writes no cannot-link. Every decision
   retains candidate completeness/order, T3 scores/gates, the T4 distribution
   and serving model, one bounded T3 outcome reason and one `recognition_basis`
   ([entity identity §3](entity_identity_and_retrieval_design.md#3-identity-cascade-amends-d17-t0-as-verdict)).
@@ -263,33 +267,40 @@ recognition is unsure it mints, and D166's periodic convergence merges later
   name)`. Every decision records the `document-t0-v2` coordinate in features
   and upserts a derived `document_entity_bindings` membership row. A D167
   confident match (T3 or T4 at threshold) or mint stores a source decision id
-  plus partition time; replays and explicit decisions (stored with
-  `decided_by = human`) store membership only.
+  plus partition time; replays, `document_default` decisions and explicit
+  decisions (stored with `decided_by = human`) store membership only.
   A document's entities for a name are the live roots of its
   `document-t0-v2` and `explicit` rows (a merged entity counts as its
-  survivor), plus, when that is one entity, the live root of any other entity
-  bound to the document and name (under any contract) whose closure an
-  effective explicit cannot-link separates from it (D171). With none, the
-  mention makes the document's first decision through the cascade. With one,
-  it is replayed, whether or not the row's anchor is still valid. With
-  several, which only explicit decisions produce, the model's confident match
-  among them is committed, otherwise the document's default
-  (`document_default`), and nothing is minted. A decision reached outside the
-  lemma lock commits only if those entities are unchanged, so concurrent
-  mentions of a new name end on one entity. Each row records the contract that
-  last wrote it; `document-t0-v1` rows give a document no entity on their own
-  and count only through that explicit cannot-link (an unmerge that writes no
-  snapshot decision in a document leaves the restored entity's row there v1
-  and relies on it); they are retained because D166 counts an entity's
-  documents from them. `deployments.document_binding_generation`
-  gates projection completeness and survives unrelated resolver-generation
-  bumps. An anchor hit, like every provider-free decision (candidate-free and
-  names-only mints), commits in its first lemma-locked transaction; provider
-  paths use D151: existing matches check the canonical target, while new-entity
-  decisions recheck candidate and document identity memberships. Profile
-  enrichment and peer-anchor changes alone do not repeat completed matches. Exact
-  T0 writes a normal mention and decision with its source decision id. T1/T2
-  never accept, and a different document never inherits the binding.
+  survivor), plus the live root of any other entity bound to the document and
+  name (under any contract) whose closure an effective explicit cannot-link
+  separates from the closure of one of them (D171). With none, the mention
+  makes the document's first decision through the cascade. With one, it is
+  replayed, whether or not the row's anchor is still valid. With several,
+  which only an explicit act or decisions recorded by `resolver-2026.12a`
+  produce, T4 is asked about those entities: its confident match is
+  committed, otherwise the document's default (`document_default`), and
+  nothing is minted. A decision reached outside the lemma lock commits only
+  if those entities are unchanged, so concurrent mentions of a new name end
+  on one entity. Each row records the contract that last wrote it;
+  `document-t0-v1` rows give a document no entity on their own and count only
+  through that explicit cannot-link (an unmerge that writes no snapshot
+  decision in a document leaves the restored entity's row there v1 and relies
+  on it); they are retained because D166 counts an entity's documents from
+  them. `deployments.document_binding_generation` gates recognition: the
+  resolver refuses every mention while it is not `document-t0-v2`. It
+  survives unrelated resolver-generation bumps. A replay, like every other
+  provider-free decision (candidate-free and names-only mints, a
+  `document_default` that needs no model call), commits in its first
+  lemma-locked transaction. Provider paths commit in a second one, after the
+  source check (the claim is still live testimony) and the document check
+  (the document's entities for the name are unchanged); a first-decision
+  match then checks its canonical target, and a new-entity decision rechecks
+  the candidate set. Profile enrichment, alias changes and decisions in other
+  documents do not repeat a completed match; a peer's first decision for the
+  same document and name does, and the repeated attempt replays it without a
+  model call. A replay writes a normal mention and decision, citing its
+  source decision id when the entity has a valid anchor. T1/T2 never accept,
+  and a different document never inherits the binding.
 - Explicit resolution decisions use the same transactional binding writer
   before exposing changed membership. A merged entity's row counts as its
   live survivor; a retired entity's row contributes nothing.
@@ -297,7 +308,7 @@ recognition is unsure it mints, and D166's periodic convergence merges later
   prefix; removing a version replaces it from the surviving versions'
   decisions in the same transaction (the live-lineage rebuild, under the
   lineage lock the removal holds). Setup and repair clear deployment generation
-  readiness before rebuilding; repair replaces each document's rows under its
+  readiness, which stops recognition, before rebuilding; repair replaces each document's rows under its
   lineage lock
   ([entity identity §3.1.2](entity_identity_and_retrieval_design.md#312-document-local-t0-anchor-d102-amended-by-d167)).
 - Coreference (D19) is resolved *inside the E2 extraction call* (all languages) so mentions

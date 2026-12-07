@@ -59,7 +59,12 @@ Answer: `DocumentArchive` (`doc_id`, `archived_at`, `claims_retired`, `relations
 `observations_closed`). A repeat answers the same record with zero counts. Archive starts no
 pipeline work and is not spend-gated; entity profiles whose facts changed are refreshed after
 commit, metered as `profile_archive`. Work still in flight for the document finishes and is
-retired at reconcile exactly as D135 retired late work for a deleted document.
+retired at reconcile exactly as D135 retired late work for a deleted document. Entity
+recognition is the one stage that publishes nothing for an archived lineage (D171,
+[entity identity §3.3.2](entity_identity_and_retrieval_design.md#332-parallel-resolution-commits-a-match-against-its-decision-snapshot-d151)):
+archive clears the document's name bindings, so a mention recognized afterwards would be
+decided without them. A normalize attempt that reaches recognition after the archive fails as
+it does for a removed lineage, and unarchive reopens that work (§2.3).
 
 Archive takes effect when it is called; it never back-dates or schedules. Editions in force for
 declared periods use D140 effective periods instead.
