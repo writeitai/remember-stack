@@ -392,14 +392,28 @@ class EmbedChunksHandler:
             rendered = render_embedding_input(facts=facts, body=body)
             prepared.append((chunk, rendered))
 
-        if self._lexical_only_cards and source.converter_name == "card":
-            # The managed profile admits no provider work for a card. Publish
-            # its real chunk text to BM25 and record an intentional vector skip.
+        if self._lexical_only_cards and source.route == "card":
+            # Record the body attestation before exposing the keyword result.
+            # A retry can repeat both writes if indexing is interrupted.
+            self._catalog.record_embeddings(
+                updates=tuple(
+                    self._embedding_update(
+                        source=source,
+                        chunk=chunk,
+                        chunk_count=len(chunks),
+                        rendered=rendered,
+                        policy_generation=policy_generation,
+                        embedder_generation=embedder_generation,
+                    ).model_copy(update={"embedding_ref": "skip:metadata_card"})
+                    for chunk, rendered in prepared
+                    if rendered.body
+                )
+            )
             self._chunk_index.upsert_chunks(
                 rows=tuple(
                     P1ChunkRow(
                         chunk_id=chunk.chunk_id,
-                        deployment_id=source.deployment_id,
+                        deployment_id=work.deployment_id,
                         doc_id=chunk.doc_id,
                         version_id=chunk.version_id,
                         section_role=chunk.section_role,
@@ -411,14 +425,6 @@ class EmbedChunksHandler:
                     for chunk, rendered in prepared
                     if rendered.body
                 )
-            )
-            self._stamp_skips(
-                batch=tuple(prepared),
-                policy_generation=policy_generation,
-                embedder_generation=embedder_generation,
-                source=source,
-                chunk_count=len(chunks),
-                skip_code="metadata_card",
             )
             return _extract_follow_up(
                 work=work,

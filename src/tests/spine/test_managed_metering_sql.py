@@ -32,6 +32,7 @@ from alembic.config import Config
 from fastapi.testclient import TestClient
 import httpx
 from PIL import Image
+import psycopg
 from pydantic import SecretStr
 from pydantic import ValidationError
 import pytest
@@ -44,6 +45,7 @@ from sqlalchemy.exc import DBAPIError
 from rememberstack.adapters.converters.pdf import PdfConverter
 from rememberstack.adapters.openrouter import OpenRouterModelProvider
 from rememberstack.adapters.openrouter import OpenRouterSettings
+from rememberstack.adapters.postgres_p1 import PostgresP1Index
 from rememberstack.adapters.selfhost import LocalFSObjectStore
 from rememberstack.adapters.selfhost.managed_metering import ControlPlaneMeterReceipts
 from rememberstack.adapters.testing import NoopCostMeter
@@ -97,6 +99,7 @@ from rememberstack.model.provider_cost import SupplierTariff
 from rememberstack.ports.metering import MeterReceiptPort
 from rememberstack.profiles import SelfHostProfile
 from rememberstack.profiles import SelfHostSettings
+from rememberstack.profiles.selfhost import _provision_query_role_password
 from rememberstack.spine import ChunkCatalog
 from rememberstack.spine import ClaimCatalog
 from rememberstack.spine import DeploymentBootstrapper
@@ -145,6 +148,7 @@ from rememberstack.workers.base import EntityObsFlushBarrier
 from rememberstack.workers.e1 import E1_EMBED_VERSION
 from rememberstack.workers.forget import ForgetService
 from rememberstack.workers.p1 import P1_EMBED_CLAIMS_VERSION
+from rememberstack.workers.p1 import P1Settings
 from rememberstack.workers.reconcile import RECONCILE_CLAIMS_VERSION
 from rememberstack.workers.reconcile import RECONCILE_VERSION
 from tests.adapters.test_document_family_converters import _pdf
@@ -1894,6 +1898,14 @@ def test_v4_cards_reach_readiness_without_provider_dispatch(
     )
     deployment = profile.api_deployment()
     assert deployment.ingest is not None
+    store_index = PostgresP1Index(
+        engine=database_engine, embedding_model=P1Settings().embedding_model
+    )
+    store_index.configure_channels(deployment_id=_DEPLOYMENT_ID)
+    with database_engine.begin() as connection:
+        raw = connection.connection.dbapi_connection
+        assert isinstance(raw, psycopg.Connection)
+        _provision_query_role_password(connection=raw, engine=database_engine)
     jpeg = BytesIO()
     Image.new("RGB", (1, 1)).save(jpeg, format="JPEG")
     fixtures = (
@@ -1907,7 +1919,9 @@ def test_v4_cards_reach_readiness_without_provider_dispatch(
         str(
             deployment.ingest.ingest(
                 deployment_id=_DEPLOYMENT_ID,
-                upload=DocumentUpload(filename=name, mime=mime, content=content),
+                upload=DocumentUpload(
+                    filename=name, mime=mime, content=content, title=f"Media {mime}"
+                ),
             ).version_id
         )
         for name, mime, content in fixtures
@@ -1949,6 +1963,42 @@ def test_v4_cards_reach_readiness_without_provider_dispatch(
         search = client.post("/documents/search", json={"query": "describes"})
         assert search.status_code == 200
         assert {row["version_id"] for row in search.json()["documents"]} == versions
+
+        lexical = client.post(
+            "/search/chunks", json={"query": "describes", "channel": "bm25"}
+        )
+        assert lexical.status_code == 200
+        passages = lexical.json()
+        assert passages["dropped_by_hydration"] == 0
+        assert {row["version_id"] for row in passages["chunks"]} == versions
+        chunk_ids = tuple(row["chunk_id"] for row in passages["chunks"])
+        assert (
+            store_index.chunk_vectors(
+                deployment_id=str(_DEPLOYMENT_ID), chunk_ids=chunk_ids
+            )
+            == {}
+        )
+
+        for source_query, parameters in (
+            ("fetch_chunk_bodies($1)", [list(chunk_ids)]),
+            ("lexical_chunks($1, 10)", ["describes"]),
+        ):
+            bodies = client.post(
+                "/query/sql",
+                json={
+                    "sql": f"SELECT source_text, location_header FROM {source_query}",
+                    "parameters": parameters,
+                },
+            )
+            assert bodies.status_code == 200, bodies.json()
+            body_result = bodies.json()
+            assert body_result["termination_reason"] == "completed", body_result[
+                "error_message"
+            ]
+            assert len(body_result["rows"]) == len(chunk_ids), body_result[
+                "semantic_invocations"
+            ]
+            assert any(row[1] for row in body_result["rows"])
 
     with database_engine.connect() as connection:
         assert not connection.execute(

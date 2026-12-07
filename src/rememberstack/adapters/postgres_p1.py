@@ -327,6 +327,7 @@ class PostgresP1Index:
             SELECT chunk_id::text AS item_id, embedding::text AS embedding
             FROM chunk_search
             WHERE deployment_id = :deployment_id
+              AND embedding IS NOT NULL
               AND chunk_id = ANY(CAST(:ids AS uuid[]))
               AND (CAST(:policy AS text) IS NULL
                    OR embedding_input_policy_version = :policy)
@@ -1344,9 +1345,13 @@ class PostgresP1Index:
              AND section.section_id = published.section_id
             WHERE indexed.deployment_id = :deployment_id
               AND indexed.chunk_id = ANY(CAST(:ids AS uuid[]))
-              AND (CAST(:policy AS text) IS NULL OR
-                   indexed.embedding_input_policy_version = :policy)
-              AND (CAST(:model AS text) IS NULL OR indexed.embedding_model = :model)
+              -- Lexical-only cards carry their body attestation on the chunk.
+              AND (indexed.embedding IS NOT NULL OR published.embedding_text_hash IS NOT NULL)
+              AND (CAST(:policy AS text) IS NULL OR COALESCE(
+                   indexed.embedding_input_policy_version,
+                   published.embedding_input_policy_version) = :policy)
+              AND (CAST(:model AS text) IS NULL OR COALESCE(
+                   indexed.embedding_model, published.embedder_generation) = :model)
             """,
             {
                 "deployment_id": UUID(deployment_id),

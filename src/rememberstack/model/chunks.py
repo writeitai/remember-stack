@@ -44,7 +44,7 @@ class ChunkSource(BaseModel):
     representation_id: UUID
     markdown_uri: str
     blocks_uri: str
-    converter_name: str | None = None
+    route: str | None = None
     conversion_uri: _NonEmpty | None = None
     """URI of conversion.json when the representation recorded one.
 
