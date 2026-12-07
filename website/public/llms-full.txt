@@ -26888,6 +26888,16 @@ the actual serving revision for restoration, while retaining the paid processing
 origin. A partially prepared output is inspected and removed explicitly before
 retrying; the command refuses a nonempty output. No automatic paid retry occurs.
 
+`retrieval-ablation` needs the readiness and corpus evidence that `answer`
+records before its first question. For a conversation the run has not
+answered, record the same evidence without answering first:
+
+```bash
+uv run python -m benchmarks.locomo attest \
+  --run .benchmark-runs/smoke --sample conv-26 \
+  --p3-root /path/to/p3 --execute
+```
+
 ### The current protocol
 
 Reader refinements have distinct saved prompt hashes and protocol fingerprints.
