@@ -82,7 +82,7 @@ CODE_PINNED_BINDINGS = frozenset(
 LEGACY_ENTITY_RESOLUTION_VARIABLE = "REMEMBERSTACK_OBS_SMALL_MODEL"
 #: Restored from the optional ``systemone_route`` binding (absent = ``typesafe``).
 SYSTEMONE_ROUTE_VARIABLE = "REMEMBERSTACK_TYPESAFE_ROUTE"
-#: The identity environment Full-v48 pins (``protocol.IDENTITY_ENVIRONMENT``);
+#: The identity environment Full-v48 and later pin (``protocol.IDENTITY_ENVIRONMENT``);
 #: Compose forwards it, so a restore keeps it authoritative over parent exports.
 IDENTITY_ENVIRONMENT_VARIABLES = (
     "REMEMBERSTACK_IDENTITY_AUTO_MERGE_ENABLED",

@@ -51,6 +51,7 @@ from benchmarks.locomo.model import BenchmarkFailure
 from benchmarks.locomo.model import CategorySummary
 from benchmarks.locomo.model import FailureKind
 from benchmarks.locomo.model import IdentitySettlement
+from benchmarks.locomo.model import IdentitySnapshot
 from benchmarks.locomo.model import IngestRecord
 from benchmarks.locomo.model import JudgeOutput
 from benchmarks.locomo.model import JudgeRecord
@@ -87,6 +88,7 @@ from benchmarks.locomo.protocol import prompt_sha256
 from benchmarks.locomo.protocol import protocol_for_key
 from benchmarks.locomo.protocol import protocol_for_name
 from benchmarks.locomo.protocol import PROTOCOL_NAME
+from benchmarks.locomo.protocol import RECOGNITION_BINDINGS
 from benchmarks.locomo.protocol import render_answer_agent_prompt
 from benchmarks.locomo.protocol import render_judge_prompt
 from benchmarks.locomo.protocol import render_session
@@ -120,8 +122,12 @@ from rememberstack.model import ProviderCallUsage
 from rememberstack.model import ProviderInvalidResponseError
 from rememberstack.model import ReadinessRequirements
 from rememberstack.model import ReasoningEffort
+from rememberstack.model import ResolutionThresholds
+from rememberstack.model import T4_RELEASE
 from rememberstack.model import ToolDescriptor
 from rememberstack.ports import ModelProviderPort
+from rememberstack.spine import RESOLVER_VERSION
+from rememberstack.spine.document_bindings import DOCUMENT_BINDING_GENERATION
 from rememberstack.surfaces.query_sandbox.errors import SandboxRejection
 from rememberstack.surfaces.query_sandbox.result import QueryResult
 
@@ -190,6 +196,7 @@ def prepare_run(
 ) -> RunConfiguration:
     """Validate, fingerprint, and render a local run without remote calls."""
     selected_protocol = protocol_for_key(protocol)
+    _require_checkout_recognition(protocol=selected_protocol)
     resolved_budget = (retrieval_budget or ContextRetrievalBudget()).resolved()
     dataset = load_dataset(dataset_path)
     manifest = load_manifest(tier)
@@ -292,6 +299,36 @@ def prepare_run(
         ),
     )
     return configuration
+
+
+def _require_checkout_recognition(*, protocol: LoCoMoProtocol) -> None:
+    """Refuse a checkout whose D167 recognition identity is not the protocol's.
+
+    The engine pins its recognition bindings and document binding generation
+    in code, and the run is ingested by a deployment of this revision, so a
+    checkout with another resolver version, T4 release, ``t4_match_accept`` or
+    generation could never pass the protocol's readiness check (LoCoMo design
+    §8.2): it needs a new protocol.
+    """
+    checkout = {
+        "entity_resolution": T4_RELEASE,
+        "resolver_version": RESOLVER_VERSION,
+        "t4_match_accept": str(ResolutionThresholds().t4_match_accept),
+        "document_binding_generation": DOCUMENT_BINDING_GENERATION,
+    }
+    pinned = {
+        **{
+            name: protocol.ingest_model_bindings.get(name)
+            for name in RECOGNITION_BINDINGS
+        },
+        "document_binding_generation": EXPECTED_DOCUMENT_BINDING_GENERATION,
+    }
+    if pinned != checkout:
+        raise BenchmarkRunError(
+            f"this checkout's recognition identity {checkout} differs from"
+            f" {protocol.name}'s {pinned}; a new resolver identity needs a new"
+            " protocol"
+        )
 
 
 def _readiness_matches_protocol(
@@ -613,10 +650,12 @@ def settle_sample(
     run_dir: Path,
     sample_id: str,
     report_path: Path,
+    pre_settle_path: Path,
+    post_settle_path: Path,
     execute: bool,
     client: MemoryClient,
 ) -> IdentitySettlement:
-    """Record one sample's identity settlement (LoCoMo design §5.1).
+    """Record one sample's identity settlement (LoCoMo design §5.1, §8.2).
 
     Once the sample's processing has drained, the operator runs the settle
     command on the sample's deployment, in the protocol's identity
@@ -625,13 +664,16 @@ def settle_sample(
         remember ops converge-identities --deployment ID --until-settled \
           --max-wait-s <identity_settle_max_wait_s> > report.json
 
+    with an identity snapshot (``identity-report-sql``, run with ``psql``)
+    just before it and one just after it.
+
     This first requires the sample's readiness report to be true, then
     accepts the report only when it is settled: ``settled`` true,
     ``stopped_because`` null, both ``remaining`` counts zero, and the
     recorded target and the command's own convergence generation equal to
-    the protocol's pinned identity generation. The report and the SHA-256 of
-    its exact bytes are checkpointed; answering requires them and repeats the
-    readiness check.
+    the protocol's pinned identity generation. The report, the SHA-256 of
+    its exact bytes and both snapshots, which must be of the sample's
+    deployment, are checkpointed; answering requires them and repeats the readiness check.
     """
     context = _load_run(run_dir=run_dir)
     _guard_remote(
@@ -645,9 +687,14 @@ def settle_sample(
         raise ExecutionGuardError(
             f"{context.configuration.protocol_name} has no identity settle step"
         )
-    if any(answer.sample_id == sample_id for answer in context.state.answers.values()):
+    # answer-time evidence (answers, or attest's frozen P3 evidence) makes the
+    # settlement final; reuse-ingestion's readiness checkpoint does not
+    if sample_id in context.state.corpus_publications or any(
+        answer.sample_id == sample_id for answer in context.state.answers.values()
+    ):
         raise ExecutionGuardError(
-            f"{sample_id} already has answers; its identity settlement is final"
+            f"{sample_id} already has answers or attested answer-time evidence;"
+            " its identity settlement is final"
         )
     _require_sample_ingested(context=context, sample_id=sample_id)
     version_ids = tuple(
@@ -670,9 +717,24 @@ def settle_sample(
             f" completed {context.configuration.protocol_name} readiness"
         )
     raw = report_path.read_bytes()
+    report = settled_identity_report(raw=raw)
+    pre_settle = _identity_snapshot(path=pre_settle_path)
+    post_settle = _identity_snapshot(path=post_settle_path)
+    deployments = {
+        record.deployment_id
+        for record in context.state.ingests.values()
+        if record.sample_id == sample_id
+    }
+    if {pre_settle.deployment_id, post_settle.deployment_id} != deployments:
+        raise ExecutionGuardError(
+            "the identity snapshots before and after settle must both be of"
+            f" {sample_id}'s deployment"
+        )
     settlement = IdentitySettlement(
-        report=settled_identity_report(raw=raw),
+        report=report,
         report_sha256=hashlib.sha256(raw).hexdigest(),
+        pre_settle=pre_settle,
+        post_settle=post_settle,
     )
     context.state.identity_settlements[sample_id] = settlement
     _save_state(run_dir=run_dir, state=context.state)
@@ -730,6 +792,16 @@ def require_settled_identity(*, report: Mapping[str, object], generation: str) -
         )
 
 
+def _identity_snapshot(*, path: Path) -> IdentitySnapshot:
+    """One ``identity-report-sql`` result, refused unless it has its shape."""
+    try:
+        return IdentitySnapshot.model_validate_json(path.read_bytes())
+    except ValidationError as error:
+        raise ExecutionGuardError(
+            f"{path} is not an identity snapshot printed by identity-report-sql"
+        ) from error
+
+
 def _require_identity_settlement(*, context: _RunContext, sample_id: str) -> None:
     """No answer before the sample's identity settled (LoCoMo design §5.1)."""
     if (
@@ -742,20 +814,18 @@ def _require_identity_settlement(*, context: _RunContext, sample_id: str) -> Non
         )
 
 
-def answer_sample(
-    *,
-    run_dir: Path,
-    sample_id: str,
-    max_questions: int,
-    max_agent_calls: int,
-    max_evaluator_cost_usd: Decimal,
-    execute: bool,
-    p3_root: Path,
-    client: MemoryClient,
-    provider: ModelProviderPort,
-    checkpoint: Callable[[AnswerRecord], None] | None = None,
-) -> tuple[AnswerRecord, ...]:
-    """Retrieve and answer one isolated conversation's selected questions."""
+def attest_sample(
+    *, run_dir: Path, sample_id: str, execute: bool, p3_root: Path, client: MemoryClient
+) -> None:
+    """Checkpoint a settled sample's answer-time evidence without answering.
+
+    ``answer`` makes these checks itself before its first question. A sample
+    answered only through the §8.1 comparison controls (the D167
+    qualification, LoCoMo design §8.2) runs this instead: it checkpoints the
+    sample's exact completed protocol readiness, verifies its live ingests and
+    query surface, and freezes its P3 publications and mount inventory, which
+    ``retrieval-ablation`` then re-verifies against the live deployment.
+    """
     context = _load_run(run_dir=run_dir)
     _guard_remote(
         context=context,
@@ -764,14 +834,27 @@ def answer_sample(
         confirmation=sample_id,
         confirmation_name="sample",
     )
-    questions = _sample_questions(context=context, sample_id=sample_id)
-    if max_questions < context.configuration.item_count:
-        raise ExecutionGuardError(
-            f"max-questions {max_questions} is below run count "
-            f"{context.configuration.item_count}"
-        )
     _require_sample_ingested(context=context, sample_id=sample_id)
     _require_identity_settlement(context=context, sample_id=sample_id)
+    _attest_live_source(
+        run_dir=run_dir, context=context, sample_id=sample_id, client=client
+    )
+    _attest_p3(
+        run_dir=run_dir,
+        context=context,
+        sample_id=sample_id,
+        client=client,
+        p3_root=p3_root,
+    ).close()
+
+
+def _attest_live_source(
+    *, run_dir: Path, context: _RunContext, sample_id: str, client: MemoryClient
+) -> tuple[ToolDescriptor, ...]:
+    """Checkpoint the sample's exact readiness and verify its live source.
+
+    Returns the current query surface's tools.
+    """
     version_ids = tuple(
         record.version_id
         for record in context.state.ingests.values()
@@ -814,6 +897,82 @@ def answer_sample(
             if record.sample_id == sample_id
         ),
     )
+    return tools
+
+
+def _attest_p3(
+    *,
+    run_dir: Path,
+    context: _RunContext,
+    sample_id: str,
+    client: MemoryClient,
+    p3_root: Path,
+) -> P3Mount:
+    """Mount the sample's P3 corpus and checkpoint its frozen evidence.
+
+    The publications are captured on both sides of the local attestation, and
+    a sample's checkpointed publications and inventory never change.
+    """
+    versions = {
+        record.doc_id: record.version_id
+        for record in context.state.ingests.values()
+        if record.sample_id == sample_id
+    }
+    publications = capture_publications(client=client, versions=versions)
+    mount = P3Mount(root=p3_root, publications=publications)
+    try:
+        if capture_publications(client=client, versions=versions) != publications:
+            raise RetrievalInfrastructureError(
+                "P3 publication changed during local attestation"
+            )
+        prior_publications = context.state.corpus_publications.get(sample_id)
+        prior_inventory = context.state.corpus_inventories.get(sample_id)
+        if (prior_publications is not None and prior_publications != publications) or (
+            prior_inventory is not None and prior_inventory != mount.inventory
+        ):
+            raise RetrievalInfrastructureError("P3 frozen run inventory changed")
+        context.state.corpus_publications[sample_id] = publications
+        context.state.corpus_inventories[sample_id] = mount.inventory
+        _save_state(run_dir=run_dir, state=context.state)
+    except BaseException:
+        mount.close()
+        raise
+    return mount
+
+
+def answer_sample(
+    *,
+    run_dir: Path,
+    sample_id: str,
+    max_questions: int,
+    max_agent_calls: int,
+    max_evaluator_cost_usd: Decimal,
+    execute: bool,
+    p3_root: Path,
+    client: MemoryClient,
+    provider: ModelProviderPort,
+    checkpoint: Callable[[AnswerRecord], None] | None = None,
+) -> tuple[AnswerRecord, ...]:
+    """Retrieve and answer one isolated conversation's selected questions."""
+    context = _load_run(run_dir=run_dir)
+    _guard_remote(
+        context=context,
+        execute=execute,
+        sample_id=sample_id,
+        confirmation=sample_id,
+        confirmation_name="sample",
+    )
+    questions = _sample_questions(context=context, sample_id=sample_id)
+    if max_questions < context.configuration.item_count:
+        raise ExecutionGuardError(
+            f"max-questions {max_questions} is below run count "
+            f"{context.configuration.item_count}"
+        )
+    _require_sample_ingested(context=context, sample_id=sample_id)
+    _require_identity_settlement(context=context, sample_id=sample_id)
+    tools = _attest_live_source(
+        run_dir=run_dir, context=context, sample_id=sample_id, client=client
+    )
     remaining = tuple(
         question
         for question in questions
@@ -845,42 +1004,14 @@ def answer_sample(
     p3: P3Mount | None = None
     p3_error: str | None = None
     try:
-        publications = capture_publications(
+        p3 = _attest_p3(
+            run_dir=run_dir,
+            context=context,
+            sample_id=sample_id,
             client=client,
-            versions={
-                record.doc_id: record.version_id
-                for record in context.state.ingests.values()
-                if record.sample_id == sample_id
-            },
+            p3_root=p3_root,
         )
-        p3 = P3Mount(root=p3_root, publications=publications)
-        if (
-            capture_publications(
-                client=client,
-                versions={
-                    record.doc_id: record.version_id
-                    for record in context.state.ingests.values()
-                    if record.sample_id == sample_id
-                },
-            )
-            != publications
-        ):
-            raise RetrievalInfrastructureError(
-                "P3 publication changed during local attestation"
-            )
-        prior_publications = context.state.corpus_publications.get(sample_id)
-        prior_inventory = context.state.corpus_inventories.get(sample_id)
-        if (prior_publications is not None and prior_publications != publications) or (
-            prior_inventory is not None and prior_inventory != p3.inventory
-        ):
-            raise RetrievalInfrastructureError("P3 frozen run inventory changed")
-        context.state.corpus_publications[sample_id] = publications
-        context.state.corpus_inventories[sample_id] = p3.inventory
-        _save_state(run_dir=run_dir, state=context.state)
     except (ValueError, RetrievalToolError, RetrievalInfrastructureError) as error:
-        if p3 is not None:
-            p3.close()
-        p3 = None
         p3_error = str(error)
     try:
         for question in remaining:
@@ -1207,6 +1338,7 @@ def summarize_run(*, run_dir: Path) -> RunSummary:
         tokens_in=sum(usage.tokens_in for usage in usages),
         tokens_out=sum(usage.tokens_out for usage in usages),
         evaluator_cost_usd=context.state.evaluator_cost_usd,
+        identity_settlements=dict(sorted(context.state.identity_settlements.items())),
     )
     if context.configuration.protocol_name == PROTOCOL_NAME:
         _atomic_model(path=run_dir / _SUMMARY_FILE, value=summary)
@@ -1259,6 +1391,12 @@ def summarize_runs(*, run_dirs: tuple[Path, ...]) -> RunSummary:
         evaluator_cost_usd=sum(
             (context.state.evaluator_cost_usd for context in contexts), start=Decimal(0)
         ),
+        identity_settlements={
+            sample_id: settlement
+            for context, owned_samples in zip(contexts, samples_by_run, strict=True)
+            for sample_id, settlement in context.state.identity_settlements.items()
+            if sample_id in owned_samples
+        },
     )
     first_run = run_dirs[0]
     with tempfile.TemporaryDirectory(
@@ -1655,6 +1793,7 @@ def _validate_run(
             ),
             "judge_schema_sha256": schema_sha256(model=selected_protocol.judge_schema),
             "identity_settle_max_wait_s": selected_protocol.identity_settle_max_wait_s,
+            "document_binding_generation": EXPECTED_DOCUMENT_BINDING_GENERATION,
         }
         current_pin["execution_profile"] = selected_protocol.execution_profile
         for field, expected in current_pin.items():
@@ -1767,7 +1906,7 @@ def _validate_state(
         raise BenchmarkRunError(
             "run state settles identity under a protocol without it"
         )
-    # Only Full-v48 settles, so every settlement is under its pinned generation.
+    # Only Full-v49 settles, so every settlement is under its pinned generation.
     pinned = IDENTITY_SETTINGS.generation()
     for settlement in state.identity_settlements.values():
         try:

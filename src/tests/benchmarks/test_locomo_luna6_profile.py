@@ -17,7 +17,7 @@ def test_luna_profile_matches_composed_models_and_versions(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """The profile must describe executable bindings, including Jev, rather than labels."""
-    protocol = PROTOCOL_REGISTRY["full-v48"]
+    protocol = PROTOCOL_REGISTRY["full-v49"]
     profile = protocol.execution_profile
     assert profile is not None
     # run_shard.sh pins the direct route when the profile names none.
@@ -25,14 +25,8 @@ def test_luna_profile_matches_composed_models_and_versions(
     for name, value in profile.ingest_environment.items():
         monkeypatch.setenv(name, value)
     monkeypatch.setenv("REMEMBERSTACK_OPENROUTER_API_KEY", "offline-test")
-    # D167: Full-v48 predates Jev recognition, so its recognition bindings
-    # cannot match; WP-R.5's protocol identity pins them (LoCoMo design §8.2).
-    composed = dict(_model_bindings())
-    pinned = dict(profile.ingest_model_bindings)
-    for binding in store_backup.CODE_PINNED_BINDINGS:
-        composed.pop(binding)
-        pinned.pop(binding, None)
-    assert composed == pinned
+    # Full-v49 pins D167's code-pinned recognition bindings too (design §8.2).
+    assert dict(_model_bindings()) == dict(profile.ingest_model_bindings)
     assert {
         stage.value: version for stage, version in _expected_components().items()
     } == profile.ingest_component_versions
@@ -60,10 +54,6 @@ def test_luna_profile_matches_composed_models_and_versions(
         "data_collection": "deny",
     }
     assert protocol.judge_reasoning_effort == "high"
-    assert (
-        protocol.judge_prompt_template
-        == PROTOCOL_REGISTRY["full-v48"].judge_prompt_template
-    )
 
 
 def test_backup_preserves_jev_engine_and_flex_instead_of_dormant_prompt_slot(
@@ -72,7 +62,7 @@ def test_backup_preserves_jev_engine_and_flex_instead_of_dormant_prompt_slot(
     """A new-profile runtime replay must retain adjudication engine and routing."""
     import json
 
-    profile = PROTOCOL_REGISTRY["full-v48"].execution_profile
+    profile = PROTOCOL_REGISTRY["full-v49"].execution_profile
     assert profile is not None
     (tmp_path / "run.json").write_text(
         json.dumps({"execution_profile": profile.model_dump(mode="json")})

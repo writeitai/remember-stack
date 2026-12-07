@@ -10,10 +10,12 @@ from pathlib import Path
 import sys
 from typing import cast
 from typing import Literal
+from uuid import UUID
 
 from benchmarks.locomo.ablation import AblationProfile
 from benchmarks.locomo.ablation import review_retrieval_ablation
 from benchmarks.locomo.ablation import run_retrieval_ablation
+from benchmarks.locomo.identity_report import identity_report_sql
 from benchmarks.locomo.image_preparation import prepare_images_command
 from benchmarks.locomo.protocol import DEFAULT_PROTOCOL_KEY
 from benchmarks.locomo.protocol import protocol_for_key
@@ -22,6 +24,7 @@ from benchmarks.locomo.protocol import PROTOCOL_REGISTRY
 from benchmarks.locomo.retrieval import RetrievalInfrastructureError
 from benchmarks.locomo.reuse import prepare_reused_run
 from benchmarks.locomo.runner import answer_sample
+from benchmarks.locomo.runner import attest_sample
 from benchmarks.locomo.runner import BenchmarkRunError
 from benchmarks.locomo.runner import ExecutionGuardError
 from benchmarks.locomo.runner import ingest_sample
@@ -121,10 +124,27 @@ def main(argv: list[str] | None = None) -> int:
                     run_dir=args.run,
                     sample_id=args.sample,
                     report_path=args.report,
+                    pre_settle_path=args.pre_settle,
+                    post_settle_path=args.post_settle,
                     execute=args.execute,
                     client=client,
                 )
             print(settlement.model_dump_json())
+            return 0
+        if args.command == "identity-report-sql":
+            print(identity_report_sql(deployment_id=args.deployment), end="")
+            return 0
+        if args.command == "attest":
+            with MemoryClient(
+                timeout=run_api_timeout_seconds(run_dir=args.run)
+            ) as client:
+                attest_sample(
+                    run_dir=args.run,
+                    sample_id=args.sample,
+                    execute=args.execute,
+                    p3_root=args.p3_root,
+                    client=client,
+                )
             return 0
         if args.command == "answer":
             provider = _provider(run_dir=args.run, stage="answer", recorder=recorder)
@@ -443,7 +463,39 @@ def _parser() -> argparse.ArgumentParser:
         required=True,
         help="the JSON printed by remember ops converge-identities --until-settled",
     )
+    settle.add_argument(
+        "--pre-settle",
+        type=Path,
+        required=True,
+        help="the identity snapshot taken just before the settle command",
+    )
+    settle.add_argument(
+        "--post-settle",
+        type=Path,
+        required=True,
+        help="the identity snapshot taken just after the settle command",
+    )
     settle.add_argument("--execute", action="store_true")
+
+    identity_report = commands.add_parser(
+        "identity-report-sql",
+        help="print the read-only identity snapshot SQL for psql (design §8.2)",
+    )
+    identity_report.add_argument("--deployment", type=UUID, required=True)
+
+    attest = commands.add_parser(
+        "attest",
+        help="checkpoint a settled sample's readiness and P3 evidence without"
+        " answering, for the §8.1 comparison controls (LoCoMo design §8.2)",
+    )
+    _run_and_sample(attest)
+    attest.add_argument(
+        "--p3-root",
+        type=Path,
+        required=True,
+        help="live P3 directory whose ready folder identities must match per-version publication markers",
+    )
+    attest.add_argument("--execute", action="store_true")
 
     answer = commands.add_parser(
         "answer", help="run the bounded complete-retrieval answer agent for one sample"

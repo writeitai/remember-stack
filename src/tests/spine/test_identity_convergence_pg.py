@@ -6811,6 +6811,142 @@ def test_replay_qualification_settles_the_shipped_settings_and_checks_labels(
     assert report["passed"] is False
 
 
+def test_locomo_identity_snapshot_reads_the_settled_identity(
+    database_engine: Engine,
+) -> None:
+    """LoCoMo Full-v49's identity snapshot (``benchmarks/locomo/
+    identity_report.py``, design §8.2) runs on the real schema: entities,
+    the recognition basis, merges with names, guard pairs (the §8.3 refusals
+    under the protocol's pinned settings) and provider calls by tier."""
+    from benchmarks.locomo.identity_report import identity_report_sql
+    from benchmarks.locomo.model import IdentitySnapshot
+    from benchmarks.locomo.protocol import IDENTITY_SETTINGS
+
+    from rememberstack.spine.identity_convergence import converge_identities
+
+    world = _World(database_engine, **IDENTITY_SETTINGS.model_dump())
+    assert world.settings.state_fingerprint() == IDENTITY_SETTINGS.state_fingerprint()
+    melanie = world.entity("Melanie", facts=("Melanie paints",), key="A")
+    melanie_g = world.entity("Melanie G", facts=("Melanie runs",), key="B")
+    nate = world.entity("Nate", key="C")
+    nate_b = world.entity("Nate B", key="D")
+    caroline = world.entity("Caroline", documents=5, key="E")
+    caroline_b = world.entity("Caroline B", documents=5, key="F")
+    world.publish()
+    world.script.set("Melanie", "Melanie G", _answer("same", 0.85))
+    world.script.set("Nate", "Nate B", _answer("different", 0.95))
+    world.script.set("Caroline", "Caroline B", _answer("same", 0.99))
+    statement = identity_report_sql(deployment_id=_DEPLOYMENT)
+
+    def snapshot() -> IdentitySnapshot:
+        with database_engine.connect() as connection:
+            value = connection.exec_driver_sql(statement).scalar_one()
+        return IdentitySnapshot.model_validate(value)
+
+    before = snapshot()
+    settled = converge_identities(
+        convergence=world.job(),
+        deployment_id=_DEPLOYMENT,
+        meter=NoopCostMeter(),
+        until_settled=True,
+        retry_parked=False,
+        max_wait_s=60,
+    )
+    assert settled.settled and settled.stopped_because is None
+    # one merge-eligible pair a guard tripped on, merged at the stricter bar
+    nate_low, nate_high = canonical_pair(nate, nate_b)
+    with database_engine.begin() as connection:
+        connection.execute(
+            text(
+                "UPDATE identity_pair_verdicts SET outcome = 'guard_merged',"
+                " guard_kind = 'closure', guard_bar = 0.9"
+                " WHERE deployment_id = :d AND entity_id_low = :low"
+                " AND entity_id_high = :high"
+            ),
+            {"d": _DEPLOYMENT, "low": nate_low, "high": nate_high},
+        )
+        processing_id = uuid4()
+        connection.execute(
+            text(
+                "INSERT INTO processing_state (processing_id, deployment_id,"
+                " target_kind, target_id, stage, component_version, content_hash,"
+                " lane, status, attempts) VALUES (:p, :d, 'document_version', :t,"
+                " CAST('convert' AS pipeline_stage), 'v1', 'hash', 'steady',"
+                " 'succeeded', 2)"
+            ),
+            {"p": processing_id, "d": _DEPLOYMENT, "t": uuid4()},
+        )
+        for attempt, latency_ms in ((1, 100), (2, 300)):
+            connection.execute(
+                text(
+                    "INSERT INTO cost_ledger (cost_id, deployment_id, processing_id,"
+                    " stage, lane, target_kind, target_id, component_version,"
+                    " attempt, call_key, model_name, tier, tokens_in, tokens_out,"
+                    " cost_usd, latency_ms, outcome) VALUES (:c, :d, :p,"
+                    " CAST('convert' AS pipeline_stage), 'steady', 'document_version',"
+                    " :t, 'v1', :a, 'resolve:t4', 'jev-1.14.0', 'T4_small', 10, 2,"
+                    " 0.0001, :l, CAST('ok' AS surface_cost_outcome))"
+                ),
+                {
+                    "c": uuid4(),
+                    "d": _DEPLOYMENT,
+                    "p": processing_id,
+                    "t": uuid4(),
+                    "a": attempt,
+                    "l": latency_ms,
+                },
+            )
+        connection.execute(
+            text(
+                "INSERT INTO surface_cost_ledger (cost_id, deployment_id, request_id,"
+                " surface, call_site, ordinal, outcome, model_name, tokens_in,"
+                " tokens_out, cost_usd, latency_ms, occurred_at) VALUES (:c, :d, :r,"
+                " 'operation', 'identity_convergence', 1, 'provider_error',"
+                " 'jev-1.14.0', 5, 1, 0.00002, 250, now())"
+            ),
+            {"c": uuid4(), "d": _DEPLOYMENT, "r": uuid4()},
+        )
+    after = snapshot()
+
+    assert before.deployment_id == after.deployment_id == _DEPLOYMENT
+    assert (before.active_entities, before.merged_entities) == (6, 0)
+    assert (after.active_entities, after.merged_entities) == (5, 1)
+    assert before.merges == () and before.current_guard_refusals == ()
+    (merge,) = after.merges
+    assert (merge.survivor_id, merge.absorbed_id) == (melanie, melanie_g)
+    assert (merge.survivor, merge.absorbed, merge.reversed) == (
+        "Melanie",
+        "Melanie G",
+        False,
+    )
+    (refusal,) = after.current_guard_refusals
+    assert {refusal.low, refusal.high} == {"Caroline", "Caroline B"}
+    assert {refusal.entity_id_low, refusal.entity_id_high} == {caroline, caroline_b}
+    assert (refusal.guard_kind, refusal.p_same) == ("hub", 0.99)
+    assert settled.status.current_guard_refusals == {"hub": 1, "closure": 0}
+    (guard_merged,) = after.guard_merged
+    assert {guard_merged.low, guard_merged.high} == {"Nate", "Nate B"}
+    assert guard_merged.guard_kind == "closure"
+    calls = {(row.ledger, row.stage, row.tier): row for row in after.provider_calls}
+    worker = calls["worker", "convert", "T4_small"]
+    assert (worker.calls, worker.retried_attempt_calls, worker.failed_calls) == (
+        2,
+        1,
+        0,
+    )
+    assert (worker.latency_ms_p50, worker.latency_ms_p95) == (200.0, 290.0)
+    assert worker.cost_usd == Decimal("0.0002")
+    surface = calls["surface", "operation", "identity_convergence"]
+    assert (surface.calls, surface.failed_calls) == (1, 1)
+    # the world's resolution decisions, by recognition basis
+    with database_engine.connect() as connection:
+        decisions = connection.execute(
+            text("SELECT count(*) FROM resolution_decisions WHERE deployment_id = :d"),
+            {"d": _DEPLOYMENT},
+        ).scalar_one()
+    assert sum(after.recognition_basis.values()) == decisions
+
+
 def test_replay_qualification_passes_and_counts_duplicate_relations(
     database_engine: Engine,
 ) -> None:

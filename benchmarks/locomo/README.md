@@ -1,4 +1,4 @@
-# RS-LoCoMo-Full-v48 setup
+# RS-LoCoMo-Full-v49 setup
 
 One current execution profile uses Luna 6 for ingestion and vision at low
 reasoning, Luna 6 for answering and judging at high reasoning, and Jev
@@ -7,7 +7,21 @@ Luna as the only fallback; actual provider usage records the higher price when
 standard processing serves a call. Historical protocols are retained in saved run artifacts
 and Git, not as runnable branches.
 
-Full-v48 keeps Full-v47's models, processing generations, reader and corpus
+Full-v49 is D167's final protocol identity
+([design §8.2](../../plan/designs/locomo_benchmark_design.md#82-d167-recognition-qualification)).
+It keeps every Full-v48 pin below and adds conservative recognition: readiness
+must report `document_binding_generation = document-t0-v2` and the recognition
+bindings `entity_resolution = jev-1.14` (the Jev release T4 asks, which
+replaces the generative simple-model seat), `resolver_version =
+resolver-2026.12a` and `t4_match_accept = 0.5` (the calibrated threshold of
+[`benchmarks/d167.md`](../d167.md)). The engine pins all three in code:
+`prepare` refuses a checkout whose recognition identity differs, and `ingest`
+refuses a deployment that reports `document-t0-v1` or other recognition
+bindings. The settle step also records identity snapshots just before and
+just after it (see [Identity settlement](#identity-settlement)). No Full-v49
+benchmark has been run by this change.
+
+Full-v48 kept Full-v47's models, processing generations, reader and corpus
 attestation. It measures the current (D163) query surface and identity
 convergence with automatic merging on (D166): the identity settings
 (`REMEMBERSTACK_IDENTITY_AUTO_MERGE_ENABLED=true`, `ASK_BOTH_ORDERS=true`,
@@ -16,7 +30,7 @@ pinned in the ingest environment and readiness bindings, and each sample's
 answers wait for a settled `remember ops converge-identities --until-settled
 --max-wait-s 1800` report, recorded with the `settle` command
 ([design §5.1](../../plan/designs/locomo_benchmark_design.md#51-identity-settlement-d166)).
-No Full-v48 benchmark has been run by this change.
+No Full-v48 benchmark has been run; D166's identity is never scored.
 
 Full-v47 kept Full-v46's models, processing generations and bounded visual-label
 readings. It changes only corpus attestation: per-version nullable publication
@@ -224,14 +238,14 @@ Once a bundle exists, preparation is local and makes no API or model call:
 uv run --extra benchmark python -m benchmarks.locomo prepare \
   --dataset /absolute/path/locomo10.json \
   --tier smoke \
-  --protocol full-v48 \
+  --protocol full-v49 \
   --images /private/locomo-image-inputs \
   --output .benchmark-runs/locomo-smoke
 ```
 
 The harness validates the pinned bytes, renders session documents, and fingerprints the
 eight-question smoke plan. `--protocol` is prepare-only. Every later stage
-reads the immutable `full-v48` choice from `run.json`. Full-v48 requires the
+reads the immutable `full-v49` choice from `run.json`. Full-v49 requires the
 current (D163) query-surface manifest; a deployment serving another manifest
 fails the surface check before benchmark execution. Review
 [`locomo_benchmark_design.md`](../../plan/designs/locomo_benchmark_design.md).
@@ -255,7 +269,7 @@ missing/Unknown answer is wrong. Equivalent calendar and relative dates are
 accepted without a fixed date-error tolerance. Luna high still judges; old
 Sol grades are not relabeled. This is a new protocol identity, not a new score.
 
-Full-v47 (and Full-v48) asks the answerer to give its best-supported answer to every scored
+Full-v47 (and Full-v48 and Full-v49) asks the answerer to give its best-supported answer to every scored
 question, including a qualified inference when evidence is indirect. It forbids
 terminal abstentions such as `Unknown`; uncertainty belongs in `likely` or
 `possibly` attached to an actual answer. The prompt still forbids invented source
@@ -348,18 +362,64 @@ instead of surfacing later as per-stage dead-letters.
 
 The stock Compose deployment now includes all eleven continuous E/P1 workers. After ingesting one
 isolated conversation and waiting for them to settle, settle identity convergence and record
-its report ([design §5.1](../../plan/designs/locomo_benchmark_design.md#51-identity-settlement-d166);
-`answer` refuses a sample without it), then publish the aggregate projections once:
+it as in [Identity settlement](#identity-settlement) below (`answer` refuses a sample without
+it), then publish the aggregate projections once:
 
 ```bash
+docker compose --profile operations run --rm projections
+```
+
+### Identity settlement
+
+Before projections, settle identity convergence and record it
+([design §5.1](../../plan/designs/locomo_benchmark_design.md#51-identity-settlement-d166)).
+The settle command runs in the deployment's API container; an identity
+snapshot, taken just before and just after it, is one read-only SQL statement
+that the harness prints and `psql` runs in the PostgreSQL container:
+
+```bash
+uv run --extra benchmark python -m benchmarks.locomo identity-report-sql \
+  --deployment "$REMEMBERSTACK_SELFHOST_DEPLOYMENT_ID" > identity-report.sql
+snapshot() {
+  docker compose exec -T postgres sh -c 'psql --username "$POSTGRES_USER" \
+    --dbname "$POSTGRES_DB" --no-psqlrc --tuples-only --no-align --quiet \
+    --set ON_ERROR_STOP=1' < identity-report.sql
+}
+snapshot > conv-26-pre-settle.json
 docker compose exec -T api remember ops converge-identities \
   --deployment "$REMEMBERSTACK_SELFHOST_DEPLOYMENT_ID" \
   --until-settled --max-wait-s 1800 > conv-26-settle.json
+snapshot > conv-26-post-settle.json
 uv run --extra benchmark python -m benchmarks.locomo settle \
-  --run .benchmark-runs/locomo-smoke --sample conv-26 \
-  --report conv-26-settle.json --execute
-docker compose --profile operations run --rm projections
+  --run .benchmark-runs/locomo-smoke \
+  --sample conv-26 \
+  --report conv-26-settle.json \
+  --pre-settle conv-26-pre-settle.json \
+  --post-settle conv-26-post-settle.json \
+  --execute
 ```
+
+`settle` accepts only a settled report (`settled = true`, no parked or
+unparked requests, `stopped_because = null`) under the protocol's pinned
+identity generation, and two snapshots of the deployment the sample was
+ingested into. It checkpoints the
+report, its SHA-256 and both snapshots; answering refuses a sample without
+them. `summarize` reports them per sample under `identity_settlements`:
+
+- from the settle report: merges, cannot-links, outcomes by kind, current
+  guard refusals by guard, and the settle command's own Jev calls and spend;
+- from each snapshot: active and merged entities, the `recognition_basis`
+  distribution, every merge with both canonical names, the `guard_merged`
+  pairs, the current guard refusals (D166 §8.3's query, under the pinned
+  identity settings) with both names, and provider calls by ledger, stage and
+  metering tier, with calls, calls made on a retried work attempt, failed
+  calls, spend and median and 95th-percentile latency. Jev T4 is the worker
+  tier `T4_small`; identity convergence is the worker tier
+  `identity_pair_jev` and the surface call site `identity_convergence`.
+
+A provider's own retries within one call, for example after a rate limit, show
+only in that call's latency. Snapshots are taken before answering, so they
+exclude answer-time spend.
 
 The `answer` command then calls the public readiness endpoint. It refuses to run unless every
 requested version completed the exact composed stages, live-graph readiness passes, and the P3
@@ -550,6 +610,53 @@ access changes. Cross-runtime scores are directional because native Codex has
 its own agent loop and shell semantics. A Codex result with `audit_status`
 `pending` or `invalid` is not comparable. The canonical protocol and
 its source state are never modified by this command.
+
+## D167 recognition qualification (`conv-42`)
+
+The single paid run for D166 and D167
+([design §8.2](../../plan/designs/locomo_benchmark_design.md#82-d167-recognition-qualification))
+uses Full-v49 with the published run's answer settings: retrieval `k=50` and
+`candidate_k=200` per channel, fixed at `prepare`, and `openai/gpt-6-luna-pro`
+for the answerer and both judges, through the comparison controls of the
+`full` profile (high reasoning and temperature 0 are that profile's fixed
+values). It needs the owner's authorization of revision, call budget and spend
+ceiling; the limits below are placeholders for it.
+
+```bash
+uv run --extra benchmark python -m benchmarks.locomo prepare \
+  --dataset /absolute/path/locomo10.json --tier publication --protocol full-v49 \
+  --retrieval-k 50 --retrieval-candidate-k 200 \
+  --images /private/locomo-image-inputs --output /private/d167-qualification
+```
+
+Ingest `conv-42` alone into one fresh deployment of the prepared revision,
+drain it, record its [identity settlement](#identity-settlement), then build
+projections and the P3 mount as above. The protocol's own `answer` step does
+not run, so `attest` checkpoints the settled sample's readiness and P3 evidence
+without answering; the comparison re-verifies it live. Then answer and grade
+with the native judge, and grade the same answers with the Mem0-style judge:
+
+```bash
+uv run --extra benchmark python -m benchmarks.locomo attest \
+  --run /private/d167-qualification --sample conv-42 \
+  --p3-root /private/conv-42-p3 --execute
+uv run --extra benchmark python -m benchmarks.locomo retrieval-ablation \
+  --run /private/d167-qualification --sample conv-42 --profile full \
+  --answer-model openai/gpt-6-luna-pro --judge-model openai/gpt-6-luna-pro \
+  --answer-workers 8 --p3-root /private/conv-42-p3 \
+  --output /private/d167-qualification-answers \
+  --max-questions 199 --max-agent-calls AUTHORIZED --max-judge-calls AUTHORIZED \
+  --max-evaluator-cost-usd AUTHORIZED --execute
+uv run --extra benchmark python -m benchmarks.locomo.mem0_style_judge \
+  --run /private/d167-qualification \
+  --answers /private/d167-qualification-answers \
+  --output /private/d167-qualification-mem0-grades \
+  --judge-model openai/gpt-6-luna-pro --sample conv-42 \
+  --max-calls AUTHORIZED --max-cost-usd AUTHORIZED --execute
+```
+
+The run's identity report is `summarize --run /private/d167-qualification`'s
+`identity_settlements["conv-42"]`.
 
 ## Sharded runs
 

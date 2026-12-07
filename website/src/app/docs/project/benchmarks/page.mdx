@@ -87,15 +87,15 @@ traces so they can be regraded without repeating ingestion or answering.
 
 ### How a LoCoMo run works
 
-The current protocol, `RS-LoCoMo-Full-v48` (key `full-v48`), uses per-version
+The current protocol, `RS-LoCoMo-Full-v49` (key `full-v49`), uses per-version
 publication markers, ready folder identities and frozen file inventories,
 including binary reader files and navigation. It rejects changed local bytes and
 requires the same evidence for resume and ablations. Global P3
-version/timestamps are absent. It measures the current query surface and
-identity convergence with automatic merging on: its identity settings are
-pinned, and each conversation's answers wait until convergence has settled. No
-Full-v48 run has been scored yet; earlier results remain tied to their recorded
-protocol and source revision.
+version/timestamps are absent. It measures the current query surface, entity
+recognition with Jev, and identity convergence with automatic merging on: its
+recognition and identity settings are pinned, and each conversation's answers
+wait until convergence has settled. No Full-v49 run has been scored yet;
+earlier results remain tied to their recorded protocol and source revision.
 
 The harness lives in `benchmarks/locomo/` and runs as
 `python -m benchmarks.locomo`.
@@ -109,8 +109,12 @@ The harness lives in `benchmarks/locomo/` and runs as
    with a stable `source_kind`/`source_ref`.
 3. **Settle identities**, per conversation, after processing has finished.
    `remember ops converge-identities --until-settled` runs identity
-   convergence to the end under the protocol's pinned wait, and the harness
-   `settle` command records its report, refusing one that did not settle.
+   convergence to the end under the protocol's pinned wait. An identity
+   snapshot is taken just before and just after it: one read-only SQL
+   statement, printed by `identity-report-sql`, that reports entity counts,
+   merges, guard pairs, recognition decisions by basis, and provider calls.
+   The harness `settle` command records the report and both snapshots,
+   refusing a report that did not settle.
 4. **Answer**, per conversation, once its identities have settled. An answer
    model gets each question and may call retrieval tools: the four assured
    operations, eight lower-level lookups (`resolve`, `lookup_relations`,
@@ -165,12 +169,22 @@ when their serving identities and original processing revision/fingerprint match
 Its summary retains all per-sample origins; mixing ordinary and retained runs fails.
 
 Keep the matching P3 mount root and frozen dataset available to the new run;
-this command does not republish or copy the mount. Use normal answer/judge or
-`retrieval-ablation --profile full` with that run. Native store backups then name
+this command does not republish or copy the mount. Record the conversation's
+identity settlement on the live store with `settle`, then use normal
+answer/judge or `retrieval-ablation --profile full` with that run. Native store backups then name
 the actual serving revision for restoration, while retaining the paid processing
 origin. A partially prepared output is inspected and removed explicitly before
 retrying; the command refuses a nonempty output. No automatic paid retry occurs.
 
+`retrieval-ablation` needs the readiness and corpus evidence that `answer`
+records before its first question. For a settled conversation the run has not
+answered, record the same evidence without answering first:
+
+```bash
+uv run python -m benchmarks.locomo attest \
+  --run .benchmark-runs/smoke --sample conv-26 \
+  --p3-root /path/to/p3 --execute
+```
 
 ### The current protocol
 
@@ -178,15 +192,16 @@ Reader refinements have distinct saved prompt hashes and protocol fingerprints.
 Reports must identify that fingerprint, not only the family name. A prior-prompt
 run remains inspectable but cannot resume with changed instructions.
 
-Full-v46 changes the image-description fingerprint to preserve bounded legible
-identity labels alongside OCR. It needs matching new visual readings; historical
+Full-v46 changed the image-description fingerprint to preserve bounded legible
+identity labels alongside OCR. It needed matching new visual readings; historical
 bundles and published results remain frozen. For reader-only retained v45
-comparisons use the PR593 revision; current v46 code does not execute retired
+comparisons use the PR593 revision; current code does not execute retired
 protocol names. No v46 score is claimed.
 
-Execution uses one profile, `RS-LoCoMo-Full-v46` (key `full-v46`). It selects
-Luna 6 with low reasoning for ingestion and visual descriptions,
-Jev (`jev-latest`) for adjudication, and Luna 6 with high reasoning for
+Execution uses one profile, `RS-LoCoMo-Full-v49` (key `full-v49`). It selects
+Luna 6 with low reasoning for ingestion and visual descriptions, Jev for
+entity recognition and identity convergence (`jev-1.14`) and for fact
+adjudication (`jev-latest`), and Luna 6 with high reasoning for
 answering and judging. All these Luna seats prefer OpenAI Flex and permit
 normal OpenAI Luna as the only fallback. Standard processing can cost more;
 provider-returned usage determines the recorded cost. Embeddings remain Qwen
@@ -417,7 +432,7 @@ uv run --extra benchmark python -m benchmarks.locomo prepare-images \
 # Then prepare offline from the resulting immutable bundle:
 uv run python -m benchmarks.locomo prepare \
   --dataset /path/to/locomo10.json --tier smoke \
-  --output .benchmark-runs/smoke --protocol full-v48 \
+  --output .benchmark-runs/smoke --protocol full-v49 \
   --images /private/locomo-image-inputs
 
 uv run python -m benchmarks.locomo ingest \
@@ -425,13 +440,25 @@ uv run python -m benchmarks.locomo ingest \
   --max-documents 100 --max-evaluator-cost-usd 5 \
   --execute --confirm-isolated-deployment conv-26
 
-# After processing has finished, settle identity convergence and record it.
+# After processing has finished, settle identity convergence and record it,
+# with an identity snapshot taken just before and just after.
+uv run python -m benchmarks.locomo identity-report-sql \
+  --deployment "$REMEMBERSTACK_SELFHOST_DEPLOYMENT_ID" > identity-report.sql
+snapshot() {
+  docker compose exec -T postgres sh -c 'psql --username "$POSTGRES_USER" \
+    --dbname "$POSTGRES_DB" --no-psqlrc --tuples-only --no-align --quiet \
+    --set ON_ERROR_STOP=1' < identity-report.sql
+}
+snapshot > conv-26-pre-settle.json
 docker compose exec -T api remember ops converge-identities \
   --deployment "$REMEMBERSTACK_SELFHOST_DEPLOYMENT_ID" \
   --until-settled --max-wait-s 1800 > conv-26-settle.json
+snapshot > conv-26-post-settle.json
 uv run python -m benchmarks.locomo settle \
   --run .benchmark-runs/smoke --sample conv-26 \
-  --report conv-26-settle.json --execute
+  --report conv-26-settle.json \
+  --pre-settle conv-26-pre-settle.json \
+  --post-settle conv-26-post-settle.json --execute
 
 # Wait for each served document's p3 readiness. Mount/copy the live corpus
 # read-only (see Filesystem views) and pass its directory as --p3-root below.
@@ -457,7 +484,7 @@ stack, ingests, waits for processing, answers, judges and backs up each
 conversation in turn:
 
 ```bash
-LOCOMO_PROTOCOL=full-v46 LOCOMO_IMAGE_INPUTS=/private/publication-image-inputs \
+LOCOMO_PROTOCOL=full-v49 LOCOMO_IMAGE_INPUTS=/private/publication-image-inputs \
   LOCOMO_MAX_EVALUATOR_COST_USD=60 \
   bash benchmarks/locomo/sharding/run_shard.sh conv-26 .benchmark-runs/my-run /path/to/locomo10.json
 ```

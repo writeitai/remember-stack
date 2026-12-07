@@ -25,7 +25,7 @@ run_dir=$2
 dataset_path=$3
 python_bin=${LOCOMO_PYTHON:-.venv/bin/python}
 tier=${LOCOMO_TIER:-publication}
-protocol=${LOCOMO_PROTOCOL:-full-v48}
+protocol=${LOCOMO_PROTOCOL:-full-v49}
 image_inputs=${LOCOMO_IMAGE_INPUTS:-}
 mount_root=${LOCOMO_MOUNT_ROOT:-$run_dir/.mounts}
 max_documents=${LOCOMO_MAX_DOCUMENTS:-100}
@@ -126,7 +126,6 @@ attest_worker_environment() {
     REMEMBERSTACK_SUMMARY_MODEL
     REMEMBERSTACK_E2_EXTRACT_MODEL
     REMEMBERSTACK_E3_NORMALIZE_MODEL
-    REMEMBERSTACK_OBS_SMALL_MODEL
     REMEMBERSTACK_P1_EMBEDDING_MODEL
     REMEMBERSTACK_FACT_MODEL
     REMEMBERSTACK_OPENROUTER_CHAT_PROVIDER_ONLY
@@ -422,6 +421,14 @@ if [[ ${#pending_samples[@]} -eq 0 ]]; then
   exit 0
 fi
 
+# LoCoMo design §8.2: print one read-only identity snapshot of the deployment.
+identity_snapshot() {
+  "$python_bin" -m benchmarks.locomo identity-report-sql \
+    --deployment "$REMEMBERSTACK_SELFHOST_DEPLOYMENT_ID" |
+    "${compose[@]}" exec -T postgres sh -c \
+      'psql --username "$POSTGRES_USER" --dbname "$POSTGRES_DB" --no-psqlrc --tuples-only --no-align --quiet --set ON_ERROR_STOP=1'
+}
+
 wait_for_drain() {
   local started_at
   local now
@@ -430,13 +437,14 @@ wait_for_drain() {
   local busy
   local dead
   started_at=$(date +%s)
+  # The pending corpus verification never drains: each one books the next.
   while true; do
     attest_worker_environment
     counts=$(
       "${compose[@]}" exec -T postgres sh -c \
         'psql --username "$POSTGRES_USER" --dbname "$POSTGRES_DB" --no-psqlrc --tuples-only --no-align --command "$1"' \
         _ \
-        "SELECT count(*) FILTER (WHERE status IN ('pending','running','failed')), count(*) FILTER (WHERE status = 'dead_letter') FROM processing_state;"
+        "SELECT count(*) FILTER (WHERE status IN ('pending','running','failed') AND NOT (stage = 'reconcile_corpus' AND status = 'pending')), count(*) FILTER (WHERE status = 'dead_letter') FROM processing_state;"
     )
     IFS='|' read -r busy dead <<<"$counts"
     [[ "$busy" =~ ^[0-9]+$ && "$dead" =~ ^[0-9]+$ ]] ||
@@ -531,7 +539,8 @@ for sample_id in "${pending_samples[@]}"; do
   wait_for_drain
 
   # LoCoMo design §5.1: settle identity convergence under the pinned wait and
-  # record the settled report before projections, mounts and answering.
+  # record the settled report, with identity snapshots just before and after
+  # it (§8.2), before projections, mounts and answering.
   log "sample=$sample_id stage=identity-settle status=starting"
   settle_max_wait_s=$("$python_bin" - "$run_dir/run.json" <<'PY'
 import json
@@ -542,16 +551,24 @@ with open(sys.argv[1], encoding="utf-8") as handle:
 PY
 )
   settle_report=$(mktemp)
+  pre_settle=$(mktemp)
+  post_settle=$(mktemp)
+  identity_snapshot >"$pre_settle" ||
+    die "sample=$sample_id the identity snapshot before settle failed"
   "${compose[@]}" exec -T api remember ops converge-identities \
     --deployment "$REMEMBERSTACK_SELFHOST_DEPLOYMENT_ID" \
     --until-settled --max-wait-s "$settle_max_wait_s" >"$settle_report" ||
     die "sample=$sample_id identity convergence did not settle; report: $settle_report"
+  identity_snapshot >"$post_settle" ||
+    die "sample=$sample_id the identity snapshot after settle failed"
   "$python_bin" -m benchmarks.locomo settle \
     --run "$run_dir" \
     --sample "$sample_id" \
     --report "$settle_report" \
+    --pre-settle "$pre_settle" \
+    --post-settle "$post_settle" \
     --execute
-  rm -f "$settle_report"
+  rm -f "$settle_report" "$pre_settle" "$post_settle"
 
   log "sample=$sample_id stage=projections status=starting"
   "${compose[@]}" --profile operations run --rm projections

@@ -14,6 +14,10 @@ and [superseded protocol history](../analysis/locomo-protocol-history-through-v3
 > identity after `full-v47`, runs with auto-merge on and adds the identity
 > settlement step in [§5.1](#51-identity-settlement-d166). Contract:
 > [periodic identity convergence](periodic_identity_convergence_design.md).
+>
+> **Amended by D167 (2026-12-06); delivered in WP-R.5 ([plan](../plans/conservative_recognition.md)).**
+> `RS-LoCoMo-Full-v49` (`full-v49`) is D167's final protocol identity: Full-v48's
+> pins plus the recognition bindings and `document-t0-v2` of [§8.2](#82-d167-recognition-qualification).
 
 ## 1. Acceptance boundary
 
@@ -40,7 +44,7 @@ and spend ceiling.
 ## 2. Fixed protocol
 
 ```text
-protocol                 RS-LoCoMo-Full-v48 (full-v48)
+protocol                 RS-LoCoMo-Full-v49 (full-v49)
 dataset commit           3eb6f2c585f5e1699204e3c3bdf7adc5c28cb376
 dataset SHA-256           79fa87e90f04081343b8c8debecb80a9a6842b76a7aa537dc9fdf651ea698ff4
 categories               1, 2, 3, 4
@@ -255,10 +259,11 @@ ingested representations can differ. The document-adapter format stays at the
 reader-catalog-v45 generation because that wire/rendering format is unchanged.
 Full-v47 kept Full-v46's models and reader, attests per-version corpus markers and
 frozen ready-folder inventories, and tells the answer agent that the P3 mount is a
-live corpus with frozen run inventories. Full-v48, the current protocol, keeps all of
-that, pins the current (D163) query surface, and adds D166's identity pins and
-settle step (§5.1; adapter generation
-`locomo-full-adapter-2026.12-identity-settle-v48`).
+live corpus with frozen run inventories. Full-v48 kept all of that, pinned the
+current (D163) query surface, and added D166's identity pins and settle step
+(§5.1). Full-v49, the current protocol, keeps Full-v48's pins and adds D167's
+recognition identity (§8.2; adapter generation
+`locomo-full-adapter-2026.12-recognition-v49`).
 
 ## 3. Ingestion mapping
 
@@ -467,8 +472,10 @@ compatibility form. The response contains:
   through Full-v48 pin `document-t0-v1`; every protocol that includes D167
   recognition pins `document-t0-v2` (§8.2).
 
-The answer command refuses a false report and checkpoints a true one. The old
-`--confirm-index-ready` flag is removed.
+The answer command refuses a false report and checkpoints a true one; `attest`
+makes the same checks and checkpoints for a sample answered only through the
+§8.1 comparison controls (§8.2). The old `--confirm-index-ready` flag is
+removed.
 
 Public readiness never inserts or expects a synthetic tenant sentinel. The
 benchmark's committed-edge and invalid-short/valid-longer probes are separate
@@ -614,7 +621,7 @@ before any final answer. The first two remain prompt discipline. D99 makes
 only the content-before-`Unknown` rule a harness guard as specified above; the
 harness does not try to judge whether evidence was subjectively “useful.”
 
-Full-v46 (and Full-v47 and Full-v48, which inherit it) requires the best-supported answer to each scored question, including
+Full-v46 (and Full-v47, Full-v48 and Full-v49, which inherit it) requires the best-supported answer to each scored question, including
 an inference when the conclusion is not stated verbatim. Prefer direct statements,
 then clear conversational implications, then the most plausible interpretation
 of retrieved clues using ordinary general knowledge. For a relative-date question,
@@ -747,12 +754,12 @@ uv run --extra benchmark python -m benchmarks.locomo prepare-images \
 uv run --extra benchmark python -m benchmarks.locomo prepare \
   --dataset /absolute/path/locomo10.json \
   --tier smoke \
-  --protocol full-v48 \
+  --protocol full-v49 \
   --images /private/locomo-image-inputs \
   --output .benchmark-runs/locomo-smoke
 ```
 
-`--protocol` exists only on `prepare`. Execution uses `full-v48`; later stages
+`--protocol` exists only on `prepare`. Execution uses `full-v49`; later stages
 read the immutable current choice from the saved run. Historical protocols are
 read-only and cannot be selected as an execution fallback.
 
@@ -767,14 +774,25 @@ uv run --extra benchmark python -m benchmarks.locomo ingest \
   --execute \
   --confirm-isolated-deployment conv-26
 
-# §5.1: settle identity convergence, then record the settled report.
+# §5.1: settle identity convergence, then record the settled report with
+# the §8.2 identity snapshots taken just before and just after it.
+uv run --extra benchmark python -m benchmarks.locomo identity-report-sql \
+  --deployment "$REMEMBERSTACK_SELFHOST_DEPLOYMENT_ID" > identity-report.sql
+docker compose exec -T postgres sh -c 'psql --username "$POSTGRES_USER" \
+  --dbname "$POSTGRES_DB" --no-psqlrc --tuples-only --no-align --quiet \
+  --set ON_ERROR_STOP=1' < identity-report.sql > conv-26-pre-settle.json
 docker compose exec -T api remember ops converge-identities \
   --deployment "$REMEMBERSTACK_SELFHOST_DEPLOYMENT_ID" \
   --until-settled --max-wait-s 1800 > conv-26-settle.json
+docker compose exec -T postgres sh -c 'psql --username "$POSTGRES_USER" \
+  --dbname "$POSTGRES_DB" --no-psqlrc --tuples-only --no-align --quiet \
+  --set ON_ERROR_STOP=1' < identity-report.sql > conv-26-post-settle.json
 uv run --extra benchmark python -m benchmarks.locomo settle \
   --run .benchmark-runs/locomo-smoke \
   --sample conv-26 \
   --report conv-26-settle.json \
+  --pre-settle conv-26-pre-settle.json \
+  --post-settle conv-26-post-settle.json \
   --execute
 
 docker compose --profile operations run --rm projections
@@ -844,8 +862,8 @@ convergence to merge later
 ([analysis](../analysis/conservative_recognition_split_early_merge_late.md#9-locomo-qualification)).
 Full-v47 could not measure it: it pinned the pre-D163 query-surface manifest,
 pinned `document-t0-v1`, and had no convergence settle step. The qualification
-therefore runs under D167's protocol identity: the bump after D166's own
-identity (`full-v48`), which keeps D166's pins (the current D163 surface, the settle step of
+therefore runs under D167's protocol identity, `full-v49`: the bump after
+D166's own identity (`full-v48`), which keeps D166's pins (the current D163 surface, the settle step of
 §5.1 with the convergence job and auto-merge enabled, and the identity
 bindings) and adds D167's recognition identity. D166's identity is never
 scored; its gate is replay qualification. The single paid `conv-42` run for
@@ -872,7 +890,10 @@ protocol's default answer model: `openai/gpt-6-luna-pro` at high reasoning and
 temperature 0 for the answerer, the native judge and the Mem0-style judge,
 retrieval `k=50` and `candidate_k=200` per channel, through the explicit
 comparison controls of §8.1. Answer prompt, tool catalogue and loop limits are
-the protocol's.
+the protocol's. Because the protocol's own `answer` step never runs, `attest`
+checkpoints the settled sample's answer-time evidence (its exact readiness,
+live ingests, query surface, P3 publications and mount inventory) without
+answering, and the comparison re-verifies it against the live deployment.
 
 The run ingests `conv-42` (29 sessions, 199 scored questions) into one fresh
 deployment from the D166-plus-D167 implementation revision, lets the settle
@@ -902,7 +923,15 @@ It passes when all of these hold:
 The run also reports active entities before and after settle, merges applied,
 guard refusals by kind, the `recognition_basis` distribution, Jev T4 and
 identity call counts, latency and any rate-limit backoff under their combined
-load on one key, and spend by tier. A failure is a defect in the shipped
+load on one key, and spend by tier. The settle report gives the merges, outcomes
+and current guard refusals by kind; two read-only identity snapshots of the
+deployment, taken just before and just after the settle command and
+checkpointed with it, give the entity counts, the `recognition_basis`
+distribution, every merge, the `guard_merged` and current guard refusal pairs
+with both canonical names, and provider calls by ledger, stage and metering
+tier (calls, calls on a retried work attempt, failures, spend, median and 95th
+percentile latency). A provider's own retries within one call show only in its
+latency. A failure is a defect in the shipped
 system: it is fixed by a reviewed design or code change and a fresh run, never
 by a switch back to match-biased recognition. The paid run needs the usual
 explicit authorization of revision, call budget and spend ceiling.
