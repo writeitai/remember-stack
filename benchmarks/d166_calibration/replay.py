@@ -183,8 +183,7 @@ def replay_store(
     wrong_merges = sorted(
         _pair_id(pair)
         for pair, label in labels.items()
-        if label == "different"
-        and len({after.root.get(member) for member in pair}) == 1
+        if label == "different" and _one_closure(pair=pair, root=after.root)
     )
     refused_same = sorted(
         _pair_id(pair)
@@ -228,7 +227,10 @@ def replay_store(
         "current_guard_refusals": len(refused),
         "labelled_different_merged": wrong_merges,
         "labelled_same_guard_refused": refused_same,
-        "passed": settled["settled"] is True and not wrong_merges and not refused_same,
+        "passed": settled["settled"] is True
+        and settled["stopped_because"] is None
+        and not wrong_merges
+        and not refused_same,
     }
 
 
@@ -284,6 +286,12 @@ def _closures(*, engine: Engine, deployment_id: UUID) -> _Closures:
         for owner, counts in keys.items()
     }
     return _Closures(root=root, members=members, duplicates=duplicates)
+
+
+def _one_closure(*, pair: frozenset[UUID], root: Mapping[UUID, UUID]) -> bool:
+    """Both entities resolve to the same active root."""
+    roots = {root.get(member) for member in pair}
+    return len(roots) == 1 and None not in roots
 
 
 def _pair_id(pair: frozenset[UUID]) -> str:

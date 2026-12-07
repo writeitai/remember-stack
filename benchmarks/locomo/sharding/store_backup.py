@@ -82,6 +82,15 @@ CODE_PINNED_BINDINGS = frozenset(
 LEGACY_ENTITY_RESOLUTION_VARIABLE = "REMEMBERSTACK_OBS_SMALL_MODEL"
 #: Restored from the optional ``systemone_route`` binding (absent = ``typesafe``).
 SYSTEMONE_ROUTE_VARIABLE = "REMEMBERSTACK_TYPESAFE_ROUTE"
+#: The identity environment Full-v48 pins (``protocol.IDENTITY_ENVIRONMENT``);
+#: Compose forwards it, so a restore keeps it authoritative over parent exports.
+IDENTITY_ENVIRONMENT_VARIABLES = (
+    "REMEMBERSTACK_IDENTITY_AUTO_MERGE_ENABLED",
+    "REMEMBERSTACK_IDENTITY_ASK_BOTH_ORDERS",
+    "REMEMBERSTACK_IDENTITY_JEV_RELEASE",
+    "REMEMBERSTACK_IDENTITY_MERGE_THRESHOLD",
+    "REMEMBERSTACK_IDENTITY_DIFFERENT_THRESHOLD",
+)
 #: D166 identity bindings (Full-v48 on). They are restored from the execution
 #: profile's identity environment, which the protocol pins with them; a run
 #: without an execution profile predates them.
@@ -668,6 +677,7 @@ def _compose_runtime_command(
             "REMEMBERSTACK_IMAGE_DESCRIPTION_MODEL",
             "REMEMBERSTACK_IMAGE_DESCRIPTION_REASONING_EFFORT",
             "REMEMBERSTACK_IMAGE_DESCRIPTION_PROVIDER_ONLY",
+            *IDENTITY_ENVIRONMENT_VARIABLES,
             "REMEMBERSTACK_SELFHOST_DEPLOYMENT_ID",
             "REMEMBERSTACK_BUILD_REVISION",
         )

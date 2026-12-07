@@ -61,6 +61,7 @@ def validate_origin(*, run_dir: Path, configuration: RunConfiguration) -> None:
         "sample_ids",
         "execution_profile",
         "document_binding_generation",
+        "identity_settle_max_wait_s",
     ):
         if getattr(source, field) != getattr(configuration, field):
             raise runner.ExecutionGuardError(

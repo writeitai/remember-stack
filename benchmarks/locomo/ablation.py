@@ -807,6 +807,7 @@ def _guard_full_contract(
         "judge_prompt_sha256": prompt_sha256(template=canonical.judge_prompt_template),
         "judge_schema_sha256": _schema_hash(model=canonical.judge_schema),
         "judge_repetitions": canonical.judge_repetitions,
+        "identity_settle_max_wait_s": canonical.identity_settle_max_wait_s,
     }
     for field, value in expected.items():
         if field == "judge_prompt_sha256" and use_current_judge_prompt:

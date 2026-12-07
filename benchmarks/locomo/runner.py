@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections import Counter
 from collections.abc import Callable
+from collections.abc import Mapping
 from datetime import datetime
 from datetime import timezone
 from decimal import Decimal
@@ -741,19 +742,26 @@ def settle_sample(
 
 
 def settled_identity_report(*, raw: bytes) -> dict[str, JsonValue]:
-    """The settle command's report, refused unless it is settled (§5.1).
-
-    Settled means ``settled`` true, ``stopped_because`` null and both
-    ``remaining`` counts zero, under the protocol's identity generation as
-    both the recorded target and the command's own, so setup, the workers
-    and the settle command ran in the pinned identity environment.
-    """
+    """The settle command's report, refused unless it is settled (§5.1)."""
     try:
         report = json.loads(raw)
     except (UnicodeDecodeError, json.JSONDecodeError) as error:
         raise ExecutionGuardError("the identity settle report is not JSON") from error
     if not isinstance(report, dict):
         raise ExecutionGuardError("the identity settle report is not a JSON object")
+    require_settled_identity(report=report, generation=IDENTITY_SETTINGS.generation())
+    return TypeAdapter(dict[str, JsonValue]).validate_python(report)
+
+
+def require_settled_identity(*, report: Mapping[str, object], generation: str) -> None:
+    """Refuse a settle report that is not settled under the pinned identity.
+
+    Settled means ``settled`` true, ``stopped_because`` null and both
+    ``remaining`` counts zero, after setup's seed completed (``seeded_at``
+    set), under the protocol's identity generation as both the recorded
+    target and the command's own, so setup, the workers and the settle
+    command ran in the pinned identity environment.
+    """
     if (
         report.get("settled") is not True
         or report.get("stopped_because") is not None
@@ -765,17 +773,23 @@ def settled_identity_report(*, raw: bytes) -> dict[str, JsonValue]:
             f"{report.get('stopped_because')!r}, remaining="
             f"{report.get('remaining')!r}"
         )
-    generation = report.get("generation")
-    expected = IDENTITY_SETTINGS.generation()
-    if not isinstance(generation, dict) or (
-        generation.get("target"),
-        generation.get("this_process"),
-    ) != (expected, expected):
+    recorded = report.get("generation")
+    if not isinstance(recorded, dict):
+        raise ExecutionGuardError("the identity settle report has no generation")
+    if (recorded.get("target"), recorded.get("this_process")) != (
+        generation,
+        generation,
+    ):
         raise ExecutionGuardError(
             "the identity settle report was not produced under the protocol's"
             " pinned identity generation"
         )
-    return TypeAdapter(dict[str, JsonValue]).validate_python(report)
+    seeded_at = recorded.get("seeded_at")
+    if not isinstance(seeded_at, str) or not seeded_at:
+        raise ExecutionGuardError(
+            "the identity is not settled: setup's seed of the pinned generation"
+            " has not completed"
+        )
 
 
 def _identity_snapshot(*, path: Path) -> IdentitySnapshot:
@@ -1888,6 +1902,19 @@ def _validate_state(
         raise BenchmarkRunError("run state contains a judge without an answer")
     if not set(state.identity_settlements) <= set(configuration.sample_ids):
         raise BenchmarkRunError("run state contains an unknown identity settlement")
+    if state.identity_settlements and configuration.identity_settle_max_wait_s is None:
+        raise BenchmarkRunError(
+            "run state settles identity under a protocol without it"
+        )
+    # Only Full-v48 settles, so every settlement is under its pinned generation.
+    pinned = IDENTITY_SETTINGS.generation()
+    for settlement in state.identity_settlements.values():
+        try:
+            require_settled_identity(report=settlement.report, generation=pinned)
+        except ExecutionGuardError as error:
+            raise BenchmarkRunError(
+                f"run state contains an unsettled identity settlement: {error}"
+            ) from error
     for source_ref, record in state.ingests.items():
         document = document_map[source_ref]
         if (

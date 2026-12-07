@@ -4635,6 +4635,16 @@ def test_settle_checkpoints_the_settled_report_and_its_hash(
             ),
             "pinned identity generation",
         ),
+        (
+            _settle_report(
+                generation={
+                    "target": IDENTITY_SETTINGS.generation(),
+                    "seeded_at": None,
+                    "this_process": IDENTITY_SETTINGS.generation(),
+                }
+            ),
+            "seed of the pinned generation has not completed",
+        ),
         (b"not json", "not JSON"),
         (b"[]", "not a JSON object"),
     ),
@@ -4729,3 +4739,100 @@ def test_settle_refuses_snapshots_that_are_not_the_samples_deployment(
         (run_dir / "state.json").read_text(encoding="utf-8")
     )
     assert state.identity_settlements == {}
+
+
+def test_settle_requires_the_exact_protocol_readiness(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A deployment that is not ready under the protocol cannot record one."""
+    run_dir, client, raw_client = _ingested_run(
+        tmp_path=tmp_path, monkeypatch=monkeypatch
+    )
+    monkeypatch.setattr(runner, "_readiness_matches_protocol", lambda **_: False)
+    report = tmp_path / "settle.json"
+    report.write_bytes(_settle_report())
+    try:
+        with pytest.raises(ExecutionGuardError, match="readiness"):
+            settle_sample(
+                run_dir=run_dir,
+                sample_id="conv-test",
+                report_path=report,
+                execute=True,
+                client=client,
+            )
+    finally:
+        raw_client.close()
+
+
+def test_settle_is_final_once_the_sample_has_answers(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Answers were given on the recorded settlement; it cannot be replaced."""
+    run_dir, client, raw_client = _ingested_run(
+        tmp_path=tmp_path, monkeypatch=monkeypatch
+    )
+    report = tmp_path / "settle.json"
+    report.write_bytes(_settle_report())
+    try:
+        settle_sample(
+            run_dir=run_dir,
+            sample_id="conv-test",
+            report_path=report,
+            execute=True,
+            client=client,
+        )
+        answer_sample(
+            run_dir=run_dir,
+            sample_id="conv-test",
+            max_questions=1,
+            max_agent_calls=9,
+            max_evaluator_cost_usd=Decimal("1"),
+            execute=True,
+            p3_root=tmp_path / "operator-private" / "missing",
+            client=client,
+            provider=FakeModelProvider(generate_router=_tool_answer_and_judge),
+        )
+        with pytest.raises(ExecutionGuardError, match="already has answers"):
+            settle_sample(
+                run_dir=run_dir,
+                sample_id="conv-test",
+                report_path=report,
+                execute=True,
+                client=client,
+            )
+    finally:
+        raw_client.close()
+
+
+@pytest.mark.parametrize(
+    "updates",
+    [
+        {"remaining": {"unparked": 2, "parked": 0}},
+        {
+            "generation": {
+                "target": "other",
+                "seeded_at": "2026-12-06T10:00:00+00:00",
+                "this_process": "other",
+            }
+        },
+    ],
+    ids=["unsettled", "other-generation"],
+)
+def test_a_stored_unsettled_settlement_is_refused_on_load(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, updates: dict[str, object]
+) -> None:
+    """``state.json`` cannot carry a settlement the settle command would refuse."""
+    run_dir, client, raw_client = _ingested_run(
+        tmp_path=tmp_path, monkeypatch=monkeypatch
+    )
+    raw_client.close()
+    del client
+    path = run_dir / "state.json"
+    state = RunState.model_validate_json(path.read_text(encoding="utf-8"))
+    raw = _settle_report(**updates)
+    state.identity_settlements["conv-test"] = IdentitySettlement(
+        report=json.loads(raw), report_sha256=hashlib.sha256(raw).hexdigest()
+    )
+    path.write_text(state.model_dump_json(), encoding="utf-8")
+    with pytest.raises(BenchmarkRunError, match="unsettled identity settlement"):
+        runner._load_run(run_dir=run_dir)  # noqa: SLF001
