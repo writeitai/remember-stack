@@ -1891,8 +1891,8 @@ guard stops stays separate and is recorded as `guard_refused`.
 
 A merge, when applied, is a redirect from the absorbed entity to the
 survivor, stored with a snapshot of the state before the merge. Nothing is
-overwritten, so a merge can be undone by replaying that snapshot; no command
-undoes a merge yet. Merges are never chained: two entities merge only on a direct
+overwritten, so a merge can be undone by replaying that snapshot. Merges are
+never chained: two entities merge only on a direct
 `same` verdict between them. In one run, each group of connected
 merge-worthy pairs gets at most one merge: its oldest entity absorbs the
 candidate with the highest probability, and the rest wait for a later run.
@@ -1905,8 +1905,15 @@ records each merge-worthy pair as `would_merge` or `guard_refused`, but it
 changes no entity and applies no merge. Turning automatic merging on is not
 recommended: a merge does not compare the two entities' facts with each
 other, so duplicate facts from both sides stay visible under the
-survivor. No command lists merges, undoes a merge or records your own
-decision on a pair yet.
+survivor. The same holds for a merge you decide yourself (below).
+
+**Correcting it yourself.** `GET /identity/merges` (`remember identity
+merges`) lists the merges, newest first, with who decided each one. Unmerge
+undoes one merge and records that the two are different, so the job does not
+merge them again. A pair decision records your own verdict: `merge` merges
+two entities whatever the job concluded, and `keep_apart` stops the job from
+ever merging them. The newest explicit decision wins and the job never
+overrides one. See [Entity merges and decisions](https://remember.dev/docs/reference/http-api/identity).
 
 **What it costs.** The job runs only when something is queued, and only while
 the facts layer is on. Each newly nominated pair costs one Jev call, or two
@@ -13448,6 +13455,7 @@ authentication disabled.
 | Sections and references | [Section history and references](https://remember.dev/docs/reference/http-api/sections-and-references) | `GET /documents/{doc_id}/sections/{section_key}/history`, `POST /documents/references` |
 | Assured operations | [Operations](https://remember.dev/docs/reference/http-api/operations) | `GET /operations`, `POST /operations/{name}` |
 | Entities and facts | [Entities and facts](https://remember.dev/docs/reference/http-api/entities-and-facts) | `GET /resolve`, `GET /lookup/relations`, `GET /lookup/observations`, `GET /hydrate/relation/{relation_id}`, `GET /transcript/relation/{relation_id}` |
+| Entity merges and decisions | [Entity merges and decisions](https://remember.dev/docs/reference/http-api/identity) | `GET /identity/merges`, `POST /identity/merges/{merge_id}/unmerge`, `POST /identity/pairs/decision` |
 | Search | [Search](https://remember.dev/docs/reference/http-api/search) | `GET` and `POST /search/claims`, `GET` and `POST /search/chunks`, `GET /chunks/{chunk_id}/adjacent`, `POST /chunks/adjacent` |
 | Graph | [Graph](https://remember.dev/docs/reference/http-api/graph) | `POST /graph/neighborhood`, `POST /graph/path`, `POST /graph/citation-path` |
 | SQL queries | [SQL queries](https://remember.dev/docs/reference/http-api/query) | `POST /query/sql`, `POST /query/sql/explain`, `GET /query/space`, `GET /query/space/search`, `GET /query/saved`, `GET /query/saved/{namespace}/{name}`, `POST /query/saved/{namespace}/{name}/run` |
@@ -13586,6 +13594,9 @@ their arguments do not fit in a query string.
 | `PATCH` | `/tags/{tag_id}` | `write` |
 | `DELETE` | `/tags/{tag_id}` | `write` |
 | `POST` | `/documents/{doc_id}/tags` | `write` |
+| `GET` | `/identity/merges` | `read` |
+| `POST` | `/identity/merges/{merge_id}/unmerge` | `write` |
+| `POST` | `/identity/pairs/decision` | `write` |
 | `GET` | `/operations` | `read` |
 | `POST` | `/operations/{name}` | `read` for the four shipped operations (see below) |
 | `POST` | `/ingest` | `ingest` (or `write`) |
@@ -13622,7 +13633,7 @@ A failed request returns a non-2xx status and a JSON body with a single
 |---|---|---|
 | Short string | `{"detail": "body_too_large"}` | Most refusals: authentication, scope, limits, ingest checks, graph. |
 | Object with `code` | `{"detail": {"code": "document_forgotten", "forget_id": "…", "forgotten_at": "…"}}` | `409` when an ingest names forgotten content (`document_forgotten`, `forget_not_complete`). |
-| Object with `code` and `message` | `{"detail": {"code": "saved_query_not_found", "message": "no saved query named examples.nope"}}` | SQL query routes (`/query/*`), argument errors on `POST /operations/{name}`, and `429` admission refusals. |
+| Object with `code` and `message` | `{"detail": {"code": "saved_query_not_found", "message": "no saved query named examples.nope"}}` | SQL query routes (`/query/*`), argument errors on `POST /operations/{name}`, the [identity routes](https://remember.dev/docs/reference/http-api/identity) (`already_merged` adds `merge_ids`), and `429` admission refusals. |
 | List of validation errors | `{"detail": [{"type": "missing", "loc": ["query", "name"], "msg": "Field required", "input": null}]}` | `422` when a parameter or body fails its declared type or bounds. |
 
 Branch on the status and on `code` (or the short string), never on `message`.
@@ -13630,8 +13641,9 @@ Messages are written for people and can change.
 
 The `remember` client raises `remember.MemoryApiError` for every failure, with
 `status_code`, `detail` and, on the `/query/*` routes, `code`. A `429` raises
-its subclass `remember.RateLimited`, with `code` and `retry_after`. A network
-failure has `status_code` `0`.
+its subclass `remember.RateLimited`, with `code` and `retry_after`. An
+identity refusal raises its subclass `remember.IdentityRefused`, with `code`
+and `merge_ids`. A network failure has `status_code` `0`.
 
 [Errors and status codes](https://remember.dev/docs/reference/errors) lists every status, code and what to
 do about it.
@@ -13721,7 +13733,10 @@ forget record. `POST /tags` repeated is refused with `409` `conflict`, and
 `DELETE /tags/{tag_id}` repeated with `404` `unknown_tag`: in both cases the
 first call already did the work. `POST /documents/{doc_id}/archive`
 repeated answers the same `archived_at` with zero counts, and
-`POST /documents/{doc_id}/unarchive` repeated answers zero counts. Every
+`POST /documents/{doc_id}/unarchive` repeated answers zero counts.
+`POST /identity/merges/{merge_id}/unmerge` repeated answers the existing
+unmerge with `already_reversed: true`, and `POST /identity/pairs/decision`
+repeated answers the state the first call produced. Every
 other route only reads, so repeating it is safe.
 
 ## Pagination and truncation
@@ -13749,7 +13764,7 @@ current newest live version and serving flag, so its cursor carries no
 instant: unchanged rows are never repeated or skipped; a row whose filtered
 status changes between pages may enter or leave the listing.
 
-Applies to: `GET /documents`, `POST /documents/search` without a `query`,
+Applies to: `GET /documents`, `GET /identity/merges`, `POST /documents/search` without a `query`,
 section history, document references, `GET /lookup/relations`, and
 `GET /lookup/observations` without `property_query`. Pass the previous
 page's `next_cursor` back as `cursor`.
@@ -16768,6 +16783,261 @@ console.log(await client.transcriptRelation({ relationId: 'RELATION_ID' }));
 ```bash
 curl -s "$REMEMBER_API_URL/transcript/relation/$RELATION_ID" \
   -H "Authorization: Bearer $REMEMBER_API_KEY"
+```
+
+---
+
+Source: https://remember.dev/docs/reference/http-api/identity
+
+# Entity merges and decisions
+
+The identity job merges entities it judges to be the same and records a
+"not the same" link for pairs it judges different
+([Entities and identity](https://remember.dev/docs/concepts/entities#merges-and-reversibility)).
+These three routes let an agent or a person who knows better review what
+was merged, undo a merge, and record their own decision on a pair:
+
+| Route | Scope | What it does |
+|---|---|---|
+| `GET /identity/merges` | `read` | Lists merges, newest first, with their reversals. |
+| `POST /identity/merges/{merge_id}/unmerge` | `write` | Undoes one merge. |
+| `POST /identity/pairs/decision` | `write` | Merges two entities, or keeps them apart for good. |
+
+There is no queue of proposals to approve: the job decides every pair it
+asks about itself, and these routes exist to correct it.
+
+Answers carry ids, canonical names, probabilities and timestamps. They never
+carry source text, and nothing records who made a decision: an explicit
+decision is stored as `human`, which means "an explicit decision", not "a
+person reviewed this". A deployment that needs an audit trail of callers
+keeps it at its own perimeter.
+
+Base URL, authentication and error shapes are described in
+[HTTP API conventions](https://remember.dev/docs/reference/http-api).
+
+## GET /identity/merges
+
+One page of merges, newest first.
+
+### Parameters
+
+| Name | In | Type | Required | Constraints |
+|---|---|---|---|---|
+| `limit` | query | integer | no | 1–200, default 50. |
+| `cursor` | query | string | no | The `next_cursor` of the previous page. |
+
+Paging follows the shared
+[browse list](https://remember.dev/docs/reference/http-api#browse-lists) contract. The order is
+`decided_at`, newest first, with `merge_id` breaking ties; `decided_at` is
+when the merging transaction started, so the order is for display only.
+
+### Response
+
+`200` with `merges` and `next_cursor` (`null` on the last page). Each merge:
+
+| Field | Type | Meaning |
+|---|---|---|
+| `merge_id` | UUID | The merge. Pass it to unmerge. |
+| `survivor_id`, `survivor_name` | UUID, string | The entity that absorbed the other, and its canonical name. |
+| `absorbed_id`, `absorbed_name` | UUID, string | The entity redirected into the survivor, and its canonical name. |
+| `decided_by` | `auto` or `human` | `auto` for the identity job, `human` for an explicit decision. |
+| `decided_at` | timestamp | When the merge was made. |
+| `p_same` | number or `null` | The job's probability that the two are the same. `null` for an explicit merge. |
+| `guard` | object or `null` | The guard that fired on an automatic merge: `kind` (`hub` or `closure`), `survivor_value` and `absorbed_value` (each side's document or member count), `cap` and `bar` (the probability a guarded pair needed). |
+| `reversal` | object or `null` | Set once the merge was undone: `reversal_id` and `reversed_at`. |
+
+An unmerge is listed only as the `reversal` of the merge it undid.
+
+```json
+{
+  "merges": [
+    {
+      "merge_id": "5b9e8f0a-1c2d-4e3f-8a9b-0c1d2e3f4a5b",
+      "survivor_id": "0c4f6a1e-7d2b-4c8e-9f3a-2b1c0d9e8f7a",
+      "survivor_name": "Dana Example",
+      "absorbed_id": "9e8d7c6b-5a4f-4e3d-8c2b-1a0f9e8d7c6b",
+      "absorbed_name": "D. Example",
+      "decided_by": "auto",
+      "decided_at": "2026-11-02T10:00:00Z",
+      "p_same": 0.97,
+      "guard": null,
+      "reversal": null
+    }
+  ],
+  "next_cursor": null
+}
+```
+
+### Errors
+
+| Status | `detail` | Cause |
+|---|---|---|
+| `400` | string | `cursor` does not parse or belongs to another listing. |
+| `422` | validation list | `limit` is outside 1–200. |
+
+## POST /identity/merges/{merge_id}/unmerge
+
+Undo one merge. The absorbed entity becomes its own entity again: the
+mentions it had before the merge return to it, and a "not the same" link is
+recorded between the two, so the identity job does not merge them again.
+Mentions resolved after the merge stay where they were resolved. Any merge
+can be undone, not only the newest one; every other merge stays. Validity
+windows that fact adjudication closed across the two entities while they
+were one (for example a job title of one person that a later statement
+about the other superseded) stay as they were decided; if one is wrong, an
+agent corrects it through the ordinary fact routes.
+
+### Parameters
+
+| Name | In | Type | Required | Constraints |
+|---|---|---|---|---|
+| `merge_id` | path | UUID | yes | A `merge_id` from `GET /identity/merges`. |
+
+There is no body.
+
+### Response
+
+`200`:
+
+| Field | Type | Meaning |
+|---|---|---|
+| `reversal_id` | UUID | The unmerge. |
+| `already_reversed` | boolean | `true` when the merge had been undone before; the answer is then that earlier unmerge, so a retry is safe. |
+| `snapshot_erased` | boolean | `true` when forgetting a document had erased the merge's record of which mentions belonged to which entity. The merge is still undone, but mentions of the absorbed entity resolved elsewhere after the merge stay there. |
+
+The affected entity profiles are refreshed after the change, a best-effort
+model call recorded on the surface cost ledger; a failed refresh is retried
+by the identity job.
+
+### Errors
+
+Every refusal changes nothing and has the form
+`{"detail": {"code": "…", "message": "…"}}`.
+
+| Status | `code` | Cause |
+|---|---|---|
+| `404` | `unknown_merge` | No merge has this id. |
+| `409` | `is_reversal` | The id names an unmerge, not a merge. |
+| `409` | `absorbed_not_merged_into_survivor` | The absorbed entity no longer redirects to the survivor (it was forgotten, retired or redirected elsewhere). |
+| `409` | `survivor_unrooted` | The survivor no longer leads to an active entity. |
+| `409` | `reversed_concurrently` | Another call undid the merge at the same moment. Call again to read its result. |
+| `422` | validation list | `merge_id` is not a UUID. |
+
+## POST /identity/pairs/decision
+
+Record your own decision that two entities are the same or different. The
+newest explicit decision wins, and the identity job never overrides one.
+
+### Request body
+
+| Field | Type | Required | Meaning |
+|---|---|---|---|
+| `entity_a` | UUID | yes | One entity. |
+| `entity_b` | UUID | yes | The other entity. |
+| `decision` | `merge` or `keep_apart` | yes | What you decided. |
+
+No other field is accepted, so a decision carries no free text: a body with
+any other field is refused with `422`.
+
+- **`merge`** merges the two entities into the older one, whatever the
+  identity job concluded and whichever guard would have stopped it, and
+  retires the job's "not the same" links between them. Merging two entities
+  that are already one returns that entity and changes nothing.
+- **`keep_apart`** records a "not the same" link between the two entities you
+  named. The job never merges across it. When the two are already merged,
+  the decision is refused with `already_merged` and the `merge_ids` of the
+  merges between them: undo the one you choose, then record `keep_apart`.
+
+### Response
+
+`200`:
+
+| Field | Type | Meaning |
+|---|---|---|
+| `decision` | `merge` or `keep_apart` | The decision recorded. |
+| `roots` | list of UUIDs | The current entities of the two ids: one after `merge`, two after `keep_apart`. |
+| `merge_id` | UUID or `null` | The merge this call made; `null` when there was nothing to merge. |
+
+Repeating a decision returns the state it already produced, so a retry is
+safe. A `merge` refreshes the merged entity's profile afterwards, as an
+unmerge does.
+
+### Errors
+
+Every refusal changes nothing and has the form
+`{"detail": {"code": "…", "message": "…"}}`; `already_merged` adds
+`merge_ids`.
+
+| Status | `code` | Cause |
+|---|---|---|
+| `404` | `unknown_entity` | An id is unknown in the deployment. |
+| `409` | `retired_entity` | An entity is retired or was forgotten. |
+| `409` | `unrooted_entity` | An entity no longer leads to an active entity. |
+| `409` | `already_merged` | `keep_apart` of two merged entities. `merge_ids` lists the merges between them; it can be empty for a merge older than the merge log. |
+| `409` | `merge_failed` | The merge could not be applied. |
+| `422` | `same_entity` | `entity_a` and `entity_b` are the same id. |
+| `422` | validation list | An id is not a UUID, `decision` is neither value, or the body has another field. |
+
+```json
+{
+  "detail": {
+    "code": "already_merged",
+    "message": "entities … are already merged; unmerge one of the merge events … to separate them",
+    "merge_ids": ["5b9e8f0a-1c2d-4e3f-8a9b-0c1d2e3f4a5b"]
+  }
+}
+```
+
+### Example
+
+**CLI**
+
+```bash
+remember identity merges --limit 20
+remember identity unmerge 5b9e8f0a-1c2d-4e3f-8a9b-0c1d2e3f4a5b
+remember identity decide "$ENTITY_A" "$ENTITY_B" --keep-apart
+```
+
+**Python SDK**
+
+```python
+from remember import Client, IdentityRefused
+
+client = Client.from_env()
+page = client.list_identity_merges(limit=20)
+for merge in page.merges:
+    print(merge.survivor_name, "<-", merge.absorbed_name, merge.decided_by)
+
+try:
+    client.decide_identity_pair(
+        entity_a=entity_a, entity_b=entity_b, decision="keep_apart"
+    )
+except IdentityRefused as refused:
+    if refused.code != "already_merged":
+        raise
+    client.unmerge_identity(merge_id=refused.merge_ids[0])
+    client.decide_identity_pair(
+        entity_a=entity_a, entity_b=entity_b, decision="keep_apart"
+    )
+```
+
+**TypeScript SDK**
+
+```typescript
+const page = await client.listIdentityMerges({ limit: 20 });
+await client.unmergeIdentity({ mergeId: page.merges[0].merge_id });
+await client.decideIdentityPair({ entityA: 'ENTITY_A', entityB: 'ENTITY_B', decision: 'keep_apart' });
+```
+
+**curl**
+
+```bash
+curl -s "$REMEMBER_API_URL/identity/merges?limit=20" \
+  -H "Authorization: Bearer $REMEMBER_API_KEY"
+curl -s -X POST "$REMEMBER_API_URL/identity/pairs/decision" \
+  -H "Authorization: Bearer $REMEMBER_API_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{"entity_a": "'"$ENTITY_A"'", "entity_b": "'"$ENTITY_B"'", "decision": "keep_apart"}'
 ```
 
 ---
@@ -21766,6 +22036,7 @@ The client is synchronous. There is no async client yet
 | `PipelineDeadLettered` | exception | [Errors](#errors) |
 | `LayerUnavailable` | exception | [Errors](#errors) |
 | `UnknownTag` | exception | [Errors](#errors) |
+| `IdentityRefused` | exception | [Errors](#errors) |
 | `ConnectorNotFoundError` | exception | [Errors](#errors) |
 | `CapabilityReadiness` | model | [Models](#models) |
 | `ClaimOccurrence` | model | [Models](#models) |
@@ -21799,6 +22070,12 @@ The client is synchronous. There is no async client yet
 | `Envelope` | model | [Models](#models) |
 | `Forget` | model | [Models](#models) |
 | `ForgetList` | model | [Models](#models) |
+| `IdentityMerge` | model | [Models](#models) |
+| `IdentityMergeGuard` | model | [Models](#models) |
+| `IdentityMergePage` | model | [Models](#models) |
+| `IdentityMergeReversal` | model | [Models](#models) |
+| `IdentityPairDecision` | model | [Models](#models) |
+| `IdentityUnmerge` | model | [Models](#models) |
 | `IngestedVersion` | model | [Models](#models) |
 | `MatchingEdition` | model | [Models](#models) |
 | `NamedReferenceTarget` | model | [Models](#models) |
@@ -21996,6 +22273,9 @@ resolves its connection the same way ([Connecting](#connecting)).
 | [`forget_document`](#forget_document) | `POST /documents/{doc_id}/forget` | `Forget` |
 | [`list_forgets`](#list_forgets) | `GET /forgets` | `ForgetList` |
 | [`get_forget`](#get_forget) | `GET /forgets/{forget_id}` | `Forget` |
+| [`list_identity_merges`](#list_identity_merges) | `GET /identity/merges` | `IdentityMergePage` |
+| [`unmerge_identity`](#unmerge_identity) | `POST /identity/merges/{merge_id}/unmerge` | `IdentityUnmerge` |
+| [`decide_identity_pair`](#decide_identity_pair) | `POST /identity/pairs/decision` | `IdentityPairDecision` |
 | [`list_tags`](#list_tags) | `GET /tags` | `TagList` |
 | [`create_tag`](#create_tag) | `POST /tags` | `Tag` |
 | [`update_tag`](#update_tag) | `PATCH /tags/{tag_id}` | `Tag` |
@@ -22425,6 +22705,63 @@ One forget record. `status` is `erasing`, `waiting_for_redaction` (authored
 knowledge pages listed in `blocking_k_paths` still cite the document) or
 `complete`. Raises `MemoryApiError` with `status_code` 404 for an unknown
 `forget_id`.
+
+### Entity merges and decisions
+
+Review and correct how entities were merged. The routes are described in
+[Entity merges and decisions](https://remember.dev/docs/reference/http-api/identity). A refusal
+raises [`IdentityRefused`](#identityrefused) and changes nothing.
+
+#### `list_identity_merges`
+
+```python
+MemoryClient.list_identity_merges(*, limit: int = 50, cursor: str | None = None) -> IdentityMergePage
+```
+
+One page of merges, newest first. Each `IdentityMerge` has `merge_id`, the
+`survivor_id` and `absorbed_id` with their canonical names, `decided_by`
+(`"auto"` or `"human"`), `decided_at`, the job's `p_same` and `guard`
+(`IdentityMergeGuard`, or `None`), and `reversal` (`IdentityMergeReversal`
+with `reversal_id` and `reversed_at`, once undone).
+Pass `next_cursor` back as `cursor`; it is `None` on the last page. Needs a
+`read` credential.
+
+#### `unmerge_identity`
+
+```python
+MemoryClient.unmerge_identity(*, merge_id: UUID | str) -> IdentityUnmerge
+```
+
+Undoes one merge: the absorbed entity becomes its own entity again. Returns
+`reversal_id`, `already_reversed` (`True` when it had been undone before; a
+retry returns that earlier unmerge) and `snapshot_erased`. Needs a `write`
+credential.
+
+#### `decide_identity_pair`
+
+```python
+MemoryClient.decide_identity_pair(
+    *, entity_a: UUID | str, entity_b: UUID | str, decision: Literal["merge", "keep_apart"]
+) -> IdentityPairDecision
+```
+
+`"merge"` merges the two entities into the older one; `"keep_apart"` records
+that they are different, and the identity job never merges them. Returns
+`decision`, `roots` (the current entities of the two ids) and `merge_id`
+(`None` when there was nothing to merge). Repeating a decision returns the
+state it already produced. `keep_apart` of two merged entities raises
+`IdentityRefused` with `code` `"already_merged"` and the `merge_ids` to undo
+first. Needs a `write` credential.
+
+```python
+try:
+    memory.decide_identity_pair(entity_a=a, entity_b=b, decision="keep_apart")
+except remember.IdentityRefused as refused:
+    if refused.code != "already_merged":
+        raise
+    memory.unmerge_identity(merge_id=refused.merge_ids[0])
+    memory.decide_identity_pair(entity_a=a, entity_b=b, decision="keep_apart")
+```
 
 ### Tags
 
@@ -23201,6 +23538,7 @@ RuntimeError
 │   ├── RateLimited                429 from the deployment's admission limits
 │   ├── LayerUnavailable           409 layer_unavailable
 │   ├── UnknownTag                 unknown_tag
+│   ├── IdentityRefused            an identity route's refusal code
 │   └── StoredKeyRefused           the stored key may not go to that address
 └── PipelineDeadLettered           wait_for_readiness
 Exception
@@ -23218,7 +23556,7 @@ Raised by every memory-client method when a request fails.
 | `retryable`, `request_id` | Optional typed server diagnostics; they do not authorize automatic replay. On HTTP `503` `object_store_unavailable`, `retryable` is decoded from the wire boolean. The SDK does not auto-retry writes. After an `object_store_unavailable` `503` nothing was committed, so callers may safely retry `ingest` with back-off; after a network error the outcome is unknown, and a `version_key` makes a retry of a sourced ingest exactly-once. |
 | `status_code` | HTTP status. `0` means the request never got an answer (connection refused, timeout, DNS). `200` means the answer did not match the expected shape. |
 | `detail` | The error text from the deployment. |
-| `code` | A machine code for a valid `object_store_unavailable` envelope, for SQL and saved-query routes (for example `parse_error`, `quota_exceeded`, `saved_query_not_found`), for admission `429` (`rate_limited` or `concurrency_limited`), and for the tag refusals `unknown_tag`, `conflict` and `tag_limit_exceeded`. |
+| `code` | A machine code for a valid `object_store_unavailable` envelope, for SQL and saved-query routes (for example `parse_error`, `quota_exceeded`, `saved_query_not_found`), for admission `429` (`rate_limited` or `concurrency_limited`), for the tag refusals `unknown_tag`, `conflict` and `tag_limit_exceeded`, and for the identity refusals ([`IdentityRefused`](#identityrefused)). |
 | `response` | Not set by the SDK (`None`). |
 
 On any route, `detail.code: "object_store_unavailable"` (or a top-level
@@ -23288,6 +23626,18 @@ except remember.UnknownTag as error:
     print("not registered:", error.tags)
 ```
 
+### IdentityRefused
+
+A `MemoryApiError` raised when an
+[identity route](https://remember.dev/docs/reference/http-api/identity) refuses a call; nothing
+changed. `code` names the refusal: `unknown_merge`, `is_reversal`,
+`absorbed_not_merged_into_survivor`, `survivor_unrooted` or
+`reversed_concurrently` for `unmerge_identity`; `same_entity`,
+`unknown_entity`, `retired_entity`, `unrooted_entity`, `already_merged` or
+`merge_failed` for `decide_identity_pair`. `merge_ids` is a tuple of UUIDs:
+for `already_merged`, the merges between the two entities, one of which to
+undo before keeping them apart; empty otherwise.
+
 ### PipelineDeadLettered
 
 Raised by `wait_for_readiness` when a stage of a version it waits on is
@@ -23329,6 +23679,8 @@ models below are Pydantic models (frozen) unless noted.
 | `DocumentVersionSummary` | `version_id`, `version_no`, `status`, `ingested_at`, `error`. |
 | `DocumentArchive` | The result of `archive_document`: `doc_id`, `archived_at`, `claims_retired`, `relations_closed`, `observations_closed`. |
 | `DocumentUnarchive` | The result of `unarchive_document`: `doc_id`, `claims_restored`, `facts_reopened`. |
+| `IdentityMerge`, `IdentityMergeGuard`, `IdentityMergeReversal`, `IdentityMergePage` | One merge (`merge_id`, `survivor_id`, `survivor_name`, `absorbed_id`, `absorbed_name`, `decided_by`, `decided_at`, `p_same`, `guard`, `reversal`), the guard that fired on it (`kind`, `survivor_value`, `absorbed_value`, `cap`, `bar`), its unmerge (`reversal_id`, `reversed_at`), and the result of `list_identity_merges` (`merges`, `next_cursor`). |
+| `IdentityUnmerge`, `IdentityPairDecision` | The result of `unmerge_identity` (`reversal_id`, `already_reversed`, `snapshot_erased`) and of `decide_identity_pair` (`decision`, `roots`, `merge_id`). |
 | `Forget`, `ForgetList` | One forget record (`forget_id`, `doc_id`, `status`, `requested_at`, `completed_at`, `blocking_k_paths`, `last_error`), and the result of `list_forgets` (`forgets`). |
 | `Tag`, `TagList`, `DocumentTags` | One registered tag (`tag_id`, `name`, `description`, `created_at`, `updated_at`), the result of `list_tags` (`tags`), and the result of `update_document_tags` (`doc_id`, `tags`). |
 | `ReadinessRequirements` | The capabilities a readiness check must confirm: `pipeline`, `p1`, `live_graph`, `p3`, all required booleans. |
@@ -23517,6 +23869,9 @@ objects and arrays, with validated defaults.
 | `unarchiveDocument` | `DocumentUnarchive` |
 | `forgetDocument`, `getForget` | `Forget` |
 | `listForgets` | `ForgetList` |
+| `listIdentityMerges` | `IdentityMergePage` |
+| `unmergeIdentity` | `IdentityUnmerge` |
+| `decideIdentityPair` | `IdentityPairDecision` |
 | `listTags` | `TagList` |
 | `createTag`, `updateTag`, `deleteTag` | `Tag` |
 | `updateDocumentTags` | `DocumentTags` |
@@ -23531,7 +23886,7 @@ transport is never closed by the SDK.
 
 The complete schema-derived model and support-type vocabulary is:
 
-`AdjacentChunksRequest`, `AggregateBucket`, `AggregateReport`, `AsOfTemporalScope`, `AtTemporalScope`, `CapabilityReadiness`, `ChangeRecord`, `ChunkEvidenceResult`, `ClaimValidPrecision`, `CoMember`, `ConnectorCreate`, `ConnectorDescriptor`, `ContextBundleV2`, `Contradiction`, `CurrentTemporalScope`, `DeploymentBuildInfo`, `DeviceAuthorization`, `DiscoveryHit`, `DocumentArchive`, `DocumentPage`, `DocumentPeopleMatch`, `DocumentSearchFilters`, `DocumentSearchPage`, `DocumentSearchPerson`, `DocumentSearchRequest`, `DocumentSearchResult`, `DocumentStatusFilter`, `DocumentSummary`, `DocumentTagFilter`, `DocumentTags`, `DocumentTagsUpdate`, `DocumentUnarchive`, `DocumentVersionSummary`, `EntityCandidate`, `Envelope`, `EvidenceResult`, `EvidenceSpan`, `EvidenceTotal`, `FactEvidence`, `FactResult`, `FactSupport`, `Forget`, `ForgetList`, `Freshness`, `Grain`, `GraphEdge`, `GraphInvocation`, `GraphNode`, `GraphPath`, `HistoryTemporalScope`, `IdentityRegime`, `IngestedVersion`, `IssuedKey`, `IssuerMetadata`, `JsonValue`, `KFreshness`, `KeyClaims`, `Negative`, `NegativeKind`, `OverlapTemporalScope`, `PageRef`, `PendingProcessingQuote`, `PendingRevocation`, `PendingRevocations`, `PipelineReadinessReport`, `PipelineStageReadiness`, `ProcessingLayer`, `ProcessingLayerStates`, `QueryErrorCode`, `QueryResult`, `RankedItem`, `ReadinessRequirements`, `ResolvedProject`, `ResultColumn`, `ResultLimits`, `SavedQuerySummary`, `ScanRow`, `SearchRequest`, `SemanticInvocation`, `SourceRecord`, `StoredCredentials`, `Tag`, `TagCreate`, `TagList`, `TagUpdate`, `TemporalMatch`, `TokenResponse`, `ToolDescriptor`, `TranscriptEntry`, `Truncation`, `Validity`, `VersionPipelineReadiness`.
+`AdjacentChunksRequest`, `AggregateBucket`, `AggregateReport`, `AsOfTemporalScope`, `AtTemporalScope`, `CapabilityReadiness`, `ChangeRecord`, `ChunkEvidenceResult`, `ClaimValidPrecision`, `CoMember`, `ConnectorCreate`, `ConnectorDescriptor`, `ContextBundleV2`, `Contradiction`, `CurrentTemporalScope`, `DeploymentBuildInfo`, `DeviceAuthorization`, `DiscoveryHit`, `DocumentArchive`, `DocumentPage`, `DocumentPeopleMatch`, `DocumentSearchFilters`, `DocumentSearchPage`, `DocumentSearchPerson`, `DocumentSearchRequest`, `DocumentSearchResult`, `DocumentStatusFilter`, `DocumentSummary`, `DocumentTagFilter`, `DocumentTags`, `DocumentTagsUpdate`, `DocumentUnarchive`, `DocumentVersionSummary`, `EntityCandidate`, `Envelope`, `EvidenceResult`, `EvidenceSpan`, `EvidenceTotal`, `FactEvidence`, `FactResult`, `FactSupport`, `Forget`, `ForgetList`, `Freshness`, `Grain`, `GraphEdge`, `GraphInvocation`, `GraphNode`, `GraphPath`, `HistoryTemporalScope`, `IdentityMerge`, `IdentityMergeGuard`, `IdentityMergePage`, `IdentityMergeReversal`, `IdentityPairDecision`, `IdentityPairDecisionRequest`, `IdentityRegime`, `IdentityUnmerge`, `IngestedVersion`, `IssuedKey`, `IssuerMetadata`, `JsonValue`, `KFreshness`, `KeyClaims`, `Negative`, `NegativeKind`, `OverlapTemporalScope`, `PageRef`, `PendingProcessingQuote`, `PendingRevocation`, `PendingRevocations`, `PipelineReadinessReport`, `PipelineStageReadiness`, `ProcessingLayer`, `ProcessingLayerStates`, `QueryErrorCode`, `QueryResult`, `RankedItem`, `ReadinessRequirements`, `ResolvedProject`, `ResultColumn`, `ResultLimits`, `SavedQuerySummary`, `ScanRow`, `SearchRequest`, `SemanticInvocation`, `SourceRecord`, `StoredCredentials`, `Tag`, `TagCreate`, `TagList`, `TagUpdate`, `TemporalMatch`, `TokenResponse`, `ToolDescriptor`, `TranscriptEntry`, `Truncation`, `Validity`, `VersionPipelineReadiness`.
 Schema-owned public models have `Input` variants for inputs; connection and issuer
 types expose the SDK support contracts. CLI credential-response types are data
 contracts only and do not add login or key-writing operations to this package.
@@ -23598,6 +23953,19 @@ On `factsContext`, contradicting evidence from non-matching documents stays
 in the answer, marked `in_documents_filter: false`; see
 [The documents filter](https://remember.dev/docs/reference/assured-operations#the-documents-filter).
 What tags are: [Tag documents](https://remember.dev/docs/guides/tag-documents).
+
+### Entity merges and decisions
+
+`listIdentityMerges({ limit, cursor })` lists merges newest first, each with
+the survivor and absorbed entity and their canonical names, `decided_by`,
+`decided_at`, the job's `p_same` and `guard`, and its `reversal` once undone;
+pass `next_cursor` back as `cursor`. `unmergeIdentity({ mergeId })` undoes one
+merge; undoing it again returns the earlier unmerge with
+`already_reversed: true`. `decideIdentityPair({ entityA, entityB, decision })`
+records `'merge'` or `'keep_apart'`; repeating it returns the state it already
+produced. A refusal raises `IdentityRefused` with its `code`; `already_merged`
+carries the `mergeIds` to undo first. See
+[Entity merges and decisions](https://remember.dev/docs/reference/http-api/identity).
 
 ### Archive
 
@@ -23721,7 +24089,9 @@ exactly-once. ProjectResolutionError, StoredKeyRefused,
 AccountApiUnavailable, IssuerError, NumericPrecisionError and RequestTimeoutError
 extend MemoryApiError, as does LayerUnavailable (status 409, code
 `layer_unavailable`, with the missing `layer`), and UnknownTag (code
-`unknown_tag`, status 422 or 404, with every unregistered tag in `tags`). The
+`unknown_tag`, status 422 or 404, with every unregistered tag in `tags`), and
+IdentityRefused (an identity route's refusal `code`, with `mergeIds` for
+`already_merged`). The
 tag refusals `conflict` and `tag_limit_exceeded` keep their code on
 MemoryApiError. InputValidationError and CredentialError are TypeErrors.
 PipelineDeadLettered, TimeoutError, ConnectorNotFoundError and AbortError are
@@ -23845,6 +24215,7 @@ See [MCP tools](https://remember.dev/docs/reference/mcp).
 | | [`documents`](#remember-documents) | Browse and manage documents, their history, references and effective periods. |
 | | [`forget`](#remember-forget) | List forget records, or show one. |
 | | [`tags`](#remember-tags) | List, register, change and delete document tags. |
+| | [`identity`](#remember-identity) | List entity merges, undo one, or decide a pair yourself. |
 | | [`search`](#remember-search) | Find claims or source chunks. |
 | | [`resolve`](#remember-resolve) | Resolve a name to entities. |
 | | [`lookup`](#remember-lookup) | Find relations or observations. |
@@ -24265,6 +24636,38 @@ remember tags create project:billing-migration \
 remember tags list --query billing | jq -r '.tags[] | "\(.name)  \(.description)"'
 ```
 
+### `remember identity`
+
+```text
+remember identity merges [--limit N] [--cursor CURSOR] [--api-url URL] [--api-key KEY] [--project PROJECT]
+remember identity unmerge MERGE_ID [--api-url URL] [--api-key KEY] [--project PROJECT]
+remember identity decide ENTITY_A ENTITY_B (--merge | --keep-apart)
+                         [--api-url URL] [--api-key KEY] [--project PROJECT]
+```
+
+Review and correct how entities were merged
+([Entity merges and decisions](https://remember.dev/docs/reference/http-api/identity)).
+
+| Command | Prints | Notes |
+|---|---|---|
+| `merges` | one page of merges, newest first | Each merge names the survivor and the absorbed entity with their canonical names, `decided_by` (`auto` or `human`), `decided_at`, the job's `p_same` and guard, and its `reversal` once undone. `--limit` is 1–200 (default 50); pass `next_cursor` back as `--cursor`. Needs a `read` credential. |
+| `unmerge MERGE_ID` | the unmerge: `reversal_id`, `already_reversed`, `snapshot_erased` | Undoing a merge again prints the earlier unmerge with `already_reversed: true`. |
+| `decide ENTITY_A ENTITY_B --merge` | `decision`, `roots` (the one merged entity) and `merge_id` | Merges the two into the older one, whatever the identity job concluded. Repeating it prints the same entity and `merge_id: null`. |
+| `decide ENTITY_A ENTITY_B --keep-apart` | `decision` and `roots` (the two entities) | The identity job never merges them. |
+
+Exactly one of `--merge` and `--keep-apart` is required. A refusal changes
+nothing, prints `error: API <status>: <message>` and exits with status 1;
+with `--json` the error's `code` names it (for example `unknown_merge`,
+`same_entity` or `already_merged`). `already_merged` means the two entities
+are merged already: its message lists the merges between them; undo one with
+`unmerge`, then decide again. The commands print one JSON line.
+
+```bash
+remember identity merges --limit 20 \
+  | jq -r '.merges[] | "\(.merge_id)  \(.survivor_name) <- \(.absorbed_name)  \(.decided_by)"'
+remember identity unmerge 5b9e8f0a-1c2d-4e3f-8a9b-0c1d2e3f4a5b
+```
+
 ### `remember query`
 
 ```text
@@ -24486,7 +24889,7 @@ command.
 `--transport http` serves the same tools over HTTP at
 `http://127.0.0.1:8765/mcp` instead (`--bind` picks another loopback address or port).
 `--read-only` removes the tools that change memory: `ingest`,
-`archive_document`, `unarchive_document`, `forget_document` and the tag tools that change tags. `--layers` narrows every read of the session to those
+`archive_document`, `unarchive_document`, `forget_document`, the tag tools that change tags, `unmerge_identity` and `decide_identity_pair`. `--layers` narrows every read of the session to those
 [processing layers](https://remember.dev/docs/concepts/retrieval#narrowing-a-read-to-layers) and
 leaves out the tools that read only other layers.
 
@@ -24729,9 +25132,10 @@ then environment variables, then the credential file. See [CLI: How the CLI find
 [Over HTTP](#over-http).
 
 `--read-only` leaves out the tools that change memory (`ingest`,
-`archive_document`, `unarchive_document`, `forget_document` and the four tag
-tools that change tags), and refuses calls to them with the error `read_only`.
-`pipeline_readiness` and `search_documents` only read, so they stay.
+`archive_document`, `unarchive_document`, `forget_document`, the four tag
+tools that change tags, `unmerge_identity` and `decide_identity_pair`), and
+refuses calls to them with the error `read_only`. `pipeline_readiness`,
+`search_documents` and `list_identity_merges` only read, so they stay.
 
 ### Protocol
 
@@ -24766,9 +25170,11 @@ each tool the deployment reports at the same version:
    `forget_document`, `search_documents`,
    `section_history`, `document_references`, and the five tag tools
    `list_tags`, `create_tag`, `update_tag`, `delete_tag` and
-   `update_document_tags` (with `--read-only`, only `pipeline_readiness`,
-   `search_documents`, `section_history`, `document_references` and
-   `list_tags`).
+   `update_document_tags`, and the three identity tools
+   `list_identity_merges`, `unmerge_identity` and `decide_identity_pair`
+   (with `--read-only`, only `pipeline_readiness`, `search_documents`,
+   `section_history`, `document_references`, `list_tags` and
+   `list_identity_merges`).
 2. The four assured operations: `resolve_entity`, `claims_and_sources_context`,
    `facts_context`, `combined_context`.
 3. Context expansion: `adjacent_chunks`.
@@ -24778,7 +25184,7 @@ A tool the deployment does not serve, or serves at another version, is left
 out: upgrade `remember` or the engine so their versions match. If
 `GET /deployment` fails (unreachable, `401`, `403`), `tools/list` fails with
 `-32603`, so a wrong key never looks like an empty tool list. A full server
-lists 25 tools.
+lists 28 tools.
 
 A deployment that does not process the facts
 [layer](https://remember.dev/docs/concepts/pipeline#processing-layers) does not report
@@ -24789,8 +25195,9 @@ needs a missing layer fails with `layer_unavailable`.
 
 Every tool carries MCP tool annotations:
 `readOnlyHint` is `true` for a tool that only reads and `false` for
-`ingest`, `archive_document`, `unarchive_document`, `forget_document` and the
-four tag tools that change tags, and `destructiveHint` is `true` only for
+`ingest`, `archive_document`, `unarchive_document`, `forget_document`, the
+four tag tools that change tags, `unmerge_identity` and
+`decide_identity_pair`, and `destructiveHint` is `true` only for
 `forget_document` and `delete_tag`. Archiving is not destructive: the document
 stays as history and `unarchive_document` undoes it.
 
@@ -25204,6 +25611,52 @@ document does not carry is not an error. Changing tags never reprocesses
 the document. An unknown or forgotten document is `document_not_found`. See
 [`POST /documents/{doc_id}/tags`](https://remember.dev/docs/reference/http-api/ingest#post-documentsdoc_idtags).
 
+### Identity tools
+
+Review and correct how entities were merged
+([Entity merges and decisions](https://remember.dev/docs/reference/http-api/identity)). All three
+are at tool version 1, and unknown keys are refused. They are administrative
+tools for an agent acting on what the user knows: benchmark answer
+catalogues never include them.
+
+#### `list_identity_merges`
+
+| Parameter | Type | Required | Limits |
+|---|---|---|---|
+| `limit` | integer | no | 1–200, default 50. |
+| `cursor` | string | no | The `next_cursor` of the previous page. |
+
+Returns one page of merges, newest first: `merges`, each with `merge_id`,
+`survivor_id`, `survivor_name`, `absorbed_id`, `absorbed_name`,
+`decided_by` (`auto` or `human`), `decided_at`, `p_same`, `guard` and
+`reversal`, and `next_cursor`. See
+[`GET /identity/merges`](https://remember.dev/docs/reference/http-api/identity#get-identitymerges).
+
+#### `unmerge_identity`
+
+| Parameter | Type | Required | Limits |
+|---|---|---|---|
+| `merge_id` | string | yes | A merge's UUID from `list_identity_merges`. |
+
+Undoes the merge and returns `reversal_id`, `already_reversed` and
+`snapshot_erased`; a retry returns the same reversal with `already_reversed: true`. Refusals: `unknown_merge`,
+`is_reversal`, `absorbed_not_merged_into_survivor`, `survivor_unrooted`.
+
+#### `decide_identity_pair`
+
+| Parameter | Type | Required | Limits |
+|---|---|---|---|
+| `entity_a` | string | yes | An entity UUID. |
+| `entity_b` | string | yes | An entity UUID. |
+| `decision` | string | yes | `merge` or `keep_apart`. |
+
+Records the user's verdict and returns `decision`, `roots` and `merge_id`;
+repeating it returns the same state. There is no free-text argument. Refusals:
+`same_entity`, `unknown_entity`, `retired_entity`, `unrooted_entity`,
+`merge_failed`, and `already_merged` when `keep_apart` names two merged
+entities: its `detail` lists the merge ids, one of which to undo with
+`unmerge_identity` first.
+
 ### Assured operations
 
 These four tools are the deployment's assured operations. Their input
@@ -25378,6 +25831,10 @@ them. Every tool returns the same JSON:
 | `unknown_tag` | 422, or 404 for `update_tag` and `delete_tag` | no | A tag the call names is not registered. `detail` names every one. |
 | `conflict` | 409 | no | `create_tag` or `update_tag`: a tag with that name, in any letter case, is already registered. |
 | `tag_limit_exceeded` | 409 | no | The deployment would have more than 10,000 tags, or the document more than 64. Nothing changed. |
+| `unknown_merge`, `unknown_entity` | 404 | no | `unmerge_identity` or `decide_identity_pair` named an id the deployment does not hold. Nothing changed. |
+| `is_reversal`, `absorbed_not_merged_into_survivor`, `survivor_unrooted`, `reversed_concurrently` | 409 | no | `unmerge_identity` refused: the id names an unmerge, or the merge can no longer be undone. Nothing changed. |
+| `already_merged`, `retired_entity`, `unrooted_entity`, `merge_failed` | 409 | no | `decide_identity_pair` refused. For `already_merged`, `detail` lists the merges to undo first. Nothing changed. |
+| `same_entity` | 422 | no | `decide_identity_pair` named one entity twice. |
 | `chunk_not_found` | 404 | no | `document_references`: no such passage, or its document is deleted. |
 | `body_too_large` | 413 | no | The deployment refused the body as too large. |
 | `unauthorized` | 401 | no | The key is missing, wrong, expired or revoked. |
@@ -25963,7 +26420,11 @@ retry hint, before host rediscovery or readiness polling. An ordinary admission 
 `concurrency_limited` and whose `retry_after` holds the `Retry-After`
 seconds. An `unknown_tag` raises its subclass `remember.UnknownTag`, whose
 `tags` lists the unregistered tags; `conflict` and `tag_limit_exceeded` keep
-their code in `code`. `wait_for_readiness` raises
+their code in `code`. A refusal of an
+[identity route](https://remember.dev/docs/reference/http-api/identity) raises its subclass
+`remember.IdentityRefused`, whose `code` names the refusal and whose
+`merge_ids` lists, for `already_merged`, the merges to undo first.
+`wait_for_readiness` raises
 `remember.PipelineDeadLettered` when a stage it waits on is `dead_letter`
 ([Python SDK](https://remember.dev/docs/reference/python-sdk#pipelinedeadlettered)).
 
@@ -25981,6 +26442,8 @@ their code in `code`. `wait_for_readiness` raises
 | `404` | `Not Found` | No such route (includes `/connectors*` and `/openapi.json`, which a stock deployment does not serve). | Check the path. |
 | `404` | `document_not_found` | `POST /documents/{doc_id}/archive` or `/unarchive` for a document that does not exist, or a period, reference or section route for a document that does not exist or is forgotten. `POST /documents/{doc_id}/forget` returns this for an unknown catalog ID. A repeat forget answers `200` with its existing record. | Check the ID with `GET /documents`. |
 | `404` | `forget_not_found` | `GET /forgets/{forget_id}` for a forget record that does not exist. | Check the id with `GET /forgets`. |
+| `404` | `{"code": "unknown_merge", "message": …}` | `POST /identity/merges/{merge_id}/unmerge` for an id that names no merge. | Check the id with `GET /identity/merges`. |
+| `404` | `{"code": "unknown_entity", "message": …}` | `POST /identity/pairs/decision` names an entity the deployment does not hold. | Check the entity ids. |
 | `404` | `version_not_found` | A period or reference route for a version that is not a live version of the document. | Check the `version_id`. |
 | `404` | `chunk_not_found` | `POST /documents/references` with a `chunk_id` that does not exist or whose document is deleted. | Check the id. |
 | `404` | `{"code": "unknown_tag", "message": …, "tags": […]}` | `PATCH` or `DELETE /tags/{tag_id}` for a tag id that is not registered, or was deleted. | Check the id with `GET /tags`. |
@@ -25994,6 +26457,11 @@ their code in `code`. `wait_for_readiness` raises
 | `409` | `{"code": "effective_period_conflict", …}` | `POST /ingest` or `PUT …/effective-periods` with a start another version of the document already declares (`version_id`). Nothing was changed. | Correct the other version's periods first, or choose another start. |
 | `409` | `{"code": "conflict", "message": …}` | `POST /tags` or `PATCH /tags/{tag_id}` with a name another tag already has, in any letter case. | Use the existing tag, or choose another name. |
 | `409` | `{"code": "tag_limit_exceeded", "message": …}` | A tag write would leave the deployment with more than 10,000 tags or a document with more than 64. Nothing changed. | Delete tags you no longer use, or remove some from the document. |
+| `409` | `{"code": "is_reversal", "message": …}` | `POST /identity/merges/{merge_id}/unmerge` with the id of an unmerge, not a merge. | Use the merge's id from `GET /identity/merges`. |
+| `409` | `{"code": "absorbed_not_merged_into_survivor", "message": …}`, `{"code": "survivor_unrooted", …}` | An unmerge of a merge whose absorbed entity no longer redirects to the survivor, or whose survivor no longer leads to an active entity. Nothing changed. | Read `GET /identity/merges`; the merge cannot be undone. |
+| `409` | `{"code": "reversed_concurrently", "message": …}` | Another call undid the same merge at the same moment. | Call again: it answers the existing unmerge. |
+| `409` | `{"code": "already_merged", "message": …, "merge_ids": […]}` | `POST /identity/pairs/decision` with `keep_apart` for two entities that are already merged. Nothing changed. | Undo one of the `merge_ids`, then decide again. |
+| `409` | `{"code": "retired_entity", …}`, `{"code": "unrooted_entity", …}`, `{"code": "merge_failed", …}` | A pair decision names a retired or forgotten entity, an entity that no longer leads to an active one, or a merge that could not be applied. Nothing changed. | Check the entity ids. |
 | `409` | `{"code": "saved_query_…", …}` | A saved query cannot run. See [SQL query codes](#sql-query-codes). | See the code. |
 | `411` | `length_required` | `POST /ingest` without `Content-Length` on a deployment that caps bodies. | Send the length (curl and the `remember` client do). |
 | `413` | `{"code": "reference_set_too_large", "limit_bytes": 67108864}` | A `PUT …/references` body over 64 MiB. | Send a smaller set: the limit applies to one version's complete set. |
@@ -26008,6 +26476,7 @@ their code in `code`. `wait_for_readiness` raises
 | `422` | `effective_until requires an earlier effective_from` | Ingest with an end but no start, or an end not after the start. | Send a start, and an end after it. |
 | `422` | `{"code": "effective_time_requires_snapshot", …}` | An effective period for a `living` document. | Periods apply to `snapshot` documents only. |
 | `422` | `{"code": "unknown_tag", "message": …, "tags": […]}` | `POST /ingest` or `POST /documents/{doc_id}/tags` names a tag that is not registered, or a `tags` filter on `POST /documents/search`, `POST /search/claims` or `POST /search/chunks` does; `tags` lists every one. Nothing was stored, changed or searched. | Register the tag with `POST /tags`, or fix the spelling (check `GET /tags`). |
+| `422` | `{"code": "same_entity", "message": …}` | `POST /identity/pairs/decision` names the same entity twice. | Name two different entities. |
 | `422` | `{"code": "invalid_reference_set", "line": …, "message": …}` | A line of a `PUT …/references` body is not a valid reference. Nothing was recorded. | Fix the named line. |
 | `422` | `X-Ingest-Principal-Kind and X-Ingest-Principal-Ref must be supplied together` | Trusted attribution with one header. | Send both or neither. |
 | `422` | `invalid_ingest_principal` | Trusted attribution with an unknown kind or bad reference. | Kind is `user`, `api_credential` or `service`; reference is 1–255 printable ASCII characters. |
@@ -26116,6 +26585,7 @@ deployment sent its own code — a SQL query code from the tables above, or
 | `document_not_found` | 404 | no | `archive_document`, `unarchive_document`, `forget_document`: Do not retry. Check the doc_id with the user. (`section_history`, `update_document_tags`: Do not retry. Check the doc_id.) |
 | `document_forgotten`, `forget_not_complete` | 409 | no | Read the detail; fix the call. Do not retry it unchanged. (`ingest` of forgotten content; see [Adding forgotten content back](https://remember.dev/docs/reference/http-api/ingest#adding-forgotten-content-back).) |
 | `unknown_tag`, `conflict`, `tag_limit_exceeded` | as sent (422 or 404; 409) | no | Read the detail; fix the call. Do not retry it unchanged. |
+| `unknown_merge`, `is_reversal`, `absorbed_not_merged_into_survivor`, `survivor_unrooted`, `reversed_concurrently`, `same_entity`, `unknown_entity`, `retired_entity`, `unrooted_entity`, `already_merged`, `merge_failed` | as sent (404, 409 or 422) | no | Read the detail; fix the call. Do not retry it unchanged. (`unmerge_identity`, `decide_identity_pair`; for `already_merged` the detail lists the merges to undo first.) |
 | `chunk_not_found` | 404 | no | Do not retry. Check the id. (`document_references` with a `chunk_id`.) |
 | `layer_unavailable` | 409 | no | This deployment does not process the `<layer>` layer. Use the tools tools/list offers, such as claims_and_sources_context. |
 | `body_too_large` | 413 | no | Split or shorten the document; do not retry the same payload. |
@@ -27782,10 +28252,6 @@ absent from the current release; nothing here has a date.
 
 ## Identity
 
-- **Identity commands.** No API, CLI or MCP command lists merges, undoes a
-  merge, or records your own decision that two entities are the same or
-  different. Identity convergence decides pairs on its own and records each
-  outcome; with automatic merging off it merges nothing.
 - **Combining facts after a merge.** When two entities merge, their facts
   are not compared with each other, so duplicates from both sides stay
   visible under the survivor. This is why automatic merging is off by

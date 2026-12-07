@@ -68,6 +68,7 @@ Agents with a shell use the published CLI with `uvx remember`. Use `query` for f
 - [Section history and references](https://remember.dev/docs/reference/http-api/sections-and-references): Follow one keyed section of a document across its versions, and read what a passage, section or document references and what references it, at any point in time.
 - [Assured operation routes](https://remember.dev/docs/reference/http-api/operations): List the four assured operations and run one over JSON arguments.
 - [Entities and facts](https://remember.dev/docs/reference/http-api/entities-and-facts): Resolve a name to entities, look up relations and observations, hydrate a relation down to its sources, and read a relation's decision history.
+- [Entity merges and decisions](https://remember.dev/docs/reference/http-api/identity): List entity merges, undo one, or decide yourself that two entities are the same or different.
 - [Search and adjacent chunks](https://remember.dev/docs/reference/http-api/search): Search claims and source chunks by meaning or by keyword, and fetch the chunks around one you found.
 - [Graph](https://remember.dev/docs/reference/http-api/graph): Walk the live graph of entities and relations, find paths between two entities, and trace citation chains between documents.
 - [SQL queries](https://remember.dev/docs/reference/http-api/query): Run a read-only SQL statement over the memory_v1 query space, inspect its plan, discover the query space, and run saved queries.

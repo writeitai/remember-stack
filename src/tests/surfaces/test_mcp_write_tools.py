@@ -916,6 +916,9 @@ def test_local_mcp_omits_write_tools_without_ports() -> None:
         name="ingest", arguments={"text": "x", "filename": "a.md"}
     )
     assert _error_payload(result)["code"] == "tool_not_composed"
+    for name in ("list_identity_merges", "unmerge_identity", "decide_identity_pair"):
+        refused = server.call_tool(name=name, arguments={})
+        assert _error_payload(refused)["code"] == "tool_not_composed"
 
 
 def test_local_mcp_refuses_half_wired_ports() -> None:

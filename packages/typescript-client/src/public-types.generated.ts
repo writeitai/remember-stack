@@ -64,7 +64,14 @@ export type { OutputGraphNode as GraphNode, GraphNode as GraphNodeInput } from '
 export type { OutputGraphPath as GraphPath, GraphPath as GraphPathInput } from './generated';
 export type { OutputHistoryReadTime as HistoryReadTime, HistoryReadTime as HistoryReadTimeInput } from './generated';
 export type { OutputHistoryTemporalScope as HistoryTemporalScope, HistoryTemporalScope as HistoryTemporalScopeInput } from './generated';
+export type { OutputIdentityMerge as IdentityMerge, IdentityMerge as IdentityMergeInput } from './generated';
+export type { OutputIdentityMergeGuard as IdentityMergeGuard, IdentityMergeGuard as IdentityMergeGuardInput } from './generated';
+export type { OutputIdentityMergePage as IdentityMergePage, IdentityMergePage as IdentityMergePageInput } from './generated';
+export type { OutputIdentityMergeReversal as IdentityMergeReversal, IdentityMergeReversal as IdentityMergeReversalInput } from './generated';
+export type { OutputIdentityPairDecision as IdentityPairDecision, IdentityPairDecision as IdentityPairDecisionInput } from './generated';
+export type { OutputIdentityPairDecisionRequest as IdentityPairDecisionRequest, IdentityPairDecisionRequest as IdentityPairDecisionRequestInput } from './generated';
 export type { OutputIdentityRegime as IdentityRegime, IdentityRegime as IdentityRegimeInput } from './generated';
+export type { OutputIdentityUnmerge as IdentityUnmerge, IdentityUnmerge as IdentityUnmergeInput } from './generated';
 export type { OutputIngestedVersion as IngestedVersion, IngestedVersion as IngestedVersionInput } from './generated';
 export type { OutputIssuedKey as IssuedKey, IssuedKey as IssuedKeyInput } from './generated';
 export type { OutputKFreshness as KFreshness, KFreshness as KFreshnessInput } from './generated';

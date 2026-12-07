@@ -77,6 +77,7 @@ from remember.mcp_tools import ADJACENT_CHUNKS_TOOL_NAME
 from remember.mcp_tools import ARCHIVE_TOOL_NAMES
 from remember.mcp_tools import DOCUMENT_REFERENCES_TOOL_NAME
 from remember.mcp_tools import FORGET_DOCUMENT_TOOL_NAME
+from remember.mcp_tools import IDENTITY_TOOL_NAMES
 from remember.mcp_tools import INGEST_TOOL_NAME
 from remember.mcp_tools import OPEN_QUERY_TOOL_NAMES
 from remember.mcp_tools import OPERATION_TOOL_NAMES
@@ -96,6 +97,12 @@ from remember.models import EffectivePeriodsSet
 from remember.models import EffectiveTimeCleared
 from remember.models import Forget
 from remember.models import ForgetList
+from remember.models import IDENTITY_MERGES_DEFAULT_LIMIT
+from remember.models import IDENTITY_MERGES_MAX_LIMIT
+from remember.models import IdentityMergePage
+from remember.models import IdentityPairDecision
+from remember.models import IdentityPairDecisionRequest
+from remember.models import IdentityUnmerge
 from remember.models import ReferenceGenerations
 from remember.models import REFERENCES_BODY_MAX_BYTES
 from remember.models import ReferencesSet
@@ -136,6 +143,7 @@ from rememberstack.model import IngestedVersion
 from rememberstack.model import IngestPrincipal
 from rememberstack.model import IngestPrincipalKind
 from rememberstack.model import ObjectStoreUnavailableError
+from rememberstack.model import PairDecisionError
 from rememberstack.model import PerimeterCredential
 from rememberstack.model import PipelineReadinessReport
 from rememberstack.model import ProviderCallError
@@ -150,6 +158,7 @@ from rememberstack.model import TagLimitError
 from rememberstack.model import ToolDescriptor
 from rememberstack.model import track_read_embedding_cost
 from rememberstack.model import UnknownTagError
+from rememberstack.model import UnmergeError
 from rememberstack.model import VersionKeyConflictError
 from rememberstack.model.auth import PerimeterScope
 from rememberstack.model.client import DocumentSearchPage
@@ -385,6 +394,29 @@ class DocumentForgetPort(Protocol):
         ...
 
 
+class IdentityPort(Protocol):
+    """List merges, unmerge and record explicit pair decisions (D166 §10.1)."""
+
+    def list_merges(
+        self, *, deployment_id: UUID, limit: int, cursor: str | None
+    ) -> IdentityMergePage:
+        """One page of forward merge events, newest first.
+
+        A cursor that does not parse or fit the listing raises ``ValueError``.
+        """
+        ...
+
+    def unmerge(self, *, deployment_id: UUID, merge_id: UUID) -> IdentityUnmerge:
+        """Reverse one merge event, or raise ``UnmergeError`` with its code."""
+        ...
+
+    def decide_pair(
+        self, *, deployment_id: UUID, request: IdentityPairDecisionRequest
+    ) -> IdentityPairDecision:
+        """Record one pair decision, or raise ``PairDecisionError`` with its code."""
+        ...
+
+
 class EffectiveTimePort(Protocol):
     """Declare when document versions are in force, after ingest (D140)."""
 
@@ -594,6 +626,7 @@ class ApiDeployment:
     forget: DocumentForgetPort | None = None
     effective_time: EffectiveTimePort | None = None
     tags: TagPort | None = None
+    identity: IdentityPort | None = None
     graph: GraphQueryPort | None = None
     build_info: BuildInfoPort | None = None
     processing_layers: ProcessingLayersPort | None = None
@@ -698,6 +731,7 @@ def build_api(
     forget: DocumentForgetPort | None = None,
     effective_time: EffectiveTimePort | None = None,
     tags: TagPort | None = None,
+    identity: IdentityPort | None = None,
     graph: GraphQueryPort | None = None,
     build_info: BuildInfoPort | None = None,
     processing_layers: ProcessingLayersPort | None = None,
@@ -718,7 +752,9 @@ def build_api(
     `PUT /documents/{doc_id}/versions/{version_id}/effective-periods` and
     `DELETE /documents/{doc_id}/effective-periods` (D140); `tags` adds
     `GET|POST /tags`, `PATCH|DELETE /tags/{tag_id}` and
-    `POST /documents/{doc_id}/tags` (D156); `document_search` adds
+    `POST /documents/{doc_id}/tags` (D156); `identity` adds
+    `GET /identity/merges`, `POST /identity/merges/{merge_id}/unmerge` and
+    `POST /identity/pairs/decision` (D166); `document_search` adds
     `POST /documents/search` (D134); `section_history` adds
     `GET /documents/{doc_id}/sections/{section_key}/history` (D140);
     `references` adds `PUT|GET /documents/{doc_id}/versions/{version_id}/references`
@@ -769,6 +805,7 @@ def build_api(
         forget=forget,
         effective_time=effective_time,
         tags=tags,
+        identity=identity,
         graph=graph,
         build_info=build_info,
         processing_layers=processing_layers,
@@ -1085,6 +1122,8 @@ def build_api(
         _mount_effective_time(app=app)
     if tags is not None:
         _mount_tags(app=app)
+    if identity is not None:
+        _mount_identity(app=app)
     if graph is not None:
         _mount_graph(app=app)
     if build_info is not None:
@@ -1247,6 +1286,7 @@ def _served_tools(
     document_references: bool = False,
     tags: bool = False,
     forget: bool = False,
+    identity: bool = False,
 ) -> dict[str, int]:
     """Catalogue tool name → ``tool_version`` for every tool this API serves.
 
@@ -1271,6 +1311,8 @@ def _served_tools(
         names.append(DOCUMENT_REFERENCES_TOOL_NAME)
     if tags:
         names.extend((*TAG_READ_TOOL_NAMES, *TAG_WRITE_TOOL_NAMES))
+    if identity:
+        names.extend(IDENTITY_TOOL_NAMES)
     if operations:
         names.extend(OPERATION_TOOL_NAMES)
         names.append(ADJACENT_CHUNKS_TOOL_NAME)
@@ -1292,6 +1334,7 @@ def _deployment_tools(deployment: ApiDeployment) -> dict[str, int]:
         document_references=deployment.document_references is not None,
         tags=deployment.tags is not None,
         forget=deployment.forget is not None,
+        identity=deployment.identity is not None,
     )
 
 
@@ -2413,6 +2456,126 @@ def _mount_tags(*, app: FastAPI) -> None:
             )
         except _TAG_ERRORS as error:
             raise _tag_errors(error) from error
+
+
+_IDENTITY_REFUSAL_STATUS: Final[dict[str, int]] = {
+    "unknown_merge": 404,
+    "unknown_entity": 404,
+    "same_entity": 422,
+    "unknown_decision": 422,
+}
+"""HTTP status of an identity refusal; any other code is 409 (D166 §8.4)."""
+
+
+def _identity_refusal(error: UnmergeError | PairDecisionError) -> HTTPException:
+    """One identity refusal as its status and structured detail.
+
+    The detail is ``{"code", "message"}``; ``already_merged`` adds the
+    ``merge_ids`` of which the caller unmerges one to separate the pair.
+    """
+    detail: dict[str, object] = {"code": error.code, "message": str(error)}
+    if isinstance(error, PairDecisionError) and error.code == "already_merged":
+        detail["merge_ids"] = [str(merge_id) for merge_id in error.merge_ids]
+    return HTTPException(
+        status_code=_IDENTITY_REFUSAL_STATUS.get(error.code, 409), detail=detail
+    )
+
+
+def _mount_identity(*, app: FastAPI) -> None:
+    """Expose the D166 identity agent surface.
+
+    `GET /identity/merges` is a read; unmerge and a pair decision require
+    write scope. Every refusal changes nothing and carries its stable code.
+    Answers hold ids, canonical names, probabilities and timestamps: no
+    source text and no caller identity.
+    """
+
+    @app.get("/identity/merges", tags=["client"], response_model=IdentityMergePage)
+    def list_identity_merges(
+        deployment: _Deployment,
+        limit: Annotated[
+            int, Query(ge=1, le=IDENTITY_MERGES_MAX_LIMIT)
+        ] = IDENTITY_MERGES_DEFAULT_LIMIT,
+        cursor: Annotated[str | None, Query()] = None,
+    ) -> IdentityMergePage:
+        """One page of entity merges, newest first.
+
+        Each row is a merge (never a reversal on its own): the survivor and
+        the absorbed entity with their canonical names, ``decided_by``
+        (``auto`` for the identity job, ``human`` for an explicit decision),
+        ``decided_at``, the job's ``p_same`` and guard facts, and its
+        ``reversal`` once unmerged. Pass ``next_cursor`` back as ``cursor``
+        for the next page.
+        """
+        try:
+            return _served(deployment.identity).list_merges(
+                deployment_id=deployment.deployment_id, limit=limit, cursor=cursor
+            )
+        except ValueError as error:
+            raise HTTPException(status_code=400, detail=str(error)) from error
+
+    @app.post(
+        "/identity/merges/{merge_id}/unmerge",
+        tags=["client"],
+        response_model=IdentityUnmerge,
+        responses={
+            404: {"description": "unknown_merge"},
+            409: {
+                "description": (
+                    "is_reversal | absorbed_not_merged_into_survivor"
+                    " | survivor_unrooted | reversed_concurrently"
+                )
+            },
+        },
+    )
+    def unmerge_identity(deployment: _Deployment, merge_id: UUID) -> IdentityUnmerge:
+        """Undo one merge: the absorbed entity becomes its own entity again.
+
+        Its mentions return to it and an explicit keep-apart decision between
+        the two is recorded, so the identity job does not merge them again.
+        Unmerging a merge that was already reversed returns that reversal with
+        ``already_reversed`` true. ``snapshot_erased`` is true when a forget
+        had erased the merge's membership snapshot.
+        """
+        try:
+            return _served(deployment.identity).unmerge(
+                deployment_id=deployment.deployment_id, merge_id=merge_id
+            )
+        except UnmergeError as error:
+            raise _identity_refusal(error) from error
+
+    @app.post(
+        "/identity/pairs/decision",
+        tags=["client"],
+        response_model=IdentityPairDecision,
+        responses={
+            404: {"description": "unknown_entity"},
+            409: {
+                "description": (
+                    "already_merged (with merge_ids) | retired_entity"
+                    " | unrooted_entity | merge_failed"
+                )
+            },
+            422: {"description": "same_entity"},
+        },
+    )
+    def decide_identity_pair(
+        deployment: _Deployment, body: IdentityPairDecisionRequest
+    ) -> IdentityPairDecision:
+        """Decide that two entities are the same (`merge`) or not (`keep_apart`).
+
+        `merge` merges them into the older entity whatever the identity job
+        thought. `keep_apart` records that the two named entities are
+        different; when they are already merged it is refused with
+        ``already_merged`` and the ``merge_ids`` to unmerge first. A repeated
+        decision returns the state it already produced.
+        """
+        try:
+            return _served(deployment.identity).decide_pair(
+                deployment_id=deployment.deployment_id, request=body
+            )
+        except PairDecisionError as error:
+            raise _identity_refusal(error) from error
 
 
 def _mount_processing_layers(*, app: FastAPI) -> None:

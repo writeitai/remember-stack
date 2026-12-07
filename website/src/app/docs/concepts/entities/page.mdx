@@ -163,8 +163,8 @@ guard stops stays separate and is recorded as `guard_refused`.
 
 A merge, when applied, is a redirect from the absorbed entity to the
 survivor, stored with a snapshot of the state before the merge. Nothing is
-overwritten, so a merge can be undone by replaying that snapshot; no command
-undoes a merge yet. Merges are never chained: two entities merge only on a direct
+overwritten, so a merge can be undone by replaying that snapshot. Merges are
+never chained: two entities merge only on a direct
 `same` verdict between them. In one run, each group of connected
 merge-worthy pairs gets at most one merge: its oldest entity absorbs the
 candidate with the highest probability, and the rest wait for a later run.
@@ -177,10 +177,17 @@ records each merge-worthy pair as `would_merge` or `guard_refused`, but it
 changes no entity and applies no merge. Turning automatic merging on is not
 recommended: a merge does not compare the two entities' facts with each
 other, so duplicate facts from both sides stay visible under the
-survivor. No command lists merges, undoes a merge or records your own
-decision on a pair yet.
+survivor. The same holds for a merge you decide yourself (below).
 
 </Callout>
+
+**Correcting it yourself.** `GET /identity/merges` (`remember identity
+merges`) lists the merges, newest first, with who decided each one. Unmerge
+undoes one merge and records that the two are different, so the job does not
+merge them again. A pair decision records your own verdict: `merge` merges
+two entities whatever the job concluded, and `keep_apart` stops the job from
+ever merging them. The newest explicit decision wins and the job never
+overrides one. See [Entity merges and decisions](/docs/reference/http-api/identity).
 
 **What it costs.** The job runs only when something is queued, and only while
 the facts layer is on. Each newly nominated pair costs one Jev call, or two
