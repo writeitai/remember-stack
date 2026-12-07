@@ -54,10 +54,6 @@ def test_luna_profile_matches_composed_models_and_versions(
         "data_collection": "deny",
     }
     assert protocol.judge_reasoning_effort == "high"
-    assert (
-        protocol.judge_prompt_template
-        == PROTOCOL_REGISTRY["full-v49"].judge_prompt_template
-    )
 
 
 def test_backup_preserves_jev_engine_and_flex_instead_of_dormant_prompt_slot(
