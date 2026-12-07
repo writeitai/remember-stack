@@ -321,6 +321,11 @@ workers do not start: without the switch, each repeat of a new name in a
 document would create another entity. Fix the cause and run
 `docker compose up -d --wait` again; `setup` resumes where it stopped.
 
+Conservative recognition leaves duplicates for identity convergence to merge.
+With `REMEMBERSTACK_IDENTITY_AUTO_MERGE_ENABLED=false` they stay separate
+until you turn automatic merging on or
+[decide the pairs yourself](/docs/concepts/entities#merges-and-reversibility).
+
 ## Several deployments on one PostgreSQL server
 
 The Compose file runs one deployment with its own PostgreSQL. If you run

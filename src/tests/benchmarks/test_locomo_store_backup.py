@@ -913,14 +913,11 @@ def test_runtime_binding_replay_covers_every_readiness_binding(
 
     # The optional ``systemone_route`` binding is restored through
     # SYSTEMONE_ROUTE_VARIABLE; it is present on the default OpenRouter route.
-    # The identity bindings come back with the execution profile's environment;
-    # D167's recognition bindings are pinned by the image revision.
-    assert (
-        set(store_backup.MODEL_BINDING_ENVIRONMENT)
-        | {"systemone_route"}
-        | store_backup.PROFILE_ENVIRONMENT_BINDINGS
-        | store_backup.CODE_PINNED_BINDINGS
-        == set(_model_bindings())
+    # The identity bindings come back with the execution profile's environment.
+    assert set(store_backup.MODEL_BINDING_ENVIRONMENT) | set(
+        store_backup.CODE_PINNED_BINDINGS
+    ) | {"systemone_route"} | store_backup.PROFILE_ENVIRONMENT_BINDINGS == set(
+        _model_bindings()
     )
 
 

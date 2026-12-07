@@ -108,7 +108,14 @@ limit only as far as that machine allows.
 | Variable | Default | Range |
 |---|---|---|
 | `REMEMBERSTACK_E1_EMBED_BATCH_SIZE` | `64` | 1–512 chunks per embedding request |
+| `REMEMBERSTACK_E1_EMBED_REQUEST_TOKENS` | `16384` | 1 or more tokens per chunk embedding request |
 | `REMEMBERSTACK_P1_EMBED_BATCH_SIZE` | `64` | 1–1,024 claims or facts per embedding request |
+
+Each chunk embedding request stays within both chunk limits. Tokens are
+counted with the Qwen3 embedding tokenizer, which is exact for the default
+model. Embedding hosts refuse a request above a total token size with HTTP
+429, which reads as throttling and is retried until the item dead-letters.
+If that happens, lower the token budget rather than the batch size.
 
 ## Retrieval and graph queries
 
