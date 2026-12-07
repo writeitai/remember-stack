@@ -8893,13 +8893,13 @@ barrier, restore replay and stop-and-remount clauses.
 
 ## D160. Keep the previous release working through migrations
 
-> **D167 exception (2026-12-03).** D167 reaches an existing deployment by a quiescent
-> cutover instead of a rolling upgrade: producers stop, the previous release drains
-> the work ledger and its dead-lettered normalize items, its processes stop, and only
-> then do the migration and setup run; there is no rollback afterwards
+> **D167 exception (2026-12-03, simplified 2026-12-07).** D167 reaches an existing
+> deployment by a direct switch instead of a rolling upgrade: the previous release
+> stops, then the migration and setup run, with no drain or replay first and no
+> rollback afterwards
 > ([identity design §3.1.2](plan/designs/entity_identity_and_retrieval_design.md#312-document-local-t0-anchor-d102-amended-by-d167),
 > "Cutover rule"). The exception is scoped to D167 and justified by a pre-launch
-> engine with one hosted deployment.
+> engine with no production deployment to protect.
 >
 > [D162's worker cutover](plan/designs/split_oversized_chunks_design.md#4-rollout)
 > is a deliberate exception for CONVERT, STRUCTURE, CHUNK, Selection
@@ -9430,12 +9430,12 @@ retirement; fact consolidation after merges. Jev latency remains to be measured.
 > - every attempt with a recognition coordinate looks up the committed
 >   decision under the lemma lock before any provider-free commit (no shortcut
 >   for the attempt that published the normalization);
-> - D167 reaches an existing deployment by a **quiescent cutover**: producers
->   stop, the previous release drains the whole work ledger and replays its
->   dead-lettered normalize items until none remain, its processes stop, and
->   only then do migration and setup run; a deliberate exception to D160 for
->   a pre-launch engine with one hosted deployment, with no rollback after the
->   cutover
+> - D167 reaches an existing deployment by a **direct switch** (simplified
+>   2026-12-07): the previous release stops, then migration and setup run,
+>   with no drain or replay first; a deliberate exception to D160 for a
+>   pre-launch engine with no production deployment, with no rollback after
+>   the switch; unfinished work can leave a duplicate entity for identity
+>   convergence to merge
 >   ([identity design §3.1.2](plan/designs/entity_identity_and_retrieval_design.md#312-document-local-t0-anchor-d102-amended-by-d167));
 > - the explicit pass, its verifier and the full repair use the live-lineage
 >   rebuild's carriage predicate and write each document under its lineage

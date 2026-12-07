@@ -8,6 +8,10 @@ export interface Organisation {
   slug: string;
 }
 
+export interface BillingPortalSession {
+  url: string;
+}
+
 export interface AutoTopUpSettings {
   can_enable: boolean;
   currency: BillingCurrency | null;

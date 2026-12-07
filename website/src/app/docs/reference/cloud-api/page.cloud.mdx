@@ -270,8 +270,9 @@ An API key cannot obtain either.
 | `GET` | `/v1/orgs/{org_id}/billing/statements` | session member, key `account:read` owner | Published statements |
 | `GET` | `/v1/orgs/{org_id}/billing/statements/{statement_id}` | session member, key `account:read` owner | One statement with `line_items` and `closing_balance` |
 | `PUT` | `/v1/orgs/{org_id}/billing/cap` | session owner | Body `monthly_cap_credits`. Raising or clearing an existing cap answers `403` |
+| `POST` | `/v1/orgs/{org_id}/billing/portal-session` | session owner, key `account:manage` owner | Returns `{url}` for the short-lived Stripe Customer Portal session. |
 | `GET` | `/v1/orgs/{org_id}/billing/auto-top-up` | session member, key `account:read` owner | Settings, `can_enable` and `disable_reason` |
-| `PUT` | `/v1/orgs/{org_id}/billing/auto-top-up` | session owner | Body `is_enabled`, `threshold_credits`, `top_up_amount_credits`, `monthly_ceiling_cash`, optional `stripe_payment_method_id` |
+| `PUT` | `/v1/orgs/{org_id}/billing/auto-top-up` | session owner | Body `is_enabled`, `threshold_credits`, `top_up_amount_credits`, `monthly_ceiling_cash`. Charges use the customer’s current Stripe default payment method. |
 | `POST` | `/v1/orgs/{org_id}/billing/auto-top-up/evaluate` | session owner | Run the auto top-up check now. Returns `status` (`skipped`, `pending`, `fulfilled`, `failed`, `needs_reconciliation`) and `detail` |
 
 Auto top-up `PUT` errors: `threshold_invalid`, `top_up_amount_out_of_range`,

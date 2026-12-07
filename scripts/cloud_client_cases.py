@@ -138,6 +138,13 @@ def cloud_account_cases() -> list[tuple[str, dict[str, Any], Any, int, str]]:
             "billing status",
         ),
         (
+            "create_billing_portal_session",
+            {},
+            {"url": "https://billing.stripe.test/session"},
+            200,
+            "billing portal",
+        ),
+        (
             "get_auto_top_up",
             {},
             {

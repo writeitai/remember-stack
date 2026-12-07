@@ -584,6 +584,31 @@
     {
       "argv": [
         "billing",
+        "portal"
+      ],
+      "issuer": "https://account-methods.invalid",
+      "key": "rmb_eyJhbGciOiJFUzI1NiJ9.eyJpc3MiOiAiaHR0cHM6Ly9hY2NvdW50LW1ldGhvZHMuaW52YWxpZCIsICJvcmciOiAiMTAwMDAwMDAtMDAwMC0wMDAwLTAwMDAtMDAwMDAwMDAwMDAxIn0.fixture",
+      "method": "create_billing_portal_session",
+      "reply": {
+        "url": "https://billing.stripe.test/session"
+      },
+      "result": {
+        "url": "https://billing.stripe.test/session"
+      },
+      "status": 200,
+      "typescriptMethod": "createBillingPortalSession",
+      "typescriptOptions": {},
+      "wire": {
+        "body": null,
+        "contentType": null,
+        "idempotencyKey": null,
+        "method": "POST",
+        "url": "https://account-methods.invalid/app/api/v1/orgs/10000000-0000-0000-0000-000000000001/billing/portal-session"
+      }
+    },
+    {
+      "argv": [
+        "billing",
         "auto-top-up"
       ],
       "issuer": "https://account-methods.invalid",

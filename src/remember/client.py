@@ -2249,6 +2249,13 @@ class AccountApi:
             self._object("GET", self._org_path("billing/status")),
         )
 
+    def create_billing_portal_session(self) -> AccountTypes.BillingPortalSession:
+        """Return a short-lived URL for the organisation's Stripe billing portal."""
+        return cast(
+            AccountTypes.BillingPortalSession,
+            self._object("POST", self._org_path("billing/portal-session")),
+        )
+
     def get_auto_top_up(self) -> AccountTypes.AutoTopUpSettings:
         """Read auto top-up settings and payment method availability."""
         return cast(

@@ -22,6 +22,7 @@
     "GET /v1/orgs/{org_id}/projects/{project_id}/processing-quotes": "724726e272d4f0baf2dca6b8400e8d548eb347c8c31fc576655504947a1be2ee",
     "POST /oauth/revoke": "642055cabd6f8ec3eb73a18af28504618caf0fde20da9cbcf4916c3570dfe6cd",
     "POST /v1/device/authorize": "cd0c2c234988d7802458fe512a32538e85c852754459cecc5e64054215b3676e",
+    "POST /v1/orgs/{org_id}/billing/portal-session": "f92171054ba62e202550a4b0ee75318a7d2bfa342446b38f678a6cdcc8a48fe6",
     "POST /v1/orgs/{org_id}/keys": "86fbfc5b31cb4494a803e7c4da739f73f7bfd14a25f6c8bf31503afddf42420f",
     "POST /v1/orgs/{org_id}/mount-sessions": "2723b09a172b278bb73f4aa352a48234cd3009fd1ead03dc985fdddf5c67ec78",
     "POST /v1/orgs/{org_id}/projects": "6a42fb60beee1374ad532e7a624c2f51a09b5371fba94ee95cc5df921b4870ac",
@@ -30,5 +31,5 @@
     "POST /v1/orgs/{org_id}/projects/{project_id}/provision": "27ceb640e135f53e91da884f9bedfd7ef7e4321188b918eef7ce6446507760ae",
     "PUT /v1/orgs/{org_id}/projects/{project_id}/spend-cap": "0079997b0e15dd586b1a8256e2c73332460473d2cbbdd550218880190d7692ee"
   },
-  "umc_revision": "c607caa5ed7d92dc3896e95576764ef9295d8074"
+  "umc_revision": "d7953b6b558e072c45d7e847a3489277c6713755"
 }

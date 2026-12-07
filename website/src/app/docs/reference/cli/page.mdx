@@ -17,7 +17,7 @@ agents<Cloud>. It also signs you in to remember.dev</Cloud>.
   before publication, use the [SDK tarball instructions](/docs/reference/typescript-sdk#build-and-install)
   and run `npx @rememberdev/client --help` in the project where you installed it.
 - **Python 3.12 or later.** Run `uvx remember --help` to use the published
-  `remember` CLI (v0.22.23). To keep a `remember` executable on PATH, use
+  `remember` CLI (v0.22.24). To keep a `remember` executable on PATH, use
   `uv tool install remember` or `pip install remember`.
 
 The examples use the executable name `remember`. Substitute
@@ -1084,6 +1084,7 @@ returns fractional amounts.
 | Command | Result |
 |---|---|
 | `remember billing status` | Credit balance, billing state, currency and monthly cap. |
+| `remember billing portal` | Create a short-lived Stripe URL for invoices, payment methods and billing details. Requires an owner key with `account:manage`. |
 | `remember billing auto-top-up` | Settings, payment method availability and recent top-up activity. |
 | `remember billing grants` | Credit grants and their status. |
 | `remember billing ledger [--limit N]` | Recent ledger entries, balance before and after each entry. Defaults to 50. The range is 1–200. |
