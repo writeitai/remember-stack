@@ -30,7 +30,6 @@ if TYPE_CHECKING:
     from rememberstack.eval.operational_scale import OPERATIONAL_SCALE_VERSION
     from rememberstack.eval.operational_scale import record_operational_scale_report
     from rememberstack.eval.resolution import PRECISION_FLOOR
-    from rememberstack.eval.resolution import RECALL_FLOOR
     from rememberstack.eval.resolution import ResolutionSuiteRecordError
     from rememberstack.eval.resolution import run_resolution_suite
     from rememberstack.eval.resolution import seed_synthetic_golden_pairs
@@ -56,7 +55,6 @@ __all__ = (
     "EvalHarness",
     "OPERATIONAL_SCALE_VERSION",
     "PRECISION_FLOOR",
-    "RECALL_FLOOR",
     "ResolutionSuiteRecordError",
     "record_retrieval_spike_report",
     "record_operational_scale_report",
@@ -109,7 +107,6 @@ _EXPORTS: Final[dict[str, tuple[str, str]]] = {
         "OPERATIONAL_SCALE_VERSION",
     ),
     "PRECISION_FLOOR": ("rememberstack.eval.resolution", "PRECISION_FLOOR"),
-    "RECALL_FLOOR": ("rememberstack.eval.resolution", "RECALL_FLOOR"),
     "ResolutionSuiteRecordError": (
         "rememberstack.eval.resolution",
         "ResolutionSuiteRecordError",

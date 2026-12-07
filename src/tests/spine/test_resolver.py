@@ -1,15 +1,19 @@
 """WP-2.1 acceptance: the T0-T4 cascade, verdicts, and the golden-set curves."""
 
 from collections.abc import Iterator
+from collections.abc import Mapping
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from threading import Barrier
 from threading import Event
+from typing import Any
 from uuid import UUID
 from uuid import uuid4
 
 from alembic import command
 from alembic.config import Config
+from benchmarks.d166_calibration.fixture import read_jsonl
+from benchmarks.d166_calibration.recognition_cases import TRIGRAM_FLOOR
 from pydantic import ValidationError
 import pytest
 from sqlalchemy import create_engine
@@ -19,10 +23,13 @@ from sqlalchemy.engine import Engine
 
 from rememberstack.adapters.testing import FakeModelProvider
 from rememberstack.adapters.testing import NoopCostMeter
+from rememberstack.adapters.testing import RecordingSystemOne
+from rememberstack.adapters.testing.systemone import recognition_answer
 from rememberstack.eval import PRECISION_FLOOR
 from rememberstack.eval import ResolutionSuiteRecordError
 from rememberstack.eval import run_resolution_suite
 from rememberstack.eval import seed_synthetic_golden_pairs
+from rememberstack.eval.resolution import ResolutionSuiteReport
 from rememberstack.model import ClaimForNormalization
 from rememberstack.model import DeploymentBootstrapInput
 from rememberstack.model import EntityRef
@@ -40,6 +47,7 @@ from rememberstack.spine.entity_registry import normalized_lemma
 from rememberstack.spine.identity_merges import apply_merge
 from rememberstack.spine.resolver import _CandidateSnapshot
 from rememberstack.spine.resolver import _DecisionOutcome
+from rememberstack.spine.resolver import _PAIR_REACHABLE
 from rememberstack.spine.settings import load_database_settings
 from rememberstack.workers.e3 import NormalizeRelationsHandler
 from tests.database_reset import reset_database
@@ -54,6 +62,7 @@ _DEPLOYMENT_ID = UUID("b0000000-0000-0000-0000-000000000001")
 _DOC_ID = UUID("b0000000-0000-0000-0000-000000000002")
 
 _ALWAYS_ESCALATE = ResolutionThresholds(t3_accept=1.0, t3_reject=-1.0)
+_SERVED = "typesafe/jev-1.14.0"  # what the direct route records for jev-1.14.0
 """Bands that route every blocked candidate through T4 (deterministic tests)."""
 
 
@@ -1425,11 +1434,61 @@ def test_low_confidence_selection_is_audited_without_frontier_routing(
     assert method == "T4_small"
 
 
+def _first_token_jev(state: Mapping[str, Any]) -> dict[str, Any]:
+    """A deterministic Jev T4 stand-in for the golden pairs: choose ``C1`` iff
+    the unaccented first tokens of mention and candidate agree and the names
+    differ (enough to grade the synthetic golden set), else ``NEW``."""
+    import unicodedata
+
+    def first_token(surface: str) -> str:
+        folded = unicodedata.normalize("NFKD", surface)
+        stripped = "".join(c for c in folded if not unicodedata.combining(c))
+        return stripped.lower().split()[0]
+
+    mention = str(state["mention"]["name"])
+    candidate = str(state["candidates"][0]["name"])
+    if mention != candidate and first_token(mention) == first_token(candidate):
+        return recognition_answer(
+            choice="C1", probabilities={"C1": 0.95, "NEW": 0.03, "UNSURE": 0.02}
+        )
+    return recognition_answer(
+        choice="NEW", probabilities={"C1": 0.05, "NEW": 0.9, "UNSURE": 0.05}
+    )
+
+
+def _always_match_jev(state: Mapping[str, Any]) -> dict[str, Any]:
+    """Regress T4 to match every candidate, same-name non-matches included."""
+    del state
+    return recognition_answer(
+        choice="C1", probabilities={"C1": 0.95, "NEW": 0.03, "UNSURE": 0.02}
+    )
+
+
+def _suite(
+    *,
+    engine: Engine,
+    resolver: CascadeResolver,
+    jev: RecordingSystemOne | None = None,
+    component_version: str = RESOLVER_VERSION,
+) -> ResolutionSuiteReport:
+    """Run the golden-pair suite with a scripted Jev at a 0.90 T4 bar."""
+    return run_resolution_suite(
+        engine=engine,
+        resolver=resolver,
+        system_one=jev
+        or RecordingSystemOne(script=_first_token_jev, served_model=_SERVED),
+        t4_model="jev-1.14.0",
+        t4_match_accept=0.9,
+        deployment_id=_DEPLOYMENT_ID,
+        component_version=component_version,
+    )
+
+
 def test_resolution_suite_records_curves_and_blocks_on_regression(
     database_engine: Engine,
 ) -> None:
-    """Global P/R gates while blocking and deciding tiers retain blame."""
-    provider = FakeModelProvider(generate_router=_first_token_router)
+    """Precision and the canary gate, recall is reported, tiers retain blame."""
+    provider = FakeModelProvider()
     resolver = _resolver(engine=database_engine, provider=provider)
     # the judge's own config registers itself (immutable per version):
     seed_resolver_version(
@@ -1440,13 +1499,10 @@ def test_resolution_suite_records_curves_and_blocks_on_regression(
         ),
     )
     seed_synthetic_golden_pairs(engine=database_engine, deployment_id=_DEPLOYMENT_ID)
-    report = run_resolution_suite(
-        engine=database_engine,
-        resolver=resolver,
-        deployment_id=_DEPLOYMENT_ID,
-        component_version=RESOLVER_VERSION,
-    )
+    jev = RecordingSystemOne(script=_first_token_jev, served_model=_SERVED)
+    report = _suite(engine=database_engine, resolver=resolver, jev=jev)
     assert report["passed"], report["curve"]
+    assert report["t4_match_accept"] == 0.9
     assert report["curve"] == {
         "precision": 1.0,
         "recall": 1.0,
@@ -1461,41 +1517,110 @@ def test_resolution_suite_records_curves_and_blocks_on_regression(
         "false_merges": 0,
         "false_splits": 0,
     }
-    assert diagnostics["deciding"]["T4_small"]["pairs"] == 7
+    # names-only pairs mint with no provider call; every other pair is one T4
+    assert diagnostics["deciding"]["T4_small"]["pairs"] == 6
+    assert diagnostics["deciding"]["names_only"]["pairs"] >= 1
+    assert len(jev.calls) == 6
+    assert {call.model for call in jev.calls} == {"jev-1.14.0"}
     assert report["gate_guards"] == {
         "positive_labels_measured": True,
         "negative_labels_measured": True,
         "t0_negative_canary_measured": True,
         "t0_false_merge_free": True,
+        "numbered_false_merge_free": True,
+        "served_as_requested": True,
     }
+    assert report["served_models"] == [_SERVED]
 
-    one_sided_provider = FakeModelProvider(generate_router=_first_token_router)
+    # Recall is reported, never gated: with only one of three positives
+    # clearing the bar, recall is a third and the run still passes.
+    def partial_jev(state: Mapping[str, Any]) -> dict[str, Any]:
+        answer = _first_token_jev(state)
+        if answer["recognition"]["choice"] == "C1" and not str(
+            state["mention"]["name"]
+        ).startswith("Acme"):
+            return recognition_answer(
+                choice="C1", probabilities={"C1": 0.6, "NEW": 0.2, "UNSURE": 0.2}
+            )
+        return answer
+
+    partial = _suite(
+        engine=database_engine,
+        resolver=resolver,
+        jev=RecordingSystemOne(script=partial_jev, served_model=_SERVED),
+    )
+    assert partial["curve"]["recall"] == pytest.approx(1 / 3)
+    assert partial["curve"]["precision"] == 1.0
+    assert partial["passed"]
+
+    # No t3_reject shortcut: a pair whose cosine is far below any reject band
+    # still reaches T4 (with T3 accept unreachable, every scored pair does).
+    one_sided_provider = FakeModelProvider()
     one_sided = _resolver(
         engine=database_engine,
         provider=one_sided_provider,
-        thresholds=ResolutionThresholds(t3_accept=0.0, t3_reject=-1.0),
+        thresholds=ResolutionThresholds(t3_accept=1.0, t3_reject=1.0),
     )
-    assert one_sided.judge_pair(
-        surface_a="John Smith",
-        surface_b="John Smith",
-        context_a="John Smith lives in Bristol.",
-        context_b=None,
-    ) == (False, "T4_small")
-    assert one_sided_provider.embedded_texts == []
-
-    paired_provider = FakeModelProvider(generate_router=_first_token_router)
-    paired = _resolver(engine=database_engine, provider=paired_provider)
-    paired.judge_pair(
+    judged = one_sided.judge_pair(
         surface_a="John Smith",
         surface_b="John Smith",
         context_a="John Smith lives in Bristol.",
         context_b="John Smith lives in Prague.",
+        system_one=RecordingSystemOne(script=_first_token_jev),
+        t4_model="jev-1.14.0",
     )
-    assert paired_provider.embedded_texts[:2] == [
+    assert judged.tier == "T4_small"
+    assert judged.answer is not None and judged.answer.choice == "NEW"
+    assert not judged.matched(t4_match_accept=0.0)
+    assert one_sided_provider.embedded_texts[:2] == [
         "ENTITY: John Smith\nPROFILE: John Smith lives in Bristol.\n"
         "SALIENT FACTS:\n- John Smith lives in Bristol.",
         "ENTITY: John Smith\nCLAIM CONTEXT: John Smith lives in Prague.",
     ]
+    # A mention without claim context skips T3 and still takes one T4 call.
+    no_claim_provider = FakeModelProvider()
+    no_claim_jev = RecordingSystemOne(script=_first_token_jev)
+    no_claim = _resolver(engine=database_engine, provider=no_claim_provider)
+    assert (
+        no_claim.judge_pair(
+            surface_a="John Smith",
+            surface_b="John Smith",
+            context_a="John Smith lives in Bristol.",
+            context_b=None,
+            system_one=no_claim_jev,
+            t4_model="jev-1.14.0",
+        ).tier
+        == "T4_small"
+    )
+    assert no_claim_provider.embedded_texts == []
+    assert no_claim_jev.calls[0].state["candidates"][0]["t3_gate"] == (
+        "mention_context_missing"
+    )
+    # Names only: a candidate without profile evidence mints with no call.
+    names_only_jev = RecordingSystemOne(script=_always_match_jev)
+    names_only = no_claim.judge_pair(
+        surface_a="John",
+        surface_b="John",
+        context_a=None,
+        context_b="John called.",
+        system_one=names_only_jev,
+        t4_model="jev-1.14.0",
+    )
+    assert names_only.tier == "names_only"
+    assert not names_only.matched(t4_match_accept=0.0)
+    assert names_only_jev.calls == []
+    # The T4 answer is kept as probabilities; the bar decides the match.
+    scored = no_claim.judge_pair(
+        surface_a="Acme Corporation",
+        surface_b="Acme Corp",
+        context_a="Acme Corporation, the industrial supplier.",
+        context_b="Acme Corp announced quarterly results.",
+        system_one=RecordingSystemOne(script=_first_token_jev),
+        t4_model="jev-1.14.0",
+    )
+    assert scored.answer is not None and scored.answer.probability == 0.95
+    assert scored.matched(t4_match_accept=0.95)
+    assert not scored.matched(t4_match_accept=0.96)
 
     with database_engine.connect() as connection:
         notes = connection.execute(
@@ -1507,30 +1632,36 @@ def test_resolution_suite_records_curves_and_blocks_on_regression(
         ).scalar_one()
         recorded = connection.execute(
             text(
-                "SELECT passed FROM eval_runs WHERE suite = 'resolution'"
+                "SELECT passed, metrics FROM eval_runs WHERE suite = 'resolution'"
                 " ORDER BY ran_at DESC LIMIT 1"
             )
-        ).scalar_one()
+        ).one()
     assert "tier_diagnostics" in str(notes)
-    assert recorded is True
+    assert recorded.passed is True  # the partial-recall run above
+    assert recorded.metrics["floors"] == {"precision": PRECISION_FLOOR}
 
-    def false_merge_router(prompt: str, type_name: str) -> dict[str, object]:
-        """Regress T4 to match everything, including same-name non-matches."""
-        return _match_first_router(prompt, type_name)
-
-    broken = _resolver(
+    # Answers from a build other than the requested t4_model never pass.
+    elsewhere = _suite(
         engine=database_engine,
-        provider=FakeModelProvider(generate_router=false_merge_router),
+        resolver=resolver,
+        jev=RecordingSystemOne(
+            script=_first_token_jev, served_model="typesafe/jev-1.15.0"
+        ),
     )
-    regression = run_resolution_suite(
+    assert elsewhere["curve"]["precision"] == 1.0
+    assert elsewhere["gate_guards"]["served_as_requested"] is False
+    assert not elsewhere["passed"]
+
+    broken = _resolver(engine=database_engine, provider=FakeModelProvider())
+    regression = _suite(
         engine=database_engine,
         resolver=broken,
-        deployment_id=_DEPLOYMENT_ID,
-        component_version=RESOLVER_VERSION,
+        jev=RecordingSystemOne(script=_always_match_jev),
     )
     assert not regression["passed"]
     regression_diagnostics = regression["tier_diagnostics"]
-    assert regression_diagnostics["blocking"]["T0"]["false_merges"] == 2
+    # John Smith father/son; the name-only "John" pair mints without a call
+    assert regression_diagnostics["blocking"]["T0"]["false_merges"] == 1
     assert regression_diagnostics["deciding"]["T4_small"]["false_merges"] >= 2
     assert regression["gate_guards"]["t0_false_merge_free"] is False
 
@@ -1542,24 +1673,21 @@ def test_resolution_suite_records_curves_and_blocks_on_regression(
         connection.execute(
             text(
                 "INSERT INTO golden_pairs (pair_id, deployment_id, surface_a,"
-                " surface_b, label, hardness, expected_blocking_tier,"
-                " is_synthetic, adjudicated_by) VALUES"
-                " (:pair, :deployment, 'Known Entity', 'Known Co', 'match',"
+                " surface_b, context_a, context_b, label, hardness,"
+                " expected_blocking_tier, is_synthetic, adjudicated_by) VALUES"
+                " (:pair, :deployment, 'Known Entity', 'Known Co',"
+                " 'Known Entity, the industrial supplier.',"
+                " 'Known Co shipped the parts.', 'match',"
                 " 'easy', 'T1', true, 'dilution-proof')"
             ),
             [{"pair": uuid4(), "deployment": _DEPLOYMENT_ID} for _ in range(100)],
         )
     loose_t3 = _resolver(
         engine=database_engine,
-        provider=FakeModelProvider(generate_router=_first_token_router),
+        provider=FakeModelProvider(),
         thresholds=ResolutionThresholds(t3_accept=0.7, t3_reject=0.0),
     )
-    t3_regression = run_resolution_suite(
-        engine=database_engine,
-        resolver=loose_t3,
-        deployment_id=_DEPLOYMENT_ID,
-        component_version=RESOLVER_VERSION,
-    )
+    t3_regression = _suite(engine=database_engine, resolver=loose_t3)
     assert not t3_regression["passed"]
     assert t3_regression["curve"]["precision"] is not None
     assert t3_regression["curve"]["precision"] >= PRECISION_FLOOR
@@ -1579,12 +1707,7 @@ def test_resolution_suite_records_curves_and_blocks_on_regression(
             ),
             {"deployment": _DEPLOYMENT_ID},
         )
-    misclassified_t3 = run_resolution_suite(
-        engine=database_engine,
-        resolver=loose_t3,
-        deployment_id=_DEPLOYMENT_ID,
-        component_version=RESOLVER_VERSION,
-    )
+    misclassified_t3 = _suite(engine=database_engine, resolver=loose_t3)
     assert misclassified_t3["curve"]["precision"] is not None
     assert misclassified_t3["curve"]["precision"] >= PRECISION_FLOOR
     assert misclassified_t3["tier_diagnostics"]["deciding"]["T3"]["false_merges"] >= 1
@@ -1601,12 +1724,7 @@ def test_resolution_suite_records_curves_and_blocks_on_regression(
             ),
             {"deployment": _DEPLOYMENT_ID},
         )
-    positive_only = run_resolution_suite(
-        engine=database_engine,
-        resolver=resolver,
-        deployment_id=_DEPLOYMENT_ID,
-        component_version=RESOLVER_VERSION,
-    )
+    positive_only = _suite(engine=database_engine, resolver=resolver)
     assert positive_only["curve"]["precision"] == 1.0
     assert positive_only["curve"]["recall"] == 1.0
     assert positive_only["gate_guards"]["negative_labels_measured"] is False
@@ -1616,10 +1734,9 @@ def test_resolution_suite_records_curves_and_blocks_on_regression(
     with pytest.raises(
         ResolutionSuiteRecordError, match="resolver version 'resolver-missing'"
     ):
-        run_resolution_suite(
+        _suite(
             engine=database_engine,
             resolver=resolver,
-            deployment_id=_DEPLOYMENT_ID,
             component_version="resolver-missing",
         )
     with database_engine.connect() as connection:
@@ -1798,6 +1915,72 @@ def test_sole_exact_candidate_with_current_profile_can_t3_accept(
             )
         ).one()
     assert (method, blocking_tier) == ("T3", "T0")
+
+
+def test_judge_pair_scores_t3_as_production_does_on_a_current_vector(
+    database_engine: Engine,
+) -> None:
+    """judge_pair embeds a golden pair's candidate profile afresh; production
+    scores the stored vector only when its generation and input hash are
+    current. On a current vector both give one score and one route. A stale
+    vector withholds T3 in production alone: the pair judge holds no stored
+    vector and models the current one (a residual stated in benchmarks/d167.md).
+    """
+    provider = FakeModelProvider(generate_router=_new_entity_router)
+    name = "James Bell"
+    statement = "James Bell leads the Prague engineering office."
+    claim_text = "James Bell leads engineering from Prague."
+    james = _seed_profiled_entity(
+        engine=database_engine, provider=provider, name=name, statement=statement
+    )
+    resolver = _resolver(
+        engine=database_engine,
+        provider=provider,
+        thresholds=ResolutionThresholds(t3_accept=-1.0, t3_reject=-1.0),
+    )
+    judged = resolver.judge_pair(
+        surface_a=name,
+        surface_b=name,
+        context_a=statement,
+        context_b=claim_text,
+        system_one=RecordingSystemOne(script=_first_token_jev, served_model=_SERVED),
+        t4_model="jev-1.14.0",
+    )
+    assert judged.tier == "T3" and judged.t3_score is not None
+
+    def decide(doc_id: UUID) -> tuple[str, dict[str, Any]]:
+        _insert_document(engine=database_engine, doc_id=doc_id, source_ref=str(doc_id))
+        resolver.resolve(
+            deployment_id=_DEPLOYMENT_ID,
+            reference=EntityRef(name=name),
+            claim=_claim(claim_text=claim_text, doc_id=doc_id),
+        )
+        with database_engine.connect() as connection:
+            method, features = connection.execute(
+                text(
+                    "SELECT method, features FROM resolution_decisions"
+                    " ORDER BY decided_at DESC LIMIT 1"
+                )
+            ).one()
+        return str(method), dict(features)
+
+    method, features = decide(uuid4())
+    assert method == "T3"
+    (scored,) = features["candidates"]
+    assert scored["entity_id"] == str(james) and scored["t3_gate"] == "scored"
+    assert scored["embedding_score"] == pytest.approx(judged.t3_score, abs=1e-6)
+
+    with database_engine.begin() as connection:
+        connection.execute(
+            text(
+                "UPDATE entities SET embedding_text_hash = 'stale'"
+                " WHERE entity_id = :entity_id"
+            ),
+            {"entity_id": james},
+        )
+    method, features = decide(uuid4())
+    assert method != "T3"
+    assert features["candidates"][0]["t3_gate"] == "embedding_hash_mismatch"
 
 
 def test_multiple_exact_candidates_require_t4_even_with_accepting_t3_score(
@@ -2388,3 +2571,43 @@ def test_e3_mints_fifa_23_and_app_application_on_shipped_resolver(
     assert ("llm_canonical", "Application") in provenances
     assert ("source", "App") in provenances
     assert ("source", "game") not in provenances
+
+
+def test_d167_calibration_snapshots_are_what_production_blocking_shows(
+    database_engine: Engine,
+) -> None:
+    """Every candidate of the D167 calibration fixture reaches its mention as
+    the resolver's blocking does: an exact one shares the mention's lemma, and
+    a loose one passes ``_PAIR_REACHABLE`` with the trigram score the fixture
+    computed in Python (``benchmarks/d167.md``)."""
+    fixture = read_jsonl(
+        path=_ROOT / "benchmarks/d166_calibration/recognition.jsonl.gz"
+    )
+    loose = 0
+    with database_engine.connect() as connection:
+        for record in fixture:
+            lemma = normalized_lemma(surface=record["mention"]["name"])
+            for item in record["candidates"]:
+                lemmas = {
+                    normalized_lemma(surface=name)
+                    for name in (item["canonical_name"], *item["aliases"])
+                }
+                if item["blocking_tier"] == "T0":
+                    assert lemma in lemmas, record["pair_id"]
+                    continue
+                loose += 1
+                assert lemma not in lemmas, record["pair_id"]
+                scores = {
+                    other: connection.execute(
+                        text("SELECT similarity(:a, :b)"), {"a": other, "b": lemma}
+                    ).scalar_one()
+                    for other in lemmas
+                }
+                best = max(scores, key=lambda other: scores[other])
+                assert scores[best] == pytest.approx(item["trigram_score"], abs=1e-4), (
+                    record["pair_id"]
+                )
+                assert connection.execute(
+                    _PAIR_REACHABLE, {"a": best, "b": lemma, "floor": TRIGRAM_FLOOR}
+                ).scalar_one(), record["pair_id"]
+    assert loose > 100
