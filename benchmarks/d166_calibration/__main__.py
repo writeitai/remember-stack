@@ -4,7 +4,9 @@ Subcommands: ``extract`` (one restored store), ``synthesize``, ``sample``,
 ``export-votes``,
 ``estimate``, ``run`` (paid; TypeSafe direct route only; needs
 ``--max-calls``),
-``merge-labels`` and ``analyze``. Only ``run`` calls a provider.
+``merge-labels``, ``analyze`` and ``replay`` (paid; the auto-merge
+qualification on a private restored clone, design §15; same route and limit
+rules as ``run``). Only ``run`` and ``replay`` call providers.
 
 D167's recognition T4 calibration (``benchmarks/d167.md``) uses the same
 harness through the ``recognition-*`` subcommands: ``recognition-build``,
@@ -97,6 +99,15 @@ def main() -> None:
     command.add_argument("--fixture", type=Path, default=FIXTURE)
     command.add_argument("--answers", required=True, type=Path)
 
+    command = commands.add_parser(
+        "replay", help="paid: settle a private store clone with auto-merge on"
+    )
+    command.add_argument("--database-url", required=True)
+    command.add_argument("--store", required=True, help="e.g. conv-26")
+    command.add_argument("--fixture", type=Path, default=FIXTURE)
+    command.add_argument("--max-calls", type=int, required=True)
+    command.add_argument("--max-wait-s", type=float, default=1800.0)
+
     command = commands.add_parser("recognition-build", help="D167 cases; no calls")
     command.add_argument("--d166-fixture", type=Path, default=FIXTURE)
     command.add_argument("--out", type=Path, required=True)
@@ -165,6 +176,8 @@ def main() -> None:
         )
     elif args.command == "run":
         report = _run(args)
+    elif args.command == "replay":
+        report = _replay(args)
     elif args.command == "merge-labels":
         merged, report = merge_labels(
             fixture=read_jsonl(path=args.fixture),
@@ -239,6 +252,58 @@ def _run(args: argparse.Namespace) -> dict[str, Any]:
             client.close()
     except RunRefusedError as error:
         raise SystemExit(f"refusing the paid run: {error}") from error
+
+
+def _replay(args: argparse.Namespace) -> dict[str, Any]:
+    """Settle one private clone through the engine's job (design §15).
+
+    Jev is asked through TypeSafe's direct route under a hard call limit;
+    merged survivors' profiles are re-embedded through OpenRouter, as the
+    deployment does.
+    """
+    from sqlalchemy import create_engine  # noqa: PLC0415
+    from sqlalchemy.pool import NullPool  # noqa: PLC0415
+
+    from benchmarks.d166_calibration.replay import CappedSystemOne  # noqa: PLC0415
+    from benchmarks.d166_calibration.replay import replay_store  # noqa: PLC0415
+    from rememberstack.adapters import OpenRouterModelProvider  # noqa: PLC0415
+    from rememberstack.adapters.openrouter import OpenRouterSettings  # noqa: PLC0415
+    from rememberstack.adapters.typesafe import TypeSafeSettings  # noqa: PLC0415
+    from rememberstack.adapters.typesafe import TypeSafeSystemOneClient  # noqa: PLC0415
+    from rememberstack.spine.identity_convergence import (  # noqa: PLC0415
+        IdentityConvergenceSettings,
+    )
+    from rememberstack.workers import P1Settings  # noqa: PLC0415
+
+    settings = TypeSafeSettings()
+    release = IdentityConvergenceSettings.model_construct().jev_release
+    try:
+        check_endpoint(base_url=settings.base_url)
+        if settings.route != PAID_ROUTE:
+            raise RunRefusedError(
+                "the replay supports only REMEMBERSTACK_TYPESAFE_ROUTE=typesafe"
+            )
+        if args.max_calls <= 0:
+            raise RunRefusedError("the replay needs a positive --max-calls")
+    except RunRefusedError as error:
+        raise SystemExit(f"refusing the replay: {error}") from error
+    client = TypeSafeSystemOneClient(settings=settings)
+    provider = OpenRouterModelProvider(settings=OpenRouterSettings.model_validate({}))
+    engine = create_engine(args.database_url, poolclass=NullPool)
+    try:
+        return replay_store(
+            engine=engine,
+            store=args.store,
+            fixture=read_jsonl(path=args.fixture),
+            systemone=CappedSystemOne(client=client, max_calls=args.max_calls),
+            wire_model=client.wire_model_id(release),
+            model_provider=provider,
+            embedding_model=P1Settings.model_validate({}).embedding_model,
+            max_wait_s=args.max_wait_s,
+        )
+    finally:
+        client.close()
+        engine.dispose()
 
 
 def _recognition(args: argparse.Namespace) -> None:

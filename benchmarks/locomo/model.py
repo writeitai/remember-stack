@@ -34,7 +34,7 @@ NonEmpty = Annotated[str, Field(min_length=1)]
 Category = Literal[1, 2, 3, 4, 5]
 RetainedCategory = Literal[1, 2, 3, 4]
 Tier = Literal["smoke", "development", "publication"]
-ProtocolKey = Literal["full-v47"]
+ProtocolKey = Literal["full-v48"]
 ProtocolName = NonEmpty
 SourceTimezoneBasis = Literal["assumed_utc"]
 AnswerAgentModel = NonEmpty
@@ -146,7 +146,7 @@ class RetainedIngestionOrigin(FrozenModel):
 class RunConfiguration(FrozenModel):
     """Immutable identity of one prepared benchmark run."""
 
-    protocol_name: ProtocolName = "RS-LoCoMo-Full-v47"
+    protocol_name: ProtocolName = "RS-LoCoMo-Full-v48"
     adapter_version: NonEmpty
     prepared_at: datetime
     repository_revision: NonEmpty
@@ -188,6 +188,10 @@ class RunConfiguration(FrozenModel):
     retained_ingestion: RetainedIngestionOrigin | None = Field(
         default=None, exclude_if=lambda value: value is None
     )
+    identity_settle_max_wait_s: int | None = Field(
+        default=None, ge=1, exclude_if=lambda value: value is None
+    )
+    """The §5.1 settle step's pinned ``--max-wait-s``; absent before Full-v48."""
 
 
 class PreparedDocument(FrozenModel):
@@ -462,6 +466,17 @@ class JudgeRecord(FrozenModel):
         return self
 
 
+class IdentitySettlement(FrozenModel):
+    """One sample's settled ``remember ops converge-identities`` report (§5.1).
+
+    ``report`` is the command's JSON as printed and ``report_sha256`` the
+    SHA-256 of those exact bytes.
+    """
+
+    report: dict[str, JsonValue]
+    report_sha256: Annotated[str, Field(pattern=r"^[0-9a-f]{64}$")]
+
+
 class RunState(BaseModel):
     """Atomically replaced mutable checkpoint for one immutable run."""
 
@@ -476,6 +491,7 @@ class RunState(BaseModel):
     )
     corpus_inventories: dict[str, dict[str, str]] = Field(default_factory=dict)
     readiness: dict[str, PipelineReadinessReport] = Field(default_factory=dict)
+    identity_settlements: dict[str, IdentitySettlement] = Field(default_factory=dict)
     answers: dict[str, AnswerRecord] = Field(default_factory=dict)
     judges: dict[str, JudgeRecord] = Field(default_factory=dict)
     interrupted_usages: list[ProviderCallUsage] = Field(default_factory=list)
@@ -509,7 +525,7 @@ class SessionDiagnosticSummary(FrozenModel):
 class RunSummary(FrozenModel):
     """Publication-ready local aggregate with no hidden denominator."""
 
-    protocol_name: ProtocolName = "RS-LoCoMo-Full-v47"
+    protocol_name: ProtocolName = "RS-LoCoMo-Full-v48"
     protocol_fingerprint: NonEmpty
     tier: Tier
     questions: int = Field(ge=1)

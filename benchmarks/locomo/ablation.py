@@ -500,6 +500,7 @@ def run_retrieval_ablation(
         raise runner.ExecutionGuardError(
             "source run lacks exact checkpointed canonical readiness"
         )
+    runner._require_identity_settlement(context=context, sample_id=sample_id)  # noqa: SLF001
 
     needs_mcp = profile in {"codex-p3-mcp", "mcp", "mcp-p3"}
     needs_p3 = profile in {"codex-p3", "codex-p3-mcp", "mcp-p3", "full"}
@@ -806,6 +807,7 @@ def _guard_full_contract(
         "judge_prompt_sha256": prompt_sha256(template=canonical.judge_prompt_template),
         "judge_schema_sha256": _schema_hash(model=canonical.judge_schema),
         "judge_repetitions": canonical.judge_repetitions,
+        "identity_settle_max_wait_s": canonical.identity_settle_max_wait_s,
     }
     for field, value in expected.items():
         if field == "judge_prompt_sha256" and use_current_judge_prompt:

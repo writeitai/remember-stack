@@ -913,9 +913,12 @@ def test_runtime_binding_replay_covers_every_readiness_binding(
 
     # The optional ``systemone_route`` binding is restored through
     # SYSTEMONE_ROUTE_VARIABLE; it is present on the default OpenRouter route.
+    # The identity bindings come back with the execution profile's environment.
     assert set(store_backup.MODEL_BINDING_ENVIRONMENT) | set(
         store_backup.CODE_PINNED_BINDINGS
-    ) | {"systemone_route"} == set(_model_bindings())
+    ) | {"systemone_route"} | store_backup.PROFILE_ENVIRONMENT_BINDINGS == set(
+        _model_bindings()
+    )
 
 
 def test_runtime_validation_uses_the_image_revision_stamp(
@@ -1368,8 +1371,20 @@ def test_disabled_provider_restores_through_compose_defaults_and_identity_valida
     api_environment = {
         name: supplied.get(name) or default for name, default in defaults.items()
     }
+    # Compose reports only the variables its environment list names.
+    listed = set(
+        re.findall(
+            r"^\s+(REMEMBERSTACK_[A-Z0-9_]+): ",
+            Path("compose.yaml").read_text(),
+            re.MULTILINE,
+        )
+    )
     api_environment.update(
-        {name: value for name, value in supplied.items() if name not in defaults}
+        {
+            name: value
+            for name, value in supplied.items()
+            if name not in defaults and name in listed
+        }
     )
     api_environment["REMEMBERSTACK_SELFHOST_DEPLOYMENT_ID"] = deployment
     assert api_environment["REMEMBERSTACK_TYPESAFE_BACKUP"] == "none"
@@ -1464,3 +1479,64 @@ def test_restore_accepts_older_compose_without_a_route_only_for_typesafe(
     assert not store_backup._rendered_matches(
         name="REMEMBERSTACK_TYPESAFE_BACKUP", expected="none", rendered={}
     )
+
+
+def test_shard_runner_settles_identity_before_projections_and_answers() -> None:
+    """LoCoMo design §5.1: each fresh sample settles and records its report
+    under the run's pinned wait before anything reads the store."""
+    script = Path("benchmarks/locomo/sharding/run_shard.sh").read_text(encoding="utf-8")
+    loop = script[script.index('for sample_id in "${pending_samples[@]}"; do') :]
+    drain = loop.index("wait_for_drain")
+    converge = loop.index("remember ops converge-identities", drain)
+    settle = loop.index("-m benchmarks.locomo settle", converge)
+    projections = loop.index("stage=projections status=starting", settle)
+    answer = loop.index("-m benchmarks.locomo answer", projections)
+    assert drain < converge < settle < projections < answer
+    step = loop[converge:settle]
+    assert "--until-settled" in step
+    assert '--max-wait-s "$settle_max_wait_s"' in step
+    assert '["identity_settle_max_wait_s"]' in loop[drain:converge]
+
+
+def test_compose_forwards_the_pinned_identity_environment_with_engine_defaults() -> (
+    None
+):
+    """Full-v48's identity environment reaches every app container through
+    Compose, defaults to the engine's own, is attested by the shard runner and
+    stays authoritative over parent exports on restore."""
+    from benchmarks.locomo.protocol import IDENTITY_ENVIRONMENT
+
+    from rememberstack.spine.identity_convergence import IdentityConvergenceSettings
+
+    defaults = dict(
+        re.findall(
+            r"^\s+(REMEMBERSTACK_IDENTITY_[A-Z0-9_]+): \$\{\1:-([^}]*)\}",
+            Path("compose.yaml").read_text(),
+            re.MULTILINE,
+        )
+    )
+    assert set(defaults) == set(IDENTITY_ENVIRONMENT)
+    assert set(store_backup.IDENTITY_ENVIRONMENT_VARIABLES) == set(IDENTITY_ENVIRONMENT)
+    engine = IdentityConvergenceSettings.model_construct()
+    assert (
+        IdentityConvergenceSettings.model_validate(
+            {
+                name.removeprefix("REMEMBERSTACK_IDENTITY_").lower(): value
+                for name, value in defaults.items()
+            }
+        )
+        == engine
+    )
+    script = Path("benchmarks/locomo/sharding/run_shard.sh").read_text(encoding="utf-8")
+    attestation = script[script.index("attest_worker_environment() {") :]
+    attestation = attestation[: attestation.index("\n}\n")]
+    for name in IDENTITY_ENVIRONMENT:
+        assert f"      {name}\n" in attestation
+    command = store_backup._compose_runtime_command(
+        compose_project="p",
+        compose_base_env=Path("base.env"),
+        runtime_environment=Path("runtime.env"),
+        arguments=("config",),
+    )
+    for name in IDENTITY_ENVIRONMENT:
+        assert command[command.index(name) - 1] == "--unset"
