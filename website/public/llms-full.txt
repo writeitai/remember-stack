@@ -11348,7 +11348,14 @@ limit only as far as that machine allows.
 | Variable | Default | Range |
 |---|---|---|
 | `REMEMBERSTACK_E1_EMBED_BATCH_SIZE` | `64` | 1–512 chunks per embedding request |
+| `REMEMBERSTACK_E1_EMBED_REQUEST_TOKENS` | `16384` | 1 or more tokens per chunk embedding request |
 | `REMEMBERSTACK_P1_EMBED_BATCH_SIZE` | `64` | 1–1,024 claims or facts per embedding request |
+
+Each chunk embedding request stays within both chunk limits. Tokens are
+counted with the Qwen3 embedding tokenizer, which is exact for the default
+model. Embedding hosts refuse a request above a total token size with HTTP
+429, which reads as throttling and is retried until the item dead-letters.
+If that happens, lower the token budget rather than the batch size.
 
 ## Retrieval and graph queries
 
@@ -26204,6 +26211,7 @@ default; see [Processing layers](https://remember.dev/docs/concepts/pipeline#pro
 | `REMEMBERSTACK_WORK_LEASE_S` | `60.0` | float | How long a worker's hold on an item lasts without renewal. A running worker renews it every third of this; an item whose worker died is retried once it runs out ([Operating](https://remember.dev/docs/self-hosting/operating#retries-and-dead-letters)). |
 | `REMEMBERSTACK_WORK_BUDGETS` | `[]` | JSON list | Spend ceilings per deployment, stage and lane ([Operating](https://remember.dev/docs/self-hosting/operating#spend-budgets)). |
 | `REMEMBERSTACK_E1_EMBED_BATCH_SIZE` | `64` | int 1–512 | Chunks per embedding request. |
+| `REMEMBERSTACK_E1_EMBED_REQUEST_TOKENS` | `16384` | int ≥ 1 | Total tokens per chunk embedding request, counted with the Qwen3 embedding tokenizer. A chunk larger than this is sent on its own. |
 | `REMEMBERSTACK_P1_EMBED_BATCH_SIZE` | `64` | int 1–1024 | Claims or facts per embedding request. |
 
 ## Model provider

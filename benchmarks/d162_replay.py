@@ -79,6 +79,7 @@ _CLOCK = dict(
     claim_extraction_decisions="decided_at",
 )
 _MODEL = "qwen/qwen3-embedding-8b"
+_UNBOUNDED_TOKENS = 1 << 62
 
 
 def _rows(engine: Engine, statement: str, **params: object) -> list[dict[str, Any]]:
@@ -131,6 +132,18 @@ def _replay_claim_embeddings(
         PostgresP1Index(engine=engine, embedding_model=model).upsert_claims(
             rows=tuple(rows)
         )
+
+
+def _count_only_e1_settings(*, batch_size: int) -> E1Settings:
+    """Frozen tapes predate the E1 request token budget: count-only batches.
+
+    The archived pre-D162 baseline's ``E1Settings`` has no budget field.
+    """
+    if "embed_request_tokens" in E1Settings.model_fields:
+        return E1Settings(
+            embed_batch_size=batch_size, embed_request_tokens=_UNBOUNDED_TOKENS
+        )
+    return E1Settings(embed_batch_size=batch_size)
 
 
 @contextmanager
@@ -457,7 +470,7 @@ def replay(
         catalog=chunks,
         model_provider=provider,
         chunk_index=PostgresP1Index(engine=candidate, embedding_model=args.model),
-        settings=E1Settings(embed_batch_size=args.batch_size),
+        settings=_count_only_e1_settings(batch_size=args.batch_size),
         embedding_model=args.model,
     )
     extract = ExtractClaimsHandler(
