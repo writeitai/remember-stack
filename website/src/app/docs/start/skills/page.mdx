@@ -49,7 +49,40 @@ uvx remember ingest billing-handoff.md --source-kind file --source-ref examples/
 ```
 
 On a fresh deployment<Cloud> or project</Cloud>, the receipt has
-`created: true`. Substitute its `doc_id` and `version_id` in the next commands:
+`created: true`. Save its `doc_id` and `version_id`.
+
+<Cloud>
+
+On remember.dev, check the version for a pending processing quote before
+waiting for readiness. Repeat the check if `convert` is waiting for
+admission and the quote has yet to appear.
+
+```bash
+uvx remember readiness VERSION_ID --json
+```
+
+If the report includes `pending_processing_quote`, use its `quote_id` to
+review the charge with a key that has `account:read` and covers the Project.
+
+```bash
+uvx remember projects quotes PROJECT_ID --quote-id QUOTE_ID --json
+```
+
+Ask someone with an `account:manage` key covering the Project to accept
+the reviewed terms using the returned `quote_digest`.
+
+```bash
+uvx remember projects continue-quote PROJECT_ID QUOTE_ID --quote-digest DIGEST --json
+```
+
+When the quote is funded, use your memory key for the commands below.
+See [Projects CLI](/docs/reference/cli#remember-projects) for quote conflicts
+and [Project billing](/docs/cloud/spend-controls) if Credits or caps block
+funding.
+
+</Cloud>
+
+Substitute the receipt's IDs in the next commands:
 
 ```bash
 uvx remember documents search --doc-id DOC_ID --json

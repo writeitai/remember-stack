@@ -38,11 +38,15 @@ With the CLI:
 ```bash
 uvx remember ingest FILE --source-kind file --source-ref REF --json
 uvx remember documents search --doc-id DOC_ID --json
-uvx remember readiness --wait VERSION_ID --json
 ```
 
-Query the new content once it is ready. Report a parked conversion or
-`dead_letter` stage with the affected version. See the
+On remember.dev, run `uvx remember readiness VERSION_ID --json` to check
+for `pending_processing_quote`. If a quote appears, ask someone with
+`account:manage` permission for the Project to review and accept it.
+
+Run `uvx remember readiness --wait VERSION_ID --json` and query the new
+content once it is ready. Report a parked conversion or `dead_letter`
+stage with the affected version. See the
 [first workflow](https://remember.dev/docs/start/skills#store-and-find-a-note).
 
 Over MCP, call `ingest` with one body. Use `text` and `filename` for a short
