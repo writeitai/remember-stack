@@ -40,13 +40,16 @@ uvx remember ingest FILE --source-kind file --source-ref REF --json
 uvx remember documents search --doc-id DOC_ID --json
 ```
 
-On remember.dev, run `uvx remember readiness VERSION_ID --json` to check
-for `pending_processing_quote`. If a quote appears, ask someone with
-`account:manage` permission for the Project to review and accept it.
+Check progress with `uvx remember readiness VERSION_ID --json`. If
+`convert` reports `defer_reason: admission` before a quote appears, check
+again with bounded backoff. If `pending_processing_quote` appears,
+report its `quote_id` and the `version_id`, and pause until the quote is
+approved and funded. If admission remains blocked without a quote, report
+the version's status.
 
-Run `uvx remember readiness --wait VERSION_ID --json` and query the new
-content once it is ready. Report a parked conversion or `dead_letter`
-stage with the affected version. See the
+Once admission clears, run `uvx remember readiness --wait VERSION_ID --json`
+and query the new content when it is ready. Report a parked conversion or
+`dead_letter` stage with the affected version. See the
 [first workflow](https://remember.dev/docs/start/skills#store-and-find-a-note).
 
 Over MCP, call `ingest` with one body. Use `text` and `filename` for a short
