@@ -13,6 +13,7 @@ from datetime import datetime
 from datetime import timedelta
 from datetime import timezone
 from decimal import Decimal
+from io import BytesIO
 import json
 from pathlib import Path
 from threading import Barrier
@@ -20,6 +21,7 @@ from threading import Event
 import time
 from typing import Any
 from typing import cast
+from typing import Never
 from uuid import NAMESPACE_URL
 from uuid import UUID
 from uuid import uuid4
@@ -29,6 +31,8 @@ from alembic import command
 from alembic.config import Config
 from fastapi.testclient import TestClient
 import httpx
+from PIL import Image
+import psycopg
 from pydantic import SecretStr
 from pydantic import ValidationError
 import pytest
@@ -41,6 +45,7 @@ from sqlalchemy.exc import DBAPIError
 from rememberstack.adapters.converters.pdf import PdfConverter
 from rememberstack.adapters.openrouter import OpenRouterModelProvider
 from rememberstack.adapters.openrouter import OpenRouterSettings
+from rememberstack.adapters.postgres_p1 import PostgresP1Index
 from rememberstack.adapters.selfhost import LocalFSObjectStore
 from rememberstack.adapters.selfhost.managed_metering import ControlPlaneMeterReceipts
 from rememberstack.adapters.testing import NoopCostMeter
@@ -92,6 +97,9 @@ from rememberstack.model.provider_cost import issue_provider_call
 from rememberstack.model.provider_cost import ProviderDispatchDenied
 from rememberstack.model.provider_cost import SupplierTariff
 from rememberstack.ports.metering import MeterReceiptPort
+from rememberstack.profiles import SelfHostProfile
+from rememberstack.profiles import SelfHostSettings
+from rememberstack.profiles.selfhost import _provision_query_role_password
 from rememberstack.spine import ChunkCatalog
 from rememberstack.spine import ClaimCatalog
 from rememberstack.spine import DeploymentBootstrapper
@@ -140,6 +148,7 @@ from rememberstack.workers.base import EntityObsFlushBarrier
 from rememberstack.workers.e1 import E1_EMBED_VERSION
 from rememberstack.workers.forget import ForgetService
 from rememberstack.workers.p1 import P1_EMBED_CLAIMS_VERSION
+from rememberstack.workers.p1 import P1Settings
 from rememberstack.workers.reconcile import RECONCILE_CLAIMS_VERSION
 from rememberstack.workers.reconcile import RECONCILE_VERSION
 from tests.adapters.test_document_family_converters import _pdf
@@ -1852,6 +1861,160 @@ def test_a_card_is_free_and_an_unmetered_route_is_refused(
     assert vision.calls == 0
     assert _measurement(engine=database_engine, version_id=image) is None
     assert _version_status(engine=database_engine, version_id=image) == "failed"
+
+
+def test_v4_cards_reach_readiness_without_provider_dispatch(
+    database_engine: Engine, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Managed cards complete the real task chain and appear in document search."""
+    provider_settings = OpenRouterSettings(api_key="media-card-test-key")
+    provider = OpenRouterModelProvider(settings=provider_settings)
+
+    def unexpected_provider_call(**_: object) -> Never:
+        """Fail even if a model call would bypass the provider cost scope."""
+        pytest.fail("metadata card attempted model dispatch")
+
+    monkeypatch.setattr(provider, "embed", unexpected_provider_call)
+    monkeypatch.setattr(provider, "generate", unexpected_provider_call)
+    store = LocalFSObjectStore(root=tmp_path)
+    profile = SelfHostProfile(
+        settings=SelfHostSettings(
+            deployment_id=_DEPLOYMENT_ID,
+            meter_receipt_version="v4",
+            meter_ingest_url="https://meter.example.test",
+            meter_ingest_token=SecretStr("umc_mi_media-card-test-meter"),
+            meter_identity_key=_V4_SCOPE.identity_key,
+            meter_org_id=_ORG_ID,
+            meter_project_id=_PROJECT_ID,
+            meter_pdf_token_profile=_V4_SCOPE.pdf_token_profile,
+            meter_supplier_tariffs=(),
+        ),
+        engine=database_engine,
+        raw_store=store,  # type: ignore[arg-type]
+        artifact_store=store,  # type: ignore[arg-type]
+        corpusfs_store=store,  # type: ignore[arg-type]
+        model_provider=provider,
+        model_provider_settings=provider_settings,
+    )
+    deployment = profile.api_deployment()
+    assert deployment.ingest is not None
+    store_index = PostgresP1Index(
+        engine=database_engine, embedding_model=P1Settings().embedding_model
+    )
+    store_index.configure_channels(deployment_id=_DEPLOYMENT_ID)
+    with database_engine.begin() as connection:
+        raw = connection.connection.dbapi_connection
+        assert isinstance(raw, psycopg.Connection)
+        _provision_query_role_password(connection=raw, engine=database_engine)
+    jpeg = BytesIO()
+    Image.new("RGB", (1, 1)).save(jpeg, format="JPEG")
+    fixtures = (
+        ("drawing.png", "image/png", _PNG),
+        ("photo.jpg", "image/jpeg", jpeg.getvalue()),
+        ("clip.wav", "audio/wav", b"RIFF\x04\x00\x00\x00WAVE"),
+        ("music.mp3", "audio/mpeg", b"ID3\x04\x00\x00\x00\x00\x00\x00"),
+        ("movie.mp4", "video/mp4", b"\x00\x00\x00\x10ftypisom\x00\x00\x00\x00"),
+    )
+    versions = {
+        str(
+            deployment.ingest.ingest(
+                deployment_id=_DEPLOYMENT_ID,
+                upload=DocumentUpload(
+                    filename=name, mime=mime, content=content, title=f"Media {mime}"
+                ),
+            ).version_id
+        )
+        for name, mime, content in fixtures
+    }
+
+    for _ in range(100):
+        with database_engine.connect() as connection:
+            processing_id = connection.execute(
+                text(
+                    "SELECT processing_id FROM processing_state "
+                    "WHERE status = 'pending' AND not_before <= now() "
+                    "ORDER BY enqueued_at, processing_id LIMIT 1"
+                )
+            ).scalar_one_or_none()
+        if processing_id is None:
+            break
+        assert profile.run_task(processing_id=processing_id).outcome is (
+            RunResultOutcome.SUCCEEDED
+        )
+    else:
+        pytest.fail("metadata card pipeline did not settle")
+
+    with TestClient(build_api(**vars(deployment))) as client:
+        readiness = client.post(
+            "/readiness",
+            json={
+                "version_ids": sorted(versions),
+                "require": {
+                    "pipeline": True,
+                    "p1": False,
+                    "live_graph": False,
+                    "p3": False,
+                },
+            },
+        )
+        assert readiness.status_code == 200
+        assert readiness.json()["ready"], readiness.json()
+        # This word appears in the stored card body and in none of the names.
+        search = client.post("/documents/search", json={"query": "describes"})
+        assert search.status_code == 200
+        assert {row["version_id"] for row in search.json()["documents"]} == versions
+
+        lexical = client.post(
+            "/search/chunks", json={"query": "describes", "channel": "bm25"}
+        )
+        assert lexical.status_code == 200
+        passages = lexical.json()
+        assert passages["dropped_by_hydration"] == 0
+        assert {row["version_id"] for row in passages["chunks"]} == versions
+        chunk_ids = tuple(row["chunk_id"] for row in passages["chunks"])
+        assert (
+            store_index.chunk_vectors(
+                deployment_id=str(_DEPLOYMENT_ID), chunk_ids=chunk_ids
+            )
+            == {}
+        )
+
+        for source_query, parameters in (
+            ("fetch_chunk_bodies($1)", [list(chunk_ids)]),
+            ("lexical_chunks($1, 10)", ["describes"]),
+        ):
+            bodies = client.post(
+                "/query/sql",
+                json={
+                    "sql": f"SELECT source_text, location_header FROM {source_query}",
+                    "parameters": parameters,
+                },
+            )
+            assert bodies.status_code == 200, bodies.json()
+            body_result = bodies.json()
+            assert body_result["termination_reason"] == "completed", body_result[
+                "error_message"
+            ]
+            assert len(body_result["rows"]) == len(chunk_ids), body_result[
+                "semantic_invocations"
+            ]
+            assert any(row[1] for row in body_result["rows"])
+
+    with database_engine.connect() as connection:
+        assert not connection.execute(
+            text("SELECT 1 FROM managed_ingest_measurements LIMIT 1")
+        ).all()
+        assert not connection.execute(
+            text("SELECT 1 FROM managed_provider_calls LIMIT 1")
+        ).all()
+        indexed = connection.execute(
+            text(
+                "SELECT version_id, embedding_ref, embedding IS NULL "
+                "FROM chunk_search JOIN chunks USING (deployment_id, chunk_id)"
+            )
+        ).all()
+        assert {str(row[0]) for row in indexed} == versions
+        assert all(row[1:] == ("skip:metadata_card", True) for row in indexed)
 
 
 def test_an_approval_that_wins_the_race_with_the_park_releases_the_claim(

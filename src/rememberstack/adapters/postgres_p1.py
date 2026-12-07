@@ -253,10 +253,12 @@ class PostgresP1Index:
         return not bool(ready)
 
     def upsert_chunks(self, *, rows: tuple[P1ChunkRow, ...]) -> None:
-        """Upsert normalized chunk text, vector, and its complete attestation."""
+        """Upsert lexical chunk text and attestations for any vectors present."""
         if not rows:
             return
-        _require_vectors(rows=tuple(row.vector for row in rows))
+        _require_vectors(
+            rows=tuple(row.vector for row in rows if row.vector is not None)
+        )
         statement = text(
             """
             INSERT INTO chunk_search (
@@ -282,16 +284,26 @@ class PostgresP1Index:
         )
         with self._engine.begin() as connection:
             for row in rows:
+                embedding, model, policy, text_hash = (
+                    (None, None, None, None)
+                    if row.vector is None
+                    else (
+                        _vector_literal(row.vector),
+                        row.embedder_generation,
+                        row.policy_generation,
+                        row.embedding_text_hash,
+                    )
+                )
                 result = connection.execute(
                     statement,
                     {
                         "deployment_id": row.deployment_id,
                         "chunk_id": row.chunk_id,
                         "search_text": row.text,
-                        "embedding": _vector_literal(row.vector),
-                        "embedding_model": row.embedder_generation,
-                        "input_policy": row.policy_generation,
-                        "text_hash": row.embedding_text_hash,
+                        "embedding": embedding,
+                        "embedding_model": model,
+                        "input_policy": policy,
+                        "text_hash": text_hash,
                     },
                 )
                 if result.rowcount != 1:
@@ -315,6 +327,7 @@ class PostgresP1Index:
             SELECT chunk_id::text AS item_id, embedding::text AS embedding
             FROM chunk_search
             WHERE deployment_id = :deployment_id
+              AND embedding IS NOT NULL
               AND chunk_id = ANY(CAST(:ids AS uuid[]))
               AND (CAST(:policy AS text) IS NULL
                    OR embedding_input_policy_version = :policy)
@@ -1332,9 +1345,13 @@ class PostgresP1Index:
              AND section.section_id = published.section_id
             WHERE indexed.deployment_id = :deployment_id
               AND indexed.chunk_id = ANY(CAST(:ids AS uuid[]))
-              AND (CAST(:policy AS text) IS NULL OR
-                   indexed.embedding_input_policy_version = :policy)
-              AND (CAST(:model AS text) IS NULL OR indexed.embedding_model = :model)
+              -- Lexical-only cards carry their body attestation on the chunk.
+              AND (indexed.embedding IS NOT NULL OR published.embedding_text_hash IS NOT NULL)
+              AND (CAST(:policy AS text) IS NULL OR COALESCE(
+                   indexed.embedding_input_policy_version,
+                   published.embedding_input_policy_version) = :policy)
+              AND (CAST(:model AS text) IS NULL OR COALESCE(
+                   indexed.embedding_model, published.embedder_generation) = :model)
             """,
             {
                 "deployment_id": UUID(deployment_id),

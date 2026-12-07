@@ -154,8 +154,9 @@ Wait for the deployment to become active before sending memory requests.
 ## Create and use a memory key
 
 Give the new key access to this project and the memory permissions the agent
-needs. This example issues a 30-day key for reading and writing memory. The
-child key's expiry must fit within the lifetime remaining on your login key.
+needs. This example issues a 30-day key for reading and writing memory and
+reviewing processing quotes. The child key's expiry must fit within the
+lifetime remaining on your login key.
 
 <ClientTabs>
 
@@ -163,7 +164,7 @@ child key's expiry must fit within the lifetime remaining on your login key.
 
 ```bash
 MEMORY_KEY=$(remember keys create --name "Billing migration memory" \
-  --project "$PROJECT_ID" --permission memory:read --permission memory:write \
+  --project "$PROJECT_ID" --permission memory:read --permission memory:write --permission account:read \
   --default-project "$PROJECT_ID" --lifetime-days 30)
 REMEMBER_API_KEY="$MEMORY_KEY" remember ingest billing-migration.md --project "$PROJECT_ID"
 ```
@@ -178,7 +179,7 @@ from remember import Client
 key = client.account.create_key(
     name="Billing migration memory",
     projects=["PROJECT_ID"],
-    permissions=["memory:read", "memory:write"],
+    permissions=["memory:read", "memory:write", "account:read"],
     default_project_id="PROJECT_ID",
     lifetime_days=30,
 )
@@ -196,7 +197,7 @@ import { Client } from '@rememberdev/client';
 const key = await client.account.createKey({
   name: 'Billing migration memory',
   projects: ['PROJECT_ID'],
-  permissions: ['memory:read', 'memory:write'],
+  permissions: ['memory:read', 'memory:write', 'account:read'],
   defaultProjectId: 'PROJECT_ID',
   lifetimeDays: 30,
 });
@@ -212,7 +213,7 @@ await memory.ingestFile({ filePath: 'billing-migration.md' });
 MEMORY_KEY=$(curl -fsS "https://remember.dev/app/api/v1/orgs/$ORG_ID/keys" \
   -H "Authorization: Bearer $REMEMBER_API_KEY" \
   -H 'Content-Type: application/json' \
-  --data "{\"name\":\"Billing migration memory\",\"projects\":[\"$PROJECT_ID\"],\"permissions\":[\"memory:read\",\"memory:write\"],\"default_project_id\":\"$PROJECT_ID\",\"lifetime_days\":30}" | jq -er .key)
+  --data "{\"name\":\"Billing migration memory\",\"projects\":[\"$PROJECT_ID\"],\"permissions\":[\"memory:read\",\"memory:write\",\"account:read\"],\"default_project_id\":\"$PROJECT_ID\",\"lifetime_days\":30}" | jq -er .key)
 
 curl -fsS "$REMEMBER_API_URL/ingest" \
   --url-query 'filename=billing-migration.md' --url-query 'mime=text/markdown' \
@@ -230,8 +231,8 @@ The issuer returns the secret once. Store it where the agent reads its
 credentials and use `REMEMBER_API_KEY` for subsequent memory commands.
 See the [CLI reference](/docs/reference/cli#remember-keys).
 
-After the upload, switch back to the owner key with `account:manage` that
-covers the Project. Review and accept the processing quote for funded work
-to start. See the [Projects CLI](/docs/reference/cli#remember-projects)
+After the upload, use the same Project key to review the processing quote
+with `account:read` and accept it with `memory:write`. Funded work can then
+start. See the [Projects CLI](/docs/reference/cli#remember-projects)
 and the [Project API](/docs/reference/cloud-api#projects) for the quote
 list and acceptance commands.
