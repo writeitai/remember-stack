@@ -2156,6 +2156,7 @@ class SelfHostProfile:
                 embedding_model=p1_settings.embedding_model,
                 params=params,
                 hosted_embedding=hosted_embedding,
+                lexical_only_cards=self._settings.meter_pdf_token_profile is not None,
             )
         if stage in (PipelineStage.EXTRACT_CLAIMS, PipelineStage.GROUND_CLAIMS):
             return ExtractClaimsHandler(

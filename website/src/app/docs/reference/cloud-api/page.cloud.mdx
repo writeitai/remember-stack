@@ -138,7 +138,7 @@ takes a user ID or email.
 | `DELETE` | `/v1/orgs/{org_id}/projects/{project_id}/members/{membership_id}` | session owner | Revoke an assignment |
 | `PUT` | `/v1/orgs/{org_id}/projects/{project_id}/spend-cap` | session owner, owner key `account:manage` | Set or clear the monthly sub-cap. Body `monthly_subcap_credits` (decimal string ≥0 or `null`). Returns the updated project |
 | `GET` | `/v1/orgs/{org_id}/projects/{project_id}/processing-quotes` | session member or covered key `account:read` | Pending processing quotes, with quoted limits and digests |
-| `POST` | `/v1/orgs/{org_id}/projects/{project_id}/processing-quotes/{quote_id}/continue` | session member or covered key `account:manage` | Accept the quote by sending its `quote_digest`. Returns the quote's current state |
+| `POST` | `/v1/orgs/{org_id}/projects/{project_id}/processing-quotes/{quote_id}/continue` | session member or covered key `memory:write` | Accept the quote by sending its `quote_digest`. Returns the quote's current state |
 | `GET` | `/v1/orgs/{org_id}/projects/{project_id}/intake` | session member | Ingest counts for the project: totals, per-day buckets and failure reasons, with no document names. Query `days` (default 14) |
 
 The processing quote list returns up to 200 open quotes the caller can

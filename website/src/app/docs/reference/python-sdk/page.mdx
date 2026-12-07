@@ -304,8 +304,10 @@ your key and return the issuer's JSON fields. [Account API](/docs/reference/clou
 | `get_mount_session(session_id=…)` | Session metadata. |
 | `close_mount_session(session_id=…)` | Revokes the remote mount session and returns its metadata. |
 
-Project reads require `account:read`. Project writes require an owner's
-`account:manage` key and coverage for an existing project. Key management
+Project reads require `account:read`. `create_project`, `set_project_spend_cap` and
+`request_project_provisioning` require
+an owner key with `account:manage` and coverage for any project they address.
+Key management
 requires `account:manage`. For `create_key`, pass a sequence of project IDs
 or `"org:*"` for organisation-wide coverage. Pass a sequence of permission
 names to scope the key. Omit either option to use the issuer's child-key
@@ -313,7 +315,7 @@ defaults.
 
 Billing reads require an owner key with `account:read`. Organisation,
 deployment spend and quote reads use `account:read`. Quote continuation
-uses `account:manage` on a covered project. Self-revocation works with any
+uses `memory:write` on a covered project. Self-revocation works with any
 valid bearer key. The CLI reference explains
 [quote continuation](/docs/reference/cli#remember-projects) and
 [mount ticket handling](/docs/reference/cli#remember-mount-sessions).

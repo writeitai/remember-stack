@@ -49,7 +49,47 @@ uvx remember ingest billing-handoff.md --source-kind file --source-ref examples/
 ```
 
 On a fresh deployment<Cloud> or project</Cloud>, the receipt has
-`created: true`. Substitute its `doc_id` and `version_id` in the next commands:
+`created: true`. Save its `doc_id` and `version_id`.
+
+<Cloud>
+
+On remember.dev, check the version for a pending processing quote before
+waiting for readiness. A quote can appear after `convert` starts, so repeat
+the non-waiting check with bounded backoff while `convert` is `missing`,
+`pending`, or `running`, or any stage reports `defer_reason: admission`.
+
+```bash
+uvx remember readiness VERSION_ID --json
+```
+
+If the report includes `pending_processing_quote`, use its `quote_id` to
+review the charge with a key that has `account:read` and covers the Project.
+
+```bash
+uvx remember projects quotes PROJECT_ID --quote-id QUOTE_ID --json
+```
+
+Use the same Project key to accept the reviewed terms with the returned
+`quote_digest`. Acceptance requires `memory:write`, which is included in
+the default permissions.
+
+```bash
+uvx remember projects continue-quote PROJECT_ID QUOTE_ID --quote-digest DIGEST --json
+```
+
+When the quote is funded, resume the readiness checks.
+Run the blocking wait below once `convert` has succeeded and no stage is
+waiting for admission. If `ready` is already `true`, go straight to the
+lookup and query. If the checks stall or report `no_route` or `dead_letter`,
+report the version's status.
+
+See [Projects CLI](/docs/reference/cli#remember-projects) for quote conflicts
+and [Project billing](/docs/cloud/spend-controls) if Credits or caps block
+funding.
+
+</Cloud>
+
+Substitute the receipt's IDs in the next commands:
 
 ```bash
 uvx remember documents search --doc-id DOC_ID --json
