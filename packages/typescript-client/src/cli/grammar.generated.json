@@ -1080,7 +1080,7 @@
       ]
     },
     "billing": {
-      "summary": "read remember.dev billing records",
+      "summary": "manage remember.dev billing",
       "actions": [
         {"name": "help", "flags": ["-h", "--help"], "mode": "help", "help": "show this help message and exit"},
         {"name": "json", "flags": ["--json"], "mode": "constant", "constant": true, "help": "emit machine-readable results and errors"}
@@ -1096,6 +1096,14 @@
         },
         "auto-top-up": {
           "summary": "show auto top-up settings",
+          "actions": [
+            {"name": "help", "flags": ["-h", "--help"], "mode": "help", "help": "show this help message and exit"},
+            {"name": "api_key", "flags": ["--api-key"], "mode": "value", "help": "signed account key (overrides REMEMBER_API_KEY and stored key)"},
+            {"name": "json", "flags": ["--json"], "mode": "constant", "constant": true, "help": "emit machine-readable results and errors"}
+          ]
+        },
+        "portal": {
+          "summary": "create a short-lived Stripe billing portal URL",
           "actions": [
             {"name": "help", "flags": ["-h", "--help"], "mode": "help", "help": "show this help message and exit"},
             {"name": "api_key", "flags": ["--api-key"], "mode": "value", "help": "signed account key (overrides REMEMBER_API_KEY and stored key)"},

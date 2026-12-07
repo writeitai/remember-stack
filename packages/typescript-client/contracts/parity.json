@@ -22,6 +22,11 @@
         "property": false,
         "returns": "AccountTypes.ProcessingQuote"
       },
+      "create_billing_portal_session": {
+        "arguments": "self",
+        "property": false,
+        "returns": "AccountTypes.BillingPortalSession"
+      },
       "create_key": {
         "arguments": "self, *, name: str, projects: Sequence[str] | Literal['org:*'] | None=None, permissions: Sequence[str] | None=None, default_project_id: str | None=None, lifetime_days: int | None=None",
         "property": false,

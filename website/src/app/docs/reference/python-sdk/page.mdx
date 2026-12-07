@@ -289,6 +289,7 @@ your key and return the issuer's JSON fields. [Account API](/docs/reference/clou
 | `revoke_key(key_id=…)` | Metadata for the revoked key. Its descendants are revoked too. |
 | `revoke_self()` | Revokes the presenting key and its descendants. Returns `None` on success. |
 | `get_organisation()` | Organisation ID, slug, name and kind. |
+| `create_billing_portal_session()` | Create a short-lived Stripe Customer Portal URL with an owner key that has `account:manage`. |
 | `get_billing_status()` | Credit balance, billing state, currency and monthly cap. |
 | `get_auto_top_up()` | Auto top-up settings and payment method availability. |
 | `list_credit_grants()` | Credit grants and their status. |

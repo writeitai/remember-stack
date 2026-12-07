@@ -337,6 +337,7 @@ The results use the account API's snake_case JSON fields.
 | `revokeKey({ keyId })` | Metadata for the revoked key. Its descendants are revoked too. |
 | `revokeSelf()` | Revokes the presenting key and its descendants. Resolves to `undefined`. |
 | `getOrganisation()` | Organisation ID, slug, name and kind. |
+| `createBillingPortalSession()` | Create a short-lived Stripe Customer Portal URL with an owner key that has `account:manage`. |
 | `getBillingStatus()` | Credit balance, billing state, currency and monthly cap. |
 | `getAutoTopUp()` | Auto top-up settings and payment method availability. |
 | `listCreditGrants()` | Credit grants and their status. |

@@ -678,6 +678,8 @@ def _read_billing(account: AccountApi, args: argparse.Namespace) -> object:
     match args.billing_command:
         case "status":
             return account.get_billing_status()
+        case "portal":
+            return account.create_billing_portal_session()
         case "auto-top-up":
             return account.get_auto_top_up()
         case "grants":
@@ -1942,11 +1944,12 @@ def _add_account_commands(commands: argparse._SubParsersAction) -> None:
     commands.add_parser(
         "organisation", parents=parents, help="show the key's remember.dev organisation"
     )
-    billing = commands.add_parser("billing", help="read remember.dev billing records")
+    billing = commands.add_parser("billing", help="manage remember.dev billing")
     billing_commands = billing.add_subparsers(dest="billing_command", required=True)
     for name, help_text in (
         ("status", "show balance and billing state"),
         ("auto-top-up", "show auto top-up settings"),
+        ("portal", "create a short-lived Stripe billing portal URL"),
         ("grants", "list credit grants"),
         ("statements", "list published statements"),
     ):
