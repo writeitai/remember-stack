@@ -24,6 +24,31 @@ release. What it serves is on
 
 </Cloud>
 
+## 0.22.24 (December 2026)
+
+**Conservative recognition (D167).** The resolver now creates a new entity
+unless the evidence for an existing one is strong: a reference with only a
+name always starts a new entity, and one model decision picks among the
+candidates, a new entity or "unsure". Identity convergence merges the
+duplicates this leaves. `setup` switches the deployment to document bindings
+`document-t0-v2`; you cannot roll back to an earlier release afterwards. See
+[Upgrades](/docs/self-hosting/upgrades#conservative-recognition).
+
+**Automatic identity merges are on by default (D166).**
+`REMEMBERSTACK_IDENTITY_AUTO_MERGE_ENABLED`,
+`REMEMBERSTACK_IDENTITY_ASK_BOTH_ORDERS` and
+`REMEMBERSTACK_IDENTITY_MERGE_THRESHOLD` default to `true`, `true` and
+`0.80`. A deployment that does not set them asks each nominated pair again
+once, in both record orders, and merges the pairs judged the same. Set
+`REMEMBERSTACK_IDENTITY_AUTO_MERGE_ENABLED=false` before upgrading to keep
+the dry run. See
+[Upgrades](/docs/self-hosting/upgrades#automatic-identity-merges-on-by-default).
+
+**Chunk embedding requests are capped by tokens.** Every chunk embedding
+request is bounded by `REMEMBERSTACK_E1_EMBED_REQUEST_TOKENS` (default
+16,384) as well as by chunk count, so a provider's request-size or rate limit
+no longer fails large batches.
+
 ## 0.22.23 (December 2026)
 
 <Cloud>
