@@ -35,9 +35,9 @@ from rememberstack.core.extraction_eligibility import block_eligibility
 from rememberstack.core.extraction_eligibility import (
     EXTRACTION_ELIGIBILITY_POLICY_VERSION,
 )
+from rememberstack.core.hosted_embedding_ceiling import embedding_request_batches
 from rememberstack.core.hosted_embedding_ceiling import HOSTED_EMBEDDING_BINDING
 from rememberstack.core.hosted_embedding_ceiling import hosted_embedding_fits
-from rememberstack.core.hosted_embedding_ceiling import hosted_request_batches
 from rememberstack.core.oversized_chunks import split_oversized_chunks
 from rememberstack.core.source_origins import origin_input_hash
 from rememberstack.core.source_origins import SOURCE_ORIGINS_VERSION
@@ -115,6 +115,12 @@ document names it (the gate records the inserted name's span)."""
 _EMBED_BATCH_SIZE: Final = 64
 """Default provider batch size for chunk embeddings (capability starting point)."""
 
+_EMBED_REQUEST_TOKENS: Final = 16_384
+"""Default total-token budget of one chunk embedding request (D162 amendment).
+
+OpenRouter embedding hosts refuse a whole request above a total token size with
+HTTP 429, which the worker cannot tell from throttling."""
+
 
 class E1Settings(BaseSettings):
     """The E1 batching configuration (D61/D63/D80).
@@ -126,6 +132,7 @@ class E1Settings(BaseSettings):
     model_config = SettingsConfigDict(env_prefix="REMEMBERSTACK_E1_")
 
     embed_batch_size: int = Field(default=_EMBED_BATCH_SIZE, ge=1, le=512)
+    embed_request_tokens: int = Field(default=_EMBED_REQUEST_TOKENS, ge=1)
 
 
 class ChunkHandler:
@@ -507,19 +514,13 @@ class EmbedChunksHandler:
             pair for pair in need_embed if pair[0].chunk_id not in pg_complete
         )
         poison_skips: list[tuple[ChunkForEmbedding, EmbeddingInputRender]] = []
-        if self._hosted_embedding:
-            # The hosted endpoint also caps a request's total tokens.
-            provider_batches = hosted_request_batches(
-                need_embed,
-                max_items=self._settings.embed_batch_size,
-                text=lambda pair: pair[1].embedding_text,
-            )
-        else:
-            size = self._settings.embed_batch_size
-            provider_batches = [
-                need_embed[start : start + size]
-                for start in range(0, len(need_embed), size)
-            ]
+        # Providers also cap a request's total tokens, so bound both.
+        provider_batches = embedding_request_batches(
+            need_embed,
+            max_items=self._settings.embed_batch_size,
+            max_tokens=self._settings.embed_request_tokens,
+            text=lambda pair: pair[1].embedding_text,
+        )
         for batch in provider_batches:
             self._embed_batch_with_poison_split(
                 work=work,

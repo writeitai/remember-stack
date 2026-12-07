@@ -79,6 +79,7 @@ _CLOCK = dict(
     claim_extraction_decisions="decided_at",
 )
 _MODEL = "qwen/qwen3-embedding-8b"
+_UNBOUNDED_TOKENS = 1 << 62
 
 
 def _rows(engine: Engine, statement: str, **params: object) -> list[dict[str, Any]]:
@@ -457,7 +458,10 @@ def replay(
         catalog=chunks,
         model_provider=provider,
         chunk_index=PostgresP1Index(engine=candidate, embedding_model=args.model),
-        settings=E1Settings(embed_batch_size=args.batch_size),
+        # Frozen tapes predate the request token budget: count-only batches.
+        settings=E1Settings(
+            embed_batch_size=args.batch_size, embed_request_tokens=_UNBOUNDED_TOKENS
+        ),
         embedding_model=args.model,
     )
     extract = ExtractClaimsHandler(

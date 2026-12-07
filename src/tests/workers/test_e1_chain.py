@@ -32,9 +32,6 @@ from rememberstack.core import ConversionRouter
 from rememberstack.core import MarkdownPassthroughConverter
 from rememberstack.core.embedding_input_policy import embedding_text_hash
 from rememberstack.core.hosted_embedding_ceiling import HOSTED_EMBEDDING_BINDING
-from rememberstack.core.hosted_embedding_ceiling import (
-    HOSTED_EMBEDDING_REQUEST_TOKEN_BUDGET,
-)
 from rememberstack.core.hosted_embedding_ceiling import hosted_embedding_tokens
 from rememberstack.model import DeploymentBootstrapInput
 from rememberstack.model import DocumentUpload
@@ -405,7 +402,9 @@ def _saved_grid(rig: _E1Rig, body: str):
     return ingested
 
 
-def _hosted_worker(rig: _E1Rig) -> Worker:
+def _hosted_worker(
+    rig: _E1Rig, *, hosted: bool = True, settings: E1Settings | None = None
+) -> Worker:
     artifacts = rig.artifact_store
     registry = HandlerRegistry()
     registry.register(
@@ -416,9 +415,9 @@ def _hosted_worker(rig: _E1Rig) -> Worker:
             model_provider=rig.provider,
             chunk_index=rig.chunk_index,
             params=_PARAMS,
-            settings=E1Settings(),
+            settings=settings or E1Settings(),
             embedding_model=P1Settings().embedding_model,
-            hosted_embedding=True,
+            hosted_embedding=hosted,
         ),
     )
     return Worker(ledger=rig.worker._ledger, registry=registry)
@@ -498,28 +497,116 @@ def test_d162_above_ceiling_saved_grid_hits_typed_dead_letter(rig: _E1Rig) -> No
         )
 
 
-def test_d162_hosted_requests_stay_within_the_request_token_budget(
-    rig: _E1Rig, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """A document whose chunks exceed the budget in total is sent in several requests."""
-    from rememberstack.model import EmbeddingRequest
-
+def _large_chunks(rig: _E1Rig) -> None:
+    """Save a grid of 40 one-paragraph chunks of a few thousand tokens each."""
     paragraphs = (
         " ".join(f"w{p}x{w}z{p * w % 97}" for w in range(400)) for p in range(40)
     )
     _saved_grid(rig, "\n\n".join(paragraphs))
+
+
+@pytest.mark.parametrize("hosted", (True, False), ids=("hosted", "self-host"))
+def test_d162_requests_stay_within_the_request_token_budget(
+    rig: _E1Rig, monkeypatch: pytest.MonkeyPatch, hosted: bool
+) -> None:
+    """A document whose chunks exceed the budget in total is sent in several requests."""
+    from rememberstack.model import EmbeddingRequest
+
+    _large_chunks(rig)
     original = rig.provider.embed
     request_tokens: list[int] = []
 
     def record(*, request: EmbeddingRequest):
+        assert request.hosted_passage is hosted
         request_tokens.append(sum(hosted_embedding_tokens(t) for t in request.texts))
         return original(request=request)
 
     monkeypatch.setattr(rig.provider, "embed", record)
-    assert _run_hosted(_hosted_worker(rig)) is RunResultOutcome.SUCCEEDED
-    assert sum(request_tokens) > HOSTED_EMBEDDING_REQUEST_TOKEN_BUDGET
+    budget = E1Settings().embed_request_tokens
+    assert _run_hosted(_hosted_worker(rig, hosted=hosted)) is RunResultOutcome.SUCCEEDED
+    assert sum(request_tokens) > budget
     assert len(request_tokens) > 1
-    assert max(request_tokens) <= HOSTED_EMBEDDING_REQUEST_TOKEN_BUDGET
+    assert max(request_tokens) <= budget
+
+
+def test_self_host_oversized_request_no_longer_dead_letters(
+    rig: _E1Rig, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Plain ``nebius`` routing refuses a request above ~20k tokens with HTTP 429.
+
+    Count-only batches of 64 chunks hit that refusal on every attempt and the
+    worker reads it as an outage. Token-bounded requests embed every chunk.
+    """
+    _large_chunks(rig)
+    adapter = OpenRouterModelProvider(
+        settings=OpenRouterSettings(api_key="offline", embedding_provider="nebius")
+    )
+    assert not adapter.uses_hosted_embedding_ceiling(model=P1Settings().embedding_model)
+    monkeypatch.setattr(openrouter.time, "sleep", lambda _: None)
+    request_tokens: list[int] = []
+
+    def reply(request: httpx.Request) -> httpx.Response:
+        payload = json.loads(request.content)
+        tokens = sum(hosted_embedding_tokens(t) for t in payload["input"])
+        request_tokens.append(tokens)
+        if tokens > 20_000:
+            return httpx.Response(
+                429, json={"error": {"code": 429, "message": "Provider returned error"}}
+            )
+        return httpx.Response(
+            200,
+            json={
+                "model": payload["model"],
+                "data": [
+                    {"index": index, "embedding": [1.0] * payload["dimensions"]}
+                    for index, _ in enumerate(payload["input"])
+                ],
+                "usage": {"prompt_tokens": tokens, "total_tokens": tokens, "cost": 0},
+            },
+        )
+
+    adapter._client.close()
+    with httpx.Client(
+        base_url="https://openrouter.ai/api/v1", transport=httpx.MockTransport(reply)
+    ) as client:
+        adapter._client = client
+        monkeypatch.setattr(rig.provider, "embed", adapter.embed)
+        unbounded = E1Settings(embed_request_tokens=10**9)
+        assert (
+            _run_hosted(_hosted_worker(rig, hosted=False, settings=unbounded))
+            is RunResultOutcome.RETRY_SCHEDULED
+        )
+        assert min(request_tokens) > 20_000
+        with rig.engine.begin() as connection:
+            connection.execute(
+                text(
+                    "UPDATE processing_state SET not_before=now() WHERE stage='embed_chunk'"
+                )
+            )
+        request_tokens.clear()
+        assert (
+            _run_hosted(_hosted_worker(rig, hosted=False)) is RunResultOutcome.SUCCEEDED
+        )
+
+    assert len(request_tokens) > 1
+    assert max(request_tokens) <= E1Settings().embed_request_tokens
+    with rig.engine.connect() as connection:
+        assert connection.execute(
+            text(
+                "SELECT status::text, attempts FROM processing_state"
+                " WHERE stage='embed_chunk'"
+            )
+        ).one() == ("succeeded", 2)
+        assert (
+            connection.execute(
+                text("SELECT count(*) FROM chunks WHERE embedding_ref LIKE 'skip:%'")
+            ).scalar_one()
+            == 0
+        )
+        assert (
+            connection.execute(text("SELECT count(*) FROM chunk_search")).scalar_one()
+            == connection.execute(text("SELECT count(*) FROM chunks")).scalar_one()
+        )
 
 
 def test_d162_isolates_input_rejection_and_keeps_committed_batch(

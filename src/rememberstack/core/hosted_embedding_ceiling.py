@@ -19,14 +19,6 @@ HOSTED_EMBEDDING_BINDING: Final = (
     "allow_fallbacks=false zdr=true data_collection=deny"
 )
 HOSTED_EMBEDDING_TOKEN_CEILING: Final = 16_384
-# The endpoint also rejects a whole request above a total token size with a
-# non-retryable HTTP 429. Live probe on 2026-11-28 through this binding: 64
-# inputs totalling 49,137 tokens and 4 inputs totalling 45,919 tokens were
-# accepted; 6 inputs of ~11.5k tokens (~69k total) were rejected on every try.
-# Keep each request at or below this budget. It is at least the per-input
-# ceiling, so every fitting input can always be sent on its own.
-HOSTED_EMBEDDING_REQUEST_TOKEN_BUDGET: Final = 32_768
-
 # Qwen/Qwen3-Embedding-8B at 1d8ad4ca9b3dd8059ad90a75d4983776a23d44af.
 # The upstream post-processor appends the model's <|endoftext|> token.
 _TOKENIZER_SHA256: Final = (
@@ -48,25 +40,22 @@ def hosted_embedding_tokens(text: str) -> int:
     return len(_tokenizer().encode(text, add_special_tokens=True).ids)
 
 
-def hosted_request_batches[T](
-    items: Sequence[T], *, max_items: int, text: Callable[[T], str]
+def embedding_request_batches[T](
+    items: Sequence[T], *, max_items: int, max_tokens: int, text: Callable[[T], str]
 ) -> list[tuple[T, ...]]:
     """Split ``items`` in order into requests within the item and token budgets.
 
-    Each request holds at most ``max_items`` inputs and at most
-    ``HOSTED_EMBEDDING_REQUEST_TOKEN_BUDGET`` tokens in total. A single input
-    always forms a request of its own, so every input that fits the per-input
-    ceiling is sent.
+    Each request holds at most ``max_items`` inputs and at most ``max_tokens``
+    tokens in total, counted with the pinned Qwen3 tokenizer (exact for the
+    default embedding model, an estimate for others). An input over the token
+    budget forms a request of its own, so every input is still sent.
     """
     batches: list[tuple[T, ...]] = []
     current: list[T] = []
     used = 0
     for item in items:
         tokens = hosted_embedding_tokens(text(item))
-        if current and (
-            len(current) >= max_items
-            or used + tokens > HOSTED_EMBEDDING_REQUEST_TOKEN_BUDGET
-        ):
+        if current and (len(current) >= max_items or used + tokens > max_tokens):
             batches.append(tuple(current))
             current, used = [], 0
         current.append(item)

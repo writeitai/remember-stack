@@ -25,9 +25,18 @@ total token size with a non-retryable HTTP 429. In a live probe, 64 inputs total
 accepted and six inputs totalling about 69k tokens were rejected on every attempt. On the hosted binding,
 EMBED_CHUNK therefore splits its ordered provider requests so that each holds at most
 `embed_batch_size` inputs and at most **32,768 tokens** in total, counted with the same pinned
-tokenizer. This is a second code constant. It is at least the per-input ceiling, so every fitting input
-can be sent on its own. Batching changes only which inputs share a request, never an input's text,
-vector or identity. Other bindings keep count-only batches.
+tokenizer. Batching changes only which inputs share a request, never an input's text, vector or
+identity.
+
+**Request budget on every binding (amendment, 2026-12-07).** A self-host deployment that routes the same
+model to plain `nebius` was refused with HTTP 429 above about 20k tokens per request. Count-only batches
+of 64 chunks crossed that line, and the worker read the refusal as an outage, so the items backed off and
+dead-lettered. The 429 cannot be told apart from throttling, so the worker does not split on it. Instead,
+EMBED_CHUNK bounds every provider request, on every binding, by `embed_batch_size` inputs and by
+`REMEMBERSTACK_E1_EMBED_REQUEST_TOKENS` tokens in total (default **16,384**), counted with the pinned
+tokenizer. The count is exact for the default model and an estimate for others. An input above the budget
+is sent on its own. The hosted binding uses the same budget, which is the per-input ceiling, so it
+replaces the 32,768-token constant above.
 
 ## 2. Split only failing candidates
 
