@@ -24,6 +24,11 @@ and [superseded protocol history](../analysis/locomo-protocol-history-through-v3
 > name; the protocol name is unchanged, and the identity snapshot and the
 > pass criteria gain the per-document check
 > ([§8.2](#82-d167-recognition-qualification)).
+>
+> **Amended by D172 (2026-12-08).** Full-v49's identity environment also pins
+> `REMEMBERSTACK_IDENTITY_SAME_NAME_MERGE_THRESHOLD=0.6`, the merge bar for two
+> entities with the same name; the protocol name is unchanged
+> ([§5.1](#51-identity-settlement-d166), [§8.2](#82-d167-recognition-qualification)).
 
 ## 1. Acceptance boundary
 
@@ -496,9 +501,10 @@ change which entity `resolve_entity` and the graph return, so answers must not s
 while it is still working. The protocol therefore:
 
 1. pins `REMEMBERSTACK_IDENTITY_AUTO_MERGE_ENABLED=true` (the engine default, pinned
-   explicitly), the thresholds the D166 flip ships (chosen by the owner from the
-   latest passing calibration record, never below its passing cutoff; D166 design
-   §11 item 5) and the `ask_both_orders` value it ships in **one identity environment
+   explicitly), the thresholds the engine ships — `merge_threshold` and
+   `different_threshold` from the D166 flip and D172's `same_name_merge_threshold`,
+   each chosen by the owner and never below the latest passing calibration record's
+   cutoff (D166 design §11 item 5) — and the `ask_both_orders` value it ships in **one identity environment
    shared by setup, the workers and the settle command**, so all three compute the same
    convergence generation (a mismatch would make the workers and the settle command
    yield, D166 design §4.1), and requires the identity bindings (configured Jev
@@ -910,6 +916,21 @@ Full-v49 result is reported, its `resolver_version`, which the run's recorded
 execution profile holds, is stated beside the protocol name and fingerprint.
 The rule above applies again from here: any later change to these values is a
 new protocol identity.
+
+**A second correction inside Full-v49 (D172).** The same first ingestion showed
+that D166's job, as Full-v49 pinned it, could not join the entities D167 splits:
+1 % of the `same` verdicts between two entities of one name reached the single merge
+bar, and the hub guard refused every pair that did
+([analysis](../analysis/same_name_merge_bar.md)). D172 gives same-name pairs their
+own bar, and the identity environment of §5.1 gains
+`REMEMBERSTACK_IDENTITY_SAME_NAME_MERGE_THRESHOLD=0.6`, again without a new protocol
+name and for the same reason: no Full-v49 result is published. Nothing can be
+confused by that either: `run.json` fingerprints the repository revision, readiness
+must report exactly the pinned identity bindings, which now include the new value, and
+`settle` accepts a report only under the pinned convergence generation, which contains
+it and the new `IDENTITY_CONVERGENCE_VERSION`. A run prepared on the earlier pins can
+therefore not be resumed, become ready or be settled on these. From here a change to
+an identity pin is a new protocol identity as well.
 
 **Models and depths.** Ingestion uses the protocol's ingestion bindings
 unchanged except recognition: T4 uses the pinned Jev release instead of the

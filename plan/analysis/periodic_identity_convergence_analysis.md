@@ -7,6 +7,11 @@ Non-binding. The binding contract is
 fact consolidation (§6's consolidation costs, §9's consolidation bullet, §11), principal
 attribution, the merge-order sequence and `keep_apart`'s automatic reversal (parts of
 §12). Those passages are kept as the record of what was weighed; the design is binding.
+**Note, 2026-12-08:** D172 superseded three things this analysis assumes: one merge
+bar for every pair, a hub guard that also refuses two entities with the same name, and
+asking both record orders for every pair. The first evaluation on real data showed all
+three keep the job from joining the duplicates D167 creates; evidence and the current
+rules are in the [same-name merge bar analysis](same_name_merge_bar.md).
 **Scope:** post-hoc identity convergence only ("are these two existing entities one
 referent?"). Recognition — how a new mention is attached to an entity by the
 T0–T4 cascade in [`spine/resolver.py`](../../src/rememberstack/spine/resolver.py) — is

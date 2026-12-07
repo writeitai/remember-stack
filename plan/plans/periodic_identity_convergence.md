@@ -263,6 +263,52 @@ unmerges and decides merges must be reachable before it is the default.
   result and the settlement report, including whether duplicate or stale facts on
   merged survivors cost answers (the consolidation trigger, design §14).
 
+## 8. Same-name merge bar, hub-guard exemption and one-order refusal (D172)
+
+**Delivery state:** not started.
+[D172](../../decisions.md#d172-same-name-pairs-their-own-merge-bar-no-hub-guard-one-order-to-refuse);
+[analysis](../analysis/same_name_merge_bar.md); design §2 (same-name pair, merge bar),
+§7.2, §8.1, §8.2 rules 3 to 5, §8.3, §10, §11, §13 and §15.
+
+The 2026-12-07 evaluation of release 0.22.24 showed the job leaving most of the
+duplicates D167 creates in place: on LoCoMo `conv-42` 1 % of same-name `same` verdicts
+reached the 0.80 bar and the hub guard refused every one that did, and on a real
+document store identity checks became the largest group of provider calls, most of
+them second calls for pairs the first answer had already ruled out. One pull request,
+with no paid run and no migration:
+
+- **Setting.** `IdentityConvergenceSettings.same_name_merge_threshold`
+  (`REMEMBERSTACK_IDENTITY_SAME_NAME_MERGE_THRESHOLD`, 0.60, in (0, 1]), in
+  `generation()` and `bindings()`. `IDENTITY_CONVERGENCE_VERSION` becomes
+  `identity-convergence-2026.12b`.
+- **Pair kind.** Same-name is equality of the two roots' `entities.normalized_name`.
+  It selects the merge bar wherever an outcome is computed: the apply statement, the
+  merge transaction (from the locked roots), the dry run and the current-guard-refusals
+  query.
+- **Hub guard.** Not evaluated for a same-name pair; the closure guard is unchanged.
+- **Order rule.** With `ask_both_orders`, the reverse order is submitted only after a
+  valid forward `same`; `orders_asked` is written per verdict.
+- **Calibration harness** (`benchmarks/d166_calibration`). It passes each labelled
+  pair's kind, from the first name of each rendered record, and reports same-name and
+  other-name pairs at their own bars, and `different` precision on the forward order.
+  [`benchmarks/d166.md`](../../benchmarks/d166.md) gains the replay of the 2026-12-03
+  answers under these rules.
+- **LoCoMo.** The identity environment and settings of `benchmarks/locomo/protocol.py`
+  pin the new threshold, and the identity report's refusal query binds it
+  ([LoCoMo design §5.1 and §8.2](../designs/locomo_benchmark_design.md#51-identity-settlement-d166)).
+- **Tests.** The design §15 items D172 changed: the unit items for the bar, the pair
+  kind, the order rule and the offline fixture check; PostgreSQL items 5, 8, 12 and 18.
+- **Docs (D66).** The configuration reference (the new setting, `ask_both_orders`,
+  `hub_document_cap`), the entities concept page, the upgrade notes (a free reseed that
+  merges stored verdicts; no pair is asked again) and the changelog.
+
+It changes no CLAUDE.md Rule 4 reuse key: the verdict key, state fingerprint, question
+version and pinned release are unchanged, and nothing is re-extracted or re-embedded
+beyond the survivor refresh every merge already causes.
+
+**After it:** the next evaluation run reports the nomination-yield counts of design
+§11. A cut to nomination, or to the hub guard for other-name pairs, waits for them.
+
 ## Follow-up after the flip: identity question rework and recalibration
 
 **Delivery state:** not started. It is planned for the release after the flip and is
@@ -284,6 +330,7 @@ identity settings, `remember ops converge-identities` and `inspect`, the cost mo
 what auto-merge means; slice 2 the outcome log, guarded merges, the dry run, explicit
 decisions (spine), the setup re-seed, the removed proposals and the settle report's
 `remaining` and `stopped_because`; slice 4 the HTTP, CLI and MCP reference pages; slice
-6 the flip's defaults and auto-merge on. Slice 2's release notes and configuration
+6 the flip's defaults and auto-merge on; slice 8 the same-name merge bar, the hub
+guard's scope and the order rule. Slice 2's release notes and configuration
 docs also declare the build refusal without a routable Jev. Each keeps
 `/docs/project/not-built-yet` truthful.

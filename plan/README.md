@@ -205,6 +205,11 @@ step — start with
 [analysis](analysis/periodic_identity_convergence_analysis.md) and
 [delivery order](plans/periodic_identity_convergence.md). Recognition (the T0–T4
 cascade) is unchanged by it.
+[D172](../decisions.md#d172-same-name-pairs-their-own-merge-bar-no-hub-guard-one-order-to-refuse)
+gives two entities with the same name their own, lower merge bar, exempts them from
+the hub guard, and asks the second record order only after a first `same`; its
+evidence and alternatives are in the
+[same-name merge bar analysis](analysis/same_name_merge_bar.md).
 
 For classifying transient S3/object-store failures without re-enabling automatic
 boto retries (`ObjectStoreUnavailableError`, HTTP 503 with retryable structured
