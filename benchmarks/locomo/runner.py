@@ -691,17 +691,14 @@ def settled_identity_report(*, raw: bytes) -> dict[str, JsonValue]:
     return TypeAdapter(dict[str, JsonValue]).validate_python(report)
 
 
-def require_settled_identity(
-    *, report: Mapping[str, object], generation: str | None
-) -> None:
+def require_settled_identity(*, report: Mapping[str, object], generation: str) -> None:
     """Refuse a settle report that is not settled under the pinned identity.
 
     Settled means ``settled`` true, ``stopped_because`` null and both
     ``remaining`` counts zero, after setup's seed completed (``seeded_at``
     set), under the protocol's identity generation as both the recorded
     target and the command's own, so setup, the workers and the settle
-    command ran in the pinned identity environment. ``generation`` None skips
-    that last check, for a run of a protocol other than the current one.
+    command ran in the pinned identity environment.
     """
     if (
         report.get("settled") is not True
@@ -717,10 +714,10 @@ def require_settled_identity(
     recorded = report.get("generation")
     if not isinstance(recorded, dict):
         raise ExecutionGuardError("the identity settle report has no generation")
-    if generation is not None and (
-        recorded.get("target"),
-        recorded.get("this_process"),
-    ) != (generation, generation):
+    if (recorded.get("target"), recorded.get("this_process")) != (
+        generation,
+        generation,
+    ):
         raise ExecutionGuardError(
             "the identity settle report was not produced under the protocol's"
             " pinned identity generation"
@@ -1770,11 +1767,8 @@ def _validate_state(
         raise BenchmarkRunError(
             "run state settles identity under a protocol without it"
         )
-    pinned = (
-        IDENTITY_SETTINGS.generation()
-        if configuration.protocol_name == PROTOCOL_NAME
-        else None
-    )
+    # Only Full-v48 settles, so every settlement is under its pinned generation.
+    pinned = IDENTITY_SETTINGS.generation()
     for settlement in state.identity_settlements.values():
         try:
             require_settled_identity(report=settlement.report, generation=pinned)

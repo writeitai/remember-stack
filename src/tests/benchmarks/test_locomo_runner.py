@@ -4433,8 +4433,22 @@ def test_settle_is_final_once_the_sample_has_answers(
         raw_client.close()
 
 
+@pytest.mark.parametrize(
+    "updates",
+    [
+        {"remaining": {"unparked": 2, "parked": 0}},
+        {
+            "generation": {
+                "target": "other",
+                "seeded_at": "2026-12-06T10:00:00+00:00",
+                "this_process": "other",
+            }
+        },
+    ],
+    ids=["unsettled", "other-generation"],
+)
 def test_a_stored_unsettled_settlement_is_refused_on_load(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, updates: dict[str, object]
 ) -> None:
     """``state.json`` cannot carry a settlement the settle command would refuse."""
     run_dir, client, raw_client = _ingested_run(
@@ -4444,7 +4458,7 @@ def test_a_stored_unsettled_settlement_is_refused_on_load(
     del client
     path = run_dir / "state.json"
     state = RunState.model_validate_json(path.read_text(encoding="utf-8"))
-    raw = _settle_report(remaining={"unparked": 2, "parked": 0})
+    raw = _settle_report(**updates)
     state.identity_settlements["conv-test"] = IdentitySettlement(
         report=json.loads(raw), report_sha256=hashlib.sha256(raw).hexdigest()
     )
