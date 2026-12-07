@@ -476,7 +476,7 @@ def _normalize_chunk_embed_row(row: dict) -> dict:
 _SELECT_CHUNK_SOURCE = text(
     """
     SELECT r.deployment_id, v.doc_id, r.version_id, r.representation_id,
-           r.markdown_uri, r.blocks_uri, r.conversion_uri, d.title,
+           r.markdown_uri, r.blocks_uri, r.conversion_uri, r.route, d.title,
            -- D134: the name and title recorded for THIS version (a rename
            -- is a new version with a new file name); the lineage title
            -- above keeps its meaning for embeddings and structure.
