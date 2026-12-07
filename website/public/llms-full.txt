@@ -504,8 +504,8 @@ is reachable from this machine only. To open it to others, see
 - **curl**: use curl 7.87 or later for the upload examples.
 
 The current release is
-[v0.22.23](https://github.com/writeitai/remember-stack/releases/tag/v0.22.23)
-([on PyPI](https://pypi.org/project/remember/0.22.23/)).
+[v0.22.24](https://github.com/writeitai/remember-stack/releases/tag/v0.22.24)
+([on PyPI](https://pypi.org/project/remember/0.22.24/)).
 
 ## 3. Point the client at your endpoint
 
@@ -9619,8 +9619,8 @@ Graviton, Ampere) runs them natively, without emulation:
 
 | Image | Used by |
 |---|---|
-| `ghcr.io/writeitai/remember-stack:0.22.23` | The API, the workers and `setup` |
-| `ghcr.io/writeitai/remember-stack-postgres:18-0.22.23` | PostgreSQL |
+| `ghcr.io/writeitai/remember-stack:0.22.24` | The API, the workers and `setup` |
+| `ghcr.io/writeitai/remember-stack-postgres:18-0.22.24` | PostgreSQL |
 
 Compose pulls both from GitHub Container Registry. It builds an image from
 source (`Dockerfile` or `Dockerfile.postgres`) only when the pull fails, or
@@ -9817,7 +9817,7 @@ that ship in the repository. Check [Requirements](https://remember.dev/docs/self
 ```bash
 git clone https://github.com/writeitai/remember-stack.git
 cd remember-stack
-git checkout v0.22.23
+git checkout v0.22.24
 cp .env.example .env
 printf 'REMEMBERSTACK_POSTGRES_PASSWORD=%s\nREMEMBERSTACK_MINIO_ACCESS_KEY=%s\nREMEMBERSTACK_MINIO_SECRET_KEY=%s\nREMEMBERSTACK_SELFHOST_DEPLOYMENT_ID=%s\n' \
   "$(openssl rand -hex 32)" "$(openssl rand -hex 12)" "$(openssl rand -hex 32)" \
@@ -9829,7 +9829,7 @@ credentials and the deployment id (a random UUID); `.env.example` ships
 none of them, and Compose refuses to start without them.
 
 Checking out a release tag keeps `compose.yaml` in step with the image tag
-it names (`ghcr.io/writeitai/remember-stack:0.22.23`). Each GitHub release
+it names (`ghcr.io/writeitai/remember-stack:0.22.24`). Each GitHub release
 also attaches `compose.yaml` and `.env.example`. GitHub renames the second
 one on download, so it appears as `default.env.example`.
 
@@ -12902,9 +12902,7 @@ documents again. Keep your source files for this reason. See
     slug and name as they are.
 
 4. **Stop the old processes**, so no old worker runs against a database
-   that is being migrated. When moving to conservative recognition, first
-   follow the [recognition cutover](#conservative-recognition-cutover).
-   When moving to blockizer `07c`, follow the
+   that is being migrated. When moving to blockizer `07c`, follow the
    [blockizer cutover](#blockizer-07c-cutover). When enabling
    hosted chunk splitting, also follow the
    [splitting cutover](#hosted-chunk-splitting-cutover).
@@ -13039,81 +13037,16 @@ from both sides stay visible under the survivor. To keep the dry run, set
 `REMEMBERSTACK_IDENTITY_AUTO_MERGE_ENABLED=false` before the upgrade. See
 [merges and reversibility](https://remember.dev/docs/concepts/entities#merges-and-reversibility).
 
-### Conservative recognition cutover
+### Conservative recognition
 
 The release that brings conservative recognition (resolver
-`resolver-2026.12a`, document bindings `document-t0-v2`) cannot run beside
-the previous release, and you cannot roll back to the previous release
-afterwards. It identifies each name it recognizes in a way the previous release
-did not, so it cannot find a recognition the previous release made halfway
-through a claim, and would recognize that name again, possibly as a second
-entity. Let the previous release finish all its work first:
-
-1. **Stop every producer.** Stop the API (`docker compose stop api`), run
-   no ingestion or lifecycle command (archive, unarchive, version removal,
-   forget), and start no reconciliation or identity convergence run.
-2. **Drain the work.** Keep the previous release's workers running until
-   this query returns no `pending`, `running` or `failed` row (`failed` is
-   an item waiting to retry):
-
-    ```bash
-    docker compose exec -T postgres sh -c 'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB"' <<'SQL'
-    SELECT stage, status, count(*) FROM processing_state
-    WHERE status IN ('pending', 'running', 'failed', 'dead_letter')
-      AND NOT (stage = 'reconcile_corpus' AND status = 'pending')
-      AND NOT (stage = 'convert' AND status = 'pending'
-               AND defer_reason::text = 'no_route')
-    GROUP BY stage, status ORDER BY stage, status;
-    SQL
-    ```
-
-    The query leaves out two kinds of waiting work that takes no part in
-    recognition and that the new release runs:
-
-    - the pending corpus verification: each verification books the next one
-      before it finishes, so one is always waiting;
-    - a conversion of a format this deployment has no converter for: it
-      waits, unconverted, until a converter is registered, so no worker takes
-      it and draining cannot finish it.
-
-3. **Replay every dead-lettered `normalize_relations` item.** List them all
-   (the `ops inspect` report shows only a sample):
-
-    ```bash
-    docker compose exec -T postgres sh -c 'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB"' <<'SQL'
-    SELECT processing_id, attempts, last_error FROM processing_state
-    WHERE stage = 'normalize_relations' AND status = 'dead_letter';
-    SQL
-    ```
-
-    Replay each one in a worker container, then drain again as in step 2:
-
-    ```bash
-    DEPLOYMENT_ID=$(grep '^REMEMBERSTACK_SELFHOST_DEPLOYMENT_ID=' .env | cut -d= -f2)
-    docker compose exec -T worker-llm \
-      remember ops replay PROCESSING_ID --deployment "$DEPLOYMENT_ID"
-    ```
-
-    Fix the cause of an item that dead-letters again and replay it. Do not
-    continue while any `normalize_relations` item is dead-lettered.
-4. **Stop the previous release's workers and check once more**, with
-   PostgreSQL still running:
-
-    ```bash
-    docker compose stop worker-convert worker-llm
-    ```
-
-    Run the query of step 2 again. No `normalize_relations` row may be left
-    `pending`, `running`, `failed` or `dead_letter`; if one is, start the
-    workers again and go back to step 2. Then go on with step 4 of the
-    upgrade.
-
-The new release's `setup` then carries the reviewer-confirmed bindings over
-and switches the deployment to `document-t0-v2`. If that fails, `setup` logs
-`document_binding_rebuild_failed` and exits with an error, so the new
-workers do not start: without the switch, each repeat of a new name in a
-document would create another entity. Fix the cause and run
-`docker compose up -d --wait` again; `setup` resumes where it stopped.
+`resolver-2026.12a`, document bindings `document-t0-v2`) needs no extra
+step. Stop the old processes as in step 4 and upgrade as usual. `setup`
+carries the reviewer-confirmed bindings over and switches the deployment to
+`document-t0-v2` before any worker starts. If that fails, `setup` logs
+`document_binding_rebuild_failed` and exits with an error; fix the cause and
+run `docker compose up -d --wait` again, and `setup` resumes where it stopped.
+You cannot roll back to the previous release afterwards.
 
 Conservative recognition leaves duplicates for identity convergence to merge.
 With `REMEMBERSTACK_IDENTITY_AUTO_MERGE_ENABLED=false` they stay separate
@@ -13498,7 +13431,7 @@ space, `memory_v1`, a fixed set of prepared, read-only views and functions.
 The engine validates every statement against the query space before running it.
 
 The machine-readable schema is attached to every GitHub release:
-[openapi.json](https://github.com/writeitai/remember-stack/releases/download/v0.22.23/openapi.json).
+[openapi.json](https://github.com/writeitai/remember-stack/releases/download/v0.22.24/openapi.json).
 
 ## Base URL
 
@@ -24221,7 +24154,7 @@ agents.
   before publication, use the [SDK tarball instructions](https://remember.dev/docs/reference/typescript-sdk#build-and-install)
   and run `npx @rememberdev/client --help` in the project where you installed it.
 - **Python 3.12 or later.** Run `uvx remember --help` to use the published
-  `remember` CLI (v0.22.23). To keep a `remember` executable on PATH, use
+  `remember` CLI (v0.22.24). To keep a `remember` executable on PATH, use
   `uv tool install remember` or `pip install remember`.
 
 The examples use the executable name `remember`. Substitute
@@ -27286,6 +27219,36 @@ published as `rememberstack`.
 
 The engine is pre-1.0. A minor version can change the API; changes that
 need action from you are marked **Action needed**.
+
+## 0.22.24 (December 2026)
+
+**Conservative recognition (D167).** The resolver now creates a new entity
+unless the evidence for an existing one is strong. A name repeated in the same
+document keeps its entity. Otherwise, when no candidate has profile evidence
+yet, the resolver starts a new entity without a model call; when one does, a
+single model decision picks among the profiled candidates, a new entity or
+"unsure". Identity convergence merges the duplicates this leaves. `setup` switches the deployment to document bindings
+`document-t0-v2`; you cannot roll back to an earlier release afterwards. See
+[Upgrades](https://remember.dev/docs/self-hosting/upgrades#conservative-recognition).
+
+**Automatic identity merges are on by default (D166).**
+`REMEMBERSTACK_IDENTITY_AUTO_MERGE_ENABLED`,
+`REMEMBERSTACK_IDENTITY_ASK_BOTH_ORDERS` and
+`REMEMBERSTACK_IDENTITY_MERGE_THRESHOLD` default to `true`, `true` and
+`0.80`. A deployment that does not set them asks each nominated pair again
+once, in both record orders, and merges the pairs judged the same. Set
+`REMEMBERSTACK_IDENTITY_AUTO_MERGE_ENABLED=false` before upgrading to keep
+the dry run. See
+[Upgrades](https://remember.dev/docs/self-hosting/upgrades#automatic-identity-merges-on-by-default).
+
+**Chunk embedding requests are capped by tokens.** Every chunk embedding
+request is bounded by `REMEMBERSTACK_E1_EMBED_REQUEST_TOKENS` (default
+16,384) as well as by chunk count, so a provider's request-size or rate limit
+no longer fails large batches.
+
+**Native storage capture operators.** The schema head moves to `p9_74_0095`.
+Install the matching guard and catalog helpers and register the regenerated
+capture profile.
 
 ## 0.22.23 (December 2026)
 

@@ -446,44 +446,21 @@ rows or the v1 history that D166 counts.
 `deployments.document_binding_generation` gates the shortcut. New empty
 deployments bootstrap `document-t0-v2`.
 
-**Cutover rule.** D167 reaches an existing deployment by a quiescent cutover,
-not a rolling upgrade; this is a deliberate exception to D160, acceptable
-because the engine is pre-launch with one hosted deployment. Before the
-migration runs, every previous-release process that can write identity state
-is stopped, in this order:
+**Cutover rule.** D167 reaches an existing deployment by a direct switch,
+not a rolling upgrade: the previous release's processes stop, the migration
+and setup run, and D167 processes start. This is a deliberate exception to
+D160, acceptable because the engine is pre-launch and there is no production
+deployment to protect. Nothing is drained or replayed first, and no
+compatibility release or fencing is built. The accepted cost: a claim the
+previous release had partly recognized under random mention ids is recognized
+again by D167, which cannot find the earlier recognition and may mint a second
+entity beside the one a fact application already names; and where a deployment
+tool migrates while previous-release workers still run, what they write during
+the switch can leave a wrong binding. Identity convergence merges the
+duplicates. Rolling back to the previous release after the switch is not
+supported; a defect is fixed forward.
 
-1. Every producer stops: the API is stopped, no CLI ingestion or lifecycle
-   command (archive, unarchive, version removal, forget) is run, and no new
-   reconciliation or convergence run is scheduled.
-2. The previous release's workers keep running until the work ledger
-   (`processing_state`) holds no pending, running or retrying item of any
-   kind, so in-flight extraction finishes and the normalize work it enqueues
-   completes on the previous release too. Two kinds of waiting item are
-   exceptions; neither takes part in recognition, and both carry over to the
-   new release. One is the pending corpus verification (`reconcile_corpus`):
-   each verification books the next cadence slot before it completes, so one
-   is always pending. The other is a conversion parked on a fact rather than
-   a clock (`no_route`: no converter for its format; `admission`: a managed
-   approval not yet given). No worker claims it, so draining cannot finish
-   it, and it has not been converted, let alone recognized.
-3. Every dead-lettered normalize item is replayed on the previous release
-   (the existing dead-letter replay) and drained as in step 2. An item that
-   still fails is repaired at its cause and replayed again; the cutover does
-   not start while a normalize item is dead-lettered. So D167 never resumes a
-   claim that the previous release had partly recognized under random mention
-   ids, which it could not find and would recognize a second time, possibly
-   minting a new entity beside a fact application that already names the old
-   one.
-4. The previous release's processes stop, and `processing_state` is checked
-   once more for pending, running, retrying or dead-lettered normalize items.
-
-Only then do the migration and setup run, and only then do D167 processes
-start. So no previous-release trigger insert, retry or destructive binding
-rebuild can run once the explicit pass has begun, and no compatibility
-release or fencing is needed. Rolling back to the previous release after the
-cutover is not supported; a defect is fixed forward.
-
-Upgrading an existing deployment, inside that cutover:
+Upgrading an existing deployment:
 
 1. The migration first adds the partial index `ix_resdec_explicit ON
    resolution_decisions (deployment_id, decided_at, decision_id) WHERE
