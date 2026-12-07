@@ -151,7 +151,6 @@ export interface PurchaseOptions {
   suggested_credits: Array<number>;
   wallet_minimum_credits: number;
   credits_per_currency_unit?: number;
-  default_save_payment_method?: boolean;
 }
 
 export interface SettlementAdjustment {
