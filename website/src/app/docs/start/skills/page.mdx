@@ -69,14 +69,15 @@ review the charge with a key that has `account:read` and covers the Project.
 uvx remember projects quotes PROJECT_ID --quote-id QUOTE_ID --json
 ```
 
-Ask someone with an `account:manage` key covering the Project to accept
-the reviewed terms using the returned `quote_digest`.
+Use the same Project key to accept the reviewed terms with the returned
+`quote_digest`. Acceptance requires `memory:write`, which is included in
+the default permissions.
 
 ```bash
 uvx remember projects continue-quote PROJECT_ID QUOTE_ID --quote-digest DIGEST --json
 ```
 
-When the quote is funded, resume the readiness checks with your memory key.
+When the quote is funded, resume the readiness checks.
 Run the blocking wait below once `convert` has succeeded and no stage is
 waiting for admission. If `ready` is already `true`, go straight to the
 lookup and query. If the checks stall or report `no_route` or `dead_letter`,

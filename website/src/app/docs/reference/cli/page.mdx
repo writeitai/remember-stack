@@ -1012,9 +1012,10 @@ does not cover the project.
 | `remember projects quotes PROJECT_ID --quote-id QUOTE_ID` | Fetch the frozen terms for the pending quote named by one upload's polling response. |
 | `remember projects continue-quote PROJECT_ID QUOTE_ID --quote-digest DIGEST` | Accept the quoted terms. Processing starts when Credits and caps allow. |
 
-Use `account:read` for `list` and `show`. Writes require an organisation
-owner's key with `account:manage`. The key must cover an existing project
-to change its cap. Pass credit amounts as decimals such as `25.00`.
+Use `account:read` for `list` and `show`. The `create`, `set-cap` and
+`provision` commands require an organisation owner's key with
+`account:manage`. The key must cover an existing project to change its
+cap or request setup. Pass credit amounts as decimals such as `25.00`.
 
 Create returns Project metadata. Fund the organisation's wallet under
 **Billing**, then run `provision` with an owner key that covers the Project.
@@ -1029,7 +1030,7 @@ switches. If a switch blocks the request, the command exits 1 with
 issuer's instruction and Settings URL.
 
 Use a key covering the project with `account:read` to list quotes or
-`account:manage` to continue one. Copy the quote ID and exact digest from
+`memory:write` to continue one. Copy the quote ID and exact digest from
 the list after reviewing the quoted charge. If the result is uncertain, read
 the quote list or retry the same quote ID and digest. An already accepted
 quote returns its current state. A changed, superseded or expired quote

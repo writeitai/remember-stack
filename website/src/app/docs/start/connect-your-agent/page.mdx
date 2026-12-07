@@ -30,16 +30,17 @@ in again replaces that key.
 
 If you already have a project API key or want to give an agent its own key,
 set `REMEMBER_API_KEY` in that agent's environment and run the deployment
-check. Give the key memory read and write permission for the first workflow.
+check. Use the default permissions (`memory:read`, `memory:write` and
+`account:read`) for the first workflow. Both the console's API key form and
+`remember login` offer these permissions by default.
 With a key that covers several projects, use `REMEMBER_PROJECT` in the agent's
 environment or `--project PROJECT` on a command to choose the project.
 Leave `REMEMBER_API_URL` unset so the CLI can find the project's deployment.
 See [API keys and sign-in](/docs/cloud/tokens-and-sign-in).
 
-For the first workflow, use a test Project with Credits available. An
-`account:read` key can inspect processing quotes. Arrange for someone with
-an `account:manage` key covering the Project to accept the quote if the
-upload is waiting for approval.
+For the first workflow, use a test Project with Credits available. The same
+key can review and accept a processing quote if the upload is waiting for
+approval.
 
 </Tab>
 
