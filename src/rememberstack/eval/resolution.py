@@ -1,13 +1,17 @@
-"""The ER golden-set suite (WP-I.3, D22/D95): global P/R over golden pairs.
+"""The ER golden-set suite (WP-I.3, D22/D95/D167): global P/R over golden pairs.
 
-Runs the cascade's decision function over every human-adjudicated pair,
-computes one global precision/recall curve, and retains both blocking-stratum
-and deciding-tier diagnostics. The result is recorded on the
-`resolver_versions` row (the acceptance home) and in `eval_runs`. No threshold
-ships as final without this curve; the floors here are starting points to
-tighten as the golden set grows.
+Runs the cascade's production decision path (``CascadeResolver.judge_pair``)
+over every human-adjudicated pair, computes one global precision/recall curve,
+and retains both blocking-stratum and deciding-tier diagnostics. The result is
+recorded on the `resolver_versions` row (the acceptance home) and in
+`eval_runs`. Precision and the zero-canary rule gate the run; recognition
+recall is reported, not gated (identity design §3.4): a recognition split is
+repaired by identity convergence (D166), and end-to-end recall is gated by the
+LoCoMo qualification. The T4 threshold itself is calibrated separately, from
+the cases that reach T4 only (``benchmarks/d167.md``).
 """
 
+import re
 from typing import Final
 from typing import TypedDict
 from uuid import UUID
@@ -19,14 +23,13 @@ from sqlalchemy import JSON
 from sqlalchemy import text
 from sqlalchemy.engine import Engine
 
+from rememberstack.ports.systemone import jev_served_as_requested
+from rememberstack.ports.systemone import SystemOnePort
 from rememberstack.spine.entity_registry import normalized_lemma
 from rememberstack.spine.resolver import CascadeResolver
 
 PRECISION_FLOOR: Final = 0.90
 """Suite-blocking global precision floor (starting point, D22/D96)."""
-
-RECALL_FLOOR: Final = 0.80
-"""Suite-blocking global recall floor (starting point, D22/D96)."""
 
 _PAIR_NAMESPACE: Final = UUID("601de77a-0000-4000-8000-000000000000")
 
@@ -36,7 +39,11 @@ class ResolutionSuiteRecordError(RuntimeError):
 
 
 class ResolutionCurve(TypedDict):
-    """The single suite-blocking global precision/recall curve."""
+    """The global curve: precision gates the run, recall is only reported.
+
+    ``recall`` is recognition recall, the share of ``match`` labels matched at
+    recognition (identity design §3.4).
+    """
 
     precision: float | None
     recall: float | None
@@ -68,14 +75,18 @@ class ResolutionGateGuards(TypedDict):
     negative_labels_measured: bool
     t0_negative_canary_measured: bool
     t0_false_merge_free: bool
+    numbered_false_merge_free: bool
+    served_as_requested: bool
 
 
 class ResolutionSuiteReport(TypedDict):
     """The complete result of one resolution golden-set run."""
 
+    t4_match_accept: float
     curve: ResolutionCurve
     tier_diagnostics: TierDiagnostics
     gate_guards: ResolutionGateGuards
+    served_models: list[str]
     passed: bool
 
 
@@ -160,6 +171,26 @@ SYNTHETIC_GOLDEN_PAIRS: Final[tuple[dict[str, object], ...]] = (
 )
 
 
+_DIGITS = re.compile(r"\d+")
+
+
+def numbered_variants(*, surface_a: str, surface_b: str) -> bool:
+    """Two names that differ only in their numbers ("decision 12", "decision 13").
+
+    Together with a same-lemma pair this is the hard recognition canary of
+    identity design §8: a match between two numbered variants is a false merge
+    whatever the precision. Decided from the normalized surfaces, never from
+    an annotation.
+    """
+    lemma_a = normalized_lemma(surface=surface_a)
+    lemma_b = normalized_lemma(surface=surface_b)
+    return (
+        lemma_a != lemma_b
+        and _DIGITS.search(lemma_a) is not None
+        and _DIGITS.sub("#", lemma_a) == _DIGITS.sub("#", lemma_b)
+    )
+
+
 def seed_synthetic_golden_pairs(*, engine: Engine, deployment_id: UUID) -> None:
     """Insert or refresh the synthetic starter pairs (stable ids).
 
@@ -186,16 +217,24 @@ def run_resolution_suite(
     *,
     engine: Engine,
     resolver: CascadeResolver,
+    system_one: SystemOnePort,
+    t4_model: str,
+    t4_match_accept: float,
     deployment_id: UUID,
     component_version: str,
 ) -> ResolutionSuiteReport:
     """Judge every golden pair, record curves + the run, return the report.
 
-    Passing means the global curve meets both floors. Diagnostics preserve the
-    expected blocking stratum and actual deciding tier for every outcome, so a
-    T0-reachable same-name pair can still blame a false merge on T3 or T4.
-    The report lands on the resolver_versions row (notes) — the D22 record the
-    exit criterion names — and the run in eval_runs.
+    Each pair takes production's path (blocking, names-only, T3 accept, one
+    Jev T4 call on ``t4_model`` through ``system_one``); a T4 answer matches
+    when it chose the candidate with at least ``t4_match_accept``. Passing
+    means the global precision floor holds, both label classes and a
+    same-lemma negative canary are measured, the canary is never merged, and
+    every T4 answer came from one build of ``t4_model``. Recall is reported, not gated. Diagnostics preserve the expected blocking
+    stratum and actual deciding tier for every outcome, so a T0-reachable
+    same-name pair can still blame a false merge on T3 or T4. The report
+    lands on the resolver_versions row (notes) — the D22 record the exit
+    criterion names — and the run in eval_runs.
     """
     with engine.connect() as connection:
         pairs = (
@@ -205,15 +244,23 @@ def run_resolution_suite(
         )
     global_counts = _empty_counts()
     same_lemma_negative_counts = _empty_counts()
+    numbered_negative_counts = _empty_counts()
+    served_models: set[str] = set()
     by_deciding_tier: dict[str, dict[str, int]] = {}
     by_blocking_tier: dict[str, dict[str, int]] = {}
     for pair in pairs:
-        matched, tier = resolver.judge_pair(
+        judgement = resolver.judge_pair(
             surface_a=pair["surface_a"],
             surface_b=pair["surface_b"],
             context_a=pair["context_a"],
             context_b=pair["context_b"],
+            system_one=system_one,
+            t4_model=t4_model,
         )
+        matched = judgement.matched(t4_match_accept=t4_match_accept)
+        tier = judgement.tier
+        if judgement.served_model is not None:
+            served_models.add(judgement.served_model)
         actual = pair["label"] == "match"
         blocking_tier = str(pair["expected_blocking_tier"] or "unreachable")
         deciding_counts = by_deciding_tier.setdefault(tier, _empty_counts())
@@ -225,6 +272,12 @@ def run_resolution_suite(
         ) == normalized_lemma(surface=str(pair["surface_b"])):
             _record_outcome(
                 counts=same_lemma_negative_counts, matched=matched, actual=actual
+            )
+        if not actual and numbered_variants(
+            surface_a=str(pair["surface_a"]), surface_b=str(pair["surface_b"])
+        ):
+            _record_outcome(
+                counts=numbered_negative_counts, matched=matched, actual=actual
             )
     curve = _curve(counts=global_counts)
     tier_diagnostics: TierDiagnostics = {
@@ -240,19 +293,19 @@ def run_resolution_suite(
     gate_guards = _gate_guards(
         global_counts=global_counts,
         same_lemma_negative_counts=same_lemma_negative_counts,
+        numbered_negative_counts=numbered_negative_counts,
+        served_models=served_models,
+        t4_model=t4_model,
     )
-    # Undefined metrics and absent label classes block the suite. The D95 T0
-    # negative canary is also zero-tolerance: its false merges cannot be
+    # Undefined precision and absent label classes block the suite. The D95
+    # T0 negative canary is also zero-tolerance: its false merges cannot be
     # diluted below the global precision floor by adding easy positives.
+    # Recall is reported only (identity design §3.4).
     passed = (
         bool(pairs)
         and all(gate_guards.values())
-        and (
-            curve["precision"] is not None
-            and curve["recall"] is not None
-            and curve["precision"] >= PRECISION_FLOOR
-            and curve["recall"] >= RECALL_FLOOR
-        )
+        and curve["precision"] is not None
+        and curve["precision"] >= PRECISION_FLOOR
     )
     with engine.begin() as connection:
         connection.execute(
@@ -262,10 +315,12 @@ def run_resolution_suite(
                 "deployment_id": deployment_id,
                 "component_version": component_version,
                 "metrics": {
+                    "t4_match_accept": t4_match_accept,
+                    "served_models": sorted(served_models),
                     "curve": curve,
                     "tier_diagnostics": tier_diagnostics,
                     "gate_guards": gate_guards,
-                    "floors": {"precision": PRECISION_FLOOR, "recall": RECALL_FLOOR},
+                    "floors": {"precision": PRECISION_FLOOR},
                 },
                 "passed": passed,
             },
@@ -276,6 +331,8 @@ def run_resolution_suite(
                 "deployment_id": deployment_id,
                 "resolver_version": component_version,
                 "notes": {
+                    "t4_match_accept": t4_match_accept,
+                    "served_models": sorted(served_models),
                     "curve": curve,
                     "tier_diagnostics": tier_diagnostics,
                     "gate_guards": gate_guards,
@@ -289,9 +346,11 @@ def run_resolution_suite(
                 f"{deployment_id}"
             )
     return {
+        "t4_match_accept": t4_match_accept,
         "curve": curve,
         "tier_diagnostics": tier_diagnostics,
         "gate_guards": gate_guards,
+        "served_models": sorted(served_models),
         "passed": passed,
     }
 
@@ -314,7 +373,7 @@ def _record_outcome(*, counts: dict[str, int], matched: bool, actual: bool) -> N
 
 
 def _curve(*, counts: dict[str, int]) -> ResolutionCurve:
-    """Build the one suite-blocking global precision/recall curve."""
+    """Build the global curve: gating precision and reported recall."""
     return {
         "precision": _ratio(counts["tp"], counts["tp"] + counts["fp"]),
         "recall": _ratio(counts["tp"], counts["tp"] + counts["fn"]),
@@ -335,9 +394,17 @@ def _tier_diagnostic(*, counts: dict[str, int]) -> TierDiagnostic:
 
 
 def _gate_guards(
-    *, global_counts: dict[str, int], same_lemma_negative_counts: dict[str, int]
+    *,
+    global_counts: dict[str, int],
+    same_lemma_negative_counts: dict[str, int],
+    numbered_negative_counts: dict[str, int],
+    served_models: set[str],
+    t4_model: str,
 ) -> ResolutionGateGuards:
-    """Require both label classes and a measured, false-merge-free T0 canary."""
+    """Require both label classes, a measured, false-merge-free T0 canary, no
+    false merge of numbered variants (identity design §8), and every T4 answer
+    from one build of the requested ``t4_model`` (§3.4: the curve belongs to
+    the served model)."""
     return {
         "positive_labels_measured": global_counts["tp"] + global_counts["fn"] > 0,
         "negative_labels_measured": global_counts["tn"] + global_counts["fp"] > 0,
@@ -345,6 +412,12 @@ def _gate_guards(
             same_lemma_negative_counts["tn"] + same_lemma_negative_counts["fp"] > 0
         ),
         "t0_false_merge_free": same_lemma_negative_counts["fp"] == 0,
+        "numbered_false_merge_free": numbered_negative_counts["fp"] == 0,
+        "served_as_requested": len(served_models) <= 1
+        and all(
+            jev_served_as_requested(served_model=served, wire_model=t4_model)
+            for served in served_models
+        ),
     }
 
 

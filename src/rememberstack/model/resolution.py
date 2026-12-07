@@ -41,9 +41,10 @@ class ResolutionThresholds(BaseModel):
     """The global decision bands (starting points to measure, D22/D96).
 
     T3 cosine >= accept may match a sole candidate. Production resolution
-    sends every other score to T4; the reject band remains part of the
-    registry-free golden-pair evaluator so regressions retain deciding-tier
-    attribution. Blocking remains a recall ceiling, never a verdict.
+    and the golden-pair evaluator send every other score to T4 (identity
+    design §3.4): no decision rejects on a low cosine, so ``t3_reject``
+    decides no identity (query-time resolve uses it only as the floor of the
+    candidates it shows). Blocking remains a recall ceiling, never a verdict.
     """
 
     model_config = ConfigDict(frozen=True, extra="forbid")

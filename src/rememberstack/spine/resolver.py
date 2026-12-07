@@ -44,6 +44,7 @@ from rememberstack.ports.cost_meter import CostMeterPort
 from rememberstack.ports.model_provider import ModelProviderPort
 from rememberstack.ports.p1_index import ENTITY_INPUT_POLICY
 from rememberstack.ports.p1_index import P1_VECTOR_DIMENSIONS
+from rememberstack.ports.systemone import SystemOnePort
 from rememberstack.spine.document_bindings import DOCUMENT_BINDING_GENERATION
 from rememberstack.spine.entity_eligibility import surface_appears_in_claim
 from rememberstack.spine.entity_registry import normalized_lemma
@@ -51,6 +52,13 @@ from rememberstack.spine.profile_refresher import load_entity_profile_evidence_m
 from rememberstack.spine.profile_refresher import (
     profile_summary as build_profile_summary,
 )
+from rememberstack.spine.recognition_question import recognition_basis
+from rememberstack.spine.recognition_question import recognition_question
+from rememberstack.spine.recognition_question import recognition_request
+from rememberstack.spine.recognition_question import RecognitionAnswer
+from rememberstack.spine.recognition_question import RecognitionCandidate
+from rememberstack.spine.recognition_question import t3_accepts
+from rememberstack.spine.recognition_question import validate_recognition_answer
 
 
 class ResolverVersionConflictError(Exception):
@@ -183,6 +191,31 @@ class _DecisionOutcome:
     different_entity_ids: tuple[UUID, ...]
     last_adjudication: tuple[str, float, dict[str, object]] | None
     decision_features: dict[str, object]
+
+
+@dataclass(frozen=True)
+class PairJudgement:
+    """How the production cascade decides one golden pair (§3.4).
+
+    ``tier`` is where the decision fell: ``blocking`` (unreachable, two ids),
+    ``names_only`` (no evidence-bearing candidate, a mint with no call),
+    ``T3`` (accepted) or ``T4_small`` (one Jev answer, kept as probabilities).
+    """
+
+    tier: str
+    t3_score: float | None = None
+    answer: RecognitionAnswer | None = None
+    served_model: str | None = None
+
+    def matched(self, *, t4_match_accept: float) -> bool:
+        """Whether production would match: T3 accepted, or a T4 candidate at the bar."""
+        if self.tier == "T3":
+            return True
+        return (
+            self.answer is not None
+            and recognition_basis(answer=self.answer, t4_match_accept=t4_match_accept)
+            == "t4_match"
+        )
 
 
 class CascadeResolver:
@@ -454,92 +487,92 @@ class CascadeResolver:
         surface_b: str,
         context_a: str | None,
         context_b: str | None,
-    ) -> tuple[bool, str]:
-        """The cascade's decision function over one golden pair (D22).
+        system_one: SystemOnePort,
+        t4_model: str,
+    ) -> PairJudgement:
+        """Decide one golden pair the way production ``_decide`` would (§3.4).
 
-        Registry-free: measures whether the tiers would identify the two
-        surfaces. Lemma equality records T0 candidate reachability but is never
-        a verdict. Non-T0 pairs must be reachable through T1/T2 (a pair that
-        blocking cannot reach is a no-match by the recall ceiling). T3 may
-        decide non-identical spellings. Same-lemma pairs exercise T3 only when
-        both sides of the golden pair supply distinguishing context as a
-        stand-in for profile evidence; an empty-profile pair skips unsafe
-        name-only cosine and goes to T4. T3 therefore decides only
-        context-bearing pairs. Returns (match, deciding_tier).
+        ``surface_a`` with ``context_a`` stands for a registered candidate
+        whose only salient fact is that context; ``surface_b`` with
+        ``context_b`` is the incoming mention and its claim. The routing is
+        production's: blocking reachability (lemma equality only makes the
+        candidate reachable, never a verdict), the names-only rule (a
+        candidate without profile evidence mints with no provider call), T3
+        accept for the sole candidate with evidence, otherwise one Jev T4
+        call through ``system_one`` with the shared recognition question. A
+        low T3 cosine rejects nothing: production never rejects on it, and
+        the hardest negatives and topic-diverse positives have low cosine.
+        The T4 answer is returned as probabilities; whether it is a match
+        depends on ``t4_match_accept`` (:meth:`PairJudgement.matched`).
         """
         lemma_a = normalized_lemma(surface=surface_a)
         lemma_b = normalized_lemma(surface=surface_b)
-        same_lemma = lemma_a == lemma_b
-        if not same_lemma:
+        if lemma_a != lemma_b:
             with self._engine.connect() as connection:
                 reachable = connection.execute(
                     _PAIR_REACHABLE,
                     {"a": lemma_a, "b": lemma_b, "floor": self._config.trigram_floor},
                 ).scalar_one()
             if not reachable:
-                return False, "blocking"
-        thresholds = self._config.thresholds
-        has_context_evidence = bool(
-            context_a is not None
-            and context_a.strip()
-            and context_b is not None
-            and context_b.strip()
+                return PairJudgement(tier="blocking")
+        facts = (
+            (context_a.strip(),) if context_a is not None and context_a.strip() else ()
         )
-        candidate_facts = (context_a.strip(),) if context_a is not None else ()
-        candidate_summary = (
-            build_profile_summary(salient_facts=candidate_facts)
-            if candidate_facts
-            else None
-        )
+        if not facts:
+            return PairJudgement(tier="names_only")
+        summary = build_profile_summary(salient_facts=facts)
+        claim = context_b.strip() if context_b is not None else ""
         score: float | None = None
-        gate = "profile_missing" if not candidate_facts else "mention_context_missing"
-        if has_context_evidence:
-            assert candidate_summary is not None
-            embedding_texts = (
-                entity_profile_embedding_input(
-                    canonical_name=surface_a,
-                    profile_summary=candidate_summary,
-                    salient_facts=candidate_facts,
-                ),
-                mention_profile_embedding_input(
-                    name=surface_b, claim_context=context_b or ""
-                ),
-            )
+        gate = "mention_context_missing"
+        if claim:
             vectors = self._model_provider.embed(
                 request=EmbeddingRequest(
                     model=self._embedding_model,
-                    texts=embedding_texts,
+                    texts=(
+                        entity_profile_embedding_input(
+                            canonical_name=surface_a,
+                            profile_summary=summary,
+                            salient_facts=facts,
+                        ),
+                        mention_profile_embedding_input(
+                            name=surface_b, claim_context=claim
+                        ),
+                    ),
                     dimensions=P1_VECTOR_DIMENSIONS,
                 )
             ).vectors
             score = _cosine(vectors[0], vectors[1])
-            if score >= thresholds.t3_accept:
-                return True, "T3"
-            if score <= thresholds.t3_reject:
-                return False, "T3"
+            if t3_accepts(scores=[score], t3_accept=self._config.thresholds.t3_accept):
+                return PairJudgement(tier="T3", t3_score=score)
             gate = "scored"
-        candidate_id = UUID(int=0)
-        selection, _model = self._t4(
+        request = recognition_request(
             mention=surface_b,
-            context=context_b or "(none)",
-            scored=(
-                _T3Score(
-                    candidate=ResolutionCandidate(
-                        entity_id=candidate_id,
-                        canonical_name=surface_a,
-                        aliases=(surface_a,),
-                        blocking_tier="T0" if same_lemma else "T1",
-                        profile_summary=candidate_summary,
-                        salient_facts=candidate_facts,
-                    ),
-                    score=score,
-                    gate=gate,
+            claim=claim,
+            candidates=(
+                RecognitionCandidate(
+                    key="candidate",
+                    canonical_name=surface_a,
+                    aliases=(surface_a,),
+                    profile=summary,
+                    facts=facts,
+                    t3_score=score,
+                    t3_gate=gate,
                 ),
             ),
-            meter=None,
-            call_key="judge-pair:t4",
         )
-        return selection.decision == "match", "T4_small"
+        answers, usage = system_one.evaluate(
+            model=t4_model,
+            state=request.state,
+            questions=recognition_question(options=request.options),
+        )
+        return PairJudgement(
+            tier="T4_small",
+            t3_score=score,
+            answer=validate_recognition_answer(
+                answers=answers, options=request.options
+            ),
+            served_model=usage.model_name,
+        )
 
     def _exact_candidates(
         self, *, connection: Connection, deployment_id: UUID, lemma: str
@@ -738,9 +771,10 @@ class CascadeResolver:
         ]
         only = ordered[0]
         if (
-            len(candidates) == 1
-            and only.score is not None
-            and only.score >= thresholds.t3_accept
+            t3_accepts(
+                scores=[item.score for item in scored], t3_accept=thresholds.t3_accept
+            )
+            and only.score is not None  # implied; narrows the type
         ):
             return _DecisionOutcome(
                 accepted=(

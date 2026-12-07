@@ -552,12 +552,12 @@
         }
       ],
       "schema_profile_digest": "55ddd0993bfe304dc23d862217cb98a79db5095473f9c7b94903609290caf8c0",
-      "source_digest": "cff6258d40277cb316f7d5bfd28b7fb500c740024d54e6dee7c42cd0193e5d53"
+      "source_digest": "01e3a1ffee34952b359ea247e12abd7bd5616fbc6ab586d7fda3f733a0c16179"
     },
     "contract": "rememberstack.managed_storage_profile.v1",
     "managed_runtime_source_digest": "6666666666666666666666666666666666666666666666666666666666666666",
     "mapping": {
-      "classification_digest": "293b6f0bee2de0ebc8ae4540c771e09b5924acc137e04f050e3c3178c73cc5b8",
+      "classification_digest": "eae02261a39bcfed380feaea834fd46d7ccbd5a181c75b3689ae782f25f03c2c",
       "contract": "rememberstack.storage_mapping.v1",
       "rules": [
         {
@@ -1231,23 +1231,23 @@
     "native": {
       "clock_error_us": "1000",
       "clock_profile_digest": "5555555555555555555555555555555555555555555555555555555555555555",
-      "profile_digest": "a6ee8eba95f6b27d29a55c3ac48344caad566572949af9d7e799333b44703f3b",
+      "profile_digest": "af75fbb3ab29f7aa1dafd125e4e431bf7cb775a47fd14a5ccb8c25bb0e1a5908",
       "release_margin_us": 500000,
       "schema_digest": "bc6b4629e6422435eb4d4ca958aec34b5aa0e7b55bd3104de1f51ccca5090642",
       "schema_profile_digest": "55ddd0993bfe304dc23d862217cb98a79db5095473f9c7b94903609290caf8c0",
-      "source_digest": "cff6258d40277cb316f7d5bfd28b7fb500c740024d54e6dee7c42cd0193e5d53",
+      "source_digest": "01e3a1ffee34952b359ea247e12abd7bd5616fbc6ab586d7fda3f733a0c16179",
       "view_lifetime_ms": 30000
     },
     "provider_clock_profile_digest": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
     "provider_profile_digest": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
   },
   "request": {
-    "classification_digest": "293b6f0bee2de0ebc8ae4540c771e09b5924acc137e04f050e3c3178c73cc5b8",
+    "classification_digest": "eae02261a39bcfed380feaea834fd46d7ccbd5a181c75b3689ae782f25f03c2c",
     "contract": "rememberstack.storage_capture_request.v1",
     "cut_at_unix_us": "1800000000000000",
     "deployment_id": "00000000000000000000000000000001",
-    "native_capture_profile_digest": "a6ee8eba95f6b27d29a55c3ac48344caad566572949af9d7e799333b44703f3b",
-    "operator_mapping_digest": "53fc7e06c5e9fc72d79899f9821a596146db44c6f609b4129a04ab3412f01e3c",
+    "native_capture_profile_digest": "af75fbb3ab29f7aa1dafd125e4e431bf7cb775a47fd14a5ccb8c25bb0e1a5908",
+    "operator_mapping_digest": "178f1d9965e26daf426149966b1879cfe7d0f49fa0dbaa6fa26c9d180a96ee11",
     "schema_profile_digest": "55ddd0993bfe304dc23d862217cb98a79db5095473f9c7b94903609290caf8c0",
     "store_binding_digest": "50fe01daa1cae64852cf6628bcccaac1e966d1c7d7a190f425e05577bcde3fc7"
   },
