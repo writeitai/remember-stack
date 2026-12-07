@@ -686,9 +686,14 @@ def settle_sample(
         raise ExecutionGuardError(
             f"{context.configuration.protocol_name} has no identity settle step"
         )
-    if any(answer.sample_id == sample_id for answer in context.state.answers.values()):
+    # answer-time evidence (answers, or attest's frozen P3 evidence) makes the
+    # settlement final; reuse-ingestion's readiness checkpoint does not
+    if sample_id in context.state.corpus_publications or any(
+        answer.sample_id == sample_id for answer in context.state.answers.values()
+    ):
         raise ExecutionGuardError(
-            f"{sample_id} already has answers; its identity settlement is final"
+            f"{sample_id} already has answers or attested answer-time evidence;"
+            " its identity settlement is final"
         )
     _require_sample_ingested(context=context, sample_id=sample_id)
     version_ids = tuple(

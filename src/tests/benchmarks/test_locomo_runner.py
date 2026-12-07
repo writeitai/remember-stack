@@ -4468,6 +4468,53 @@ def test_attested_source_runs_the_qualification_comparison_without_answering(
     assert state.answers == {}
 
 
+def test_attested_evidence_makes_the_identity_settlement_final(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Once ``attest`` froze the answer-time evidence, a second ``settle``
+    cannot replace the settlement it was attested under."""
+    run_dir, client, raw_client = _ingested_run(
+        tmp_path=tmp_path, monkeypatch=monkeypatch
+    )
+    report = tmp_path / "settle.json"
+    report.write_bytes(_settle_report())
+    pre, post = _snapshot_files(
+        directory=tmp_path,
+        pre=_identity_snapshot(active_entities=10, merged_entities=0, merges=[]),
+        post=_identity_snapshot(),
+    )
+
+    def settle() -> IdentitySettlement:
+        return settle_sample(
+            run_dir=run_dir,
+            sample_id="conv-test",
+            report_path=report,
+            pre_settle_path=pre,
+            post_settle_path=post,
+            execute=True,
+            client=client,
+        )
+
+    try:
+        settled = settle()
+        assert settle() == settled  # repeatable until answer-time evidence
+        attest_sample(
+            run_dir=run_dir,
+            sample_id="conv-test",
+            execute=True,
+            p3_root=_published_p3(root=tmp_path),
+            client=client,
+        )
+        with pytest.raises(ExecutionGuardError, match="settlement is final"):
+            settle()
+    finally:
+        raw_client.close()
+    state = RunState.model_validate_json(
+        (run_dir / "state.json").read_text(encoding="utf-8")
+    )
+    assert state.identity_settlements == {"conv-test": settled}
+
+
 def test_attest_waits_for_the_identity_settlement(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
