@@ -1855,9 +1855,9 @@ them one pair at a time:
      the pair is not nominated again until either entity's profile changes,
      or the threshold, the Jev release, the question or what Jev is shown
      changes.
-   - A confident `same` (probability at least 0.95) is merge-worthy. With
-     automatic merging on, the two entities merge (`merged`) unless a guard
-     stops it (below). With automatic merging off, the default, the pair is
+   - A confident `same` (probability at least 0.80) is merge-worthy. With
+     automatic merging on, the default, the two entities merge (`merged`)
+     unless a guard stops it (below). With automatic merging off, the pair is
      recorded as `would_merge` and nothing merges.
    - Anything else records `no_action` and waits until either entity's
      profile or spellings change.
@@ -1882,13 +1882,15 @@ candidate with the highest probability, and the rest wait for a later run.
 
 **Note:**
 
-Automatic merging is off (`REMEMBERSTACK_IDENTITY_AUTO_MERGE_ENABLED=false`),
-so the job runs as a dry run: it asks Jev, records "not the same" links, and
-records each merge-worthy pair as `would_merge` or `guard_refused`, but it
-changes no entity and applies no merge. Turning automatic merging on is not
-recommended: a merge does not compare the two entities' facts with each
-other, so duplicate facts from both sides stay visible under the
-survivor. The same holds for a merge you decide yourself (below).
+Automatic merging is on by default
+(`REMEMBERSTACK_IDENTITY_AUTO_MERGE_ENABLED=true`): a pair Jev judges `same`
+with a probability of at least 0.80 (`REMEMBERSTACK_IDENTITY_MERGE_THRESHOLD`),
+asked in both record orders, is merged unless a guard stops it. A merge does
+not compare the two entities' facts with each other, so duplicate facts from
+both sides stay visible under the survivor. The same holds for a merge you
+decide yourself (below). Set the variable to `false` for a dry run: the job
+still asks Jev and records "not the same" links, but records each
+merge-worthy pair as `would_merge` or `guard_refused` and changes no entity.
 
 **Correcting it yourself.** `GET /identity/merges` (`remember identity
 merges`) lists the merges, newest first, with who decided each one. Unmerge
@@ -1899,8 +1901,8 @@ ever merging them. The newest explicit decision wins and the job never
 overrides one. See [Entity merges and decisions](https://remember.dev/docs/reference/http-api/identity).
 
 **What it costs.** The job runs only when something is queued, and only while
-the facts layer is on. Each newly nominated pair costs one Jev call, or two
-with `REMEMBERSTACK_IDENTITY_ASK_BOTH_ORDERS` (one per record order); an
+the facts layer is on. Each newly nominated pair costs two Jev calls, one per
+record order, or one with `REMEMBERSTACK_IDENTITY_ASK_BOTH_ORDERS=false`; an
 unchanged pair costs none. In practice the calls follow the profiles that
 change: one ingested document that adds facts about 50 entities asks at most
 15 questions for each of them the first time, and only the questions whose
@@ -12982,6 +12984,21 @@ pairs without review. Two things change on the upgrade:
   `REMEMBERSTACK_IDENTITY_ASK_BOTH_ORDERS` later re-asks every pair once. See
   `REMEMBERSTACK_IDENTITY_JEV_RELEASE` in the
   [configuration reference](https://remember.dev/docs/reference/configuration#identity-convergence).
+
+### Automatic identity merges on by default
+
+From this release identity convergence merges on its own:
+`REMEMBERSTACK_IDENTITY_AUTO_MERGE_ENABLED`,
+`REMEMBERSTACK_IDENTITY_ASK_BOTH_ORDERS` and
+`REMEMBERSTACK_IDENTITY_MERGE_THRESHOLD` now default to `true`, `true` and
+`0.80`. A deployment that does not set them changes its identity generation on
+the upgrade, so `setup` queues every profiled entity for one check. Because the
+order setting changed, each nominated pair is asked again, in both record
+orders: two Jev calls per pair. Pairs Jev then judges `same` with a probability
+of at least 0.80 in both orders are merged, unless a guard stops them; facts
+from both sides stay visible under the survivor. To keep the dry run, set
+`REMEMBERSTACK_IDENTITY_AUTO_MERGE_ENABLED=false` before the upgrade. See
+[merges and reversibility](https://remember.dev/docs/concepts/entities#merges-and-reversibility).
 
 ## Several deployments on one PostgreSQL server
 
@@ -26193,10 +26210,10 @@ other than OpenRouter must pass `model_provider_settings`. See
 
 | Variable | Default | Type | Purpose |
 |---|---|---|---|
-| `REMEMBERSTACK_IDENTITY_AUTO_MERGE_ENABLED` | `false` | bool | Apply merge-worthy verdicts as merges. Off: a dry run that records each one as `would_merge` or `guard_refused` and changes no entity. A merge does not compare the two entities' facts, so duplicates from both sides stay visible under the survivor. |
+| `REMEMBERSTACK_IDENTITY_AUTO_MERGE_ENABLED` | `true` | bool | Apply merge-worthy verdicts as merges. Off: a dry run that records each one as `would_merge` or `guard_refused` and changes no entity. A merge does not compare the two entities' facts, so duplicates from both sides stay visible under the survivor. |
 | `REMEMBERSTACK_IDENTITY_JEV_RELEASE` | `jev-1.14` | `jev-<major>.<minor>` | The pinned Jev release the job asks, sent as `typesafe/jev-1.14` on the `openrouter` route and `jev-1.14.0` on the `typesafe` route. A floating name such as `jev-latest` is refused at start. Changing it asks each nominated pair again once. |
-| `REMEMBERSTACK_IDENTITY_ASK_BOTH_ORDERS` | `false` | bool | Ask each pair in both record orders and keep only an answer both agree on. Each pair then takes two Jev calls instead of one. Changing it asks each pair again. |
-| `REMEMBERSTACK_IDENTITY_MERGE_THRESHOLD` | `0.95` | float 0–1 | Smallest probability of `same` that makes a pair merge-worthy. |
+| `REMEMBERSTACK_IDENTITY_ASK_BOTH_ORDERS` | `true` | bool | Ask each pair in both record orders and keep only an answer both agree on. Each pair then takes two Jev calls instead of one. On by default because Jev's answer changed with the order for 7 % of the calibration pairs. Changing it asks each pair again. |
+| `REMEMBERSTACK_IDENTITY_MERGE_THRESHOLD` | `0.80` | float 0–1 | Smallest probability of `same` that makes a pair merge-worthy. The default was chosen from the [calibration record](https://github.com/writeitai/remember-stack/blob/main/benchmarks/d166.md), well above the lowest value that passed it. |
 | `REMEMBERSTACK_IDENTITY_GUARDED_MERGE_ACCEPT` | unset | float in (0, 1] | Smallest probability of `same` at which a pair a guard stops merges anyway (`guard_merged`). Unset: every pair a guard stops stays separate (`guard_refused`). |
 | `REMEMBERSTACK_IDENTITY_DIFFERENT_THRESHOLD` | `0.90` | float 0–1 | Smallest probability of `different` that records a "not the same" link, and keeps it standing. |
 | `REMEMBERSTACK_IDENTITY_HUB_DOCUMENT_CAP` | `3` | int ≥ 1 | Hub guard: a merge is stopped when both entities, merged members included, are mentioned in more than this many documents. |
@@ -26664,11 +26681,14 @@ traces so they can be regraded without repeating ingestion or answering.
 
 ### How a LoCoMo run works
 
-The current Full-v47 protocol uses per-version publication markers, ready folder
-identities and frozen file inventories, including binary reader files and
-navigation. It rejects changed local bytes and requires the same evidence for
-resume and ablations. Global P3 version/timestamps are absent. This attestation
-change establishes no new score; earlier results remain tied to their recorded
+The current protocol, `RS-LoCoMo-Full-v48` (key `full-v48`), uses per-version
+publication markers, ready folder identities and frozen file inventories,
+including binary reader files and navigation. It rejects changed local bytes and
+requires the same evidence for resume and ablations. Global P3
+version/timestamps are absent. It measures the current query surface and
+identity convergence with automatic merging on: its identity settings are
+pinned, and each conversation's answers wait until convergence has settled. No
+Full-v48 run has been scored yet; earlier results remain tied to their recorded
 protocol and source revision.
 
 The harness lives in `benchmarks/locomo/` and runs as
@@ -26681,16 +26701,20 @@ The harness lives in `benchmarks/locomo/` and runs as
    engine build, pipeline component versions and model bindings the
    protocol requires, then uploads each session as one Markdown document
    with a stable `source_kind`/`source_ref`.
-3. **Answer**, per conversation, after processing has finished. An answer
+3. **Settle identities**, per conversation, after processing has finished.
+   `remember ops converge-identities --until-settled` runs identity
+   convergence to the end under the protocol's pinned wait, and the harness
+   `settle` command records its report, refusing one that did not settle.
+4. **Answer**, per conversation, once its identities have settled. An answer
    model gets each question and may call retrieval tools: the four assured
    operations, eight lower-level lookups (`resolve`, `lookup_relations`,
    `transcript_relation`, `lookup_observations`, `search_claims`,
    `search_chunks`, `adjacent_chunks`, `hydrate_relation`), the seven SQL
    query tools, and three tools over the live corpus with frozen run inventories. It may
    make at most 8 tool calls and 9 model calls per question.
-4. **Judge**, per conversation. A judge model labels each answer `CORRECT`
+5. **Judge**, per conversation. A judge model labels each answer `CORRECT`
    or not against the gold answer.
-5. **Summarize** (local). Scores the whole tier. A question with no answer
+6. **Summarize** (local). Scores the whole tier. A question with no answer
    or no judgement counts as wrong.
 
 Remote stages run only with `--execute`, a clean git worktree at the
@@ -26984,13 +27008,21 @@ uv run --extra benchmark python -m benchmarks.locomo prepare-images \
 # Then prepare offline from the resulting immutable bundle:
 uv run python -m benchmarks.locomo prepare \
   --dataset /path/to/locomo10.json --tier smoke \
-  --output .benchmark-runs/smoke --protocol full-v47 \
+  --output .benchmark-runs/smoke --protocol full-v48 \
   --images /private/locomo-image-inputs
 
 uv run python -m benchmarks.locomo ingest \
   --run .benchmark-runs/smoke --sample conv-26 \
   --max-documents 100 --max-evaluator-cost-usd 5 \
   --execute --confirm-isolated-deployment conv-26
+
+# After processing has finished, settle identity convergence and record it.
+docker compose exec -T api remember ops converge-identities \
+  --deployment "$REMEMBERSTACK_SELFHOST_DEPLOYMENT_ID" \
+  --until-settled --max-wait-s 1800 > conv-26-settle.json
+uv run python -m benchmarks.locomo settle \
+  --run .benchmark-runs/smoke --sample conv-26 \
+  --report conv-26-settle.json --execute
 
 # Wait for each served document's p3 readiness. Mount/copy the live corpus
 # read-only (see Filesystem views) and pass its directory as --p3-root below.
@@ -28160,8 +28192,7 @@ absent from the current release; nothing here has a date.
 
 - **Combining facts after a merge.** When two entities merge, their facts
   are not compared with each other, so duplicates from both sides stay
-  visible under the survivor. This is why automatic merging is off by
-  default.
+  visible under the survivor.
 
 ## Clients
 

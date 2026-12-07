@@ -29,6 +29,7 @@ from benchmarks.locomo.runner import judge_sample
 from benchmarks.locomo.runner import prepare_run
 from benchmarks.locomo.runner import run_api_timeout_seconds
 from benchmarks.locomo.runner import run_protocol
+from benchmarks.locomo.runner import settle_sample
 from benchmarks.locomo.runner import summarize_run
 from benchmarks.locomo.runner import summarize_runs
 from remember.client import MemoryClient
@@ -111,6 +112,19 @@ def main(argv: list[str] | None = None) -> int:
                 )
             for record in records:
                 print(record.model_dump_json())
+            return 0
+        if args.command == "settle":
+            with MemoryClient(
+                timeout=run_api_timeout_seconds(run_dir=args.run)
+            ) as client:
+                settlement = settle_sample(
+                    run_dir=args.run,
+                    sample_id=args.sample,
+                    report_path=args.report,
+                    execute=args.execute,
+                    client=client,
+                )
+            print(settlement.model_dump_json())
             return 0
         if args.command == "answer":
             provider = _provider(run_dir=args.run, stage="answer", recorder=recorder)
@@ -417,6 +431,19 @@ def _parser() -> argparse.ArgumentParser:
     )
     ingest.add_argument("--execute", action="store_true")
     ingest.add_argument("--confirm-isolated-deployment")
+
+    settle = commands.add_parser(
+        "settle",
+        help="record one sample's settled identity report (LoCoMo design §5.1)",
+    )
+    _run_and_sample(settle)
+    settle.add_argument(
+        "--report",
+        type=Path,
+        required=True,
+        help="the JSON printed by remember ops converge-identities --until-settled",
+    )
+    settle.add_argument("--execute", action="store_true")
 
     answer = commands.add_parser(
         "answer", help="run the bounded complete-retrieval answer agent for one sample"

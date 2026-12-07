@@ -210,7 +210,10 @@ come first, and only then a slice.
 
 ## 6. LoCoMo protocol identity and the default flip
 
-**Delivery state:** not started.
+**Delivery state:** merged (PR #765): the defaults below, the identity readiness
+bindings, `RS-LoCoMo-Full-v48` with the §5.1 settle step, and the replay
+qualification recorded in [`benchmarks/d166.md`](../../benchmarks/d166.md#replay-qualification-2026-12-06).
+The hosted project's 15 labelled proposals were not re-evaluated (see the record).
 
 Requires slice 4 merged and slice 2's generation-aware runs shipped in an earlier
 release (so the flip's reseed is never drained by a worker that cannot yield):

@@ -33,11 +33,13 @@ from rememberstack.model import ContextBundleV2
 from rememberstack.model import Envelope
 from rememberstack.model import ReasoningEffort
 from rememberstack.model import ToolDescriptor
+from rememberstack.spine.identity_convergence import IdentityConvergenceSettings
 
-PROTOCOL_NAME: Final = "RS-LoCoMo-Full-v47"
-DEFAULT_PROTOCOL_KEY: Final = "full-v47"
-ADAPTER_VERSION: Final = "locomo-full-adapter-2026.11-corpus-markers-v47"
-"""Current Full-v47: attest per-version markers and frozen ready-folder inventories."""
+PROTOCOL_NAME: Final = "RS-LoCoMo-Full-v48"
+DEFAULT_PROTOCOL_KEY: Final = "full-v48"
+ADAPTER_VERSION: Final = "locomo-full-adapter-2026.12-identity-settle-v48"
+"""Current Full-v48: D166 identity settlement before answering, auto-merge on,
+the identity readiness bindings and the current (D163) query surface."""
 MAX_TOOL_CALLS: Final = 8
 MAX_AGENT_CALLS: Final = 9
 ANSWER_READER_RETRY_BUDGET: Final = 2
@@ -48,8 +50,31 @@ EXPECTED_PROMPT_RENDERER_VERSION: Final = "concise-handles-2"
 """Concise adjudication projector/response-adapter generation (D121/D123)."""
 
 EXPECTED_SURFACE_MANIFEST_HASH: Final = (
-    "8e526b54aca2bbac954a0b008156ff1ccb7bf498a9e1b384bd450ccd81b6301d"
+    "6a956cbf1632821e620aae1b0ea44559c65e9992eb063babf8515f7e4ffd5d85"
 )
+IDENTITY_SETTLE_MAX_WAIT_S: Final = 1800
+"""``--max-wait-s`` of the identity settle step (LoCoMo design §5.1)."""
+IDENTITY_ENVIRONMENT: Final[Mapping[str, str]] = MappingProxyType(
+    {
+        "REMEMBERSTACK_IDENTITY_AUTO_MERGE_ENABLED": "true",
+        "REMEMBERSTACK_IDENTITY_ASK_BOTH_ORDERS": "true",
+        "REMEMBERSTACK_IDENTITY_JEV_RELEASE": "jev-1.14",
+        "REMEMBERSTACK_IDENTITY_MERGE_THRESHOLD": "0.8",
+        "REMEMBERSTACK_IDENTITY_DIFFERENT_THRESHOLD": "0.9",
+    }
+)
+"""The one identity environment setup, the workers and the settle command share
+(LoCoMo design §5.1): the D166 flip's values, pinned explicitly.
+``guarded_merge_accept`` stays unset, which the bindings below also pin."""
+IDENTITY_SETTINGS: Final = IdentityConvergenceSettings.model_construct(
+    auto_merge_enabled=True,
+    ask_both_orders=True,
+    jev_release="jev-1.14",
+    merge_threshold=0.8,
+    different_threshold=0.9,
+    guarded_merge_accept=None,
+)
+"""The identity settings the environment above composes, never the ambient one."""
 EXPECTED_PIPELINE_STAGES: Final = (
     "convert",
     "structure",
@@ -146,6 +171,7 @@ EXPECTED_INGEST_MODEL_BINDINGS: Final[Mapping[str, str]] = MappingProxyType(
             ),
             "unset",
         ),
+        **IDENTITY_SETTINGS.bindings(),
     }
 )
 INGEST_ENVIRONMENT: Final[Mapping[str, str]] = MappingProxyType(
@@ -180,6 +206,7 @@ INGEST_ENVIRONMENT: Final[Mapping[str, str]] = MappingProxyType(
         "REMEMBERSTACK_IMAGE_DESCRIPTION_MODEL": ANSWER_AGENT_MODEL,
         "REMEMBERSTACK_IMAGE_DESCRIPTION_REASONING_EFFORT": "low",
         "REMEMBERSTACK_IMAGE_DESCRIPTION_PROVIDER_ONLY": '["openai/flex","openai"]',
+        **IDENTITY_ENVIRONMENT,
     }
 )
 
@@ -502,6 +529,8 @@ class LoCoMoProtocol:
     answer_agent_reasoning_effort: ReasoningEffort | None
     judge_reasoning_effort: ReasoningEffort | None
     execution_profile: ExecutionProfile
+    identity_settle_max_wait_s: int
+    """``--max-wait-s`` of the §5.1 identity settle step answering waits for."""
     answer_word_cap: int | None = None
 
     @property
@@ -530,6 +559,7 @@ _CURRENT_PROTOCOL = LoCoMoProtocol(
     answer_agent_reasoning_effort=ANSWER_AGENT_REASONING_EFFORT,
     judge_reasoning_effort=JUDGE_REASONING_EFFORT,
     answer_word_cap=None,
+    identity_settle_max_wait_s=IDENTITY_SETTLE_MAX_WAIT_S,
     execution_profile=ExecutionProfile(
         ingest_model_bindings=dict(EXPECTED_INGEST_MODEL_BINDINGS),
         ingest_component_versions=dict(EXPECTED_INGEST_COMPONENT_VERSIONS),

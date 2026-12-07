@@ -81,6 +81,15 @@ _ROOT = Path(__file__).resolve().parents[3]
 _DEPLOYMENT = UUID("d1660000-0000-0000-0000-0000000000aa")
 _EMBED_MODEL = "d166-test-embed"
 _HOUR = 3600.0
+_MECHANICS: dict[str, Any] = {
+    "auto_merge_enabled": True,
+    "ask_both_orders": False,
+    "merge_threshold": 0.95,
+    "interval_s": _HOUR,
+}
+"""The settings these tests exercise the mechanics under, whatever the shipped
+defaults: one order per pair and the 0.95 merge bar their answers are scripted
+against. The order rule has its own tests (§15 item 18)."""
 
 
 # --- doubles ---------------------------------------------------------------
@@ -243,9 +252,7 @@ class _World:
         self.provider = _VectorProvider(vectors=vectors or {})
         self.script = _Script()
         self.jev = RecordingSystemOne(script=self.script)
-        self.settings = IdentityConvergenceSettings(
-            **{"auto_merge_enabled": True, "interval_s": _HOUR, **settings}
-        )
+        self.settings = IdentityConvergenceSettings(**{**_MECHANICS, **settings})
         self.ids: dict[str, UUID] = {}
         self._offset = 0
         self._source: tuple[UUID, UUID] | None = None
@@ -6166,9 +6173,7 @@ def test_the_status_reads_the_generation_before_the_verdicts(
 
 
 def _settings(**update: Any) -> IdentityConvergenceSettings:
-    return IdentityConvergenceSettings(
-        **{"auto_merge_enabled": True, "interval_s": _HOUR, **update}
-    )
+    return IdentityConvergenceSettings(**{**_MECHANICS, **update})
 
 
 def _target(engine: Engine) -> tuple[str | None, Any]:
@@ -6736,6 +6741,128 @@ def test_a_prepared_transaction_does_not_rearm_the_slot(
             assert world.slots() == []
         finally:
             outside.exec_driver_sql(f"ROLLBACK PREPARED '{gid}'")
+
+
+def test_replay_qualification_settles_the_shipped_settings_and_checks_labels(
+    database_engine: Engine,
+) -> None:
+    """Slice 6's replay (``benchmarks/d166_calibration/replay.py``) seeds and
+    settles under the shipped settings, then reports both gates and the
+    duplicate facts a merge brings together."""
+    from benchmarks.d166_calibration.replay import CappedSystemOne
+    from benchmarks.d166_calibration.replay import replay_store
+
+    world = _World(database_engine)
+    a = world.entity("Melanie", facts=("Melanie paints", "Melanie runs"), key="A")
+    b = world.entity("Melanie G", facts=("Melanie  PAINTS",), key="B")
+    c = world.entity("Nate", key="C")
+    d = world.entity("Nate B", key="D")
+    e = world.entity("Caroline", documents=5, key="E")
+    f = world.entity("Caroline B", documents=5, key="F")
+    world.publish()
+    world.script.set("Melanie", "Melanie G", _answer("same", 0.85))
+    world.script.set("Nate", "Nate B", _answer("different", 0.95))
+    world.script.set("Caroline", "Caroline B", _answer("same", 0.99))
+
+    def record(first: UUID, second: UUID, label: str) -> dict[str, Any]:
+        low, high = canonical_pair(first, second)
+        return {
+            "pair_id": f"conv-x:{low}:{high}",
+            "label": label,
+            "source": {"kind": "store", "store": "conv-x"},
+        }
+
+    fixture = [
+        record(a, b, "different"),  # a wrong merge
+        record(c, d, "different"),
+        record(e, f, "same"),  # left guard_refused (hub)
+        {**record(c, e, "same"), "source": {"kind": "store", "store": "conv-y"}},
+    ]
+    jev = CappedSystemOne(client=world.jev, max_calls=100)
+    report = replay_store(
+        engine=database_engine,
+        store="conv-x",
+        fixture=fixture,
+        systemone=jev,
+        wire_model="typesafe/jev-1.14",
+        model_provider=world.provider,
+        embedding_model=_EMBED_MODEL,
+        max_wait_s=60,
+    )
+
+    assert report["settings"]["auto_merge_enabled"] is True
+    assert report["settings"]["merge_threshold"] == 0.80
+    assert report["settle"]["settled"] is True
+    assert world.root_of(b) == a
+    assert world.root_of(d) == d
+    assert (report["roots_before"], report["roots_after"]) == (6, 5)
+    assert report["merges_by_label"] == {"different": 1}
+    assert report["labelled"] == {"different": 2, "same": 1}
+    assert report["labelled_different_merged"] == [f"{min(a, b)}:{max(a, b)}"]
+    low, high = canonical_pair(e, f)
+    assert report["labelled_same_guard_refused"] == [f"{low}:{high}"]
+    assert report["current_guard_refusals"] == 1
+    assert report["duplicate_current_facts"] == [
+        {"survivor": str(a), "members": 2, "before": 0, "after": 1}
+    ]
+    # both orders of every asked pair, counted against the limit
+    assert jev.calls == report["settle"]["jev_calls"] == len(world.jev.calls)
+    assert jev.calls % 2 == 0
+    assert report["passed"] is False
+
+
+def test_replay_qualification_passes_and_counts_duplicate_relations(
+    database_engine: Engine,
+) -> None:
+    """A correct merge passes both gates; two fragments' relations to one
+    object become one duplicate current fact under the survivor."""
+    from benchmarks.d166_calibration.replay import CappedSystemOne
+    from benchmarks.d166_calibration.replay import replay_store
+
+    world = _World(database_engine)
+    a = world.entity("Joanna", key="A")
+    b = world.entity("Joanna K", key="B")
+    oscar = world.entity("Oscar", key="C")
+    with database_engine.begin() as connection:
+        for subject in (a, b):
+            connection.execute(
+                text(
+                    "INSERT INTO relations (relation_id, deployment_id,"
+                    " subject_entity_id, predicate, object_entity_id, evidence_count,"
+                    " normalizer_version) VALUES (:r, :d, :s, 'works_for', :o, 1, 'd166')"
+                ),
+                {"r": uuid4(), "d": _DEPLOYMENT, "s": subject, "o": oscar},
+            )
+    world.publish()
+    world.script.set("Joanna", "Joanna K", _answer("same", 0.9))
+    low, high = canonical_pair(a, b)
+    fixture = [
+        {
+            "pair_id": f"conv-x:{low}:{high}",
+            "label": "same",
+            "source": {"kind": "store", "store": "conv-x"},
+        }
+    ]
+    report = replay_store(
+        engine=database_engine,
+        store="conv-x",
+        fixture=fixture,
+        systemone=CappedSystemOne(client=world.jev, max_calls=100),
+        wire_model="typesafe/jev-1.14",
+        model_provider=world.provider,
+        embedding_model=_EMBED_MODEL,
+        max_wait_s=60,
+    )
+
+    assert world.root_of(b) == a
+    assert report["merges_by_label"] == {"same": 1}
+    assert report["labelled_different_merged"] == []
+    assert report["labelled_same_guard_refused"] == []
+    assert report["duplicate_current_facts"] == [
+        {"survivor": str(a), "members": 2, "before": 0, "after": 1}
+    ]
+    assert report["settle"]["stopped_because"] is None
+    assert report["passed"] is True
 
 
 # --- review round 2: generation writes, intake share, fences ---------------------

@@ -366,7 +366,12 @@ def _run_job_until_quiet(engine: Engine) -> list[frozenset[str]]:
         wire_model="typesafe/jev-1.14",
         profile_refresher=_refresher(engine),
         embedding_model=_EMBED_MODEL,
-        settings=IdentityConvergenceSettings(auto_merge_enabled=True, interval_s=_HOUR),
+        settings=IdentityConvergenceSettings(
+            auto_merge_enabled=True,
+            ask_both_orders=False,
+            merge_threshold=0.95,
+            interval_s=_HOUR,
+        ),
     )
     with engine.begin() as connection:  # the target a completed setup records (§9)
         connection.execute(
