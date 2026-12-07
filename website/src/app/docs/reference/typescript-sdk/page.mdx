@@ -352,14 +352,16 @@ The results use the account API's snake_case JSON fields.
 | `getMountSession({ sessionId })` | Session metadata. |
 | `closeMountSession({ sessionId })` | Revokes the remote mount session and returns its metadata. |
 
-Project reads require `account:read`. Project writes require an owner key
-with `account:manage` and coverage for an existing project. Key management
+Project reads require `account:read`. `createProject`, `setProjectSpendCap` and
+`requestProjectProvisioning` require
+an owner key with `account:manage` and coverage for any project they address.
+Key management
 requires `account:manage`. Pass project IDs or `"org:*"` in `projects` to
 choose coverage and an array of scope names in `permissions`.
 
 Billing reads require an owner key with `account:read`. Organisation,
 deployment spend and quote reads use `account:read`. Quote continuation
-uses `account:manage` on a covered project. Self-revocation works with any
+uses `memory:write` on a covered project. Self-revocation works with any
 valid bearer key. The CLI reference explains
 [quote continuation](/docs/reference/cli#remember-projects) and
 [mount ticket handling](/docs/reference/cli#remember-mount-sessions).
