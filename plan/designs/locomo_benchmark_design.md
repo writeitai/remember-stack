@@ -18,6 +18,10 @@ and [superseded protocol history](../analysis/locomo-protocol-history-through-v3
 > **Amended by D167 (2026-12-06); delivered in WP-R.5 ([plan](../plans/conservative_recognition.md)).**
 > `RS-LoCoMo-Full-v49` (`full-v49`) is D167's final protocol identity: Full-v48's
 > pins plus the recognition bindings and `document-t0-v2` of [§8.2](#82-d167-recognition-qualification).
+>
+> **Amended by D171 (2026-12-07).** Full-v49's `resolver_version` pin is
+> `resolver-2026.12b`, the generation that keeps one entity per document and
+> name; the protocol name is unchanged ([§8.2](#82-d167-recognition-qualification)).
 
 ## 1. Acceptance boundary
 
@@ -878,9 +882,21 @@ requests and no stop reason, by D166's definition of settled.
 change under D167, so the stage component versions alone cannot fingerprint
 recognition. The protocol therefore requires, stores in `run.json` and
 fingerprints these readiness values: `document_binding_generation =
-document-t0-v2`, `resolver_version`, `t4_match_accept` and the
-`entity_resolution` binding (the pinned Jev release, `jev-1.14`). A change to
-any of them is a new protocol identity.
+document-t0-v2`, `resolver_version` (`resolver-2026.12b`), `t4_match_accept`
+and the `entity_resolution` binding (the pinned Jev release, `jev-1.14`). A
+change to any of them is a new protocol identity.
+
+**One correction inside Full-v49 (D171).** Full-v49 first pinned
+`resolver-2026.12a`. Its first `conv-42` ingestion showed that this generation
+did not hold D167's bound of one entity per document and name
+([analysis](../analysis/one_entity_per_document_and_name.md)). A run on it
+measures that defect, not D167, so it is not a baseline, and no Full-v49
+result is published. D171's generation `resolver-2026.12b` replaces the pin
+without a new protocol name. Nothing can be confused by that: `run.json` stores and fingerprints
+`resolver_version`, so a run started on the earlier pin cannot be resumed on
+this one, and `prepare` and `ingest` refuse a checkout or deployment that
+reports the earlier value. The rule above applies again from here: any later
+change to these values is a new protocol identity.
 
 **Models and depths.** Ingestion uses the protocol's ingestion bindings
 unchanged except recognition: T4 uses the pinned Jev release instead of the

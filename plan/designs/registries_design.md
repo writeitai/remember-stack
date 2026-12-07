@@ -22,6 +22,13 @@
 > writes no cannot-link. Section 3 contains the current cascade; the D100 and
 > D102 banners below are superseded where they conflict.
 
+> **Binding D171 amendment (2026-12-07).** One entity per document and name:
+> a document's entities for an exact name are the live roots of its counted
+> binding rows. None means a first decision, one means a replay, several mean
+> a choice among them that never mints, and a decision reached outside the
+> lemma lock commits only if they are unchanged
+> ([entity identity §3.1.2](entity_identity_and_retrieval_design.md#312-document-local-t0-anchor-d102-amended-by-d167)).
+
 > **D102 amendment (2026-08-31; superseded in part by D167).** T0 remains
 > candidate-only globally. The first decision for a name inside a catalog
 > document may establish a derived exact-name binding; later exact
@@ -258,17 +265,23 @@ recognition is unsure it mints, and D166's periodic convergence merges later
   confident match (T3 or T4 at threshold) or mint stores a source decision id
   plus partition time; replays and explicit decisions (stored with
   `decided_by = human`) store membership only.
-  Replay needs two conditions: exactly one active `document-t0-v2` or
-  `explicit` row with a still-current v2 source whose claim a live version
-  still carries, and no other entity bound to
-  the document and name (under any contract) in a closure that an effective
-  explicit cannot-link separates from the anchored one. An explicit decision
-  or v2 membership for a second exact entity is a conservative conflict. Each
-  row records the contract that last wrote it; `document-t0-v1` rows never
-  authorize replay and count as a conflict only through that explicit
-  cannot-link (an unmerge that writes no snapshot decision in a document leaves
-  the restored entity's row there v1 and relies on it); they are retained because D166 counts an
-  entity's documents from them. `deployments.document_binding_generation`
+  A document's entities for a name are the live roots of its
+  `document-t0-v2` and `explicit` rows (a merged entity counts as its
+  survivor), plus, when that is one entity, the live root of any other entity
+  bound to the document and name (under any contract) whose closure an
+  effective explicit cannot-link separates from it (D171). With none, the
+  mention makes the document's first decision through the cascade. With one,
+  it is replayed, whether or not the row's anchor is still valid. With
+  several, which only explicit decisions produce, the model's confident match
+  among them is committed, otherwise the document's default
+  (`document_default`), and nothing is minted. A decision reached outside the
+  lemma lock commits only if those entities are unchanged, so concurrent
+  mentions of a new name end on one entity. Each row records the contract that
+  last wrote it; `document-t0-v1` rows give a document no entity on their own
+  and count only through that explicit cannot-link (an unmerge that writes no
+  snapshot decision in a document leaves the restored entity's row there v1
+  and relies on it); they are retained because D166 counts an entity's
+  documents from them. `deployments.document_binding_generation`
   gates projection completeness and survives unrelated resolver-generation
   bumps. An anchor hit, like every provider-free decision (candidate-free and
   names-only mints), commits in its first lemma-locked transaction; provider
@@ -278,7 +291,8 @@ recognition is unsure it mints, and D166's periodic convergence merges later
   T0 writes a normal mention and decision with its source decision id. T1/T2
   never accept, and a different document never inherits the binding.
 - Explicit resolution decisions use the same transactional binding writer
-  before exposing changed membership. Merge status filters inactive rows.
+  before exposing changed membership. A merged entity's row counts as its
+  live survivor; a retired entity's row contributes nothing.
   Archiving a lineage or forgetting it clears the entire document binding
   prefix; removing a version replaces it from the surviving versions'
   decisions in the same transaction (the live-lineage rebuild, under the

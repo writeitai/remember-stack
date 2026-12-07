@@ -154,6 +154,10 @@ start with [D143's processing layers design](designs/processing_layers_design.md
 For parallel ingestion without repeating completed identity decisions when
 profiles are enriched, see [D151's commit contract](designs/entity_identity_and_retrieval_design.md#332-parallel-resolution-commits-a-match-against-its-decision-snapshot-d151)
 and the [alternatives analysis](analysis/parallel_identity_resolution.md).
+[D171](../decisions.md#d171-one-entity-per-document-and-name) adds the rule
+that keeps **one entity per document and name** under that parallelism: see
+[entity identity §3.1.2](designs/entity_identity_and_retrieval_design.md#312-document-local-t0-anchor-d102-amended-by-d167)
+and its [analysis](analysis/one_entity_per_document_and_name.md).
 
 For the non-binding retained-resource inventory and independent storage
 admission investigation, see [the analysis](analysis/storage_classification_and_admission.md)

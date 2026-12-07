@@ -26,6 +26,22 @@
 > rewritten to this contract; the D100 and D102 banners below are superseded
 > where they conflict.
 >
+> **Binding D171 amendment (2026-12-07).** One entity per document and name.
+> Every automatic decision for a `(document, canonical name)` pair is made
+> from the pair's entities, the live roots of its counted binding rows. None
+> means a first decision by the ordinary cascade, one means a replay, and
+> several mean a choice among them that never mints (`document_default` when
+> the model does not confidently pick one). A decision reached outside the
+> lemma lock commits only if the pair's entities are still the ones it was
+> made from, so the first decision to commit wins and concurrent mentions
+> replay it. A merged entity counts as its survivor, and a replay no longer
+> needs a valid anchor. This supersedes D167's two replay conditions and its
+> fallback to the cascade in a same-name conflict, D151's exemption of a match
+> from a peer anchor in its own document, and D102's rule that a merged
+> entity's row is ignored. §3.1.2, §3.3.2, §9 and §11 carry the current
+> contract; the reasoning is in the
+> [analysis](../analysis/one_entity_per_document_and_name.md).
+>
 > **D102 amendment (2026-08-31; superseded in part by D167).** T0 remains
 > candidate-only across the registry, but gains one narrow verdict: later
 > occurrences of the exact normalized canonical name in the same `doc_id` may
@@ -38,6 +54,8 @@
 > snapshot after source and canonical-target checks. New-entity decisions
 > separately recheck bounded identity membership. Ordinary profile/alias
 > enrichment does not invalidate inference; §3.3.2 is the current contract.
+> D171 adds one check before both: the document's entities for the name must
+> be unchanged.
 >
 > **Historical D100 amendment (2026-08-31; superseded in part by D167).** T4
 > became one joint call over every candidate in the bounded snapshot. Its
@@ -62,11 +80,11 @@
 > P2 rebuild. The D95–D97 identity, profile, and retrieval behavior is otherwise
 > unchanged.
 
-**Status:** accepted as operator-directed 2026-08-26 and amended through D167
-on 2026-11-30. Dual implementation review still applies before code lands;
+**Status:** accepted as operator-directed 2026-08-26 and amended through D171
+on 2026-12-07. Dual implementation review still applies before code lands;
 this document is the *how*, not a phased MVP.
 **Date:** 2026-08-26
-**Decision log:** D95, D96, D97, D99, D100, D102, D151, D166, D167
+**Decision log:** D95, D96, D97, D99, D100, D102, D151, D166, D167, D171
 **Analysis:**
 [`entity_identity_and_retrieval_analysis.md`](../analysis/entity_identity_and_retrieval_analysis.md),
 [`entity_resolution_uncertainty_and_convergence.md`](../analysis/entity_resolution_uncertainty_and_convergence.md),
@@ -74,7 +92,8 @@ this document is the *how*, not a phased MVP.
 [`binary_match_biased_t4.md`](../analysis/binary_match_biased_t4.md) (historical),
 [`document_local_t0_anchor.md`](../analysis/document_local_t0_anchor.md),
 [`periodic_identity_convergence_analysis.md`](../analysis/periodic_identity_convergence_analysis.md),
-[`conservative_recognition_split_early_merge_late.md`](../analysis/conservative_recognition_split_early_merge_late.md)
+[`conservative_recognition_split_early_merge_late.md`](../analysis/conservative_recognition_split_early_merge_late.md),
+[`one_entity_per_document_and_name.md`](../analysis/one_entity_per_document_and_name.md)
 **D99 review:**
 [`Claude Opus — identity uncertainty`](../../design/reviews/REVIEW_claude_opus_d99_identity_uncertainty_2026-08-28.md),
 [`Claude Opus — proposal coalescing`](../../design/reviews/REVIEW_claude_opus_d99_proposal_coalescing_2026-08-28.md)
@@ -195,6 +214,10 @@ name has been recorded.
   (§3.1.1). T4 either confidently selects a supplied candidate or the resolver
   mints (§3.2).
 
+These three cases are the **first decision** for a name in a document. Once
+the document has an entity for the name, §3.1.2 decides the mention instead,
+and it never mints.
+
 A candidate has **profile evidence** when its snapshot supplies a non-empty
 profile description or at least one salient fact. A candidate without either
 offers only its name and aliases, and a name is not identity.
@@ -214,7 +237,8 @@ exists, or one T4 call.
 
 | Situation | Verdict | `recognition_basis` | Why |
 |---|---|---|---|
-| One qualifying exact document-local anchor (§3.1.2) | **T0 replay, no provider** | `document_replay` | This document already decided this canonical name |
+| The document has exactly one entity for this exact canonical name (§3.1.2) | **T0 replay, no provider** | `document_replay` | This document already decided this canonical name |
+| The document has several entities for the name (§3.1.2) | One of them, never a mint: the model's confident match among them, otherwise the document's default | `t3_match`, `t4_match` or `document_default` | Only explicit decisions put a document in this state; recognition must not add another entity to it |
 | No candidates | Mint, no provider | `mint_no_candidates` | The configured blocking pass surfaced no candidate, without claiming perfect blocking recall |
 | Candidates exist, **none has profile evidence** | Mint, no provider | `mint_names_only` | Only names are available; a shared name is not identity |
 | One candidate, **current profile vector**, mention+claim embedding at or above `t3_accept` (starting 0.88, calibrated by D22) | **Accept, no T4** | `t3_match` | Repeat “James” after we know him |
@@ -222,6 +246,9 @@ exists, or one T4 call.
 | T4 chooses a candidate with probability ≥ `t4_match_accept` | That supplied `entity_id` | `t4_match` | Positive identifying evidence, calibrated |
 | T4 chooses `NEW` | Mint | `t4_new` | Evidence distinguishes the referent from every supplied candidate |
 | T4 chooses `UNSURE`, or a candidate below the threshold | Mint | `t4_unsure` | Not enough evidence; convergence decides later |
+
+The rows from "No candidates" down are a document's first decision for a
+name: they apply when the document has no entity for it yet.
 
 T3 embeds **mention (name + this claim) against the candidate’s
 profile** (name + summary + salient facts), never name-only vs
@@ -270,25 +297,30 @@ generation bump does not vacate bindings.
 **What anchors.** A `document-t0-v2` decision whose `recognition_basis` is a
 confident match (`t3_match`, `t4_match`) or a mint (`mint_no_candidates`,
 `mint_names_only`, `t4_new`, `t4_unsure`) records `anchor_decision_id` plus its
-`anchor_decided_at` partition coordinate on that entity's row. Replays and
-explicit decisions create membership rows but do not anchor. The source pair must
-still identify a current (`superseded_by IS NULL`) `document-t0-v2` decision
-for that entity, the entity must remain active, and the source decision's
-claim must still be carried by a live version of the live lineage (the
-live-lineage rebuild's `LIVE_CARRIAGE_SQL`). The resolver checks the source in
-its first lemma-locked transaction, which already holds the lineage row
-`FOR SHARE` (`_LIVE_SOURCE`); version removal, archive and forget take or
-update that row exclusively, so none of them can commit while the check reads.
-**Residual:** a decision whose transaction reaches the lineage row only after a
-version removal withdrew its claim still writes its binding row. Its anchor
-never authorizes replay (the check above), so the row can only send the
-document's later mentions of the name to the cascade, and its membership
-counts toward D166's hub guard, which can therefore refuse a merge it should
-allow, never cause a wrong one. The row clears on the next live-lineage
-rebuild of that document (the reconcile worker's after the removal, an
-unarchive or a later removal) or the full repair. Decisions recorded under
-`document-t0-v1`, including D100's match-biased T4 matches, never authorize a
-`document-t0-v2` replay.
+`anchor_decided_at` partition coordinate on that entity's row. Replays,
+`document_default` decisions and explicit decisions create membership rows
+but do not anchor. An anchor is **valid** while its source pair still
+identifies a current (`superseded_by IS NULL`) `document-t0-v2` decision for
+the row's entity, with one of those bases and this document and lemma, and
+that decision's claim is still carried by a live version of the live lineage
+(the live-lineage rebuild's `LIVE_CARRIAGE_SQL`). The resolver checks this in
+its lemma-locked transactions, which already hold the lineage row `FOR SHARE`
+(`_LIVE_SOURCE`); version removal, archive and forget take or update that row
+exclusively, so none of them can commit while the check reads.
+
+Since D171 an anchor authorizes nothing; the row does (below). A valid anchor
+is the source decision that a replay cites, and it orders a pair's default
+entity. **Residual:** a decision whose transaction reaches the lineage row
+only after a version removal withdrew its claim still writes its binding row.
+That row is counted like any other. Until the next live-lineage rebuild of
+the document removes it (the reconcile worker's after the removal, an
+unarchive or a later removal), or the full repair does, a later mention of
+that name in that document is resolved to the row's entity instead of being
+decided afresh. The effect stays inside that document and that name. The
+row's membership also counts toward D166's hub guard, which can therefore
+refuse a merge it should allow, never cause a wrong one. Decisions recorded
+under `document-t0-v1`, including D100's match-biased T4 matches, write only
+history rows, which are not counted (below).
 
 **Version removal replaces the rows, never only clears them.** Removing a
 version runs the live-lineage rebuild inside the removal's tombstone
@@ -314,81 +346,173 @@ Why a weak match may not anchor: D100's match bias let weak T4 matches anchor,
 and every later same-document mention repeated the error. Under D167 a match
 below the threshold is not a match at all; it is a `t4_unsure` mint.
 
-The primary-key prefix makes the lemma-locked lookup bounded to this document
-and canonical lemma. Replay is allowed only when both hold:
+**One entity per document and name (D171).** The rule below applies to every
+automatic decision of a deployment at `document-t0-v2`. Its unit is the
+**pair**: one document and one canonical lemma. The primary-key prefix bounds
+the read of a pair to its own rows.
 
-1. exactly one active binding row with `recorded_contract` `document-t0-v2` or
-   `explicit` exists and that row has a valid anchor source (see "Which rows
-   count" below); and
-2. no other entity bound to the same document and lemma, under any contract
-   including `document-t0-v1`, belongs to a different closure (its live root
-   differs from the anchored entity's) that is separated from the anchored
-   entity's closure by an effective explicit cannot-link
-   (`resolution_exclusions` basis `human`) between **any member of one closure
-   and any member of the other**. This is the cross-closure lookup D166 uses
-   when it nominates and merges pairs
-   ([periodic identity convergence §5](periodic_identity_convergence_design.md#5-nomination)),
-   restricted to the explicit arm: an explicit link made before an entity was
-   absorbed still binds its whole closure.
+**The pair's entities** are read in the lemma-locked transaction, which also
+holds the identity epoch shared, so no merge or unmerge changes them while it
+reads:
 
-An explicit decision or any v2 decision for a second same-name entity creates
-another counted row and therefore a durable conflict. Rule 2 covers the split
-that leaves no counted row: a document had v1 rows for two people called Jan,
-one was merged into the other, the survivor later earned a v2 anchor, and an
+- Each counted row (`recorded_contract` `document-t0-v2` or `explicit`; see
+  "Which rows count" below) contributes the active entity that its
+  `entity_id` leads to: that entity when it is active, otherwise the live root
+  reached by following its merge redirects (`merged_into`). A row whose chain
+  ends in a retired entity, or does not end in an active one, contributes
+  nothing.
+- When the counted rows give exactly one entity, the pair's other rows (the
+  `document-t0-v1` history rows) are checked too. The live root of such a
+  row's entity is also one of the pair's entities when an effective explicit
+  cannot-link (`resolution_exclusions` basis `human`) separates its closure
+  from the first entity's closure, between **any member of one closure and
+  any member of the other**. This is the cross-closure lookup D166 uses when
+  it nominates and merges pairs
+  ([periodic identity convergence §5](periodic_identity_convergence_design.md#5-nomination)),
+  restricted to the explicit arm: an explicit link made before an entity was
+  absorbed still binds its whole closure. It does one indexed lookup per other
+  root found in the pair's rows and adds no work when the document has a
+  single row for the name.
+
+The number of entities decides the mention:
+
+1. **None: first decision.** The mention takes the ordinary cascade (§3.1.1)
+   and may match or mint. A provider-free outcome commits in the same
+   transaction. An outcome reached outside the lock commits only if the pair
+   still has no entity (the commit check below).
+2. **One: replay.** The mention is resolved to that entity with no embedding
+   and no System One call (`document_replay`).
+3. **Several: a choice among them, never a mint.** The resolver loads the
+   ordinary candidate snapshot. If it offers at least one of the pair's
+   entities as selectable (§3.1: a candidate with profile evidence), T3 and
+   T4 run as for any mention. A confident match (`t3_match`, or `t4_match` at
+   the threshold) whose live root is one of the pair's entities is committed
+   as that match. Every other outcome (`NEW`, `UNSURE`, a candidate below the
+   threshold, or a confident match to an entity that is not one of the
+   pair's) commits the pair's **default** entity with `recognition_basis =
+   document_default`. If the snapshot offers none of the pair's entities as
+   selectable (none has profile evidence, or the bounded snapshot does not
+   contain them), the model could not name one. It is not asked, and the
+   default is committed in the first transaction.
+
+The **default** is the pair's entity with the most recent valid anchor by
+`(decided_at, decision_id)`, taken over the counted rows that lead to each
+entity: the entity that the document most recently decided with confidence.
+When no entity of the pair has a valid anchor, it is the one with the lowest
+`entity_id`. The earliest anchor is not used because an anchor moves: the
+upsert below replaces it with a newer confident decision for the same entity,
+so "earliest" would move away from the entity the document has just confirmed.
+
+**The invariant.** An automatic decision adds an entity to a pair only when
+the pair has none. After that, every automatic decision for the pair resolves
+to one of the pair's entities. Recognition therefore creates at most one
+entity per document and canonical name, whatever the order in which mentions,
+model answers and merges arrive. A pair can hold several entities only
+through explicit decisions (an unmerge restores an absorbed entity beside its
+survivor) or through decisions recorded before D171.
+
+**Commit check.** A decision reached outside the lock was made from the pair
+as the first transaction read it. The committing transaction reads the pair
+again under the lemma lock. If the projection generation or the set of the
+pair's entities differs, the attempt is discarded and the next attempt starts
+from the current state (bounded attempts, §3.3.2). The usual case is two
+mentions of a new name resolved at the same time: both read "no entity", both
+ask the model, the first to commit makes the first decision, and the second
+finds one entity, drops its own answer whatever it was, and replays in its
+next attempt without another provider call. The discarded call is paid. That
+cost is bounded by the mentions of the name that were being resolved when the
+first decision committed, once per pair.
+
+**Why a merged entity counts as its survivor.** D102 ignored the row of a
+merged entity, so the next mention of the name made a new first decision.
+Under D167 a merge is the expected fate of a document's entity, because D166
+merges each document's fragment of a referent into one survivor. Ignoring the
+row would make every document ask the model again, and mint again when the
+answer is unsure, the first time a name is mentioned after such a merge, and
+the outcome would depend on when the merge job ran. A merge states that two
+ids are one entity, and a match already follows redirects before it commits
+(§3.3.2), so a replay does the same. Mentions replayed to a survivor stay
+with it if the merge is later reversed, as every decision made after a merge
+does ([D166 §8.4](periodic_identity_convergence_design.md#84-explicit-decisions)).
+The unmerge leaves the pair with two entities, the restored one and the
+survivor, so case 3 applies, with the restored entity as the default because
+replays to the survivor never anchor.
+
+**Why a replay does not need a valid anchor.** D167 sent a mention to the
+cascade when the pair's single row had no valid anchor. The cascade mints
+when unsure, the mint is a second counted row, and the pair is then in
+conflict for good. An ordinary way to reach that state: a document's first
+version mints Caroline in a paragraph that the second version rewrites, while
+unchanged paragraphs still mention her. Removing the first version rebuilds
+her row from the live replays, without the mint's anchor. Every counted row
+comes from a confident match, a mint, a replay of one of those or an explicit
+decision, and the rebuilds remove rows of removed testimony, so a counted row
+is sufficient.
+
+**Why a human split asks the model.** The history-row check covers an unmerge
+that leaves no counted row. A document had v1 rows for two people called Jan,
+one was merged into the other, the survivor later earned a v2 row, and an
 unmerge then restored the absorbed Jan. Unmerge replays the merge's membership
 snapshot as explicit (`human`) decisions, which raise rows to `explicit`, but
 it writes none for this document when the absorbed Jan's mentions there were
 still decided to him (removing the redirect already restores them) or when
-forget erased the snapshot. The restored Jan's row is then still v1, so rule 1 alone
-would replay later mentions to the survivor; the cannot-link that the unmerge
-or a `keep_apart` decision records between the two entities stops that, and
-those mentions take the ordinary cascade. The same holds when one side was
-later absorbed: an explicit link between A and B still refuses replay to C
-after A merged into C and C earned the anchor. The check runs in the first
-lemma-locked transaction, which also holds the identity epoch shared, so no
-merge or unmerge changes the closures while it reads them. It reads only this
-document's binding rows for the lemma, and does one indexed cross-closure
-lookup per other root it finds there; it adds no work when the document has a
-single entity for the name. Supersession never erases a membership row: retaining a known
-split can only disable the optimization, not cause a false replay.
-Merged/retired entities do not count while inactive; unmerge reactivates their
-conservative conflict.
+forget erased the snapshot. The restored Jan's row is then still v1. Counted
+rows alone would replay every later mention to the survivor. The cannot-link
+that the unmerge or a `keep_apart` decision records between the two makes the
+restored Jan one of the pair's entities, so the model is asked which of the
+two a mention is, and nothing is minted. The same holds when one side was
+later absorbed: an explicit link between A and B still applies after A merged
+into C and C earned the row. Supersession never erases a membership row.
 
-A replay requires equality under the resolver's existing
-`normalized_lemma(reference.name)` function. T1 trigram reachability, T2
-phonetic reachability, source-surface equality, and model similarity cannot
-authorize it. The resolver writes a normal immutable mention plus an
-append-only T0 decision whose features include the document id, lemma, anchor
-contract, `recognition_basis=document_replay`, and the source decision id. It
-does not call the embedding or System One provider.
+**What the rule does not do.** It does not decide how often a document's
+first mention of a name is answered `UNSURE`; that sets how many entities
+D166 has to merge, at most one per document and name. It does not tell two
+different referents with one exact name apart inside a document after the
+first decision (the last paragraph of this section). It does not repair a
+pair that holds several entities because `resolver-2026.12a` wrote them: the
+pair gains no further entity, and D166's merges reduce it. It does not apply
+while the deployment is not at `document-t0-v2`; setup starts no worker in
+that state (the upgrade steps below).
 
-On an anchor hit, and for every other provider-free decision
-(`mint_no_candidates`, `mint_names_only`), the resolver records the decision
-and binding immediately in its first lemma-locked transaction. Otherwise it
-runs T3/T4 outside any transaction. On that provider path, binding state is
-retained as input evidence. D151 rechecks its identity memberships for a new
-entity decision; a completed match does not restart when a peer anchor arrives.
-A changed local identity membership can retry a new-entity decision through T0
-or the ordinary cascade. Provider calls remain outside transactions.
+A pair is keyed by the resolver's existing
+`normalized_lemma(reference.name)` function, and only an exact match of that
+lemma reads it. T1 trigram reachability, T2 phonetic reachability,
+source-surface equality, and model similarity never do. A replay writes a
+normal immutable mention plus an append-only `T0` decision for the pair's
+entity. Its features include the document id, lemma, binding contract,
+`recognition_basis=document_replay` and, when a counted row that leads to the
+entity has a valid anchor, the most recent such anchor as
+`source_decision_id`. Its confidence is that source decision's, or 1.0
+without one, as for the other provider-free decisions. It does not call the
+embedding or System One provider. A `document_default` decision is recorded
+the same way with `recognition_basis=document_default`; when T3 or T4 ran, it
+also keeps their audit features (§3.2), so the paid call stays visible.
+
+Every provider-free decision (`document_replay`, `mint_no_candidates`,
+`mint_names_only`, and a `document_default` reached without a model call) is
+recorded with its binding immediately in the first lemma-locked transaction,
+which read the pair under the lock it still holds. Otherwise T3/T4 run
+outside any transaction, the pair as read is retained as input evidence, and
+the commit check above decides whether the outcome may be committed. Provider
+calls remain outside transactions.
 
 **Which rows count.** Every binding row records the contract under which its
 membership was last written, `recorded_contract ∈ {document-t0-v1,
-document-t0-v2, explicit}`. Replay and conflict detection read only `v2` and
-`explicit` rows: replay needs exactly one such active row with a valid v2 anchor,
-and two such rows are a conflict. `document-t0-v1` rows stay in the table as
-membership history. They are still deleted by archive and forget, and D166's
-hub guard counts every row, whatever its contract, as a document in which an
-entity is mentioned
+document-t0-v2, explicit}`. Only `v2` and `explicit` rows are **counted**:
+they alone give a pair its entities. `document-t0-v1` rows stay in the table
+as membership history. They are still deleted by archive and forget, and
+D166's hub guard counts every row, whatever its contract, as a document in
+which an entity is mentioned
 ([periodic identity convergence §8.2](periodic_identity_convergence_design.md#82-merges-direct-one-step-at-a-time-guarded)),
-but they never authorize replay and never count as a second row; a v1 row
-blocks replay only through replay rule 2, when an explicit cannot-link
-separates its entity's closure from the anchored one.
+but they never give a pair an entity on their own. A v1 row's entity joins the
+pair's entities only through the history-row check above, when an explicit
+cannot-link separates its closure from the pair's single counted entity.
 
 Why v1 rows must not count: a v1 row records that some entity was used for a
-name in a document, under the match-biased policy. If it counted, the first
-D167 decision for that name in a later version of the same lineage could add a
-second row, the binding would show a permanent conflict, and every later
-mention without profile evidence would mint again. Why they must stay: they
+name in a document, under the match-biased policy. If it counted, every later
+mention of that name in the document would be replayed to an entity that
+match bias may have chosen wrongly, which is the error D167 removed. Why they
+must stay: they
 are the only bounded record of which documents mention an entity, and D166
 uses that count to recognize hubs.
 
@@ -413,7 +537,7 @@ decisions and passes an empty alias map; it takes the same inputs as setup):
 |---|---|---|
 | `decided_by = 'human'`: an explicit decision, such as an unmerge's snapshot replay ([D166 §8.4](periodic_identity_convergence_design.md#84-explicit-decisions); `keep_apart` never reverses a merge), with a `document_t0` coordinate of any contract | `explicit`, at that coordinate | no |
 | `decided_by = 'human'` without a coordinate (pre-D102 rows) | not written by the trigger (it has no document/lemma); the setup rebuild, the live-lineage rebuild and the v1 → v2 explicit pass expand it conservatively over the entity's canonical aliases in the mention's document, as D102's rebuild does, as `explicit` | no |
-| automatic, `document_t0.contract = 'document-t0-v2'` | `document-t0-v2` | yes when `recognition_basis` is `t3_match`, `t4_match`, `mint_no_candidates`, `mint_names_only`, `t4_new` or `t4_unsure`; never for `document_replay` |
+| automatic, `document_t0.contract = 'document-t0-v2'` | `document-t0-v2` | yes when `recognition_basis` is `t3_match`, `t4_match`, `mint_no_candidates`, `mint_names_only`, `t4_new` or `t4_unsure`; never for `document_replay` or `document_default` |
 | automatic, `document_t0.contract = 'document-t0-v1'` (historical: written before the cutover, so only the two rebuilds meet it) | `document-t0-v1` | the D102 rule: `T4_small` and not new |
 | automatic, no `document_t0` coordinate (pre-D102) | not written by the trigger; the conservative alias expansion of both rebuilds writes `document-t0-v1` | no |
 
@@ -527,14 +651,14 @@ source coordinates. Forget's sweep deletes every binding for the document
 (D159).
 
 This deliberately prefers source-local consistency over distinguishing two
-same-named people in one document after the first anchor. A wrong first
+same-named people in one document after the first decision. A wrong first
 confident match may also be replayed. Those are measured error-policy costs,
-not evidence for enabling T1/T2. When a document already binds two entities to
-one name, replay is disabled for that name in that document and each later
-mention without profile evidence mints; those fragments are bounded by that
-name's mentions in the document and are merged by D166 once profiles exist. A
-future extractor-supplied source-local entity id can replace name equality for
-that case without expanding D102.
+not evidence for enabling T1/T2. When explicit decisions have given a
+document several entities for one name, a later mention is placed on one of
+them, by the model's confident match or by the default, and never on a new
+entity; a mention of a further same-named referent is placed on one of them
+too. A future extractor-supplied source-local entity id can replace name
+equality for that case without expanding D102.
 
 ### 3.2 Same lemma, two ids—or one confidently selected candidate
 
@@ -903,34 +1027,49 @@ Each attempt has three parts:
 
 1. In a short transaction, require and share-lock the live source lineage, then take the shared deployment identity
    epoch and the normalized-lemma lock. Return an already-committed decision for
-   the same output coordinate (§3.3.4), or use a valid document-local T0 anchor,
-   or load the bounded candidate/profile evidence and local memberships. Every
-   **provider-free** outcome — `document_replay`, `mint_no_candidates` and
-   `mint_names_only` — is decided and committed inside this transaction: the
-   lemma lock is already held and no provider latency is involved, so a second
-   transaction and membership recheck would only add contention. Otherwise
-   commit and continue.
+   the same output coordinate (§3.3.4), or read the document's entities for
+   the name (§3.1.2) and, unless there is exactly one, the bounded
+   candidate/profile evidence. Every **provider-free** outcome —
+   `document_replay`, `mint_no_candidates`, `mint_names_only` and a
+   `document_default` that needs no model call — is decided and committed
+   inside this transaction: the lemma lock is already held and no provider
+   latency is involved, so a second transaction and recheck would only add
+   contention. Otherwise commit and continue.
 2. Run T3 (an embedding) and T4 (one Jev call) without any database transaction
    or advisory lock held.
 3. Open another transaction with the same lock order. Require the source to
-   remain live and apply the operation-specific checks below. Commit the mention,
+   remain live, then apply the document check and the operation-specific
+   checks below. Commit the mention,
    decision, aliases and document membership together. Recognition writes no
    exclusion.
 
+**Document check (D171).** The committing transaction reads the document's
+entities for the name again (§3.1.2). If the projection generation or the set
+of entities differs from what the first transaction read, the attempt is
+discarded and the next one starts from the current state. This keeps one
+entity per document and name under parallel resolution: when a peer made the
+pair's first decision during inference, the next attempt replays that entity
+without another provider call. It is the one concurrent change that discards a
+completed match. It does not bring back the repeated inference that D151
+removed, because profile, alias and candidate changes, and decisions in other
+documents, never change a pair's entities.
+
 **Existing match.** The selected ID must come from the supplied snapshot. Under
 shared identity protection, follow merge redirects to an active canonical root.
-A missing, retired or broken/cyclic target requires another bounded attempt;
-ordinary profile, alias, candidate-order or peer-anchor changes do not. Retain
-both the model-selected ID and the canonical committed ID in decision features.
-A peer document anchor arriving during inference does not erase this decision;
-conflicting memberships remain visible and disable future T0 reuse normally.
+For a pair's first decision, a missing, retired or broken/cyclic target
+requires another bounded attempt; ordinary profile, alias or candidate-order
+changes do not. Retain both the model-selected ID and the canonical committed
+ID in decision features. When the document already has several entities for
+the name, the match is committed only if that root is one of them; otherwise,
+and for a target that no longer resolves, the pair's default entity is
+committed (§3.1.2, case 3).
 
-**New entity.** Under the same lemma lock, reload only the bounded candidate IDs
-and document-local identity memberships, including projection generation.
-Compare sets, not profile prose, aliases, scores, anchor confidence or ordering.
-Changed identity membership requires another attempt using the new candidates.
-Unchanged membership allows the new entity to be
-created. Same-lemma mints cannot bypass this check. A new alias for an identity
+**New entity.** Only a pair's first decision can create an entity; when the
+document has several entities for the name, the default is committed instead
+(§3.1.2, case 3). Under the same lemma lock, after the document check, reload
+only the bounded candidate IDs. Compare sets, not profile prose, aliases,
+scores or ordering. A changed candidate set requires another attempt using
+the new candidates. An unchanged set allows the new entity to be created. Same-lemma mints cannot bypass this check. A new alias for an identity
 outside the supplied candidate set can change membership and therefore require
 new inference. Bounded blocking is still a recall ceiling; this is not a global
 no-duplicate guarantee for different names. Same names can legitimately name
@@ -966,10 +1105,12 @@ candidate without profile evidence now mints in the first transaction, so a
 contention proof that needs inference seeds its candidate with a profile, and a
 proof that needs a live document anchor writes its claims on a live version.
 The resolver test module is rewritten on that basis; the properties it pins
-(no lock held across the Jev call, completed matches surviving peer anchors,
-candidate and profile changes, a membership change re-asking a new-entity
-decision, bounded exhaustion, merge-following, retired targets and source
-removal) are D151's.
+(no lock held across the Jev call, completed matches surviving candidate and
+profile changes and anchors in other documents, a membership change re-asking
+a new-entity decision, bounded exhaustion, merge-following, retired targets
+and source removal) are D151's. D171 changes one of them: a peer's first
+decision for the same document and name discards a completed match, which
+then replays the peer's entity.
 
 ### 3.3.3 T3 outcome diagnostics
 
@@ -1004,9 +1145,9 @@ object and context references of each output) one at a time, and each
 recognition commits on its own. If the third fails, for example on a System
 One outage, the earlier two are already committed, and the retried attempt
 starts again from the first. Without a guard the retry writes a second mention
-and decision for each earlier reference. With replay active that only
-duplicates the transcript; in a same-name conflict document, or before
-`document-t0-v2` is enabled, a retried mint would create another entity.
+and decision for each earlier reference. With the document rule of §3.1.2 in
+force that only duplicates the transcript; before `document-t0-v2` is
+enabled, a retried mint would create another entity.
 
 The guard is a deterministic mention id, used only when the caller supplies a
 **recognition coordinate**. `NormalizeRelationsHandler` (`workers/e3.py`)
@@ -1221,8 +1362,9 @@ D102's document-local exception, exact T0 lists candidates globally and never
 accepts a referent on its own.
 
 This does not weaken D102's document-local replay. Replay's safety boundary
-was never global name rarity — it is the binding's conflict rows — so
-removing the rarity signal leaves that boundary exactly where it was. What
+was never global name rarity — it is that the entity is one this document
+already holds for the name — so removing the rarity signal leaves that
+boundary exactly where it was. What
 changes is only that there is no longer such a thing as a "guarded" exact
 lemma to make an exception for.
 
@@ -1423,7 +1565,7 @@ Minimum rows:
 | Site | Contract |
 |---|---|
 | `EntityRef` | canonical `name`; `surface` when the claim spelling differs; **no type** |
-| `CascadeResolver.resolve` | load bounded document-binding state plus global candidates under the lemma lock; commit any provider-free decision (`document_replay`, `mint_no_candidates`, `mint_names_only`) in that transaction; otherwise run T3/T4 outside it, then source/canonical-target checks for matches or membership checks for creation; bounded structural retry |
+| `CascadeResolver.resolve` | read the document's entities for the name (§3.1.2) under the lemma lock and, unless there is exactly one, the global candidates; commit any provider-free decision (`document_replay`, `mint_no_candidates`, `mint_names_only`, a `document_default` without a model call) in that transaction; otherwise run T3/T4 outside it and commit only if the document's entities for the name are unchanged, after the source check and the canonical-target check for a match or the candidate-set check for creation; with several entities for the name never mint; bounded structural retry |
 | candidate result | load `limit + 1`, return bounded candidates plus `search_complete`; order the bounded set by T3 relevance before T4 |
 | T4 System One question | one Jev `Choice` over the §3.2 state; options are the selectable candidate handles, `NEW` and `UNSURE`; valid only with a supplied chosen option and a distribution over exactly the supplied options, each finite in [0, 1], summing to one within tolerance, with the chosen option the argmax; anything else is an invalid provider response |
 | T4 decision rule | `p = probabilities[choice]`; `match` only for a selectable candidate with `p ≥ ResolutionThresholds.t4_match_accept` (calibrated, `benchmarks/d167.md`); `p` is stored as the decision confidence; otherwise mint with `t4_new` or `t4_unsure`; no tie rule, no generative fallback |
@@ -1432,13 +1574,13 @@ Minimum rows:
 | T4 model | route-independent `t4_release` (starting `jev-1.14`, the same pinned release as D166's identity job) in `resolver_versions.tier_config`; the composition root maps it with `jev_wire_model_id` (shared with D166) to `jev-X.Y.0` (direct) or `typesafe/jev-X.Y` (OpenRouter); never an alias; the served model ID is recorded in every T4 decision; readiness `entity_resolution` reports the release, with `resolver_version` and `t4_match_accept`, and `systemone_route` (when not `typesafe`) is emitted whichever fact engine is selected, while `systemone_backup*` describes fact adjudication only |
 | T4 failures | the resolver uses the primary `TypeSafeSystemOneClient` only, never the `openai_decisions` backup; `ProviderAccountingError` is non-retryable; `ProviderInvalidResponseError` is a retryable invalid answer; any other `ProviderCallError` is classified in D166's order, `jev_model_unknown` then `jev_unavailable`: an unknown model or any other outage raises a typed `ProviderCallError` subclass that `_dependency_unavailable` recognizes (dependency backoff), a 400/413/422 refusal that is not an unknown model raises a typed non-retryable `ProviderCallError` subclass with code `recognition_jev_refused` (DLQ, replayable); no failure mints, matches or falls back to a generative call |
 | retry idempotency | `resolve` takes an optional recognition coordinate (normalizer generation, output coordinate, `normalized_at`); with it, `mention_id` = UUIDv5 over deployment, claim, generation and coordinate, and every attempt looks up a live decision for that id with `decided_at >= normalized_at` (partition-pruned) in its first lemma-locked transaction, before any provider-free commit, returning it with no provider call; a paid path repeats the lookup in its commit transaction; both transactions run at `READ COMMITTED` and look up only after the lemma lock is granted; without a coordinate, `uuid4` and no lookup (§3.3.4) |
-| provider-free decisions | `document_replay`, `mint_no_candidates` and `mint_names_only` commit in the first lemma-locked transaction; only T3/T4 use the unlocked two-transaction path |
-| document-local binding | primary key `(deployment_id, doc_id, canonical_lemma, entity_id)` plus `recorded_contract`; the trigger (for decisions with a coordinate), the live-lineage rebuild and the setup rebuild share the §3.1.2 derivation table, and both rebuilds and the explicit pass expand coordinate-less explicit decisions over aliases; the contract only rises v1 < v2 < explicit; replay needs both §3.1.2 rules: exactly one active v2/explicit row, whose anchor names a current v2 decision of an active entity with a live-carried claim, and no other entity bound to the document and lemma, under any contract, whose closure an effective explicit cannot-link separates from the anchored one; a v1 row for another entity without such a link does not stop replay; otherwise (no counted row, two counted rows, an invalid anchor or such a link) the mention takes the global cascade |
-| decision snapshot | retain candidate evidence/completeness and input digest; D151 matches follow an active canonical target, while creation rechecks candidate/local identity sets under the lemma lock |
+| provider-free decisions | `document_replay`, `mint_no_candidates`, `mint_names_only` and a `document_default` reached without a model call commit in the first lemma-locked transaction; only T3/T4 use the unlocked two-transaction path |
+| document-local binding | primary key `(deployment_id, doc_id, canonical_lemma, entity_id)` plus `recorded_contract`; the trigger (for decisions with a coordinate), the live-lineage rebuild and the setup rebuild share the §3.1.2 derivation table, and both rebuilds and the explicit pass expand coordinate-less explicit decisions over aliases; the contract only rises v1 < v2 < explicit; the document's entities for a name are the live roots of its v2/explicit rows, plus, when that is one entity, the live root of any other bound entity (any contract) whose closure an effective explicit cannot-link separates from it; none: first decision by the cascade; one: replay, with or without a valid anchor; several: the model's confident match among them or the default (most recent valid anchor, else lowest entity id), never a mint; a v1 row for another entity without such a link changes nothing; a retired entity's row contributes nothing |
+| decision snapshot | retain candidate evidence/completeness, the document's entities for the name as read, and the input digest; every outcome reached outside the lock commits only against an unchanged set of those entities and an unchanged projection generation (D171); a match then follows an active canonical target, while creation rechecks the candidate set under the lemma lock; `commit_policy` is `document-pair-v1` |
 | resolution decision features | every decision stamps `document-t0-v2`, `doc_id`, canonical lemma and one `recognition_basis`; T4 also retains candidate completeness/order, every T3 score/gate, selectability, chosen option, full probability distribution, threshold and serving Jev model, plus one bounded T3 outcome reason; no provisional authority |
-| document-local T0 decision | normal mention plus method `T0`, `is_new_entity=false`, the source decision's confidence, `recognition_basis=document_replay`, document contract/coordinate and source decision id; no T1/T2, embedding, or System One call |
-| explicit resolution decisions (`decided_by = 'human'`) | use the same binding writer for the decision's document/canonical lemma/entity; an explicit split creates its conflict row before commit; merge status filtering and unmerge reactivation remain fail-closed |
-| resolution decision method | `T4_small` remains the method value for the T4 tier; features name the engine (`jev`) and serving model, and `resolver_version` distinguishes D99 pairwise, D100 generative and D167 Jev rows; provider-free mints record `T0`; retain `T4_frontier` only for historical readability |
+| document-local T0 decision | normal mention plus method `T0`, `is_new_entity=false`, `recognition_basis` `document_replay` or `document_default`, document contract/coordinate and, when a valid anchor leads to the entity, the most recent one as `source_decision_id` with that decision's confidence (1.0 otherwise); a replay makes no T1/T2, embedding or System One call; a `document_default` after T3/T4 keeps their audit features |
+| explicit resolution decisions (`decided_by = 'human'`) | use the same binding writer for the decision's document/canonical lemma/entity; an explicit split creates its row before commit, so the document has two entities for the name from then on; a merged entity's row counts as its survivor, and an unmerge makes it count as itself again |
+| resolution decision method | `T4_small` remains the method value for the T4 tier; features name the engine (`jev`) and serving model, and `resolver_version` distinguishes D99 pairwise, D100 generative and D167 Jev rows; provider-free mints and `document_default` record `T0`; retain `T4_frontier` only for historical readability |
 | `resolution_exclusions` | recognition writes none; D166 writes `pair_different` rows from Jev `different` verdicts; explicit pair decisions (`decide_pair(keep_apart)`) and unmerge write `human` rows (explicit decisions); historical D99/D100 automatic rows keep their existing basis/effectiveness |
 | T3 upsert | embed name+profile (+ salient facts) when they exist |
 | Profile refresher | deterministic current-fact projection under `entity-profile-v2`; rewrite `profile_summary` + vector attestation from remaining observations/relations; shared-entity forget recomputes, not exclusive-id scrub only |
@@ -1522,15 +1664,34 @@ generations are abandoned, not dual-run. Sequencing:
   repeat after a mint, a T3 match or a confident T4 match uses document-local T0
   with no provider call. A first-session "Caroline" produces one entity, not one
   per mention.
+- Many mentions of one name in one document, resolved at the same time with a
+  model that answers matches to different existing entities, `NEW` and
+  `UNSURE`, leave exactly one entity for the pair: one first decision, and
+  every other mention a replay of it with no further entity created.
 - Same exact name in another document, and similar/phonetic/possessive names in
-  the anchored document, do not use document-local T0. An invalid or
-  `document-t0-v1` source, an anchor whose claim no live version carries any
-  more (the version removed after the decision committed), inactive entity,
-  unset or v1 binding generation, and a second active `document-t0-v2` or
-  `explicit` row fail to the ordinary cascade. With a v2 anchor for A and only
-  a `document-t0-v1` row for B in the document, a later exact mention replays
-  to A when no explicit cannot-link separates their closures, and takes the
-  cascade when one does.
+  the same document, do not read the document's entities for the name. An
+  unset or v1 binding generation, a `document-t0-v1` row and a retired
+  entity's row give the document no entity for the name, so the mention makes
+  a first decision. A sole v2 or explicit row replays whether or not its
+  anchor is valid: with a superseded source, or an anchor whose claim no live
+  version carries any more (the version removed after the decision
+  committed), the replay records no source decision id. With a v2 row for A
+  and only a `document-t0-v1` row for B in the document, a later exact mention
+  replays to A when no explicit cannot-link separates their closures. When one
+  does, the model is asked: a confident match to A or to B is committed, any
+  other answer commits A as `document_default`, and no entity is created.
+- With two counted entities for a name in a document (an explicit split),
+  later mentions never create a third. A confident T4 match to either is
+  committed. `UNSURE`, `NEW`, a below-threshold answer and a confident match
+  to an entity that is not one of the two commit the default as
+  `document_default`. When the candidate snapshot offers neither as
+  selectable, the default is committed with no provider call. The default is
+  the entity with the most recent valid anchor, and the lowest entity id when
+  neither has one.
+- After a merge absorbs the entity a document holds for a name, a later exact
+  mention replays to the survivor with no provider call. After that merge is
+  reversed, the document has two entities for the name and the default is the
+  restored one.
 - The v2 upgrade deletes no binding row: existing rows keep
   `recorded_contract=document-t0-v1`, explicit-decision rows are relabelled
   `explicit`, no provider is called, and `document-t0-v2` is set only after
@@ -1538,8 +1699,11 @@ generations are abandoned, not dual-run. Sequencing:
   explicit cannot-link (replay rule 2), and D166's
   document count still sees them. A later version of an existing lineage then pays one
   recognition per name in its changed content and replays afterwards.
-- A peer anchor/profile update does not repeat a completed match. Changed
-  candidate or local identity memberships repeat a new-entity decision.
+- A profile update, or a peer's decision in another document, does not repeat
+  a completed match. A peer's first decision for the same document and name
+  during inference discards the completed match or mint; the next attempt
+  replays the peer's entity with no provider call. A changed candidate set
+  repeats a new-entity decision.
 - Twenty simultaneous matches survive profile/alias enrichment with one T4
   response each. Competing same-lemma creation checks prevent duplicate
   empty-registry mints and reconsider a newly created candidate.
@@ -1551,9 +1715,10 @@ generations are abandoned, not dual-run. Sequencing:
   expose a split; lineage archive clears the document's bindings and version
   removal replaces them from surviving testimony in the same transaction, so
   reingest cannot reuse archived or withdrawn evidence. A document whose
-  surviving versions carry two Jans keeps both conflict rows through the
-  removal of an unrelated version: a mention after the removal and before the
-  reconcile worker's rebuild does not replay to either.
+  surviving versions carry two Jans keeps both rows through the removal of an
+  unrelated version: a mention after the removal and before the reconcile
+  worker's rebuild is decided between the two (§3.1.2, case 3) and creates no
+  third entity.
 - T4 sees every candidate jointly; candidates without profile evidence are
   shown but not selectable.
 - Compatible same-name evidence with only different topics yields `UNSURE` or
@@ -1562,7 +1727,8 @@ generations are abandoned, not dual-run. Sequencing:
   yields `NEW`. "decision 12" never matches a "decision 13" candidate on name
   similarity.
 - Exactly one System One call occurs per T4 decision and none for names-only,
-  candidate-free or replayed decisions. There is no generative T4 call, no
+  candidate-free or replayed decisions; a `document_default` decision makes
+  at most one. There is no generative T4 call, no
   frontier call and no provisional mint.
 - An answer naming an unsupplied or unselectable handle, a distribution with
   missing or extra options, a non-finite or out-of-range probability, a sum
@@ -1581,8 +1747,9 @@ generations are abandoned, not dual-run. Sequencing:
   decisions without provider calls or new rows and recognizes only the third:
   the retried attempt creates no duplicate entity, also in a same-name conflict
   document and with replay disabled.
-- `document_replay`, `mint_no_candidates` and `mint_names_only` commit in one
-  lemma-locked transaction with no membership recheck.
+- `document_replay`, `mint_no_candidates`, `mint_names_only` and a
+  `document_default` reached without a model call commit in one lemma-locked
+  transaction with no second read of the document's entities.
 - T4 requests the pinned release as `jev-1.14.0` on the direct route and
   `typesafe/jev-1.14` on OpenRouter, never an alias; changing the route does
   not change the registered resolver definition; the served model ID is
@@ -1624,12 +1791,12 @@ generations are abandoned, not dual-run. Sequencing:
   path, including when it began its transaction before the winner committed
   and waited on the lemma lock.
 - After an unmerge restores an entity whose binding row in a document is
-  still v1, a later exact mention of that name in the document does not
-  replay to the survivor while an explicit cannot-link separates the two; it
-  takes the ordinary cascade.
+  still v1, a later exact mention of that name in the document is not
+  replayed to the survivor unasked while an explicit cannot-link separates the
+  two: the model is asked between them, and no entity is created.
 - With an explicit cannot-link between A and B, A merged into C and C the
-  document's sole v2 anchor, a later exact mention does not replay to C while
-  B's v1 row is in the document.
+  document's sole v2 anchor, a later exact mention is not replayed to C
+  unasked while B's v1 row is in the document.
 - A pre-D102 explicit conflict survives archive and unarchive: the live-lineage
   rebuild expands it over the aliases exactly as setup does.
 - A NULL-generation repair removes a stale v2 anchor and rows of removed
